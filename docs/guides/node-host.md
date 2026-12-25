@@ -1,28 +1,66 @@
-# Run Waffle on Node
+# Run Waffle on Node or Bun
 
-On Node 26, use the installed package's Worker factories. Each call to
-`nodeWorkers()` tracks the filesystem, process owner, Preview 1 and notification
-threads it starts through `node:worker_threads`. Under Bun the same factories
-start Bun's own Workers.
+On Node 26 and in Bun, `createRuntime()` works without a page and without any option. Files are in
+memory, for now about 16 MiB in all, and the runtime's Workers are threads of the process.
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime";
-import { nodeWorkers } from "@waffle-os/runtime/adapter/node";
+import { installPrograms } from "@waffle-os/runtime/programs";
 
-const workers = nodeWorkers();
-const runtime = createRuntime({ filesystem: { storage: "memory" }, workers });
+const runtime = createRuntime();
 try {
-  await runtime.filesystem.writeFile("/hello.txt", "hello from node\n");
+  await installPrograms(runtime, [
+    {
+      name: "greeting",
+      programs: [{ path: "/usr/bin/greet", wasm: new URL("./greet.wasm", import.meta.url) }],
+    },
+  ]);
+  await runtime.filesystem.writeFile("/work/name.txt", "Node\n");
+  const { stdout, exit } = await runtime.run("/usr/bin/greet", ["/work/name.txt"]);
+  console.log(new TextDecoder().decode(stdout.bytes), exit?.status);
 } finally {
   await runtime.dispose();
-  await workers.exited();
 }
 ```
 
-`workers.running` counts live threads. Dispose the runtime first, then await
-`workers.exited()` to join all threads started so far. Waiting for exit alone
-doesn't request shutdown. The Node adapter uses memory storage. Supply the
-factories even if your browser build normally resolves Worker URLs.
+A new runtime has no programs, not even a shell: install what you want to run. `wasm` may be the
+address of a file on this computer or of a server. See
+[Install program packages](install-program-packages.md).
+
+`dispose()` settles when all threads of the runtime have ended. Then nothing of it is left, the
+process can end by itself, and you can create the next runtime. Only one can be alive at a time.
+
+Bun can't stop a thread that computes in WebAssembly and never looks for signals. Programs do look for
+them: their build adds that, or the runtime when it loads them. If a thread is still there after
+5 seconds, `dispose()` settles without it and tells the option `onError`. You can create the next
+runtime then, but the thread keeps the process alive, so your script has to call `process.exit()`.
+Node stops such a thread.
+
+A thread can also end by itself, for example when it has no memory left. Its commands then end with the
+status 137, the option `onError` gets an error, and
+[another thread takes its place](../runtime-startup.md#what-a-start-waits-for).
+
+`network().listenLocal()` gives you a `port`. Close it yourself after the listener: an open port can
+keep the process alive.
+
+What one of your listeners throws is printed, and the runtime goes on. In Bun such an error goes to the
+process's `uncaughtException` listener. Without one, the process ends with status 1.
+
+If you bundle your own code for Node or Bun, leave `@waffle-os/runtime` out of the bundle. Its
+threads load their files from the installed package.
+
+| Option | On Node and in Bun |
+| --- | --- |
+| `filesystem: { storage: "opfs" }` | Fails with `StorageUnavailableError`. Only a page has that storage. |
+| `workers` | Fails with a `TypeError`. The runtime starts its own threads. |
+
+`runtime.display()` fails with a `TypeError` too: only a page has a display. A program that asks for the
+graphics card gets `ENODEV`.
+
+Release 0.0.212 needs `nodeWorkers()` instead. Its
+[own version of this page](https://github.com/waffle-computer/kernel/blob/%40waffle-os/runtime%400.0.212/docs/guides/node-host.md)
+shows how. `nodeWorkers()` and `waitStatus` are gone from this checkout: `dispose()` waits for the
+threads, and the `exit` of a command has its `status`.
 
 ## Avoid long pauses under Bun
 
@@ -42,8 +80,12 @@ Each collection of a large heap then takes longer. Node and browsers don't have 
 
 ## Read a Linux directory
 
+Release 0.0.212 can do what the rest of this page shows. This checkout can't yet:
+`mounts.mount()` [isn't built there](../status.md#this-checkout-is-between-two-kernels). Until then,
+copy the files in with `runtime.filesystem.writeFile()`.
+
 Choose a directory whose contents the guest may read. The next example exposes
-the current working directory at `/work`. Put it inside the outer `try` above.
+the current working directory at `/work`. Put it inside a `try` that disposes the runtime.
 
 ```ts
 const mount = await runtime.mounts.mount({

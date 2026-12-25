@@ -31,6 +31,7 @@ export function windowsOf(page: Page, load: LoadDisplay = loadDisplay): Windows 
   const { ending } = page
   let opened: OpenDisplay | undefined
   const open = async (): Promise<OpenDisplay> => {
+    if (!("document" in globalThis)) throw new TypeError("Only a page has a display")
     ending.mustGoOn()
     if (opened) return opened
     const { openDisplay } = await loading((get) => get(load, import.meta.url), ending)

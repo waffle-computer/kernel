@@ -17,11 +17,11 @@ Opening a page over `file://` fails because local file URLs carry no HTTP header
 In Vite or another bundler that rewrites `new Worker(new URL(..., import.meta.url))` inside `node_modules`, call `probeRuntimeSupport()` to run a live module-worker and `SharedArrayBuffer` check:
 
 ```ts
-import { probeRuntimeSupport } from "@waffle-os/runtime"
+import { probeRuntimeSupport } from "@waffle-os/runtime";
 
-const support = await probeRuntimeSupport()
+const support = await probeRuntimeSupport();
 if (!support.worker || !support.sharedArrayBuffer) {
-  throw new Error("Cross-origin isolation and module workers are required")
+  throw new Error("Cross-origin isolation and module workers are required");
 }
 ```
 
@@ -33,7 +33,7 @@ if (
   typeof SharedArrayBuffer !== "function" ||
   typeof Worker !== "function"
 ) {
-  throw new Error("Cross-origin isolation, SharedArrayBuffer, and Worker are required")
+  throw new Error("Cross-origin isolation, SharedArrayBuffer, and Worker are required");
 }
 ```
 
@@ -41,13 +41,13 @@ if (
 
 When your bundler does not rewrite internal `new Worker(new URL(..., import.meta.url))` calls inside `@waffle-os/runtime`, build Waffle's worker entry points separately and pass their served URLs through `createRuntime({ workers })`.
 
-| `workers` key  | Entry point                                | When you need it                                                                                                                                                                                                                               |
-| -------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fs`           | `@waffle-os/runtime/workers/fs`            | Always. Owns the shared-memory filesystem.                                                                                                                                                                                                     |
-| `processOwner` | `@waffle-os/runtime/workers/process-owner` | Owns the process table for command launches.                                                                                                                                                                                                   |
-| `preview1`     | `@waffle-os/runtime/workers/preview1`      | Whenever calling `runtime.run()` or `runtime.spawn()` for WASI commands.                                                                                                                                                                       |
-| `notification` | `@waffle-os/runtime/workers/notification`  | Required alongside `preview1` for every built-in Preview 1 launch. Relays readiness wakeups such as `poll_oneoff`.                                                                                                                             |
-| `display`      | `@waffle-os/runtime/workers/display`       | When calling `runtime.display()` for display or WebGPU surfaces. Build with code splitting (`--splitting`) to keep WebGPU replay lazy-loaded. With `waffle()` in Vite, leave this key unset: the runtime's own display Worker loads it lazily. |
+| `workers` key | Entry point | When you need it |
+| --- | --- | --- |
+| `fs` | `@waffle-os/runtime/workers/fs` | Always. Owns the shared-memory filesystem. |
+| `processOwner` | `@waffle-os/runtime/workers/process-owner` | Owns the process table for command launches. |
+| `preview1` | `@waffle-os/runtime/workers/preview1` | Whenever calling `runtime.run()` or `runtime.spawn()` for WASI commands. |
+| `notification` | `@waffle-os/runtime/workers/notification` | Required alongside `preview1` for every built-in Preview 1 launch. Relays readiness wakeups such as `poll_oneoff`. |
+| `display` | `@waffle-os/runtime/workers/display` | When calling `runtime.display()` for display or WebGPU surfaces. Build with code splitting (`--splitting`) to keep WebGPU replay lazy-loaded. With `waffle()` in Vite, leave this key unset: the runtime's own display Worker loads it lazily. |
 
 Each of the five service keys accepts a URL string, a `URL` or a factory
 that returns a fresh worker. For OPFS, a custom `fs` URL also serves the
@@ -59,11 +59,11 @@ same bundled `fs` entry.
 const workers = {
   fs: () => new Worker("/fs-worker.js", { type: "module" }),
   opfsIo: () => new Worker("/fs-worker.js#opfs-io", { type: "module" }),
-}
+};
 ```
 
 Add the process entries below if this runtime also runs commands. On
-[Node](../getting-started.md#run-on-node), use `nodeWorkers()`.
+[Node](node-host.md), leave out `workers`.
 
 ### Example with `Bun.build`
 
@@ -71,30 +71,30 @@ Create thin worker entry files for the services you use. Running WASI commands r
 
 ```ts
 // fs-worker.ts
-import "@waffle-os/runtime/workers/fs"
+import "@waffle-os/runtime/workers/fs";
 ```
 
 ```ts
 // process-owner-worker.ts
-import "@waffle-os/runtime/workers/process-owner"
+import "@waffle-os/runtime/workers/process-owner";
 ```
 
 ```ts
 // preview1-worker.ts
-import "@waffle-os/runtime/workers/preview1"
+import "@waffle-os/runtime/workers/preview1";
 ```
 
 ```ts
 // notification-worker.ts
-import "@waffle-os/runtime/workers/notification"
+import "@waffle-os/runtime/workers/notification";
 ```
 
 Pass their served URLs to `createRuntime()`. The program packages on npm [don't run on the current runtime](../status.md). Until newer ones are published, define a package from a program release, as the [quickstart](../getting-started.md) does. Programs from a release load from its URL, so the copy step below is only for packages that bring their own `.wasm` files:
 
 ```ts
 // app.ts
-import { createRuntime } from "@waffle-os/runtime"
-import { base } from "@waffle-os/base"
+import { createRuntime } from "@waffle-os/runtime";
+import { base } from "@waffle-os/base";
 
 const runtime = createRuntime({
   programs: { onDemand: [base] },
@@ -104,7 +104,7 @@ const runtime = createRuntime({
     preview1: "/preview1-worker.js",
     notification: "/notification-worker.js",
   },
-})
+});
 ```
 
 Bundle the app and worker entries into your static output directory, then copy each program `.wasm` binary from `@waffle-os/base` into `./public/dist/`:

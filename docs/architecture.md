@@ -100,6 +100,5 @@ cleaned up. Pending and visible entries share the existing bounded owner; no dis
 or new shared allocation supplies authority. Cleanup failures retain their actual resources.
 
 The page allocates the shared buffers of each connection and counts them in its ledger. They are
-freed, and leave the ledger, as soon as the connection has ended and neither the service nor the
-program uses it any more. A program that opens the card a hundred times holds the memory of one
-connection. No guest holds any of these buffers, the fence or the join proof.
+freed, and leave the ledger, as soon as the connection ends. No guest holds any of these buffers,
+the fence or the join proof.

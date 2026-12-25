@@ -14,7 +14,6 @@ const later: Record<string, () => unknown> = {
   media: () => runtime.media(),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
   "mounts.bind": async () => mounts.bind(await filesystem.root("/"), "/x", { readOnly: true }),
-  shareTerminal: () => entry.shareTerminal({} as never),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {
   const error = await Promise.resolve()
@@ -31,9 +30,4 @@ test("an option that would do nothing is refused at once", async () => {
     { memoryGroups: {} },
   ]
   for (const options of refused) expect(() => entry.createRuntime(options)).toThrow(NotBuiltYet)
-})
-test("there is no runtime without a page yet", async () => {
-  const host = entry.createRuntime()
-  await expect(host.run("/bin/x")).rejects.toThrow(NotBuiltYet)
-  await host.dispose()
 })
