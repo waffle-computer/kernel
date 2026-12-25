@@ -30,7 +30,7 @@ static void in_child(void) {
   pid_t child = fork();
   if (child < 0) _exit(NO_CHILD);
   if (child > 0) return;
-  run("/usr/bin/sleep", "1000");
+  execl("/usr/bin/sleep", "sleep", "1000", (char *)NULL);
   _exit(NO_CHILD);
 }
 static void handler(int signal) {
