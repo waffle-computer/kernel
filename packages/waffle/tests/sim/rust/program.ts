@@ -13,6 +13,10 @@ import { untilWoken } from "../parts/tables.ts"
 interface ProgramExports {
   read(caller: number, fd: number, bytes: number, how: number): bigint
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  /** How a long write into a file begins. */
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  /** How many bytes are left for the next steps of a long read, which says to each of them where in a file it is. */
+  rest(caller: number): bigint
   lock(
     caller: number,
     fd: number,
@@ -31,6 +35,11 @@ const AT_POSITION = -1
 export enum Ask {
   SET = 1,
   SET_WAIT = 2,
+}
+
+/** Both are only for files. The part beside a program asks them at a pipe too, and goes on in the usual way then. */
+function isNoFile(answer: number): void {
+  if (answer !== Answer.NOT_HERE) throw new Error("the core in Rust takes a pipe for a file")
 }
 
 export class ProgramInRust {
@@ -59,7 +68,6 @@ export class ProgramInRust {
         this.kernel.awaitLock()
         continue
       }
-      if (answer === Answer.NOT_HERE) throw new Error("the core in Rust left a call to TypeScript")
       if (answer !== Answer.NOT_YET) return answer
       this.kernel.parkedAt = valueOf(reply) | 0
       untilWoken(this.kernel, this.slot)
@@ -85,6 +93,8 @@ export class ProgramInRust {
       const came = this.step(how, (now) => calls.read(caller, fd, wanted, now))
       if (came < 0) return this.over(done > 0 ? done : came)
       into.set(core.stage.subarray(0, came), done)
+      const isLong = came === core.stage.length && wanted > came
+      if (done === 0 && isLong) isNoFile(Number(calls.rest(caller)))
       done += came
       if (came < Math.min(wanted, core.stage.length) || done === into.length) return this.over(done)
     }
@@ -94,9 +104,13 @@ export class ProgramInRust {
     const { core, calls, caller } = this
     const length = bytes.length > PIPE_BUF ? Step.MORE : Step.WHOLE
     const left = bytes.subarray(sent, sent + core.stage.length)
+    if (sent === 0 && bytes.length > left.length)
+      isNoFile(answerOf(calls.take_pages(caller, fd, AT_POSITION, bytes.length, length)))
+    // When the stage is full, the core hears of all that is still to come.
+    const wanted = left.length === core.stage.length ? bytes.length - sent : left.length
     return this.step(sent > 0 ? length | Step.LATER : length, (now) => {
       core.stage.set(left)
-      return calls.write(caller, fd, AT_POSITION, left.length, now)
+      return calls.write(caller, fd, AT_POSITION, wanted, now)
     })
   }
   endWrite(): void {
