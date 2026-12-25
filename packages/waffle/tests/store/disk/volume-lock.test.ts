@@ -276,6 +276,20 @@ test("a disk Worker that loses only the lock that pages look at gets in line aga
   await next
   expect([locks.holder(LOCK), locks.holder(OWNER)]).toEqual(["next", "next"])
 })
+test("a disk Worker without the other locks notices too that its volume was taken", async () => {
+  const locks = await siteWithDisk()
+  locks.refuse = (name) => isTurn(name) || name === OWNER
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const next = holdVolume(VOLUME, undefined, locks.manager("next"))
+  await locks.whenQueued(LOCK)
+  const page = pageThatLooks(locks, 2, async () => {
+    locks.exit("disk")
+    await settled()
+  })
+  await freeVolume(VOLUME, LIFE, page)
+  await next
+  expect(locks.holder(LOCK)).toBe("next")
+})
 /** The browser's word that somebody has taken a lock away comes just before its next answer. */
 function hearsLate(manager: Pick<LockManager, "query" | "request">) {
   let hears = Promise.withResolvers<void>()
