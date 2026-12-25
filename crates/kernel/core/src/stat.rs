@@ -1,16 +1,18 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
+use crate::attributes::tell_linked;
 use crate::calls::{Caller, Given};
 use crate::path::{Everywhere, Goal, Miss, Walk, Who, charge_links, count_links_anew, walk_all};
 use crate::proc;
+use crate::terminals::{self, TerminalName};
 use abi::Refusal;
-use abi::layout::{Errno, FileType, area, file_system, store, terminal_device};
+use abi::layout::{Errno, FileType, area, file_system, store};
 use core::arch::wasm32::*;
 use ground::bytes::Bytes;
 use ground::ids::{InodeId, Node};
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, Found, Kept, Led, Side};
 use ground::tables::processes::{Gid, Process, Uid};
-use ground::tables::store::{Inode, Mode, head};
+use ground::tables::store::{Mode, head};
 use ground::word::Named;
 
 const TRIES: u32 = 64;
@@ -186,7 +188,7 @@ pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static 
         });
         seen.or_else(|miss| match miss {
             Miss::Refused(refusal) => Err(refusal),
-            Miss::Torn | Miss::UnderLock => look_locked(locked.quiet(), question),
+            Miss::Torn | Miss::UnderLock => look_locked(locked.quiet(), me, question),
         })
     });
     charge_links(outside, me.area());
@@ -213,7 +215,7 @@ fn without_lock(outside: &Outside, question: Question) -> Option<Result<&'static
     None
 }
 #[inline(always)]
-fn look_locked(quiet: Quiet, question: Question) -> Result<&'static Found, Refusal> {
+fn look_locked(quiet: Quiet, me: Caller, question: Question) -> Result<&'static Found, Refusal> {
     question.lay_out();
     let Question {
         area,
@@ -225,12 +227,21 @@ fn look_locked(quiet: Quiet, question: Question) -> Result<&'static Found, Refus
     match question.walk(quiet, question.follow)?.node() {
         Node::Stored(inode) => {
             let row = inode.row();
-            if is_terminal(row) || !read_row(area, out, inode, row.seq().get()) {
+            if !read_row(area, out, inode, row.seq().get()) {
                 return Err(Refusal::NotHere);
             }
+            let name = TerminalName::at(row);
+            if name.is_some_and(|name| !name.is_there()) {
+                return Err(Errno::ENOENT.into());
+            }
+            if let Some(name) = name {
+                terminals::tell_named(out, name);
+            }
         }
-        // The link of a pipe or a terminal, which leads to that itself. TypeScript knows what those say.
-        Node::Computed(file) if follow && proc::is_link(file) => return Err(Refusal::NotHere),
+        // The link of a pipe or a terminal, which leads to that itself.
+        Node::Computed(link) if follow && proc::is_link(link) => {
+            tell_linked(quiet, me.number(), link).unpack()?;
+        }
         Node::Computed(file) => proc::stat(quiet, file, thread.home().get(), out)?,
     }
     Ok(out)
@@ -321,8 +332,8 @@ fn stat_by_name(
     let mut before = 0;
     if let Ok(inode) = walked {
         before = inode.row().seq().load();
-        if is_terminal(inode.row()) {
-            return Told::Missed(Refusal::NotHere.into());
+        if TerminalName::at(inode.row()).is_some() {
+            return Told::Missed(Miss::UnderLock);
         }
         let to = if can_keep { entry.found() } else { area.out() };
         if !read_row(area, to, inode, before) {
@@ -359,18 +370,6 @@ fn stat_by_name(
         Led::To(_) => Told::Out,
         Led::Nowhere(errno) => Told::Missed(errno.into()),
     }
-}
-/// The name of a terminal, or the console, which is one of them. Those have a mode, an owner and more of their own, and TypeScript
-/// knows them.
-#[inline(always)]
-pub fn is_terminal(row: &Inode) -> bool {
-    const NUMBER_BITS: i32 = 8;
-    if !row.mode().get().is(FileType::Char) {
-        return false;
-    }
-    let number = row.aux().get();
-    number >> NUMBER_BITS == terminal_device::PTY_MAJOR >> NUMBER_BITS
-        || number == terminal_device::CONSOLE
 }
 /// The number of the file system and the mode: the volume, the type and the permissions, from the top.
 #[inline(always)]

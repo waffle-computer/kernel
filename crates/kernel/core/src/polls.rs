@@ -64,7 +64,7 @@ fn wait_for_all(locked: Locked, me: Caller, count: u32) -> Result<(), Halt> {
         let Some(file) = descriptor.map(Descriptor::file) else {
             continue;
         };
-        let [first, second] = lists_of(locked, file, question.want())?;
+        let [first, second] = lists_of(locked, file, question.want(), Ready::NOTHING)?;
         if let Some(list) = first {
             wait_on(locked, me.slot, list);
         }

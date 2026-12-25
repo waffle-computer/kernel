@@ -4,9 +4,10 @@ use super::{About, Subject, shapes};
 use crate::calls::{Caller, begin, can_be_path};
 use crate::commands::copy_path;
 use crate::path::{Goal, Who, count_links_anew, walk_all};
+use crate::terminals;
 use crate::whole_path::{Called, TextBytes, leads_to, say_entry, say_path as say_stored};
-use abi::layout::{Device, Errno, FileKind, FileType, ProcEntry};
-use abi::{Numbered, Refusal};
+use abi::Refusal;
+use abi::layout::{Errno, FileKind, FileType, ProcEntry};
 use ground::bytes::Bytes;
 use ground::ids::{EntryId, FileId, InodeId, Node, Owner, ProcId, Slot};
 use ground::lock::{self, Ending, Quiet};
@@ -243,13 +244,7 @@ fn say_nameless(text: Text, file: FileId) -> Result<(), Errno> {
         Some(FileKind::Inotify) => say!(text, "anon_inode:inotify"),
         Some(FileKind::Process) => say!(text, "anon_inode:[pidfd]"),
         Some(FileKind::Terminal) => say!(text, "/dev/tty"),
-        // It keeps the name by which somebody has opened it.
-        Some(FileKind::Tty) if row.aux().is(Device::Tty.number()) => say!(text, "/dev/tty"),
-        Some(FileKind::Tty) => {
-            say!(text, "/dev/pts/");
-            text.number(row.terminal().get().index() as u64);
-        }
-        Some(FileKind::Master) => say!(text, "/dev/ptmx"),
+        Some(FileKind::Tty | FileKind::Master) => terminals::say_name(text, row),
         // It has just been closed, or it has a name.
         Some(
             FileKind::Free

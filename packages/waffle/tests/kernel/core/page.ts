@@ -302,6 +302,8 @@ const LONGEST = `/${"d/".repeat(2047)}`
 const TOO_LONG = `${LONGEST.slice(0, 4095)}d`
 /** What Rust leaves to TypeScript. */
 const FOR_TYPESCRIPT: readonly string[] = [TOO_LONG]
+/** Only Rust says for it what it says for a descriptor of it, which has a number of its own. `terminal-names.ts` has the cases. */
+const TERMINAL = "/dev/tty"
 const PATHS: readonly string[] = [
   "/",
   "//etc/./passwd",
@@ -341,7 +343,7 @@ const PATHS: readonly string[] = [
   NAMED_PIPE,
   "/bin/tool",
   "/dev/null",
-  "/dev/tty",
+  TERMINAL,
   `/${"x".repeat(255)}`,
   `/${"x".repeat(256)}`,
   "/open/ä",
@@ -957,6 +959,7 @@ const cases: Readonly<Record<string, Case>> = {
       }
       const what = `${path.slice(0, 40)} for ${user.uid}${follow ? "" : ", without links"}`
       f.equal(what, got, want)
+      if (path === TERMINAL) [theirs.ino, theirs.volume] = [mine.ino, mine.volume]
       if (want === 0) f.equal(what, factsOf(mine), factsOf(theirs))
     }
     f.equal("paths for TypeScript", Array.from(elsewhere).join(), FOR_TYPESCRIPT.join())
