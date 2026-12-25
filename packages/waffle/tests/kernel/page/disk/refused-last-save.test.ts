@@ -4,7 +4,7 @@ import { fileState, letGo } from "../../../../store/disk/disk-hold.ts"
 import { Losses } from "../../../../kernel/tabs/unsaved.ts"
 import { LoopFile, liveDay, put, SIZES, synced, valueOf } from "../../../store/disk-day.ts"
 import { mounted } from "../../../store/mounted.ts"
-import { FileState, Head, StoreErrno } from "../../core.ts"
+import { FileState, Head, ROOT_INO, StoreErrno } from "../../core.ts"
 import { mountedDisk } from "./quiet-worker.ts"
 
 const VALUE = 2
@@ -97,12 +97,12 @@ test("a full disk that has taken every save is not to blame for what nobody has 
   const { store } = mounted(new LoopFile(), SIZES)
   put(store, "/saved", 1)
   expect(store.sync()).toBe(0)
-  // It has room for nothing more, and has refused nothing.
+  // It has room for nothing more, so nothing can be added. It has refused no save.
   Atomics.store(store.w, Head.FULL, StoreErrno.NOSPC)
   const tab = noted()
   tab.losses.begin(store.w)
   expect(tab.losses.left()).toBe(true)
-  put(store, "/last", VALUE)
+  expect(store.unlink(ROOT_INO, "/saved")).toBe(0)
   expect(tab.losses.left()).toBe(false)
   expect(tab.note()).toBe(". What this tab had not saved yet is lost")
 })
