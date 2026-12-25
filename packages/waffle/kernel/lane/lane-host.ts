@@ -649,7 +649,7 @@ export class LaneHost extends Host {
       kernel.finishJob(slot)
       p.argv = argv
       p.environ = environ
-      p.next = this.programOf(job.module)
+      p.next = this.programs.of(job.module)
       this.starting.push(p)
       found = true
     }
