@@ -101,9 +101,13 @@ realm and can take it. So a page has to expect this:
 
 - **Any message can come, at any time.** Check each one. `pid` and `parentPid` come from the kernel. A
   process ID in a message can be a lie.
-- **A program can send without end.** Nothing limits or counts what waits for the page, and in Safari a
-  flood can end the tab. Count what comes, and when it is too much, call `program.kill()`. It ends the
-  program in the same step. The `kill()` of a command waits behind all that the program has sent.
+- **A program can send without end.** Nothing limits or counts what waits for the page. Count what comes,
+  and when it is too much, call `program.kill()`. It ends the program in the same step, while the `kill()`
+  of a command waits behind all that the program has sent.
+- **In WebKit, and so in Safari, `program.kill()` can come too late.** When a program sent in an endless
+  loop there, the page heard no message and ran no timer, and after half a minute the tab was out of memory.
+  Nothing in the page can prevent that. A script that fills its own memory can end the tab as well, so this
+  is no reason to trust a program without a port more.
 - **Memory that two programs share is outside the kernel.** No signal, limit or file permission applies
   there. Join a program only with its own child, and never the programs of two users.
 - **A program can be killed while it writes.** The memory is then half written, and a lock in it stays
@@ -115,6 +119,8 @@ realm and can take it. So a page has to expect this:
 How it works:
 
 - The adapter has the other end as `lane.port`. Without `connect` that is `undefined`.
+- An adapter that sends something for its scripts should stop after so many messages, until the page has
+  answered. A script that means no harm can also be faster than the page.
 - `connect` is called once for each program that starts with the adapter, before its first instruction.
   When a process goes on as another program with `exec`, it is called again with the same `pid`, after the
   `ended` of the first one.
@@ -123,7 +129,9 @@ How it works:
 - `ended` is aborted when the Worker of the program is gone: after its exit, after a signal and after
   `runtime.dispose()`. In Chromium a script that computes can go on for two seconds after its process is
   over, and `ended` waits for that.
-- `kill()` ends the process as `SIGKILL` does. Its parent and its children go on.
+- `kill()` ends the process as `SIGKILL` does. Its parent and its children go on. So a command of the page
+  that still has such children stays open, as described under
+  [When the first process ends](run-an-installed-command.md#when-the-first-process-ends).
 - When `connect` throws, the start fails as when the module can't be loaded.
 - A program waits for its port, so a page that is busy delays the start. A signal ends the program
   meanwhile too. Once `runtime.dispose()` is called, `connect` is not called any more.

@@ -35,8 +35,8 @@ const COUNTS = `return new Promise(() => {
 })`
 /** Asks nobody whether the page can keep up. Not without end, because Safari could take all memory before the page hears of the first. */
 const FLOODS = "for (let i = 0; i < 1e5; i++) os.port.postMessage(1); for (;;);"
-/** Waits for the output of a child that has none. The child stays, so it must not have what the page waits for. */
-const READS = `const { pid, fd } = os.start("exec sleep 1000 2> /dev/null")
+/** Waits for the output of a child that has none. The child outlives it. */
+const READS = `const { pid, fd } = os.start("exec sleep 1000")
 os.port.postMessage(0)
 os.finish(pid, fd)`
 /** Starts a program when the page says so, and lets it be. */
@@ -222,7 +222,8 @@ const shareCases: readonly PageCase[] = [
           program.port.onmessage = () => program.kill()
         },
       })
-      const { out } = await place.sh(`js -e '${READS}'; echo $?`)
+      // The child stays in the command's tree, so the command ends with the shell.
+      const { out } = await place.sh(`js -e '${READS}'; echo $?`, { onLeaderExit: "stop" })
       await endOfAll(programs)
       return out
     },
