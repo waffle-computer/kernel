@@ -19,7 +19,7 @@ const TOOL = "/bin/tool"
 const [FIRST, SECOND, THIRD] = [1, 2, 3]
 /** Longer than a message needs. */
 const SETTLE_MS = 5
-const REFUSED = { kind: "start-failed", error: "ENOEXEC" }
+const REFUSED = { kind: "start-failed", error: "EIO" }
 
 /** A page with two adapters. */
 function open(...paths: string[]): World {
