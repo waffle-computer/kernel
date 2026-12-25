@@ -26,6 +26,7 @@ import {
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import { FILE_ACCESS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { DentryField as D } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA, ROOM } from "../../../kernel/core/area.ts"
@@ -55,6 +56,7 @@ import {
   P,
   PIPE_BASE,
   type Question,
+  Ready,
   Signal,
   type Task,
 } from "../core.ts"
@@ -77,8 +79,8 @@ const NOTED = -0x7777
 const [SECRET, OWN] = [0x53, 0x11]
 const SECRETS = [SECRET, 0xa7, 0xc6]
 /** Where a program has its things in the window. */
-const [LIST, OUT, STAT, PATH, SECOND, MASK, TIME, INFO, BUFFER] = [
-  1024, 1536, 2048, 4096, 8192, 10240, 10304, 10368, 16384,
+const [LIST, OUT, STAT, PATH, SECOND, MASK, TIME, INFO, EVENT, BUFFER] = [
+  1024, 1536, 2048, 4096, 8192, 10240, 10304, 10368, 10432, 16384,
 ]
 /** What the pointers of a call are: all in the window, across its end, and far outside, with the highest bit and without it. */
 const PLACES: readonly ((index: number) => number)[] = [
@@ -897,6 +899,46 @@ const cases: Cases = {
     f.equal("how often the handler ran", ran, 1)
     await first.mask(MaskChange.Block, 0n, OUT)
     f.equal("the mask afterwards", first.view.getBigUint64(OUT, true), bit(Signal.HUP))
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+  },
+  async "epoll waits with another mask, for an event, a signal or so long"(f) {
+    const { lanes, first, disturb } = two()
+    const [COUNT, NAMED] = [8, 0x1234_5678_9abcn]
+    const event = first.now(PROC, "eventfd", 0, 0)
+    const epoll = first.now(PROC, "epoll_create1", 0)
+    first.view.setUint32(EVENT, Ready.In, true)
+    first.view.setBigUint64(EVENT + 8, NAMED, true)
+    f.equal("epoll_ctl", first.now(PROC, "epoll_ctl", epoll, Ctl.ADD, event, EVENT), 0)
+    const other = lanes.child()
+    let ran = 0
+    first.handle(Signal.HUP, () => void ran++)
+    await first.mask(MaskChange.Block, bit(Signal.HUP))
+    const wait = (ns: bigint): number | Promise<number> => {
+      first.view.setBigUint64(MASK, 0n, true)
+      return first.call(PROC, "epoll_pwait", epoll, BUFFER, 2, ns, MASK, OUT)
+    }
+    const isOver = async (what: string, answer: number, events: number): Promise<void> => {
+      if (answer === 0) f.equal(`${what}: events`, first.out, events)
+      await first.mask(MaskChange.Block, 0n, OUT)
+      f.equal(`${what}: the mask`, first.view.getBigUint64(OUT, true), bit(Signal.HUP))
+    }
+    const heard = wait(-1n)
+    disturb()
+    await lanes.settle()
+    f.equal("the event", await other.write(event, Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0)), 0)
+    f.equal("it hears that", await lanes.through(heard), 0)
+    f.equal("what", first.view.getUint32(BUFFER, true), Ready.In)
+    f.equal("the program's own word", first.view.getBigUint64(BUFFER + 8, true), NAMED)
+    await isOver("it hears that", 0, 1)
+    f.equal("read", await first.read(event, COUNT), 0)
+    f.equal("so long", await lanes.through(wait(1_000_000n)), 0)
+    await isOver("so long", 0, 0)
+    const cut = wait(-1n)
+    await lanes.settle()
+    void other.kill(first.pid, Signal.HUP)
+    f.equal("a signal", await lanes.through(cut), -EINTR)
+    f.equal("how often the handler ran", ran, 1)
+    await isOver("a signal", -EINTR, 0)
     f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
   async "waitid tells which child has ended"(f) {
