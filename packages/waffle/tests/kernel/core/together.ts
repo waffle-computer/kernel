@@ -916,11 +916,13 @@ export const habitsOf = (seed: number): Habits => ({
   isDurable: false,
 })
 type Pieces = readonly (readonly [at: number, length: number])[]
+/** Only the first piece can be outside. With another one Rust moves nothing, and TypeScript what is before it. */
 function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
   let at = BUFFER + dice.below(9)
-  return lengths.map((wanted) => {
+  return lengths.map((wanted, index) => {
     const length = Math.min(wanted, GUEST_PAGES * PAGE - at)
-    const piece = [dice.rarely(80) ? GUEST_PAGES * PAGE - 3 : at, length] as const
+    const isOutside = dice.rarely(80) && index === 0
+    const piece = [isOutside ? GUEST_PAGES * PAGE - 3 : at, length] as const
     at = Math.min(at + length + dice.below(5), GUEST_PAGES * PAGE)
     return piece
   })

@@ -327,7 +327,7 @@ export function maskIn(
   if (first === SLOW) return five.mask(how, set, old)
   const isGone = calls.gone(seat.proc)
   if (kernel.core) return isGone && first === 0 && set !== 0 ? HAS_LEFT : first
-  if (isGone || kernel.deliverable(seat.proc.slot))
+  if (first === 0 && (isGone || kernel.deliverable(seat.proc.slot)))
     throw new Error("the quick answer was not all there was to do")
   return first
 }
