@@ -14,6 +14,7 @@ import {
   SIZES,
   SparseFile,
 } from "../full-device.ts"
+import type { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted } from "../mounted.ts"
 
 const EMPTIED = { name: "tmp", mode: 0o1777, owner: USER }
@@ -25,7 +26,7 @@ const FOR_LOG = 16
 /** The log clears the block behind a commit. */
 const CLEARED = 1
 
-const open = (file: SparseFile): Mounted => mounted(file, SIZES, EMPTIED)
+const open = (file: MemoryFile): Mounted => mounted(file, SIZES, EMPTIED)
 /** A tab that has saved so many files of half a MiB in `/tmp`, and one elsewhere. */
 function withOld(file: SparseFile, count = OLD): Mounted {
   const mount = open(file)
@@ -136,6 +137,21 @@ test("and not at all when there is nothing that could make room", () => {
   expect(put(store, "/large", 5, LARGE)).toBe(0)
   expect(zerosWritten(file, () => expect(store.sync()).toBe(0))).toBe(CLEARED)
 })
+test("flushes that are made ahead of the first save write none of them, and the save still does", () => {
+  const file = new SparseFile()
+  withOld(file)
+  const { store, disk } = open(file)
+  while (disk.step());
+  let flushes = 0
+  const early = zerosWritten(file, () => {
+    for (; disk.isUnsettled; flushes++) disk.flushAhead()
+  })
+  expect(flushes).toBeGreaterThan(0)
+  expect(early).toBe(0)
+  expect(put(store, "/large", 5, LARGE)).toBe(0)
+  const zeros = zerosWritten(file, () => expect(store.sync()).toBe(0))
+  expect(zeros).toBe(LARGE + LOG_FIRST - CLEARED)
+})
 test("the last save does not ask, because a page waits for it", () => {
   const file = new SparseFile()
   withOld(file)
@@ -200,7 +216,8 @@ function neededBy(file: SparseFile, { disk }: Mounted): Map<number, Uint8Array> 
   return needed
 }
 
-test.each([1, 2, 3, 4, 5, 6, 7, LOG_FIRST, 100, LARGE - 1, LARGE + LOG_FIRST - 1])(
+// The log needs one for the commit that takes the old files away, and one for the save.
+test.each([2, 3, LOG_FIRST - 1, LOG_FIRST, 100, LARGE - 1, LARGE + LOG_FIRST - 1])(
   "old files make room for a save also when the zeros take the last %d blocks of the device",
   (room) => {
     const file = new FillingFile()

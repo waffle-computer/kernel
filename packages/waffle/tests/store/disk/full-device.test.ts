@@ -260,6 +260,21 @@ test(
 )
 
 test(
+  "nor by a tab whose first sync has nothing to save",
+  () => {
+    const file = new SparseFile()
+    const first = mounted(file, SIZES)
+    expect(put(first.store, "/a", 1, 1) || first.store.sync()).toBe(0)
+    setAside(first.disk)
+    const { store, disk } = mounted(file, SIZES)
+    expect(store.sync()).toBe(0)
+    expect(put(store, "/a", 2, 1) || store.sync()).toBe(0)
+    expect(disk.lacksAside).toBe(false)
+  },
+  HANG_MS,
+)
+
+test(
   "a volume that grows does not write everything twice",
   () => {
     const file = new SparseFile()

@@ -213,7 +213,6 @@ export class SharedDisk {
     if (!this.claim()) return false
     if (this.hasTakenOver) return true
     if (!this.flushUntil(() => this.root.isNewestSafe)) return false
-    this.aside.look()
     this.hasTakenOver = !this.volume.hasGap || this.startOver()
     return this.hasTakenOver
   }
@@ -437,7 +436,7 @@ export class SharedDisk {
   private secure(blocks: number): boolean {
     if (this.space.isSecure(blocks)) return true
     try {
-      if (!this.space.isDeviceFull) this.log.secure(LOG_FIRST)
+      this.log.secure(LOG_FIRST)
     } catch (error) {
       if (!(error instanceof NotWritten)) throw error
     }
@@ -599,6 +598,8 @@ export class SharedDisk {
     const mustStay = volume.hasGap && root.isNewestInUse
     if (!this.flushUntil(() => (mustStay ? root.isNewestSafe : root.isReady))) return false
     const { isSettled } = root
+    // Every owner who writes comes by here once, and nothing of theirs has taken any room yet.
+    this.aside.look()
     this.root.claim(this.savedGroup)
     this.isOurs = true
     if (!volume.hasGap && isSettled) this.hasTakenOver = true
