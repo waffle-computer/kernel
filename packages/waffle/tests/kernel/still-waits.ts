@@ -1,4 +1,4 @@
-import type { Note, Seat } from "../../kernel/abi/placement.ts"
+import { endLeft, type Note, type Seat } from "../../kernel/abi/placement.ts"
 import type { Task } from "./core.ts"
 
 /**
@@ -14,4 +14,9 @@ export class StillWaits extends Error {
   over(): void {
     this.seat.notes.push(...this.notes)
   }
+}
+/** While the call of this seat waits, a signal handler runs and jumps out of it, as with `siglongjmp`. The program goes on. */
+export function jumpOut(seat: Seat<Task>): void {
+  for (const note of seat.notes) note.putAside()
+  endLeft(seat)
 }

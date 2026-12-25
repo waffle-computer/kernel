@@ -1,11 +1,11 @@
 /** A program without code. What it passes to the kernel is put into its memory, and its imports are called one by one. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { causeOf, endLeft, parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { type ChildStart, P, type RustCore, Task } from "../core.ts"
-import { StillWaits } from "../still-waits.ts"
+import { jumpOut, StillWaits } from "../still-waits.ts"
 import { OTHER, type World } from "../world.ts"
 
 /** How a call ended that did not return. */
@@ -130,13 +130,13 @@ export class Program {
       throw error
     }
   }
-  /** Whoever makes another call sleeps no more, so an exception has ended the one in which they waited. */
+  /** Whoever makes another call sleeps no more, so a handler has jumped out of the one in which they waited. */
   goOn(): void {
     const place = this.asleep.get(this.task)
     if (!place) return
     this.asleep.delete(this.task)
     place.seat.proc = this.task
-    this.cutOff(place)
+    jumpOut(place.seat)
   }
   /** What breaks off a call in Rust reaches its caller as a trap. */
   private withCause(place: Place, call: () => number): number {
@@ -290,6 +290,7 @@ export class Program {
   }
   /** Nothing of a call that did not return is there for the next one. */
   private cutOff({ seat }: Place): void {
-    endLeft(seat)
+    clearSeat(seat)
+    for (const note of seat.notes) note.forget()
   }
 }
