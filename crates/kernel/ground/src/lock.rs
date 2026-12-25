@@ -371,7 +371,7 @@ impl<'held> Locked<'held> {
     /// The same for whoever watches which servers there are.
     #[inline(always)]
     pub fn wake_listeners(self) {
-        self.wake_beside(beside::LISTENERS);
+        self.wake_beside(beside::SERVERS);
     }
     #[inline(always)]
     fn wake_beside(self, who: u32) {
@@ -397,7 +397,7 @@ pub fn bit_of(slot: Slot) -> u32 {
 mod beside {
     pub const SYSTEM: u32 = 1;
     pub const SCREEN: u32 = 2;
-    pub const LISTENERS: u32 = 4;
+    pub const SERVERS: u32 = 4;
 }
 /// The lock is free, and whoever a change was going to wake is woken.
 #[inline(always)]
@@ -457,7 +457,7 @@ fn wake_beside(waiting: &Own<u32>) {
     if waiting.get() & beside::SCREEN != 0 {
         global::screen_wake().wake();
     }
-    if waiting.get() & beside::LISTENERS != 0 {
+    if waiting.get() & beside::SERVERS != 0 {
         Network::listeners().wake();
     }
     waiting.put(0);
