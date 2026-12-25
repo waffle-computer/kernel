@@ -1,0 +1,203 @@
+//! All that the page learns about a file in one look, by its path or as an open one. It decides by that what to do. The call that then
+//! changes something looks whether all is still so, see `rooted.rs`, and says `EAGAIN` when it isn't. So nothing has to stay as it is
+//! between the two, and the page never holds the lock while JavaScript thinks.
+//!
+//! Everything is of one moment. That is why it is one call: with two, the file could be another one by the second. `stat` says less,
+//! because every program waits for it.
+//!
+//! No program can make these calls. See `kernel/core/facts.ts` for where all of it is.
+use crate::attributes::node_behind;
+use crate::calls::{Behind, Caller, begin, can_be_path};
+use crate::path::{Who, charge_links, count_links_anew, lay_out_link, size_of_link};
+use crate::rights::{expect, expect_open, is_planted};
+use crate::rooted::{End, Path};
+use crate::stat::{is_terminal, read_row};
+use crate::whole_path::{TextBytes, say_path};
+use abi::layout::{Errno, FactsText, FileType, facts_have, mode_flag, store};
+use abi::{Answer, Numbered, Refusal};
+use ground::Cut;
+use ground::ids::{EntryId, InodeId, Node};
+use ground::lock::{self, Quiet};
+use ground::packed::Packed;
+use ground::tables::area::{Area, Side};
+use ground::tables::store::head;
+use ground::text::Text;
+
+/// About what is at a path. It is on the stage, and begins at the directory that the page says beside the call. `path_how` says how to
+/// follow it. When only the last name is missing, all but the file is told. `ENOENT` with `SHORT` tells of an earlier one.
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_of(caller: u32, bytes: u32, wants: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let told = lock::with(&mut outside, me.worker, |locked| {
+        at_path(locked.quiet(), caller, bytes, wants).unpack()
+    });
+    charge_links(&outside, me.area());
+    told.into()
+}
+/// About an open file. It has no name here, and the page acts as root there.
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_of_open(caller: u32, fd: i32, wants: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let told = lock::with(&mut outside, me.worker, |locked| {
+        behind(locked.quiet(), caller, fd, wants).unpack()
+    });
+    charge_links(&outside, me.area());
+    told.into()
+}
+
+#[inline(never)]
+fn at_path(quiet: Quiet, caller: u32, bytes: u32, wants: u32) -> Packed<Result<(), Refusal>> {
+    let me = Caller::of(caller);
+    let area = me.area();
+    area.facts().have().put(0);
+    count_links_anew(area);
+    let told = look(area, bytes).and_then(|end| {
+        tell_name(area, end);
+        tell(quiet, me, end.found, Some(end.directory), end.who, wants)?;
+        if end.is_short {
+            return Err(Errno::ENOENT.into());
+        }
+        Ok(())
+    });
+    Packed::new(told)
+}
+#[inline(always)]
+fn look(area: &'static Area, bytes: u32) -> Result<End, Refusal> {
+    if bytes > 0 {
+        can_be_path(bytes)?;
+    }
+    let asked = area.asked().at(0);
+    let end = Path::seen(area, asked, bytes)?;
+    expect(asked, end.found)?;
+    Ok(end)
+}
+#[inline(never)]
+fn behind(quiet: Quiet, caller: u32, fd: i32, wants: u32) -> Packed<Result<(), Refusal>> {
+    let me = Caller::of(caller);
+    let told = opened(me, fd).and_then(|inode| {
+        let facts = me.area().facts();
+        facts.have().put(0);
+        facts.name_bytes().put(0);
+        facts.kept_by().put(0);
+        tell(quiet, me, Some(inode), None, Who::ROOT, wants)
+    });
+    Packed::new(told)
+}
+#[inline(always)]
+fn opened(me: Caller, fd: i32) -> Result<InodeId, Refusal> {
+    let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+    // Everything else has no row that could be told of, as what is in `/proc`.
+    let Behind::Store = Behind::of(file.kind().get()) else {
+        return Err(Errno::EXDEV.into());
+    };
+    let Node::Stored(inode) = node_behind(file)? else {
+        return Err(Errno::EXDEV.into());
+    };
+    expect_open(me, inode)?;
+    Ok(inode)
+}
+
+/// Where the path has ended. The name is copied before the text goes to where the path is.
+#[inline(always)]
+fn tell_name(area: &Area, end: End) {
+    let End {
+        directory,
+        name,
+        is_own_name,
+        has_slash,
+        is_short,
+        ..
+    } = end;
+    let facts = area.facts();
+    let bytes = name.len().min(store::LONGEST_NAME as u32);
+    facts.name().part(0, bytes).take(name.part(0, bytes));
+    facts.name_bytes().put(bytes);
+    let at = name.place() - area.path(Side::First).place();
+    facts.name_at().put(if is_own_name { at } else { 0 });
+    let kept_by = end.may_change_name().err();
+    facts.kept_by().put(kept_by.map_or(0, Numbered::number));
+    let comes = directory.row().mode().get().has(mode_flag::NAMES_COME);
+    let bit = |holds: bool, bit: u32| if holds { bit } else { 0 };
+    facts.have().put(
+        bit(is_own_name, facts_have::OWN_NAME)
+            | bit(has_slash, facts_have::SLASH)
+            | bit(is_short, facts_have::SHORT)
+            | bit(comes, facts_have::NAMES_COME),
+    );
+}
+/// The file, if there is one, and the text that the page wants. An open file was found in no directory.
+#[inline(always)]
+fn tell(
+    quiet: Quiet,
+    me: Caller,
+    found: Option<InodeId>,
+    directory: Option<InodeId>,
+    who: Who,
+    wants: u32,
+) -> Result<(), Refusal> {
+    let area = me.area();
+    let facts = area.facts();
+    facts.moved().put(head().moved().get());
+    facts.directory().put(directory);
+    facts.parent().put(directory.map_or(0, number_of));
+    facts.user().put(who.uid);
+    facts.owner().put(who.uid);
+    facts.inode().put(found);
+    facts.text_bytes().put(0);
+    if let Some(inode) = found {
+        tell_file(area, inode)?;
+        if directory.is_some_and(|directory| is_planted(directory, inode)) {
+            facts.owner().put(Who::PROGRAMS.uid);
+        }
+    }
+    if wants == FactsText::Path as u32 {
+        let is_directory = |inode: &InodeId| inode.row().mode().get().is(FileType::Dir);
+        let text = Text::begin(me.worker);
+        // What an open file is called now, a link in `/proc/self/fd` says.
+        let of = found.filter(is_directory).or(directory);
+        say_path(quiet, text, Node::Stored(of.ok_or(Errno::ENOTDIR)?))?;
+        facts.text_bytes().put(TextBytes::of(text)?.0);
+        return Ok(());
+    }
+    let is_link = |inode: &InodeId| inode.row().mode().get().is(FileType::Link);
+    if let Some(link) = found.filter(is_link)
+        && let Some(bytes) = size_of_link(link)
+    {
+        lay_out_link(area, Side::First, link, bytes);
+        facts.text_bytes().put(bytes);
+    }
+    Ok(())
+}
+#[inline(always)]
+fn tell_file(area: &Area, inode: InodeId) -> Result<(), Refusal> {
+    let (row, facts) = (inode.row(), area.facts());
+    // Nobody changes it now, so it can always be read.
+    if is_terminal(row) || !read_row(area, facts.found(), inode, row.seq().get()) {
+        return Err(Refusal::NotHere);
+    }
+    let mode = row.mode().get();
+    let is_directory = mode.is(FileType::Dir);
+    facts.volume().put(row.volume().get());
+    // Those words of a directory say something else.
+    facts.contents().put(if is_directory {
+        0
+    } else {
+        row.contents().get()
+    });
+    let mut have = facts.have().get();
+    if mode.has(mode_flag::OF_IMAGE) {
+        have |= facts_have::OF_IMAGE;
+    }
+    let source = row.source().get().filter(|_| mode.is(FileType::File));
+    if let Some(source) = source.map(EntryId::piece) {
+        let words = facts.source();
+        words.take(source.bytes().part(0, words.len()));
+        have |= facts_have::SOURCE;
+    }
+    facts.have().put(have);
+    Ok(())
+}
+#[inline(always)]
+fn number_of(inode: InodeId) -> i32 {
+    inode.row().file().get() & !store::ON_DISK
+}

@@ -415,6 +415,8 @@ const STOPPED_BY: Readonly<Record<string, string>> = {
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   getcwd: "it only looks",
+  facts_of: "it only looks",
+  facts_of_open: "it only looks",
   version: "a number of the build",
   staged: "an address",
   put: "bytes for the stage, which is the Worker's own",

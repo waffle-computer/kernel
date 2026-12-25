@@ -45,6 +45,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["long-writes", Core.RUST],
   ["rooted", Core.CHECKED],
   ["rooted", Core.RUST],
+  ["facts", Core.CHECKED],
+  ["facts", Core.RUST],
   ["page-contents", Core.CHECKED],
   ["page-contents", Core.RUST],
   ["rights", Core.CHECKED],

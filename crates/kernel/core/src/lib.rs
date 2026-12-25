@@ -21,6 +21,7 @@ mod entries;
 mod epoll;
 mod events;
 mod exec;
+mod facts;
 mod fifos;
 mod files;
 mod first;

@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -1620363818;
+pub const VERSION: i32 = -1374327061;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1721,6 +1721,7 @@ pub mod path_how {
     pub const AS_USER: u32 = 32;
     pub const KEEPS_NAME: u32 = 64;
     pub const IS_NEW: u32 = 128;
+    pub const TAKES_NAME: u32 = 256;
 }
 crate::numbered! { Making
     Directory = 1,
@@ -1860,4 +1861,35 @@ pub mod program {
     pub const IS_ELSEWHERE: u32 = 32;
     pub const SOURCE: u32 = 40;
     pub const WORDS: u32 = 72;
+}
+pub mod facts {
+    pub const FOUND: u32 = 0;
+    pub const CONTENTS: u32 = 56;
+    pub const VOLUME: u32 = 64;
+    pub const ROW: u32 = 68;
+    pub const HAVE: u32 = 72;
+    pub const DIRECTORY: u32 = 76;
+    pub const PARENT: u32 = 80;
+    pub const USER: u32 = 84;
+    pub const OWNER: u32 = 88;
+    pub const KEPT_BY: u32 = 92;
+    pub const MOVED: u32 = 96;
+    pub const NAME_BYTES: u32 = 100;
+    pub const NAME_AT: u32 = 104;
+    pub const TEXT_BYTES: u32 = 108;
+    pub const SOURCE: u32 = 112;
+    pub const NAME: u32 = 144;
+    pub const WORDS: u32 = 400;
+}
+pub mod facts_have {
+    pub const OF_IMAGE: u32 = 1;
+    pub const SOURCE: u32 = 2;
+    pub const SLASH: u32 = 4;
+    pub const OWN_NAME: u32 = 8;
+    pub const SHORT: u32 = 16;
+    pub const NAMES_COME: u32 = 32;
+}
+crate::numbered! { FactsText
+    Link = 0,
+    Path = 1,
 }
