@@ -196,6 +196,14 @@ test("what a tab has typed arrives whole when it is hidden at once, and then it 
   await until(() => all.channels.openChannels(b) === 1, "b lets go")
   expect(terminal.typed).toBe("abc")
 })
+test("a tab without keys on their way lets go of its channel as soon as it is hidden", async () => {
+  const all = site()
+  const { b } = await twoTabs(all)
+  await quiet()
+  expect(all.channels.openChannels(b)).toBe(2)
+  b.hide()
+  expect(all.channels.openChannels(b)).toBe(1)
+})
 test("a paste into a terminal that is full goes on without a gap after its tab was hidden", async () => {
   const { b, terminal } = await twoTabs(site())
   terminal.open(KEYS)
@@ -227,6 +235,10 @@ test("a hidden tab whose keys still wait types no more, asks for no output and g
   b.hide()
   only(b).resize(90, 20)
   expect(only(b).write(bytesOf("x"))).toBe(0)
+  let hasRoom = false
+  const room = only(b)
+    .writable()
+    .then(() => (hasRoom = true))
   // One that comes while it is hidden is no different.
   const second = new PlayedTerminal()
   grant(a, true, shared, shareTerminal(second))
@@ -240,8 +252,9 @@ test("a hidden tab whose keys still wait types no more, asks for no output and g
   }
   // It had asked for the first before.
   expect([output.screen, other.text, late.write(bytesOf("y"))]).toEqual(["one\n", "", 0])
-  expect(terminal.sizes).toEqual(["80x24"])
+  expect([terminal.sizes, hasRoom]).toEqual([["80x24"], false])
   b.show()
+  await room
   await Promise.all([output.sees("two\n"), other.isShown()])
   await until(() => terminal.sizes.length === 2, "the new size")
   expect([terminal.sizes[1], late.write(bytesOf("y")), b.views]).toEqual(["90x20", 1, 1])
