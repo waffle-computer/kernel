@@ -9,7 +9,7 @@
 use crate::attributes::node_behind;
 use crate::calls::{Behind, Caller, begin, can_be_path};
 use crate::path::{Who, charge_links, count_links_anew, lay_out_link, size_of_link};
-use crate::rights::{expect, expect_open, is_planted};
+use crate::rights::{expect, expect_open};
 use crate::rooted::{End, Path};
 use crate::stat::{is_terminal, read_row};
 use crate::whole_path::{TextBytes, say_path};
@@ -53,8 +53,20 @@ fn at_path(quiet: Quiet, caller: u32, bytes: u32, wants: u32) -> Packed<Result<(
     count_links_anew(area);
     let told = look(area, bytes).and_then(|end| {
         tell_name(area, end);
-        tell(quiet, me, end.found, Some(end.directory), end.who, wants)?;
+        let owner = end.owner(area.asked().at(0));
+        tell(
+            quiet,
+            me,
+            end.found,
+            Some(end.directory),
+            end.who,
+            owner,
+            wants,
+        )?;
         if end.is_short {
+            // Now all of it is told. After another `ENOENT` nothing is.
+            let have = area.facts().have();
+            have.put(have.get() | facts_have::SHORT);
             return Err(Errno::ENOENT.into());
         }
         Ok(())
@@ -74,12 +86,12 @@ fn look(area: &'static Area, bytes: u32) -> Result<End, Refusal> {
 #[inline(never)]
 fn behind(quiet: Quiet, caller: u32, fd: i32, wants: u32) -> Packed<Result<(), Refusal>> {
     let me = Caller::of(caller);
+    let facts = me.area().facts();
+    facts.have().put(0);
     let told = opened(me, fd).and_then(|inode| {
-        let facts = me.area().facts();
-        facts.have().put(0);
         facts.name_bytes().put(0);
         facts.kept_by().put(0);
-        tell(quiet, me, Some(inode), None, Who::ROOT, wants)
+        tell(quiet, me, Some(inode), None, Who::ROOT, Who::ROOT, wants)
     });
     Packed::new(told)
 }
@@ -105,7 +117,6 @@ fn tell_name(area: &Area, end: End) {
         name,
         is_own_name,
         has_slash,
-        is_short,
         ..
     } = end;
     let facts = area.facts();
@@ -121,7 +132,6 @@ fn tell_name(area: &Area, end: End) {
     facts.have().put(
         bit(is_own_name, facts_have::OWN_NAME)
             | bit(has_slash, facts_have::SLASH)
-            | bit(is_short, facts_have::SHORT)
             | bit(comes, facts_have::NAMES_COME),
     );
 }
@@ -133,6 +143,7 @@ fn tell(
     found: Option<InodeId>,
     directory: Option<InodeId>,
     who: Who,
+    owner: Who,
     wants: u32,
 ) -> Result<(), Refusal> {
     let area = me.area();
@@ -141,14 +152,11 @@ fn tell(
     facts.directory().put(directory);
     facts.parent().put(directory.map_or(0, number_of));
     facts.user().put(who.uid);
-    facts.owner().put(who.uid);
+    facts.owner().put(owner.uid);
     facts.inode().put(found);
     facts.text_bytes().put(0);
     if let Some(inode) = found {
         tell_file(area, inode)?;
-        if directory.is_some_and(|directory| is_planted(directory, inode)) {
-            facts.owner().put(Who::PROGRAMS.uid);
-        }
     }
     if wants == FactsText::Path as u32 {
         let is_directory = |inode: &InodeId| inode.row().mode().get().is(FileType::Dir);

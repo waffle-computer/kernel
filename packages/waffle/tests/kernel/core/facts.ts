@@ -11,6 +11,7 @@ import { FactsText } from "../../../kernel/core/facts.ts"
 import { type AskedPath, PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import { ActsAs, Answer, PathHow } from "../../../kernel/core/shared-numbers.ts"
 import { ModeFlag } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Rights } from "../../../kernel/page/own/files/rights.ts"
 import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/walk.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -32,6 +33,7 @@ import { Dice } from "./dice.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
+import { bare } from "../../../kernel/page/own/files/paths.ts"
 import { grow, type Growth, pathBy, TOP } from "./grown-tree.ts"
 import { OwnPage } from "./own-page.ts"
 import { howOf, mountIn, startAt } from "./rooted-starts.ts"
@@ -68,6 +70,7 @@ const lineOf = (told: Told): string =>
 
 class Looks extends OwnPage {
   private readonly walk = new Walk(this.files)
+  private readonly rights = new Rights(this.files)
 
   inRust({ start, path, end, wants }: Asking, more: Partial<AskedPath> = {}): Told {
     const moved = this.files.w[Head.MOVED]!
@@ -94,6 +97,28 @@ class Looks extends OwnPage {
       { acts: ActsAs.Itself, ...asked },
     )
     return answer === 0 ? told : undefined
+  }
+
+  /** As the page's own files are looked at, where it is root only at the place that the path says word for word. */
+  wordForWord(path: string, end: End): Told {
+    const how = end === End.FILE ? PathHow.FOLLOWED : 0
+    return this.inRust(this.everywhere(path, end), { rooted: { how, parent: 0, moved: 0 } })
+  }
+  /** For whom `rights.ts` acts there: at the name, and for the file. */
+  usersAt(path: string, end: End): readonly [user: number, owner: number] {
+    const { files, rights } = this
+    files.begin()
+    try {
+      files.actFor(0, 0)
+      const own = newStat()
+      const isLed =
+        end === End.FILE &&
+        files.stat(ROOT_INO, bare(path), false, own) === 0 &&
+        own.type === FileType.LINK
+      return [isLed ? USER : rights.at([path]), rights.toChange(path)]
+    } finally {
+      files.abort(0)
+    }
   }
 
   /** The same from the store and the walk in TypeScript, all in one hold. */
@@ -249,7 +274,17 @@ function compare(
     const what = `${path} from ${files.pathOf(top.row)}, ${links}, ${end}, ${start.user}, ${wants}`
     const told = same(f, looks, what, { start, path, end, wants })
     for (const kind of kindsOf(told)) count(kind)
+    const strict = sameUsers(f, looks, `${TOP}/${path}`, end)
+    if (strict) count(`word for word: ${strict}`)
   }
+}
+/** Without `IS_ROOTED` a path means what it means in `rights.ts`. */
+function sameUsers(f: Findings, looks: Looks, path: string, end: End): string | undefined {
+  const told = looks.wordForWord(path, end)
+  if (typeof told !== "object") return undefined
+  const [got, want] = [`${told.user} ${told.owner}`, looks.usersAt(path, end).join(" ")]
+  f.equal(`${path}, ${end}: the users`, got, want)
+  return want
 }
 const KINDS: Readonly<Record<string, (told: Facts) => boolean>> = {
   "a file": ({ stat }) => stat !== undefined,
@@ -261,6 +296,8 @@ const KINDS: Readonly<Record<string, (told: Facts) => boolean>> = {
   "the name can't be changed": ({ mayChangeName }) => mayChangeName !== 0,
   "a text": ({ text }) => text !== "",
 }
+/** Root, root but not for the file, and a program. */
+const USERS_TOLD = ["0 0", `0 ${USER}`, `${USER} ${USER}`]
 const ERRNOS = [Errno.LOOP, Errno.ACCES, StoreErrno.XDEV, Errno.NOTDIR, Errno.BUSY]
 function kindsOf(told: Facts | number): readonly string[] {
   if (typeof told === "number") return [`errno ${-told}`]
@@ -287,7 +324,10 @@ const cases: Cases = {
     }
     const counts = Array.from(said, ([what, times]) => `${what} ${times}`).toSorted()
     console.log(`   ${counts.join(", ")}`)
-    const often = Object.keys(KINDS).concat(ERRNOS.map((errno) => `errno ${errno}`))
+    const often = Object.keys(KINDS).concat(
+      ERRNOS.map((errno) => `errno ${errno}`),
+      USERS_TOLD.map((users) => `word for word: ${users}`),
+    )
     for (const what of often) f.isTrue(`hardly ever: ${what}`, (said.get(what) ?? 0) >= SELDOM)
   },
   "every kind of file is told"(f) {
@@ -327,6 +367,31 @@ const cases: Cases = {
     f.isTrue("what stands for it", typeof tool === "object" && tool.stat?.aux === 1)
     f.isWhole(h)
   },
+  "without a rooted folder the page is root only where the path leads word for word"(f) {
+    const h = new Hand(false)
+    const looks = new Looks(h.world)
+    const { files } = looks
+    files.actFor(0, 0)
+    f.equal("a link of root", files.symlink("/etc", ROOT_INO, "/x"), 0)
+    files.link(ROOT_INO, "/etc/passwd", ROOT_INO, "/open/planted")
+    for (const [path, users] of Object.entries({
+      "/etc/passwd": "0 0",
+      "/etc/none": "0 0",
+      "/etc/../etc/./passwd": "0 0",
+      "/open/planted": `0 ${USER}`,
+      "/x": `0 ${USER}`,
+      "/x/passwd": `${USER} ${USER}`,
+      "/x/none": `${USER} ${USER}`,
+      "/x/..": `${USER} ${USER}`,
+      "/none/such": `${USER} ${USER}`,
+      "/home/u/file": "0 0",
+      "/": "0 0",
+    }))
+      for (const end of [End.ITSELF, End.NAME])
+        f.equal(`${path}, ${end}`, sameUsers(f, looks, path, end), users)
+    f.equal("behind it", sameUsers(f, looks, "/x", End.FILE), `${USER} ${USER}`)
+    f.isWhole(h)
+  },
   "a link's text and a path may be as long as they can be"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
@@ -351,6 +416,8 @@ const cases: Cases = {
     const deep = { row, ino: 0, links: Links.FOLLOWED, user: 0 }
     const asking = { start: deep, path: "", end: End.FILE, wants: FactsText.PATH }
     f.equal("a path that is too long", looks.inRust(asking), -StoreErrno.NAMETOOLONG)
+    const longer = looks.everywhere("x".repeat(AREA.LONGEST_PATH + 1))
+    f.equal("one that no call can take", looks.inRust(longer), -StoreErrno.NAMETOOLONG)
     same(f, looks, "without it", { ...asking, wants: FactsText.LINK })
     f.isWhole(h)
   },
@@ -399,11 +466,23 @@ const cases: Cases = {
     f.equal("a pipe", looks.open(slot, 0, FactsText.LINK), -StoreErrno.XDEV)
     f.isWhole(h)
   },
+  "nothing is told of an earlier path when an open file is another one"(f) {
+    const h = new Hand(false)
+    const looks = new Looks(h.world)
+    const { slot } = h.task
+    const fd = h.open("/etc/passwd")
+    const stat = looks.stat("/etc/passwd")
+    const asked = { expected: { ...stat, ino: stat.ino + 1 } }
+    const missed = looks.inRust(looks.everywhere("/none/such"))
+    f.isTrue("an earlier name is missing", typeof missed === "object" && missed.isShort)
+    f.equal("the open file", looks.open(slot, fd, FactsText.LINK, asked), -Errno.NOENT)
+    f.isWhole(h)
+  },
   "no path leads into /proc, and a removed directory has none"(f) {
     const h = new Hand(false)
     h.addProc()
     const looks = new Looks(h.world)
-    for (const path of ["/proc/uptime", "/proc/self/exe", "/proc/", "/proc/."])
+    for (const path of ["/proc/uptime", "/proc/self/exe", "/proc/", "/proc/.", "/proc/.."])
       for (const end of [End.FILE, End.ITSELF])
         f.equal(
           `${path}, ${end}`,
@@ -420,7 +499,9 @@ const cases: Cases = {
     const start = { row, ino, volume, links: Links.FOLLOWED, user: 0 }
     const asking = { start, path: "", end: End.FILE, wants: FactsText.PATH }
     f.equal("its path", looks.inRust(asking), -Errno.NOENT)
-    same(f, looks, "all else", { ...asking, wants: FactsText.LINK })
+    for (const path of ["", "x", "x/y"])
+      for (const wants of [FactsText.LINK, FactsText.PATH])
+        same(f, looks, `"${path}" in it, ${wants}`, { ...asking, path, wants })
     h.world.calls.close(h.task, fd)
     f.isWhole(h)
   },
