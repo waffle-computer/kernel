@@ -43,6 +43,11 @@ interface Client {
   /** The same, settled from now on. */
   readonly bind: () => FakeLocks
 }
+interface Standing {
+  readonly mustWait: () => boolean
+  readonly since: number
+  readonly until: number
+}
 interface Peer {
   readonly name: string
   readonly suspended: boolean
@@ -60,7 +65,7 @@ export interface Page<Exports = unknown> extends Client {
   /** One long task keeps it busy. Its Workers go on. */
   isBusy: boolean
   /** Set while it stands still, as a page does that is left: whether it still has to. */
-  standing: { readonly mustWait: () => boolean; readonly until: number } | undefined
+  standing: Standing | undefined
   /** Tells the page which of its requests for locks went when it was stopped. */
   tellDropped: (() => void) | undefined
 }
@@ -190,7 +195,8 @@ export class Browser {
       }
     }
     const standStill = (mustWait: () => boolean, limitMs: number): void => {
-      page.standing = { mustWait, until: this.world.now + limitMs * TICKS_PER_MS }
+      const since = this.world.now
+      page.standing = { mustWait, since, until: since + limitMs * TICKS_PER_MS }
       this.world.freeze(page.actor)
     }
     return {
@@ -248,11 +254,10 @@ export class Browser {
   async letStand(page: Page): Promise<number> {
     const { standing } = page
     if (!standing) return 0
-    const began = this.world.now
     while (standing.mustWait() && this.world.now < standing.until) await this.wait(page)
     page.standing = undefined
     if (!page.isStopped && !page.isBusy) this.world.thaw(page.actor)
-    return (this.world.now - began) / TICKS_PER_MS
+    return (this.world.now - standing.since) / TICKS_PER_MS
   }
   private wait(page: Page): Promise<void> {
     return new Promise((resolve) =>

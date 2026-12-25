@@ -43,7 +43,7 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
   [Known.OLD_TAB_HAS_NEW_FILE]: {
     engine: Engine.Chromium,
     tabs: [DESKTOP],
-    steps: [step(Act.CLEAR, 0, 2 * REST_MS, 2)],
+    steps: [step(Act.PUBLISH, 0, 18), step(Act.CLEAR, 0, 2 * REST_MS, 2)],
   },
 }
 
