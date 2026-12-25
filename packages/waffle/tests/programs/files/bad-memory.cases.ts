@@ -59,7 +59,8 @@ const cases: readonly ScriptCase[] = [
   {
     // The first one grows. Its instance, which can't shrink, is kept for the next.
     name: "the memory ends where the program says, also when it had more before",
-    script: "bad-memory leaves; bad-memory paths; bad-memory targets; bad-memory outputs; bad-memory results",
+    script:
+      "bad-memory leaves; bad-memory paths; bad-memory targets; bad-memory outputs; bad-memory results",
     out: lines("grown: 1") + PATHS + TARGETS + OUTPUTS + RESULTS,
     fails: { linux: "these are the imports of WebAssembly" },
   },

@@ -92,9 +92,9 @@ const marks = (pages: number, then: readonly number[] = []): Shape => ({
   functions: [
     {
       export: "_start",
-      code: [0, FURTHER].flatMap((further) =>
-        constant(FIRST_PAGES * PAGE + further).concat(constant(1), STORE),
-      ).concat(then),
+      code: [0, FURTHER]
+        .flatMap((further) => constant(FIRST_PAGES * PAGE + further).concat(constant(1), STORE))
+        .concat(then),
     },
   ],
 })

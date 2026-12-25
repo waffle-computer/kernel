@@ -51,6 +51,7 @@ static inline void look_apart(size_t size) {
   if (child == 0) {
     if (read(turn[0], &byte, 1) != 1) _exit(5);
     look(size);
+    fflush(stdout);
     _exit(0);
   }
   look(size);
