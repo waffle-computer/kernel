@@ -8,20 +8,25 @@
 enum { TEXT = 3 };
 extern char **environ;
 
-/* What travels with the end: `go` tells what to do next, and `result` is for the answers. */
+/*
+ * What travels with the end: `go` tells what to do next, and `result` is for the answers. Nothing goes through `way`. Each
+ * process closes it after its copy of the end, and the last one when it arrives, so it ends when only that one has the end.
+ */
 struct bag {
-  int is_writer, closes_first, end, go, result;
+  int is_writer, closes_first, end, go, result, way;
 };
 
 static void close_bag(const struct bag *bag) {
   close(bag->end);
   close(bag->go);
   close(bag->result);
+  close(bag->way);
 }
 static const char *use(int is_writer, int fd) { return is_writer ? put(fd, "abc") : take(fd); }
 
 /* At the last stop. */
 static void arrive(const struct bag *bag) {
+  close(bag->way);
   hear(bag->go);
   dprintf(bag->result, "%s\n", use(bag->is_writer, bag->end));
   hear(bag->go);
@@ -38,12 +43,12 @@ static void arrive(const struct bag *bag) {
 
 static char self[64];
 static char **words_for(char **steps, int count, const struct bag *bag) {
-  static char numbers[5][12];
+  static char numbers[6][12];
   static char *words[16];
-  const int values[5] = {bag->is_writer, bag->closes_first, bag->end, bag->go, bag->result};
+  const int values[6] = {bag->is_writer, bag->closes_first, bag->end, bag->go, bag->result, bag->way};
   int at = 0;
   words[at++] = self;
-  for (int each = 0; each < 5; each++) {
+  for (int each = 0; each < 6; each++) {
     snprintf(numbers[each], sizeof *numbers, "%d", values[each]);
     words[at++] = numbers[each];
   }
@@ -91,15 +96,16 @@ static void print_line(const char *who, int fd) {
 }
 
 static void send_end(char **steps, int count, int is_writer, int closes_first) {
-  int go[2], result[2], ends[2];
+  int go[2], result[2], way[2], ends[2];
   mkfifo("fifo", 0600);
   ends[0] = sure(open("fifo", O_RDONLY | O_NONBLOCK | O_CLOEXEC), "open to read");
   ends[1] = sure(open("fifo", O_WRONLY | O_CLOEXEC), "open to write");
   waits(ends[0], 1);
   sure(pipe2(go, O_CLOEXEC), "pipe");
   sure(pipe2(result, O_CLOEXEC), "pipe");
+  sure(pipe2(way, O_CLOEXEC), "pipe");
   int kept = ends[!is_writer];
-  struct bag bag = {is_writer, closes_first, dup(ends[is_writer]), dup(go[0]), dup(result[1])};
+  struct bag bag = {is_writer, closes_first, dup(ends[is_writer]), dup(go[0]), dup(result[1]), dup(way[1])};
   printf("the other one %s, and %s closes first\n", is_writer ? "writes" : "reads", closes_first ? "it" : "this one");
   pid_t child = checked(fork());
   if (child == 0) {
@@ -109,16 +115,23 @@ static void send_end(char **steps, int count, int is_writer, int closes_first) {
     close(go[1]);
     close(result[0]);
     close(result[1]);
+    close(way[0]);
+    close(way[1]);
     travel(steps, count, &bag);
   }
   close_bag(&bag);
   close(ends[is_writer]);
   close(go[0]);
   close(result[1]);
+  close(way[1]);
   if (!is_writer) printf("  here: %s\n", use(1, kept));
   tell(go[1], 'g');
   print_line("there", result[0]);
   if (is_writer) printf("  here: %s\n", use(0, kept));
+  /* One that left has closed all it had once its parent hears of it. The others say so through `way`. */
+  const char *news = strcmp(steps[0], "leave") == 0 ? news_of(child) : NULL;
+  hear(way[0]);
+  close(way[0]);
   if (!closes_first) close(kept);
   tell(go[1], 'g');
   print_line("there", result[0]);
@@ -128,7 +141,7 @@ static void send_end(char **steps, int count, int is_writer, int closes_first) {
   /* The end of this pipe is the end of the last process that has the end. */
   hear(result[0]);
   close(result[0]);
-  const char *news = news_of(child);
+  if (news == NULL) news = news_of(child);
   if (strcmp(news, "exited with 0") != 0) printf("  %s\n", news);
   unlink("fifo");
 }
@@ -189,8 +202,9 @@ int main(int count, char **args) {
     return 0;
   }
   if (args[1][0] == '0' || args[1][0] == '1') {
-    struct bag bag = {atoi(args[1]), atoi(args[2]), atoi(args[3]), atoi(args[4]), atoi(args[5])};
-    travel(args + 6, count - 6, &bag);
+    struct bag bag = {atoi(args[1]), atoi(args[2]), atoi(args[3]),
+                      atoi(args[4]), atoi(args[5]), atoi(args[6])};
+    travel(args + 7, count - 7, &bag);
   }
   if (strcmp(args[1], "close-on-exec") == 0) {
     drop_at_exec(1);
