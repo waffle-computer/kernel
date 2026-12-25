@@ -125,7 +125,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "ignoring a signal drops it although it is blocked",
     script: "pending ignore",
     out: lines("pending 1, then ignored 0", "ignoring a blocked signal drops both: nothing"),
-    fails: { new: KEEPS },
+    fails: { typescript: KEEPS },
   },
   {
     name: "an ignored signal waits while it is blocked, and goes when it is let through",
