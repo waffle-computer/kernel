@@ -42,6 +42,8 @@ export class Tab {
   isClosed = false
   /** The browser keeps its page for the way back. */
   isKept = false
+  /** So many runtimes it has begun. */
+  starts = 0
   /** The app's start was called and has not settled. */
   isStarting = false
   /** It has said that something was not saved. */

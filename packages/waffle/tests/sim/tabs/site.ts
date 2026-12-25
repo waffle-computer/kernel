@@ -132,6 +132,7 @@ export class Site {
           tab.runtimeClears = 0
           tab.clearedOpening = tab.clearedUnheard = false
           tab.isStarting = true
+          tab.starts++
           tab.words = undefined
         },
         ready: () => {
@@ -229,7 +230,8 @@ export class Site {
     tab.timesShown++
     this.rules.isSeenAgain(tab)
     await this.runPage(tab, "show", () => {
-      if (tab.kind.parks && page.window.isAway && tab.hasVolume) tab.hurriedAt = this.now
+      const hasLetGo = tab.kind.parks || tab.isKept
+      if (hasLetGo && page.window.isAway && tab.hasVolume) tab.hurriedAt = this.now
       page.window.see(false)
       if (tab.isKept) page.window.restore()
       tab.isKept = false
@@ -237,15 +239,16 @@ export class Site {
   }
   /** The browser stops the page some time after it was hidden, unless somebody looks at it again. */
   async suspend(tab: Tab): Promise<void> {
+    const { timesShown } = tab
     // A page that is busy hears of it later.
     await (tab.isSeen ? this.hide(tab) : tab.hiding)
-    await this.stopLater(tab)
+    await this.stopLater(tab, timesShown)
   }
-  private async stopLater(tab: Tab): Promise<void> {
-    const { timesShown } = tab
+  /** Unless it has been seen more than `timesShown` times by then. */
+  private async stopLater(tab: Tab, timesShown: number): Promise<void> {
     await this.pause(this.one("stop", STOP_MS))
     // Only between two tasks, so that the page has heard that it is hidden.
-    if (tab.isOpen && tab.page.isBusy) return this.stopLater(tab)
+    if (tab.isOpen && tab.page.isBusy) return this.stopLater(tab, timesShown)
     if (!tab.isSeen && tab.timesShown === timesShown) this.stop(tab)
   }
   private stop(tab: Tab): void {
@@ -272,8 +275,9 @@ export class Site {
   async keep(tab: Tab): Promise<void> {
     if (!tab.isSeen || !tab.isRunning) return
     tab.isKept = true
+    const { timesShown } = tab
     await this.leavePage(tab, true)
-    await this.stopLater(tab)
+    await this.stopLater(tab, timesShown)
   }
   async close(tab: Tab): Promise<void> {
     if (tab.isRunning) await this.leavePage(tab, false)
@@ -299,10 +303,15 @@ export class Site {
     if (tab.isOpen) this.browser.setBusy(tab.page, false)
   }
   clear(): void {
-    const heard = new Set(this.open.filter(({ page }) => this.browser.hearsClears(page)))
+    // Each with the runtime that hears of it, because the next one may start before the files are gone.
+    const heard = new Map(
+      this.open
+        .filter(({ page }) => this.browser.hearsClears(page))
+        .map((tab) => [tab, tab.starts] as const),
+    )
     this.browser.clear(() => {
       this.world.note("the files are gone")
-      for (const tab of this.open) tab.isCleared(heard.has(tab))
+      for (const tab of this.open) tab.isCleared(heard.get(tab) === tab.starts)
       this.wasClearedOpening ||= this.open.some(({ clearedOpening }) => clearedOpening)
     })
   }

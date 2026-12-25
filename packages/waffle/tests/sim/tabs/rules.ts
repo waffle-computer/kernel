@@ -133,6 +133,8 @@ export class Rules {
     if (tab.clearedOpening && BROWSERS_ERROR.test(error.message))
       return this.reach(Known.CLEARED_WHILE_OPENING)
     if (this.isBroken && RESTART.test(error.message)) return
+    if (tab.clearedOpening && RESTART.test(error.message))
+      return this.reach(Known.CLEARED_WHILE_OPENING)
     if (this.hadOldRival(tab) && STILL_HELD.test(error.message))
       return this.reach(Known.OLD_TAB_HAS_NEW_FILE)
     const isTold =
