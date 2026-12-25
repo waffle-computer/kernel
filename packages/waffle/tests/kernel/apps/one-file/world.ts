@@ -14,7 +14,7 @@ import {
   Head,
   Kernel,
   NONE,
-  RustCore,
+  type RustCore,
   Signal,
   signaled,
   startErrnoOf,
