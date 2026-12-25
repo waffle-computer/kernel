@@ -206,9 +206,9 @@ fn readiness_of(
 /// The lists of an open file.
 pub type Lists = [Option<&'static WaitList>; 2];
 /// Which lists are woken when what `readiness` says about these wants may have changed. A pipe is told that somebody waits for
-/// room in it, which is a change of its own.
+/// room in it, which is a change of its own. What the caller knows is `known`: only something else is news.
 #[inline(always)]
-pub fn lists_of(locked: Locked, file: FileId, want: Want) -> Result<Lists, Unsaid> {
+pub fn lists_of(locked: Locked, file: FileId, want: Want, known: Ready) -> Result<Lists, Unsaid> {
     let row = file.row();
     let only = |list: &'static WaitList| [Some(list), None];
     Ok(match Behind::of(row.kind().get()) {
@@ -222,9 +222,10 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want) -> Result<Lists, Unsai
         }
         Behind::Tty => {
             let terminal = row.terminal().get();
+            let is_known = known.within(Ready::WRITE).is_any();
             let to_print = want
                 .writes()
-                .then(|| terminals::wait_to_print(locked, terminal));
+                .then(|| terminals::wait_to_print(locked, terminal, is_known));
             [Some(terminal.row().read_wait()), to_print]
         }
         Behind::Master => only(row.terminal().get().row().master_wait()),

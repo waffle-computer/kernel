@@ -4,7 +4,7 @@
  * loses events, and is then told so, after all that came before.
  */
 import { type Change, Change as C, type Witness } from "../../files/src/shared/witness.ts"
-import { DentryField as D, DentryFlag, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as N, type Layout, NAME_LENGTH, NAME_REMOVED, OVERFLOW_WORDS, OverflowField as O, isStaying, stayBit, stayWord } from "../../files/src/shared/layout.ts"
+import { COMPUTED, DentryField as D, DentryFlag, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as N, type Layout, NAME_LENGTH, NAME_REMOVED, OVERFLOW_WORDS, OverflowField as O, isStaying, stayBit, stayWord } from "../../files/src/shared/layout.ts"
 import { FileType as StoreType, ROOT_INO } from "../../files/src/store.ts"
 import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
 import { Access, BLOCK_BYTES, Errno, F, FD_CLOEXEC, FILE_ACCESS, MAX_TERMINALS, NONE } from "../../combined/kernel/layout.ts"
@@ -597,7 +597,7 @@ export class FileWatches implements FileType, Witness {
         changes |= words[at + W.Mask]! | C.GONE
         if (listOf(ino) !== WATCH_LIST_BASE + list) wrong.push(`watch ${watch} is in the list of another file`)
         if (this.store.w[this.store.at.inode + ino * N.WORDS + N.MODE] === 0) wrong.push(`watch ${watch} is on a file that has gone`)
-        if (!isStaying(this.store.w, this.store.at, ino)) wrong.push(`watch ${watch} is on a file whose row may leave`)
+        if (ino < COMPUTED && !isStaying(this.store.w, this.store.at, ino)) wrong.push(`watch ${watch} is on a file whose row may leave`)
       }
     if (count === 0 && words[WATCHING_BASE + G.Names] !== 0) wrong.push("names of files are kept, and nobody watches")
     const missing = changes & HEARD & ~this.wanted

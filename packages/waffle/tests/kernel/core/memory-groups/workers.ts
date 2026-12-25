@@ -151,6 +151,7 @@ export class Workers {
         measure: nothing,
         ask: nothing,
         asked_over: nothing,
+        random: nothing,
         of_wall: () => 0,
       },
       sim: { ...transparent(tables, step), pause },

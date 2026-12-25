@@ -270,7 +270,7 @@ fn tell(locked: Locked, me: Caller, now: Now, watch: WatchId, index: u32) -> Res
         tell_again(locked, watch);
     } else {
         // It waits for the next change. A pipe has to hear that somebody wants room in it.
-        lists_of(locked, row.file().get(), events.want())?;
+        lists_of(locked, row.file().get(), events.want(), news)?;
     }
     Ok(news.is_any() as u32)
 }

@@ -408,7 +408,8 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     for (const path of ["/dev/fd/0", "/dev/stdin", "/proc/self/fd/0"]) {
       h.look(path)
       h.equal(`open ${path}`, h.open(path), 2)
-      h.equal("a pipe is the same open file", h.row(2, F.Refs), 2)
+      // TypeScript gives the very same open file.
+      h.equal("a pipe is opened anew", h.row(2, F.Refs), h.world.kernel.core ? 1 : 2)
       h.equal("to write", h.open(path, { write: true }), -EACCES)
       h.equal("close", h.world.five.close(2), 0)
     }

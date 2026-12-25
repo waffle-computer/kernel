@@ -10,7 +10,7 @@ use abi::layout::{
 };
 use abi::{Refusal, Stop};
 use ground::bytes::Bytes;
-use ground::ids::{BlockId, FileWatchId, InotifyId};
+use ground::ids::{BlockId, FileWatchId, InotifyId, Node};
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
@@ -41,7 +41,7 @@ pub fn is_full(me: Locked) -> bool {
 #[inline(never)]
 pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, called: Option<Called>) {
     let watch = watch.row();
-    let (Some(inotify), Some(top)) = (watch.owner().get(), watch.inode().get()) else {
+    let Some(inotify) = watch.owner().get() else {
         return;
     };
     let row = inotify.row();
@@ -51,8 +51,13 @@ pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, called: Option
     if is_full(me) {
         return lose(me, inotify);
     }
+    // Only what is in the store is told of what changes below it.
+    let called = match watch.node().get() {
+        Some(Node::Stored(top)) => called.map(|called| (called, top)),
+        Some(Node::Computed(_)) | None => None,
+    };
     let length = match called {
-        Some(called) => length_of(me, called, top),
+        Some((called, top)) => length_of(me, called, top),
         None => Some(0),
     };
     let Some(length) = length else {
@@ -68,7 +73,7 @@ pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, called: Option
         record.word(notice::NUMBER) == number as u32
             && record.word(notice::MASK) == what as u32
             && record.word(notice::NAME_BYTES) == name_bytes
-            && called.is_none_or(|called| {
+            && called.is_none_or(|(called, top)| {
                 name.byte(length) == 0 && is_path(me, called, top, name.part(0, length))
             })
     };
@@ -88,7 +93,7 @@ pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, called: Option
     let from = row.write_at().get();
     let record = block.bytes().part(from, bytes);
     put_head(record, number, what, pair, name_bytes);
-    if let Some(called) = called {
+    if let Some((called, _)) = called {
         let name = record.part(HEAD, name_bytes);
         name.part(name_bytes - NAME_UNIT, NAME_UNIT).clear();
         put_path(me, called, name.part(0, length));
