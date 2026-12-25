@@ -74,7 +74,10 @@ export class Parking {
     this.w = w
     tellHidden(w, this.view.isHidden())
   }
-  /** The runtime ends. Only a page that is left still hurries its disk Worker: to take the volume back now would keep the end from its own. */
+  /**
+   * The runtime ends. That can take as long as the disk refuses its last save, so a page that is hidden or left meanwhile still gives the
+   * volume to others. It never takes it back any more, which would keep the end from its own.
+   */
   end(isLost: boolean): void {
     if (this.isEnding) return
     this.isEnding = true
@@ -91,8 +94,8 @@ export class Parking {
   private see(sight: Sight): void {
     if (this.w) tellHidden(this.w, this.view.isHidden())
     if (sight === Sight.Left) return this.leave()
-    if (this.isEnding) return
     if (sight === Sight.Hidden) return this.hide()
+    if (this.isEnding) return
     if (sight === Sight.Focused) return this.doubt()
     this.comeBack()
   }
@@ -101,7 +104,7 @@ export class Parking {
     if (!this.w) return this.giveUp()
     this.isAway = true
     letGo(this.w)
-    tellOfVolume({ fate: Fate.Away })
+    if (!this.isEnding) tellOfVolume({ fate: Fate.Away })
   }
   private giveUp(): void {
     // Its end ends the start too, and has told of itself.
