@@ -18,6 +18,11 @@ const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?
 declare const LOCK_CHECKS: boolean | undefined
 const isChecked = typeof LOCK_CHECKS !== "undefined" && LOCK_CHECKS
 
+/** Milliseconds, the same for every Worker. */
+const clock = (): number => Date.now() | 0
+/** From where a lock was last taken from somebody in this thread. A page has two objects for the same lock. */
+let tookIn: string | undefined
+
 /** A page found the lock taken, and may not wait for it. It has changed nothing yet, so it can do all of it again later. */
 export class LockTaken extends Error {}
 /** Every message of the next one begins so. A test in a browser gets no more than the message. */
@@ -53,11 +58,11 @@ function replaceOwner(w: Int32Array, number: number, next: number, chaos?: () =>
     if (Atomics.compareExchange(w, Head.LOCK, seen, next) === seen) return seen
   }
 }
-/** Frees the lock if Worker `number` has it. Whatever that Worker had begun is undone or finished, or it had begun nothing. */
-export function freeFor(w: Int32Array, number: number, chaos?: () => void): boolean {
-  if (replaceOwner(w, number, 0, chaos) === 0) return false
-  Atomics.notify(w, Head.LOCK, 1)
-  return true
+/** Frees the lock if Worker `number` has it. Whatever that Worker had begun is undone or finished, or it had begun nothing. Answers as `replaceOwner`. */
+export function freeFor(w: Int32Array, number: number, chaos?: () => void): number {
+  const seen = replaceOwner(w, number, 0, chaos)
+  if (seen !== 0) Atomics.notify(w, Head.LOCK, 1)
+  return seen
 }
 
 /**
@@ -95,20 +100,18 @@ export class SharedLock {
     for (;;) sleep(this.words, Head.RETIRED + this.owner, this.alive | IS_RETIRED)
   }
 
-  /** True when this Worker still had it: an earlier call threw, as with a full stack, and left a change open. */
+  /**
+   * True when this Worker still had it: an earlier call threw, as with a full stack, and left a change open. A Worker that was told
+   * to stop leaves nothing open, because nobody says so to one in the middle of a change. So then the lock is all that it has.
+   */
   take(): boolean {
     const before = Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine)
-    if (before !== 0) {
-      if ((before & LOCK_OWNER) === this.mine) {
-        // It may have been cut short before it noted its work, or after it noted the end.
-        this.noteWork(this.owner)
-        return true
-      }
-      this.win()
-    }
+    const isLeft = (before & LOCK_OWNER) === this.mine
+    if (before !== 0 && !isLeft) this.win()
     if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()
-    this.noteWork()
-    return false
+    // It may have been cut short before it noted its work, or after it noted the end.
+    this.noteWork(isLeft ? this.owner : 0)
+    return isLeft
   }
 
   /** Takes the lock if it is free this moment. Never waits, so a page may use it at any time. */
@@ -133,7 +136,9 @@ export class SharedLock {
    * nothing. It may be ended in that moment, so its killer calls this too, until it is gone.
    */
   releaseFor(number: number): boolean {
-    return freeFor(this.words, number, this.chaos)
+    const lost = freeFor(this.words, number, this.chaos)
+    if (lost !== 0) this.noteLoss(lost)
+    return lost !== 0
   }
 
   /** The number of the Worker that has it, or 0. Only a hint, except for `held`: the lock can be somebody else's a moment later. */
@@ -155,8 +160,10 @@ export class SharedLock {
   noteWork(gone = 0): void {
     if (!isChecked) return
     this.watchPage()
-    const before = Atomics.exchange(this.words, Head.AT_WORK, this.mine) & LOCK_NUMBER
-    if (before !== 0 && before !== gone) this.onMisused(`${this.owner} has the lock, and ${before} is at work under it`)
+    const word = Atomics.exchange(this.words, Head.AT_WORK, this.mine)
+    const before = word & LOCK_NUMBER
+    if (before !== 0 && before !== gone) this.onMisused(`${this.owner} has the lock, and ${before} is at work under it${this.historyOf(word)}`)
+    this.words[Head.WORK_AT] = clock()
   }
   /** This Worker has changed what it wanted, and gives the lock back next. */
   noteEnd(): void {
@@ -175,6 +182,25 @@ export class SharedLock {
     })
   }
   private isWatched = false
+  /** This Worker has taken the lock from the one that the word `lost` names, or freed it. */
+  private noteLoss(lost: number): void {
+    if (!isChecked) return
+    this.words[Head.LOST_BY] = lost
+    this.words[Head.LOST_TO] = this.mine
+    this.words[Head.LOST_AT] = clock()
+    tookIn = new Error().stack
+  }
+  /**
+   * What the tables still know of the one that `word` names, which is at work without the lock. Only numbers, because every bundle
+   * has this function: `word`, its mark in `Head.RETIRED`, the entries in the undo log, `clock` now, and then the words from
+   * `Head.WORK_AT` to `LOST_AT`. Below them is from where this thread last took the lock from somebody, and where it is now.
+   */
+  private historyOf(word: number): string {
+    const w = this.words
+    const mark = Atomics.load(w, Head.RETIRED + (word & LOCK_NUMBER))
+    const notes = w.subarray(Head.WORK_AT, Head.LOST_AT + 1)
+    return `\n${[word, mark, w[Head.UNDO], clock(), notes].join(" ")}\ntook it: ${tookIn}\nnow: ${new Error().stack}`
+  }
   onMisused = (what: string): void => {
     throw new LockMisused(`${LOCK_MISUSED}: ${what}`)
   }
@@ -205,7 +231,9 @@ export class SharedLock {
     // the swap. When the number belongs to another Worker by then, that one has another word in the lock, and the swap fails.
     if (seen !== 0 && (Atomics.load(w, Head.RETIRED + (seen & LOCK_NUMBER)) & IS_RETIRED) === 0) return false
     this.chaos?.()
-    return Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) === seen
+    if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) !== seen) return false
+    if (seen !== 0) this.noteLoss(seen)
+    return true
   }
 
   /** False while this waits for somebody who takes the lock after it and has a turn then. */
@@ -257,6 +285,8 @@ export class SharedLock {
       if (this.held()) break
     }
     if (hasLooked) this.endLooking()
+    // A Worker waits here too, and may have been told to stop meanwhile.
+    if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()
     // After an earlier change that threw, this Worker is at work already.
     this.noteWork(this.owner)
     return change()
@@ -308,7 +338,9 @@ export class SharedLock {
    */
   takeOver(gone: number): boolean {
     // Somebody may be asleep on the lock, and this makes sure that they are woken.
-    if (replaceOwner(this.words, gone, this.mine | LOCK_WAITERS, this.chaos) === 0) return false
+    const lost = replaceOwner(this.words, gone, this.mine | LOCK_WAITERS, this.chaos)
+    if (lost === 0) return false
+    this.noteLoss(lost)
     this.noteWork(gone)
     return true
   }
@@ -370,6 +402,7 @@ export class SharedLock {
     // Whoever waits takes the lock from a Worker with this mark, so nobody may get it in the middle of a change.
     if (isChecked && !this.held()) this.onMisused(`${this.owner} tells ${number} to stop, and ${this.holder} has the lock`)
     Atomics.or(this.words, Head.RETIRED + number, IS_RETIRED)
+    if (isChecked) this.words[Head.STOP_AT] = clock()
   }
   /** Worker `number` is proven stopped, and its number can be used again. Only who has the lock says so. */
   admit(number: number): void {
