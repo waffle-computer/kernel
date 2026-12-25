@@ -65,7 +65,7 @@ export function settingsOf(mode: Mode, holdsBack: boolean): Int32Array {
   keys[Cc.TIME] = TENTHS
   return words
 }
-export const NO_MODE = -1
+const NO_MODE = -1
 /** Which of the modes the terminal is in. */
 export function modeOf({ words }: Kernel, { holdsBack }: TerminalPlan): number {
   const at = ROW + T.Termios

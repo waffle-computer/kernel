@@ -17,7 +17,7 @@ const PRINTED = Array.from(
 const TYPED = 0x80
 export const isTypedLetter = (byte: number): boolean => byte >= TYPED
 
-export const letterOf = (writer: number, count: number): number =>
+const letterOf = (writer: number, count: number): number =>
   PRINTED[writer * LETTERS + (count % LETTERS)]!
 const typedOf = (count: number): number => TYPED + (count % LETTERS)
 const lettersOf = (writer: number): readonly number[] =>
