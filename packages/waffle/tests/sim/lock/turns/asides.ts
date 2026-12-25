@@ -7,7 +7,7 @@ import type { Sleeper } from "../sleepers.ts"
 import { For, MICROSECONDS, Seen } from "../watch.ts"
 import type { PageAsks } from "./page-asks.ts"
 import { N } from "./plan.ts"
-import { Moment, TAKEN_BACK_EARLY, TurnProperty } from "./properties.ts"
+import { Moment, NEW_MARK_TAKEN_BACK, TAKEN_BACK_EARLY, TurnProperty } from "./properties.ts"
 
 /** So long a writer waits at the most until somebody has had a turn, when no page asks. In microseconds, as all times here. */
 const ASIDE = 1 * MICROSECONDS
@@ -123,7 +123,7 @@ export class Asides {
         placeOf(actor, step),
       )
     const isNew = aside.mark === undefined && !(aside.isAsked && aside.marks === asks.marks)
-    if (isNew) rules.sometimes(Moment.NEW_MARK)
+    if (isNew) rules.sometimes(NEW_MARK_TAKEN_BACK)
     const took = at - aside.at + ROUNDED
     rules.always(
       TurnProperty.PAGE,

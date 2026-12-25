@@ -17,7 +17,7 @@ export const PresenceRole = Object.freeze({
   Parked: "parked",
   /**
    * Presence ended: `leave()`, a failed start, a faulted runtime, or the app disposed it. After a
-   * loss of the site's storage only a reload of the page can join again.
+   * loss of the site's storage the page needs a reload.
    */
   Ended: "ended",
 } as const)
@@ -37,12 +37,6 @@ export const PresenceWait = Object.freeze({
   SuspendedLeader: "suspended-leader",
   /** Follower: the leader runs another version of Waffle. */
   OtherVersion: "other-version",
-  /**
-   * Joining: a page that was open when the site's data was cleared still holds the workspace's
-   * files, which go when that page closes them. Ask the user to close the site's other tabs. This
-   * page starts once that page has been silent for 5 seconds.
-   */
-  OldPage: "old-page",
 } as const)
 
 export type PresenceWait = (typeof PresenceWait)[keyof typeof PresenceWait]

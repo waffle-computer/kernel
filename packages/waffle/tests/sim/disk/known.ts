@@ -20,4 +20,10 @@ export const Known = {
    * nothing is.
    */
   BIG_COMMIT_MESSAGE: "known.big-commit-message",
+  /**
+   * The flush of the last commit had returned, and a power cut has taken pages of it on a disk that loses its last flushes. All
+   * of them belong to files whose contents are still being brought. Nobody reads such a page, and after a mount all of them
+   * are brought again. But the mount says that something is missing, though nothing is.
+   */
+  PAGES_TO_COME: "known.pages-to-come",
 } as const

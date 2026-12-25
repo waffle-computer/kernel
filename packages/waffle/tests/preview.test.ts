@@ -150,7 +150,7 @@ test("PreviewRouter.close attempts every bound relay even when an earlier relay 
     request: () => false,
     connect() {
       return {
-        write() {},
+        async write() {},
         close() {
           closed.push(port)
           if (port === 8123) throw new Error("first relay close boom")

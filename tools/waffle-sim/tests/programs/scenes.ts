@@ -33,13 +33,15 @@ export const TIMES = 10
 /** What the `Watch` notes. */
 export const STORED = 100
 export type Scene = (typeof Scene)[keyof typeof Scene]
-/** Where an error can come up that nobody waits for. */
+/**
+ * Where an error can come up that nobody waits for. For one that rejects a promise there is a planted defect of `gate`, because
+ * under `bun test`, Bun ends a thread at the first of those.
+ */
 export const Place = {
   TIMER: "a timer",
   MESSAGE: "a message",
   CHANNEL: "a channel",
   MICROTASK: "a microtask",
-  AFTER_AN_END: "what follows the end of another actor",
 } as const
 export type Place = (typeof Place)[keyof typeof Place]
 export interface ScenePlan {
@@ -84,10 +86,6 @@ const errors: Readonly<Record<Place, (context: Context<ScenePlan>, fail: () => n
     port2.postMessage(1)
   },
   [Place.MICROTASK]: (_context, fail) => queueMicrotask(fail),
-  [Place.AFTER_AN_END]({ terminate, gone }, fail) {
-    terminate(1)
-    void gone(1).then(fail)
-  },
 }
 
 const first: Readonly<Record<Scene, Play>> = {
