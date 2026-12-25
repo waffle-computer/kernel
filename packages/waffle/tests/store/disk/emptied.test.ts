@@ -367,17 +367,18 @@ function many(): MemoryFile {
     put(store, `${folder}/${i}`, i % 2)
     if (i % 50 === 0) expect(store.sync()).toBe(0)
   }
-  // A tree gets everything only after the one before it has settled, and the older one of the two root records follows some
-  // commits later. Until then a mount goes by the log.
-  for (const checkpointAt of [1, Infinity]) {
-    disk.checkpointAt = checkpointAt
-    for (let i = 0; i < FLUSHES; i++) {
-      expect(store.chmod(ROOT_INO, "/mine", 0o600 + i)).toBe(0)
-      rest(system)
-    }
+  // The tree begins with the first step, and has what was saved before that.
+  expect(store.sync()).toBe(0)
+  rest(system)
+  // The older one of the two root records follows some commits later. Until then a mount goes by the log.
+  disk.checkpointAt = Infinity
+  for (let i = 0; i < FLUSHES; i++) {
+    expect(store.chmod(ROOT_INO, "/mine", 0o600 + i)).toBe(0)
+    rest(system)
   }
   const [newest, older] = readRoots(file)
   expect(newest![R.TREE]).not.toBe(0)
+  expect(newest![R.NEXT_FILE]).toBe(disk.index.nextFile)
   expect(leadsToSame(newest!, older!)).toBe(true)
   return new MemoryFile(file)
 }
