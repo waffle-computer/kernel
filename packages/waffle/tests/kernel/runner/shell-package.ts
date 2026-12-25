@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { programBytesIdentity } from "../../../../../tools/program-derivation.ts"
 import { programCopySuffixes } from "../../../../../tools/program-pack.ts"
 import { preparedReference } from "../../../../../tools/program-preparation.ts"
-import type { PreparedReceipt } from "../../../core/wasi/prepared-receipt.ts"
+import { type PreparedReceipt, WAFFLIFY_REVISION } from "../../../core/wasi/prepared-receipt.ts"
 import { RECEIPTS } from "../hosts/programs.ts"
 import { APART, FOR_SUBSTITUTION, type ForkList, packed } from "../packed.ts"
 import { FORK_LISTS, releasedPrograms } from "./places.ts"
@@ -25,10 +25,12 @@ const { bytes, copies } = await packed(NAME, source, { ...APART, list: { ...list
 const { sha256 } = programBytesIdentity(source)
 const receipts = (await Bun.file(join(released, RECEIPTS)).json()) as readonly PreparedReceipt[]
 const receipt = receipts.find(({ output }) => output.sha256 === sha256)!
+/** The released programs can be older than the tool. This one is as today's build makes it. */
+const revision = WAFFLIFY_REVISION
 const suffixes = programCopySuffixes.slice(0, copies.length)
 const reference = preparedReference(
   NAME,
-  { ...receipt, output: programBytesIdentity(bytes) },
+  { ...receipt, revision, output: programBytesIdentity(bytes) },
   suffixes,
 )
 await Promise.all([
