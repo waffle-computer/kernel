@@ -497,9 +497,8 @@ export class Kernel {
    * ours, and the next call finishes the job. A fast call does not catch what cuts it off, so the host comes here for it.
    */
   abandon(): void {
-    if (this.mutex.held()) {
-      // It may have been cut short before it noted its work.
-      this.mutex.noteWork(this.mutex.owner)
+    // A Worker that was told to stop may have won the lock just before the throw. Then `take` only gives it back.
+    if (this.mutex.held() && this.mutex.take()) {
       this.mend()
       this.mutex.drop()
     }
