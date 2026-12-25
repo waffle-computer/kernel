@@ -50,6 +50,10 @@ export interface RefusingDisk {
   /** What any later one finds. */
   readonly rest: Device
   readonly late?: LateFile
+  /** The site's data was cleared, which only the answer to a question about the file says. */
+  readonly isCleared?: boolean
+  /** The browser never answers a question about the file. */
+  readonly isSilent?: boolean
 }
 export interface LateFile {
   readonly moment: Moment
@@ -123,7 +127,11 @@ class RefusingFile extends MemoryFile implements OpenFile {
   isLost = false
   writes: Device[] = []
   rest: Device = Device.WELL
-  constructor(private readonly program: LateProgram) {
+  constructor(
+    private readonly program: LateProgram,
+    private readonly isCleared: boolean,
+    private readonly isSilent: boolean,
+  ) {
     super()
   }
   private ask(): void {
@@ -150,8 +158,12 @@ class RefusingFile extends MemoryFile implements OpenFile {
   override close(): void {
     this.program.closing(this)
   }
+  async isSiteKept(): Promise<boolean> {
+    return !this.isCleared
+  }
   async isCurrent(): Promise<boolean> {
-    return true
+    if (this.isSilent) await new Promise(() => {})
+    return !this.isCleared
   }
   async reopen(): Promise<boolean> {
     const { store } = mounted(this, SIZES)
@@ -162,10 +174,11 @@ class RefusingFile extends MemoryFile implements OpenFile {
   }
 }
 
-async function serve({ memory, writes, rest, late }: RefusingDisk): Promise<void> {
+async function serve(refusing: RefusingDisk): Promise<void> {
+  const { memory, writes, rest, late, isCleared = false, isSilent = false } = refusing
   const at = layoutOf(SIZES)
   const w = new Int32Array(memory)
-  const device = new RefusingFile(new LateProgram(memory, late))
+  const device = new RefusingFile(new LateProgram(memory, late), isCleared, isSilent)
   const file = new ToldFile(
     device,
     progressTeller(w, () => tell(Told.MOVED)),

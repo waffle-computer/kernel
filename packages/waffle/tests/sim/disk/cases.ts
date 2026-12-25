@@ -208,12 +208,12 @@ const onlyChunkLost: Partial<Turn> = {
   ...powerCut(survive(Survival.EXCEPT, 0)),
 }
 /**
- * The first owner after the one who made the volume writes the newest root record again with each flush, until that one is old
- * enough. Then comes this one, in the other place, with its mark.
+ * The first owner after the one who made the volume writes the newest root record again with each flush, until both are old
+ * enough. Then comes this one, in the other place, with its mark. The first commit goes with it.
  */
-const MARK = APART
-/** Then that one gets as old, and the next record goes with the first commit. */
-const FIRST_COMMIT = MARK + APART
+const MARK = APART + 1
+/** Which of this owner's writes that is, when it had nothing to do for a while before. */
+const WRITE_OF_MARK = 8
 /** In the tab that made the volume: a record each for the volume, its first commit and a new tree, two more for that, and the next commit. */
 const AFTER_TREE = 5
 const endsAtItsMark: Partial<Turn> = { stop: { root: MARK } }
@@ -686,7 +686,7 @@ export const cases = {
   "tree-takes-a-block-held-back-before": packed(
     FIREFOX,
     turn([twoBlocks, sync]),
-    turn([chmod, sync, later(write, 17), meanwhile(sync), later(chmod, 6), meanwhile(sync)], {
+    turn([chmod, sync, later(write, 11), meanwhile(sync), later(chmod, 6), meanwhile(sync)], {
       ...ONE_NEW_TREE,
       faults: [commitFault({ call: IoCall.WRITE, nth: 4, kind: FaultKind.FULL })],
     }),
@@ -1093,8 +1093,7 @@ export const cases = {
   ),
   /**
    * A piece of a newer root record has made the older one useless. The next tab wants to write the older one's number again, and
-   * of that only the beginning arrives. So the older record is whole again, although nobody has written it. Beside a piece, a tab
-   * waits one flush longer before its mark.
+   * of that only the beginning arrives. So the older record is whole again, although nobody has written it.
    */
   "old-root-record-is-whole-again": scenario(
     CHROMIUM,
@@ -1102,7 +1101,7 @@ export const cases = {
       ...NEW_TREES,
       faults: [tears(AFTER_TREE, WITH_FIRST_OF_MARK, { kind: FaultKind.TORN_ENDED })],
     }),
-    turn([other, sync], { faults: [tears(MARK + 1, WITH_NUMBER, { kind: FaultKind.TORN_ENDED })] }),
+    turn([other, sync], { faults: [tears(MARK, WITH_NUMBER, { kind: FaultKind.TORN_ENDED })] }),
     turn([read]),
   ),
   /** The file ends for a tab while such a piece is there, and before the tab has written anything. It goes on. */
@@ -1116,12 +1115,15 @@ export const cases = {
     }),
     turn([read]),
   ),
-  /** Refused writes tear the newest root record. After the tab was hidden, the next one must not go over the only one that is left. */
+  /**
+   * The mark is refused once. Later it is there, and writing it again tears it. After the tab was hidden, the next one must not
+   * go over the only one that is left.
+   */
   "both-root-records-are-torn": refusedAndTorn({
     saves: 1,
-    nth: FIRST_COMMIT,
+    nth: WRITE_OF_MARK,
     times: 1,
-    root: FIRST_COMMIT,
+    root: MARK + 3,
     again: 1,
     hasTrees: false,
   }),

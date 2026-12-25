@@ -5,7 +5,7 @@
 import { BLOCK } from "../../abi/calls.ts"
 import { ENOMEM } from "../../abi/wire.ts"
 import { type Kernel, NONE, type Task } from "../../core.ts"
-import { type Image, pagesOf, type Program, weightOf } from "../program.ts"
+import { type Image, pagesOf, type Program, sizeOf, weightOf } from "../program.ts"
 import { MOST_PAGES } from "../shared-images.ts"
 import type { Instances } from "./instances.ts"
 import type { Attempt, MemoryBudget, Waiting } from "./memory-budget.ts"
@@ -34,12 +34,22 @@ export class Room {
 
   // Instances
 
-  /** The one that `p` has reserved for `program`. */
-  take(p: Task, program: Program): Image | undefined {
+  /**
+   * The one that `p` has reserved for `program`. With `pages` a saved program goes on in it, and one that is smaller is of no
+   * use: a program may grow after it has asked for the room of a fork, and does so itself to save a deep stack.
+   */
+  take(p: Task, program: Program, pages = 0): Image | undefined {
+    if (!this.hasFor(p, program, pages)) {
+      this.drop(p)
+      return undefined
+    }
     const image = this.reserved.get(p)
-    if (image?.program !== program) return undefined
     this.reserved.delete(p)
     return image
+  }
+  private hasFor(p: Task, program: Program, pages: number): boolean {
+    const image = this.reserved.get(p)
+    return image?.program === program && sizeOf(image) >= pages
   }
   has(p: Task): boolean {
     return this.reserved.has(p)
@@ -58,7 +68,7 @@ export class Room {
   }
   /** Tries to reserve an instance for `program`, see `Instances.get`. */
   private reserve(p: Task, program: Program, pages = 0): unknown {
-    if (this.reserved.get(p)?.program === program) return undefined
+    if (this.hasFor(p, program, pages)) return undefined
     this.drop(p)
     const hadShared = this.kernel.memoryOf(p.slot) !== NONE
     try {
@@ -125,19 +135,24 @@ export class Room {
   fitsElsewhere(p: Task, program: Program): boolean {
     return this.refusalElsewhere(p, program) === undefined
   }
-  /** All Workers have one amount of memory together. */
-  private refusalElsewhere(p: Task, program: Program): unknown {
+  /** All Workers have one amount of memory together. So many pages are `leaving` it when `p` becomes `program`. */
+  private refusalElsewhere(p: Task, program: Program, leaving = this.leavingWith(p)): unknown {
     const { budget, instances } = this
     const { image } = p
     const { first, shared, tables } = program
-    if (!shared) return budget.refusal(newOf(program), this.leavingWith(p))
+    if (!shared) return budget.refusal(newOf(program), leaving)
     const own = image?.lenders.length === 0 ? image.number : NONE
     const missing = instances.shared.missingFor(first.pages, own)
-    return budget.refusalToShare(missing) ?? budget.refusal(missing + tables, this.leavingWith(p))
+    // A memory that grows counts as large as it is then, see `SharedImages.grow`.
+    const largest = missing === 0 ? tables : Math.max(first.pages, tables)
+    return budget.refusalToShare(missing) ?? budget.refusal(missing + tables, leaving, largest)
   }
-  /** Whether all programs together have too much for `program` as long as `p` has its memory. */
+  /**
+   * Whether all programs together have too much for `program` as long as `p` has its memory. Another Worker may ask for some
+   * between two looks. So one that leaves nothing, or has no instance yet, is never in the way, whatever they say.
+   */
   private fitsOnlyAfter(p: Task, program: Program): boolean {
-    const isInTheWay = !program.shared && this.budget.refusal(newOf(program)) !== undefined
+    const isInTheWay = this.leavingWith(p) > 0 && this.refusalElsewhere(p, program, 0) !== undefined
     return isInTheWay && this.fitsElsewhere(p, program)
   }
   /** What goes when `p` becomes another program, in pages. A shared memory stays for others, and a borrowed one for its parent. */

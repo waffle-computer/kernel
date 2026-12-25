@@ -2,7 +2,7 @@
 import { GONE } from "../../../packages/waffle/kernel/core-ts/abi/calls.ts"
 import { EFAULT, EINVAL, Open } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import { FileType, ROOT_INO } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { FileSystem } from "../../../packages/waffle/kernel/core-ts/combined/devices.ts"
+import { Device, FileSystem } from "../../../packages/waffle/kernel/core-ts/combined/devices.ts"
 import { P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { Match } from "./compare.ts"
 import { FOLLOW, MASK_BYTES, STAT_BYTES, StatHas } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
@@ -117,7 +117,7 @@ function statStep(dice: Dice): Step {
       if (typeof node === "number") return -node
       const time = (at: number, wanted: bigint): bigint => match.timeOf(wanted, said.getBigInt64(out + at, true))
       const times = { atime: time(40, node.atime), mtime: time(48, node.mtime), ctime: time(56, node.ctime) }
-      record(memory, out, { ...node, ...times }, match.numberOf(node, said.getUint32(out + 8, true)))
+      record(memory, out, { ...node, ...times }, placeOf(node, match, [said.getUint32(out, true), said.getUint32(out + 8, true)]))
       return 0
     },
   }
@@ -126,12 +126,21 @@ function statStep(dice: Dice): Step {
 const blocksOf = (size: number): number => Math.ceil(size / 4096) * 8
 /** What a program sees as the device of a file: the volume that it is on. The first one is on disk, if there is a disk. */
 const FIRST_VOLUME = FileSystem.FILES
+/**
+ * The file system and the number of a file. Only Rust says for the name of a terminal what it says for one that is open by that name, and
+ * those have numbers of their own. `tests/kernel/core/terminal-names.ts` has the cases for it.
+ */
+function placeOf(node: Node, match: Match, said: readonly [volume: number, ino: number]): readonly [volume: number, ino: number] {
+  const isTerminal = node.type === FileType.CHAR && node.rdev === Device.TTY
+  if (isTerminal && said[0] === FileSystem.TERMINALS) return said
+  return [FIRST_VOLUME, match.numberOf(node, said[1])]
+}
 /** The record that `stat` leaves, field by field as the C library declares it. */
-function record(memory: DataView, out: number, node: Node, ino: number): void {
+function record(memory: DataView, out: number, node: Node, [volume, ino]: readonly [volume: number, ino: number]): void {
   const long = (at: number, value: number | bigint): void => memory.setBigUint64(out + at, BigInt(value), true)
   const word = (at: number, value: number): void => memory.setUint32(out + at, value, true)
   const rdev = node.type === FileType.CHAR ? node.rdev : 0
-  for (const [at, value] of [[0, FIRST_VOLUME], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, blocksOf(node.size)]] as const) long(at, value)
+  for (const [at, value] of [[0, volume], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, blocksOf(node.size)]] as const) long(at, value)
   for (const [at, value] of [[40, node.atime], [48, node.mtime], [56, node.ctime]] as const) long(at, value)
   for (const [at, value] of [[64, StatHas.MODE | StatHas.OWNER | StatHas.BLOCKS | (rdev === 0 ? 0 : StatHas.RDEV)], [68, node.mode], [72, node.uid], [76, node.gid], [88, rdev], [92, 0]] as const) word(at, value)
 }

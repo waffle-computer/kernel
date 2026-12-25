@@ -5,7 +5,7 @@ use crate::ready::{Halt, Lists, Now, Unsaid, lists_of, readiness};
 use crate::sockets;
 use crate::waits::wake_waiters;
 use abi::layout::{Errno, FileKind, feature};
-use abi::questions::Want;
+use abi::questions::{Ready, Want};
 use ground::Cut;
 use ground::free::Fresh;
 use ground::ids::{EpollId, FileId, Slot, WatchId};
@@ -160,7 +160,11 @@ fn join_lists(me: Locked, watch: WatchId) -> Result<(), Unsaid> {
     let row = watch.row();
     let file = row.file().get();
     let [_, second] = row.links();
-    join_these(me, watch, lists_of(me, file, row.events().get().want())?);
+    join_these(
+        me,
+        watch,
+        lists_of(me, file, row.events().get().want(), Ready::NOTHING)?,
+    );
     let epoll = row.epoll().get().filter(|_| is_quiet(file));
     if let Some(epoll) = epoll {
         join(me, watch, second, epoll.row().looked());
@@ -279,7 +283,12 @@ pub fn tell_no_more_before(
         let row = watch.row();
         me.set(row.is_ready(), false);
         // A pipe has to hear again that somebody wants room in it.
-        lists_of(me, row.file().get(), row.events().get().want())?;
+        lists_of(
+            me,
+            row.file().get(),
+            row.events().get().want(),
+            Ready::NOTHING,
+        )?;
         next = row.ready_after().get();
     }
     let place = first.map_or(list.last_ready(), |first| first.row().ready_before());

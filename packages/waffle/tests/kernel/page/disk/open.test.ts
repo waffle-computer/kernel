@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import {
   HandoffStorage,
+  lookFirst,
   openOwn,
   takeAgain,
   takeVolume,
@@ -10,8 +11,14 @@ import {
 import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal } from "../../../../kernel/page/disk-trouble.ts"
 import { Errno } from "../../../../vfs/errno.ts"
-import type { DiskFile, Directory, SiteStorage } from "../../../../store/disk/disk-file.ts"
+import {
+  type DiskFile,
+  type Directory,
+  SiteCleared,
+  type SiteStorage,
+} from "../../../../store/disk/disk-file.ts"
 import { MountOver } from "../../../../store/disk/disk-loop.ts"
+import { type Sign, type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { FileState } from "../../core.ts"
 
@@ -182,8 +189,9 @@ const HELD = "NoModificationAllowedError"
 const LOST = "InvalidStateError"
 const patient = (handoffTimeoutMs: number) =>
   ({ onBusy: "error", reloadGraceMs: 0, handoffTimeoutMs }) as const
+const NO_SIGN = Promise.resolve(undefined)
 const openIn = (site: SiteStorage, handoffMs: number, tell: (stage: string) => void) =>
-  openOwn("one", patient(handoffMs), tell, lockThatIsTaken(false), site)
+  openOwn({ sign: NO_SIGN })("one", patient(handoffMs), tell, lockThatIsTaken(false), site)
 
 /** The volume was there before. */
 function siteWithFile(refusals: string[]): Site {
@@ -199,6 +207,85 @@ test("a file that its last owner has for a moment longer is waited for, and that
   expect(told).toEqual(["lock-acquired", "storage-handoff"])
   expect(site.opened).toBe(1)
   expect(file.getSize()).toBe(0)
+})
+test("the file is opened only once the browser has answered about the site's sign", async () => {
+  const site = new Site()
+  const finding = Promise.withResolvers<undefined>()
+  const own = openOwn({ sign: finding.promise })
+  const opening = own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  await Bun.sleep(1)
+  expect(site.opened).toBe(0)
+  finding.resolve(undefined)
+  await opening
+  expect(site.opened).toBe(1)
+})
+test("a volume is opened only in the site's folder from before the first lock", async () => {
+  const site = siteWithFile([])
+  const own = openOwn({ root: Promise.resolve(new Site()), sign: NO_SIGN })
+  const opening = own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  await expect(opening).rejects.toBeInstanceOf(SiteCleared)
+  expect(site.opened).toBe(0)
+})
+test("a clear that comes just before the file is made is told as one, also without a sign", async () => {
+  const site = new Site()
+  const root = await site.getDirectory()
+  site.getFileHandle = () => {
+    site.getDirectory = () => Promise.resolve(new Site())
+    return Promise.reject(new Named("NotFoundError"))
+  }
+  const own = openOwn({ root: Promise.resolve(root), sign: NO_SIGN })
+  const opening = own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  await expect(opening).rejects.toBeInstanceOf(SiteCleared)
+})
+test("the first look is over when the site's folder is there, or when it failed", async () => {
+  const site = new Site()
+  const folder = Promise.withResolvers<Directory>()
+  site.getDirectory = () => folder.promise
+  let isOver = false
+  const looking = lookFirst(site).then((look) => {
+    isOver = true
+    return look.root
+  })
+  await Bun.sleep(1)
+  expect(isOver).toBe(false)
+  folder.resolve(site)
+  expect(await looking).toBe(site)
+  const { root } = await lookFirst(noRoot(new Named("SecurityError")))
+  await expect(root).rejects.toBeInstanceOf(DiskRefusal)
+})
+const signOf = (text: string): Sign => ({ text, madeAt: 0 })
+const book = (read: () => Promise<Sign>): SignBook => ({ read, close: () => {} })
+const ended = async (): Promise<never> => Promise.reject(new Named(LOST))
+/** The site's sign after the browser has ended the connection to it, with this text in the database now. */
+const signWith = (text: string): Promise<SiteSign> =>
+  Promise.resolve(
+    new SiteSign(async () => book(async () => signOf(text)), {
+      book: book(ended),
+      sign: signOf("first"),
+    }),
+  )
+test.each([
+  { step: "the site's folder", site: noRoot(new Named("NotFoundError")) },
+  { step: "the file", site: new Site([LOST, LOST]) },
+])("when $step fails, the site's sign says whether everything was cleared", async ({ site }) => {
+  const opening = async (text: string): Promise<unknown> => {
+    const own = openOwn({ sign: signWith(text) })
+    return own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  }
+  await expect(opening("second")).rejects.toBeInstanceOf(SiteCleared)
+  await expect(opening("first")).rejects.not.toBeInstanceOf(SiteCleared)
+})
+test("a clear that breaks off the look for the site's folder doesn't end the start", async () => {
+  const site = new Site()
+  const folder = site.getDirectory()
+  let isBrokenOff = false
+  site.getDirectory = () => {
+    if (isBrokenOff) return folder
+    isBrokenOff = true
+    return Promise.reject(new Named("AbortError"))
+  }
+  await openIn(site, 0, () => {})
+  expect(site.opened).toBe(1)
 })
 test("how much more the site may store reaches whoever saves the volume", async () => {
   const { file } = await openIn(new Site(), 0, () => {})

@@ -4,28 +4,34 @@ import { diskParts } from "./disk/long.ts"
 import { endOnSignals, parseJobs, parseSeed, type Seed } from "./engine.ts"
 import { lockParts } from "./lock/long.ts"
 import { type Part, runParts } from "./long-run.ts"
+import { partParts } from "./parts/long.ts"
+import { rustParts } from "./rust/long.ts"
 
 const USAGE = `Usage: bun run sim:long [options]
 
   --seed SEED       the first seed (default: from the hash of the commit)
   --jobs N          share every part between N processes (default 4)
-  --only NAME,…     only these parts, or all that have such a word in their names
+  --only NAME,…     only these parts, or all that have such a word in their names. Those with the core in Rust need
+                    its compiler, so they run only with their whole names or "in-rust"
   --seconds S       go to the next part after S seconds (default: when it is done)
   --list            print the names of all parts
   --out DIR         where the traces of failures go`
 
-const parts: readonly Part[] = lockParts.concat(diskParts)
+const parts: readonly Part[] = lockParts.concat(partParts, diskParts)
+const all: readonly Part[] = parts.concat(rustParts)
+const IN_RUST = "in-rust"
 /** A whole name is that part alone. */
 function partsFor(word: string): readonly Part[] {
-  const named = parts.filter(({ name }) => name === word)
-  const found = named.length > 0 ? named : parts.filter(({ name }) => name.includes(word))
+  const named = all.filter(({ name }) => name === word)
+  const others = word === IN_RUST ? rustParts : parts.filter(({ name }) => name.includes(word))
+  const found = named.length > 0 ? named : others
   if (word === "" || found.length === 0) throw new Error(`No part has "${word}" in its name`)
   return found
 }
 function chosenParts(only: string | undefined): readonly Part[] {
   if (only === undefined) return parts
   const wanted = only.split(",").flatMap(partsFor)
-  return parts.filter((part) => wanted.includes(part))
+  return all.filter((part) => wanted.includes(part))
 }
 function parseSeconds(text: string): number {
   const seconds = Number(text)

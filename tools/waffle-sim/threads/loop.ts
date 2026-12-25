@@ -17,7 +17,8 @@ export async function live(realm: Realm, program: () => void | Promise<void>): P
     await turn()
     if (realm.failure) throw realm.failure.error
     if (baton.over) throw baton.over
-    if (isOver) return
+    // No event comes after its end.
+    if (isOver || baton.isEnded) return
     const due = dueNow(realm)
     if (due.length > 0) handle(realm, anyOf(due, baton))
     else baton.idle(nextLimit(realm))
@@ -37,38 +38,71 @@ function handle(realm: Realm, event: () => void): void {
   }
 }
 
-function dueNow(realm: Realm): readonly (() => void)[] {
-  return timersDue(realm).concat(waitsDue(realm), messagesDue(realm), endsDue(realm))
+/** Something that can happen now, unless there is something earlier in the same queue. */
+interface Due {
+  readonly queue: unknown
+  readonly at: number
+  readonly run: () => void
 }
-const timersDue = ({ baton, timers }: Realm): (() => void)[] =>
+/** The next one of each queue. In which order the queues come is open, as in a browser. */
+function dueNow(realm: Realm): readonly (() => void)[] {
+  const next = new Map<unknown, Due>()
+  const all = timersDue(realm).concat(waitsDue(realm), messagesDue(realm), endsDue(realm))
+  for (const due of all) {
+    const first = next.get(due.queue)
+    // Of two with the same time, the one that was there earlier.
+    if (!first || due.at < first.at) next.set(due.queue, due)
+  }
+  return Array.from(next.values(), ({ run }) => run)
+}
+const timersDue = ({ baton, timers }: Realm): Due[] =>
   Array.from(timers)
     .filter(([, { at }]) => at <= baton.clock)
-    .map(([id, { run }]) => () => {
-      timers.delete(id)
-      run()
-    })
-const waitsDue = ({ baton, promised }: Realm): (() => void)[] =>
+    .map(([id, { queue, at, run }]) => ({
+      queue,
+      at,
+      run() {
+        timers.delete(id)
+        run()
+      },
+    }))
+/** Those that sleep for one word are woken in the order in which they fell asleep, and all whose time is over in that of their times. */
+const waitsDue = ({ baton, promised }: Realm): Due[] =>
   Array.from(promised)
     .filter(({ waiter, at }) => at <= baton.clock || baton.isNotified(waiter))
-    .map((wait) => () => {
-      const how = baton.isNotified(wait.waiter) ? Wake.OK : Wake.TIMED_OUT
-      promised.delete(wait)
-      baton.dequeue(wait.waiter)
-      wait.settle(how)
+    .map((wait) => {
+      const isNotified = baton.isNotified(wait.waiter)
+      return {
+        queue: isNotified ? wait.word : promised,
+        at: isNotified ? 0 : wait.at,
+        run() {
+          promised.delete(wait)
+          baton.dequeue(wait.waiter)
+          wait.settle(isNotified ? Wake.OK : Wake.TIMED_OUT)
+        },
+      }
     })
-function messagesDue({ baton, mail, receive }: Realm): (() => void)[] {
+function messagesDue({ baton, mail, receive }: Realm): Due[] {
   if (!receive) return []
-  return Array.from(mail.due(baton.me), (letter) => () => {
-    const { from, data } = mail.take(letter)
-    receive(from, data)
-  })
+  return Array.from(mail.due(baton.me), (letter) => ({
+    queue: `message ${letter}`,
+    at: 0,
+    run() {
+      const { from, data } = mail.take(letter)
+      receive(from, data)
+    },
+  }))
 }
-const endsDue = ({ baton, mourners }: Realm): (() => void)[] =>
+const endsDue = ({ baton, mourners }: Realm): Due[] =>
   Array.from(mourners)
     .filter(([actor]) => baton.statusOf(actor) === Status.DEAD)
-    .map(([actor, tell]) => () => {
-      mourners.delete(actor)
-      for (const one of tell) one()
-    })
+    .map(([actor, tell]) => ({
+      queue: `end of ${actor}`,
+      at: 0,
+      run() {
+        mourners.delete(actor)
+        for (const one of tell) one()
+      },
+    }))
 const nextLimit = ({ timers, promised }: Realm): number =>
   Math.min(...Array.from(timers.values(), ({ at }) => at), ...Array.from(promised, ({ at }) => at))

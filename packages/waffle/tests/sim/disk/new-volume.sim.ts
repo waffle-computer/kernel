@@ -25,7 +25,7 @@ const withoutTree = (subject: Subject) =>
   runCase(subject, {
     seed: 0n,
     input: recordWithoutFlush,
-    decisions: sameFate(Survival.EXCEPT, 3),
+    decisions: sameFate(Survival.EXCEPT, 2),
   })
 /** In the first flush with a commit, the contents come before the root record. */
 const [CONTENTS, CONTENTS_AND_ROOT] = [1, 2] as const

@@ -1,5 +1,6 @@
 /** Workers that take turns with a few numbers, and what the page does to them. */
 import type { Checked } from "../changes.ts"
+import type { Tidies } from "../tidy.ts"
 
 export const End = {
   /** The page marks it first and then ends it, as it does with a Worker that may be alive and well. */
@@ -12,6 +13,14 @@ export const End = {
   NEVER: "never",
 } as const
 export type End = (typeof End)[keyof typeof End]
+/** A call of a Worker breaks down in the middle, as with a full stack. */
+export interface Cut {
+  /** In which of its changes, and before which access of it. */
+  readonly change: number
+  readonly steps: number
+  /** What tidies up after that is cut off too, after so many accesses. The next change does it then. */
+  readonly again?: number | undefined
+}
 export interface Life {
   /** How often it changes something, and how long it sleeps after each change. */
   readonly times: number
@@ -21,6 +30,16 @@ export interface Life {
   readonly afterMs: number
   /** Only for one that ends by itself. */
   readonly afterSteps: number
+  /**
+   * The browser stops its code with an error that it can catch, and what tidies up after a broken call may make so many accesses
+   * more. WebKit was not seen to do that, but the lock has to hold all the same.
+   */
+  readonly goesOn?: number | undefined
+  readonly cut?: Cut | undefined
+  /** Each of its changes closes two files that have no name any more. They are freed one after the other, each in a change. */
+  readonly frees?: boolean | undefined
+  /** Meanwhile it brings a program from a file, in so many steps that take no lock. */
+  readonly loads?: number | undefined
 }
 export interface DiskPlan {
   readonly times: number
@@ -28,14 +47,18 @@ export interface DiskPlan {
   /** It ends by itself after so many of its steps. */
   readonly afterSteps?: number | undefined
 }
-export interface LivesPlan extends Checked {
+export interface LivesPlan extends Checked, Tidies {
   /** For each number the Workers that have it, one after the other. */
   readonly lives: readonly (readonly Life[])[]
   readonly disk?: DiskPlan | undefined
   /** The page gives up the whole system after so many milliseconds. */
   readonly stopMs?: number | undefined
+  /** After so many milliseconds a change of the page throws halfway. */
+  readonly throwsMs?: number | undefined
 }
 export const PAGE = 0
+/** For how long the page waits for the lock when it gives up the system, as in `System`. */
+export const LAST_LOCK_MS = 1_000
 /** The page, all lives in the order of their numbers, and the disk Worker. */
 export const actorsOf = ({ lives, disk }: LivesPlan): number =>
   1 + lives.flat().length + Number(disk !== undefined)
@@ -65,8 +88,18 @@ export enum N {
   DISK_LOST = 7,
   /** The page is about to give up the system. */
   GIVES_UP = 8,
-  /** It has told every Worker to stop, and still has the lock. */
+  /** It has told every Worker to stop, and given the lock back. */
   GIVEN_UP = 9,
   /** The page has asked the browser to end actor `a`. */
   TERMINATED = 10,
+  /** Whatever a call that broke down has left is tidied up. */
+  TIDIED = 11,
+  /** The page has begun a change, and throws. */
+  THROWS = 12,
+  /** It has changed the word `a` of the tables that the lock guards. */
+  STORED = 13,
+  /** Whatever it did beside its changes is over, or was told to stop. */
+  LOADED = 14,
+  /** It has closed files, and frees them after this change. */
+  FREES = 15,
 }

@@ -1,20 +1,23 @@
 /** Programs from files in a page that has little memory left. */
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { ENOMEM } from "../../../../kernel/abi/wire.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import type { MemoryLimits } from "../../../../kernel/worker/instances/memory-budget.ts"
 import type { HostOptions } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
+import { bootWith } from "../../check.ts"
 import { endApp, Kernel, Signal, startErrnoOf } from "../../core.ts"
-import { build } from "../../worker/module.ts"
+import { Op } from "../../../../kernel/worker/wasm-code.ts"
+import { build, call, constant } from "../../worker/module.ts"
+import { threaded } from "../../worker/threaded.ts"
 import { type Page, pageOn } from "../page.ts"
 import { RUNNABLE } from "./changes.ts"
-import { ending, execs, LOOKED_AT, ONE } from "./programs.ts"
+import { ending, execs, LOOKED_AT, ONE, spawns } from "./programs.ts"
 import { ApartHost, beside, boot, compileChecked, countIsRight, HANG_MS } from "./world.ts"
 
 const KIB = 1024
-const LIMITS: MemoryLimits = { pages: 1000, spare: 100, small: 256, shared: 100 }
+const LIMITS: MemoryLimits = { pages: 1000, spare: 100, small: 256, shared: 300 }
 /** What a program keeps of them after its end. */
 const KEPT = 250
 const ADMISSION = { admitter: async () => rewriteInterruptsOwned }
@@ -59,44 +62,72 @@ test.each([
   HANG_MS,
 )
 
+const compiled: HostOptions["compile"] = (id, source, checked, signal) =>
+  compile(id, source, ADMISSION, checked, signal)
+/** Ends at once with `LOOKED_AT`, and begins with so many pages. */
+type Ends = (pages: number) => Uint8Array<ArrayBuffer>
+const alone: Ends = (pages) => ending(LOOKED_AT, KIB, { pages })
+/** The same for a program with threads, whose memory they share. */
+const withThreads: Ends = (pages) =>
+  threaded({ main: constant(LOOKED_AT).concat(call(0)), thread: [Op.UNREACHABLE], pages })
+
+/** A program of the image can begin in the Worker of the one that it replaces, and one from a file with threads can't. */
+const IN_IMAGE = "/usr/bin/next"
+const NEXT = [
+  ["a program from a file", alone, "next"],
+  ["a program of the image", alone, IN_IMAGE],
+  ["a program with threads from a file", withThreads, "next"],
+  ["a program with threads of the image", withThreads, IN_IMAGE],
+] as const
+/** A file with the bytes of a program of the image would be that program. So the image has `next` only when `path` is there. */
+const bootNext = (
+  next: Uint8Array,
+  path: string,
+  options: Parameters<typeof boot>[0],
+): Promise<SuspendHost> => {
+  const bytes = path === IN_IMAGE ? next : alone(1)
+  return bootWith([{ id: "next", path: IN_IMAGE, aliases: [] }], () => bytes, undefined, {
+    diagnostic: () => {},
+    ...options,
+  })
+}
+
 /** What a program has that becomes another one, and what nobody has. */
 const [OWN, FREE] = [200, 20]
-test.each([
-  ["", false, OWN + FREE, LOOKED_AT],
-  [" in another Worker", true, OWN + FREE, LOOKED_AT],
-  [" unless that is too little", false, OWN + FREE + 1, ENOMEM],
-  [" unless that is too little for one in another Worker", true, OWN + FREE + 1, ENOMEM],
-])(
-  "a program begins in the room of the one that it replaces%s",
-  async (_, isApart, pages, end) => {
-    const compiled: HostOptions["compile"] = (id, source, checked, signal) =>
-      compile(id, source, ADMISSION, checked, signal)
-    const Host = isApart ? ApartHost : SuspendHost
-    const options = { memory: LIMITS, compile: compiled, checked: true }
-    const host = await boot({ Host, ...options })
-    // The first program starts there, and the next one comes back here.
-    if (isApart) beside(host, options, ApartHost)
-    const page = await withPrograms(host, {
-      first: execs("next", { pages: OWN }),
-      next: ending(LOOKED_AT, KIB, { pages }),
-    })
-    const { memory, at } = host.kernel
-    new Kernel(memory, at, 1).countMemory(LIMITS.pages - OWN - FREE)
-    page.start("/work/first", { cwd: "/work" })
-    expect(endOf((await page.ended())[1])).toBe(end)
-  },
-  HANG_MS,
-)
+describe.each(NEXT)("%s", (_what, next, path) => {
+  test.each([
+    ["", false, OWN + FREE, LOOKED_AT],
+    [" in another Worker", true, OWN + FREE, LOOKED_AT],
+    [" unless that is too little", false, OWN + FREE + 1, ENOMEM],
+    [" unless that is too little for one in another Worker", true, OWN + FREE + 1, ENOMEM],
+  ])(
+    "begins in the room of the one that it replaces%s",
+    async (_where, isApart, pages, end) => {
+      const Host = isApart ? ApartHost : SuspendHost
+      const options = { memory: LIMITS, compile: compiled, checked: true }
+      const host = await bootNext(next(pages), path, { Host, ...options })
+      // The first program starts there, and the next one comes back here.
+      if (isApart) beside(host, options, ApartHost)
+      const page = await withPrograms(host, {
+        first: execs(path, { pages: OWN }),
+        next: next(pages),
+      })
+      const { memory, at } = host.kernel
+      new Kernel(memory, at, 1).countMemory(LIMITS.pages - OWN - FREE)
+      page.start("/work/first", { cwd: "/work" })
+      expect(endOf((await page.ended())[1])).toBe(end)
+    },
+    HANG_MS,
+  )
+})
 
 test(
   "nobody takes the room between a program and the one that replaces it",
   async () => {
-    const compiled: HostOptions["compile"] = (id, source, checked, signal) =>
-      compile(id, source, ADMISSION, checked, signal)
     const host = await boot({ memory: LIMITS, compile: compiled, checked: true })
     const page = await withPrograms(host, {
       first: execs("next", { pages: OWN }),
-      next: ending(LOOKED_AT, KIB, { pages: OWN + FREE }),
+      next: alone(OWN + FREE),
     })
     const { kernel } = host
     const others = new Kernel(kernel.memory, kernel.at, 1)
@@ -109,6 +140,62 @@ test(
     }
     page.start("/work/first", { cwd: "/work" })
     expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
+  },
+  HANG_MS,
+)
+
+/** What programs larger than `LIMITS.small` may have together with all others. */
+const FOR_LARGE = LIMITS.pages - LIMITS.spare
+describe.each(["next", IN_IMAGE])(
+  "a large program with threads at %s that replaces another one",
+  (path) => {
+    test.each([
+      ["begins in a shared memory that grows for it", 0, LOOKED_AT],
+      ["hears before that such a memory may not grow as much", 1, ENOMEM],
+    ])(
+      "%s",
+      async (_, tooMuch, end) => {
+        const [had, wanted] = [290, 300]
+        const next = withThreads(wanted)
+        const options = { memory: LIMITS, compile: compiled, checked: true }
+        const host = await bootNext(next, path, options)
+        const page = await withPrograms(host, {
+          before: withThreads(had),
+          first: execs(path, { pages: LIMITS.spare }),
+          next,
+        })
+        page.start("/work/before")
+        expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
+        expect(host.shared.held).toBe(had)
+        // Beside the first program there would be no room for what the memory lacks, not even for a small one.
+        const { memory, at } = host.kernel
+        new Kernel(memory, at, 1).countMemory(FOR_LARGE - wanted + tooMuch)
+        page.start("/work/first", { cwd: "/work" })
+        expect(endOf((await page.ended())[1])).toBe(end)
+      },
+      HANG_MS,
+    )
+  },
+)
+
+test(
+  "a program starts another one, whenever somebody else asks for too much meanwhile",
+  async () => {
+    const options = { memory: LIMITS, compile: compiled, checked: true }
+    const host = await boot({ Host: ApartHost, ...options })
+    const page = await withPrograms(host, { first: spawns("next"), next: alone(1) })
+    // What somebody asks for counts until it is clear that it is too much. Here that lies over one look of these Workers.
+    let [looks, disturbed] = [0, 0]
+    for (const { kernel } of [host, beside(host, options, ApartHost)]) {
+      const held = kernel.memoryHeld.bind(kernel)
+      kernel.memoryHeld = () => held() + (looks++ === disturbed ? LIMITS.pages : 0)
+    }
+    for (; looks >= disturbed; disturbed++) {
+      looks = 0
+      page.start("/work/first", { cwd: "/work" })
+      expect([disturbed, endOf((await page.ended())[1])]).toEqual([disturbed, LOOKED_AT])
+    }
+    expect(disturbed).toBeGreaterThan(2)
   },
   HANG_MS,
 )

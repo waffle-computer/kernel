@@ -87,6 +87,7 @@ class Tab {
         this.onClose()
       },
       isCurrent: async () => true,
+      isSiteKept: async () => true,
       reopen: async (signal) => {
         await this.onReopen(signal)
         this.story.push("file open")

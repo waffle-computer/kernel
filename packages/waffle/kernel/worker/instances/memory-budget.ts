@@ -184,9 +184,12 @@ export class MemoryBudget {
       return false
     }
   }
-  /** Why `pages` more don't fit once `leaving` others have gone, or undefined when they do. */
-  refusal(pages: number, leaving = 0): NoRoom | undefined {
-    const most = this.mostFor(pages)
+  /**
+   * Why `pages` more don't fit once `leaving` others have gone, or undefined when they do. `all` is what whoever gets them has
+   * then.
+   */
+  refusal(pages: number, leaving = 0, all = pages): NoRoom | undefined {
+    const most = this.mostFor(all)
     const fits = (): boolean => this.kernel.memoryHeld() + this.shared() + pages - leaving <= most
     return fits() || (dropLarge() && fits()) ? undefined : this.tooMuch(pages, most)
   }

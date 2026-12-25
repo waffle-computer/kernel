@@ -70,6 +70,10 @@ export interface Timing {
 
 /** Ends an actor's code at the access that it was about to make. Nothing that it still runs reaches shared memory. */
 export class Over extends Error {}
+/** What an access throws where the actor's code is cut off. */
+export class CutOff extends Error {}
+/** The same when the actor is ended there. Its code can still tidy up, and does nothing else any more. */
+export class Ended extends CutOff {}
 
 export class Baton {
   readonly c: Int32Array
@@ -120,15 +124,29 @@ export class Baton {
     return this.c[ACTORS_AT + actor * A.WORDS + A.STATUS]!
   }
 
+  /** The access before which this actor's code is cut off. */
+  private cutAt = Infinity
+  /** After so many more. */
+  cutOff(steps: number): void {
+    this.cutAt = this.steps + steps
+  }
+  private cut(): never {
+    this.cutAt = Infinity
+    this.note(this.me, Happened.CUT_OFF)
+    throw new CutOff("cut off")
+  }
   /** Set by code that has looked at something and acts on it with its next access. */
-  isAtRisk = false
+  private isAtRisk = false
+  /** See `Context.atRisk`. */
+  readonly atRisk = (): void => void (this.isAtRisk = true)
   /** Before an access. Somebody else may go on first, and this actor may die here. `isTold` when the access tells others something. */
   step(odds: C.PLAIN_ODDS | C.ATOMIC_ODDS, isTold = false): void {
     const { c, t, row } = this
     const step = this.count()
     t[T.CLOCK]! += this.stepMs
     if (c[C.DYING]! > 0) this.endSleepers()
-    if (step >= c[row + A.DIES_AT]!) this.die()
+    if (step >= c[row + A.DIES_AT]!) this.endHere(step)
+    if (step > this.cutAt) this.cut()
     const pause = this.pauses.get(step) ?? this.aside(isTold)
     this.isAtRisk = false
     if (pause !== undefined) return this.stopFor(pause, step)
@@ -175,15 +193,30 @@ export class Baton {
     this.giveTo(this.successor(step), step)
     t[T.DEADLINE + me] = Infinity
   }
+  /** Whether this actor ends at its next access. */
+  get isLast(): boolean {
+    return this.steps + 1 >= this.c[this.row + A.DIES_AT]!
+  }
   private count(): number {
     const { c, row } = this
     if (this.over) throw this.over
+    this.settle()
     c[C.STEPS]!++
     if (this.isSpinning) c[C.SPINS]!++
     const isEndless =
       c[C.STEPS]! - c[C.SPINS]! > c[C.LIMIT]! || c[C.SPINS]! > c[C.LIMIT]! * SPINS_PER_STEP
     if (isEndless || this.clock > MOST_MS) this.finish(End.ENDLESS)
     return ++c[row + A.STEPS]!
+  }
+  /**
+   * Tells what the last access of code in WebAssembly has done. Such code asks before it, and nothing comes back afterwards, so this
+   * runs before anything else happens.
+   */
+  pending: (() => void) | undefined
+  settle(): void {
+    const { pending } = this
+    this.pending = undefined
+    pending?.()
   }
   /** What an access found or left. */
   saw(address: number, value: number): void {
@@ -370,7 +403,9 @@ export class Baton {
   /** `Atomics.wait` once the word was found to be as expected. */
   sleep(memory: number, address: number, ms: number): Result {
     this.enqueue(WaiterState.SYNC, memory, address)
-    return this.rest(Status.ASLEEP, this.clock + ms)
+    const result = this.rest(Status.ASLEEP, this.clock + ms)
+    if (this.isLast && this.c[this.row + A.GOES_ON] !== 0) this.endHere(this.steps)
+    return result
   }
   /** The event loop has nothing to do until then, or until something happens. */
   idle(until: number): void {
@@ -452,8 +487,8 @@ export class Baton {
 
   // Ends
 
-  /** `terminate()`. The browser stops the Worker some time later. */
-  terminate(actor: number): void {
+  /** `terminate()`. The browser stops the Worker some time later, and then its code may go on for so many accesses to tidy up. */
+  terminate(actor: number, goesOn = 0): void {
     const { c, t } = this
     const row = ACTORS_AT + actor * A.WORDS
     if (this.statusOf(actor) === Status.DEAD || c[row + A.DYING]) return
@@ -464,6 +499,7 @@ export class Baton {
     )
     t[T.DIES_BY + actor] =
       this.clock + below(c, C.FAULTS, LAST_SLEEP_MS[below(c, C.FAULTS, LAST_SLEEP_MS.length)]!)
+    if (goesOn > 0) c[row + A.GOES_ON] = goesOn
     c[row + A.DYING] = 1
     c[C.DYING]!++
   }
@@ -479,8 +515,18 @@ export class Baton {
       const row = ACTORS_AT + actor * A.WORDS
       const status = this.statusOf(actor)
       const sleeps = isWaiting(status) || status === Status.DONE
-      if (c[row + A.DYING] && sleeps && t[T.DIES_BY + actor]! <= this.clock) this.bury(actor)
+      if (!c[row + A.DYING] || !sleeps || t[T.DIES_BY + actor]! > this.clock) continue
+      if (status === Status.ASLEEP && c[row + A.GOES_ON] !== 0) this.wakeToEnd(actor)
+      else this.bury(actor)
     }
+  }
+  /** Its wait throws, and if it sleeps while it tidies up, it is gone after this time. */
+  private wakeToEnd(actor: number): void {
+    const { c, t } = this
+    const row = ACTORS_AT + actor * A.WORDS
+    this.wakeLate(actor)
+    c[row + A.DIES_AT] = c[row + A.STEPS]! + 1
+    t[T.DIES_BY + actor] = this.clock + LAST_SLEEP_MS[1]
   }
   /** It is gone: it waits for nothing any more, and whoever waits for its end learns of it. */
   private bury(actor: number): void {
@@ -497,13 +543,28 @@ export class Baton {
         c[WAITERS_AT + i * Q.WORDS + Q.STATE] = WaiterState.FREE
     for (let other = 0; other < this.actors; other++) this.poke(other)
   }
-  private die(): never {
+  /** Set once this actor was ended and may still tidy up. */
+  isEnded = false
+  /** This actor ends before the access `step`. */
+  private endHere(step: number): never {
+    const { c, row } = this
+    const more = c[row + A.GOES_ON]!
+    if (more === 0 || this.isEnded) this.die()
+    c[row + A.GOES_ON] = 0
+    c[row + A.DIES_AT] = step + more + 1
+    this.isEnded = true
+    this.note(this.me, Happened.CUT_OFF, 1)
+    throw new Ended("ended by the browser")
+  }
+  die(): never {
+    this.settle()
     this.bury(this.me)
     this.pass("ended by the browser")
     throw this.over!
   }
   /** The actor's program has returned. */
   end(): void {
+    this.settle()
     const { c, row } = this
     c[row + A.STATUS] = Status.DONE
     if (c[row + A.UNFINISHED]) c[C.UNFINISHED]!--
@@ -521,11 +582,18 @@ export class Baton {
     this.leave(why)
     this.give(next)
   }
+  /** An error that nobody handles. The run fails with it, also when this actor ends before its event loop comes to it. */
+  report(error: unknown): void {
+    const { c } = this
+    if (c[C.REPORTED] !== 0) return
+    c[C.REPORTED] = 1
+    const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    writeText(c, C.MESSAGE, this.memory.message, text)
+  }
   /** The run is over for everybody. */
-  finish(how: End, message = ""): never {
+  finish(how: End): never {
     const { c, me } = this
-    c[C.END] = how
-    writeText(c, C.MESSAGE, this.memory.message, message)
+    c[C.END] = c[C.REPORTED] === 0 ? how : End.THREW
     const over = this.leave("the run is over")
     for (let actor = 0; actor < this.actors; actor++) if (actor !== me) this.give(actor)
     throw over

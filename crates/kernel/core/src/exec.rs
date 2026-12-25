@@ -1,17 +1,20 @@
 //! `exec`: a process goes on with another program. JavaScript finds the file and compiles it. With one thread the process begins
 //! the program at once, and with more once all of them have left the one before.
-use crate::calls::{Caller, begin};
+use crate::calls::begin;
+use crate::commands::Name;
 use crate::ends::{can_drop, dismiss, drop_from, end_process, put_descriptor};
 use crate::jobs::{Request, can_leave_file, place, place_in, set_job};
 use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
+use crate::proc;
 use crate::signals::settle;
 use abi::layout::{Job, LongTime, kernel};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
 use ground::Cut;
-use ground::ids::{Slot, WorkerId};
+use ground::ids::{Owner, Slot, WorkerId};
 use ground::lock::{self, Locked, Quiet};
+use ground::tables::area::Side;
 use ground::tables::files::Descriptor;
 use ground::tables::processes::{Command, Lives, Process, Reason, SignalSet, Status};
 use ground::word::Named;
@@ -111,7 +114,7 @@ pub extern "C" fn replace(
         // The program goes on as this thread, so what waits for it alone goes with it. For all others it is lost.
         let waiting = process.shared().get().and(own.pending().get());
         locked.set(process.shared(), waiting);
-        name_program(me, home, path_bytes, argument_bytes);
+        name_program(locked.quiet(), me.worker, home, path_bytes, argument_bytes);
         dismiss(locked, home, Status::NONE, Reason::Leaving);
         Ok(true)
     })
@@ -163,25 +166,50 @@ fn count_as_first(me: Locked, process: &Process) {
 #[unsafe(no_mangle)]
 pub extern "C" fn runs(caller: u32, path_bytes: u32, argument_bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |_| {
-        name_program(me, me.thread.home().get(), path_bytes, argument_bytes);
+    lock::with(&mut outside, me.worker, |locked| {
+        name_program(
+            locked.quiet(),
+            me.worker,
+            me.thread.home().get(),
+            path_bytes,
+            argument_bytes,
+        );
         Ok::<_, Refusal>(())
     })
     .into()
 }
+/// The path becomes that of the file to which it leads now, as on Linux, where a process keeps the file itself. What it says may
+/// mean something else to whoever reads it later, as `/proc/self/exe` does, or lead elsewhere by then. It stays as it is when it
+/// leads nowhere, or when the other one has no room.
+///
 /// Readers take no lock, and the sequence word is odd while the row changes. One that was cut short left it odd.
-fn name_program(me: Caller, home: Slot, path_bytes: u32, argument_bytes: u32) {
-    let path_bytes = path_bytes.min(Command::TEXT_BYTES);
-    let argument_bytes = argument_bytes.min(Command::TEXT_BYTES - path_bytes);
-    let row = home.command();
-    let stage = me.area().stage();
+#[inline(never)]
+fn name_program(quiet: Quiet, worker: Owner, home: Slot, path_bytes: u32, argument_bytes: u32) {
+    let (area, row) = (worker.area(), home.command());
+    let (stage, aside) = (area.stage(), area.aside());
+    // The walk and the text of the path go over what is on the stage.
+    let name = Name(stage.long(0), stage.long(size_of::<u64>() as u32));
+    let given = aside.part(0, path_bytes.min(Command::TEXT_BYTES));
+    given.take(stage.part(Command::NAME_BYTES, given.len()));
+    let arguments = aside.part(Command::TEXT_BYTES, argument_bytes.min(Command::TEXT_BYTES));
+    arguments.take(stage.part(Command::NAME_BYTES + path_bytes, arguments.len()));
+    area.path(Side::First)
+        .take(stage.part(Command::NAME_BYTES, path_bytes));
+    let path = match proc::say_program(quiet, worker, home, path_bytes) {
+        Some(bytes) if bytes <= Command::TEXT_BYTES => stage.part(0, bytes),
+        _ => given,
+    };
+    let arguments = arguments.part(0, arguments.len().min(Command::TEXT_BYTES - path.len()));
+
     let seq = row.seq().without_lock();
     seq.store(row.seq().get() | 1);
-    let name = row.named(Command::NAME_BYTES);
-    name.take(stage.part(0, Command::NAME_BYTES));
-    let text = row.text(path_bytes + argument_bytes);
-    text.take(stage.part(Command::NAME_BYTES, text.len()));
-    row.path_bytes().without_lock().put(path_bytes);
-    row.argument_bytes().without_lock().put(argument_bytes);
+    let [first, last] = row.name();
+    first.without_lock().put(name.0 as i64);
+    last.without_lock().put(name.1 as i64);
+    let text = row.text(path.len() + arguments.len());
+    text.take(path);
+    text.part(path.len(), arguments.len()).take(arguments);
+    row.path_bytes().without_lock().put(path.len());
+    row.argument_bytes().without_lock().put(arguments.len());
     seq.add_one();
 }

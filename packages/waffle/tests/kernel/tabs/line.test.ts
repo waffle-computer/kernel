@@ -1,39 +1,56 @@
 import { expect, test } from "bun:test"
 import { SiteCleared } from "../../../store/disk/disk-file.ts"
+import type { SiteSign } from "../../../store/disk/site-sign.ts"
 import { DiskRefusal } from "../../../kernel/page/disk-trouble.ts"
 import { Line, type LineBrowser } from "../../../kernel/tabs/line.ts"
 import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"
 
-const AT = { volume: "v", file: "volume-1", life: "a" }
+const AT = { volume: "v", file: "volume-1", madeAt: 0, life: "a" }
 const gone = (): Error => new DOMException("the storage is gone", "UnknownError")
 
 class PlayedLine implements LineBrowser<string> {
   /** So many times each of them fails. */
   failures = { records: 0, find: 0, file: 0 }
   fileError: () => Error = gone
-  record: VolumeRecord | undefined = { file: AT.file }
+  record: VolumeRecord | undefined = AT
+  /** What the file was opened with. */
+  sign: SiteSign | undefined
+  opens = 0
+  /** Ends each connection to the records that is open now. */
+  ends = (): void => {}
   readonly events: string[] = []
   private fails(what: keyof PlayedLine["failures"]): boolean {
     return this.failures[what]-- > 0
   }
   async openRecords(): Promise<RecordBook> {
+    this.opens++
     if (this.fails("records")) throw gone()
+    let isEnded = false
+    const endOthers = this.ends
+    this.ends = () => {
+      endOthers()
+      isEnded = true
+    }
     return {
       find: async () => {
-        if (this.fails("find")) throw gone()
+        if (isEnded || this.fails("find")) throw gone()
         return this.record
       },
-      findOrMake: async () => ({ file: AT.file }),
+      findOrMake: async () => AT,
       forget: async () => {},
       close: () => {},
     }
+  }
+  async hasRecords(): Promise<boolean> {
+    return this.record !== undefined
   }
   async holdVolume(_: string, signal?: AbortSignal): Promise<() => Promise<void>> {
     signal?.throwIfAborted()
     this.events.push("lock")
     return async () => void this.events.push("given back")
   }
-  async openFile(name: string): Promise<string> {
+  async openFile(name: string, sign: SiteSign): Promise<string> {
+    this.sign = sign
     if (this.fails("file")) throw this.fileError()
     return name
   }
@@ -77,6 +94,40 @@ test("a file that another tab still has is opened as soon as that is over", asyn
   expect(hasLock).toBe(true)
 })
 
+test("the volume's record is the sign that its file is still the site's", async () => {
+  const browser = new PlayedLine()
+  await Line.with(AT, browser).open(() => {})
+  const sign = browser.sign!
+  expect([await sign.isUnbroken(), browser.opens]).toEqual([true, 1])
+  browser.ends()
+  expect([await sign.isUnbroken(), await sign.isKept(), browser.opens]).toEqual([false, true, 2])
+  browser.ends()
+  browser.record = { ...AT, file: "volume-2" }
+  expect(await sign.isKept()).toBe(false)
+})
+
+test("a disk Worker that lost its records in a clear makes no new ones", async () => {
+  const browser = new PlayedLine()
+  await Line.with(AT, browser).open(() => {})
+  browser.ends()
+  browser.record = undefined
+  expect([await browser.sign!.isKept(), browser.opens]).toEqual([false, 1])
+  const next = Line.with(AT, browser)
+  await expect(next.takeTurn()).rejects.toBeInstanceOf(SiteCleared)
+  expect(browser.opens).toBe(1)
+})
+
+test("a record that was made just now is not enough as a sign yet", async () => {
+  for (const [madeAt, isOld] of [
+    [Date.now(), false],
+    [0, true],
+  ] as const) {
+    const browser = new PlayedLine()
+    await Line.with({ ...AT, madeAt }, browser).open(() => {})
+    expect(browser.sign!.isOld).toBe(isOld)
+  }
+})
+
 test("after a clear the lock is given back at once, and nobody looks for the file again", async () => {
   const browser = new PlayedLine()
   browser.record = undefined
@@ -87,19 +138,18 @@ test("after a clear the lock is given back at once, and nobody looks for the fil
   expect(browser.events).toEqual(["lock", "given back"])
 })
 
-test.each([
-  { when: "before the look for its record", record: undefined, failures: 0 },
-  { when: "between that and the opening of its file", record: { file: AT.file }, failures: 1 },
-])(
-  "a waiting tab learns that the site was cleared $when, not that something is broken",
-  async ({ record, failures }) => {
-    const browser = new PlayedLine()
-    browser.record = record
-    browser.failures.file = failures
-    browser.fileError = () => new SiteCleared()
-    const opened = await Line.with(AT, browser)
-      .open(() => {})
-      .catch((error: unknown) => error)
-    expect(opened).toBeInstanceOf(SiteCleared)
-  },
-)
+test("a waiting tab learns that the site was cleared before the look for its record, not that something is broken", async () => {
+  const browser = new PlayedLine()
+  browser.record = undefined
+  await expect(Line.with(AT, browser).open(() => {})).rejects.toBeInstanceOf(SiteCleared)
+})
+test("the same between that and the opening of its file, which nobody tries again then", async () => {
+  const browser = new PlayedLine()
+  browser.failures.file = 1
+  browser.fileError = () => {
+    browser.ends()
+    browser.record = undefined
+    return new DOMException("no such file", "NotFoundError")
+  }
+  await expect(Line.with(AT, browser).open(() => {})).rejects.toBeInstanceOf(SiteCleared)
+})

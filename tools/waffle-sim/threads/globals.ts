@@ -1,6 +1,6 @@
 /** The names that a program for several threads finds. */
 import { type GlobalName, GLOBALS, GlobalSource } from "../allowlist.ts"
-import { functionConstructor, globalObject } from "../globals.ts"
+import { functionConstructor, globalObject, LOGICAL_CORES, webAssembly } from "../globals.ts"
 import type { ProgramGlobals } from "../program.ts"
 import { below, C } from "./control.ts"
 import { realm } from "./realm.ts"
@@ -18,7 +18,7 @@ class Channel {
   } = { onmessage: undefined, close: () => void (this.port1.onmessage = undefined) }
   readonly port2 = {
     postMessage: (data: unknown) =>
-      void realm.later(MESSAGE_MS, () => this.port1.onmessage?.({ data })),
+      void realm.later(this, MESSAGE_MS, () => this.port1.onmessage?.({ data })),
     close: () => {},
   }
 }
@@ -47,21 +47,20 @@ function soon(run: () => void): void {
 const fraction = (): number => below(realm.baton.c, C.FAULTS, 2 ** 32) / 2 ** 32
 const mathWith = (random: () => number): Math =>
   Object.create(Math, { random: { value: random } }) as Math
-/** Code that is bundled along names these, and nothing here calls it. */
-const unused: ProgramGlobals = {
-  console: undefined,
-  navigator: undefined,
-}
 const simulated: ProgramGlobals = {
   ...accesses,
   ...views,
-  ...unused,
+  // Code that is bundled along names it, and nothing here calls it.
+  console: undefined,
+  navigator: { hardwareConcurrency: LOGICAL_CORES },
   Atomics: atomics,
   Function: functionConstructor(),
+  WebAssembly: webAssembly(),
   performance: { now: () => realm.baton.clock, timeOrigin: EPOCH_MS },
   Date: dateWith(() => realm.baton.clock),
   Math: mathWith(fraction),
   queueMicrotask: soon,
+  reportError: (error: unknown) => realm.fail(error),
   setTimeout: (callback: () => void, ms?: number, ...args: unknown[]) =>
     realm.setTimeout(callback, ms, ...args),
   clearTimeout: (id: number) => void realm.timers.delete(id),

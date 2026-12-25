@@ -24,11 +24,14 @@ export class Sleepers {
   /** Who does nothing more: it is gone, or was told to stop. */
   private readonly out = new Set<number>()
   private turns = 0
+  /** When somebody was woken for the lock or had freed it, whose code was then cut off, so that whoever sleeps heard nothing. */
+  private readonly cut: number[] = []
 
   add(note: Note): void {
     const { actor, kind, a, b, at } = note
     // All others are what happened to an actor, and nothing that it did.
     if (kind === Happened.DIED) return this.die(actor)
+    if (kind === Happened.CUT_OFF) return this.cutOff(actor)
     if (kind < 0) return
     if (kind === Seen.WAKES) {
       this.dropping.delete(actor)
@@ -46,6 +49,10 @@ export class Sleepers {
     this.out.add(actor)
     this.wake((one) => one.actor === actor)
   }
+  private cutOff(actor: number): void {
+    const since = this.woken.get(actor) ?? this.dropping.get(actor)
+    if (since !== undefined) this.cut.push(since)
+  }
   /** Nobody has woken this one, and it does something again. */
   hasSleptLong({ actor, kind }: Note): boolean {
     return kind >= 0 && this.asleep.some((one) => one.actor === actor)
@@ -53,7 +60,8 @@ export class Sleepers {
   /** Whoever does something does not sleep, also when only its time limit was over. */
   private hasGoneOn(actor: number): void {
     this.wake((one) => one.actor === actor)
-    this.woken.delete(actor)
+    // One that was told to stop only tidies up, and looks at the lock no more.
+    if (!this.out.has(actor)) this.woken.delete(actor)
     this.dropping.delete(actor)
     this.counting.delete(actor)
   }
@@ -88,6 +96,7 @@ export class Sleepers {
   forget(actor: number): void {
     const counted = this.counting.get(actor)
     this.hasGoneOn(actor)
+    this.woken.delete(actor)
     if (counted !== undefined) this.counting.set(actor, counted)
   }
 
@@ -107,14 +116,16 @@ export class Sleepers {
   }
   /**
    * For a `Happened.MISSED`: what the sleeper was not told. Everybody who can still do something has done it by then, so only one
-   * that is out may have left it undone.
+   * that is out or was cut off just there may have left it undone.
    */
   missed({ actor, b: address }: Note): For | undefined {
     const word = wordOf(address)
     const sleeper = this.asleep.find((one) => one.actor === actor && one.word === word)
     if (!sleeper) return undefined
     if (word === For.LOCK)
-      return this.isLeftBy(this.woken, sleeper) || this.isLeftBy(this.dropping, sleeper)
+      return this.isLeftBy(this.woken, sleeper) ||
+        this.isLeftBy(this.dropping, sleeper) ||
+        this.cut.some((at) => at >= sleeper.since)
         ? undefined
         : word
     // The mark of the page alone is no turn.
