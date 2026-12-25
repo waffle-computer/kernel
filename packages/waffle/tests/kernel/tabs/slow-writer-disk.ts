@@ -8,8 +8,13 @@ import { MemoryFile } from "../../store/memory-file.ts"
 
 export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
 export const Owner = { DISK: 9, PAGE: 1, PROGRAM: 2 } as const
-/** What a program does during the last flush. */
-export const Late = { NOTHING: "nothing", WRITES: "writes", FREES: "frees" } as const
+/** What a program does during the last flush. One that never stops writes during every save. */
+export const Late = {
+  NOTHING: "does nothing",
+  WRITES: "writes",
+  FREES: "deletes something",
+  NEVER_STOPS: "never stops writing",
+} as const
 export type Late = (typeof Late)[keyof typeof Late]
 export interface LastSave {
   readonly memory: SharedArrayBuffer
@@ -32,7 +37,7 @@ class LateFile extends MemoryFile implements OpenFile {
   isLost = false
   /** An open file that has no name any more. */
   nameless = 0
-  private wasLate = false
+  private late = 0
   constructor(private readonly save: LastSave) {
     super()
   }
@@ -42,8 +47,9 @@ class LateFile extends MemoryFile implements OpenFile {
     const w = new Int32Array(memory)
     // A save can flush before it takes what has changed.
     const isLast = isLetGo(w) && !isDirty(w)
-    if (!isLast || this.wasLate) return
-    this.wasLate = true
+    if (!isLast) return
+    if (late === Late.NEVER_STOPS) return writeFile(memory, Owner.PROGRAM, `/late${this.late++}`)
+    if (this.late++ > 0) return
     if (late === Late.WRITES) writeFile(memory, Owner.PROGRAM, "/late")
     if (late === Late.FREES) storeOf(memory, Owner.PROGRAM).close(this.nameless)
   }

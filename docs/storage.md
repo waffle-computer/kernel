@@ -365,12 +365,15 @@ storage failed stops the park for all of them, including a detached one still in
 handles takes tens of milliseconds each in Firefox, so a workspace with many open files parks more
 slowly there.
 
+What a program changes during the park's last save goes into one more, if that save took less than
+125 ms. There is never a third one, because another owner may be waiting.
+
 A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
 that another owner never waits for room. What could not be saved stays in the page's memory, and so does
-what a program changes once the park's last save has begun. It is saved when the page has its storage
-back. It is lost when another owner has written to the workspace by then, or when the page ends first.
-`dispose()` and `presence.leave()` say so. A page that is simply closed or loaded again can't, and
-nothing tells the next page yet.
+what a program changes after the park's saves. It is saved when the page has its storage back. It is
+lost when another owner has written to the workspace by then, or when the page ends first. `dispose()`
+and `presence.leave()` say so. A page that is simply closed or loaded again can't, and nothing tells the
+next page yet.
 
 A page that becomes visible while the park still saves keeps its storage. One that hides again before
 it has its storage back stops asking for it, so another tab can have it.

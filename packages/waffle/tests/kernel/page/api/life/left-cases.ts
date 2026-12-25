@@ -18,6 +18,7 @@ import {
   MARK,
   printed,
   slowDisk,
+  timelessDisk,
   until,
   whenDiskHangs,
   withRuntime,
@@ -140,6 +141,35 @@ export const leftCases: readonly PageCase[] = [
         eyes,
       )
       return said.concat(await until(() => hasOther))
+    },
+  },
+  {
+    name: "what is written while a hidden page saves for the last time is saved too, before others get its volume",
+    right: [undefined, MARK, "late"],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-saved-once-more"
+      const eyes = new Eyes()
+      const runtime = createRuntime(
+        inVolume(volume, { workers: { disk: timelessDisk } }),
+        undefined,
+        eyes,
+      )
+      const { filesystem } = runtime
+      await filesystem.ready()
+      const saving = whenDiskHangs()
+      await filesystem.writeFile("/work/marked", encoder.encode(MARK))
+      eyes.see(Sight.Hidden)
+      await saving
+      await filesystem.writeFile("/work/late", encoder.encode("late"))
+      await until(() => isVolumeFree(volume))
+      // It would say so if something was lost.
+      const why = await codeOf(runtime.dispose())
+      const found = [
+        await printed(volume, "cat /work/marked"),
+        await printed(volume, "cat /work/late || echo lost"),
+      ]
+      return [why, ...found]
     },
   },
   {
