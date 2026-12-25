@@ -9,6 +9,7 @@ import { imagesCases } from "./images/cases.ts"
 import { terminalCases } from "./terminals/cases.ts"
 import { lifeCases } from "./life/cases.ts"
 import { endCases } from "./life/end-cases.ts"
+import { lostCases } from "./life/lost-cases.ts"
 import { networkCases } from "./network/cases.ts"
 import { observeCases } from "./observe/cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
@@ -21,7 +22,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   files: filesCases,
   images: imagesCases,
   terminals: terminalCases,
-  life: lifeCases.concat(endCases),
+  life: lifeCases.concat(endCases, lostCases),
   network: networkCases,
   observe: observeCases,
   rooted: rootedCases,
