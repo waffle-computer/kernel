@@ -1,5 +1,5 @@
 /** What the page, the Worker that answers all lanes and the Workers for one program send each other. */
-import type { ToolReply } from "../worker/fork-tool.ts"
+import type { ForkFileReply } from "../worker/fork-files.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import type { FromWorker } from "../worker/messages.ts"
 import type { Compiled, CompiledFile } from "../worker/program.ts"
@@ -21,7 +21,7 @@ export type ToLaneWorker =
   | { readonly compiledFile: CompiledFile }
   | { readonly shared: unknown }
   | { readonly lost: number }
-  | ToolReply
+  | ForkFileReply
 export type FromLaneWorker =
   | FromWorker
   | { readonly wanted: number; readonly init: RunnerInit }

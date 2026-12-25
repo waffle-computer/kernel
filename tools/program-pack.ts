@@ -6,7 +6,11 @@ import {
   type ProgramIdentity,
   type ProgramPreparation,
 } from "./program-derivation.ts"
-import type { WafflifyProcessOperation } from "./program-preparation.ts"
+import {
+  preparedModuleSuffix,
+  preparedReference,
+  type WafflifyProcessOperation,
+} from "./program-preparation.ts"
 import { definitionNames } from "./program-symbols.ts"
 
 /** How the names of the files of copies end: the usual ones or all, and the rest. */
@@ -139,6 +143,14 @@ export function packedPreparation(
       }
     },
     validate: preparation.validate,
-    ...(preparation.companion ? { companion: preparation.companion } : {}),
+    companion: {
+      suffix: preparedModuleSuffix,
+      render: (base, { receipt, packed }) =>
+        preparedReference(
+          base,
+          receipt,
+          packed.copies.map(({ suffix }) => suffix),
+        ),
+    },
   }
 }

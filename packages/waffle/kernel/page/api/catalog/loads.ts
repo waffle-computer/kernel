@@ -59,11 +59,18 @@ export class NotRunnable extends Error {
     super(`Program ${path} ${what}`, options)
   }
 }
-export function check(path: string, bytes: Uint8Array, is: Contents, receipt: unknown): void {
-  if (receipt !== undefined) compare(path, is, receipt)
-  if (startsWith(bytes, SCRIPT)) return
+/** Answers the receipt when there is one, and the bytes are what it says. */
+export function check(
+  path: string,
+  bytes: Uint8Array,
+  is: Contents,
+  given: unknown,
+): PreparedReceipt | undefined {
+  const receipt = given === undefined ? undefined : compare(path, is, given)
+  if (startsWith(bytes, SCRIPT)) return receipt
   if (!startsWith(bytes, WASM)) throw new NotRunnable(path, "is neither WebAssembly nor a script")
   if (!isWhole(bytes)) throw new NotRunnable(path, "is cut off")
+  return receipt
 }
 const startsWith = (bytes: Uint8Array, magic: readonly number[]): boolean =>
   magic.every((byte, at) => bytes[at] === byte)
@@ -84,10 +91,12 @@ function endOfSection(bytes: Uint8Array, from: number): number {
   }
   return Infinity
 }
-function compare(path: string, { source, size }: Contents, receipt: unknown): void {
-  const { output } = readReceipt(path, receipt)
+function compare(path: string, { source, size }: Contents, given: unknown): PreparedReceipt {
+  const receipt = readReceipt(path, given)
+  const { output } = receipt
   if (output.bytes !== size || output.sha256 !== hexOf(source))
     throw new NotRunnable(path, "is not what its receipt says")
+  return receipt
 }
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : "")
 function readReceipt(path: string, receipt: unknown): PreparedReceipt {

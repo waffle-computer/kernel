@@ -6,12 +6,13 @@ import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import type { BrowserSettings } from "../../../testing/browser-runner-lifecycle.ts"
 import { untilObserved, waitForPageCondition } from "../../../testing/page-wait.ts"
 import { processesOf } from "./folder.ts"
-import { Engine, isPlaywright, type Kernel } from "./names.ts"
+import { Engine, isPlaywright, type Kernel, type PlaywrightEngine } from "./names.ts"
 import { ANSWER, type PageAnswer, safariPlace, SafariSession } from "./safari.ts"
 import { type Plan, planned } from "./plan.ts"
 import { programFile } from "./programs.ts"
 import type { Site } from "./sites.ts"
-import type { TestRun } from "./test-run.ts"
+import { answerOf, type TestRun } from "./test-run.ts"
+import { describeThreads } from "./threads.ts"
 
 const ISOLATED = {
   "Cross-Origin-Opener-Policy": "same-origin",
@@ -57,6 +58,13 @@ export interface PageOptions {
   readonly beside?: TestPage | undefined
 }
 
+/** The processes that run pages. */
+const PAGE_PROCESS: Readonly<Record<PlaywrightEngine, RegExp>> = {
+  [Engine.Chromium]: /--type=renderer/,
+  [Engine.Firefox]: /-contentproc.*\btab\b/,
+  [Engine.WebKit]: /WebProcess/,
+}
+const NETWORK_PROCESS = /NetworkProcess/
 const MESA = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
 /** WebKit crashes in NVIDIA's driver when several of its browsers are open. These pages draw nothing. */
 const DRAWN_BY_MESA = { __EGL_VENDOR_LIBRARY_FILENAMES: MESA, LIBGL_ALWAYS_SOFTWARE: "1" }
@@ -160,6 +168,27 @@ export class TestPage {
   }
   evaluate = <T>(work: (argument: never) => T | Promise<T>, argument: unknown): Promise<T> =>
     this.page.evaluate(work as (argument: unknown) => T, argument)
+
+  /** For a case that hangs: what the page says of itself, or what its browser does when it gives no answer. */
+  async describe(work: () => string): Promise<string> {
+    const said = await answerOf(this.evaluate(work, undefined))
+    return said ?? `The page gives no answer.\n${await this.threads()}`
+  }
+  /** A page that gives no answer either runs without end, or waits for something. */
+  async threads(): Promise<string> {
+    const pages = await this.pageProcesses()
+    const threads = await describeThreads(pages.concat(await this.networkProcesses()))
+    return pages.length > 0 ? threads : `No process of a page is left.\n${threads}`
+  }
+  pageProcesses = async (): Promise<number[]> =>
+    isPlaywright(this.engine) ? this.processes(PAGE_PROCESS[this.engine]) : []
+  networkProcesses = (): Promise<number[]> => this.processes(NETWORK_PROCESS)
+  private async processes(name: RegExp): Promise<number[]> {
+    const pids = await processesOf(this.profile)
+    const command = ["ps", "-ww", "-o", "pid=,args=", "-p", pids.join(",")]
+    const lines = (await new Response(Bun.spawn(command).stdout).text()).split("\n")
+    return lines.filter((line) => name.test(line)).map((line) => Number.parseInt(line, 10))
+  }
 
   /** Kills every process of this browser at once, and starts it again on the same profile. */
   async crash(): Promise<number> {
