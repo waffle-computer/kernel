@@ -7,6 +7,7 @@
 import { MOST_PIECES } from "../../../kernel/abi/guest.ts"
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
 import { ENOSYS, ENOTSUP, Open, RIGHT_WRITE, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -35,11 +36,13 @@ const PIPE_BYTES = 65536
 /** How long the record of `path_filestat_ext` is. */
 const FILE_FACTS = 96
 const LONGEST_PATH = 4095
-const { BADF, FAULT, INVAL, IO, NOENT, NOSPC, SPIPE } = Errno
+const { BADF, FAULT, INVAL, IO, ISDIR, NOENT, NOSPC, SPIPE, SRCH } = Errno
 const { NAMETOOLONG } = StoreErrno
 /** As in `prlimit` for the caller itself, and `RLIMIT_NOFILE`. */
 const [OWN, OPEN_FILES] = [0, 7] as const
 const [ADD, SET_MASK, UNKNOWN] = [1, 2, 99] as const
+/** A process that isn't there, flags that no pipe has, and `IN_MODIFY`. */
+const [NOBODY, UNKNOWN_FLAGS, CHANGES] = [999, 12345, 2] as const
 const [REALTIME, MONOTONIC, PROCESS_TIME] = [0, 1, 2] as const
 /** Behind the last one that a mask has a bit for, and one that the tables have no room for. */
 const [NO_SIGNAL, REAL_TIME] = [Signal.MAX + 1, 40] as const
@@ -57,6 +60,8 @@ interface Wrong {
   readonly errno: number
   /** Rust answers as Linux does. TypeScript takes 0 for an address like any other, and a missing file for one without a size. */
   readonly isOnlyInRust?: boolean
+  /** What TypeScript says where it looks at something else first. */
+  readonly inTypeScript?: number
 }
 /** A small kernel whose programs can make the calls for events too. */
 function eventful(): Hand {
@@ -260,6 +265,52 @@ const inProcesses = ({ epoll, timer, file }: Opened): readonly Wrong[] => [
   { module: PROC, name: "__waffle_wait32", args: [OUTSIDE, 0, FOR_EVER, 16], errno: TRAPS },
 ]
 
+/** Two mistakes in one call, and which one it hears of. In all but the first two, Rust says what Linux does. */
+const twoMistakes = (): readonly Wrong[] => [
+  {
+    module: FS,
+    name: "inotify_add_watch",
+    args: [NOTHING_OPEN, OUTSIDE, 4, CHANGES],
+    errno: -FAULT,
+    inTypeScript: -BADF,
+  },
+  {
+    module: WASI,
+    name: "fd_tell",
+    args: [NOTHING_OPEN, OUTSIDE],
+    errno: FAULT,
+    inTypeScript: BADF,
+  },
+  {
+    module: PROC,
+    name: "timerfd_settime",
+    args: [NOTHING_OPEN, 0, OUTSIDE, 0],
+    errno: FAULT,
+    inTypeScript: BADF,
+  },
+  {
+    module: PROC,
+    name: "prlimit",
+    args: [NOBODY, OPEN_FILES, OUTSIDE, 0],
+    errno: FAULT,
+    inTypeScript: SRCH,
+  },
+  {
+    module: PROC,
+    name: "prlimit",
+    args: [OWN, UNKNOWN, OUTSIDE, 0],
+    errno: FAULT,
+    inTypeScript: INVAL,
+  },
+  {
+    module: PROC,
+    name: "pipe2",
+    args: [OUTSIDE, UNKNOWN_FLAGS],
+    errno: INVAL,
+    inTypeScript: FAULT,
+  },
+]
+
 /** How many calls have gone on to TypeScript so far. */
 const missed = (tally: Tally | undefined): number =>
   Object.values(tally?.calls ?? {}).reduce((sum, call) => sum + call.missed, 0)
@@ -271,7 +322,8 @@ function tryAll(f: Findings, list: (opened: Opened) => readonly Wrong[]): void {
   const tally = core instanceof CheckedCore ? core.tally : undefined
   for (const wrong of list(caller.prepare())) {
     if (wrong.isOnlyInRust && chosen === Core.TYPESCRIPT) continue
-    const { name, args, errno } = wrong
+    const { name, args, inTypeScript = wrong.errno } = wrong
+    const errno = chosen === Core.TYPESCRIPT ? inTypeScript : wrong.errno
     const before = missed(tally)
     const what = `${name}(${args.join(", ")})`
     f.equal(what, caller.make(wrong), errno)
@@ -312,7 +364,10 @@ const asks = (count: number): Wrong => ({
   args: [QUESTIONS, ANSWERS, count, OUT],
   errno: 0,
 })
-/** Linux looks at all addresses of a list before it moves anything. TypeScript moves what comes before the wrong one. */
+/**
+ * Linux looks at all addresses of a list before it moves anything. TypeScript moves what comes before the wrong one. Of a list for
+ * nobody Linux says that nobody is there, and so does TypeScript.
+ */
 function wrongPiece(f: Findings): void {
   if (chosen === Core.TYPESCRIPT) return
   const h = eventful()
@@ -322,7 +377,9 @@ function wrongPiece(f: Findings): void {
   f.equal("write", caller.write(file), FAULT)
   f.equal("write at a place", caller.writeAt(file, 0), FAULT)
   f.equal("the size of the file", h.look("/open/file").size, 0)
-  isInRust(f, h, "fd_write", "fd_pwrite")
+  f.equal("write to nobody", caller.write(NOTHING_OPEN), FAULT)
+  f.equal("read from nobody", caller.read(NOTHING_OPEN), FAULT)
+  isInRust(f, h, "fd_read", "fd_write", "fd_pwrite")
   f.isWhole(h)
 }
 /** More than one step of a write takes. */
@@ -334,7 +391,7 @@ function readsAndWrites(f: Findings): void {
   const caller = new Caller(h)
   const { core } = h.world.kernel
   const tally = core instanceof CheckedCore ? core.tally : undefined
-  caller.prepare()
+  const { folder } = caller.prepare()
   const written = caller.openToWrite("/open/file")
   const read = h.open("/open/file")
   h.world.files.device("/dev/full", Device.FULL)
@@ -347,6 +404,8 @@ function readsAndWrites(f: Findings): void {
   caller.list([BUFFER, 4])
   f.equal("read what is open for writing", caller.read(written), BADF)
   f.equal("read it at a place", caller.readAt(written, 0), BADF)
+  f.equal("read a directory", caller.read(folder), ISDIR)
+  f.equal("write a directory", caller.write(folder), BADF)
   f.equal("write what is open for reading", caller.write(read), BADF)
   f.equal("write it at a place", caller.writeAt(read, 0), BADF)
   f.equal("read the end of a pipe for writing", caller.read(to), BADF)
@@ -361,6 +420,29 @@ function readsAndWrites(f: Findings): void {
   f.equal("how much that was", caller.moved, LONG)
   f.equal("write a lot to /dev/full", caller.write(full), NOSPC)
   f.equal("calls in TypeScript", missed(tally) - before, 0)
+  f.isWhole(h)
+}
+/** While a device takes very much, another thread puts a file where it was. The rest must not go there. */
+function deviceOrFile(f: Findings): void {
+  const h = eventful()
+  const { calls } = h.world
+  const [caller, other] = [new Caller(h), new Caller(h)]
+  other.by = secondThread(h)
+  caller.prepare()
+  const nothing = caller.openToWrite("/dev/null")
+  const file = h.open("/open/file", { write: true })
+  let turns = 0
+  calls.tick = () => {
+    if (turns++ === 0) other.dup(file, nothing, DupFlag.EXACT)
+    return 0
+  }
+  caller.budget.value = 2
+  caller.list([BUFFER, LONG])
+  f.equal("write", caller.write(nothing), 0)
+  f.equal("how much that was", caller.moved, LONG)
+  calls.tick = () => 0
+  f.equal("the size of the other file", h.look("/open/file").size, 0)
+  isInRust(f, h, "fd_write")
   f.isWhole(h)
 }
 /** A terminal that is open for one of the two alone, and a write of no bytes, which asks whether anybody is there. */
@@ -473,6 +555,8 @@ const cases: Cases = {
   "calls for a descriptor that nobody has open": movesAtNothing,
   "questions of a poll that nobody knows": unknownQuestions,
   "a list with a wrong piece in the middle": wrongPiece,
+  "two mistakes in one call": (f) => tryAll(f, twoMistakes),
+  "a long write to a device, and another file at its descriptor": deviceOrFile,
   "a call that waits, and whose descriptor is closed": (f) => leftMeanwhile(f, "is closed"),
   "a call that waits, and whose descriptor stands for another file": (f) =>
     leftMeanwhile(f, "stands for another file"),
