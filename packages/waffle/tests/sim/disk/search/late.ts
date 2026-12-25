@@ -38,7 +38,10 @@ const oneIn = (count: number): fc.Arbitrary<boolean> =>
     ? fc.constant(false)
     : fc.constantFrom(...Array.from({ length: count }, (_, i) => i === count - 1))
 const never = fc.constant(null)
-/** Most saves take one flush. The first one of a tab takes six, or nine when the volume is new, and only the last of these is its commit. */
+/**
+ * Most saves take one flush. The first one of a tab takes six, or nine when the volume has had only a few saves, and only the last of
+ * these is its commit. The tab that makes the volume needs two.
+ */
 const ends = fc.oneof(
   { weight: 3, arbitrary: never },
   { weight: 1, arbitrary: fc.constantFrom(0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 5, 8) },

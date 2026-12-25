@@ -1,19 +1,18 @@
 /** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
-import { sharedNow } from "../../store/clock.ts"
+import { ofWall, sharedNow, toShared } from "../../store/clock.ts"
 import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
+import { G } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
+import { Questions } from "../core-ts/late/questions.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { HostCalls } from "./host-calls.ts"
+import { Answer } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages } from "./tables.ts"
-import type { Waits } from "./waits.ts"
+import { type Waits, waitsOf } from "./waits.ts"
 
-/** The file that a page loads, which `scripts/build-kernel.ts` makes. */
-export const CORE_FILE = "kernel.wasm"
-/** The small module for programs behind lanes, which a page loads only when it has lanes. */
-export const LANES_FILE = "kernel-lanes.wasm"
 /** The custom section of `CORE_FILE` with the small module beside programs, because each file that a page asks for delays its start. */
 export const BRIDGE_SECTION = "bridge"
 
@@ -100,6 +99,12 @@ interface AtOnce {
   version(): number
   file_over(caller: number): void
 }
+/** V8 and JavaScriptCore throw a `RangeError`, and Firefox an error of its own. */
+const isOutOfStack = (error: unknown): boolean =>
+  /call stack|too much recursion/.test(String(error))
+/** Nobody has asked the lock's next holder for anything. */
+const NO_NOTES = 0
+const ALL_TERMINALS = -1
 
 export class RustCore extends HostCalls {
   /** What the module offers. Programs reach only what the part beside them passes on. */
@@ -111,6 +116,9 @@ export class RustCore extends HostCalls {
   protected readonly words: Int32Array
   /** Where the bytes of a long write go. */
   readonly held: HeldPages
+  /** Whether this Worker looks after terminals, and whether there was one more note since it began to. */
+  private isServing = false
+  private isNoted = false
   /** How many more calls the programs of this Worker may make before one looks at the clock. */
   private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
@@ -123,6 +131,7 @@ export class RustCore extends HostCalls {
     const { at, worker } = around
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
+    this.questions = new Questions(this.words.subarray(at.base))
     this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)
@@ -131,9 +140,14 @@ export class RustCore extends HostCalls {
     const host = {
       now: () => this.now(),
       moment: () => this.moment(),
+      of_wall: (ms: number) => toShared(ofWall(ms)),
       woken: (slot: number) => this.woken(slot),
       ring: () => this.ring(),
       notes: () => this.notes(),
+      measure: (slot: number) => this.measure(slot),
+      ask: (slot: number, ino: number, what: number, hash: number, text: number, length: number) =>
+        this.request(slot, ino, what, hash, this.textAt(text, length)),
+      asked_over: (slot: number) => this.questions.withdraw(slot),
       spend: (calls: number) => this.spend(calls),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
@@ -160,8 +174,53 @@ export class RustCore extends HostCalls {
     const { bell } = this.around
     if (bell) ring(bell.words)
   }
+  /** The page has done something without the lock, and somebody may have to go on from there. */
+  lookAfter(): void {
+    if (Atomics.load(this.words, G.Notes) !== NO_NOTES) this.notes()
+  }
+  /**
+   * The page or a call has left a note about a terminal, and nobody has the lock. When somebody has taken it by now, they do this
+   * after giving it back.
+   */
   protected notes(): void {
-    this.around.mutex.onDropped?.()
+    this.isNoted = true
+    if (this.isServing) return
+    this.isServing = true
+    try {
+      while (this.isNoted) {
+        this.isNoted = false
+        const answer = this.lookAfterTerminals()
+        // As after a change in TypeScript. That doesn't wait for the lock either, because the call before this one is over.
+        if (answer === Answer.NOT_HERE) return this.around.mutex.onDropped?.()
+        if (answer !== Answer.DONE) return
+      }
+    } catch (error) {
+      // It was cut off somewhere, so whoever has the lock next looks after all of them.
+      Atomics.or(this.words, G.Notes, ALL_TERMINALS)
+      // The call before this one is over, and must not fail because its program's stack has no room for more.
+      if (!isOutOfStack(error)) throw error
+    } finally {
+      this.isServing = false
+    }
+  }
+  /** Notes in the tables how long a thread of this Worker has run until now, and how large its memory is. The host knows that. */
+  onMeasure: ((slot: number) => void) | undefined
+  protected measure(slot: number): void {
+    this.onMeasure?.(slot)
+  }
+  /** What the processes of this Worker want from the page. */
+  private questions: Questions
+  /** The host has one that also tells the page. This uses it from now on. */
+  askThrough(questions: Questions): void {
+    this.questions = questions
+  }
+  /** 1 when the process has to wait for the answer. */
+  protected request(slot: number, ino: number, what: number, hash: number, name: string): number {
+    return this.questions.request(slot, ino, what, hash, name) ? 1 : 0
+  }
+  /** A name as a string with a character per byte. */
+  private textAt(from: number, length: number): string {
+    return String.fromCharCode(...new Uint8Array(this.modules.tables.buffer, from, length))
   }
   /** A call has done the work of so many more. */
   private spend(calls: number): void {
@@ -199,6 +258,8 @@ export class RustCore extends HostCalls {
       pour: pour as WebAssembly.ImportValue,
     }
   }
+  /** How a program that sleeps in its calls waits, for `beside`. */
+  readonly waitsOf = waitsOf
   /** What the part beside a program imports for a test. */
   protected test(_memory: WebAssembly.Memory): Imports {
     return {}

@@ -14,6 +14,7 @@ import {
   STAT_BYTES,
 } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { Network } from "../../../packages/waffle/kernel/core-ts/terminals/kernel/rows.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
 import {
@@ -57,11 +58,15 @@ export interface Stop {
   readonly wakes?: boolean
   /** The number of the one that ends, when it isn't a Worker for programs. */
   readonly worker?: number
+  /** What is still to be done after one that goes on, before the tables are right. */
+  finish?(judge: World): void
 }
 const isPage = (text: string): boolean => /^page \d/.test(text)
 const WAKE_WORDS = [W.Wake, W.Woken, W.Woken + 1].map((field) => OTHER * W.WORDS + field)
+/** The page sleeps on this word until somebody begins or ends to listen. */
+const LISTENERS = `network and apps 0, word ${Network.Listeners}`
 const WAKES = new RegExp(
-  `^(process \\d+, word ${P.Wake}|workers and blocks 0, word (${WAKE_WORDS.join("|")})): `,
+  `^(process \\d+, word ${P.Wake}|workers and blocks 0, word (${WAKE_WORDS.join("|")})|${LISTENERS}): `,
 )
 /** A word that only says that a process of Worker `OTHER` was woken, or that Worker. */
 export const isWake = (text: string): boolean => WAKES.test(text)
@@ -195,6 +200,7 @@ const stops: Readonly<Record<string, Stop>> = {
       h.open("/proc/uptime")
     },
     call: (h) => h.world.five.close(1),
+    several: true,
   },
   "close the end of a pipe": {
     prepare: (h) => void h.world.calls.pipe(h.task, 0),
@@ -303,6 +309,7 @@ export function tryAll(
     inPlace = false,
     wakes = false,
     worker = WORKER,
+    finish,
   }: Stop,
   durable: boolean,
   fate: Fate = Fate.ENDS,
@@ -386,6 +393,7 @@ export function tryAll(
       void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
     if (goesOn && judge.files.lock.holder !== 0) say("nobody else gets the lock")
     if (judge.files.lock.holder === worker + 1) repair.with(judge, worker)
+    else finish?.(judge)
     // TypeScript opens a file for a call that names it, and may have ended before it could close that. The page does the same.
     for (const handle of judge.files.orphansOf(worker)) judge.files.close(handle)
     const theirs = judge.files.orphansOf(OTHER)
@@ -403,7 +411,8 @@ export function tryAll(
     if (!isOld && !isDone && !several) for (const text of notOld.concat("or", notDone)) say(text)
     if (goesOn && isDone && !isOld && !several) {
       const woken = new Set(wokenIn(live, before))
-      for (const word of wokenIn(after, before)) if (!woken.has(word)) say(`nobody is woken: ${word}`)
+      for (const word of wokenIn(after, before))
+        if (!woken.has(word)) say(`nobody is woken: ${word}`)
     }
     if (view(witness) !== view(judge)) say("another Worker remembers something that is not so")
     if (

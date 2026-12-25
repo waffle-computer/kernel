@@ -6,12 +6,13 @@ use crate::abi::stored::{Bits, Stored};
 use crate::abi::{Refusal, Stop};
 use crate::edit::tell_disk;
 use crate::host;
-use crate::ids::{Owner, Slot, WorkerId};
+use crate::ids::{InotifyId, Owner, Slot, WorkerId};
 use crate::layout::store;
 use crate::rows::Cut;
 use crate::tables::files::mask_words;
 use crate::tables::global;
 use crate::tables::processes::Lives;
+use crate::tables::sockets::Network;
 use crate::tables::store::head;
 use crate::undo::{self, Notes, settle, undo_with_readers};
 use crate::word::{Count, Unnoted, Word};
@@ -339,10 +340,7 @@ impl<'held> Locked<'held> {
     /// Wake a process or thread when the lock is given back.
     #[inline(always)]
     pub fn wake(self, slot: Slot) {
-        let area = self.worker.area();
-        let word = area.wakes().at(slot.index() / u32::BITS);
-        word.put(word.get() | bit_of(slot));
-        area.has_wakes().put(true);
+        mark(self.worker, slot);
     }
     /// This Worker may change nothing from now on. It looks at its mark each time that it has got the lock, and whoever waits may
     /// take the lock from a Worker with this mark. So only who has the lock says so. No undo takes it back.
@@ -360,10 +358,40 @@ impl<'held> Locked<'held> {
     /// The same for whoever waits until the system is over, or somebody leaves.
     #[inline(always)]
     pub fn wake_system(self) {
+        self.wake_beside(beside::SYSTEM);
+    }
+    /// The same for whoever draws the terminals.
+    #[inline(always)]
+    pub fn wake_screen(self) {
+        self.wake_beside(beside::SCREEN);
+    }
+    /// The same for the page when it watches files.
+    #[inline(always)]
+    pub fn wake_watcher(self, inotify: InotifyId) {
+        let word = (self.worker.area().wakes_watchers()).at(inotify.index() / u32::BITS);
+        word.put(word.get() | 1u32.wrapping_shl(inotify.index()));
+        self.wake_beside(beside::WATCHERS);
+    }
+    /// The same for whoever watches which servers there are.
+    #[inline(always)]
+    pub fn wake_listeners(self) {
+        self.wake_beside(beside::SERVERS);
+    }
+    #[inline(always)]
+    fn wake_beside(self, who: u32) {
         let area = self.worker.area();
-        area.wakes_system().put(true);
+        let word = area.wakes_beside();
+        word.put(word.get() | who);
         area.has_wakes().put(true);
     }
+}
+/// Notes that this one is to be woken.
+#[inline(always)]
+fn mark(own: Owner, slot: Slot) {
+    let area = own.area();
+    let word = area.wakes().at(slot.index() / u32::BITS);
+    word.put(word.get() | bit_of(slot));
+    area.has_wakes().put(true);
 }
 #[inline(never)]
 fn set_plain<T: Bits>(locked: Locked, word: &Word<T>, value: T) {
@@ -377,6 +405,15 @@ pub fn bit_of(slot: Slot) -> u32 {
 
 // Waking
 
+/// Who waits for something else than its own wake word, a bit each.
+mod beside {
+    pub const SYSTEM: u32 = 1;
+    pub const SCREEN: u32 = 2;
+    /// Whoever watches which servers there are.
+    pub const SERVERS: u32 = 4;
+    /// The page, when it watches files. The words beside this one say which of its watchers.
+    pub const WATCHERS: u32 = 8;
+}
 /// The lock is free, and whoever a change was going to wake is woken.
 #[inline(always)]
 fn wake_marked(worker: Owner) {
@@ -418,15 +455,45 @@ fn wake_all(worker: Owner) {
     {
         area.first_woken().put(slot.index());
     }
-    if area.wakes_system().get() {
-        global::over_wake().wake();
-        area.wakes_system().put(false);
+    if !area.wakes_beside().is(0) {
+        wake_beside(worker);
     }
     if area.has_waited().get() {
         count_turn();
         area.has_waited().put(false);
     }
     area.has_wakes().put(false);
+}
+#[inline(never)]
+fn wake_beside(worker: Owner) {
+    let area = worker.area();
+    let waiting = area.wakes_beside();
+    if waiting.get() & beside::SYSTEM != 0 {
+        global::over_wake().wake();
+    }
+    if waiting.get() & beside::SCREEN != 0 {
+        global::screen_wake().wake();
+    }
+    if waiting.get() & beside::SERVERS != 0 {
+        Network::listeners().wake();
+    }
+    if waiting.get() & beside::WATCHERS != 0 {
+        wake_watchers(worker);
+    }
+    waiting.put(0);
+}
+/// The page watches files, and some of its watchers have something to read.
+#[inline(never)]
+fn wake_watchers(worker: Owner) {
+    for part in 0..InotifyId::WORDS as u32 {
+        let word = worker.area().wakes_watchers().at(part);
+        while !word.is(0) {
+            let bit = word.get().trailing_zeros();
+            let watcher = InotifyId::at(part * u32::BITS + bit);
+            watcher.row().page_wake().wake();
+            word.put(word.get() & !1u32.wrapping_shl(bit));
+        }
+    }
 }
 /// A process sees that its wake word moved, and the Worker where it lives sleeps on one word for all its processes.
 #[inline(always)]
@@ -448,6 +515,12 @@ fn wake_now(own: Owner, slot: Slot) {
     }
 }
 
+/// Wakes somebody at once, after a change that needs no lock.
+#[inline(always)]
+pub fn wake_one(_: &mut Outside, own: Owner, slot: Slot) {
+    mark(own, slot);
+    wake_all(own);
+}
 /// Everybody looks again at what they wait for, also those who wait for the lock. For when somebody may have changed something and
 /// told nobody.
 #[inline(never)]
@@ -567,7 +640,7 @@ fn unlock() {
     if lock.swap(0) & store::LOCK_WAITERS != 0 {
         lock.notify(1);
     }
-    if global::notes().load() {
+    if global::notes().load() != 0 {
         host::notes();
     }
 }

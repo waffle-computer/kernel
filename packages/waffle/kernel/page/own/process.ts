@@ -10,15 +10,16 @@ import {
   CombinedCalls,
   endApp,
   Errno,
+  type EventsInRust,
   F,
   FD_PREOPEN,
   type Kernel,
   type Lifecycle,
   NONE,
   P,
-  type PageCore,
+  type PageInRust,
   type PipePair,
-  PipesInRust,
+  type PipesInRust,
   PROC_BASE,
   ROOT_INO,
   Starting,
@@ -89,6 +90,7 @@ const NO_PROGRAM: Lifecycle = {
 export class PageProcess {
   private readonly calls: CombinedCalls
   private readonly pipesInRust: PipesInRust | undefined
+  private readonly eventsInRust: EventsInRust | undefined
   private readonly words: Int32Array
   private readonly wakeAt: number
   private readonly leave: () => void
@@ -116,10 +118,11 @@ export class PageProcess {
     private readonly slot: number,
     private readonly notices: Notices,
     private readonly ending: AbortSignal,
-    core: PageCore | undefined,
+    private readonly core: PageInRust | undefined,
   ) {
     this.calls = new CombinedCalls(kernel, files, image, NO_PROGRAM)
-    this.pipesInRust = core && new PipesInRust(core, slot)
+    this.pipesInRust = core?.pipesOf(slot)
+    this.eventsInRust = core?.eventsOf(slot)
     this.words = kernel.words
     this.wakeAt = PROC_BASE + slot * P.WORDS + P.Wake
     this.leave = notices.watch(this.wakeAt, () => this.look())
@@ -132,7 +135,7 @@ export class PageProcess {
     notices: Notices,
     { signal, ending }: ProcessLife,
     /** Nothing in a system whose core is in TypeScript. */
-    core?: PageCore,
+    core?: PageInRust,
   ): Promise<PageProcess> {
     const slot = await kernel.whenFree(
       () => kernel.createHost(kernel.worker, USER, USER),
@@ -305,7 +308,10 @@ export class PageProcess {
   }
   /** 0 when there are some. Without `now` it waits instead. */
   private readersGone(fd: number, now: boolean): number {
-    return this.kernel.poll(this.slot, [{ fd, want: 0, revents: 0 }], now)
+    return (
+      this.eventsInRust?.hasEnded(fd, now) ??
+      this.kernel.poll(this.slot, [{ fd, want: 0, revents: 0 }], now)
+    )
   }
   async close(fd: number): Promise<void> {
     await this.call(() => this.kernel.close(this.slot, fd))
@@ -325,13 +331,14 @@ export class PageProcess {
     return this.loading
   }
   private async loadTerminals(): Promise<PageTerminals> {
-    const { kernel, slot, notices } = this
+    const { core, kernel, slot, notices } = this
     const { PageTerminals } = await import("./terminals.ts")
     return new PageTerminals({
       kernel,
       slot,
       notices,
-      change: (work, limitMs) => this.change(work, limitMs),
+      core,
+      call: (work, limitMs) => this.call(work, limitMs),
     })
   }
 
@@ -339,19 +346,10 @@ export class PageProcess {
 
   /**
    * `work` makes one call that takes the lock by itself, and with the lock taken it is made again. Whoever still waits for the lock
-   * at the end goes on then, and gets an error.
+   * at the end goes on then, and gets an error. After `limitMs` everybody does.
    */
-  private async call<T>(work: UnderLock<T>): Promise<T> {
-    const done = await this.kernel.whenFree(this.unlessStopped(work), undefined, this.isPointless)
-    if (!done) throw isOver()
-    return done.answer
-  }
-  /**
-   * The same for work that has the lock from its first look to its last change. TypeScript does all of that. After `limitMs` it
-   * throws too.
-   */
-  private async change<T>(work: UnderLock<T>, limitMs?: number): Promise<T> {
-    const done = await this.kernel.whenTaken(this.unlessStopped(work), limitMs, this.isPointless)
+  private async call<T>(work: UnderLock<T>, limitMs?: number): Promise<T> {
+    const done = await this.kernel.whenFree(this.unlessStopped(work), limitMs, this.isPointless)
     if (!done) throw this.isStopped ? isOver() : isKept()
     return done.answer
   }

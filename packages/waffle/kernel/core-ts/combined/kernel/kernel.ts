@@ -17,6 +17,7 @@ import { afterEnd, beFirst, endEverybody, forceStop, heirOf, isSpared, reboot, s
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
 import {
   Access,
+  asleepAt,
   BLOCK_BASE,
   BLOCK_BYTES,
   ChildNews,
@@ -81,6 +82,7 @@ import {
   T,
   TERMINAL_BASE,
   TERMIOS_WORDS,
+  TEXT_TAG,
   THREAD_OVER,
   W,
   WORKER_BASE,
@@ -89,6 +91,8 @@ import {
   WORD_BYTES,
 } from "./layout.ts"
 import { beganIn, type KernelLayout } from "./memory.ts"
+import { tellOfLife } from "./process-files.ts"
+import { Life } from "../../terminals/kernel/rows.ts"
 import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
 import { LongTime, longTime, stepsOf } from "../../../core/long-times.ts"
 import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
@@ -300,8 +304,10 @@ export class Kernel {
   private get isBesideRust(): boolean {
     return (this.ownCore ?? this.pageCore) !== undefined
   }
-  /** Gives the leader of a session this terminal, or says why not. The lock is held. */
-  giveTerminal: ((slot: number, terminal: number) => number) | undefined
+  /** Why a session that begins can't have this terminal, or 0. The lock is held. */
+  refusesTerminal: ((terminal: number) => number) | undefined
+  /** Gives it to the leader of the session. */
+  giveTerminal: ((slot: number, terminal: number) => void) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
   /** Runs before a sleep while another Worker cannot get a Wasm memory. */
@@ -422,6 +428,7 @@ export class Kernel {
   savepoint(): void {
     this.words[this.count] = 0
     this.handles?.settle()
+    this.chaos?.()
   }
 
   /** The last update queued a program, and no Worker was free for it. */
@@ -907,6 +914,8 @@ export class Kernel {
   private vacate(slot: number): void {
     const { words } = this
     this.set(rowOf(slot) + P.State, ProcState.Free)
+    // The row of a thread has a number of its own, for which nobody can have a descriptor.
+    tellOfLife(this, words[rowOf(slot) + P.Pid]!, Life.Gone)
     if (words[G.Over]) this.wakes.push(G.OverWake)
     let high = words[G.ProcHigh]!
     if (slot + 1 !== high) return
@@ -1032,7 +1041,7 @@ export class Kernel {
       this.addRef((word & FD_FILE) - 1)
     }
     joinApp(this, parent, slot)
-    this.commands.born(parent, slot)
+    this.commands.born(parent, slot, caller)
     return slot
   }
 
@@ -1534,7 +1543,10 @@ export class Kernel {
     this.set(row + P.Worker, NONE)
     const unwanted = words[parentRow + P.NoChildWait] !== 0 || (words[parentRow + P.Ignored]! & bitOf(Signal.CHLD)) !== 0
     if (unwanted) this.vacate(slot)
-    else this.set(row + P.State, ProcState.Zombie)
+    else {
+      this.set(row + P.State, ProcState.Zombie)
+      tellOfLife(this, words[row + P.Pid]!, Life.Ended)
+    }
     this.sendLocked(parent, Signal.CHLD)
     this.wakeThreads(parent)
   }
@@ -2024,6 +2036,7 @@ export class Kernel {
     const threads = words[row + P.Threads]!
     if (slot === NONE || threads === MAX_THREADS || words[own + P.Kill] !== 0 || this.isAtLimit) return -Errno.AGAIN
     this.claim(slot, NONE, 0, ProcState.Running)
+    this.commands.threadBorn(caller, slot)
     const at = rowOf(slot)
     const number = (words[row + P.LastThread]! || MAIN_THREAD) + 1
     words[at + P.Home] = home
@@ -2371,6 +2384,13 @@ export class Kernel {
   /** Says whether a thread runs code of its program. No lock: only the thread's own Worker writes it. */
   setRunning(slot: number, runs: boolean): void {
     if (!this.core?.setRunning(slot, runs)) Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
+  }
+  /** It sleeps from now on until its wake word is another than `seen`. No lock: only its own Worker writes it. */
+  fallsAsleep(slot: number, seen: number): void {
+    this.words[rowOf(slot) + P.Asleep] = asleepAt(seen)
+  }
+  wakesUp(slot: number): void {
+    this.words[rowOf(slot) + P.Asleep] = 0
   }
   /** After `setRunning(…, false)`: the process may be one that was told to stop, and this the last thread that ran. */
   stoodStill(home: number): void {
@@ -2857,6 +2877,7 @@ export class Kernel {
     if (words[G.Locks] !== 0) this.locks!.closed(file, this.inodeOf(file))
     const handle = this.handleOf(file)
     if (kind >= FIRST_ADDED_KIND) this.types[kind]!.closed(file)
+    if (kind === FileKind.Computed && words[row + F.Aux]! > 0) this.free(words[row + F.Aux]! - 1, 1)
     this.set(row + F.Kind, FileKind.Free)
     words[G.FileHint] = file
     if (handle !== 0) this.handles!.release(handle)
@@ -3274,6 +3295,11 @@ export class Kernel {
     if (this.counts().blocks !== words[G.Blocks]) wrong.push(`${words[G.Blocks]} blocks noted, ${this.counts().blocks} taken`)
     for (let block = 0; block < this.at.blocks; block++) {
       const tag = words[BLOCK_BASE + block]!
+      if (tag >= TEXT_TAG) {
+        const row = FILE_BASE + (tag - TEXT_TAG) * F.WORDS
+        if (words[row + F.Kind] !== FileKind.Computed || words[row + F.Aux] !== block + 1) wrong.push(`block ${block} has the text of a file that is closed`)
+        continue
+      }
       if (tag >= MODULE_TAG) continue
       if (tag >= QUARANTINE_TAG) {
         if (words[WORKER_BASE + (tag - QUARANTINE_TAG) * W.WORDS + W.State] !== WorkerState.Dead) wrong.push(`block ${block} kept for a live Worker`)

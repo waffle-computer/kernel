@@ -1,4 +1,4 @@
-/** Directories and names: making, listing, removing and moving them. */
+/** Directories and names: listing, removing and moving them. `ways.ts` makes them. */
 import { Errno } from "../../../../vfs/errno.ts"
 import { BLOCK } from "../../../abi/calls.ts"
 import { ModeBit } from "../../../abi/wire.ts"
@@ -26,8 +26,8 @@ import {
   orMissing,
   type Steps,
 } from "./steps.ts"
+import type { Ways } from "./ways.ts"
 
-const NEW_DIRECTORY = 0o755
 const TOP = "/"
 /** Somebody who fills a directory all the time cannot keep the page busy forever. */
 const TRIES = 5
@@ -52,54 +52,8 @@ export class Tree {
   constructor(
     private readonly files: Files,
     private readonly steps: Steps,
+    private readonly ways: Ways,
   ) {}
-
-  /** A directory with all that it is in. */
-  makeDirs(path: string): Promise<void> {
-    return this.steps.admit(async () => {
-      const name = toStore(path)
-      const own = await this.steps.look(name, false)
-      if (own && own.type !== FileType.DIR && own.type !== FileType.LINK)
-        throw failure(StoreErrno.EXIST, name)
-      await this.makeAll(name)
-    })
-  }
-  /** The directories that a new file needs. A name that ends like that of a directory is none for a file. */
-  async makeWay(name: string): Promise<void> {
-    if (/\/\.{0,2}$/.test(name)) throw failure(StoreErrno.NOENT, name)
-    await this.makeAll(above(name))
-  }
-  private async makeAll(name: string): Promise<void> {
-    const { steps } = this
-    const there = await steps.look(name, true)
-    if (there?.type === FileType.DIR) return
-    if (there) throw failure(StoreErrno.NOTDIR, name)
-    const parts = name.split("/").filter((part) => part !== "" && part !== ".")
-    const paths = parts.map((_, at) => `/${parts.slice(0, at + 1).join("/")}`)
-    let first = 0
-    while (first < paths.length && (await steps.look(paths[first]!, true))) first++
-    // Nobody can go up from a directory that is not there.
-    if (parts.includes("..", first)) throw failure(StoreErrno.NOENT, name)
-    for (const next of paths.slice(first)) await this.makeOne(next)
-  }
-  private async makeOne(name: string): Promise<void> {
-    const { files, steps } = this
-    try {
-      await steps.asOwner(
-        name,
-        () => files.mkdir(ROOT_INO, name, NEW_DIRECTORY),
-        (rust, acts) => rust.mkdir(name, NEW_DIRECTORY, { acts }),
-      )
-    } catch (error) {
-      if (!isErrno(error, Errno.EEXIST)) throw error
-      // Somebody else has made it meanwhile, or it is a link that leads nowhere.
-      const there = await steps.look(name, true)
-      if (there?.type === FileType.DIR) return
-      throw failure(there ? StoreErrno.NOTDIR : StoreErrno.NOENT, name)
-    }
-    const made = await steps.look(name, false)
-    if (made?.uid === ROOT) await steps.giveAway(name, made)
-  }
 
   /** Nothing when there is no such file. */
   find(path: string, follow: boolean): Promise<FoundWhole | undefined> {
@@ -236,7 +190,7 @@ export class Tree {
       const { files, steps } = this
       const [old, name] = [toStore(from), toStore(to)]
       if (!(await steps.look(bare(old), false))) throw failure(StoreErrno.NOENT, old)
-      await this.makeAll(above(name))
+      await this.ways.makeAll(above(name))
       const rename = (): number => files.rename(ROOT_INO, old, ROOT_INO, name)
       const inRust: InRust = (rust, acts) => rust.rename(old, name, { acts })
       must(await steps.changeNames([old, name], rename, inRust), old)

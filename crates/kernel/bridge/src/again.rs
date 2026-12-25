@@ -17,7 +17,8 @@ pub fn done_before() -> Option<u32> {
     let done = 0;
     if done == 0 { None } else { Some(done) }
 }
-/// Before the wait of a call that has done something, which is `done` and never 0. Whether this try ends here, because it can't wait.
+/// Before the wait of a call that has done something, which is `done`, or 0 when the next try begins from the start. Whether this try
+/// ends here, because it can't wait.
 #[inline(always)]
 pub fn hands_on(_done: u32) -> bool {
     #[cfg(feature = "lane")]

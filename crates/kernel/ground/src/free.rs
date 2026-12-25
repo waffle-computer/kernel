@@ -1,17 +1,23 @@
 //! Free rows. Nobody looks at what is in one, but for the word that says that it is free. So whoever takes one writes down only
 //! that word: an undo makes the row free again, and what was filled in doesn't matter then.
-use crate::abi::layout::{FileKind, MemoryState, ProcessState};
+use crate::abi::layout::{FileKind, InotifyState, Life, MemoryState, ProcessState, SocketState};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::ids::{
-    EntryId, FifoId, FileId, GroupRowId, HandleId, InodeId, MemoryId, PageId, PipeId, Slot, WatchId,
+    EntryId, EpollId, EventId, FifoId, FileId, FileWatchId, GroupRowId, HandleId, InodeId,
+    InotifyId, MemoryId, PageId, PipeId, ProcessFileId, SignalFileId, Slot, SocketId, TerminalId,
+    TimerId, WatchId,
 };
 use crate::lock::{Locked, Quiet};
+use crate::tables::events::{Epoll, Event, ProcessFile, SignalFile, Timer, Watch};
 use crate::tables::fifos::Fifo;
 use crate::tables::files::{File, Pipe};
 use crate::tables::memory_groups::{GroupRow, UsedFor};
+use crate::tables::notices::{FileWatch, Inotify};
 use crate::tables::processes::{Memory, Process};
+use crate::tables::sockets::Socket;
 use crate::tables::store::{Entry, Handle, Inode, PageRow, head};
+use crate::tables::terminals::Terminal;
 use crate::undo::{Marked, Noted, Notes};
 use crate::word::{Named, OrZero, Unnoted, Word, sealed};
 
@@ -39,11 +45,21 @@ tables! {
     Slot: Process;
     FileId: File;
     PipeId: Pipe;
+    SocketId: Socket;
+    TerminalId: Terminal;
     FifoId: Fifo;
     MemoryId: Memory;
     InodeId: Inode;
     EntryId: Entry;
     HandleId: Handle;
+    EventId: Event;
+    TimerId: Timer;
+    SignalFileId: SignalFile;
+    ProcessFileId: ProcessFile;
+    EpollId: Epoll;
+    WatchId: Watch;
+    InotifyId: Inotify;
+    FileWatchId: FileWatch;
     PageId: PageRow;
     GroupRowId: GroupRow;
 }
@@ -62,10 +78,35 @@ impl HasState for FileId {
         self.row().kind().is(FileKind::Free)
     }
 }
-impl HasState for PipeId {
+impl HasState for WatchId {
     #[inline(always)]
     fn is_free(self) -> bool {
-        !self.row().is_used().get()
+        self.row().epoll().is(None)
+    }
+}
+/// Tables whose rows say with their first word whether they are used.
+macro_rules! used {
+    ($($Id:ident)+) => {$(
+        impl HasState for $Id {
+            #[inline(always)]
+            fn is_free(self) -> bool {
+                !self.row().is_used().get()
+            }
+        }
+        impl Fresh<$Id> {
+            /// Makes everything zero but what says that it is free.
+            #[inline(always)]
+            pub fn clear(self, _: Quiet) {
+                self.0.row().all_but_used().clear();
+            }
+        }
+    )+};
+}
+used! { PipeId TerminalId EventId TimerId SignalFileId EpollId }
+impl HasState for SocketId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().state().is(SocketState::Free)
     }
 }
 impl HasState for FifoId {
@@ -112,11 +153,37 @@ impl<Id: Table> Fresh<Id> {
         Unread(of(self.0.row()))
     }
 }
-impl Fresh<PipeId> {
+impl HasState for InotifyId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().state().is(InotifyState::Free)
+    }
+}
+impl HasState for ProcessFileId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().life().is(Life::None)
+    }
+}
+impl Fresh<ProcessFileId> {
     /// Makes everything zero but what says that it is free.
     #[inline(always)]
     pub fn clear(self, _: Quiet) {
         self.0.row().all_but_used().clear();
+    }
+}
+impl Fresh<InotifyId> {
+    /// Makes everything zero but what says that it is free.
+    #[inline(always)]
+    pub fn clear(self, _: Quiet) {
+        self.0.row().all_but_state().clear();
+    }
+}
+impl Fresh<SocketId> {
+    /// Makes everything zero but what says that it is free.
+    #[inline(always)]
+    pub fn clear(self, _: Quiet) {
+        self.0.row().all_but_state().clear();
     }
 }
 impl Fresh<MemoryId> {

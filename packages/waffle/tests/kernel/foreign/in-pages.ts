@@ -63,17 +63,21 @@ async function meet(page: KernelPage, attempt: Attempt): Promise<string> {
   if (processes > 0) wrong.push(`${processes} processes are left`)
   return wrong.concat(await page.call<readonly string[]>("pageAudit")).join("\n")
 }
+export interface Named {
+  readonly name: string
+  readonly attempt: Attempt
+}
 async function untilEnd({ ends }: Attempt, ran: Promise<Ended>): Promise<Ended | typeof PENDING> {
   if (ends !== Ends.NEVER && ends !== Ends.ANYHOW) return ran
   const late = Bun.sleep(ends === Ends.NEVER ? 0 : ANYHOW_MS).then((): typeof PENDING => PENDING)
   return Promise.race([ran, late])
 }
 
-/** Of the attempts whose kind is in `kinds`, or of all, those that belong to `share` of `shares`. */
+/** Of the attempts whose kind is in `kinds`, or of all, those that `partOf` chooses. */
 export async function attemptAll(
   run: TestRun,
   way: Way,
-  [share, shares]: readonly [share: number, shares: number],
+  partOf: (all: readonly Named[]) => readonly Named[],
   kinds?: readonly string[],
 ): Promise<void> {
   // It takes a second to make the programs, and each part of every suite loads this file.
@@ -81,7 +85,7 @@ export async function attemptAll(
   const all = (kinds ?? Object.keys(ATTEMPTS)).flatMap((kind) =>
     ATTEMPTS[kind]!.map((attempt) => ({ name: `${way}: ${kind}: ${attempt.name}`, attempt })),
   )
-  const chosen = run.choose(all.filter((_, at) => at % shares === share - 1))
+  const chosen = run.choose(partOf(all))
   if (chosen.length === 0) return
   const page = await KernelPage.open(run)
   await page.boot(WAYS[way])

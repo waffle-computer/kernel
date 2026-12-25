@@ -124,6 +124,8 @@ const GAP_NOT_TOLD: SuiteMutant = {
 export interface DiskDefect extends SuiteMutant {
   /** A directed case that shows it. */
   readonly foundIn: CaseName
+  /** Others that have to show it too. */
+  readonly alsoIn?: readonly CaseName[]
 }
 
 /** Defects that the suite has to find. Each breaks one step that keeps saved data safe. */
@@ -135,6 +137,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "    const isHurt = !isWhole(last) && false\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "rejected-commit-comes-back",
+    alsoIn: ["rejected-long-commit-comes-back"],
   },
   {
     name: "block-reused-too-early",
@@ -180,6 +183,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "",
     caughtBy: DiskCheck.STATE,
     foundIn: "wipe-is-lost",
+    alsoIn: ["rejected-commit-comes-back", "rejected-long-commit-comes-back"],
   },
   {
     name: "built-on-unsaved-commit",
@@ -604,6 +608,14 @@ export const orderMutants: readonly SuiteMutant[] = [
     find: "  const loss = hasRemains(file) ? lostAll(place) : undefined\n",
     replace: "  const loss = lostAll(place)\n",
     caughtBy: DiskCheck.OPENS,
+  },
+  {
+    // The disk has lost its length with its records, so it ends with a write that did arrive.
+    name: "new-volume-without-its-length-refused",
+    file: ROOT,
+    find: "file.getSize() % Int32Array.BYTES_PER_ELEMENT === 0\n",
+    replace: "file.getSize() % SEGMENT === 0\n",
+    caughtBy: OrderCheck.OPENS,
   },
   {
     name: "loss-of-both-records-not-told",

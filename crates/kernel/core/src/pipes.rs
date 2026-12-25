@@ -1,12 +1,14 @@
 //! Pipes: `pipe`, `read` and `write`, and closing an end. Bytes go over the Worker's stage: `write` finds them there, and `read`
 //! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
+//!
+//! Only a long read of the page has them from the ring itself, see `show`.
 use crate::calls::{Caller, begin};
 use crate::fifos;
-use crate::files::{free_descriptor, free_file};
+use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
 use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends};
+use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends, shown};
 use abi::{Answer, Refusal, Small, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
@@ -14,12 +16,12 @@ use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, PipeId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::{Loaded, STAGE_BYTES};
-use ground::tables::files::{BlockOwner, Descriptor, File, FileFlags, Pipe};
+use ground::tables::files::{BlockOwner, File, FileFlags, Pipe, WaitList};
 use ground::tables::global;
 use ground::tables::processes::Process;
 use ground::undo::Notes;
 
-const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
+pub const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
 const SMALL_BYTES: u32 = kernel::SMALL_PIPE_BYTES as u32;
 // A write may give back the blocks of all empty pipes, which writes down four words for each. With what it changes itself that
 // has to fit beside the wakes.
@@ -40,6 +42,36 @@ fn ring(pipe: PipeId) -> &'static Bytes {
         .map_or(pipe.small_ring(), BlockId::bytes)
 }
 
+// What `poll` asks
+
+#[inline(always)]
+pub fn has_bytes(pipe: PipeId) -> bool {
+    held(pipe.row()) != 0
+}
+/// Nobody writes into it any more.
+#[inline(always)]
+pub fn is_over(pipe: PipeId) -> bool {
+    pipe.row().writers().is(0)
+}
+/// Nobody reads from it any more.
+#[inline(always)]
+pub fn is_broken(pipe: PipeId) -> bool {
+    pipe.row().readers().is(0)
+}
+/// Whether it takes a small write as a whole.
+#[inline(always)]
+pub fn has_room(me: Locked, pipe: PipeId) -> bool {
+    let row = pipe.row();
+    row.bytes().get() - held(row) >= PIPE_BUF || row.block().is(None) && has_spare_block(me)
+}
+/// The list of those who wait until it does. It is woken then, because somebody wants to know.
+#[inline(always)]
+pub fn wait_for_room(me: Locked, pipe: PipeId) -> &'static WaitList {
+    let row = pipe.row();
+    ask_for_room(me, row, PIPE_BUF);
+    row.write_wait()
+}
+
 // Reading and writing
 
 /// The pipe behind an open file that is this end of one or a FIFO, open for this. Anything else is not for here.
@@ -58,7 +90,7 @@ fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
 }
 /// A part of the ring from a position of the stream on, and what goes around its end.
 #[inline(always)]
-fn parts(pipe: PipeId, position: u32, count: u32) -> (&'static Bytes, &'static Bytes) {
+pub fn parts(pipe: PipeId, position: u32, count: u32) -> (&'static Bytes, &'static Bytes) {
     let bytes = pipe.row().bytes().get();
     let from = position & (bytes - 1);
     let first = count.min(bytes - from);
@@ -90,22 +122,86 @@ pub fn read(
             let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
             return Err(Stop::NotYet(seen));
         }
-        let count = there.min(bytes).min(STAGE_BYTES);
-        let stage = me.area().stage();
-        let (first, rest) = parts(pipe, row.tail().get(), count);
-        stage.take(first);
-        stage.part(first.len(), rest.len()).take(rest);
         keep(locked, me, file, step);
-        locked.add_hot(row.tail(), count as i32);
-        let room = row.bytes().get() - there;
-        let need = row.need().get();
-        // Only when it was too little before. Whoever watches for changes hears of each one once.
-        if need != 0 && room < need && room + count >= need {
-            locked.set(row.need(), 0);
-            wake_waiters(locked, row.write_wait());
-        }
-        Ok(count)
+        Ok(take_out(locked, pipe, there, bytes, step))
     })
+}
+/// Up to `bytes` of the `there` bytes in a pipe go onto the stage, and out of the pipe. Or a step that copies them itself hears
+/// where they are, if they are more than one step brings.
+#[inline(always)]
+pub fn take_out(me: Locked, pipe: PipeId, there: u32, bytes: u32, step: Step) -> u32 {
+    let row = pipe.row();
+    let mut count = there.min(bytes);
+    if count > STAGE_BYTES {
+        if step.is_in_place() {
+            return show(me, pipe, count);
+        }
+        count = STAGE_BYTES;
+    }
+    let stage = me.worker().area().stage();
+    let (first, rest) = parts(pipe, row.tail().get(), count);
+    stage.take(first);
+    stage.part(first.len(), rest.len()).take(rest);
+    move_on(me, row, there, count);
+    count
+}
+/// So many of the `there` bytes in a pipe are out of it.
+#[inline(always)]
+fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
+    me.add_hot(row.tail(), count as i32);
+    let room = row.bytes().get() - there;
+    let need = row.need().get();
+    // Only when it was too little before. Whoever watches for changes hears of each one once.
+    if need != 0 && room < need && room + count >= need {
+        me.set(row.need(), 0);
+        wake_waiters(me, row.write_wait());
+    }
+}
+/// Puts onto the stage where the next `count` bytes of a pipe are, as `layout::shown` says, and answers `count`. They stay in the
+/// pipe until `finish_read`, so the caller copies them without the lock. Nobody writes there before that, because a writer only
+/// takes room behind the bytes that nobody has read, and only an empty pipe loses its block.
+#[inline(never)]
+fn show(me: Locked, pipe: PipeId, count: u32) -> u32 {
+    let tail = pipe.row().tail().get();
+    let (first, rest) = parts(pipe, tail, count);
+    let stage = me.worker().area().stage();
+    stage.put_word(shown::TAIL, tail);
+    stage.put_word(shown::FIRST, first.place());
+    stage.put_word(shown::FIRST_BYTES, first.len());
+    stage.put_word(shown::REST, rest.place());
+    count
+}
+/// The caller has copied `count` bytes that a read has shown to it, from `tail` on, and they go out of the pipe. Answers 0 when
+/// somebody else has read from there meanwhile. What the caller has can be anything then, and it may not use it.
+#[unsafe(no_mangle)]
+pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let file = opened(me, fd, Step(0))?;
+        let row = pipe_to_read(file)?.row();
+        let there = held(row);
+        let is_theirs = row.tail().is(tail) && count <= there;
+        if is_theirs {
+            move_on(locked, row, there, count);
+        }
+        Ok(is_theirs)
+    })
+    .into()
+}
+/// The pipe that a read of this file takes its bytes from.
+#[inline(always)]
+fn pipe_to_read(file: FileId) -> Result<PipeId, Refusal> {
+    let row = file.row();
+    if row.kind().is(FileKind::Socket) {
+        return row
+            .socket()
+            .get()
+            .row()
+            .incoming()
+            .get()
+            .ok_or(Refusal::NotHere);
+    }
+    end_of(row, FileKind::PipeRead, row.flags().get().may_read())
 }
 
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
@@ -125,31 +221,57 @@ pub fn write(
         if row.readers().is(0) {
             return Err(Errno::EPIPE.into());
         }
-        let there = held(row);
-        if bytes > row.bytes().get() - there {
-            grow(locked, pipe);
+        if let Some(count) = put_in(locked, pipe, bytes, step.is_whole()) {
+            keep(locked, me, file, step);
+            return Ok(count);
         }
-        let room = row.bytes().get() - there;
-        let least = if step.is_whole() { bytes } else { 1 };
-        if room < least {
-            let seen = wait_if_it_may(locked, me, file, row.write_wait())?;
-            ask_for_room(locked, row, bytes.min(PIPE_BUF));
-            return Err(Stop::NotYet(seen));
-        }
-        let count = room.min(bytes);
-        let stage = me.area().stage();
-        let (first, rest) = parts(pipe, row.head().get(), count);
-        first.take(stage.part(0, first.len()));
-        rest.take(stage.part(first.len(), rest.len()));
-        keep(locked, me, file, step);
-        locked.add_hot(row.head(), count as i32);
-        wake_waiters(locked, row.read_wait());
-        Ok(count)
+        let seen = wait_if_it_may(locked, me, file, row.write_wait())?;
+        ask_for_room(locked, row, bytes.min(PIPE_BUF));
+        Err(Stop::NotYet(seen))
     })
+}
+/// The first `bytes` of the stage go into a pipe, or as many as there is room for. Nothing when there is no room, or for all of
+/// them when it has to be `whole`.
+#[inline(always)]
+pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> {
+    let row = pipe.row();
+    let there = held(row);
+    if bytes > row.bytes().get() - there {
+        grow(me, pipe);
+    }
+    let room = row.bytes().get() - there;
+    let least = if whole { bytes } else { 1 };
+    if room < least {
+        return None;
+    }
+    let count = room.min(bytes);
+    if there == 0 && count == STAGE_BYTES {
+        start_over(me, row);
+    }
+    let stage = me.worker().area().stage();
+    let (first, rest) = parts(pipe, row.head().get(), count);
+    first.take(stage.part(0, first.len()));
+    rest.take(stage.part(first.len(), rest.len()));
+    me.add_hot(row.head(), count as i32);
+    wake_waiters(me, row.read_wait());
+    Some(count)
+}
+/// A pipe with nothing in it goes on where its ring begins, for a write that is long. So all of that can be there in one piece, and
+/// a long read copies it at once.
+#[inline(never)]
+fn start_over(me: Locked, row: &Pipe) {
+    let last = row.bytes().get() - 1;
+    let head = row.head().get();
+    if head & last == 0 {
+        return;
+    }
+    let start = head.wrapping_add(last) & !last;
+    me.set(row.tail(), start);
+    me.set(row.head(), start);
 }
 /// Readers wake the writers once there is so much room.
 #[inline(always)]
-fn ask_for_room(locked: Locked, row: &Pipe, least: u32) {
+pub fn ask_for_room(locked: Locked, row: &Pipe, least: u32) {
     let need = row.need().get();
     if need == 0 || least < need {
         locked.set(row.need(), least);
@@ -160,7 +282,7 @@ fn ask_for_room(locked: Locked, row: &Pipe, least: u32) {
 
 /// Give a pipe a block in place of its small ring, if it has none and there is one.
 #[inline(never)]
-fn grow(me: Locked, pipe: PipeId) {
+pub fn grow(me: Locked, pipe: PipeId) {
     let row = pipe.row();
     if !row.block().is(None) || !has_spare_block(me) {
         return;
@@ -187,8 +309,15 @@ fn grow(me: Locked, pipe: PipeId) {
     me.set(row.need(), 0);
 }
 /// Whether somebody who can do without may have a block.
-fn has_spare_block(me: Locked) -> bool {
+pub fn has_spare_block(me: Locked) -> bool {
     global::blocks().get() + (kernel::KEPT_BLOCKS as u32) < BlockId::count() || take_back(me)
+}
+/// A block for whoever may be refused one, because some have to be left.
+pub fn new_block(me: Locked, owner: BlockOwner) -> Option<BlockId> {
+    if !has_spare_block(me) {
+        return None;
+    }
+    allocate(me, owner, 1, false)
 }
 /// So many blocks behind each other. Answers the first of them. The last blocks of all are for the page.
 pub fn allocate(me: Locked, owner: BlockOwner, count: u32, is_for_page: bool) -> Option<BlockId> {
@@ -219,7 +348,7 @@ fn free_run(_: Quiet, count: u32, is_for_page: bool) -> Option<BlockId> {
     })?;
     Some(BlockId::at(last.index() + 1 - count))
 }
-fn free(me: Locked, block: BlockId) {
+pub fn free_block(me: Locked, block: BlockId) {
     me.set(block.owner(), None);
     me.add(global::blocks(), -1);
 }
@@ -234,7 +363,7 @@ fn take_back(me: Locked) -> bool {
         else {
             continue;
         };
-        free(me, block);
+        free_block(me, block);
         me.set(row.block(), None);
         me.set(row.bytes(), SMALL_BYTES);
         found = true;
@@ -271,10 +400,10 @@ pub extern "C" fn pipes(caller: u32, count: u32) -> Loaded {
     });
     made.map(|()| reply).into()
 }
-/// The descriptors of a new pipe.
-struct Ends {
-    reads: Fd,
-    writes: Fd,
+/// Two new descriptors: those of a pipe, or of a pair of sockets.
+pub struct Ends {
+    pub reads: Fd,
+    pub writes: Fd,
 }
 impl Small for Ends {
     #[inline(always)]
@@ -284,19 +413,36 @@ impl Small for Ends {
 }
 #[inline(always)]
 fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refusal> {
-    let new = free_pipe(me.quiet(), caller.process).ok_or(Errno::ENFILE)?;
-    let pipe = new.id();
-    start(&mut me.notes(), new, 1, 1);
-    let reads = new_file(me, caller, FileKind::PipeRead, pipe, access::READ)?;
-    let writes = new_file(me, caller, FileKind::PipeWrite, pipe, access::WRITE)?;
+    let kept = kept_from(caller.process);
+    let pipe = new_pipe(me, kept, 1).ok_or(Errno::ENFILE)?;
+    let reads = new_end(me, caller, FileKind::PipeRead, pipe, access::READ)?;
+    let writes = new_end(me, caller, FileKind::PipeWrite, pipe, access::WRITE)?;
     Ok(Ends {
         reads: bind(me, caller, reads, closes_with_exec)?,
         writes: bind(me, caller, writes, closes_with_exec)?,
     })
 }
+/// A pipe with so many readers and as many writers, and `kept` stay for others. Whoever asked for it closes each with `close_end`.
+#[inline(always)]
+fn new_pipe(me: Locked, kept: u32, of_each: u32) -> Option<PipeId> {
+    let new = free_pipe(me.quiet(), kept)?;
+    let pipe = new.id();
+    start(&mut me.notes(), new, of_each, of_each);
+    Some(pipe)
+}
+/// The same for those who make one more seldom than `pipe` does.
+#[inline(never)]
+pub fn new_pipe_apart(me: Locked, kept: u32, of_each: u32) -> Option<PipeId> {
+    new_pipe(me, kept, of_each)
+}
+/// A pipe for a socket. The last ones are for what the page asks for.
+#[inline(always)]
+pub fn new_pipe_within(me: Locked) -> Option<PipeId> {
+    new_pipe_apart(me, kept_rows::PIPES as u32, 1)
+}
 /// A new pipe with nothing in it, which so many open files have an end of.
 #[inline(always)]
-pub fn start(notes: &mut Notes, new: Fresh<PipeId>, readers: u32, writers: u32) {
+fn start(notes: &mut Notes, new: Fresh<PipeId>, readers: u32, writers: u32) {
     let pipe = new.id();
     new.clear(notes.quiet());
     let is_used = notes.note(pipe.row().is_used());
@@ -314,54 +460,42 @@ fn after(pipe: PipeId) -> PipeId {
     let next = pipe.index() + 1;
     PipeId::at(if next < PipeId::count() { next } else { 0 })
 }
-/// The last ones are for the page.
+/// So many stay for the page when this process wants one.
 #[inline(always)]
-pub fn free_pipe(quiet: Quiet, process: &Process) -> Option<Fresh<PipeId>> {
-    let kept = if process.is_page().get() {
+pub fn kept_from(process: &Process) -> u32 {
+    if process.is_page().get() {
         0
     } else {
         kept_rows::PIPES as u32
-    };
+    }
+}
+/// All but the last `kept` can be had.
+///
+/// An `epoll` may still watch a socket for room in a pipe that both of its sides have left. The pipe isn't free until that watch is
+/// gone, or the watch would later take those with it that have come to the same list for another pipe.
+#[inline(always)]
+fn free_pipe(quiet: Quiet, kept: u32) -> Option<Fresh<PipeId>> {
     let count = PipeId::count() - kept;
     let hint = global::pipe_hint().get().index();
+    let is_unwatched = |pipe: PipeId| pipe.row().write_wait().watch.get().is_none();
     (0..count)
         .filter_map(|index| (hint + index).checked_rem(count))
-        .find_map(|index| Fresh::of(quiet, PipeId::at(index)))
+        .map(PipeId::at)
+        .find_map(|pipe| Fresh::of(quiet, pipe).filter(|_| is_unwatched(pipe)))
 }
 #[inline(always)]
-fn new_file(
+fn new_end(
     me: Locked,
     caller: Caller,
     end: FileKind,
     pipe: PipeId,
     access: i32,
 ) -> Result<FileId, Errno> {
-    let new = free_file(me.quiet(), caller).ok_or(Errno::ENFILE)?;
-    let file = new.id();
-    me.fill(new.field(File::refs), 0);
-    me.fill(new.field(File::flags), FileFlags::new(0, access, false));
-    me.fill(new.field(File::pipe), pipe);
-    me.fill(new.field(File::uid), caller.process.uid().get());
-    me.fill(new.field(File::gid), caller.process.gid().get());
-    me.fill(new.field(File::mark), 0);
-    me.set(file.row().kind(), end);
-    me.fill(global::file_hint(), file.next());
-    Ok(file)
-}
-/// The first free descriptor gets this open file.
-#[inline(always)]
-pub fn bind(me: Locked, caller: Caller, file: FileId, closes_with_exec: bool) -> Result<Fd, Errno> {
-    let fd = free_descriptor(me.quiet(), caller, 0).ok_or(Errno::EMFILE)?;
-    let high = caller.process.fd_high();
-    if fd.index() >= high.get() {
-        me.set(high, fd.index() + 1);
-    }
-    me.set(
-        caller.place(fd),
-        Some(Descriptor::new(file, closes_with_exec)),
-    );
-    me.add(file.row().refs(), 1);
-    Ok(fd)
+    let flags = FileFlags::new(0, access, false);
+    new_file(me, caller, end, flags, |new| {
+        me.fill(new.field(File::pipe), pipe);
+        note_maker(me, caller, new);
+    })
 }
 
 /// Which end of a pipe.
@@ -385,7 +519,7 @@ pub fn close_end(me: Locked, pipe: PipeId, end: End) {
         return;
     }
     if let Some(block) = row.block().get() {
-        free(me, block);
+        free_block(me, block);
     }
     me.set(row.is_used(), false);
     me.fill(global::pipe_hint(), pipe);
