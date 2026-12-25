@@ -18,6 +18,9 @@ export const MaskMoment = {
   ASLEEP: "mask.came-while-asleep",
   /** The thread changed what it holds back while the one that sent the signal had the lock. */
   AT_ONCE: "mask.changed-during-the-sending",
+  /** A call that holds the signal back changed the mask without the lock, or with it. The suite has to come to both ways. */
+  BY_ITSELF: "mask.changed-by-itself",
+  WITH_THE_LOCK: "mask.changed-with-the-lock",
 } as const
 
 export interface Meant {
@@ -32,6 +35,8 @@ class Story {
   /** The thread is between two calls that hold the signal back and let it in again. */
   private isHeld = false
   private isAsleep = false
+  /** The thread changed its mask without the lock the last time. */
+  private isByItself = false
   /** Signals that ended the thread, and those whose handlers ran. */
   readonly ends: number[] = []
   readonly handles: number[] = []
@@ -49,8 +54,9 @@ class Story {
     if (actor === (Role.HOLDER as number)) this.isAsleep = kind === (Called.SLEEPS as number)
     switch (kind) {
       case N.HOLDS:
+        return this.holds()
       case N.LETS_IN:
-        return void (this.isHeld = kind === N.HOLDS)
+        return void (this.isHeld = false)
       case N.SENT:
         return void this.answers.push(a)
       case N.HANDLES:
@@ -60,9 +66,17 @@ class Story {
       case Saw.WAITS:
         return b === 0 ? undefined : this.waits()
       case Saw.MASKS:
-        if (this.parts.lock.owners.holder === (Role.SENDER as number))
-          this.rules.sometimes(MaskMoment.AT_ONCE)
+        return this.masks(actor)
     }
+  }
+  private holds(): void {
+    this.isHeld = true
+    this.rules.sometimes(this.isByItself ? MaskMoment.BY_ITSELF : MaskMoment.WITH_THE_LOCK)
+  }
+  private masks(actor: number): void {
+    const { holder } = this.parts.lock.owners
+    this.isByItself = holder !== actor
+    if (holder === (Role.SENDER as number)) this.rules.sometimes(MaskMoment.AT_ONCE)
   }
   private waits(): void {
     if (this.isHeld) this.rules.sometimes(MaskMoment.WAITED)

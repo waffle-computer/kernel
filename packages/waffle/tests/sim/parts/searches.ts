@@ -2,14 +2,16 @@
 import type { Search } from "../lock/scripted.ts"
 import { epollSearchesOf } from "./epoll/orders.ts"
 import { epoll } from "./epoll/suite.ts"
-import { fastSearches } from "./fast/orders.ts"
+import { fastSearchesOf } from "./fast/orders.ts"
+import { fastCalls } from "./fast/suite.ts"
 import { fileLockSearches } from "./file-locks/orders.ts"
-import { maskSearches } from "./mask/orders.ts"
+import { maskSearchesOf } from "./mask/orders.ts"
+import { mask } from "./mask/suite.ts"
 import { pipeSearches } from "./pipe/orders.ts"
 
 export const partSearches = {
-  ...maskSearches,
-  ...fastSearches,
+  ...maskSearchesOf(mask),
+  ...fastSearchesOf(fastCalls),
   ...pipeSearches,
   ...epollSearchesOf(epoll),
   ...fileLockSearches,

@@ -13,6 +13,7 @@ import {
   PAGE_OWNER,
   ProcState,
 } from "../../../kernel/core.ts"
+import { useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { tidy } from "../../lock/tidy.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -20,7 +21,6 @@ import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import {
   AT,
-  fastCallsOf,
   formatTables,
   PAGES_WORKER,
   rowOf,
@@ -29,6 +29,7 @@ import {
   tablesFor,
   tablesForPage,
 } from "../tables.ts"
+import { fastCallsFor } from "./calls.ts"
 import {
   COPY,
   type FastPlan,
@@ -79,15 +80,15 @@ function cutRound(
   round()
 }
 function work(context: Context<FastPlan>): void {
-  const { me, plan, memories, note, atRisk, wasEnded } = context
+  const { me, plan, memories, note, atRisk, wasEnded, wasm } = context
   const tables = tablesFor(memories[0]!, me)
   const { kernel, files } = tables
   kernel.mutex.chaos = files.lock.chaos = atRisk
-  const { dup, close } = fastCallsOf(tables)
-  const slot = rowOfWorker(me)
-  const closeCopy = (): number => close(slot, COPY)
+  if (wasm) useRust(kernel, wasm)
+  const calls = fastCallsFor(tables, rowOfWorker(me), wasm !== undefined)
+  const closeCopy = (): number => calls.close(COPY)
   const round = (): void => {
-    note(N.COPIED, dup(slot, PIPE, COPY, 0))
+    note(N.COPIED, calls.dup(PIPE, COPY))
     note(N.CLOSED, closeCopy())
     if (plan.isMixed) kernel.awaitLock()
   }
@@ -118,11 +119,12 @@ async function giveUp({ kernel, files }: Tables, context: Context<FastPlan>): Pr
   if (isWhole) await files.reapLater()
 }
 async function endThem(context: Context<FastPlan>): Promise<void> {
-  const { plan, memories, note, terminate, gone, beMainThread, pause, atRisk } = context
+  const { plan, memories, note, terminate, gone, beMainThread, pause, atRisk, wasm } = context
   beMainThread()
   const tables = tablesForPage(memories[0]!)
   const { kernel, files } = tables
   kernel.mutex.chaos = files.lock.chaos = atRisk
+  if (wasm) useRustInPage(kernel, wasm)
   for (let step = 0; step < plan.after; step++) pause()
   if (plan.givesUp) return giveUp(tables, context)
   const worker = { terminate: () => terminate(VICTIM, plan.goesOn) } as unknown as Worker

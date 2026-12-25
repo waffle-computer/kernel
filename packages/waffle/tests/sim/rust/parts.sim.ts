@@ -1,15 +1,29 @@
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
-import { epollInRust, fileLocksInRust, partSearchesInRust, pipeInRust } from "./suites.ts"
+import {
+  epollInRust,
+  fastCallsInRust,
+  fileLocksInRust,
+  maskInRust,
+  partSearchesInRust,
+  pipeInRust,
+} from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
-const suites = [pipeInRust, epollInRust, fileLocksInRust]
+const suites = [maskInRust, fastCallsInRust, pipeInRust, epollInRust, fileLocksInRust]
 /**
  * The first four need the same lists there. In TypeScript a seed finds a block without a note, and that takes several times as
  * long. The last three faults are only planted here.
  */
 const ONLY_IN_ORDERS = {
+  "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change-in-rust",
+  "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change-in-rust",
+  "called-before-the-word-changes": "every-turn-of-a-mask-change-in-rust",
+  "looked-for-a-sender-before-the-mask-changed": "sent-while-it-is-held-back-in-rust",
+  "gives-back-a-lock-that-was-taken-over": "taken-over-in-a-fast-call-in-rust",
+  "told-to-stop-and-takes-the-lock": "taken-over-in-a-fast-call-in-rust",
+  "counts-one-more-before-it-is-noted": "every-end-of-a-fast-call-in-rust",
   "moved-to-a-block-only-up-to-the-end-of-the-ring": "a-pipe-that-grows-in-rust",
   "wait-remembered-after-it-is-over": "every-turn-of-two-file-locks-in-rust",
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change-in-rust",
@@ -21,6 +35,10 @@ const ONLY_IN_ORDERS = {
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
+  "every-turn-of-a-mask-change-in-rust",
+  "sent-while-it-is-held-back-in-rust",
+  "taken-over-in-a-fast-call-in-rust",
+  "every-end-of-a-fast-call-in-rust",
   "every-turn-of-a-pipe-in-rust",
   "a-pipe-that-grows-in-rust",
   "every-turn-of-two-file-locks-in-rust",
