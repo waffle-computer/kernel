@@ -2,6 +2,7 @@
 import { join } from "node:path"
 import type { PageCases } from "../page/api/browser.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
+import { kernelGuests } from "../runner/kernel-guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
@@ -11,12 +12,18 @@ import type { TestRun } from "../runner/test-run.ts"
 
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
-/** The page brings these itself, as it would programs from somewhere else. All but the first are prepared, and have a receipt. */
+/** The page brings these itself, as it would programs from somewhere else. All but the first and the last are prepared, and have a receipt. */
 const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
   guestOf(join(API, "catalog/counting-threads.c")),
+  // The page gets its two files, `/parts.raw` and `/parts.side`, and joins them itself.
+  {
+    ...guestOf(join(API, "catalog/parts.c")),
+    libraries: [join(API, "catalog/parts.library.c")],
+    isUnprepared: true,
+  },
 ].map((guest) => ({ ...guest, isApart: true }))
 /** What the groups' cases run beside the system's programs, in a page as in Node and Bun. */
 export const OF_CASES: readonly Guest[] = [
@@ -28,12 +35,15 @@ export const OF_CASES: readonly Guest[] = [
   "mounts/fills-mount.c",
   "mounts/service.c",
   "network/addresses.c",
+  "network/crew.c",
   "network/dials.c",
   "network/serves.c",
   "rooted/rival.c",
   "streams/yes.c",
   "terminals/glass.c",
-].map((file) => guestOf(join(API, file)))
+]
+  .map((file) => guestOf(join(API, file)))
+  .concat(kernelGuests("names"))
 const GUESTS = BROUGHT.concat(OF_CASES)
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [

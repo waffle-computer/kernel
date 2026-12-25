@@ -207,7 +207,7 @@ type OpenVolume<File> = (
  * The file is opened only once the sign was found, or a clear in between would never be noticed.
  */
 export const openOwn =
-  (finding: Promise<SiteSign | undefined>): OpenVolume<VolumeFile> =>
+  (finding?: Promise<SiteSign | undefined>): OpenVolume<VolumeFile> =>
   (...given) =>
     openWith(
       async (name, root, storage) => VolumeFile.open(name, root, storage, await finding),

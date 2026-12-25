@@ -9,6 +9,7 @@ import { sourcesOf } from "../page/sources.ts"
 import { System, type SystemOptions } from "../page/system.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../store/disk/disk-watch.ts"
+import type { StoreWords } from "../../store/disk/unsaved.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
 import { FileState, Head } from "../core.ts"
 import { DiskLink, type DiskStarter } from "./disk-link.ts"
@@ -50,7 +51,7 @@ export interface TabOptions extends SystemOptions {
 }
 /** What a tab needs of the system that runs its programs. */
 export interface TabSystem {
-  readonly files: { readonly w: Int32Array }
+  readonly files: StoreWords
   /** It ended without the lock, and nobody gives that back any more. */
   readonly isCutShort: boolean
   call<T>(op: string, args: readonly unknown[]): Promise<T>
@@ -256,7 +257,7 @@ export class Tab<S extends TabSystem = System> {
       const system = await this.start(disk)
       if (!system) return
       this.system = system
-      this.losses.begin(system.files.w)
+      this.losses.begin(system.files)
       // What happened to the site's data before this, nobody has told its disk Worker.
       doubtFile(system.files.w)
       void this.watchFile(system)

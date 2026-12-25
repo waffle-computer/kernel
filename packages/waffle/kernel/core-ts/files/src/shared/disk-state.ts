@@ -1,5 +1,5 @@
 import { Errno, ROOT_INO } from "../store.ts"
-import { END, FIRST_VOLUME, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_NUMBER, ModeFlag, MountField } from "./layout.ts"
+import { Durable, END, FIRST_VOLUME, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_NUMBER, ModeFlag, MountField } from "./layout.ts"
 import { freeFor } from "./lock.ts"
 import { type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
 import { settle } from "./undo.ts"
@@ -36,25 +36,37 @@ export function roomOf(w: Int32Array, at: Layout, volume: number, out: Room): vo
     out.kind = isComputed ? RoomKind.COMPUTED : RoomKind.MEMORY
     out.blocks = out.free = out.available = 0
     if (isComputed) return
-    // All volumes in memory have a limit together too.
-    const left = [row, mountRow(FIRST_VOLUME)].map((each) => w[each + MountField.LIMIT]! - w[each + MountField.PAGES]!)
+    const left = Math.min(w[row + MountField.LIMIT]! - w[row + MountField.PAGES]!, leftInMemory(w))
     out.blocks = w[row + MountField.LIMIT]!
-    out.free = out.available = Math.max(0, Math.min(...left))
+    out.free = out.available = Math.max(0, left)
     if (Atomics.load(w, Head.DURABLE) !== 0) countFiles(w, at, out)
     return
   }
-  if (Atomics.load(w, Head.DURABLE) === 0) {
+  const durable = Atomics.load(w, Head.DURABLE)
+  if (durable === Durable.NO) {
     out.kind = RoomKind.MEMORY
     out.blocks = at.pages
     out.free = out.available = Atomics.load(w, Head.PAGES_LEFT)
     return
   }
-  out.kind = RoomKind.DISK
+  out.kind = durable === Durable.DISK ? RoomKind.DISK : RoomKind.MEMORY
   out.blocks = Atomics.load(w, Head.DISK_BLOCKS)
   // The three are not written at once, so they may not fit each other for a moment.
   const free = Math.min(out.blocks, Atomics.load(w, Head.DISK_FREE)) - Atomics.load(w, Head.DIRTY_PAGE_COUNT)
-  out.free = Math.max(0, free)
+  out.free = Math.max(0, durable === Durable.DISK ? free : Math.min(free, leftInMemory(w)))
   out.available = Math.min(out.free, Atomics.load(w, Head.DISK_AVAILABLE))
+}
+
+/**
+ * How many pages all files in memory may still get together. Without a saved volume those of the first one are among them: what
+ * its disk Worker had after the last commit, and what has changed since.
+ */
+export function leftInMemory(w: Int32Array): number {
+  const row = mountRow(FIRST_VOLUME)
+  const left = w[row + MountField.LIMIT]! - w[row + MountField.PAGES]!
+  if (Atomics.load(w, Head.DURABLE) !== Durable.WORKER) return left
+  const kept = Atomics.load(w, Head.DISK_BLOCKS) - Atomics.load(w, Head.DISK_FREE)
+  return left - kept - Atomics.load(w, Head.DIRTY_PAGE_COUNT)
 }
 
 /** All volumes in memory together. A file needs an inode and at least one slot for its name. */
