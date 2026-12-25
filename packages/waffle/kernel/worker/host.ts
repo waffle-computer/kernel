@@ -459,13 +459,13 @@ export abstract class Host implements Lifecycle {
   ): () => number | Promise<number>
 
   private made(program: Program): Image {
-    this.slots.counts.made++
     const { first } = program
     const memory = this.slots.takeMemory(program)
     const make = (): Image => this.make(program, memory)
     const image = memory
       ? this.budget.madeIn(memory, first.pages, make)
       : this.budget.made(first.pages, make)
+    this.slots.counts.made++
     if (memory) this.slots.begun(image)
     // It has not run yet, so its memory is what every later run must find.
     if (first.bytes.length < first.length)
