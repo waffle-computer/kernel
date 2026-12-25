@@ -5,6 +5,7 @@ import type { BrowserContext, Page } from "playwright"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import type { BrowserSettings } from "../../../testing/browser-runner-lifecycle.ts"
 import { untilObserved, waitForPageCondition } from "../../../testing/page-wait.ts"
+import { THREADS } from "../hosts/in-page.ts"
 import { processesOf } from "./folder.ts"
 import { Engine, isPlaywright, type Kernel, type PlaywrightEngine } from "./names.ts"
 import { ANSWER, type PageAnswer, safariPlace, SafariSession } from "./safari.ts"
@@ -35,6 +36,8 @@ const IDLE_SECONDS = 120
 const NOT_FOUND = 404
 const OPEN_MS = 60_000
 const CLOSE_MS = 5000
+/** Said of a page that hangs. What its browser does then is in `TestRun.threads`. */
+export const SILENT = "The page gives no answer."
 
 /** Playwright's Firefox records where every promise was made, which Mozilla's doesn't. */
 const LIKE_MOZILLAS = { "javascript.options.asyncstack": false }
@@ -49,6 +52,8 @@ export interface PageOptions {
   readonly respond?: (path: string) => Response | Promise<Response | undefined> | undefined
   /** The global that the page sets when it is ready. */
   readonly ready: string
+  /** Where the page is in its site, which `respond` then has to answer. */
+  readonly path?: string
   readonly firefoxUserPrefs?: BrowserSettings["firefoxUserPrefs"]
   /** Whose programs the page gets, when it is another than the kernel of the run. */
   readonly kernel?: Kernel
@@ -96,6 +101,7 @@ export class TestPage {
       options,
     )
     await opened.launch()
+    if (isPlaywright(engine) && !options.beside) run.browsers.push(() => opened.threads())
     run.version = opened.context.browser()?.version() ?? ""
     return opened
   }
@@ -108,6 +114,7 @@ export class TestPage {
   /** What a page tells a test, and what the test answers instead of the files. */
   private async respond(request: Request): Promise<Response | undefined> {
     const { pathname } = new URL(request.url)
+    if (pathname === THREADS) return new Response(await this.run.threads())
     if (pathname !== ANSWER) return this.options.respond?.(pathname)
     this.safari?.answered((await request.json()) as PageAnswer)
     return new Response("")
@@ -157,7 +164,8 @@ export class TestPage {
   }
   /** A fresh page. */
   async reload(): Promise<void> {
-    await navigateTestPage(this.page, this.url, { timeout: OPEN_MS })
+    const { href } = new URL(this.options.path ?? "", this.url)
+    await navigateTestPage(this.page, href, { timeout: OPEN_MS })
     await this.whenReady(this.page)
   }
   async whenReady(page: Page): Promise<void> {
@@ -169,12 +177,11 @@ export class TestPage {
   evaluate = <T>(work: (argument: never) => T | Promise<T>, argument: unknown): Promise<T> =>
     this.page.evaluate(work as (argument: unknown) => T, argument)
 
-  /** For a case that hangs: what the page says of itself, or what its browser does when it gives no answer. */
-  async describe(work: () => string): Promise<string> {
-    const said = await answerOf(this.evaluate(work, undefined))
-    return said ?? `The page gives no answer.\n${await this.threads()}`
+  /** For a case that hangs: what the page says of itself. */
+  async describe(work: () => string | Promise<string>): Promise<string> {
+    return (await answerOf(this.evaluate(work, undefined))) ?? SILENT
   }
-  /** A page that gives no answer either runs without end, or waits for something. */
+  /** Whether they run without end, or wait for something. */
   async threads(): Promise<string> {
     const pages = await this.pageProcesses()
     const threads = await describeThreads(pages.concat(await this.networkProcesses()))

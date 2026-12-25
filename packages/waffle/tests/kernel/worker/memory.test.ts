@@ -4,11 +4,13 @@ import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
 import { packed } from "../packed.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
+import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { brokenRules, Kernel, P, Task } from "../core.ts"
-import { spareMemory } from "../../../kernel/worker/program.ts"
+import { sizeOf, spareMemory } from "../../../kernel/worker/program.ts"
 import { EMPTY_TABLE, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import type { MemoryLimits } from "../../../kernel/worker/instances/memory-budget.ts"
+import { Room } from "../../../kernel/worker/instances/room.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP, type Shape } from "./module.ts"
@@ -315,17 +317,38 @@ testReleased(
 )
 
 testReleased(
-  "a program that comes from another Worker without room asks the others once",
+  "a program that comes from another Worker and can never have room is refused at once",
   async () => {
     const memory = { pages: 1000, spare: 0, small: 0, shared: 0 }
     const host = await bootReleased({ memory, diagnostic: () => {} })
     const program = await host.programFor("clear")
     const { starved } = host.counters
-    expect(host.instances.get(program, new Task(0, 1), memory.pages + 1)).toBeUndefined()
-    expect(host.counters.starved - starved).toBe(1)
+    const room = new Room(host.kernel, host.instances, undefined)
+    const at = { rounds: undefined }
+    expect(room.toGoOn(new Task(0, 1), program, at, memory.pages + 1)).toBe(-ENOMEM)
+    expect(host.counters.starved).toBe(starved)
     isRight(host)
   },
 )
+
+testReleased("a program that has grown gets no instance from before that", async () => {
+  const host = await withPrograms({})
+  await sh(host, "(:); :")
+  const program = await host.programFor("dash")
+  const room = new Room(host.kernel, host.instances, undefined)
+  const [p, at] = [new Task(0, 1), { rounds: undefined }]
+  const [before, after] = [100, 300]
+  const reserve = (pages: number): number => room.toGoOn(p, program, at, pages)
+  // It has grown since it asked.
+  expect(reserve(before)).toBe(0)
+  expect([room.take(p, program, after) === undefined, room.has(p)]).toEqual([true, false])
+  // It asks again.
+  expect([reserve(before), reserve(after)]).toEqual([0, 0])
+  const image = room.take(p, program, after)!
+  expect(sizeOf(image)).toBe(after)
+  host.instances.give(image)
+  isRight(host)
+})
 
 testReleased("an instance whose first bytes find no room gives its memory back", async () => {
   let refusals = Infinity
@@ -357,7 +380,7 @@ testReleased("an instance whose first bytes find no room gives its memory back",
     throw new RangeError("Out of memory")
   }
   const { out } = await sh(host, "seven 2>/dev/null; echo $?")
-  expect(["126\n", "137\n"]).toContain(out)
+  expect(out).toBe("126\n")
   isRight(host)
   refusals = 3
   expect((await sh(host, "seven; seven; echo $?")).out).toBe("7\n")
@@ -404,14 +427,51 @@ testReleased(
         start: 0,
       } as Shape,
     })
-    const { out } = await sh(host, "/work/huge 2>/dev/null; echo $?")
-    expect(["126\n", "137\n"]).toContain(out)
+    // A shell on Linux says and answers the same when `execve` fails with ENOMEM. "Out of memory" is the C library's text for it.
+    const huge = "/usr/bin/dash: 1: /work/huge: Out of memory\n126\n"
+    expect(await sh(host, "/work/huge 2>&1; echo $?")).toMatchObject({ out: huge })
     expect(await sh(host, "/work/starts; /work/starts; echo $?")).toMatchObject({ out: "0\n" })
     isRight(host)
   },
   60_000,
 )
 
+/** A shell with 16 MiB whose child waits, so that both need an instance. */
+const LARGE =
+  "(sleep 1; echo go) | (y=0123456789abcdef; for i in $(seq 20); do y=$y$y; done; (read l; echo $l); echo ${#y})"
+const LARGE_PAGES = 256
+/** The most that all programs of `script` have at one time. */
+async function mostOf(script: string): Promise<number> {
+  const host = await withPrograms({})
+  const { kernel } = host
+  const count = kernel.countMemory.bind(kernel)
+  let most = 0
+  kernel.countMemory = (pages) => {
+    const has = count(pages)
+    most = Math.max(most, kernel.memoryHeld())
+    return has
+  }
+  await sh(host, script)
+  return most
+}
+/** Starts with too little for a second shell of that size, though there is enough to save the first one. */
+const almostEnough = async (): Promise<SuspendHost> => {
+  const pages = (await mostOf(LARGE)) - LARGE_PAGES
+  const host = await bootReleased({ memory: { ...LIMITS, pages, spare: 0 }, diagnostic: () => {} })
+  host.files.makeDirs("/work")
+  return host
+}
+testReleased(
+  "a shell whose child has the last memory goes on once there is room again",
+  async () => {
+    const host = await almostEnough()
+    expect(await sh(host, LARGE)).toMatchObject({ out: "go\n16777216\n", status: 0 })
+    expect(host.counters.starved).toBeGreaterThan(0)
+    host.slots.makeRoom()
+    isRight(host)
+  },
+  60_000,
+)
 testReleased(
   "memory that threads share counts for all programs, and stays when its program is over",
   async () => {
@@ -438,7 +498,7 @@ testReleased(
   async () => {
     const host = await withPrograms({}, { ...LIMITS, shared: 0 })
     await host.files.put("/work/shared", growsShared(STEP), 0o755)
-    expect((await sh(host, "/work/shared; echo $?")).out).not.toBe("0\n")
+    expect((await sh(host, "/work/shared 2>/dev/null; echo $?")).out).toBe("126\n")
     // Nobody was asked to give something up for it.
     expect(host.counters.starved).toBe(0)
     expect(host.shared.held).toBe(0)
@@ -481,7 +541,8 @@ testReleased.each([new RangeError("could not allocate memory"), "out of memory"]
     const refuse = (): never => {
       throw refusal
     }
-    const take = spyOn(slots, "take").mockImplementationOnce(refuse)
+    // Once more after its own Worker has given up what it keeps.
+    const take = spyOn(slots, "take").mockImplementationOnce(refuse).mockImplementationOnce(refuse)
     const { out } = await sh(host, "/work/grow; echo $?")
     expect(out).toBe("0\n")
     expect(host.counters.starved).toBe(1)

@@ -49,6 +49,9 @@ const SHARED = 64
 /** What a large program could have beside that. A shell is too much then. */
 const MOST = LITTLE.pages - LITTLE.spare - SHARED
 const KILLED = 137
+/** Between what one program that grows by this has, together with all that Workers keep, and what two of them have. */
+const QUARTER = 900
+const LESS_THAN_TWO = 2400
 interface Insisting {
   /** What asks for more than there is room for, until somebody ends it, and what it says on each refusal. */
   readonly script: string
@@ -125,6 +128,59 @@ async function insists(
   if (isRight && wrong.length === 0) return undefined
   return JSON.stringify({ out, err, status, rested, wrong })
 }
+/** Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it. */
+async function repeats(page: KernelPage, way: string, how: string): Promise<string | undefined> {
+  await bootLittle(page, way)
+  await page.sh(TOO_LARGE)
+  const asking = page.sh(`echo $$ >pid; exec memory repeat 1 ./x ${how} >said`)
+  const { out } = await page.sh("until [ -s said ]; do clear; done >/dev/null; cat said")
+  for (let run = 0; run < RUNS; run++) await page.sh("clear >/dev/null")
+  await page.sh("kill -9 $(cat pid)")
+  const { status } = await asking
+  const wrong = await page.call<readonly string[]>("pageAudit")
+  await page.boot(WAYS[way])
+  if (out === "Out of memory\n" && status === KILLED && wrong.length === 0) return undefined
+  return JSON.stringify({ out, status, wrong })
+}
+/** Jobs in the background begin in Workers of their own, also right after somebody was refused. */
+async function spreads(page: KernelPage, way: string): Promise<string | undefined> {
+  await bootLittle(page, way)
+  await page.sh(TOO_LARGE)
+  const jobs = page.sh("./x 2>/dev/null; for i in 1 2 3; do guest spin & echo $!; done >pids; wait")
+  const workers = await workersOf(page, JOBS)
+  await page.sh("kill -9 $(cat pids)")
+  await jobs
+  await page.boot(WAYS[way])
+  return workers.size === JOBS ? undefined : `they are in ${Array.from(workers).join(" and ")}`
+}
+/** In which Workers the processes in the file `pids` are, once each of so many has one of its own or that takes too long. */
+async function workersOf(page: KernelPage, count: number): Promise<ReadonlySet<string>> {
+  const end = performance.now() + MOST_WAIT_MS
+  for (;;) {
+    const { out } = await page.sh("cat pids")
+    const where = await page.call<string>("whereabouts")
+    const found = out.match(/\d+/g) ?? []
+    const workers = new Set(
+      found.map((pid) => new RegExp(`Pid ${pid},.*? Worker (-?\\d+)`).exec(where)?.[1] ?? "none"),
+    )
+    if (workers.size === count || performance.now() > end) return workers
+    await Bun.sleep(LOOK_MS)
+  }
+}
+/** The child of a signal handler has a memory of its own. Nothing is left of it, also when somebody was refused before. */
+async function forksInHandler(page: KernelPage, way: string): Promise<string | undefined> {
+  await bootLittle(page, way)
+  await page.sh(TOO_LARGE)
+  const staying = page.sh(`./x 2>/dev/null; exec memory stay ${QUARTER} >said`)
+  const { out } = await page.sh("until [ -s said ]; do clear; done >/dev/null; cat said")
+  const held = await page.call<number>("memoryHeld")
+  await page.sh(">stop")
+  const { status } = await staying
+  const wrong = await page.call<readonly string[]>("pageAudit")
+  await page.boot(WAYS[way])
+  const isRight = out === "forked\n" && status === 0 && held < LESS_THAN_TWO
+  return isRight && wrong.length === 0 ? undefined : JSON.stringify({ out, held, status, wrong })
+}
 /** Each of these forks leaves a parent without room, which ends by that. A shell and the last child go on. */
 async function follows(page: KernelPage, way: string): Promise<string | undefined> {
   await bootLittle(page, way)
@@ -141,6 +197,8 @@ const OTHER_WORKER = 1
 const BROKEN = 1
 const LONG_AFTER_MS = 500
 const MOST_WAIT_MS = 15_000
+const LOOK_MS = 20
+const JOBS = 3
 /** The call of a program breaks down with the lock. The program can't go on, and a shell in the first Worker gets the lock. */
 async function besideBroken(page: KernelPage): Promise<string | undefined> {
   const ended = page.call<{ code: number }>("on", OTHER_WORKER, "brokenCall")
@@ -164,6 +222,8 @@ const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] 
 const LARGE = ends(1600)
 /** The image has no `chmod`, but a copy may run like what it was copied from. */
 const NEW = "cp /usr/bin/clear x"
+/** Makes `x`, which is larger than any program may be. */
+const TOO_LARGE = `${NEW}; ${print(ends(LITTLE.pages))} >x`
 const TEN = Array(10).fill("p").join(" ")
 const INSISTS: Readonly<Record<string, Insisting>> = {
   "a fork": {
@@ -183,7 +243,7 @@ const INSISTS: Readonly<Record<string, Insisting>> = {
   },
   "a program that is too large": {
     script: "while :; do ./x; done 2>said",
-    says: "Killed",
+    says: "/usr/bin/dash: 1: ./x: Out of memory",
     rests: MORE_RESTS,
   },
 }
@@ -240,6 +300,22 @@ async function crowd(page: KernelPage): Promise<string | undefined> {
   const all = CROWD.map((n) => `on${n}`).join(" ")
   return out === `${all}\n` ? undefined : `only these got on: ${JSON.stringify(out)} ${err}`
 }
+/** Short commands beside many programs that never stop. Those write a line whenever they have come a bit further. */
+const MANY = 16
+const [LOOPS, COMMANDS_EACH] = [4, 100]
+const MOST_LINES = 300
+const SHORT = `for n in $(seq ${MANY}); do (
+i=0; while :; do i=$((i+1)); [ $((i%1000)) -ne 0 ] || echo >>on; done) & crowd="$crowd $!"; done
+/usr/bin/echo >o; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; from=$(wc -l <on)
+for n in $(seq ${LOOPS}); do (
+i=0; while [ $i -lt ${COMMANDS_EACH} ]; do /usr/bin/echo >o; i=$((i+1)); done) & loops="$loops $!"; done
+wait $loops; to=$(wc -l <on); kill -9 $crowd; wait; rm on o; echo $((to-from))`
+async function shortBesideMany(page: KernelPage, run: TestRun): Promise<string | undefined> {
+  const { out, err } = await page.sh(SHORT)
+  run.note(`the others came ${out.trim()} lines further meanwhile`)
+  const isRight = /^\d+\n$/.test(out) && Number(out) < MOST_LINES
+  return isRight ? undefined : `the others came ${JSON.stringify(out)} lines further ${err}`
+}
 async function afterwards(page: KernelPage): Promise<string> {
   const { out } = await page.sh("clear >/dev/null; echo alive")
   const { processes } = await page.call<{ processes: number }>("counts")
@@ -274,9 +350,18 @@ async function abuse(run: TestRun): Promise<void> {
       ]),
     ),
     "a shell beside forks whose parents find no room": (page) => follows(page, part),
+    "a shell beside a loop of refused execs": (page) => repeats(page, part, ""),
+    "a shell beside a loop of refused spawns": (page) => repeats(page, part, "spawn"),
+    "a fork in a signal handler leaves no memory behind": (page) => forksInHandler(page, part),
+    ...(WAYS[part]!.workers === undefined
+      ? {}
+      : { "jobs keep their Workers after somebody was refused": (page) => spreads(page, part) }),
     "programs that no compiler made": outside,
     // With more Workers it would also be up to the computer.
-    ...(part === "one" && { "many programs that compute": crowd }),
+    ...(part === "one" && {
+      "many programs that compute": crowd,
+      "short commands beside many programs that compute": (page) => shortBesideMany(page, run),
+    }),
   }
   const tests = {
     ...(part === TWO_WORKERS

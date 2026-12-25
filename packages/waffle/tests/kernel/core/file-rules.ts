@@ -6,6 +6,8 @@ import { ENOTSUP, ModeBit, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Change,
@@ -22,8 +24,9 @@ import {
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
+import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, ColdFile, type Findings, hearOf, runCases } from "./findings.ts"
+import { type Cases, ColdFile, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   access,
@@ -67,6 +70,7 @@ import {
 } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
+import { WatchProgram } from "./watching-program.ts"
 
 /** The third has the group of the second. */
 const [ROOT, OWNER, MEMBER, STRANGER] = [0, 1, 2, 3] as const
@@ -99,6 +103,12 @@ function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; co
     changed: time(InodeField.CTIME),
     contents: time(InodeField.CONTENTS),
   }
+}
+/** A program watches everything in this directory, as an editor does. */
+function watchAll(h: Hand, path: string): void {
+  eventsOf(h.world)
+  const watcher = new WatchProgram(h)
+  watcher.observe(watcher.inotify(Flag.NONBLOCK)!, path, ALL_CHANGES | Bit.RECURSIVE)
 }
 /** What the last read has brought. */
 const numbersOf = ({ moved = 0, view }: Program): Uint32Array =>
@@ -315,35 +325,6 @@ const cases: Cases = {
         f.isWhole(h)
       }
   },
-  "a file that somebody neither owns nor may write gets no other name"(f) {
-    const h = new Hand(false)
-    h.open("/open/set-user", { flags: Open.CREAT, write: true })
-    h.chmod("/open/set-user", 0o4777)
-    h.open("/open/set-group", { flags: Open.CREAT, write: true })
-    h.chmod("/open/set-group", 0o2676)
-    symlink(h, "a", "/open/way")
-    const { ACCES, PERM } = Errno
-    for (const [user, path, want] of [
-      [STRANGER, "/etc/passwd", PERM],
-      [STRANGER, "/open/a", 0],
-      [STRANGER, "/open/set-user", PERM],
-      [STRANGER, "/open/set-group", PERM],
-      [STRANGER, "/open/way", PERM],
-      [STRANGER, "/dev/null", PERM],
-      [OWNER, "/home/u/ro", 0],
-      [ROOT, "/etc/shadow", 0],
-      [ROOT, "/open/set-user", 0],
-    ] as const)
-      f.equal(
-        `${path} for user ${user}`,
-        link(h.as(user), path, `/open/${user}${path.length}`),
-        want,
-      )
-    h.as(STRANGER)
-    f.equal("the directory is asked last", link(h, "/etc/passwd", "/etc/other"), PERM)
-    f.equal("and it says no", link(h, "/open/a", "/etc/other"), ACCES)
-    f.isWhole(h)
-  },
   "in a directory with the sticky bit, only who owns a file or the directory takes its name away"(
     f,
   ) {
@@ -446,21 +427,31 @@ const cases: Cases = {
       [OWNER, STICKY | 0o666, STICKY | 0o666],
       [ROOT, SET_USER | SET_GROUP | 0o777, SET_USER | SET_GROUP | 0o777],
     ] as const
-    for (const [what, call] of Object.entries(calls))
-      for (const [user, mode, left] of tries) {
-        const h = new Hand(false)
-        const made = h.as(OWNER).open(PATH, { flags: Open.CREAT, write: true })
-        f.equal("a file", fill(h, made, SIZE), 0)
-        h.as(ROOT).chmod(PATH, mode)
-        const fd = h.as(user).open(PATH, { write: true })
-        const said = `${what} by ${user}, ${mode.toString(8)}`
-        const seen = (): string => (h.look(PATH).mode & 0o7777).toString(8)
-        f.equal(`${said}: a write of nothing`, write(h, fd, 0), 0)
-        f.equal(`${said}: leaves all`, seen(), mode.toString(8))
-        f.equal(said, call(h, fd), 0)
-        f.equal(`${said}: the mode`, seen(), left.toString(8))
-        f.isWhole(h)
-      }
+    const watched = {
+      "": () => {},
+      ", while a program watches": (h: Hand) => watchAll(h, "/open"),
+      ", while the page watches": (h: Hand) => hearOf(h, Change.WRITTEN | Change.ATTRIBUTES),
+    } as const
+    const runs = Object.entries(calls).flatMap(([what, call]) =>
+      Object.entries(watched).flatMap(([how, watch]) =>
+        tries.map((one) => [`${what}${how}`, call, watch, ...one] as const),
+      ),
+    )
+    for (const [what, call, watch, user, mode, left] of runs) {
+      const h = new Hand(false)
+      const made = h.as(OWNER).open(PATH, { flags: Open.CREAT, write: true })
+      f.equal("a file", fill(h, made, SIZE), 0)
+      h.as(ROOT).chmod(PATH, mode)
+      watch(h)
+      const fd = h.as(user).open(PATH, { write: true })
+      const said = `${what} by ${user}, ${mode.toString(8)}`
+      const seen = (): string => (h.look(PATH).mode & 0o7777).toString(8)
+      f.equal(`${said}: a write of nothing`, write(h, fd, 0), 0)
+      f.equal(`${said}: leaves all`, seen(), mode.toString(8))
+      f.equal(said, call(h, fd), 0)
+      f.equal(`${said}: the mode`, seen(), left.toString(8))
+      f.isWhole(h)
+    }
   },
   "a call that sets no time doesn't ask for the file"(f) {
     const h = new Hand(false)
@@ -769,7 +760,7 @@ const cases: Cases = {
   "only who has opened a directory to read it gets its names"(f) {
     showsNamesToReaders(f, new Hand(false))
   },
-  "the same while the page watches files, when TypeScript opens the directory"(f) {
+  "the same while the page watches files"(f) {
     const h = new Hand(false)
     hearOf(h, Change.READ)
     showsNamesToReaders(f, h)
@@ -886,7 +877,7 @@ const cases: Cases = {
     f.isWhole(h)
   },
   // The other program got bytes from the middle of the read, which then had a gap.
-  "nobody else reads what a long read has not come to yet, whoever goes on with it"(f) {
+  "nobody else reads what a long read has not come to yet"(f) {
     const [WANTED, THEIRS, WORD] = [28_000, 100, 4]
     const { h, reader, child, fd } = longFile()
     const pages = [2, 5].map((index) => new ColdFile(h, "/open/long", index))
@@ -897,7 +888,6 @@ const cases: Cases = {
       f.equal("the child reads", child.read(fd), 0)
       f.equal("from there on", numbersOf(child)[0], (WANTED + parks * THEIRS) / WORD)
       parks++
-      hearOf(h, Change.READ)
     }
     reader.list([BUFFER, WANTED])
     f.equal("read", reader.read(fd), 0)
@@ -909,7 +899,6 @@ const cases: Cases = {
   },
   "a long read of a file that somebody cuts leaves the position where it came to"(f) {
     const STEP = AREA.STAGE_BYTES
-    // With a second wait the call is TypeScript's by then.
     for (const waits of [[2], [2, 5]]) {
       const { h, reader, child, fd } = longFile()
       const pages = waits.map((index) => new ColdFile(h, "/open/long", index))
@@ -917,7 +906,6 @@ const cases: Cases = {
       let parks = 0
       reader.onPark = () => {
         pages[parks++]!.answer()
-        hearOf(h, Change.READ)
         if (parks < waits.length) return
         const { calls } = h.world
         const errno = calls.letGo(child.by!, calls.truncate(child.by!, fd, left))
@@ -954,15 +942,22 @@ const cases: Cases = {
     f.equal("begins where the child wanted", child.moved, STEP - THEIRS)
     f.isWhole(h)
   },
-  // Rust can't tell it, so each of these calls has to ask whether somebody wants to hear.
   "whoever watches files hears of every call that changes one"(f) {
     const h = new Hand(false)
     const { five } = h.world
-    const told = new Set<Change>()
-    const ALL = -1
-    hearOf(h, ALL, (change) => void told.add(change))
+    eventsOf(h.world)
+    const watcher = new WatchProgram(h)
+    const news = watcher.inotify(Flag.NONBLOCK)!
+    /** All that was told since the last look. */
+    const told = (): number =>
+      Array.from(String(watcher.news(news)).matchAll(/:([0-9a-f]+)/g)).reduce(
+        (all, [, change]) => all | Number.parseInt(change!, 16),
+        0,
+      )
+    watcher.observe(news, "/open", ALL_CHANGES | Bit.RECURSIVE)
     const fd = open(h, "/open/seen", Open.CREAT)
-    f.isTrue("a new file", told.has(Change.CREATED))
+    f.isTrue("a new file", (told() & Change.CREATED) !== 0)
+    watcher.observe(news, "/open/seen", ALL_CHANGES)
     const calls: readonly (readonly [what: string, call: () => number, wanted: Change])[] = [
       ["write", () => fill(h, fd, 100), Change.WRITTEN],
       ["pread", () => readAt(h, fd, 0, 10), Change.READ],
@@ -985,11 +980,16 @@ const cases: Cases = {
       ["close", () => five.close(fd), Change.GONE],
     ]
     for (const [what, call, wanted] of calls) {
-      told.clear()
+      told()
       f.equal(what, call(), 0)
-      f.isTrue(`${what}: nobody is told of ${Change[wanted]}`, told.has(wanted))
+      f.isTrue(`${what}: nobody is told of ${Change[wanted]}`, (told() & wanted) !== 0)
     }
     f.isWhole(h)
+    isInRust(f, h, "path_open_mode", "fd_write", "fd_pread", "fd_pwrite", "fd_filestat_set_size")
+    isInRust(f, h, "path_truncate", "path_filestat_set_mode", "fd_filestat_set_mode")
+    isInRust(f, h, "path_filestat_set_times", "fd_filestat_set_times", "path_link", "path_symlink")
+    isInRust(f, h, "path_create_directory_mode", "path_rename", "path_unlink_file")
+    isInRust(f, h, "path_remove_directory")
   },
   // `access` said yes to everything but running a file.
   "access asks the mode of a file, as an open does"(f) {

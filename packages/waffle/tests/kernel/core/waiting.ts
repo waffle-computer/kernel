@@ -52,6 +52,7 @@ import {
 } from "../core.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { AT_CWD, OTHER, stopClock, WORKER, type World } from "../world.ts"
+import { allSaved } from "../compare/case.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
@@ -89,6 +90,8 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "every call that Rust has asks for handlers when it is over",
   "a call that waits for a lock puts that aside for a handler",
   // What Linux does, and the TypeScript core never did.
+  "a read that is stopped while it waits ends for a handler, and leaves what came meanwhile",
+  "a write with O_SYNC to a file in memory does not wait",
   "a FIFO that a handler finds isn't open",
   "other threads don't see a FIFO that is being opened",
   "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits",
@@ -229,6 +232,11 @@ function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void 
   f.isTrue(`${name} was never made`, taken > 0)
 }
 const SAVED = "/open/saved"
+const SAVES: Readonly<Record<string, (program: Program, fd: number) => number | undefined>> = {
+  fd_sync: (program, fd) => program.sync(fd),
+  fd_datasync: (program, fd) => program.datasync(fd),
+  sync: (program) => program.syncAll(),
+}
 /** Opens a new file. A write to it is over when the disk has the bytes. */
 function opensSaving({ task, world: { calls } }: Hand, flag: number, path = SAVED): number {
   return calls.open(task, AT_CWD, path, true, Open.CREAT, Access.WRITE, flag, 0o644)
@@ -340,6 +348,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
     return (most, first = 0) => {
       budget.value = most
       said = []
+      // What another call has written here is no argument of this one.
+      new Uint8Array(memory.buffer).fill(0)
       // A text becomes a number of whatever type the argument has. Some calls have none.
       const given = Array.from({ length: call.length }, (_, place) =>
         place === 0 ? `${first}` : "0",
@@ -534,6 +544,48 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_read")
   },
+  "a read that is stopped while it waits ends for a handler, and leaves what came meanwhile"(f) {
+    for (const answer of [RAN, RAN_AND_RESTARTS]) {
+      const h = new Hand(false)
+      const [reader, writer] = [new Program(h), new Program(h)]
+      reader.pipe()
+      const child = (writer.by = childOf(h, h.task, WORKER))
+      const { kernel } = h.world
+      const { slot } = h.task
+      // A stop for the whole group is Rust's, which counts them. One for a process alone would be TypeScript's. The writer goes on.
+      setpgid(h, child.pid, child.pid)
+      const group = kernel.proc(slot, P.Group)
+      const handled = handles(h, reader, answer)
+      onFirstWait(reader, () => {
+        kernel.killGroup(group, Signal.STOP)
+        send(h)
+        writes(f, writer, 1, OLD)
+        f.isTrue("it is not stopped", kernel.isStopped(slot))
+        kernel.killGroup(group, Signal.CONT)
+      })
+      reader.list([BUFFER, LITTLE])
+      if (answer === RAN) f.equal("the read that was stopped", reader.read(0), Errno.INTR)
+      reads(f, reader, 0, OLD)
+      f.equal("handlers that ran", handled(), 1)
+      f.equal("a file that the thread still keeps", kept(h), 0)
+      f.isWhole(h)
+      isInRust(f, h, "fd_read")
+    }
+  },
+  "a read that nobody stops gets what came before the handler runs"(f) {
+    const h = new Hand(false)
+    const [reader, writer] = [new Program(h), new Program(h)]
+    reader.pipe()
+    writer.by = childOf(h, h.task, WORKER)
+    const handled = handles(h, reader, RAN)
+    onFirstWait(reader, () => {
+      send(h)
+      writes(f, writer, 1, OLD)
+    })
+    reads(f, reader, 0, OLD)
+    f.equal("handlers that ran", handled(), 1)
+    f.isWhole(h)
+  },
   "programs that read one pipe are woken in turns, so that each gets something"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
@@ -724,12 +776,7 @@ const cases: Readonly<Record<string, Case>> = {
     }
   },
   "a call that saves waits for the disk, and a handler without SA_RESTART does not end it"(f) {
-    const ways = {
-      fd_sync: (program: Program, fd: number) => program.sync(fd),
-      fd_datasync: (program: Program, fd: number) => program.datasync(fd),
-      sync: (program: Program) => program.syncAll(),
-    } as const
-    for (const [name, save] of Object.entries(ways))
+    for (const [name, save] of Object.entries(SAVES))
       for (const errno of [0, Errno.IO]) {
         const h = new Hand(true)
         const program = new Program(h)
@@ -756,6 +803,35 @@ const cases: Readonly<Record<string, Case>> = {
         f.isWhole(h)
         isInRust(f, h, name)
       }
+  },
+  // The browser may have cleared the site's data, and then what was saved is gone.
+  "a call that saves waits while nobody knows whether the file is still the site's, although everything is saved"(
+    f,
+  ) {
+    for (const [name, save] of Object.entries(SAVES)) {
+      const h = new Hand(true)
+      const program = new Program(h)
+      const { w } = h.world.files
+      const fd = h.open(SAVED, { flags: Open.CREAT, write: true })
+      allSaved(h)
+      let waits = 0
+      program.onPark = () => {
+        waits++
+        w[Head.DOUBTS_SETTLED] = w[Head.FILE_DOUBTS]!
+        w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+        h.world.kernel.wakeDiskWaiters()
+      }
+      const waitsAfter = (doubts: number): number => {
+        waits = 0
+        w[Head.FILE_DOUBTS]! += doubts
+        f.equal(`${name} after ${doubts} doubts`, save(program, fd), 0)
+        return waits
+      }
+      // The third one finds a doubt that was looked into, and then another.
+      f.equal(`${name}, its waits`, [0, 1, 2, 0].map(waitsAfter).join(), "0,1,1,0")
+      f.isWhole(h)
+      isInRust(f, h, name)
+    }
   },
   // Nobody wakes a call for what was over before it could wait.
   "the disk has saved everything before a call can wait for that"(f) {
@@ -813,7 +889,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_write")
   },
-  "a write with O_SYNC of nothing, or to a file in memory, does not wait"(f) {
+  "a write with O_SYNC of nothing does not wait"(f) {
     const h = new Hand(true)
     // A write that waits has no answer here.
     const program = new Program(h)
@@ -823,6 +899,11 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, 0])
     f.equal("nothing", program.write(fd), 0)
     f.equal("nothing, the count", program.moved, 0)
+    f.isWhole(h)
+  },
+  "a write with O_SYNC to a file in memory does not wait"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
     f.isTrue("a volume in memory", new Volumes(h.world.files).mount("/open/d") > FIRST_VOLUME)
     const inMemory = opensSaving(h, FdFlag.SYNC, "/open/d/file")
     program.list([BUFFER, LITTLE])

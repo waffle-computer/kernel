@@ -2,7 +2,7 @@
 import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
 import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import type { Job } from "../core-ts/combined/kernel/layout.ts"
+import { HOME, type Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
@@ -182,11 +182,16 @@ export interface KernelExports {
   reboot(caller: number, command: number): number
   force_stop(caller: number): number
   end_everybody(caller: number): number
+  mount(caller: number, mode: number, pages: number, bytes: number): number
+  unmount(caller: number, bytes: number): number
+  sweep(caller: number, from: number): number
+  whole_text(caller: number, handle: number): number
   condemn(caller: number, gone: number, now: number): number
   take_over(caller: number, gone: number): number
   bury(caller: number, gone: number, now: number): number
   revive(caller: number, gone: number): number
   end_disk_waits(caller: number): number
+  watch_for_page(caller: number, fd: number): number
   end_resting(caller: number, worker: number, stamp: number): number
   dismiss_all(caller: number): number
   dial(caller: number, fd: number, bytes: number, server: number): number
@@ -213,6 +218,7 @@ export interface WithoutLock {
   demand_worker(): undefined
   set_room(workers: number): undefined
   allow(worker: number, birth: number): undefined
+  answer(caller: number, number: number, errno: number): number
   type_keys(caller: number, terminal: number, bytes: number): number
   look_at_terminal(caller: number, terminal: number, bytes: number): number
   ask_size(terminal: number, rows: number, columns: number): undefined
@@ -233,6 +239,10 @@ interface InSteps {
 }
 /** Nobody waits in the calls here that take no `Unfinished`, so they may not need the disk. */
 const needsDisk = (name: string): Error => new Error(`${name} needs something from the disk`)
+
+/** Also when the page has to bring a name first, because nobody waits for that here. */
+const isForTypescript = (answer: number): boolean =>
+  answer === Answer.NOT_HERE || answer === Answer.FROM_PAGE
 
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
@@ -267,7 +277,15 @@ export abstract class HostCalls {
   ): number | undefined {
     const answer = this.locked(name, ...given)
     if (answer === Answer.NEEDS) throw needsDisk(name)
-    return answer === Answer.NOT_HERE ? undefined : answer
+    return isForTypescript(answer) ? undefined : answer
+  }
+  /** The same for a call that may need the disk. TypeScript waits for that, and then asks again. */
+  protected orThere<Name extends keyof KernelExports>(
+    name: Name,
+    ...given: Parameters<KernelExports[Name]>
+  ): number | undefined {
+    const answer = this.locked(name, ...given)
+    return isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
   }
   /**
    * Makes a call for which the disk Worker may have to bring something first. `BLOCK` when `by.waiter` has to wait for that. The
@@ -278,7 +296,7 @@ export abstract class HostCalls {
       const why = by.what === undefined ? Answer.DONE : this.brought(by, by.what)
       if (why < 0) return why
       const answer = call()
-      if (answer !== Answer.NEEDS) return answer === Answer.NOT_HERE ? undefined : answer
+      if (answer !== Answer.NEEDS) return isForTypescript(answer) ? undefined : answer
       by.what = this.steps.ask_disk(this.caller(by.waiter), by.asked++)
     }
   }
@@ -604,6 +622,10 @@ export abstract class HostCalls {
     this.ask(name, ...given)
     return true
   }
+  /** News for this descriptor of `inotify` wake the page from now on. Answers which watcher that is, or a negative errno. */
+  watchForPage(slot: number, fd: number): number {
+    return this.ask("watch_for_page", this.caller(slot), fd)
+  }
   forgetChild(slot: number): true {
     return this.do("forget_child", this.caller(slot))
   }
@@ -784,6 +806,39 @@ export abstract class HostCalls {
   }
   endEverybody(): number | undefined {
     return this.call("end_everybody", this.caller(0))
+  }
+
+  // Volumes. `undefined` when TypeScript has to do it.
+
+  /**
+   * Mounts an empty volume on a directory: its number or a negative errno. `mode` can have `ModeFlag.NAMES_COMPUTED`, and `pages`
+   * is how many its files may fill.
+   */
+  mount(path: string, mode: number, pages: number): number | undefined {
+    return this.orThere("mount", this.caller(HOME), mode, pages, this.stagePath(path))
+  }
+  /** Takes the volume away that is mounted there: 0 or a negative errno. */
+  unmount(path: string): number | undefined {
+    return this.orThere("unmount", this.caller(HOME), this.stagePath(path))
+  }
+  /** Frees what was in volumes that are gone, one name after the other. */
+  sweep(): number | undefined {
+    let next: number | undefined = 0
+    do next = this.orThere("sweep", this.caller(HOME), next)
+    while (next)
+    return next
+  }
+
+  // What only the page does.
+
+  /** What a file of `/proc` says that the page has open: a copy of all of it, or a negative errno. `handle` is its row in the store. */
+  textOf(handle: number): Uint8Array<ArrayBuffer> | number | undefined {
+    const bytes = this.orThere("whole_text", this.caller(HOME), handle)
+    return bytes === undefined || bytes < 0 ? bytes : this.stage.slice(0, bytes)
+  }
+  /** Answers a thread's question with 0 or a negative errno, and wakes it. False when that question isn't in its row. */
+  answerQuestion(slot: number, number: number, errno: number): boolean {
+    return this.withoutLock("answer", this.caller(slot), number, errno) === 1
   }
 
   // Sockets of the page. Each answers a negative errno when it can't.

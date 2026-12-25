@@ -3,13 +3,12 @@
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
 use crate::calls::begin;
-use crate::ends::{
-    can_anybody_end, can_drop, can_leave, close_orphan, give_up_blocks, hand_over, leave, let_go,
-};
+use crate::ends::{can_drop, can_leave, close_orphan, give_up_blocks, hand_over, leave, let_go};
 use crate::jobs::running_in;
 use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
 use crate::waits::wake_waiters;
+use crate::workers::demand_worker;
 use abi::layout::{FileKind, WorkerState, taken_over};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
@@ -138,6 +137,10 @@ fn for_everybody(caller: u32, change: impl FnOnce(Locked) -> Result<(), Refusal>
     let changed = lock::with(&mut outside, me.worker, change);
     if changed.is_ok() {
         lock::wake_everybody(&mut outside, me.worker);
+        // Where a program has ended, its process may go on with another one, and that waits for a Worker with nothing to do.
+        if !global::queued().is(0) {
+            demand_worker();
+        }
     }
     changed.into()
 }
@@ -159,7 +162,7 @@ fn can_end_programs(quiet: Quiet, gone: WorkerId) -> bool {
 /// What `let_go` and `close_orphan` close.
 fn can_release(quiet: Quiet, gone: WorkerId) -> bool {
     held_by(gone).all(|slot| can_leave(quiet, slot))
-        && orphans().all(|file| can_anybody_end() && can_drop(quiet, Some(file)))
+        && orphans().all(|file| can_drop(quiet, Some(file)))
 }
 
 // What happens to the programs of the Worker, and to what it had

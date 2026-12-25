@@ -4,6 +4,7 @@
 //! Inside a module a call gives a `Result`. [`Answer`] and [`Reply`] are what becomes of it between two modules.
 #![no_std]
 
+pub mod child;
 pub mod fdstat;
 #[allow(dead_code)]
 pub mod layout;
@@ -104,6 +105,9 @@ pub const fn makes_directory(flags: i32) -> bool {
 pub enum RefusalOf<E> {
     /// The program is told so.
     Errno(E),
+    /// The page may bring a name that is missing. The call has changed nothing. Whoever made it asks the page, waits, and makes it
+    /// again.
+    FromPage,
     /// This call is not made in Rust, or not for this case. It exists as long as the TypeScript core stands beside this one.
     NotHere,
     /// Somebody else has the lock for longer than it takes to look a few times, or this Worker has a change open that a trap cut
@@ -125,6 +129,7 @@ impl Refusal {
     const fn number(self) -> i32 {
         match self {
             Refusal::Errno(errno) => -(errno as i32),
+            Refusal::FromPage => answer::FROM_PAGE,
             Refusal::NotHere => answer::NOT_HERE,
             Refusal::Busy => answer::BUSY,
             Refusal::Needs => answer::NEEDS,
@@ -203,6 +208,7 @@ impl Answer {
         match self.0 {
             0.. => Ok(self.0 as u32),
             answer::BUSY => Err(RefusalOf::Busy),
+            answer::FROM_PAGE => Err(RefusalOf::FromPage),
             answer::NEEDS => Err(RefusalOf::Needs),
             answer::NOT_HERE => Err(RefusalOf::NotHere),
             _ => Err(RefusalOf::Errno(Failure(self.0.wrapping_neg()))),
@@ -416,7 +422,7 @@ pub mod follow {
 pub mod start {
     /// Where the process works.
     pub const AT_CWD: i32 = -2;
-    /// What the thread has kept since its call has waited for the disk, for the first path of the call and for the second.
+    /// What the thread has kept since its call has waited for the disk or the page, for the first path of the call and for the second.
     pub const KEPT: i32 = -3;
     pub const KEPT_TOO: i32 = -4;
 }

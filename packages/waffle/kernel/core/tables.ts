@@ -7,7 +7,9 @@ import {
   InodeField,
   PAGE as FILE_PAGE,
   PageField,
+  stayWord,
 } from "../core-ts/files/src/shared/layout.ts"
+import { processors } from "../core-ts/late/processors.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
 import { AREA, ROOM } from "./area.ts"
 import { formatGroups, GroupsHead, type GroupTable, groupTableBytes } from "./memory-groups.ts"
@@ -102,7 +104,8 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
   ] as const
   const ends = rows.map(([first, count, words]) => bytes(first + (maskOf(count) + 1) * words))
   const processes = (PROC_BASE + MOST_PROCS * P.WORDS) * WORD_BYTES
-  if (Math.max(processes, ...ends) > tables.buffer.byteLength)
+  const stays = bytes(stayWord(at, maskOf(at.inodes)) + 1)
+  if (Math.max(processes, stays, ...ends) > tables.buffer.byteLength)
     throw new RangeError("a torn number of a row could lead out of the tables")
   const head = new Int32Array(tables.buffer, 0, G.WORDS)
   return {
@@ -112,6 +115,7 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
     inodes: bytes(at.inode),
     dentries: bytes(at.dentry),
     handles: bytes(at.handle),
+    stays: bytes(at.stays),
     areas: areasOf(at),
     bucket_mask: at.bucketMask,
     inode_mask: maskOf(at.inodes),
@@ -129,6 +133,7 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
     block_bytes: at.blockBytes,
     page_table: bytes(at.pageTable),
     page_area: bytes(at.page),
+    processors: processors(),
     // Without that table it is somewhere in the memory, for a number that nobody should have asked for.
     group_rows: head[GroupsHead.GroupRows]! || areasOf(at),
     group_row_count: head[GroupsHead.GroupRowCount]!,

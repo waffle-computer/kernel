@@ -1,18 +1,21 @@
 //! What a directory has in it, and what a link says. Both go over the stage.
-use crate::attributes::inode_behind;
+use crate::attributes::node_behind;
 use crate::calls::{AT_CWD, Behind, Caller, Given, begin, with_paths};
-use crate::files::find;
+use crate::files::find_node;
 use crate::needs::Need;
-use crate::path::{Miss, above, lay_out_link, names_are_elsewhere, size_of_link};
+use crate::path::{Miss, above, lay_out_link, size_of_link};
+use crate::proc;
 use crate::stat::Head64;
+use crate::terminals::TerminalName;
+use crate::whole_path::TextBytes;
 use abi::layout::{Errno, FileKind, FileType, dentry_flag, store};
-use abi::{Answer, LongAnswer, Refusal, Small};
+use abi::{Answer, LongAnswer, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
-use ground::ids::{EntryId, InodeId};
+use ground::ids::{EntryId, InodeId, Node, ProcId};
 use ground::lock::{self, Locked};
 use ground::tables::area::{STAGE_BYTES, Side};
-use ground::tables::store::{Entry, Handle, NamePiece};
+use ground::tables::store::{Entry, Handle, Inode, NamePiece};
 use ground::word::Named;
 
 // Directories
@@ -22,7 +25,7 @@ const HERE: i64 = 0;
 const ABOVE: i64 = 1;
 const OTHERS: i64 = 2;
 /// An entry as Preview 1 has it: where to go on behind it, the number of the file, how long the name is and the type. Then the name.
-mod dirent {
+pub mod dirent {
     pub const GO_ON: u32 = 0;
     pub const FILE: u32 = 8;
     pub const NAME_BYTES: u32 = 16;
@@ -57,13 +60,22 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
     if !file.flags().get().may_read() {
         return Err(Errno::EBADF.into());
     }
-    let directory = inode_behind(file)?;
+    let node = node_behind(file)?;
+    if let Some(directory) = proc::listed(node) {
+        return Ok(proc::list(
+            locked.quiet(),
+            me.worker,
+            directory,
+            cookie,
+            room,
+        )?);
+    }
+    let Node::Stored(directory) = node else {
+        return Err(Refusal::NotHere);
+    };
     let row = directory.row();
     if row.is_absent().get() {
         return Err(Need::Names(directory).note(me.area()));
-    }
-    if names_are_elsewhere(row.mode().get()) {
-        return Err(Refusal::NotHere);
     }
     // It has no name any more, so not even `.` and `..` are in it, as on Linux.
     if row.links().is(0) {
@@ -82,7 +94,7 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
     if cookie <= ABOVE {
         let above = above(directory, row).map_err(|miss| match miss {
             Miss::Refused(refusal) => refusal,
-            Miss::Torn => Refusal::NotHere,
+            Miss::Torn | Miss::UnderLock => Refusal::NotHere,
         })?;
         if !list.add_dots(b"..", above, OTHERS) {
             return Ok(list.bytes as u64);
@@ -95,7 +107,8 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
         let Some(entry) = next else {
             break 0;
         };
-        match list.add(entry) {
+        let shown = Shown::of(entry.row());
+        match shown.map_or(Added::Whole, |shown| list.add(entry.row(), shown)) {
             Added::Whole => {}
             Added::Cut => break 0,
             Added::Nothing => break last,
@@ -146,28 +159,23 @@ impl List {
     #[inline(always)]
     fn add_dots(&mut self, name: &[u8], inode: InodeId, next: i64) -> bool {
         let bytes = name.len() as u32;
-        head_of_entry(self.aside, inode, next, bytes);
+        let file = file_number(Node::Stored(inode));
+        put_head(self.aside, file, FileType::Dir, next, bytes);
         for (at, &byte) in name.iter().enumerate() {
             self.aside.put_byte(dirent::NAME + at as u32, byte);
         }
         matches!(self.add_part(dirent::NAME + bytes), Added::Whole)
     }
     #[inline(always)]
-    fn add(&mut self, entry: EntryId) -> Added {
-        let row = entry.row();
+    fn add(&mut self, row: &Entry, shown: Shown) -> Added {
         let bytes = dirent::NAME + row.name_bytes();
         let ends_here = self.bytes + bytes <= self.room.min(STAGE_BYTES - BEHIND);
         if ends_here {
-            let to = self.stage.part(self.bytes, bytes + BEHIND);
-            if !lay_out(to, row) {
-                return Added::Nothing;
-            }
+            lay_out(self.stage.part(self.bytes, bytes + BEHIND), row, shown);
             self.bytes += bytes;
             return Added::Whole;
         }
-        if !lay_out(self.aside, row) {
-            return Added::Nothing;
-        }
+        lay_out(self.aside, row, shown);
         self.add_part(bytes)
     }
     /// The entry that lies aside, or what there is room for.
@@ -189,30 +197,62 @@ impl List {
         }
     }
 }
-/// Puts an entry there. Whether it has a file, as all of them do.
+/// What an entry says about its file.
+#[derive(Clone, Copy)]
+struct Shown {
+    file: i32,
+    kind: FileType,
+}
+impl Shown {
+    /// Nothing for a name that isn't there, as those of terminals that nobody has made. All others have a file.
+    #[inline(always)]
+    fn of(row: &Entry) -> Option<Shown> {
+        let inode = row.child().get()?;
+        let kind = match inode.row().mode().get().kind() {
+            // Preview 1 has no number for one.
+            Some(FileType::Fifo) | None => FileType::Unknown,
+            Some(FileType::Char) => return Shown::of_device(inode.row()),
+            Some(kind) => kind,
+        };
+        let file = file_number(Node::Stored(inode));
+        Some(Shown { file, kind })
+    }
+    #[inline(always)]
+    fn of_device(node: &Inode) -> Option<Shown> {
+        let name = TerminalName::at(node);
+        if name.is_some_and(|name| !name.is_there()) {
+            return None;
+        }
+        Some(Shown {
+            file: name.map_or(number_of(node), TerminalName::file),
+            kind: FileType::Char,
+        })
+    }
+}
 #[inline(always)]
-fn lay_out(to: &Bytes, row: &Entry) -> bool {
-    let Some(child) = row.child().get() else {
-        return false;
-    };
+fn lay_out(to: &Bytes, row: &Entry, Shown { file, kind }: Shown) {
     let bytes = row.name_bytes();
-    head_of_entry(to, child, row.cookie().get() as i64, bytes);
+    put_head(to, file, kind, row.cookie().get() as i64, bytes);
     if bytes <= Entry::NAME_BYTES {
         short_name(to, row.name());
     } else {
         long_name(to, row.pieces().get(), bytes);
     }
-    true
+}
+/// The number that a program knows a file by.
+#[inline(always)]
+pub fn file_number(file: Node) -> i32 {
+    match file {
+        Node::Stored(inode) => number_of(inode.row()),
+        Node::Computed(_) => file.word(),
+    }
 }
 #[inline(always)]
-fn head_of_entry(to: &Bytes, inode: InodeId, next: i64, name_bytes: u32) {
-    let row = inode.row();
-    let kind = match row.mode().get().kind() {
-        // Preview 1 has no number for one.
-        Some(FileType::Fifo) | None => FileType::Unknown,
-        Some(kind) => kind,
-    };
-    let file = row.file().get() & !store::ON_DISK;
+fn number_of(row: &Inode) -> i32 {
+    row.file().get() & !store::ON_DISK
+}
+#[inline(always)]
+pub fn put_head(to: &Bytes, file: i32, kind: FileType, next: i64, name_bytes: u32) {
     to.put_long(dirent::GO_ON, next as u64);
     to.put_long(dirent::FILE, file as u64);
     to.put_word(dirent::NAME_BYTES, name_bytes);
@@ -241,13 +281,11 @@ fn long_name(to: &Bytes, first: Option<EntryId>, bytes: u32) {
 
 // Links
 
-/// How long the text of a link is.
-struct TextBytes(u32);
-impl Small for TextBytes {
-    #[inline(always)]
-    fn small(self) -> u32 {
-        self.0
-    }
+/// What `readlink` has found.
+enum Link {
+    /// The text is on the stage already.
+    Said(TextBytes),
+    InProc(ProcId),
 }
 /// `readlink`. The text is on the stage then. With an empty path `directory` is the link.
 #[unsafe(no_mangle)]
@@ -263,46 +301,50 @@ pub extern "C" fn readlink(
 ) -> Answer {
     let given = Given::new(directory, false, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
-        lock::with(outside, me.worker, |locked| {
+        let link = lock::with(outside, me.worker, |locked| {
             let link = if bytes == 0 {
                 link_at(me, directory)?
             } else {
-                find(locked.quiet(), given.by(locked.quiet(), me)?)?
+                find_node(locked.quiet(), given.by(locked.quiet(), me)?)?
             };
-            if !link.row().mode().get().is(FileType::Link) {
-                return Err(Errno::EINVAL.into());
+            match link {
+                Node::Stored(link) if link.row().mode().get().is(FileType::Link) => {
+                    Ok(Link::Said(say_link(me, link)))
+                }
+                Node::Computed(link) if proc::is_link(link) => Ok(Link::InProc(link)),
+                _ => Err(Refusal::from(Errno::EINVAL)),
             }
-            let bytes = size_of_link(link).unwrap_or(0);
-            let area = me.area();
-            lay_out_link(area, Side::First, link, bytes);
-            let text = area.path(Side::First).part(0, bytes);
-            area.stage().part(0, bytes).take(text);
-            Ok(TextBytes(bytes))
-        })
+        })?;
+        match link {
+            Link::Said(bytes) => Ok(bytes),
+            Link::InProc(link) => proc::read_link(caller, link).unpack(),
+        }
     })
+}
+#[inline(always)]
+fn say_link(me: Caller, link: InodeId) -> TextBytes {
+    let bytes = size_of_link(link).unwrap_or(0);
+    let area = me.area();
+    lay_out_link(area, Side::First, link, bytes);
+    let text = area.path(Side::First).part(0, bytes);
+    area.stage().part(0, bytes).take(text);
+    TextBytes(bytes)
 }
 /// The link that `O_PATH` opened itself. An empty path means that one. Linux finds nothing there when it is no link.
 #[inline(always)]
-fn link_at(me: Caller, fd: i32) -> Result<InodeId, Refusal> {
+fn link_at(me: Caller, fd: i32) -> Result<Node, Refusal> {
     if fd == AT_CWD {
         return Err(Errno::ENOENT.into());
     }
     let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
-    match Behind::of(file.kind().get()) {
-        Behind::Store => {}
-        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal | Behind::Tty | Behind::Master => {
-            return Err(Errno::ENOENT.into());
-        }
-        Behind::Event
-        | Behind::Timer
-        | Behind::Signals
-        | Behind::Epoll
-        | Behind::Socket
-        | Behind::Elsewhere => return Err(Refusal::NotHere),
-    }
-    let inode = inode_behind(file)?;
-    if !inode.row().mode().get().is(FileType::Link) {
+    Behind::of(file.kind().get()).stored_or(Errno::ENOENT)?;
+    let node = node_behind(file)?;
+    let is_link = match node {
+        Node::Stored(inode) => inode.row().mode().get().is(FileType::Link),
+        Node::Computed(file) => proc::is_link(file),
+    };
+    if !is_link {
         return Err(Errno::ENOENT.into());
     }
-    Ok(inode)
+    Ok(node)
 }

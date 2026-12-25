@@ -1,8 +1,13 @@
 /** A call that needs more memory than there is waits while all Workers give up what they only keep, for as long as that helps. */
 import { expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import { ENOMEM } from "../../../kernel/abi/wire.ts"
-import { MemoryBudget, NoRoom, ROOM_TRIES } from "../../../kernel/worker/instances/memory-budget.ts"
+import { EIO, ENOEXEC, ENOMEM } from "../../../kernel/abi/wire.ts"
+import {
+  LAST_TRIES,
+  MemoryBudget,
+  ROOM_TRIES,
+} from "../../../kernel/worker/instances/memory-budget.ts"
+import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { ForRoom, Kernel, kernelLayout, newMemory, Task } from "../core.ts"
@@ -46,7 +51,7 @@ function scene(shared = 0) {
   const fork = (): number => {
     p.deadline = Infinity
     p.needsRoom = ForRoom.NO
-    return budget.roomFor(p, p, LARGE)
+    return budget.room(p, p, () => budget.refusal(LARGE))
   }
   return { mine, other, budget, p, fork }
 }
@@ -71,7 +76,7 @@ const waits = ({ p, fork }: Scene): void => {
   expect(p.needsRoom).toBe(isFirst ? ForRoom.BEGINS : ForRoom.GOES_ON)
   expect(p.deadline).toBeLessThan(Infinity)
 }
-const untilOver = ({ p }: Scene): Promise<void> =>
+const untilOver = ({ p }: Pick<Scene, "p">): Promise<void> =>
   Bun.sleep(Math.max(0, p.deadline - performance.now()) + 1)
 
 test("its own Worker gives up first, and nobody waits when that is enough", () => {
@@ -132,7 +137,7 @@ test("as long as the others give up something it asks again, but not for ever", 
 test("what is larger than all together may have is refused at once", () => {
   const { mine, budget, p } = scene()
   const at = { rounds: undefined }
-  expect(budget.roomFor(p, p, ALL + 1)).toBe(-ENOMEM)
+  expect(budget.room(p, p, () => budget.refusal(ALL + 1))).toBe(-ENOMEM)
   expect(budget.hold(p, at, (ALL + 1) * PAGE)).toBe(-ENOMEM)
   expect(mine.asked).toBe(0)
 })
@@ -149,6 +154,34 @@ test("the bytes of a program wait for room like a fork, and count once there is 
   if (typeof held === "number") throw new Error(`refused: ${held}`)
   held.back()
   expect(mine.kernel.memoryHeld()).toBe(LARGE)
+})
+/** So often a call of `p` waits before it hears something else than `BLOCK`, but at most `most` times. */
+async function rounds(p: Task, call: () => number, most: number): Promise<number> {
+  for (let round = 0; round < most; round++) {
+    if (call() !== BLOCK) return round
+    await untilOver({ p })
+  }
+  return most
+}
+test("an engine without memory may have some after each round, though nobody has given up anything", async () => {
+  const { budget, p } = scene()
+  const fails = (): number => budget.room(p, p, () => new RangeError("Out of memory"))
+  expect(await rounds(p, fails, Infinity)).toBe(ROOM_TRIES)
+})
+test("whoever would end waits longer, and then others may have ended", async () => {
+  const { other, budget, p } = scene()
+  other.kernel.countMemory(LARGE)
+  const goOn = (): number => budget.room(p, p, () => budget.refusal(LARGE), true)
+  expect(await rounds(p, goOn, ROOM_TRIES + 1)).toBe(ROOM_TRIES + 1)
+  expect(p.rounds?.left).toBe(LAST_TRIES - ROOM_TRIES - 1)
+  other.kernel.countMemory(-LARGE)
+  expect(goOn()).toBe(0)
+})
+test("whatever else is wrong is no reason to wait", () => {
+  const { mine, budget, p } = scene()
+  const wrong = [new WebAssembly.LinkError("no such import"), new TypeError("no network")]
+  expect(wrong.map((error) => budget.room(p, p, () => error))).toEqual([-ENOEXEC, -EIO])
+  expect([mine.asked, p.rounds]).toEqual([0, undefined])
 })
 test("memories that threads share count for everybody", async () => {
   // Without them there would be room for the child.

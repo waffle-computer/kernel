@@ -13,20 +13,34 @@ import {
   PtyFlag,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { FILE_ACCESS, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
+import {
+  FD_CLOEXEC,
+  FILE_ACCESS,
+  G,
+  Signal,
+} from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Disposition, Errno, P, ProcState, type Task, THREAD_OVER } from "../core.ts"
+import {
+  Disposition,
+  Errno,
+  P,
+  ProcState,
+  PTMX,
+  PTY_MAJOR,
+  type Task,
+  THREAD_OVER,
+} from "../core.ts"
 import { jumpOut } from "../still-waits.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
-import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
-import { kill } from "./programs.ts"
+import { kill, Rights } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { pageSide } from "./page-terminals.ts"
 import { raw, terminalsOf } from "./with-terminals.ts"
@@ -43,11 +57,14 @@ const LONGEST = 255
 const FIRST = 0
 const USR1 = 10
 
+/** Names of a new terminal, of the first one and of one that nobody has made. */
+const [NEW, SIDE, NO_SIDE] = ["/dev/ptmx", "/dev/first", "/dev/second"] as const
+
 /** That none of these calls needed the TypeScript core. */
-function isInRust(f: Findings, { world: { kernel } }: Hand): void {
+function isInRust(f: Findings, { world: { kernel } }: Hand, ...others: readonly string[]): void {
   if (!(kernel.core instanceof CheckedCore)) return
   const { calls } = kernel.core.tally
-  for (const name of ["fd_read", "fd_write", "tty_ioctl", "tty_openpt"])
+  for (const name of ["fd_read", "fd_write", "tty_ioctl", "tty_openpt"].concat(others))
     f.equal(`${name}, calls in TypeScript`, calls[name]!.missed, 0)
 }
 /** The waits run `acts` one after the other, and the program is not there to wait for more. */
@@ -102,11 +119,16 @@ function leastOf(program: Program, master: number): number | string {
   const answer = program.ioctl(master, Ioctl.TCGETS)
   return answer === 0 ? program.bytes[OUT + CC_BYTE + Cc.MIN]! : `errno ${answer}`
 }
-/** A program that a signal could end at once, with a file whose end is for TypeScript. So is each call that may send one. */
-function endsInTypeScript(h: Hand): void {
+/**
+ * A program that a signal could end at once, with the last use of a deleted file, whose end is for TypeScript. So is each call that
+ * may send one.
+ */
+function endsInTypeScript(f: Findings, h: Hand): void {
   const { kernel } = h.world
-  const task = childOf(h, h.task, WORKER)
-  eventsOf(h.world).events.create(task.slot, 0, false, false, false)
+  const program = new Program(h)
+  const task = (program.by = childOf(h, h.task, WORKER))
+  f.equal("open", program.open("/open/a", Rights.READ), 0)
+  h.unlink("/open/a")
   thread(h, task, true)
   kernel.end(task.slot, THREAD_OVER)
 }
@@ -522,7 +544,7 @@ const cases: Readonly<Record<string, Case>> = {
       const [otherMaster, other] = one.terminal(PtyFlag.NOCTTY)
       byChild(h, writer)
       byChild(h, typist)
-      endsInTypeScript(h)
+      endsInTypeScript(f, h)
       const second = (two.by = secondThread(h))
       one.ioctl(slave, Ioctl.TCSETS, raw(1, 0, Lflag.ECHO))
       one.ioctl(other, Ioctl.TCSETS, raw(2, 0))
@@ -677,6 +699,39 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
       isInRust(f, h)
     }
+  },
+  "a terminal opens by each of its names, and is the one of a session only when it may be"(f) {
+    const h = new Hand(false)
+    const { files, kernel } = h.world
+    files.device(NEW, PTMX)
+    files.device(SIDE, PTY_MAJOR + FIRST)
+    files.device(NO_SIDE, PTY_MAJOR + FIRST + 1)
+    const program = new Program(h)
+    program.by = childOf(h, h.task, WORKER)
+    kernel.setsid(program.by.slot)
+    const { BOTH } = Rights
+    const open = (path: string, flags = 0): number | undefined => program.open(path, BOTH, 0, flags)
+    f.equal("its own terminal, when it has none", open("/dev/tty"), ENXIO)
+    f.equal("a new one", open(NEW), 0)
+    const master = program.opened!
+    f.equal("its other side, before it may be opened", open(SIDE), Errno.IO)
+    f.equal("unlock it", program.ioctl(master, Ioctl.TIOCSPTLCK, word(0)), 0)
+    f.equal("a side of no terminal", open(NO_SIDE), Errno.NOENT)
+    f.equal("a new file with that name", open(SIDE, Open.CREAT | Open.EXCL), Errno.EXIST)
+    f.equal("the other side for whoever wants no terminal", open(SIDE, Open.NOCTTY), 0)
+    f.equal("its own terminal after that", open("/dev/tty"), ENXIO)
+    f.equal("the other side", open(SIDE, Open.CREAT | Open.TRUNC), 0)
+    f.equal("its own terminal now", open("/dev/tty", Open.CLOEXEC), 0)
+    const own = program.opened!
+    f.equal("print there", program.writeText(own, "hello"), 0)
+    f.equal("what the master reads", program.readText(master), "hello")
+    const isKept = (kernel.proc(program.by.slot, P.Fds + own) & FD_CLOEXEC) === 0
+    f.equal("whether it stays after exec", isKept, false)
+    f.isWhole(h)
+    isInRust(f, h, "path_open_mode")
+    f.equal("a mere name of it", open(SIDE, Open.PATH), 0)
+    f.equal("print to a name", program.writeText(program.opened!, "hello"), Errno.BADF)
+    f.isWhole(h)
   },
   "the leader of a session closes the last master of its own terminal and ends"(f) {
     const h = new Hand(false)

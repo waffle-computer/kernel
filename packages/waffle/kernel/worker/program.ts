@@ -11,7 +11,6 @@ import {
   type RustCore,
   type Task,
   type ThreadEntry,
-  waitsOf,
 } from "../core.ts"
 import { makeGuestImports } from "../calls/imports.ts"
 import {
@@ -198,7 +197,7 @@ export interface Image {
   lenders: Snapshot[]
   /** One for each of the program's `companions` that it has, which gives those copies their first state. */
   readonly resetCopies: (() => void)[]
-  /** Its program was cut off or broke down, so nobody else gets it. */
+  /** Nobody else gets it, because its program was cut off or broke down, or because the next one needs the room. */
   spoiled: boolean
   /** Its program has ended, and what it left is still there. */
   used: boolean
@@ -291,7 +290,7 @@ export function makePlace(
       () => guest.pages(),
       imports,
       placement.budget,
-      waitsOf(seat, calls, placement),
+      core.waitsOf(seat, calls, placement),
       seat.broken,
     )
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
@@ -451,14 +450,21 @@ function largeRoom(length: number): Uint8Array {
   const spare = largeSpare
   dropLarge()
   if (spare && spare.length >= length && spare.length <= length + (length >> 2)) return spare
-  return new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  return newRoom(length)
 }
+/** The engine has no room for a copy of a program. */
+class NoCopy extends RangeError {}
 function room(length: number): Uint8Array {
   if (length > MOST_SPARE) return largeRoom(length)
   const spare = spareBytes.pop()
-  return spare && spare.length >= length
-    ? spare
-    : new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  return spare && spare.length >= length ? spare : newRoom(length)
+}
+function newRoom(length: number): Uint8Array {
+  try {
+    return new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  } catch (error) {
+    throw new NoCopy("no room for a copy of a program", { cause: error })
+  }
 }
 export function forget({ bytes }: Snapshot): void {
   if (bytes.length > MOST_SPARE + PAGE) return keepLarge(bytes)
@@ -510,10 +516,16 @@ export const copyMemory = (from: Image, image: Image, pages: number): void =>
 /**
  * Save the memory of a captured program. A `vfork` child may change its parent's memory, so then only
  * the stack is saved: what was captured, which the child uses up, and the frames in linear memory, which
- * its calls overwrite.
+ * its calls overwrite. Undefined when the engine has no room for the copy.
  */
-export const save = (image: Image, proc: Task, stackOnly: boolean): Snapshot =>
-  direct(() => copyOut(image, proc, stackOnly && proc.entry === undefined))
+export function save(image: Image, proc: Task, stackOnly: boolean): Snapshot | undefined {
+  try {
+    return direct(() => copyOut(image, proc, stackOnly && proc.entry === undefined))
+  } catch (error) {
+    if (error instanceof NoCopy) return undefined
+    throw error
+  }
+}
 function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
   const { exports, place, program } = image
   place.guest.follow()

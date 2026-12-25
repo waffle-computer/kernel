@@ -5,6 +5,7 @@ use crate::calls::{AT_CWD, Caller, begin};
 use crate::ends::{can_drop, drop_use};
 use crate::locks;
 use crate::terminals;
+use abi::layout::kernel::NONE;
 use abi::layout::step;
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
@@ -38,6 +39,11 @@ impl Step {
     #[inline(always)]
     pub fn handles(self) -> bool {
         self.0 & step::HANDLES != 0
+    }
+    /// Its eight bytes are in several pieces of the program.
+    #[inline(always)]
+    pub fn is_split(self) -> bool {
+        self.0 & step::SPLIT != 0
     }
     /// What it reads stays there for the next call.
     #[inline(always)]
@@ -92,20 +98,24 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
     }
 }
 
-/// A call with paths has found that it has to wait for the disk, and has changed nothing yet. The thread keeps the
+/// A call with paths has found that it has to wait for the disk or the page, and has changed nothing yet. The thread keeps the
 /// directories where its two paths start, or the one, from now until `let_go`: it finds them at `start::KEPT` and
 /// `start::KEPT_TOO` when it is made again. Meanwhile another thread may go to another directory, or put another file at a
 /// descriptor. Without other threads it keeps no more than it does already. The answer is 0 when that is nothing.
 #[unsafe(no_mangle)]
 pub extern "C" fn keep_starts(caller: u32, from: i32, to: i32) -> Answer {
     let (me, mut outside) = begin(caller);
+    let asked = [(me.thread.uses(), from), (me.thread.uses_too(), to)];
     if !me.has_threads() {
-        // The other thread may have ended since this one began to wait, and may have gone elsewhere before.
-        let has_kept = !(me.thread.uses().is(None) && me.thread.uses_too().is(None));
+        // The other thread may have ended since this one began to wait, and may have gone elsewhere before. Something else may be in
+        // the place that nobody has asked for.
+        let has_kept = asked
+            .iter()
+            .all(|&(word, start)| start == NONE || !word.is(None));
         return Ok::<_, Refusal>(has_kept).into();
     }
     lock::with(&mut outside, me.worker, |locked| {
-        for (word, start) in [(me.thread.uses(), from), (me.thread.uses_too(), to)] {
+        for (word, start) in asked {
             // The numbers below that are no program's.
             let file = me.directory(start).filter(|_| start >= AT_CWD);
             if let Some(file) = file.filter(|_| word.is(None)) {

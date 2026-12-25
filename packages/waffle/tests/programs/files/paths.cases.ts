@@ -119,7 +119,6 @@ const cases: readonly ScriptCase[] = [
       "lstat of-target: file",
       "a second name of the file: 1",
     ),
-    fails: { typescript: "linkat follows no link when it is asked to" },
   },
   {
     name: "only the real /dev and /proc have devices and descriptors",
@@ -139,7 +138,7 @@ const cases: readonly ScriptCase[] = [
     name: "there is nothing below the name of the output",
     script: "file-links below-output",
     out: lines("open out/child O_RDONLY: ENOTDIR", "stat out/child: ENOTDIR"),
-    fails: { new: "the name of a descriptor may have more names behind it" },
+    fails: { typescript: "the name of a descriptor may have more names behind it" },
   },
   {
     name: "forty links are followed and the next is one too many",

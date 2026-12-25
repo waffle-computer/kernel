@@ -38,6 +38,21 @@ served files reports nothing, even after a real directory replaces them: open a 
 See the [process and device file reference](reference/procfs-devfs.md) for
 `/proc/self`, task statistics, byte devices and terminal paths.
 
+## The order of calls
+
+What a page starts or opens finds what its earlier file calls did, also when nobody has awaited those:
+
+```ts
+runtime.filesystem.writeFile("/work/hello.sh", "echo hello\n")
+await runtime.run("/usr/bin/dash", ["/work/hello.sh"])
+```
+
+This is so for the calls of `runtime.filesystem` itself, such as `writeFile`, `mkdirp`, `move` and `remove`. Commands, `boot()`,
+`filesystem.root()`, `directoryHandle()`, installations and lookups wait until these calls are done with the
+files. They don't wait for the disk to save anything, and not for bytes that the app still has to bring for a `readFile`. `watch()` and mounts don't wait: await the calls that make their folder first. If
+a call fails, only its own promise says so. Await a call when the next one depends on its success, or when both are file calls:
+`writeFile` calls run one after another, but a `move` right after a `writeFile` can come first.
+
 ## Mounts
 
 Without the option `mounts`, a runtime starts with these file systems beside its root:
@@ -53,9 +68,19 @@ A `tmpfs` is only in memory, also when the root is saved. `filesystem.move()` fr
 directory fails with `EXDEV`, as between any two mounts. If a saved file has the name of one of these
 directories, the runtime starts without that mount, and `onError` hears of it.
 
-`/tmp` is an ordinary directory of the root, so it is saved with it, and a file can be renamed from there into any other
-directory of the root. A page can mount a `tmpfs` at `/tmp`. What is in it is then gone with the runtime, and the limits
-below count for it.
+`/tmp` is a directory of the root with mode `01777`, so its files can leave memory, and a file can be renamed from there into
+any other directory of the root. It is empty at each start, also when the root is saved and when another tab takes the
+workspace over. A file that also has a name elsewhere keeps that one. A page can mount a `tmpfs` at `/tmp`. Its files stay in
+memory, and the limits below count for it.
+
+The start doesn't wait until the old files are deleted. Their space becomes free little by little once the runtime has saved
+something, or when a program needs it, and the next start goes on with the rest. Until then `statfs` counts them as used. A
+runtime that only reads leaves them on the disk.
+
+A link into `/tmp` leads nowhere after the next start. If `/work`, the user's home directory or one with programs is such a
+link, the start makes an empty directory where it points. Such a start writes to the workspace, as does one that makes a mount
+point below `/tmp`, so a page that was parked with the same workspace then ends as
+[`"superseded"`](storage.md#park-a-hidden-page).
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.
@@ -512,6 +537,10 @@ files and nodes of the tree of names, or a part of the log.
   one only if a group is missing in between. The tree is written anew every few MiB of log.
 - **Blocks that were given up** wait for four more flushes before anything is written over them. Some
   browsers don't say in which order a disk writes flushes, so a power cut can undo the last few.
+- **The first save of a tab** also waits for five flushes, because a power cut could still undo what the tab has
+  read. A tab that somebody looks at makes them ahead, once no program has read from the disk for 100 ms. Its
+  first save then has one flush, like any other. A tab that opens in the background makes none until somebody
+  looks at it. After a loss, or when the two records name different trees, only the first save itself makes them.
 - **A checksum** covers every block, also those of files. A read of a damaged block fails with `EIO`.
 
 Whoever changes a volume writes a random number of its own into the record first. A hidden page that gave

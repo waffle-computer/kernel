@@ -4,13 +4,14 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
+import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { DiskState, FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { Domain } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
@@ -54,9 +55,12 @@ import {
   mkdir,
   mkfifo,
   moved,
+  net,
+  netWith,
   open,
-  parking,
   Rights,
+  parking,
+  placeOf,
   read,
   readAt,
   readlink,
@@ -72,9 +76,9 @@ import {
   truncate,
   unlink,
 } from "./programs.ts"
-import { Program } from "./program.ts"
+import { OUT, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
-import { inet, putAddress, unix } from "./socket-steps.ts"
+import { ADDRESS, inet, LENGTH, putAddress, unix } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
@@ -88,6 +92,9 @@ const FEW_PAGES = 100
 const RAN = 1
 /** A descriptor that no other has in these cases. */
 const NUMBER = 7
+/** Two more, for listeners. */
+const DOORS = 20
+const LONGEST_NAME = 64
 /** What somebody can hear of a file. */
 const ALL_CHANGES = 0xfff
 /** For a call that would sleep and never come back. */
@@ -268,6 +275,7 @@ function seenAt(h: Hand, path: string): string {
   const { type, mode, nlink, size, uid, gid } = h.look(path)
   return [type, mode, nlink, size, uid, gid].join()
 }
+const make = (h: Hand, path: string): number => open(h, path, Open.CREAT)
 /** Opens a file and closes it, because the names around an open file stay in memory. The answer is an errno. */
 const opens =
   (path: string, flags = 0) =>
@@ -411,12 +419,37 @@ function makeTwo(
   f.equal("fchdir", fchdir(cold.h, 0), 0)
 }
 const TWO = ["/one", "/two"] as const
+/** A relative path of these always starts where the program works. */
+const FROM_HERE = ["chdir", "bind", "connect"]
+/** Makes a call with a new local socket, and closes that. */
+function withSocket(h: Hand, call: (fd: number) => number): number {
+  const made = net(h, "socket", Domain.UNIX, SocketType.STREAM, 0, OUT)
+  if (made !== 0) return made
+  const fd = moved(h)
+  const errno = call(fd)
+  return h.world.calls.close(h.task, fd) || errno
+}
+/** From now on somebody listens at the address, as `to`. */
+const listenAt = (h: Hand, address: Uint8Array, to: number): number =>
+  withSocket(h, (fd) => {
+    const errno = netWith(h, "bind", fd, address) || net(h, "listen", fd, 1)
+    if (errno !== 0) return errno
+    return h.world.calls.dup(h.task, fd, to, true, false) === to ? 0 : -1
+  })
+/** The address of the other side. */
+function peerOf(h: Hand, fd: number): string {
+  const { bytes, view } = placeOf(h.world).guest
+  view.setUint32(LENGTH, LONGEST_NAME, true)
+  const errno = net(h, "getpeername", fd, ADDRESS, LENGTH)
+  return errno === 0
+    ? bytes.slice(ADDRESS, ADDRESS + view.getUint32(LENGTH, true)).join()
+    : `errno ${errno}`
+}
 
 /** What another thread does while a call waits. */
 interface Away {
   /** At which wait of the call another thread changes both ways to the directory, or 0. */
   readonly at: number
-  readonly isWatched: boolean
   readonly goes: () => void
 }
 
@@ -470,7 +503,7 @@ const cases: Cases = {
     for (const how of ["path", "descriptor"] as const) {
       const cold = new Cold(f)
       const { h } = cold
-      const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
+      const fd = cold.try(() => make(h, "/open/long"))
       f.equal("write", fill(h, fd, 3 * PAGE_BYTES), 0)
       const cut = PAGE_BYTES + 100
       const call = (size: number): number =>
@@ -499,7 +532,6 @@ const cases: Cases = {
       "a long write on a full disk": [forRoom, (h: Hand) => fill(h, 1, LONG), LONG, 0],
       "a read": [forPage, reads, BEFORE, BEFORE],
     } as const
-    // Whoever watches files hears from TypeScript alone, which goes on with a call that Rust has begun.
     const ways = Object.entries(waits).flatMap(([what, wait]) => [
       { what, wait, isWatched: false },
       { what: `${what}, watched from then on`, wait, isWatched: true },
@@ -509,7 +541,7 @@ const cases: Cases = {
       const cold = new Cold(f)
       const { h } = cold
       for (const [fd, path] of [second, first].entries()) {
-        cold.gives("open", () => open(h, path, Open.CREAT), fd)
+        cold.gives("open", () => make(h, path), fd)
         f.equal("write", fill(h, fd, 2 * PAGE_BYTES), 0)
         f.equal("back to the start", seek(h, fd, 0), 0)
       }
@@ -559,6 +591,9 @@ const cases: Cases = {
       unlink: (h) => unlink(h, "x"),
       rmdir: (h) => rmdir(h, "in"),
       chdir: (h) => chdir(h, "in"),
+      bind: (h) => withSocket(h, (fd) => netWith(h, "bind", fd, unix("new"))),
+      connect: (h) =>
+        withSocket(h, (fd) => tells(netWith(h, "connect", fd, unix("door")), () => peerOf(h, fd))),
     }
     const PARTS = ["", "/x", "/long", "/way", "/in", "/new"]
     const makeFile = (cold: Cold, path: string, size: number): void => {
@@ -584,6 +619,7 @@ const cases: Cases = {
         cold.gives("symlink", () => symlink(h, `to${index}`, `${path}/way`), 0)
         makeFile(cold, `${path}/x`, 100 + index)
         makeFile(cold, `${path}/long`, LONG + index)
+        cold.gives("a listener", () => listenAt(h, unix(`${path}/door`), DOORS + index), 0)
       })
       f.equal("the number to start at", host.dup(h.task, 0, NUMBER, true, false), NUMBER)
       told = ""
@@ -593,10 +629,7 @@ const cases: Cases = {
       }
       const call = calls[what]!
       Object.assign(startsAt, { from: start, to: start })
-      if (away.isWatched) {
-        cold.near.forget()
-        cold.gives(what, call, 0, park)
-      } else cold.cold(what, call, 0, park)
+      cold.cold(what, call, 0, park)
       Object.assign(startsAt, { from: AT_CWD, to: AT_CWD })
       hearOf(h, 0)
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
@@ -605,7 +638,7 @@ const cases: Cases = {
       f.equal(`${what}: the second file that it still keeps`, second, 0)
       if (what === "chdir") cold.gives("stat", () => tells(stat(h, "."), () => toldOf(h)), 0)
       cold.gives("chdir", () => chdir(h, "/"), 0)
-      for (const fd of [0, 1, NUMBER]) f.equal("close", host.close(h.task, fd), 0)
+      for (const fd of [0, 1, NUMBER, DOORS, DOORS + 1]) f.equal("close", host.close(h.task, fd), 0)
       return told
     }
     /** Those that wait a second time. */
@@ -622,10 +655,10 @@ const cases: Cases = {
       }
       const seen = new Map<string, string>()
       for (const [index, what] of Object.keys(calls).entries()) {
-        // It has no number to start at, and a list has nothing else.
-        if (what === (start === AT_CWD ? "list" : "chdir")) continue
+        // A list has nothing but a number to start at, and the others have none.
+        if (start === AT_CWD ? what === "list" : FROM_HERE.includes(what)) continue
         const path = `/open/${index}`
-        const lines = [makeCall(cold, path, what, start, { at, isWatched, goes })]
+        const lines = [makeCall(cold, path, what, start, { at, goes })]
         for (const name of TWO.flatMap((name) => PARTS.map((part) => name + part)))
           cold.try((h) => lines.push(`${name} ${seenAt(h, path + name)}`))
         seen.set(what, lines.join("\n"))
@@ -668,6 +701,36 @@ const cases: Cases = {
     cold.gives("stat where the program is now", () => stat(h, "/open/two/new"), Errno.NOENT)
     f.isWhole(h)
   },
+  // It keeps its socket then, and with one thread alone nobody keeps the directory where the path starts.
+  "a connect that has waited for room looks its path up again when the other thread is over"(f) {
+    const cold = new Cold(f)
+    const { h } = cold
+    const [HOME, DOOR] = ["/open/home", "/open/home/door"]
+    cold.gives("mkdir", () => mkdir(h, HOME), 0)
+    f.equal("the directory", open(h, HOME), 0)
+    f.equal("chdir", chdir(h, HOME), 0)
+    const server = new Talker(f, h, childOf(h, h.task))
+    const listener = server.listener(unix(DOOR))
+    const quick = SocketType.STREAM | TypeFlag.NONBLOCK
+    while (server.connect(server.socket(Domain.UNIX, quick), unix(DOOR)) === 0);
+    const goesTo = anotherThread(f, h)
+    const waits: string[] = []
+    parking.park = () => {
+      if (waits.length > 2) throw new Error("it waits for ever")
+      waits.push(cold.isAsked ? "the disk" : "room")
+      if (cold.isAsked) return cold.serve()
+      goesTo(0, true)
+      cold.near.forget()
+      f.equal("accept", server.accept(listener), 0)
+    }
+    const connects = (fd: number): number => netWith(h, "connect", fd, unix("door"))
+    f.equal("connect", withSocket(h, connects), 0)
+    parking.park = undefined
+    f.equal("what it waited for", waits.join(), "room,the disk")
+    for (const word of [P.Uses, P.UsesToo])
+      f.equal("a file that the thread still keeps", h.world.kernel.proc(h.task.slot, word), 0)
+    f.isWhole(h)
+  },
   "an open of a FIFO that has waited for its directory waits for the other end of that very one"(
     f,
   ) {
@@ -704,7 +767,7 @@ const cases: Cases = {
     const cold = new Cold(f, { pages: PAGES })
     const { h, words } = cold
     f.isTrue("a volume", new Volumes(h.world.files).mount("/open", { pages: PAGES }) > FIRST_VOLUME)
-    const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
+    const fd = cold.try(() => make(h, "/open/long"))
     for (let i = 0; i < PAGES / WRITE - 2; i++) {
       words[Head.DISK_IDLE] = DiskState.IDLE
       const before = words[Head.DISK_WAKE]
@@ -718,7 +781,7 @@ const cases: Cases = {
   "the disk cannot read the names or the page"(f) {
     const cold = new Cold(f)
     const { h, file } = cold
-    const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
+    const fd = cold.try(() => make(h, "/open/long"))
     f.equal("write", fill(h, fd, PAGE_BYTES + 100), 0)
     // The disk Worker has the names of so few files in its own memory.
     const refuses = (): void => cold.answer(-Errno.IO)
@@ -735,7 +798,7 @@ const cases: Cases = {
     const PAGES = 6
     const cold = new Cold(f)
     const { h, file } = cold
-    const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
+    const fd = cold.try(() => make(h, "/open/long"))
     f.equal("write", fill(h, fd, PAGES * PAGE_BYTES), 0)
     const readsAll = (): number => readAt(h, fd, 0, PAGES * PAGE_BYTES)
     cold.cold("the first pages", () => readAt(h, fd, 0, 2 * PAGE_BYTES), 0)
@@ -844,7 +907,7 @@ const cases: Cases = {
     cold.gives("its text", (h) => readlink(h, "/first"), 0)
     f.equal("its names", h.look("/first", { nofollow: true }).nlink, 2 * ROWS + 1)
     waits = 0
-    const fd = cold.try((h) => open(h, "/open/long", Open.CREAT))
+    const fd = cold.try((h) => make(h, "/open/long"))
     for (let i = 0; i < 64; i++) {
       makes(`write ${i}`, (h) => fill(h, fd, 5 * PAGE_BYTES), 0)
       f.equal(`its count ${i}`, moved(h), 5 * PAGE_BYTES)
@@ -876,7 +939,7 @@ const cases: Cases = {
   "a full disk is asked again only when something has changed"(f) {
     const cold = new Cold(f)
     const { h, words } = cold
-    const fd = cold.try((h) => open(h, "/open/long", Open.CREAT))
+    const fd = cold.try((h) => make(h, "/open/long"))
     const adds: Readonly<Record<string, (h: Hand) => number>> = {
       "a write": (h) => fill(h, fd, 100),
       "a long write": (h) => fill(h, fd, 5 * PAGE_BYTES),
@@ -1010,7 +1073,7 @@ const cases: Cases = {
   "the disk answers at any step of a call that waits for it, and nobody sleeps after that"(f) {
     for (const [what, [prepare, call]] of Object.entries(MISSING)) {
       const cold = new Cold(f)
-      cold.try((h) => open(h, "/open/long", Open.CREAT))
+      cold.try((h) => make(h, "/open/long"))
       const act = (): boolean => {
         if (!cold.isAsked && !cold.isToSave) return false
         cold.serve()
@@ -1031,7 +1094,7 @@ const cases: Cases = {
     for (const [what, [prepare, call]] of Object.entries(MISSING))
       for (let steps = 0, isThrough = false; !isThrough; steps++) {
         const cold = new Cold(f)
-        cold.try((h) => open(h, "/open/long", Open.CREAT))
+        cold.try((h) => make(h, "/open/long"))
         prepare(cold)
         const { answer, hasActed } = callWith(cold, steps, call, () => {
           cold.lose()

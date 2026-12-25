@@ -25,6 +25,15 @@ test.skipIf(process.platform !== "linux")(
   },
 )
 test.skipIf(process.platform !== "linux")(
+  "how much memory a process has is said beside it",
+  async () => {
+    const said = await describeThreads([run("sleep", "60")])
+    const [, now, most] = /^process \d+: (\d+) MiB in memory, (\d+) at most$/m.exec(said) ?? []
+    expect(Number(now)).toBeGreaterThan(0)
+    expect(Number(most)).toBeGreaterThanOrEqual(Number(now))
+  },
+)
+test.skipIf(process.platform !== "linux")(
   "a process that has ended meanwhile is no error",
   async () => {
     const pid = run("true")

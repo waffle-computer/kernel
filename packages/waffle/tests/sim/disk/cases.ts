@@ -98,6 +98,7 @@ function scenario(engine: Engine, ...turns: readonly Turn[]): DiskInput {
     loose: 0,
     tabs: 3,
     inTurns: false,
+    old: 0,
   }
   return JSON.parse(JSON.stringify({ ...plain, ...everything, engine, turns })) as DiskInput
 }
@@ -106,6 +107,8 @@ const packed = (engine: Engine, ...turns: readonly Turn[]): DiskInput => ({
   ...scenario(engine, ...turns),
   isPacked: true,
 })
+/** With a folder that every mount empties. */
+const withOld = (input: DiskInput): DiskInput => ({ ...input, old: 600, isForgetful: true })
 const { CHROMIUM, FIREFOX, WEBKIT } = Engine
 /** A tab that has only just opened the volume needs a page of `/a`, and meanwhile a second program goes on. */
 const waiting = (beside: readonly Op[]): DiskInput =>
@@ -127,6 +130,7 @@ const later = (request: Op, skip: number): Op => ({ ...meanwhile(request), skip 
 const other = op(OpKind.WRITE, { path: "/b", length: BLOCK })
 /** Too long for the gaps between other blocks. */
 const large = op(OpKind.WRITE, { path: "/b", length: 4 * BLOCK })
+const sixteenBlocks = op(OpKind.WRITE, { path: "/b", length: 16 * BLOCK })
 const unlink = op(OpKind.UNLINK)
 const third = op(OpKind.WRITE, { path: "/c", length: BLOCK })
 /** More than the file itself has places for. */
@@ -189,26 +193,31 @@ const twoBlocks = op(OpKind.WRITE, { length: 2 * BLOCK })
 /** After a commit, while the disk Worker writes the first nodes of a tree. */
 const whileTreeIsWritten = op(OpKind.WRITE, { length: 2 * BLOCK, busy: true, skip: 4 })
 /** The log has all of the commit that is cut off, and the contents of its file are lost. */
-const withoutContents = (writes: number): Partial<Turn> => ({
+const withoutContents: Partial<Turn> = {
   ...killedAtFlush(2),
-  ...powerCut(survive(Survival.EXCEPT, writes - 1)),
-})
+  ...powerCut(survive(Survival.EXCEPT, 1)),
+}
+/** The same for the second commit of a later owner, when its log takes two writes. */
+const longWithoutContents: Partial<Turn> = {
+  ...killedAtCommit(1),
+  ...powerCut(survive(Survival.EXCEPT, 2)),
+}
 /** The other way round, for the first commit of an owner. */
 const onlyChunkLost: Partial<Turn> = {
   ...killedAtCommit(0),
   ...powerCut(survive(Survival.EXCEPT, 0)),
 }
 /**
- * The first owner after the one who made the volume writes the newest root record again with each flush, until that one is old
- * enough. Then comes this one, in the other place, with its mark.
+ * The first owner after the one who made the volume writes the newest root record again with each flush, until both are old
+ * enough. Then comes this one, in the other place, with its mark. The first commit goes with it.
  */
-const MARK = APART
-/** Then that one gets as old, and the next record goes with the first commit. */
-const FIRST_COMMIT = MARK + APART
+const MARK = APART + 1
+/** Which of this owner's writes that is, when it had nothing to do for a while before. */
+const WRITE_OF_MARK = 8
 /** In the tab that made the volume: a record each for the volume, its first commit and a new tree, two more for that, and the next commit. */
 const AFTER_TREE = 5
 const endsAtItsMark: Partial<Turn> = { stop: { root: MARK } }
-const leavesOut = turn([other, sync, unlinkOther, same], withoutContents(2))
+const leavesOut = turn([other, sync, unlinkOther, same], withoutContents)
 const comesAgain = turn([same], onlyChunkLost)
 
 /** What a link says is in the log, so these make it long. */
@@ -374,6 +383,42 @@ const deletesOpenFile = [third, op(OpKind.KEEP, { path: "/c" }), op(OpKind.UNLIN
 export const pagesWithoutName = losesPagesOf([writeKept], deletesOpenFile)
 export const pagesWithoutNameBesideFile = losesPagesOf([writeKept, third], deletesOpenFile)
 
+/**
+ * The first tab is killed in a commit that frees some of an old folder. The next one frees the rest, and meanwhile saves
+ * enough for a new tree. Before each flush the power is cut once, and any of the last flushes can be lost.
+ */
+export const oldFolderOnLooseDisk: DiskInput = {
+  ...withOld(
+    packed(
+      CHROMIUM,
+      turn([write, sync], { ...killedAtCommit(2), probes: 1 }),
+      turn([sixteenBlocks, sync, ...chmodAndSync(APART), rest, chmod, sync], {
+        ...NEW_TREES,
+        probes: 1,
+      }),
+    ),
+  ),
+  loose: APART,
+}
+/** The same first tab. The root record of the second one, which goes on with the folder, arrives only in part. Two more go on after it. */
+export const oldFolderWithTornRecord = (loose: number): DiskInput => ({
+  ...withOld(
+    packed(
+      CHROMIUM,
+      turn([write, sync], { ...killedAtCommit(2), probes: loose }),
+      turn([sixteenBlocks, sync, chmod, sync], {
+        ...SECOND,
+        ...HIDDEN,
+        probes: loose,
+        faults: [tears(1, WITH_FIRST_OF_MARK, { kind: FaultKind.TORN_ENDED })],
+      }),
+      turn([chmod, sync], { ...HIDDEN, probes: loose }),
+      turn([read], { tab: 2 }),
+    ),
+  ),
+  loose,
+})
+
 /** On a disk that keeps what a flush has saved: of the first root record only two bytes arrive, before anything is saved. */
 export const firstRecordCut = scenario(
   CHROMIUM,
@@ -394,11 +439,11 @@ export const cases = {
     turn([write, sync, write], killedAtFlush(2)),
     turn([sync], powerCut()),
   ),
-  /** The same, and the next commit goes behind the one that was never flushed. Its contents are lost alone. */
+  /** The same, and the next commit goes behind the one that was never flushed. That one is saved by then, so only the new one is lost. */
   "commit-behind-adopted-commit": scenario(
     FIREFOX,
     turn([write, sync, write], killedAtFlush(2)),
-    turn([mkdir], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 2)) }),
+    turn([mkdir], onlyChunkLost),
   ),
   /** The flush fails, and the system forgets the bytes. The next mount shows them, and has nothing to save. */
   "sync-after-failed-flush": scenario(
@@ -440,7 +485,7 @@ export const cases = {
   "rejected-long-commit-comes-back": scenario(
     FIREFOX,
     turn(longLog),
-    turn([other, sync, ...links(LINKS_IN_REST), unlinkOther, same], withoutContents(4)),
+    turn([other, sync, ...links(LINKS_IN_REST), unlinkOther, same], longWithoutContents),
     comesAgain,
   ),
   /** The machine stops when the rejected commit is wiped, but that is not flushed. */
@@ -641,7 +686,7 @@ export const cases = {
   "tree-takes-a-block-held-back-before": packed(
     FIREFOX,
     turn([twoBlocks, sync]),
-    turn([chmod, sync, later(write, 17), meanwhile(sync), later(chmod, 6), meanwhile(sync)], {
+    turn([chmod, sync, later(write, 11), meanwhile(sync), later(chmod, 6), meanwhile(sync)], {
       ...ONE_NEW_TREE,
       faults: [commitFault({ call: IoCall.WRITE, nth: 4, kind: FaultKind.FULL })],
     }),
@@ -1048,8 +1093,7 @@ export const cases = {
   ),
   /**
    * A piece of a newer root record has made the older one useless. The next tab wants to write the older one's number again, and
-   * of that only the beginning arrives. So the older record is whole again, although nobody has written it. Beside a piece, a tab
-   * waits one flush longer before its mark.
+   * of that only the beginning arrives. So the older record is whole again, although nobody has written it.
    */
   "old-root-record-is-whole-again": scenario(
     CHROMIUM,
@@ -1057,7 +1101,7 @@ export const cases = {
       ...NEW_TREES,
       faults: [tears(AFTER_TREE, WITH_FIRST_OF_MARK, { kind: FaultKind.TORN_ENDED })],
     }),
-    turn([other, sync], { faults: [tears(MARK + 1, WITH_NUMBER, { kind: FaultKind.TORN_ENDED })] }),
+    turn([other, sync], { faults: [tears(MARK, WITH_NUMBER, { kind: FaultKind.TORN_ENDED })] }),
     turn([read]),
   ),
   /** The file ends for a tab while such a piece is there, and before the tab has written anything. It goes on. */
@@ -1071,12 +1115,15 @@ export const cases = {
     }),
     turn([read]),
   ),
-  /** Refused writes tear the newest root record. After the tab was hidden, the next one must not go over the only one that is left. */
+  /**
+   * The mark is refused once. Later it is there, and writing it again tears it. After the tab was hidden, the next one must not
+   * go over the only one that is left.
+   */
   "both-root-records-are-torn": refusedAndTorn({
     saves: 1,
-    nth: FIRST_COMMIT,
+    nth: WRITE_OF_MARK,
     times: 1,
-    root: FIRST_COMMIT,
+    root: MARK + 3,
     again: 1,
     hasTrees: false,
   }),
@@ -1132,6 +1179,30 @@ export const cases = {
     turn([other, sync, unlinkOther, sync, rest, mkdir, sync], { ...NEW_TREES, ...refusedOnce }),
     turn([write, sync, rest, chmod, sync], NEW_TREES),
     turn([read]),
+  ),
+  /** Two tabs end while they free an old folder, after the first commit of that. The next one goes on. */
+  "an-old-folder-is-freed-between-power-cuts": withOld(
+    scenario(
+      CHROMIUM,
+      turn([write, sync], { ...killedAtCommit(2), ...powerCut(), probes: 4 }),
+      turn([other, sync], { ...killedAtCommit(2), ...powerCut(), probes: 4 }),
+      turn([chmod, sync], { ...NEW_TREES, ...HIDDEN, probes: 4 }),
+      turn([read], SECOND),
+    ),
+  ),
+  /** The file ends while the old folder is read, and the open tab goes on where it was. */
+  "an-old-folder-is-freed-in-a-file-that-ends": withOld(
+    scenario(
+      WEBKIT,
+      turn([write, sync, rest, chmod, sync], {
+        ...NEW_TREES,
+        faults: [
+          fault({ call: IoCall.READ, nth: 2, kind: FaultKind.ENDED }),
+          fault({ call: IoCall.WRITE, nth: 9, kind: FaultKind.ENDED }),
+        ],
+      }),
+      turn([read]),
+    ),
   ),
 } satisfies Record<string, DiskInput>
 export type CaseName = keyof typeof cases

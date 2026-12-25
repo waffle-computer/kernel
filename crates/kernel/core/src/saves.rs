@@ -2,9 +2,10 @@
 //! when the call began, whatever file that is in. A file that is only in memory has nothing to wait for, as on Linux.
 use crate::calls::{Behind, Caller, begin};
 use crate::waits::wait_on;
-use abi::layout::{DiskState, Durable, Errno, SiteState, store};
+use abi::layout::{DiskState, Durable, Errno, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
 use ground::edit::Edit;
+use ground::ids::Node;
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::global;
 use ground::tables::store::head;
@@ -32,25 +33,16 @@ pub extern "C" fn saved(caller: u32, ticket: i32) -> Reply {
 
 const NOTHING: u64 = 0;
 
-/// Whether the file is in the volume that a disk can have. The others are only in memory, and what is in `/proc` is nowhere.
+/// Whether the file is in the volume that a disk can have. The others are only in memory, and nobody can save what is in `/proc`.
 #[inline(always)]
 fn is_open_for_disk(me: Caller, fd: i32) -> Result<bool, Refusal> {
     let file = me.file(fd)?;
-    match Behind::of(file.kind().get()) {
-        Behind::Store => {}
-        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal | Behind::Tty | Behind::Master => {
-            return Err(Errno::EINVAL.into());
-        }
-        Behind::Event
-        | Behind::Timer
-        | Behind::Signals
-        | Behind::Epoll
-        | Behind::Socket
-        | Behind::Elsewhere => return Err(Refusal::NotHere),
-    }
+    Behind::of(file.kind().get()).stored_or(Errno::EINVAL)?;
     let handle = file.handle().get().ok_or(Refusal::NotHere)?;
-    let inode = handle.row().inode().get().ok_or(Refusal::NotHere)?;
-    Ok(!inode.is_computed() && inode.row().volume().is(store::FIRST_VOLUME))
+    match handle.row().node().get().ok_or(Refusal::NotHere)? {
+        Node::Stored(inode) => Ok(inode.row().volume().is(store::FIRST_VOLUME)),
+        Node::Computed(_) => Err(Errno::EINVAL.into()),
+    }
 }
 /// Both calls come here, and what looks under the lock would need a stack if each of them had a copy.
 #[inline(never)]
@@ -94,8 +86,14 @@ fn is_all_saved(_: Quiet) -> bool {
     head.sync_errno().is(0)
         && head.is_committing().is(false)
         && head.is_marked().get()
-        && head.site().is(SiteState::Kept)
+        && !is_in_doubt()
         && !has_changes()
+}
+/// Whether the disk Worker still has to look if the volume's file is the site's. Nobody needs the lock to begin or to end a doubt.
+#[inline(always)]
+fn is_in_doubt() -> bool {
+    let head = head();
+    head.doubts_settled().load() != head.file_doubts().load()
 }
 /// Whether the disk Worker had something to do before this change began: something to save, or files to give back. What the change
 /// itself has put on these lists is no reason to wait, because nobody saves that before it is over.

@@ -57,7 +57,12 @@ export enum Y {
    * Linux a `read` has `atomic_read_lock` for that.
    */
   Reader = InputOver + 1,
-  END = Reader + 1,
+  /**
+   * What its mode is, with the type of a file above the permissions. Only Rust writes and reads it. It is 0 for a terminal that was
+   * made here, whose mode nobody has changed.
+   */
+  Mode = Reader + 1,
+  END = Mode + 1,
 }
 if ((Y.END as number) > T.WORDS) throw new RangeError("a terminal's row is too small")
 export enum Master {
@@ -590,7 +595,7 @@ export class Terminals implements FileType {
       this.kernel.savepoint()
       Atomics.compareExchange(this.kernel.words, row + Y.AskedSize, size, 0)
     }
-    // Somebody may have ended before they could say up to where the output may be read.
+    // A Worker may have ended after its output counted and before that could be read, see `Line.save`.
     this.line(terminal).save()
     this.goOn(terminal)
     if (Atomics.load(this.kernel.words, row + Y.AskedEnd) && this.get(terminal, Y.Master) !== Master.NOBODY) this.hangUp(terminal)

@@ -6,20 +6,25 @@
 import { FileType, newStat, OpenFlag, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
   DISK_OWNER,
+  G,
   Head,
   InodeField,
   Kernel,
   type KernelLayout,
   layoutOf,
+  LoadField,
+  LoadState,
   PageField,
   SharedStore,
 } from "../core.ts"
 import type { Tables } from "../world.ts"
+import type { Dice } from "./dice.ts"
 import { FILES } from "./together-files.ts"
-import type { Dice, Neighbour, Side, Step, Subject } from "./together.ts"
+import type { Neighbour, Side, Step, Subject } from "./together.ts"
 
 /** So many pages the volumes in memory may have for themselves. */
 const PLACES = 64
@@ -121,6 +126,21 @@ class Disk implements Neighbour {
     this.disk.lock.onDropped = kernel.mutex.onDropped
   }
   readonly serve = (): void => void this.disk.serveLoads()
+  /** Somebody waits for a save. */
+  private get isAsked(): boolean {
+    const { store } = this.side.tables
+    return store[Head.SYNC_WANT] !== store[Head.SYNC_DONE]
+  }
+  /** Those that wait for a disk that has nothing to do. Nobody will ever wake them. */
+  readonly forgotten = (): number[] => {
+    if (this.isAsked) return []
+    const { store, kernel } = this.side.tables
+    return Array.from(this.side.waiting.keys()).filter((slot) => {
+      const load = Head.LOADS + (FIRST_PROCESS_LOAD + slot) * LoadField.WORDS
+      const waits = kernel[G.DiskWait + (slot >>> 5)]! & (1 << (slot % 32))
+      return waits !== 0 && store[load + LoadField.STATE] !== LoadState.ASKED
+    })
+  }
   readonly clear = ({ store, at }: Tables): void => {
     for (const word of TIMES) store[word] = 0
     // It is a number of changes too, and only says whether there was one since.
@@ -160,9 +180,12 @@ class Disk implements Neighbour {
     }
     this.inTheMiddle = { left, act }
     let said = 0
-    if (isPutDown) disk.putDown()
+    // The disk Worker puts something down only when nobody waits for a save.
+    if (isPutDown && !this.isAsked) disk.putDown()
     else said = disk.commit()
     this.inTheMiddle = undefined
+    // It looks again before it sleeps.
+    if (this.isAsked) disk.commit()
     await Promise.all(made)
     return said
   }

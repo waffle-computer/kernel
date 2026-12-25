@@ -14,8 +14,15 @@ import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
+/** A child has its parent's memory for as long as it likes. After a time the parent would get another one, and that would be counted. */
+const NO_LIMIT = {
+  sliceMs: Infinity,
+  lentSliceMs: Infinity,
+  sharedSliceMs: Infinity,
+  wakeSliceMs: Infinity,
+}
 const boot = (more: Parameters<typeof bootReleased>[0] = {}) =>
-  bootReleased({ checked: true, ...more })
+  bootReleased({ ...NO_LIMIT, checked: true, ...more })
 /** So many memories are made before one is handed on. */
 const keeping = (own: number) => ({ kept: { slots: 12, pages: 480, grown: 32, own } })
 type Host = Awaited<ReturnType<typeof boot>>

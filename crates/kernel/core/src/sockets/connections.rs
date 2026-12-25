@@ -5,10 +5,11 @@ use super::paths::at_path;
 use super::{
     AT_ONCE, Ways, connect_to, create, fail, give, socket_of, tell_listeners, wait, with_socket,
 };
-use crate::calls::{Caller, begin};
+use crate::calls::{AT_CWD, Caller, begin};
 use crate::held::Step;
 use crate::pipes::{End, close_end, new_pipe_within};
 use crate::waits::wake_waiters;
+use crate::watches::follow;
 use abi::layout::{Domain, Errno, SocketState, SocketType, socket_wire};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::ids::{FileId, SocketId};
@@ -67,21 +68,28 @@ pub fn begin_listening(me: Locked, row: &Socket) -> i32 {
     number
 }
 
-/// The address is on the stage and has `bytes` bytes.
+/// The address is on the stage and has `bytes` bytes. If it is a relative path, that starts at `start`.
 #[unsafe(no_mangle)]
-pub extern "C" fn connect(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
-    connect_by(caller, fd, bytes, Step(how), None)
+pub extern "C" fn connect(caller: u32, fd: i32, bytes: u32, how: u32, start: i32) -> Reply {
+    connect_by(caller, fd, bytes, Step(how), start, None)
 }
 /// The same for the page, to the listener with this number and to no other, also when another one has its port by now. When it
 /// answers `NOT_YET`, the page makes it again once it was woken.
 #[unsafe(no_mangle)]
 pub extern "C" fn dial(caller: u32, fd: i32, bytes: u32, server: i32) -> Answer {
-    connect_by(caller, fd, bytes, AT_ONCE, Some(server))
+    connect_by(caller, fd, bytes, AT_ONCE, AT_CWD, Some(server))
         .words()
         .0
 }
 #[inline(never)]
-fn connect_by(caller: u32, fd: i32, bytes: u32, step: Step, server: Option<i32>) -> Reply {
+fn connect_by(
+    caller: u32,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+    start: i32,
+    server: Option<i32>,
+) -> Reply {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let (file, socket) = socket_of(me, fd, step)?;
@@ -91,6 +99,7 @@ fn connect_by(caller: u32, fd: i32, bytes: u32, step: Step, server: Option<i32>)
             file,
             step,
             bytes,
+            start,
             server,
         };
         try_.connect(locked, socket).map(|()| 0)
@@ -105,6 +114,8 @@ struct Try {
     file: FileId,
     step: Step,
     bytes: u32,
+    /// Where a relative path starts.
+    start: i32,
     /// The number of the only listener that will do, if there is one.
     server: Option<i32>,
 }
@@ -125,7 +136,7 @@ impl Try {
             return Err(Errno::EAFNOSUPPORT.into());
         }
         let named = if is_path(me.worker(), self.bytes) {
-            Some(at_path(me.quiet(), self.caller, self.bytes).unpack()?)
+            Some(at_path(me.quiet(), self.caller, self.start, self.bytes).unpack()?)
         } else {
             None
         };
@@ -163,10 +174,6 @@ impl Try {
         let there = listener.row();
         if there.queued().get() >= there.backlog().get() {
             return Err(self.wait(me, there, row));
-        }
-        // Whoever watches this file is on the list of a socket without pipes.
-        if !self.file.row().watches().is(0) {
-            return Err(Refusal::NotHere.into());
         }
         self.reach(me, socket, listener, address)
     }
@@ -219,6 +226,7 @@ impl Try {
         me.set(new.peer_port(), row.port().get());
         enqueue(me, there, child);
         wake_waiters(me, there.wait());
+        follow(me, self.file)?;
         if !is_out {
             me.set(new.port(), there.port().get());
             let name = there.name().part(0, there.name_length().get());
@@ -269,9 +277,6 @@ impl Try {
     /// The socket is as new afterwards.
     #[inline(always)]
     fn hear_of_refusal(self, me: Locked, row: &Socket) -> Stop {
-        if !self.file.row().watches().is(0) {
-            return Refusal::NotHere.into();
-        }
         let error = row.error().get().unwrap_or(Errno::ECONNABORTED);
         let (from, to) = (row.incoming().get(), row.outgoing().get());
         me.set(row.error(), None);
@@ -281,6 +286,9 @@ impl Try {
         me.set(row.peer_port(), 0);
         me.set(row.name_length(), 0);
         me.set(row.state(), SocketState::New);
+        if let Err(errno) = follow(me, self.file) {
+            return errno.into();
+        }
         if let Some(pipe) = from {
             close_end(me, pipe, End::Read);
         }

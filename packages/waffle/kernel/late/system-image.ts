@@ -15,7 +15,7 @@ import {
   type Files,
 } from "../core.ts"
 import { isSameSource, sourceOf } from "./source.ts"
-import { directoryOf, OPEN_DIRS, pathsOf, type ProgramRow } from "./start-names.ts"
+import { directoryOf, OPEN_DIRS, pathsOf, type ProgramRow, TEMPORARY } from "./start-names.ts"
 import { FOREIGN, makeVouched, Vouched } from "./vouched.ts"
 
 export interface ImageEntry {
@@ -166,7 +166,10 @@ const orThere = (errno: number, there: number): number => (errno === there ? 0 :
 
 function directories(files: Files): Step[] {
   const system = ["/dev", "/proc"].map((dir): Step => [dir, () => files.makeDirs(dir)])
-  return system.concat(OPEN_DIRS.map((dir): Step => [dir, () => files.giveDir(dir)]))
+  return system.concat(
+    OPEN_DIRS.map((dir): Step => [dir, () => files.giveDir(dir)]),
+    [[`mode of ${TEMPORARY.path}`, () => files.giveMode(TEMPORARY.path, TEMPORARY.mode)]],
+  )
 }
 /** Volumes that no disk has, and that are made anew each time. */
 function volumes(files: Files): Step[] {
@@ -220,7 +223,8 @@ function nameTerminals(files: Files): number {
 function programs(files: Files, image: SystemImage): Step[] {
   const known = newStat()
   const install = (path: string, { source, size }: ImageEntry): number => {
-    const errno = files.makeDirs(directoryOf(path)) || files.stat(ROOT_INO, path, false, known)
+    const errno =
+      files.makeDirs(directoryOf(path), true) || files.stat(ROOT_INO, path, false, known)
     if (
       errno === 0 &&
       known.type === FileType.FILE &&

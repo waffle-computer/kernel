@@ -7,6 +7,8 @@ pub mod files;
 pub mod global;
 pub mod locks;
 pub mod memory_groups;
+pub mod mounts;
+pub mod notices;
 pub mod processes;
 pub mod sockets;
 pub mod store;

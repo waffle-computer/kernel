@@ -1,17 +1,18 @@
 //! Opening both sides of a terminal, and what is left of it when they close.
+use super::names::{TerminalName, console, has_master, usual_mode};
 use super::notes::show_page;
 use super::sessions::{NOBODY, control, leads, own};
-use crate::calls::{Caller, Given, begin};
-use crate::files::{Wanted, bind, device_of, free_file};
+use crate::calls::{Caller, begin};
+use crate::files::{bind, free_file};
 use crate::held::{Step, opened};
-use crate::pipes::{allocate, free};
+use crate::pipes::{allocate, free_block};
 use crate::waits::wake_waiters;
-use abi::layout::{Device, Errno, FileKind, Master, access, fd_flag, kept_rows, pty, pty_flag};
-use abi::{Answer, Numbered, Refusal};
-use ground::edit::edit;
+use abi::layout::{Errno, FileKind, Master, access, fd_flag, kept_rows, pty_flag};
+use abi::{Answer, Refusal};
 use ground::free::Fresh;
 use ground::ids::{Fd, FileId, TerminalId};
-use ground::lock::{self, Locked, Outside};
+use ground::lock::{self, Locked};
+use ground::packed::Packed;
 use ground::tables::files::{File, FileFlags};
 use ground::tables::global;
 use ground::tables::processes::Uid;
@@ -24,6 +25,8 @@ pub struct How {
     closes_with_exec: bool,
     /// It may become the terminal of a session that has none, if it can also be read.
     takes: bool,
+    /// The number of the device by whose name somebody opens it, or 0 when that is its own name, or none.
+    by: i32,
 }
 impl How {
     /// As `posix_openpt` and `TIOCGPTPEER` say it, in the bits of `layout::pty_flag`.
@@ -49,45 +52,46 @@ impl How {
             flags: FileFlags::new(nonblock, access, false),
             closes_with_exec: flags & pty_flag::CLOEXEC != 0,
             takes: flags & pty_flag::NOCTTY == 0,
+            by: ITS_OWN,
         })
     }
 }
 
-/// `open` for a name that leads to a terminal. `NotHere` for every other file.
-#[inline(always)]
+/// In the place of the number of a device, for a side that was opened by its own name or without one.
+const ITS_OWN: i32 = 0;
+/// `open` for a name that leads to a terminal. Not inlined, because every other `open` does without it.
+#[inline(never)]
 pub fn open_named(
-    outside: &mut Outside,
-    me: Caller,
-    given: Given,
-    wanted: Wanted,
-) -> Result<Fd, Refusal> {
-    edit(outside, me.worker, |edit| {
-        let locked = *edit;
-        let device = device_of(edit, given.by(locked.quiet(), me)?, wanted)?;
-        let how = How {
-            flags: FileFlags::new(wanted.fd_flags, wanted.access, false),
-            closes_with_exec: wanted.closes_with_exec(),
-            takes: wanted.takes_terminal(),
-        };
-        if device == Device::Tty.number() {
-            let terminal = own(me.process).ok_or(Errno::ENXIO)?;
-            return Ok(open_slave(
-                locked,
-                me,
-                terminal,
-                How {
-                    takes: false,
-                    ..how
-                },
-            )?);
-        }
-        if device == pty::PTMX {
-            return Ok(make(locked, me, how)?);
-        }
-        let number = device.wrapping_sub(pty::PTY_MAJOR);
-        let terminal = TerminalId::from_number(number).ok_or(Refusal::NotHere)?;
-        Ok(open_slave(locked, me, terminal, how)?)
-    })
+    locked: Locked,
+    caller: u32,
+    name: TerminalName,
+    flags: FileFlags,
+    closes_with_exec: bool,
+    takes: bool,
+) -> Packed<Result<Fd, Errno>> {
+    let how = How {
+        flags,
+        closes_with_exec,
+        takes,
+        by: ITS_OWN,
+    };
+    Packed::new(open_as(locked, Caller::of(caller), name, how))
+}
+#[inline(always)]
+fn open_as(locked: Locked, me: Caller, name: TerminalName, how: How) -> Result<Fd, Errno> {
+    let terminal = match name {
+        TerminalName::New => return make(locked, me, how),
+        TerminalName::Other(terminal) => return open_slave(locked, me, terminal, how),
+        TerminalName::Own => own(me.process),
+        TerminalName::Console => console(),
+    };
+    // As on Linux, neither of these becomes the terminal of a session that way.
+    let how = How {
+        takes: false,
+        by: name.device(),
+        ..how
+    };
+    open_slave(locked, me, terminal.ok_or(Errno::ENXIO)?, how)
 }
 /// `posix_openpt`: a new terminal, and its master.
 #[unsafe(no_mangle)]
@@ -128,8 +132,7 @@ pub fn open_other_side(
 #[inline(always)]
 pub fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) -> Result<Fd, Errno> {
     let row = terminal.row();
-    // Its name goes with the master, also when somebody still has this side open.
-    if !row.is_used().get() || row.master().is(Master::Nobody) {
+    if !has_master(row) {
         return Err(Errno::ENOENT);
     }
     if row.is_locked().get() {
@@ -185,6 +188,7 @@ pub fn new_terminal(
     locked.fill(new.field(Terminal::block), block);
     locked.fill(new.field(Terminal::master), master);
     locked.fill(new.field(Terminal::owner), owner);
+    locked.fill(new.field(Terminal::mode), usual_mode());
     locked.set(terminal.row().is_used(), true);
     Ok(terminal)
 }
@@ -202,7 +206,7 @@ fn new_file(
     locked.fill(new.field(File::refs), 0);
     locked.fill(new.field(File::flags), how.flags);
     locked.fill(new.field(File::terminal), terminal);
-    locked.fill(new.field(File::aux), 0);
+    locked.fill(new.field(File::aux), how.by);
     locked.fill(new.field(File::mark), 0);
     locked.set(file.row().kind(), side);
     locked.fill(global::file_hint(), file.next());
@@ -229,6 +233,6 @@ pub fn free_if_unused(locked: Locked, terminal: TerminalId) {
     if !row.master().is(Master::Nobody) || !row.slaves().is(0) {
         return;
     }
-    free(locked, row.block().get());
+    free_block(locked, row.block().get());
     locked.set(row.is_used(), false);
 }

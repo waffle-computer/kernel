@@ -1,5 +1,5 @@
 /**
- * The copies between the window of a lane and the room that the core in Rust works on, see `lane-core.ts`. What a call names has
+ * The copies between the window of a lane and the room that the core in Rust works on, see `core/lane-core.ts`. What a call names has
  * the same place in both.
  */
 import { WINDOW_BYTES } from "./layout.ts"
@@ -26,11 +26,25 @@ export interface Copies {
  * read it means to fetch it from another core of the processor, which costs more than the copy.
  */
 const TELLS_ALL: ReadonlySet<string> = new Set([
-  "fd_filestat_ext",
-  "fd_filestat_get",
-  "path_filestat_ext",
-  "path_filestat_get",
+  "runtime_fs.fd_filestat_ext",
+  "runtime_fs.path_filestat_ext",
+  "wasi_snapshot_preview1.fd_filestat_get",
+  "wasi_snapshot_preview1.path_filestat_get",
 ])
+/**
+ * What these parts lead to goes over the stage, between there and the window. So it never is in the room, and a copy of that would
+ * write over what the call has told.
+ */
+const STAGED: ReadonlyMap<string, Kind> = new Map([
+  ["runtime_net.bind", Kind.Input],
+  ["runtime_net.connect", Kind.Input],
+  ["runtime_net.send", Kind.Input],
+  ["runtime_net.sendmsg", Kind.Input],
+  ["runtime_net.sendto", Kind.Input],
+  ["runtime_net.setsockopt", Kind.Input],
+  ["runtime_proc.tty_ioctl", Kind.Fixed],
+])
+const LENGTH_BYTES = 4
 /** Up to so many bytes are copied one after the other. */
 const FEW_BYTES = 128
 const WORD_BITS = 2
@@ -54,8 +68,8 @@ function copyBytes(from: Uint8Array, to: Uint8Array, at: number, end: number): v
 /** Both are unsigned. As a signed number, a far address would be one before the window. */
 const areWords = (at: number, end: number): boolean => ((at | end) & 3) === 0
 /** Where a part ends for these arguments. What is not inside is left out, and the module refuses such a call. */
-function endOf({ kind, at, bytes }: Part, args: Args): number {
-  const length = PAIRS.has(kind) ? unsigned(args, at + 1) * bytes : bytes
+function endOf({ kind, at, bytes, count }: Part, args: Args): number {
+  const length = PAIRS.has(kind) ? unsigned(args, count) * bytes : bytes
   return Math.min(unsigned(args, at) + length, WINDOW_BYTES)
 }
 /** Copies what these arguments lead to. */
@@ -78,7 +92,13 @@ function clear({ bytes, words }: Bytes, parts: readonly Part[], args: Args): voi
   }
 }
 
-export function copiesOf(call: string, { parts }: Shape): Copies {
+/** An address goes over the stage, and its length is in the room. */
+const inRoom = (part: Part): Part =>
+  part.kind === Kind.Sized
+    ? { ...part, kind: Kind.Fixed, at: part.count, bytes: LENGTH_BYTES }
+    : part
+export function copiesOf(call: string, shape: Shape): Copies {
+  const parts = shape.parts.filter(({ kind }) => kind !== STAGED.get(call)).map(inRoom)
   const tells = parts.filter(({ kind }) => TELLS.has(kind))
   const clears = TELLS_ALL.has(call) ? tells : []
   const names = parts.filter((part) => NAMES.has(part.kind) && !clears.includes(part))

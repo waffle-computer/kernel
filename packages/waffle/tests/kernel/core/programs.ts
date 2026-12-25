@@ -14,10 +14,15 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
+import {
+  LockKind,
+  LockMode,
+  Locks,
+  NO_END,
+} from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import type { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FOLLOW, P, type Signal, STAT_BYTES, STEP_LOOKS, type Task } from "../core.ts"
@@ -27,6 +32,7 @@ import type { Command } from "./added.ts"
 import { type Asked, putQuestions } from "./polling.ts"
 import { putAddress, SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
 import "./sockets.ts"
+import { putText } from "./put-text.ts"
 
 const GUEST_PAGES = 3
 const MEMORY = { initial: GUEST_PAGES, maximum: GUEST_PAGES } as const
@@ -133,7 +139,7 @@ function memoryFor({ isForOneCall }: World): WebAssembly.Memory {
   new Uint8Array(forOneCall.buffer).fill(0)
   return forOneCall
 }
-function placeOf(world: World): Place {
+export function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
   const memory = memoryFor(world)
@@ -218,7 +224,7 @@ export function wordAt(h: Hand, address: number, value?: number): number {
   return view.getInt32(address, true)
 }
 /** Where the next `write` takes its first piece from. Answers its length. */
-export function putText(h: Hand, text: string): number {
+export function fillText(h: Hand, text: string): number {
   const { bytes } = placeOf(h.world).guest
   return new TextEncoder().encodeInto(text, bytes.subarray(BUFFER)).written
 }
@@ -286,6 +292,13 @@ export function identityOf(h: Hand): string {
 }
 /** The mode of a file, as `stat` or `fstat` has told it. */
 export const modeOf = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT + 68, true)
+/** Its user and group. */
+export const ownerOf = (h: Hand): string => {
+  const {
+    guest: { view },
+  } = placeOf(h.world)
+  return [OUT + 72, OUT + 76].map((at) => view.getUint32(at, true)).join()
+}
 /** How much room it takes, in units of 512 bytes. */
 export const blocksOf = (h: Hand): number =>
   Number(placeOf(h.world).guest.view.getBigUint64(OUT + 80, true))
@@ -310,9 +323,9 @@ export function openAs(h: Hand, path: string, rights: Rights, fdFlags = 0): numb
   const {
     guest: { view, bytes },
   } = placeOf(h.world)
-  const { written } = new TextEncoder().encodeInto(path, bytes.subarray(PATH))
-  const how = [0, BigInt(rights), 0n, fdFlags, 0] as const
-  const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, PATH, written, ...how, OUT)
+  const length = putText(bytes, PATH, path)
+  const how = [0, BigInt(rights), 0n, fdFlags, 0o666] as const
+  const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, PATH, length, ...how, OUT)
   return errno === 0 ? view.getInt32(OUT, true) : -errno
 }
 export const flock = (h: Hand, fd: number, operation: number): number =>
@@ -363,6 +376,18 @@ export function netWith(
 ): number {
   const there = putAddress(placeOf(h.world).memory!, address)
   return net(h, name, fd, ...before, ...there, ...(before.length > 0 ? [OUT] : []))
+}
+/** The caller locks all of a file, with a lock of its process and with one of the open file. */
+export function locksAll(h: Hand, fd: number): void {
+  const { files, kernel, seat } = h.world
+  const { slot } = seat.proc
+  const file = kernel.file(slot, fd)
+  const locks = new Locks(kernel)
+  const inode = locks.placeOf(file, files.inoOf(kernel.handleOf(file)))
+  for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
+    const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
+    if (locks.change(slot, file, all, false) !== 0) throw new Error("no lock")
+  }
 }
 export const kill = (h: Hand, pid: number, signal: number): number =>
   made(h, PROC, "kill", pid, signal)
@@ -499,14 +524,15 @@ export const fchmod = (h: Hand, fd: number, mode: number): number =>
 export const access = (h: Hand, path: string, mode: number): number =>
   made(h, FS, "path_access", startsAt.from, ...text(h, 0, path), mode, FOLLOW)
 const TIMES = [1_234_567_890_123n, 9_876_543_210_987n] as const
-const BOTH_TIMES = SetTime.ATIME | SetTime.MTIME
-export const setTimes = (h: Hand, path: string, which: number = BOTH_TIMES): number =>
+const BOTH_TIMES: number = SetTime.ATIME | SetTime.MTIME
+/** `which` has the bits of `SetTime`. */
+export const setTimes = (h: Hand, path: string, which = BOTH_TIMES, lookup = FOLLOW): number =>
   made(
     h,
     WASI,
     "path_filestat_set_times",
     startsAt.from,
-    FOLLOW,
+    lookup,
     ...text(h, 0, path),
     ...TIMES,
     which,

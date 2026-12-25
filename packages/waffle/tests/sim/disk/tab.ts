@@ -79,6 +79,8 @@ export interface Session {
   changes: number
   /** So often a write by any tab has changed a root record in the file. */
   roots: number
+  /** Files that were in the folder that each mount empties. */
+  readonly old: number
 }
 
 /** Sleeps with nothing to do before a turn counts as over. Retries of a full disk need some. */
@@ -195,6 +197,7 @@ export class Tab {
       this.volume = program.mount({ pages, checkpointAt: turn.checkpointAt, file, clock })
       device.mounted()
       world.note("mounted")
+      if (this.volume.goesOnFreeing) world.sometimes(DiskWitness.FREED_SOME)
       this.writer = this.newWriter(this.volume)
       this.volume.onPage = () => this.goOn()
       await this.volume.run({
@@ -215,6 +218,7 @@ export class Tab {
     const { device, volume } = this
     const { world, medium } = this.session
     const { end, survivors } = this.turn
+    const hasMissed = end === End.POWER && !medium.has(survivors)
     device.isOver = true
     this.isGone = true
     if (volume && volume.trees > 0) world.sometimes(DiskWitness.NEW_TREE)
@@ -232,7 +236,7 @@ export class Tab {
       world.note(`${end}, ${describeSurvivors(survivors)}`)
       medium.cutPower(survivors, this.pick)
     } else world.note(End.KILL)
-    this.noteTurn()
+    this.noteTurn(hasMissed ? 1 : 0)
     this.turnOver.resolve()
   }
 
@@ -256,8 +260,13 @@ export class Tab {
   }
 
   /** A sweep reads from this how far it has to go, and a test whether all came that a case has planned. */
-  private noteTurn(): void {
-    const note: TurnNote = { ...this.device.turnNote, pauses: this.pauses }
+  private noteTurn(missed = 0): void {
+    const { turnNote } = this.device
+    const note: TurnNote = {
+      ...turnNote,
+      pauses: this.pauses,
+      missed: turnNote.missed + missed,
+    }
     this.session.world.note(note)
     this.pauses = 0
   }

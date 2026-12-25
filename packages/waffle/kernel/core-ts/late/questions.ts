@@ -72,8 +72,6 @@ export class Questions {
 
   /** `BLOCK` until the page has answered. Then the errno, or `BLOCK` with a new question when what it brought is gone again. */
   ask(slot: number, ino: number, what: number, hash: number, more: Pick<Question, "name" | "source">): number {
-    const { w } = this
-    const row = rowOf(slot)
     // First of all: an answer that comes after this moves the wake word, and the wait ends at once.
     this.note(slot)
     const state = this.stateFor(slot, what, hash)
@@ -83,16 +81,49 @@ export class Questions {
       return state
     }
     if (!this.tell) return 0
+    this.send(this.tell, slot, ino, what, hash, more)
+    return this.waitFor(slot)
+  }
+  /**
+   * The same for a call in Rust: whether it has to wait before it is made again. It notes the wake word itself, and finds an errno
+   * in the row.
+   */
+  request(slot: number, ino: number, what: number, hash: number, name: string): boolean {
+    const state = this.stateFor(slot, what, hash)
+    if (isErrno(state)) return false
+    if (state <= 0) {
+      if (!this.tell) {
+        this.put(slot, what, hash, -Errno.NOENT)
+        return false
+      }
+      this.send(this.tell, slot, ino, what, hash, { name })
+    }
+    this.waitFor(slot)
+    return true
+  }
+  private send(
+    tell: (question: Question) => void,
+    slot: number,
+    ino: number,
+    what: number,
+    hash: number,
+    more: Pick<Question, "name" | "source">,
+  ): void {
+    const number = Atomics.add(this.w, Head.QUESTIONS, 1) + 1
+    this.put(slot, what, hash, number)
+    tell({ slot, number, ino, what, ...more, below: this.waitingBelow(slot) })
+  }
+  /** Writes the row of a process. What it held for a call whose handlers run comes back when they are over. */
+  private put(slot: number, what: number, hash: number, state: number): void {
+    const { w } = this
+    const row = rowOf(slot)
     const last = this.lastAside(slot)
     const [lastWhat, lastName] = [w[row + AskField.WHAT]!, w[row + AskField.NAME]!]
     w[row + AskField.WHAT] = what
     w[row + AskField.NAME] = hash
-    const number = Atomics.add(w, Head.QUESTIONS, 1) + 1
     // In one step, because the page may answer the last question at any moment, and gives up what nobody asks for.
-    const lastState = Atomics.exchange(w, row + AskField.STATE, number)
+    const lastState = Atomics.exchange(w, row + AskField.STATE, state)
     if (last && !last.isCovered) Object.assign(last, { state: lastState, what: lastWhat, name: lastName, isCovered: true })
-    this.tell({ slot, number, ino, what, ...more, below: this.waitingBelow(slot) })
-    return this.waitFor(slot)
   }
   private waitFor(slot: number): number {
     this.asker = slot

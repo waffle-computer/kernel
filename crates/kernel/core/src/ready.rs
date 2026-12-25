@@ -9,7 +9,9 @@
 use crate::calls::{Behind, Caller};
 use crate::pipes::{self, End};
 use crate::waits::look_again_at;
-use crate::{epoll, events, signal_files, sockets, terminals, timers};
+use crate::{
+    epoll, events, fifos, notices, process_files, signal_files, sockets, terminals, timers,
+};
 use abi::layout::Errno;
 use abi::questions::{Ready, Want};
 use abi::times::Moment;
@@ -160,6 +162,7 @@ fn readiness_of(
             let has_room = want.writes() && pipes::has_room(locked, pipe);
             writes.only_if(has_room).and(is_broken)
         }
+        Behind::Fifo => fifos::readiness(locked, row, want),
         Behind::Terminal => {
             let input = row.terminal().get().row().input_pipe().get();
             reads.only_if(pipes::has_bytes(input)).and(writes)
@@ -195,31 +198,35 @@ fn readiness_of(
             reads.only_if(want.reads() && epoll::has_news(locked, thread, now, epoll)?)
         }
         Behind::Socket => sockets::readiness(locked, row.socket().get(), want),
-        Behind::Fifo | Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Watching => reads.only_if(notices::can_read(row.inotify().get())),
+        Behind::Process => process_files::readiness(row.process().get(), reads),
+        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }
 
 /// The lists of an open file.
 pub type Lists = [Option<&'static WaitList>; 2];
 /// Which lists are woken when what `readiness` says about these wants may have changed. A pipe is told that somebody waits for
-/// room in it, which is a change of its own.
+/// room in it, which is a change of its own. What the caller knows is `known`: only something else is news.
 #[inline(always)]
-pub fn lists_of(locked: Locked, file: FileId, want: Want) -> Result<Lists, Unsaid> {
+pub fn lists_of(locked: Locked, file: FileId, want: Want, known: Ready) -> Result<Lists, Unsaid> {
     let row = file.row();
     let only = |list: &'static WaitList| [Some(list), None];
     Ok(match Behind::of(row.kind().get()) {
         Behind::Store => [None, None],
         Behind::Pipe(End::Read) => only(row.pipe().get().row().read_wait()),
         Behind::Pipe(End::Write) => only(pipes::wait_for_room(locked, row.pipe().get())),
+        Behind::Fifo => fifos::lists_of(locked, row),
         Behind::Terminal => {
             let input = row.terminal().get().row().input_pipe().get();
             only(input.row().read_wait())
         }
         Behind::Tty => {
             let terminal = row.terminal().get();
+            let is_known = known.within(Ready::WRITE).is_any();
             let to_print = want
                 .writes()
-                .then(|| terminals::wait_to_print(locked, terminal));
+                .then(|| terminals::wait_to_print(locked, terminal, is_known));
             [Some(terminal.row().read_wait()), to_print]
         }
         Behind::Master => only(row.terminal().get().row().master_wait()),
@@ -234,6 +241,8 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want) -> Result<Lists, Unsai
         Behind::Signals => only(row.signals().get().row().wait()),
         Behind::Epoll => only(row.epoll().get().row().wait()),
         Behind::Socket => sockets::lists_of(locked, row.socket().get(), want),
-        Behind::Fifo | Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Watching => only(row.inotify().get().row().wait()),
+        Behind::Process => only(row.process().get().row().wait()),
+        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }

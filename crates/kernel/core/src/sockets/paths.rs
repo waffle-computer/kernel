@@ -1,10 +1,9 @@
 //! Local sockets whose name is a file. The address on the stage has the path behind its first byte: any bytes, up to a zero.
 use super::names::{NAME, set_name, staged};
 use super::{AT_ONCE, socket_of};
-use crate::calls::{AT_CWD, Caller, Given};
+use crate::calls::{Caller, Given};
 use crate::create::make_named;
-use crate::files::find;
-use crate::names::unwatched;
+use crate::files::find_stored;
 use crate::stat::Head64;
 use abi::Refusal;
 use abi::layout::{Domain, Errno, FileType, may, store};
@@ -25,16 +24,16 @@ fn put_aside(me: Caller, bytes: u32) -> &'static Bytes {
     name.take(staged(me.worker, NAME, bytes - NAME));
     name
 }
-/// Puts the path where a walk reads it. It ends before the first zero.
+/// Puts the path where a walk reads it. It ends before the first zero. A relative one starts at `start`.
 #[inline(always)]
-fn path_of(me: Caller, name: &Bytes) -> Given {
+fn path_of(me: Caller, start: i32, name: &Bytes) -> Given {
     let mut bytes = 0;
     while bytes < name.len() && name.byte(bytes) != 0 {
         bytes += 1;
     }
     let path = me.area().path(Side::First);
     path.take(name.part(0, bytes));
-    Given::new(AT_CWD, true, bytes, Head64::at(path))
+    Given::new(start, true, bytes, Head64::at(path))
 }
 /// The number that a socket and its file both have. That of a file in memory is below zero, so it isn't the one of a file on disk.
 #[inline(always)]
@@ -49,13 +48,18 @@ fn number_of(file: &Inode) -> i32 {
 
 /// The socket at the path of the address, which has `bytes` bytes. Whoever connects has to be allowed to write to its file.
 #[inline(never)]
-pub fn at_path(quiet: Quiet, caller: u32, bytes: u32) -> Packed<Result<SocketId, Refusal>> {
-    Packed::new(find_file(quiet, Caller::of(caller), bytes))
+pub fn at_path(
+    quiet: Quiet,
+    caller: u32,
+    start: i32,
+    bytes: u32,
+) -> Packed<Result<SocketId, Refusal>> {
+    Packed::new(find_file(quiet, Caller::of(caller), start, bytes))
 }
 #[inline(always)]
-fn find_file(quiet: Quiet, me: Caller, bytes: u32) -> Result<SocketId, Refusal> {
-    let question = path_of(me, put_aside(me, bytes)).by(quiet, me)?;
-    let file = find(quiet, question)?.row();
+fn find_file(quiet: Quiet, me: Caller, start: i32, bytes: u32) -> Result<SocketId, Refusal> {
+    let question = path_of(me, start, put_aside(me, bytes)).by(quiet, me)?;
+    let file = find_stored(quiet, question)?.row();
     if !question.who.may(file, file.mode().get(), may::WRITE) {
         return Err(Errno::EACCES.into());
     }
@@ -71,7 +75,13 @@ fn find_file(quiet: Quiet, me: Caller, bytes: u32) -> Result<SocketId, Refusal> 
 
 /// Makes the file and gives the socket its name, as one change. So nobody finds one without the other.
 #[inline(always)]
-pub fn bind_to_path(outside: &mut Outside, me: Caller, fd: i32, bytes: u32) -> Result<(), Refusal> {
+pub fn bind_to_path(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    start: i32,
+    bytes: u32,
+) -> Result<(), Refusal> {
     const EVERYTHING: u32 = 0o777;
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
@@ -80,9 +90,8 @@ pub fn bind_to_path(outside: &mut Outside, me: Caller, fd: i32, bytes: u32) -> R
         if !row.domain().is(Domain::Unix) {
             return Err(Errno::EAFNOSUPPORT.into());
         }
-        unwatched()?;
         let name = put_aside(me, bytes);
-        let question = path_of(me, name).by(edit.quiet(), me)?;
+        let question = path_of(me, start, name).by(edit.quiet(), me)?;
         let mode = EVERYTHING & !me.process.umask().get();
         let file = make_named(
             edit,

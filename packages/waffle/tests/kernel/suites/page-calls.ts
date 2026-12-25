@@ -10,7 +10,7 @@ import { TestPage } from "../runner/page.ts"
 import { planned } from "../runner/plan.ts"
 import { ran } from "../runner/ran.ts"
 import { Site } from "../runner/sites.ts"
-import { MINUTE_MS, ONLY_NEW, PAGES, shares, type Suite } from "../runner/suite.ts"
+import { LARGE, MINUTE_MS, ONLY_NEW, PAGES, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
@@ -111,31 +111,37 @@ interface InPage {
   readonly pageCases: PageCases
 }
 
-async function pageCalls(run: TestRun): Promise<void> {
-  const tab = await TestPage.open(run, Site.Calls, { ready: READY })
-  const names = await tab.evaluate(
-    () => (globalThis as unknown as InPage).pageCases.names(),
-    undefined,
-  )
-  const inPage = names.map(([name, known]) => ({
-    name,
-    known,
-    work: () => tab.evaluate(runInPage, name),
-  }))
-  const programs = (await olderPrograms()).map((program) => ({
-    name: `run: ${program.name}`,
-    known: undefined,
-    work: () => check(tab, program),
-  }))
-  const all = inPage.concat(programs)
-  const partOf = divided(
-    all.map(({ name }) => groupOf(name)),
+interface Case {
+  readonly name: string
+  readonly isLarge: boolean
+}
+/** The large ones are a part of their own, and the groups of all others are shared out by their time. */
+function partOf<T extends Case>({ plan }: TestRun, all: readonly T[]): readonly T[] {
+  if (plan.part === LARGE) return all.filter(({ isLarge }) => isLarge)
+  const others = all.filter(({ isLarge }) => !isLarge)
+  const places = divided(
+    others.map(({ name }) => groupOf(name)),
     SECONDS,
     PARTS.length,
   )
-  const part = PARTS.indexOf(run.plan.part)
-  const mine = all.filter(({ name }) => partOf.get(groupOf(name)) === part)
-  for (const { name, work, known } of run.choose(mine)) {
+  const part = PARTS.indexOf(plan.part)
+  return others.filter(({ name }) => places.get(groupOf(name)) === part)
+}
+async function pageCalls(run: TestRun): Promise<void> {
+  const tab = await TestPage.open(run, Site.Calls, { ready: READY })
+  const listed = await tab.evaluate(
+    () => (globalThis as unknown as InPage).pageCases.list(),
+    undefined,
+  )
+  const inPage = listed.map((one) => ({ ...one, work: () => tab.evaluate(runInPage, one.name) }))
+  const programs = (await olderPrograms()).map((program) => ({
+    name: `run: ${program.name}`,
+    known: undefined,
+    isLarge: false,
+    work: () => check(tab, program),
+  }))
+  const all = inPage.concat(programs)
+  for (const { name, work, known } of run.choose(partOf(run, all))) {
     await run.test(name, work, {
       limitMs: HANG_MS,
       known,
@@ -169,13 +175,13 @@ const startInPage = (path: string): Promise<string> =>
 const runInPage = (name: string): Promise<string | undefined> =>
   (globalThis as unknown as InPage).pageCases.run(name)
 const isFreeInPage = (): boolean => (globalThis as unknown as InPage).pageCases.isFree()
-const describeInPage = (): string => (globalThis as unknown as InPage).pageCases.describe()
+const describeInPage = (): Promise<string> => (globalThis as unknown as InPage).pageCases.describe()
 
 const suite: Suite = {
   about: "The page's own calls: commands, files, terminals and the like",
   engines: PAGES,
   kernels: ONLY_NEW,
-  parts: PARTS,
+  parts: [LARGE].concat(PARTS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,

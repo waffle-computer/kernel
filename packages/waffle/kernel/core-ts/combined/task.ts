@@ -10,7 +10,9 @@ export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
 /** A child that `posix_spawn` has made, while its program is not running yet. */
 export interface Preparing {
   readonly request: SpawnRequest
-  readonly child: Task
+  /** Of the child. */
+  readonly slot: number
+  readonly pid: number
   /** How many of the file actions are done. */
   done: number
   /** What the call of the next one remembers while the parent waits. */
@@ -81,7 +83,7 @@ export class Task {
   inherited: readonly number[] = []
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
   yielding = false
-  /** Its Worker had no time left for it. So many checkpoints it passes the next time, whether there is time or not. */
+  /** Its Worker had no time left for it, or it has used up its slice. So many checkpoints it passes the next time, whether there is time or not. */
   owed = 0
   /** While it waits: when it goes on in any case. */
   goesOnAt = Infinity

@@ -1,17 +1,16 @@
 /**
- * The instances in which programs run: makes them, keeps those of programs that have ended, and finds room for new ones. Who
- * runs in one, and who gets it back, is the business of `host.ts`.
+ * The instances in which programs run: makes them, and keeps those of programs that have ended. Who gets one, and who waits for
+ * that, is for `room.ts`. Who runs in one, and who gets it back, is the business of `host.ts`.
  */
-import { BLOCK } from "../../abi/calls.ts"
-import { ENOEXEC, ENOMEM } from "../../abi/wire.ts"
-import { Errno, type Kernel, type Task } from "../../core.ts"
-import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
-import { MemoryBudget, NoRoom, ROOM_TRIES, ROOM_WAIT_MS } from "./memory-budget.ts"
+import { type Kernel, NONE, type Task } from "../../core.ts"
+import { MemoryBudget } from "./memory-budget.ts"
+import { isExhausted } from "./refusal.ts"
 import type { Counters, HostOptions } from "../options.ts"
 import {
   fillMemory,
   type Grow,
   type Image,
+  makeForkable,
   PAGE,
   type Program,
   type SharedMemory,
@@ -22,12 +21,18 @@ import { Slots } from "./slots.ts"
 /** Makes an instance, in `memory` when there is one already. `given` is as for `instantiate`. */
 type Begin = (program: Program, given: SharedMemory | Grow, memory?: WebAssembly.Memory) => Image
 
+/** How many pages a memory for `program` has at least. A saved one had `pages`. */
+const neededFor = ({ first }: Program, pages: number): number => Math.max(pages, first.pages)
+
 export class Instances {
   readonly budget: MemoryBudget
   readonly slots: Slots
   readonly shared: SharedImages
-  /** The errno for the last program that got none, or `BLOCK` when it has to wait for room. */
-  whyNone = ENOMEM
+  /**
+   * So many pages the engine itself has refused in this Worker, and has given nobody as many since. The budget says nothing about
+   * that.
+   */
+  refused = Infinity
   /** What every later run of its program must find. This one has not run yet. A test refuses it. */
   firstBytes = ({ program: { first }, place: { guest } }: Image): Uint8Array =>
     guest.bytes.slice(first.from, first.from + first.length)
@@ -44,7 +49,10 @@ export class Instances {
     this.budget = new MemoryBudget(
       kernel,
       () => this.shared.held,
-      () => this.giveUpKept(false),
+      (isExhausted) => {
+        this.counters.starved++
+        this.slots.makeRoom(isExhausted)
+      },
       memory,
       checked,
     )
@@ -61,35 +69,32 @@ export class Instances {
   }
 
   /**
-   * One for `program` in process `p` with room for `pages`, or undefined when there is none. This Worker stops while others
-   * make room for it, unless `mayWait` says that `p` can wait for that by itself.
+   * One for `program` in process `p`. With `pages` it is for a saved program, which needs that much room and its copies. Throws
+   * when there is none now.
    */
-  get(program: Program, p: Task, pages = 0, mayWait = false): Image | undefined {
-    this.whyNone = ENOMEM
+  get(program: Program, p: Task, pages = 0): Image {
     program.runs++
-    for (let tries = 0; ; tries++) {
-      try {
-        if (program.shared) return this.firstOnShared(program, p, pages)
-        return this.own(program, pages)
-      } catch (error) {
-        // It has asked for them, and tries again after each round.
-        this.slots.dropEmpty()
-        const isOverBudget = error instanceof NoRoom
-        const mayHelp = isOverBudget ? !error.isForGood : isFailedAllocation(error)
-        if (mayWait && isOverBudget && mayHelp) {
-          // This run is still to come.
-          program.runs--
-          this.whyNone = BLOCK
-          return undefined
-        }
-        if (mayHelp && tries < ROOM_TRIES && this.makeRoom(isOverBudget)) continue
-        this.options.diagnostic?.(`no instance of ${program.name}: ${String(error)}\n`)
-        this.whyNone = reasonOf(error)
-        return undefined
-      }
+    try {
+      return program.shared ? this.firstOnShared(program, p, pages) : this.own(program, pages)
+    } catch (error) {
+      // That run is still to come.
+      program.runs--
+      // It has asked for them, and comes back after each round of those that give up something.
+      this.slots.dropEmpty()
+      if (isExhausted(error)) this.refused = Math.min(this.refused, neededFor(program, pages))
+      throw error
     }
   }
-  /** One for another thread, or for a process whose shared memory has everything already. */
+  /** Nobody runs in it any more, or waits for it. */
+  give(image: Image): void {
+    const kept = image.number === NONE ? this.slots : this.shared
+    kept.give(image)
+  }
+  /** One for a saved process whose shared memory has everything already. */
+  goingOn(program: Program, memory: SharedMemory): Image {
+    return this.forSaved(this.onShared(program, memory), memory.size.value)
+  }
+  /** One for another thread. */
   onShared(program: Program, memory: SharedMemory): Image {
     const kept = this.shared.take(program, memory.number)
     if (kept) return kept
@@ -109,21 +114,32 @@ export class Instances {
     return image
   }
   private own(program: Program, pages: number): Image {
-    const image = this.slots.take(program) ?? this.made(program)
+    const kept = this.slots.take(program)
+    if (kept) return this.forSaved(kept, pages)
+    // Nobody has measured yet whether this is faster with the core in TypeScript too.
+    const memory = this.kernel.core && this.slots.takeMemory(program)
+    const image = this.forSaved(this.made(program, memory), pages)
+    // What was here before says nothing about what the engine still has.
+    if (!memory && neededFor(program, pages) >= this.refused) this.refused = Infinity
+    return image
+  }
+  /** With `pages` a saved program goes on in `image`. It needs all its memory, and its copies. */
+  private forSaved(image: Image, pages: number): Image {
+    if (pages === 0) return image
     try {
-      this.budget.fit(image, pages)
+      if (image.number === NONE) this.budget.fit(image, pages)
+      makeForkable(image)
       return image
     } catch (error) {
       // Kept, it would count, and be given up in each round as if that had helped.
       image.spoiled = true
-      this.slots.give(image)
+      this.give(image)
       throw error
     }
   }
-  private made(program: Program): Image {
+  /** A new one, in the `memory` that another program has left or in one of its own. */
+  private made(program: Program, memory: WebAssembly.Memory | undefined): Image {
     const { first } = program
-    // Nobody has measured yet whether this is faster with the core in TypeScript too.
-    const memory = this.kernel.core && this.slots.takeMemory(program)
     const make = (): Image => {
       const image = this.make(program, memory)
       if (first.bytes.length < first.length)
@@ -140,7 +156,7 @@ export class Instances {
   /** The first instance of a process on a shared memory. With `pages` the caller puts a program into it. */
   private firstOnShared(program: Program, p: Task, pages: number): Image {
     const memory = this.shared.memoryFor(program, p.home)
-    const size = Math.max(pages, program.first.pages)
+    const size = neededFor(program, pages)
     // The program may say how large its memory is at least, and the engine compares.
     const had = Math.min(this.shared.grow(memory.memory, size), size)
     const image = this.onShared(program, memory)
@@ -152,34 +168,9 @@ export class Instances {
     if (program.first.length > 0) {
       // The bytes that came with the instance are gone now as well. Another one brings them again.
       this.shared.drop(image)
-      return this.onShared(program, memory)
+      return this.forSaved(this.onShared(program, memory), pages)
     }
     if (pages === 0) fillMemory(image, p)
-    return image
+    return this.forSaved(image, pages)
   }
-
-  /** Give up what nobody uses here. `isExhausted` when the engine had no memory. */
-  private giveUpKept(isExhausted: boolean): void {
-    this.counters.starved++
-    this.slots.makeRoom(isExhausted)
-  }
-  /**
-   * The same, and stop this Worker for a moment until the others have done so too. Answers whether there may be room now. An
-   * engine can still collect garbage, but the budget has nothing more unless somebody has given something up.
-   */
-  private makeRoom(isOverBudget: boolean): boolean {
-    const { kernel } = this
-    const held = kernel.memoryHeld()
-    this.giveUpKept(!isOverBudget)
-    kernel.starve(!isOverBudget)
-    kernel.nap(ROOM_WAIT_MS)
-    return !isOverBudget || kernel.memoryHeld() < held
-  }
-}
-
-/** Why the browser doesn't take a program. A download that failed is a `TypeError`, and an import that nobody has a `LinkError`. */
-export function reasonOf(error: unknown): number {
-  const { CompileError, LinkError } = WebAssembly
-  if (error instanceof CompileError || error instanceof LinkError) return ENOEXEC
-  return error instanceof TypeError ? Errno.IO : ENOMEM
 }

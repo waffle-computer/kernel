@@ -102,7 +102,7 @@ async function prints(page: KernelPage, text: string, limitMs: number): Promise<
 }
 async function seen(page: KernelPage): Promise<string> {
   const text = await page.call<string>("printed")
-  return `the shell printed ${JSON.stringify(text)}\n${await page.describe()}`
+  return `the shell printed ${JSON.stringify(text)}\n${await page.describeAll()}`
 }
 const suite: Suite = {
   about: "Workers that end at any moment, and the disk's Worker",
