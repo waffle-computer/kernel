@@ -354,15 +354,21 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
   })
 })
 
-describe.each(["placement", "parked"] as const)("a call that stops its program, %s", (kind) => {
-  test.each(["waits", "seldom waits"])(
-    "ends for a handler when the program goes on, and isn't made again first, when it %s",
-    async (how) => {
+describe.each(["placement", "parked"] as const)("a call whose program is stopped, %s", (kind) => {
+  test.each([
+    ["waits", "itself"],
+    ["seldom waits", "itself"],
+    ["waits", "another program"],
+    ["seldom waits", "another program"],
+  ])(
+    "ends for a handler when the program goes on, and isn't made again first, when it %s and %s stops it",
+    async (how, who) => {
       const did = { calls: 0, handled: 0 }
-      let [isStopped, isDue] = [false, false]
+      let [isStopped, isDue, stops] = [false, false, 0]
       const calls = {
         ...quiet,
         isStopped: () => isStopped,
+        stops: () => stops,
         deliverable: () => isDue && !isStopped,
       } as Calls<Proc>
       const seat = newSeat<Proc>({ name: "a" })
@@ -371,14 +377,19 @@ describe.each(["placement", "parked"] as const)("a call that stops its program, 
         did.handled++
         return RAN
       }
-      /** SIGCONT, for which there is a handler. */
+      const stop = (): void => {
+        isStopped = true
+        stops++
+      }
+      /** SIGCONT, for which there is a handler. Another program may have stopped this one only while it slept. */
       const goOn = (): void => {
+        if (!isStopped) stop()
         isStopped = false
         isDue = true
       }
       /** As a read of the terminal does in the background. There would be something to read once it goes on. */
       const call = (): number => {
-        isStopped = did.calls === 0
+        if (did.calls === 0 && who === "itself") stop()
         return did.calls++ === 0 ? BLOCK : 5
       }
       const placement = {

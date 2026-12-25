@@ -215,6 +215,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
   isStopped(p: Task): boolean {
     return this.kernel.isStopped(p.slot)
   }
+  stops(p: Task): number {
+    return this.kernel.proc(p.home, P.Stops)
+  }
   /** Moving many bytes costs as much of a program's turn as many calls. */
   moves(bytes: number): void {
     this.credit -= 1 + bytes / BYTES_PER_CALL
