@@ -326,7 +326,9 @@ export class System {
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     const hasLanes = Boolean(options.host?.lanes?.length)
-    const areas = { workers: Math.max(limitOf(options), options.warm ?? FEWEST), hasLanes }
+    // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
+    const workers = limitOf(options)
+    const areas = { workers: Math.max(workers, options.warm ?? FEWEST), hasLanes }
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, core] = await loading(
       (load) =>
@@ -346,7 +348,8 @@ export class System {
       await unlessAborted(pageLock.held, signal)
       const bell = hasLanes ? { worker: LANES, words: new Int32Array(makeBell()) } : undefined
       const { own, brought } = await openFiles(memory, at, image, options, pageLock, bell)
-      const chosen = core ? { ...options, host: { ...options.host, core } } : options
+      const host = core ? { ...options.host, core } : options.host
+      const chosen = { ...options, workers, ...(host && { host }) }
       system = new System(memory, at, image, chosen, pageLock, own, brought, bell)
       for (const [program, { copies }] of rows.entries())
         if (copies) system.forkFiles.place(program, copies)

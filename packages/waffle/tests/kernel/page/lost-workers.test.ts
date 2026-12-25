@@ -103,29 +103,35 @@ test("the Worker that answers lanes is started again when the browser ends it", 
     numbers: [HOME, SECOND, LANES],
   })
 })
-test("a program's Worker with other locks than the page asks for a reload once, and then the page makes none", async () => {
-  const reloads: string[] = []
-  await boot({
-    host: { lanes: ["none"] },
-    onNeedsReload: ({ message }) => reloads.push(message),
-  })
-  const others = workers.length
-  const want = (wanted: number): void => {
-    const init = {
-      lane: makeLane(system.bell!.words.buffer as SharedArrayBuffer),
-      port: new MessageChannel().port2,
+test.each([
+  ["with other locks than the page", { otherLocks: true }, new OtherLocks()],
+  ["of another build", { otherBuild: true }, new OtherBuild("the Worker for one program")],
+])(
+  "a program's Worker %s asks for a reload once, and then the page makes none",
+  async (_what, said, news) => {
+    const reloads: string[] = []
+    await boot({
+      host: { lanes: ["none"] },
+      onNeedsReload: ({ message }) => reloads.push(message),
+    })
+    const others = workers.length
+    const want = (wanted: number): void => {
+      const init = {
+        lane: makeLane(system.bell!.words.buffer as SharedArrayBuffer),
+        port: new MessageChannel().port2,
+      }
+      workers[1]!.onmessage!({ data: { wanted, init } })
     }
-    workers[1]!.onmessage!({ data: { wanted, init } })
-  }
-  for (const wanted of [0, 1]) want(wanted)
-  for (const runner of workers.slice(others)) runner.onmessage!({ data: { otherLocks: true } })
-  await until(() => reloads.length > 0)
-  want(2)
-  await Bun.sleep(QUIET_MS)
-  expect(reloads).toEqual([new OtherLocks().message])
-  expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
-  expect(failures).toEqual([])
-})
+    for (const wanted of [0, 1]) want(wanted)
+    for (const runner of workers.slice(others)) runner.onmessage!({ data: said })
+    await until(() => reloads.length > 0)
+    want(2)
+    await Bun.sleep(QUIET_MS)
+    expect(reloads).toEqual([news.message])
+    expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
+    expect(failures).toEqual([])
+  },
+)
 test("a Worker of another build asks for a reload, and then the page starts none", async () => {
   const reloads: string[] = []
   await boot({ onNeedsReload: ({ message }) => reloads.push(message) })

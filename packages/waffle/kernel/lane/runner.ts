@@ -7,6 +7,7 @@ import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
 import { takePageClock } from "../worker/page-clock.ts"
 import { wantedBy } from "../abi/wanted.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { type Adapter, adapterOf, textOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
@@ -107,7 +108,9 @@ async function begin({ lockName, pageLock }: RunnerSetup): Promise<boolean> {
   return seesPage
 }
 onmessage = ({ data: setup }: MessageEvent<RunnerSetup>) => {
-  const { lane, port, spins } = setup
+  const { version, lane, port, spins } = setup
+  // It would take the words of its lane for others.
+  if (version !== TABLES_VERSION) return postMessage({ otherBuild: true } satisfies RunnerLives)
   const lives = begin(setup)
   takePageClock((question) => postMessage(question))
   const guest = new Guest()
