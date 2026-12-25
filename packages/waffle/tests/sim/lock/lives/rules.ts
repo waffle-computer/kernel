@@ -4,15 +4,18 @@ import { Happened, type Note, type Rules } from "../../threads.ts"
 import { NOBODY } from "../owners.ts"
 import { LockProperty } from "../properties.ts"
 import { LockRules } from "../rules.ts"
-import { Seen } from "../watch.ts"
-import { diskActor, type LivesPlan, N, PAGE } from "./plan.ts"
+import { MICROSECONDS, Seen } from "../watch.ts"
+import { diskActor, LAST_LOCK_MS, type LivesPlan, N, PAGE } from "./plan.ts"
 
 export const LivesProperty = {
   /** Only a Worker that the page ends is told to stop, and only that one stops. If it asks, it does nothing more. */
   STOPPED: "lives.stopped",
   /** Nothing is left of an ended Worker or a broken call: no note of a change, no mark, no names that readers wait for, no handle. */
   CLEARED: "lives.cleared",
-  /** The page gets the lock when it gives up the system, and from then on no Worker changes anything. */
+  /**
+   * The page gets the lock when it gives up the system, unless those who have it stand still for most of the time that it waits. From
+   * then on no Worker changes anything.
+   */
   GIVEN_UP: "lives.given-up",
   /** The kernel's own check of all its tables finds nothing. */
   TABLES: "lives.tables",
@@ -80,6 +83,8 @@ class Story {
   givesUp = false
   /** It has told every Worker to stop. */
   isGivenUp = false
+  /** For how long those who had the lock stood still while the page waited for it to give up the system. */
+  private stoodStill = 0
   /** Numbers of Workers that the page is ending, as in the lock. */
   private readonly ending = new Set<number>()
   private readonly ended = new Set<number>()
@@ -93,6 +98,13 @@ class Story {
   ) {
     this.lock = new LockRules(rules, PAGE)
   }
+  /**
+   * The page looks for the lock from time to time and only for so long, and nobody makes room for it. When others are stopped again
+   * and again just while they have the lock, they use up that time, and the page goes on without it.
+   */
+  get isPageKeptOut(): boolean {
+    return this.stoodStill > (LAST_LOCK_MS * MICROSECONDS) / 2
+  }
   add(note: Note): void {
     const { kind, a, b, d } = note
     if (kind === N.STOPPED) this.lock.leaves(note)
@@ -100,6 +112,8 @@ class Story {
     switch (kind) {
       case Happened.DIED:
         return void (this.inside === note.actor && this.half.add(note.actor))
+      case Happened.HELD:
+        return this.standStill(note)
       case Happened.CUT_OFF:
         return this.breakDown(note)
       case N.THROWS:
@@ -154,6 +168,10 @@ class Story {
       "somebody asked whether it has to stop, and tidied up although it has to",
       `actor ${actor} at step ${step}`,
     )
+  }
+  private standStill({ actor, a: microseconds }: Note): void {
+    const isWaitedFor = this.givesUp && !this.isGivenUp && this.lock.owners.holder === actor
+    if (isWaitedFor) this.stoodStill += microseconds
   }
   /** A call was cut off, or `a` is 1 and its Worker was ended. */
   private breakDown({ actor, a }: Note): void {
@@ -270,6 +288,8 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
   for (const note of notes) story.add(note)
   const { changes, givesUp, isGivenUp, told, untidy, lock } = story
   const [first, second] = pair
+  // The page has ended everybody wherever they were, and nobody looks at these tables again.
+  if (givesUp && !isGivenUp && story.isPageKeptOut) return
   if (givesUp)
     rules.always(
       LivesProperty.GIVEN_UP,
