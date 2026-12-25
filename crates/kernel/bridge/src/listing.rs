@@ -1,9 +1,9 @@
 //! `fd_readdir` and `path_readlink`.
-use crate::asks::{Starts, once_there};
 use crate::program::{Path, Span};
 use crate::registers;
+use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free_long};
+use crate::{Here, errno_of};
 use abi::layout::Errno;
 
 mod kernel {
@@ -51,8 +51,10 @@ fn list(fd: i32, to: u32, room: u32, mut cookie: i64, out: u32) -> Here<u32> {
     let mut left = Span::of(to, room)?;
     let out = Span::of(out, COUNT_BYTES)?;
     let mut done = 0;
+    let mut starts = Starts::at(fd);
     loop {
-        let listed = once_free_long(|| kernel::list(caller(), fd, cookie, room - done))?;
+        let listed =
+            starts.find(|fd, _| kernel::list(caller(), fd, cookie, room - done).result())?;
         let (next, bytes) = match listed {
             Ok(listed) => ((listed >> u32::BITS) as i64, listed as u32),
             // The program has the names before that.
@@ -92,9 +94,9 @@ pub extern "C" fn path_readlink(
 fn read_link(directory: i32, path: u32, bytes: u32, to: u32, room: u32, out: u32) -> Here<()> {
     turns(bytes);
     let path = Path::of(path, bytes)?;
-    let read = once_there(Starts::at(directory), || {
+    let read = Starts::at(directory).find(|directory, _| {
         path.send();
-        registers::readlink(directory, 0, path)
+        registers::readlink(directory, 0, path).result()
     })?;
     let count = match read {
         Ok(text) => text.min(room),

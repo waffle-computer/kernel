@@ -26,6 +26,8 @@ import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
 const encoder = new TextEncoder()
 /** The disk never gets this far. */
 const UNREACHED = 1_000_000
+/** The page would have noticed something by then. */
+const QUIET_MS = 30
 const PERSISTENT: RuntimeOptions = { filesystem: { storage: "opfs" } }
 
 test("the state goes from opening over ready to disposed", async () => {
@@ -99,6 +101,10 @@ test("a page can show that the disk is let go of for a while", async () => {
   setFileState(files.w, FileState.CLOSED)
   expect(await parked).toEqual({ status: "ready", lockGrantedAt, parked: true })
   const back = next()
+  setFileState(files.w, FileState.RETURNING)
+  // Nothing is to come, so there is nothing else to wait for.
+  await Bun.sleep(QUIET_MS)
+  expect(filesystem.state.parked).toBe(true)
   setFileState(files.w, FileState.OPEN)
   expect(await back).toEqual({ status: "ready", lockGrantedAt })
   await runtime.dispose()

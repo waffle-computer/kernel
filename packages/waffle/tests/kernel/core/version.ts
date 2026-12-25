@@ -83,10 +83,10 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   may_sleep: never,
   wait_for_lock: never,
   let_go: never,
-  goes_on_from: never,
   handles: (() => {}) as WebAssembly.ImportValue,
   broken_pipe: never,
   progress: never,
+  go_on_from: never,
 }
 
 /** A test may look at every pause, see `store-check.ts`. */

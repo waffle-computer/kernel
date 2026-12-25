@@ -14,7 +14,6 @@ import {
   Errno,
   Head,
   newStat,
-  NONE,
   P,
   type Question,
   ROOT_INO,
@@ -173,7 +172,7 @@ class Page {
   }
   /** A call has waited for the name, and is going to be made again with this answer. */
   isTold(f: Findings, errno: number): void {
-    const again = (): number => Number(this.calls.ask!(this.caller, NONE, NONE) >> 32n)
+    const again = (): number => Number(this.calls.ask!(this.caller) >> 32n)
     this.act = () => {}
     f.equal("stat", this.program.stat(PATH), undefined)
     f.equal("without an answer", again(), Answer.NOT_YET)

@@ -1,17 +1,14 @@
 //! The open file of a call that needs several steps. Another thread of the process may close the descriptor between two of them,
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
 //! the same two words for it, and the end of a thread lets go of both.
-use crate::calls::{Caller, begin};
+use crate::calls::{AT_CWD, Caller, begin};
 use crate::ends::{can_drop, drop_use};
 use crate::locks;
-use abi::layout::kernel::NONE;
 use abi::layout::step;
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
-use ground::lock::{self, Locked, Outside};
+use ground::lock::{self, Locked};
 use ground::tables::files::Descriptor;
-use ground::tables::processes::Process;
-use ground::word::{OrZero, Word};
 
 /// Which try or step of a call this is, in the bits of `layout::step`.
 #[derive(Clone, Copy)]
@@ -78,76 +75,40 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
     }
 }
 
-/// Where the thread keeps the directory in which a path begins, or the second path of the call. An `open` has one path and keeps in
-/// the other word what it opens.
-#[inline(always)]
-fn start_of(thread: &Process, is_second: bool) -> &Word<OrZero<FileId>> {
-    if is_second {
-        thread.uses()
-    } else {
-        thread.uses_too()
-    }
-}
-/// The directory in which a path of this call has begun, when it has waited since then. The thread that has left it meanwhile may
-/// have ended too, so this doesn't ask whether there is another one.
-#[inline(always)]
-pub fn start(me: Caller, is_second: bool) -> Option<FileId> {
-    start_of(me.thread, is_second).get()
-}
-/// The call is going to wait and begins once more after that, in the same directories. Until now it has changed nothing, so it is
-/// as if it began here. Without another thread nobody leaves them meanwhile.
-#[inline(always)]
-pub fn keep_starts(
-    outside: &mut Outside,
-    me: Caller,
-    first: i32,
-    second: i32,
-) -> Result<(), Refusal> {
-    if !me.has_threads() {
-        return Ok(());
-    }
-    lock::with(outside, me.worker, |locked| {
-        keep_start(locked, me, start_of(me.thread, false), first);
-        keep_start(locked, me, start_of(me.thread, true), second);
-        Ok(())
-    })
-}
-#[inline(always)]
-fn keep_start(locked: Locked, me: Caller, kept: &Word<OrZero<FileId>>, directory: i32) {
-    if kept.is(None)
-        && let Some(file) = me.directory(directory)
-    {
-        locked.set(kept, Some(file));
-        locked.add(file.row().refs(), 1);
-    }
-}
-/// The call needs them no longer. `second` is where its second path begins, or `NONE`. `NOT_HERE` as in [`let_go`].
+/// A call with paths has found that it has to wait for the disk or the page, and has changed nothing yet. The thread keeps the directories where
+/// its two paths start, or the one, from now until `let_go`: it finds them at `start::KEPT` and `start::KEPT_TOO` when it is made
+/// again. Meanwhile another thread may go to another directory, or put another file at a descriptor. Without other threads nothing
+/// is kept, and the answer is 0.
 #[unsafe(no_mangle)]
-pub extern "C" fn leave_starts(caller: u32, second: i32) -> Answer {
+pub extern "C" fn keep_starts(caller: u32, from: i32, to: i32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let first = start_of(me.thread, false);
-    let other = (second != NONE).then_some(start_of(me.thread, true));
-    if first.is(None) && other.is_none_or(|other| other.is(None)) {
+    if !me.has_threads() {
         return Answer::DONE;
     }
     lock::with(&mut outside, me.worker, |locked| {
-        let kept = [Some(first), other];
-        let is_possible = kept
-            .iter()
-            .flatten()
-            .all(|word| can_drop(locked.quiet(), word.get()));
-        if !is_possible {
-            return Err(Refusal::NotHere);
+        for (word, start) in [(me.thread.uses(), from), (me.thread.uses_too(), to)] {
+            // The numbers below that are no program's.
+            let file = me.directory(start).filter(|_| start >= AT_CWD);
+            if let Some(file) = file.filter(|_| word.is(None)) {
+                locked.set(word, Some(file));
+                locked.add_hot(file.row().refs(), 1);
+            }
         }
-        for word in kept.into_iter().flatten() {
-            drop_use(locked, me.thread, word);
-        }
-        Ok(())
+        Ok::<_, Refusal>(true)
     })
     .into()
 }
+/// An `open` has something to keep for the rest of its call. Steps look for that in the first place, so what the call has kept there
+/// until now goes to the second.
+#[inline(always)]
+pub fn make_way(locked: Locked, me: Caller) {
+    if let Some(start) = me.thread.uses().get() {
+        locked.set(me.thread.uses(), None);
+        locked.set(me.thread.uses_too(), Some(start));
+    }
+}
 
-/// The call is over. Rust keeps one file for a call, and one that TypeScript makes may have a second. `NOT_HERE` when nobody else has
+/// The call is over. It keeps up to two files. `NOT_HERE` when nobody else has
 /// one of them any more and its end is for TypeScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {

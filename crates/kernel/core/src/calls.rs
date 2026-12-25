@@ -1,14 +1,12 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
 use crate::files::{self, Wanted};
-use crate::held;
 use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
-pub use abi::AT_CWD;
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
-use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small};
+use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, Node, Owner, Slot, WorkerId};
@@ -17,6 +15,8 @@ use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
+
+pub use abi::start::AT_CWD;
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]
@@ -103,12 +103,15 @@ impl Caller {
     pub fn works_in(self, _: Quiet) -> Result<Node, Refusal> {
         node_of(self.directory(AT_CWD).ok_or(Errno::EBADF)?)
     }
+    /// The open file at one of the numbers that say where a path starts.
     #[inline(always)]
     pub fn directory(self, directory: i32) -> Option<FileId> {
-        if directory == AT_CWD {
-            return self.process.cwd().get();
+        match directory {
+            AT_CWD => self.process.cwd().get(),
+            start::KEPT => self.thread.uses().get(),
+            start::KEPT_TOO => self.thread.uses_too().get(),
+            fd => self.descriptor(fd).map(Descriptor::file),
         }
-        self.descriptor(directory).map(Descriptor::file)
     }
 }
 /// The file of the store or of `/proc` that is open there.
@@ -301,9 +304,7 @@ impl Given {
         {
             return Ok(directory);
         }
-        let kept = held::start(me, self.is_aside);
-        let start = kept.or_else(|| me.directory(self.directory));
-        node_of(start.ok_or(Errno::EBADF)?)
+        node_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
     }
 }
 

@@ -2,7 +2,7 @@
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{errno_of, once_free, with_path};
-use abi::AT_CWD;
+use abi::start::AT_CWD;
 
 mod kernel {
     use abi::Answer;
@@ -27,7 +27,9 @@ mod slow {
 #[unsafe(export_name = "runtime_fs.chdir")]
 pub extern "C" fn chdir(path: u32, bytes: u32) -> Done {
     const CALL: Call = Call::GoTo;
-    match with_path(AT_CWD, path, bytes, |path| registers::chdir(0, 0, path)) {
+    match with_path(AT_CWD, path, bytes, |from, path| {
+        registers::chdir(from, 0, path)
+    }) {
         Some(gone) => finish(CALL, bytes, errno_of(gone)),
         None => elsewhere(CALL, path, bytes, || slow::chdir(path, bytes)),
     }

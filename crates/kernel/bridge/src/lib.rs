@@ -34,6 +34,7 @@ mod registers;
 mod saves;
 mod signals;
 mod sleeps;
+mod starts;
 mod streams;
 mod threads;
 mod turns;
@@ -41,6 +42,7 @@ mod waits;
 
 use abi::{Answer, Failure, LongAnswer, RefusalOf};
 use program::Path;
+use starts::Starts;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -67,7 +69,7 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         match call() {
             Ok(value) => return Some(Ok(value)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
-            // Only calls with a path hear of the page, and they have `asks::once_there`.
+            // Only calls with a path hear of the page, and they have `Starts`.
             Err(RefusalOf::NotHere | RefusalOf::FromPage) => return None,
             Err(RefusalOf::Busy) => host::wait_for_lock(),
             Err(RefusalOf::Needs) => {
@@ -79,14 +81,19 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         }
     }
 }
-/// A call with one path, which begins in `directory`.
+/// A call with one path, which starts at `directory` when it is relative.
 #[inline(always)]
-fn with_path(directory: i32, path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
+fn with_path(
+    directory: i32,
+    path: u32,
+    bytes: u32,
+    call: impl Fn(i32, Path) -> Answer,
+) -> Here<u32> {
     turns::turns(bytes);
     let path = Path::of(path, bytes)?;
-    asks::once_there(asks::Starts::at(directory), || {
+    Starts::at(directory).find(|directory, _| {
         path.send();
-        call(path)
+        call(directory, path).result()
     })
 }
 /// The errno of a call that has nothing else to tell, as Preview 1 returns it.

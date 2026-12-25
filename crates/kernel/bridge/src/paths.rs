@@ -1,8 +1,9 @@
 //! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
-use crate::asks::{Starts, once_there};
+use crate::attributes::told;
 use crate::fifos;
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
+use crate::starts::Starts;
 use crate::turns::{Call, Done, elsewhere, finish, turns};
 use crate::{Here, errno_of};
 use abi::layout::{Errno, FileType, access, open, open_how, stat_has, store, wire};
@@ -62,7 +63,12 @@ pub extern "C" fn path_filestat_ext(
 ) -> Done {
     turns(bytes);
     let told = if size == STAT_BYTES {
-        stat(directory, flags, path, bytes, out)
+        Path::of(path, bytes).and_then(|path| {
+            told::<STAT_BYTES>(directory, out, |directory| {
+                path.send();
+                registers::stat(directory, flags & wire::FOLLOW, path)
+            })
+        })
     } else {
         None
     };
@@ -72,19 +78,6 @@ pub extern "C" fn path_filestat_ext(
             slow::path_filestat_ext(directory, flags, path, bytes, out, size)
         }),
     }
-}
-#[inline(always)]
-fn stat(directory: i32, flags: i32, path: u32, bytes: u32, out: u32) -> Here<u32> {
-    let out = Span::of(out, STAT_BYTES)?;
-    let path = Path::of(path, bytes)?;
-    once_there(Starts::at(directory), || {
-        path.send();
-        let (answer, found) = registers::stat(directory, flags & wire::FOLLOW, path);
-        if answer.result().is_ok() {
-            tell::<STAT_BYTES>(out, &found);
-        }
-        answer
-    })
 }
 /// The first `BYTES` bytes of the fields of `filestat_ext`. Preview 1 has the first 64.
 #[inline(always)]
@@ -170,16 +163,20 @@ impl Wanted {
             return makes_directory(self.flags).then_some(Err(Errno::EINVAL.into()));
         };
         let how = self.how();
-        let opened = loop {
-            let opened = once_there(Starts::at(self.directory), || {
+        let mut starts = Starts::at(self.directory);
+        loop {
+            let opened = starts.find(|directory, _| {
                 path.send();
-                registers::open(self.directory, self.flags, how, self.mode, path)
+                registers::open(directory, self.flags, how, self.mode, path).result()
             })?;
-            if let Some(whole) = fifos::whole(opened) {
-                break whole;
+            let whole = match opened {
+                Ok(opened) => fifos::whole(opened),
+                Err(failure) => return Some(Err(failure)),
+            };
+            if let Some(opened) = whole {
+                return Some(opened.map(|fd| out.put_word::<0>(fd)));
             }
-        };
-        Some(opened.map(|fd| out.put_word::<0>(fd)))
+        }
     }
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_open")]

@@ -16,17 +16,11 @@ mod kernel {
     }
 }
 
-/// The descriptor that the program gets, once nothing is left to do. `None` when the file has to be opened once more, because a
-/// handler ran while this waited.
-///
-/// It is called in a loop and doesn't get the `open` itself, which would be too large to come into the loop, and need a stack.
+/// The descriptor that the program gets, now that the kernel has `opened` something. `None` when a handler ran while this waited, and
+/// then the call opens it once more.
 #[inline(always)]
-pub fn whole(opened: Result<u32, Failure>) -> Option<Result<u32, Failure>> {
-    let opened = match opened {
-        Ok(opened) => Opened::from_small(opened),
-        Err(failure) => return Some(Err(failure)),
-    };
-    let closes_with_exec = match opened {
+pub fn whole(opened: u32) -> Option<Result<u32, Failure>> {
+    let closes_with_exec = match Opened::from_small(opened) {
         Opened::At(fd) => return Some(Ok(fd)),
         Opened::TooLong(fd) => {
             positions::empty(fd as i32);

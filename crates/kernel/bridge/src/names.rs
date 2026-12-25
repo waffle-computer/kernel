@@ -1,7 +1,7 @@
 //! Calls that change names: `mkdir`, `mkfifo`, `symlink`, `link`, `rename`, `unlink` and `rmdir`.
-use crate::asks::{Starts, once_there};
 use crate::program::{Path, Span};
 use crate::registers;
+use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, host, with_path};
 use abi::layout::{Errno, wire};
@@ -68,20 +68,20 @@ mod slow {
 /// A call with two, or with a path and a text.
 #[inline(always)]
 fn with_both(
-    starts: Starts,
+    mut starts: Starts,
     path: u32,
     bytes: u32,
     other: u32,
     other_bytes: u32,
-    call: impl Fn(Path, Path) -> Answer,
+    call: impl Fn(i32, Path, i32, Path) -> Answer,
 ) -> Here<u32> {
     turns(bytes.saturating_add(other_bytes));
     let path = Path::of(path, bytes)?;
     let other = Path::of(other, other_bytes)?;
-    once_there(starts, || {
+    starts.find(|from, to| {
         path.send();
         other.send_second();
-        call(path, other)
+        call(from, path, to, other).result()
     })
 }
 /// Frees what the change has left. It is over by then, whatever happens here.
@@ -111,7 +111,7 @@ const PRIVATE: i32 = 0o700;
 #[unsafe(export_name = "wasi_snapshot_preview1.path_create_directory")]
 pub extern "C" fn path_create_directory(directory: i32, path: u32, bytes: u32) -> Done {
     const CALL: Call = Call::MakeDirectoryPrivately;
-    match with_path(directory, path, bytes, |path| {
+    match with_path(directory, path, bytes, |directory, path| {
         registers::mknod(directory, PRIVATE, path)
     }) {
         Some(made) => finish(CALL, bytes, errno_of(made)),
@@ -129,7 +129,7 @@ pub extern "C" fn path_create_directory_mode(
 ) -> Done {
     const CALL: Call = Call::MakeDirectory;
     let mode_only = mode & !(MAKE_FIFO as i32);
-    match with_path(directory, path, bytes, |path| {
+    match with_path(directory, path, bytes, |directory, path| {
         registers::mknod(directory, mode_only, path)
     }) {
         Some(made) => finish(CALL, bytes, errno_of(made)),
@@ -141,7 +141,7 @@ pub extern "C" fn path_create_directory_mode(
 #[unsafe(export_name = "runtime_fs.path_mkfifo")]
 pub extern "C" fn path_mkfifo(directory: i32, path: u32, bytes: u32, mode: i32) -> Done {
     const CALL: Call = Call::MakeFifo;
-    match with_path(directory, path, bytes, |path| {
+    match with_path(directory, path, bytes, |directory, path| {
         registers::mknod(directory, mode | MAKE_FIFO as i32, path)
     }) {
         Some(made) => finish(CALL, bytes, errno_of(made)),
@@ -162,13 +162,14 @@ pub extern "C" fn path_symlink(
         turns(0);
         return finish(Call::Symlink, 0, Errno::EFAULT as i32);
     }
+    let starts = Starts::at(directory);
     let made = with_both(
-        Starts::at(directory),
+        starts,
         path,
         bytes,
         text,
         text_bytes,
-        |path, text| registers::symlink(directory, path, 0, text),
+        |directory, path, _, text| registers::symlink(directory, path, 0, text),
     );
     match made {
         Some(made) => finish(Call::Symlink, bytes + text_bytes, errno_of(made)),
@@ -187,13 +188,14 @@ pub extern "C" fn path_link(
     other: u32,
     other_bytes: u32,
 ) -> Done {
+    let starts = Starts::of_two(from, to);
     let linked = with_both(
-        Starts::both(from, to),
+        starts,
         path,
         bytes,
         other,
         other_bytes,
-        |path, other| registers::link(flags & wire::FOLLOW, from, path, to, other),
+        |from, path, to, other| registers::link(flags & wire::FOLLOW, from, path, to, other),
     );
     match linked {
         Some(linked) => finish(Call::Link, bytes + other_bytes, errno_of(linked)),
@@ -211,14 +213,8 @@ pub extern "C" fn path_rename(
     other: u32,
     other_bytes: u32,
 ) -> Done {
-    let moved = with_both(
-        Starts::both(from, to),
-        path,
-        bytes,
-        other,
-        other_bytes,
-        |path, other| registers::rename(from, path, to, other),
-    );
+    let starts = Starts::of_two(from, to);
+    let moved = with_both(starts, path, bytes, other, other_bytes, registers::rename);
     match and_reap(moved) {
         Some(moved) => finish(Call::Rename, bytes + other_bytes, errno_of(moved)),
         None => elsewhere(Call::Rename, path, bytes, || {
@@ -228,7 +224,7 @@ pub extern "C" fn path_rename(
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_unlink_file")]
 pub extern "C" fn path_unlink_file(directory: i32, path: u32, bytes: u32) -> Done {
-    let removed = with_path(directory, path, bytes, |path| {
+    let removed = with_path(directory, path, bytes, |directory, path| {
         registers::remove(directory, 0, path)
     });
     match and_reap(removed) {
@@ -240,7 +236,7 @@ pub extern "C" fn path_unlink_file(directory: i32, path: u32, bytes: u32) -> Don
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_remove_directory")]
 pub extern "C" fn path_remove_directory(directory: i32, path: u32, bytes: u32) -> Done {
-    let removed = with_path(directory, path, bytes, |path| {
+    let removed = with_path(directory, path, bytes, |directory, path| {
         registers::remove(directory, 1, path)
     });
     match and_reap(removed) {

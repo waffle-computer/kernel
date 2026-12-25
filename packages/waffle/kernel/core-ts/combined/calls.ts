@@ -209,6 +209,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
   deliverable(p: Task): boolean {
     return !host.calling && this.kernel.deliverable(p.slot)
   }
+  isStopped(p: Task): boolean {
+    return this.kernel.isStopped(p.slot)
+  }
   /** Moving many bytes costs as much of a program's turn as many calls. */
   moves(bytes: number): void {
     this.credit -= 1 + bytes / BYTES_PER_CALL
@@ -437,12 +440,11 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const file = this.kernel.proc(p.slot, P.Uses) - 1
     if (file >= 0) p.uses.push({ fd, file })
   }
-  /** The same for one with paths, which has kept the directories where they begin: each is a descriptor or `AT_CWD`. */
-  goOnFrom(p: Task, first: number, second: number): void {
-    for (const [fd, use] of [[first, P.UsesToo], [second, P.Uses]] as const) {
-      const file = this.kernel.proc(p.slot, use) - 1
-      if (file >= 0) p.uses.push({ fd, file })
-    }
+  /** The same for a call with paths, which keeps the directories where they start. */
+  goOnFrom(p: Task, from: number, to: number): void {
+    this.goOnWith(p, from)
+    const file = this.kernel.proc(p.slot, P.UsesToo) - 1
+    if (file >= 0) p.uses.push({ fd: to, file })
   }
   /** What an import answers. Unless it has to wait, its open files are not used any more. */
   letGo<Result>(p: Task, result: Result): Result {
@@ -1124,7 +1126,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
       case SignalMode.CRITICAL_EXIT_DISPATCH:
         return this.endCritical(p)
       case SignalMode.DEFAULT:
-        return fromTables(kernel.claimSignal(p.slot))
+        return fromTables(this.take(p))
     }
     return -EINVAL
   }
@@ -1186,9 +1188,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
   isAskedToEnd(p: Task): boolean {
     return this.kernel.isDue(p.slot, ENDING)
   }
-  claim(p: Task, out: SignalInfo): number {
+  private take(p: Task): number {
     const signal = this.kernel.claimSignal(p.slot)
     this.handles(p, signal)
+    return signal
+  }
+  claim(p: Task, out: SignalInfo): number {
+    const signal = this.take(p)
     this.describeSignal(p, signal, out)
     return fromTables(signal)
   }

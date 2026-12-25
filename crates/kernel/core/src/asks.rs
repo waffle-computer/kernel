@@ -5,7 +5,6 @@
 //! The question and its answer are in a row that each thread has for that. JavaScript writes the question, because a signal handler
 //! can ask something too while the call that it interrupted still waits, and only JavaScript knows when handlers begin and end.
 use crate::calls::begin;
-use crate::held::keep_starts;
 use crate::waits::wait_alone;
 use abi::layout::{Errno, store};
 use abi::{Numbered, Refusal, Reply, Stop};
@@ -61,15 +60,11 @@ fn identity(row: &Inode) -> i32 {
 }
 
 /// After the answer `FROM_PAGE` this asks for the name that was missing. Then the call waits for what this answers, and is made
-/// again whatever wakes it. It is made again at once when there is an answer already. `first` and `second` are where its paths
-/// begin, or `NONE`.
+/// again whatever wakes it. It is made again at once when there is an answer already.
 #[unsafe(no_mangle)]
-pub extern "C" fn ask(caller: u32, first: i32, second: i32) -> Reply {
-    let (me, mut outside) = begin(caller);
+pub extern "C" fn ask(caller: u32) -> Reply {
+    let (me, outside) = begin(caller);
     let area = me.area();
-    if let Err(refusal) = keep_starts(&mut outside, me, first, second) {
-        return Err::<u32, _>(Stop::from(refusal)).into();
-    }
     // Before the question, because an answer that comes after this moves the wake word. Then the wait is over at once.
     let seen = wait_alone(me.slot);
     let has_to_wait = host::ask(&outside, me.slot, area.wanted());
