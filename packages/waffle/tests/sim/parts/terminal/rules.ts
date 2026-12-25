@@ -2,7 +2,9 @@
  * What happened at the terminal, by its own row. The simulator sees each change of it, and at which position it puts or takes
  * bytes. From that follows which bytes the page and the reader have to get.
  */
+import { IS_RETIRED } from "../../../kernel/core.ts"
 import { NOBODY } from "../../lock/owners.ts"
+import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
@@ -95,15 +97,17 @@ class Story {
     this.output.begins()
   }
   private happens(note: Note): void {
-    const { actor, kind, a, step } = note
+    const { actor, kind, a, b, step } = note
     switch (kind) {
       case N.WROTE:
         return this.output.answers(actor - FIRST_PROGRAM, a, step)
       case N.LEAVES:
-      case Happened.DIED:
         return this.output.passesOn(actor - FIRST_PROGRAM)
-      case N.ENDS:
-        return this.passesOn(a)
+      case Happened.DIED:
+        return this.passesOn(actor - FIRST_PROGRAM)
+      case Seen.MARK:
+        // The page has ended its process, although the Worker may still run for a while.
+        return b === IS_RETIRED ? this.passesOn(a - 1) : undefined
       case N.BURIED:
         return this.parts.buried(actorFor(a))
       case N.GOT:
