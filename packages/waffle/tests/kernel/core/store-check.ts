@@ -102,10 +102,9 @@ const FILLS: Reasons = {
   "loads::put_question": "the question for the disk Worker, which is the thread's own",
   "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
   "inodes::take": "a time that nobody may get again, even if the change is undone",
-  "held_pages::add": "the row of a page that no file has, or the word in one that nobody looks at",
+  "held_pages::add": "the row of a page that no file has",
   "held_pages::take_again": "which file had a page that no file has now",
   "held_pages::give_to": "the place in a file of a page that no file names yet",
-  "held_pages::end": "the word that leads on from a page, which nobody looks at before",
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {

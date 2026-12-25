@@ -855,6 +855,8 @@ export class SharedStore implements Store {
       const r = this.at.pageTable + page * P.WORDS
       this.set(first, this.w[r + P.AGAIN]!)
       this.set(r + P.STATE, this.w[r + P.STATE]! & ~PageState.HELD)
+      // A write that was taken back may have left the name of its file, which never counted this page.
+      this.set(r + P.INODE, 0)
       this.freePage(page)
     }
     const hasMore = this.w[first] !== 0
