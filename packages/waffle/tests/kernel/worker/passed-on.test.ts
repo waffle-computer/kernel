@@ -136,7 +136,7 @@ testReleased("the memories of all Workers count", async () => {
   expect(await memories(host, "seq 1; wc /dev/null")).toEqual({ made: 1, passedOn: 1 })
   expect(await afterwards(host)).toEqual({ ahead: 1, held: 7 })
 })
-test("there are none for programs that make their memories themselves", () => {
+test("they are made once a program has asked for one, and not again when somebody needs the room", () => {
   const asked: number[] = []
   const empty = (maximum: number) => {
     asked.push(maximum)
@@ -154,4 +154,11 @@ test("there are none for programs that make their memories themselves", () => {
   expect(asked).toEqual([64, 64])
   expect(takeFor(undefined)).toBeUndefined()
   expect(takeFor({ initial: 2, maximum: 64 })).toBeInstanceOf(WebAssembly.Memory)
+  // Somebody has no room.
+  slots.makeRoom()
+  slots.tidy()
+  expect(asked).toEqual([64, 64])
+  expect(takeFor({ initial: 2, maximum: 64 })).toBeUndefined()
+  slots.tidy()
+  expect(asked).toEqual([64, 64, 64, 64])
 })

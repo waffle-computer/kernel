@@ -135,7 +135,9 @@ export class Slots {
       this.counts.ahead++
     }
   }
+  /** There are none until the next new program, or somebody without room would have them made and dropped again and again. */
   private dropEmpty(): void {
+    this.asked = undefined
     this.dead += this.empty.length
     while (this.empty.pop()) this.budget.gone(1)
   }
