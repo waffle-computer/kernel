@@ -5,6 +5,7 @@
  * `group-in-front-changed-without-the-lock` is too: a change in Rust can't give the lock back and take it again. In its place the page
  * changes that word, which has no lock.
  */
+import { ThreadProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"
 import { PartProperty } from "../parts/rules.ts"
 import { TerminalProperty } from "../parts/terminal/properties.ts"
@@ -19,6 +20,7 @@ const {
   SESSIONS,
   SETTINGS_CALLS,
   SLAVE,
+  TERMINAL_CALLS,
   TERMINAL_PAGE,
   TERMINALS,
 } = Crate
@@ -215,6 +217,14 @@ const ofTheRow = [
     NOTES,
     "    for terminal in TerminalId::first(TerminalId::MOST) {\n        if terminal.row().is_used().get() {\n            terminal.note(locked);\n        }\n    }\n",
     "",
+  ),
+  // Also when nothing in it is for TypeScript.
+  fault(
+    "call-with-typed-keys-left-to-typescript",
+    ThreadProperty.NO_ERROR,
+    TERMINAL_CALLS,
+    "    if sends && !can_all_end(locked.quiet()) {\n        return Err(Refusal::NotHere);\n    }\n",
+    "    if sends {\n        return Err(Refusal::NotHere);\n    }\n",
   ),
   fault(
     "nobody-looks-for-notes-after-the-lock",

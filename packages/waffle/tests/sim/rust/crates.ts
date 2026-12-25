@@ -27,5 +27,6 @@ export const Crate = {
   SESSIONS: join(CRATES, "core/src/terminals/sessions.rs"),
   SETTINGS_CALLS: join(CRATES, "core/src/terminals/settings.rs"),
   SLAVE: join(CRATES, "core/src/terminals/slave.rs"),
+  TERMINAL_CALLS: join(CRATES, "core/src/terminals/mod.rs"),
   TERMINAL_PAGE: join(CRATES, "core/src/terminals/page.rs"),
 } as const

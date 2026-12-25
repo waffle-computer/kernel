@@ -45,24 +45,29 @@ const isLeft = (answer: unknown): boolean =>
   typeof answer === "bigint"
     ? FOR_TYPESCRIPT.has(answerOf(answer)) || FOR_TYPESCRIPT.has(Number(answer))
     : FOR_TYPESCRIPT.has(answer)
-/** What the module offers. Every way to it goes through these. */
-const watched = (offered: WebAssembly.Exports): WebAssembly.Exports =>
+/**
+ * What the module offers. Every way to it goes through these. When the page ends a program, its Worker may still run for a while, and
+ * has no open files any more. In the system the call in TypeScript then says that it has to stop, and here `heed` does.
+ */
+const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Exports =>
   Object.fromEntries(
     Object.entries(offered).map(([name, value]) => {
       if (typeof value !== "function" || MAY_ANSWER_SO.has(name)) return [name, value]
       const call: Call = value as Call
       const watchedCall: Call = (...given) => {
         const answer = call(...given)
-        return isLeft(answer) ? leave(name) : answer
+        if (!isLeft(answer)) return answer
+        heed()
+        return leave(name)
       }
       return [name, watchedCall]
     }),
   )
 class OnlyRust extends RustCore {
   declare readonly kernel: WebAssembly.Exports
-  constructor(modules: CoreModules, around: Around, sim: Imports) {
+  constructor(modules: CoreModules, around: Around, sim: Imports, heed: () => void) {
     super(modules, around, sim)
-    this.kernel = watched(this.kernel)
+    this.kernel = watched(this.kernel, heed)
   }
   /** Its answer is in the tables, and not what the module gives back. */
   override wait(...given: Parameters<RustCore["wait"]>): Waited {
@@ -75,12 +80,13 @@ function modulesWith(kernel: WebAssembly.Module, tables: WebAssembly.Memory): Co
 }
 function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
   const { module, sim } = wasm.codes.core!
-  return new OnlyRust(modulesWith(module, wasm.memory), kernel, { sim, at: told(wasm, kernel) })
+  const imports = { sim, at: told(wasm, kernel) }
+  return new OnlyRust(modulesWith(module, wasm.memory), kernel, imports, () => kernel.heed())
 }
-/** For whoever has the tables alone. */
+/** For whoever has the tables alone. Nobody is told to stop then. */
 export function coreAlone(around: Around, { memory, modules }: WasmAlone): RustCore {
   const at = told({ memory, numbers: NO_FAULT }, around)
-  return new OnlyRust(modulesWith(modules.core!, memory), around, { at })
+  return new OnlyRust(modulesWith(modules.core!, memory), around, { at }, () => {})
 }
 /** As a Worker for programs has it. */
 export function useRust(kernel: Kernel, wasm: WasmContext): void {
