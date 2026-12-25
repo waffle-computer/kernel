@@ -88,10 +88,12 @@ static long do_map(char **a) {
   munmap(map, length);
   return shown((ssize_t)length);
 }
+/* 1 when it can be read, plus 2 when it can be written. */
 static long do_poll(char **a) {
   (void)a;
   struct pollfd asked = {.fd = fd, .events = POLLIN | POLLOUT};
-  return poll(&asked, 1, 0) < 0 ? -1 : asked.revents;
+  if (poll(&asked, 1, 0) < 0) return -1;
+  return ((asked.revents & POLLIN) != 0) + 2 * ((asked.revents & POLLOUT) != 0);
 }
 /* Whether `epoll` can tell of it. */
 static long do_epoll(char **a) {

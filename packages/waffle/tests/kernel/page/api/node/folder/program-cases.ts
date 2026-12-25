@@ -54,7 +54,7 @@ const CASES: readonly FolderCase[] = [
       "seek: Invalid argument",
       "seek: 5",
       "map: inside",
-      "poll: 5",
+      "poll: 3",
       `write: ${NOT_OPEN}`,
       `pwrite: ${NOT_OPEN}`,
       "fsync: 0",
