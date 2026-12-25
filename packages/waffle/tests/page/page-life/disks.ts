@@ -20,6 +20,10 @@ export const Room = {
   /** It refuses one more write, and takes the others. */
   AFTER_ONE_MORE: 1,
   FREE: 2,
+  /** Its next write waits for the page before it is refused. */
+  HOLDS_THE_NEXT: 3,
+  /** That write waits now. */
+  HOLDS: 4,
 } as const
 /** A word that the page and the disk Worker share. */
 export const noRoom = (): Int32Array =>
@@ -33,6 +37,8 @@ export function fullForNow(room: Int32Array): Worker {
       isFull ||= isMarked(from)
       if (!isFull || Atomics.load(self.room, 0) === ${Room.FREE}) return write.call(this, from, options)
       Atomics.compareExchange(self.room, 0, ${Room.AFTER_ONE_MORE}, ${Room.FREE})
+      if (Atomics.compareExchange(self.room, 0, ${Room.HOLDS_THE_NEXT}, ${Room.HOLDS}) === ${Room.HOLDS_THE_NEXT})
+        Atomics.wait(self.room, 0, ${Room.HOLDS})
       throw new DOMException("full", "QuotaExceededError")
     }`,
     `

@@ -1,7 +1,9 @@
 /** What a runtime saves at its end when the disk is slow or fails for a moment. Expected is what `docs/storage.md` says of `dispose()`. */
+import { installPrograms } from "../../../kernel/page/api/catalog.ts"
 import { createRuntime, runtimeAvailability } from "../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../runtime.ts"
-import { type PageCase, sleep } from "../../kernel/page/api/case.ts"
+import { type PageCase, sleep, textOf } from "../../kernel/page/api/case.ts"
+import { prepared } from "../../kernel/page/api/catalog/cases.ts"
 import { codeOf, sh } from "../../kernel/page/api/life/in-page.ts"
 import {
   encoder,
@@ -62,6 +64,31 @@ export const endCases: readonly PageCase[] = [
     "save-short",
     { shutdownTimeoutMs: SHORT_MS },
   ),
+  {
+    name: "a try that is under way when the end begins, and is refused, is not the last one",
+    right: ["ENOSPC", true, undefined, `${MARK}\n`, {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const said: unknown[] = []
+      const room = noRoom()
+      const left = await leftBy(async () => {
+        const options = { workers: { disk: () => fullForNow(room) } }
+        const runtime = createRuntime(inVolume("save-trying", options))
+        await sh(runtime, "sync")
+        await runtime.filesystem.writeFile(NEW, encoder.encode(`${MARK}\n`))
+        said.push(await codeOf(runtime.filesystem.sync()))
+        Atomics.store(room, 0, Room.HOLDS_THE_NEXT)
+        // The kernel tries again by itself after a second.
+        said.push(await until(() => Atomics.load(room, 0) === Room.HOLDS))
+        const ending = codeOf(runtime.dispose())
+        await sleep(SETTLE_MS)
+        Atomics.store(room, 0, Room.FREE)
+        Atomics.notify(room, 0)
+        said.push(await ending, await saved("save-trying", `cat ${NEW}`))
+      })
+      return said.concat(left)
+    },
+  },
   {
     name: "a disk that needs longer than the limit in all, but not for one call, saves everything",
     right: [true, undefined, `${FILES}\n`, {}],
@@ -143,6 +170,22 @@ export const endCases: readonly PageCase[] = [
         const runtime = createRuntime(inVolume("no-worker", { workers: { program } }))
         said.push(await codeOf(runtime.filesystem.ready()), await codeOf(runtime.dispose()))
         said.push(await withRuntime({}, (next) => sh(next, "echo hi")))
+      })
+      return said.concat(left)
+    },
+  },
+  {
+    name: "a program with threads that has just ended holds up no end, and leaves nothing",
+    right: ["4000\n", undefined, "free", {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const said: unknown[] = []
+      const left = await leftBy(async () => {
+        const runtime = createRuntime()
+        await installPrograms(runtime, [await prepared("counting-threads")])
+        const { stdout } = await runtime.run("/usr/bin/counting-threads")
+        const ending = codeOf(runtime.dispose())
+        said.push(textOf(stdout.bytes), await ending, runtimeAvailability().state)
       })
       return said.concat(left)
     },
