@@ -16,10 +16,9 @@ export interface TabKind {
 }
 /** The browser's lock of the workspace's volume. */
 const LOCK = `volume:${WORKSPACE}`
+/** A disk Worker has one whose name begins so for as long as it has the volume. */
+const TURN = "turn:"
 export const holderIn = (locks: FakeLocks): string | undefined => locks.holder(LOCK)
-
-/** A page that has time gives the lock back long before this. */
-const HELD_UP_MS = 300
 
 const isQueued = ({ actor, locks }: Pick<Worker, "actor" | "locks">): boolean =>
   locks.queued(LOCK).includes(actor.name)
@@ -63,6 +62,8 @@ export class Tab {
   runtimeClears = 0
   /** Since its last start. */
   wasHidden = false
+  /** The same for a page that was left, and kept for the way back. */
+  wasLeft = false
   /** Settled when its page has heard that it is hidden. */
   hiding: Promise<void> = Promise.resolve()
   /** Its disk Worker has told the page that it is there. */
@@ -77,10 +78,6 @@ export class Tab {
   /** When it last had the volume, in ms, and which of the browser's locks that was. */
   heldAt = -Infinity
   private heldIn: FakeLocks | undefined
-  /** For how long its page itself has had the volume's lock, in ms, as a follower does whose turn has come. */
-  private pageHeldMs = 0
-  /** When its page last had that lock for too long because it was busy, in ms. See `Known.LOSES_TO_THE_LINE`. */
-  heldUpAt = -Infinity
   /** The last wait in line of its disk Worker since it has parked: how long it was, and when it ended, in ms. */
   lineMs = 0
   lineAt = -Infinity
@@ -132,10 +129,8 @@ export class Tab {
   }
   /** Called every `passedMs`. */
   lookAtLock(now: number, passedMs: number): void {
-    const { holder, page } = this
+    const { holder } = this
     this.lookAtLine(now, passedMs)
-    this.pageHeldMs = holderIn(page.locks) === this.name ? this.pageHeldMs + passedMs : 0
-    if (page.isBusy && this.pageHeldMs > HELD_UP_MS) this.heldUpAt = now
     if (!holder) return
     this.heldAt = now
     this.heldIn = holder.locks
@@ -161,17 +156,13 @@ export class Tab {
     const { actor, locks } = this.page
     return holderIn(locks) === actor.name || this.holder?.isEnding === false
   }
-  /** Its page has the lock only to see whether it was free. See `Known.STOPPED_WHILE_LOOKING`. */
-  get isLooking(): boolean {
-    const { actor, locks } = this.page
-    return this.state.role === Role.Joining && holderIn(locks) === actor.name
-  }
   private get isDiskInLine(): boolean {
     return this.page.workers.some((worker) => !worker.isEnding && isQueued(worker))
   }
-  /** Whether the page or one of its Workers waits for the volume. */
+  /** Whether one of its Workers waits for the volume, or its page for whoever has it. */
   get isInLine(): boolean {
-    return this.isDiskInLine || isQueued(this.page)
+    const { actor, locks } = this.page
+    return this.isDiskInLine || locks.waitsFor(actor.name).some((name) => name.startsWith(TURN))
   }
   /** The page has ended a disk Worker, and the browser lets it go on for a moment. */
   get isDiskEnding(): boolean {

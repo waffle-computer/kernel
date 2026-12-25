@@ -141,8 +141,6 @@ export class Rules {
     const others = hasWaited ? this.site.tabs.filter((other) => other !== tab) : []
     const hasOwner = others.some((other) => other.hadLockIn(tab.page.locks, since))
     const hasReason = writer !== tab || hasOwner || isOld(tab) || tab.hasCrashed
-    if (!hasReason && others.some(({ heldUpAt }) => heldUpAt >= since))
-      return this.reach(Known.LOSES_TO_THE_LINE)
     this.check(Rule.KEEPS_RUNTIME, hasReason, "a tab loses its runtime to nobody", tab)
   }
   /** Nobody else would hear that something was not saved. */
@@ -206,7 +204,6 @@ export class Rules {
   private lookAtStopped(tab: Tab): void {
     const givesUp = tab.kind.parks || tab.isKept
     const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving
-    if (isWrong && tab.isLooking) return this.reach(Known.STOPPED_WHILE_LOOKING)
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
   }
   private lookAtLeader(tab: Tab): void {
@@ -248,7 +245,7 @@ export class Rules {
   }
   /** Its start was given up, and its disk Worker was ended by the browser or by the page. See `Known.WAITS_FOR_THE_DEAD`. */
   private waitsForDead(tab: Tab): boolean {
-    const isGivenUp = tab.isStarting && tab.wasHidden && tab.kind.parks
+    const isGivenUp = tab.isStarting && (tab.wasLeft || (tab.wasHidden && tab.kind.parks))
     return isGivenUp && tab.leads && !tab.holder && (tab.hasCrashed || tab.isDiskEnding)
   }
   /** In the eyes of `tab`: after a clear, Chromium has other locks for new pages. */

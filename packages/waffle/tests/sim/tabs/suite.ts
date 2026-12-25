@@ -76,17 +76,21 @@ const NEWER: Mutant = {
 
 const PAGE = join(import.meta.dir, "page-program.ts")
 const DISK = join(import.meta.dir, "disk-program.ts")
-/** A fault in one of these files goes into the disk Worker's program alone, and any other one into the page's alone. */
+/** A fault in one of these files goes into the disk Worker's program alone. */
 const IN_DISK: readonly string[] = [
   DISK_LOOP,
   DISK_OPEN,
   storeFile("disk-hold.ts"),
   storeFile("disk-file.ts"),
 ]
+/** In one of these it goes into both programs, and in any other file into the page's alone. */
+const IN_BOTH: readonly string[] = [storeFile("disk-watch.ts"), storeFile("web-locks.ts")]
 async function build(mutant?: Mutant): Promise<Programs & { readonly fingerprint: string }> {
-  const isInDisk = mutant !== undefined && IN_DISK.includes(mutant.file)
+  const isIn = (files: readonly string[]): boolean =>
+    mutant !== undefined && files.includes(mutant.file)
+  const isInDisk = isIn(IN_DISK)
   const page = [STANDS_STILL, ...LEFT_OUT, isInDisk ? undefined : mutant]
-  const disk = AWAITS.concat(isInDisk ? mutant : [])
+  const disk = AWAITS.concat(mutant && (isInDisk || isIn(IN_BOTH)) ? mutant : [])
   const programs = {
     page: await buildProgram<PageProgram>(PAGE, ...page),
     newerPage: await buildProgram<PageProgram>(PAGE, NEWER, ...page),

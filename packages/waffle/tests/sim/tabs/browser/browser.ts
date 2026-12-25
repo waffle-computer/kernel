@@ -16,7 +16,10 @@ import { PageWindow } from "./window.ts"
 
 /** What sets the browsers apart here. */
 export const Engine = {
-  /** After a clear of the site's data, the locks are other ones for each page and Worker that had not asked for any. */
+  /**
+   * After a clear of the site's data, the locks are other ones for each page and Worker that had not asked for any. A request for
+   * a lock that is taken back doesn't let those behind it through.
+   */
   Chromium: "chromium",
   /** A clear closes all files and leaves the locks alone. A page that is stopped loses its locks, and its Workers keep theirs. */
   WebKit: "webkit",
@@ -42,6 +45,8 @@ interface Client {
   readonly locks: FakeLocks
   /** The same, settled from now on. */
   readonly bind: () => FakeLocks
+  /** Set while it sleeps in the middle of a task: what the browser has for it, which it hears only once it is awake. */
+  missed: (() => void)[] | undefined
 }
 interface Standing {
   readonly mustWait: () => boolean
@@ -99,15 +104,34 @@ export class Browser {
     this.origin = new Origin({
       post: (client, run, why) => this.post(client, run, why),
     })
+    this.setUpLocks()
+  }
+  private setUpLocks(): void {
+    this.origin.locks.looksAfterWithdrawal = this.engine !== Engine.Chromium
   }
   private pause(name: string, values: readonly number[]): number {
     return values[this.world.pick(name, values.length)]! * TICKS_PER_MS
   }
   /** Only answers of the same kind, `why`, come in their order. */
   private post(client: string, run: () => void, why: string): void {
-    const { actor } = this.clients.get(client)!
+    const to = this.clients.get(client)!
+    const { actor } = to
     if (!actor.alive) return
-    actor.post({ kind: "browser", queue: `browser:${client} ${why}`, delay: actor.transit(), run })
+    const hear = (): void => {
+      if (to.missed) to.missed.push(run)
+      else run()
+    }
+    const queue = `browser:${client} ${why}`
+    actor.post({ kind: "browser", queue, delay: actor.transit(), run: hear })
+  }
+  /** The Worker waits in the middle of a task, or goes on with it. */
+  sleeps(worker: Worker, isAsleep: boolean): void {
+    if (isAsleep) return void (worker.missed = [])
+    const missed = worker.missed ?? []
+    worker.missed = undefined
+    const { actor } = worker
+    for (const run of missed)
+      actor.post({ kind: "browser", queue: `missed:${actor.name}`, delay: 0, run })
   }
   /** Nobody waits for what the browser does to another client. */
   private later(kind: string, { actor }: Client, delay: number, run: () => void): void {
@@ -116,8 +140,9 @@ export class Browser {
   private clientOf(actor: Actor): Client {
     const { origin } = this
     let bound: FakeLocks | undefined
-    const client = {
+    const client: Client = {
       actor,
+      missed: undefined,
       files: new OpfsClient(actor.name),
       get locks(): FakeLocks {
         return bound ?? origin.locks
@@ -132,7 +157,12 @@ export class Browser {
     const { name } = actor
     return {
       locks: {
-        query: () => bind().manager(name).query(),
+        // It says how things were when it was asked. By the time the client hears that, they can be different.
+        query: async () => {
+          const answer = await bind().manager(name).query()
+          await new Promise<void>((resolve) => this.post(name, resolve, OriginTaskKind.Grant))
+          return answer
+        },
         request: (...given: Parameters<LockManager["request"]>) =>
           bind()
             .manager(name)
@@ -304,7 +334,10 @@ export class Browser {
     })
   }
   private clearFiles(): void {
-    if (this.engine === Engine.Chromium) return this.origin.clearSiteData()
+    if (this.engine === Engine.Chromium) {
+      this.origin.clearSiteData()
+      return this.setUpLocks()
+    }
     this.origin.opfs.clearAndSever()
     this.origin.filesVersion++
   }

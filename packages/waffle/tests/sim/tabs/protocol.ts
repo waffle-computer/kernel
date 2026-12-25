@@ -55,4 +55,6 @@ export interface DiskSetup {
   saving(isSaving: boolean): void
   /** It has told the page that it is there. */
   spoken(): void
+  /** Whether it waits in the middle of a task, where the browser can't reach it. */
+  sleeps(isAsleep: boolean): void
 }

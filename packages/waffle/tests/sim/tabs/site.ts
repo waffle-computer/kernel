@@ -28,8 +28,8 @@ const WORK_MS = [1, 5, 120, 400, 400] as const
 const INSTALL_MS = [0, 30, 700] as const
 /** So long the browser takes to stop a page that nobody looks at. */
 const STOP_MS = [100, 500, 3000] as const
-/** Leaving can wait for a disk Worker that was ended, for its lock and for one more look. */
-const LEAVE_MS = 15_000
+/** Leaving can wait for a disk Worker that was ended, for its lock and for one more look, and first for a page that is busy for 7 s. */
+const LEAVE_MS = 22_000
 /** What a page that has left still does: it waits for the locks of its last Worker, to count its memory. */
 const REST_MS = 4000
 
@@ -140,7 +140,7 @@ export class Site {
         changed: (state) => this.changed(tab, state),
         starts: () => {
           this.rules.starts(tab)
-          tab.isReady = tab.wasHidden = tab.hasCrashed = false
+          tab.isReady = tab.wasHidden = tab.wasLeft = tab.hasCrashed = false
           tab.runtimeClears = 0
           tab.clearedOpening = false
           tab.isStarting = true
@@ -169,6 +169,7 @@ export class Site {
       workMs: () => this.one("work", WORK_MS),
       saving: (isSaving) => void (tab.isSaving = isSaving),
       spoken: () => void (tab.hasDiskSpoken = true),
+      sleeps: (isAsleep) => browser.sleeps(worker, isAsleep),
     }
     tab.hasDiskSpoken = tab.isSaving = tab.hasFile = tab.isFileOpen = false
     tab.savedChanges = 0
@@ -271,7 +272,7 @@ export class Site {
     let changes = 0
     const { window } = tab.page
     await this.runPage(tab, "leave the page", () => {
-      tab.wasHidden = true
+      tab.wasHidden = tab.wasLeft = true
       if (tab.isReady && tab.leads && tab.isFileOpen) changes = tab.changes
       window.leave(isKept)
       window.see(true)

@@ -7,6 +7,7 @@ const TURN = pageFile("api/tabs/turn.ts")
 const PARKING = pageFile("api/life/parking.ts")
 const DISK_LOOP = storeFile("disk-loop.ts")
 const DISK_OPEN = pageFile("disk-open.ts")
+const DISK_WATCH = storeFile("disk-watch.ts")
 const OWN_DISK = pageFile("own-disk.ts")
 
 /** One for each rule and for each exception from one. */
@@ -26,7 +27,7 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.ONE_WRITER,
   },
   {
-    // Beside a tab that a busy follower costs its runtime.
+    // Beside a tab that another one has written after.
     name: "every-second-return-costs-the-runtime",
     file: DISK_LOOP,
     find: "    if (!disk.isStillMine())\n",
@@ -34,7 +35,7 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.KEEPS_RUNTIME,
   },
   {
-    // Beside the same: here the follower has time again before the tab may give up.
+    // Beside a tab that loses its runtime to one that has the volume for longer than it may wait.
     name: "gives-up-too-soon-on-its-volume",
     file: DISK_OPEN,
     find: "const RETURN_MS = 1000\n",
@@ -173,11 +174,40 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
-    name: "stopped-follower-gets-the-volume",
-    file: PRESENCE,
-    find: "    this.place?.abort()\n",
+    // As it was once: a page that is busy when its turn comes keeps the volume from the tab that comes back.
+    name: "follower-waits-for-the-volume-itself",
+    file: DISK_WATCH,
+    find: "    const names = await insist(() => locksBeside(locks, volumeLock(volume)), signal)\n",
+    replace: `    if (life) return whenReleased(locks, volumeLock(volume), signal)
+    const names = await insist(() => locksBeside(locks, volumeLock(volume)), signal)
+`,
+    caughtBy: Rule.KEEPS_RUNTIME,
+  },
+  {
+    // As it was once: a page that is stopped before it hears the answer has the volume.
+    name: "looks-at-the-volume-by-asking-for-it",
+    file: DISK_WATCH,
+    find: "insist(async () => (await locksBeside(locks, volumeLock(volume))).length > 0)\n",
+    replace: `insist(() =>
+  navigator.locks.request(volumeLock(volume), { mode: "shared", ifAvailable: true }, (lock) => lock === null),
+)
+`,
+    caughtBy: Rule.STOPS_WITHOUT,
+  },
+  {
+    // As it was once: the lock comes just as the wait for it is given up, and the disk Worker sleeps before it hears that.
+    name: "sleeps-on-a-lock-that-came-too-late",
+    file: storeFile("web-locks.ts"),
+    find: "    if (signal?.aborted) await answered(locks).catch(() => undefined)\n",
     replace: "",
     caughtBy: Rule.STOPS_WITHOUT,
+  },
+  {
+    name: "says-never-that-its-turn-is-over",
+    file: DISK_WATCH,
+    find: "    return () => giveBack().then(endTurn)\n",
+    replace: "    return giveBack\n",
+    caughtBy: Rule.SETTLES,
   },
   {
     name: "believes-an-old-word-of-its-leader",
@@ -287,8 +317,15 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.TELLS_WHY,
   },
   {
+    name: "tries-on-after-a-clear",
+    file: storeFile("disk-file.ts"),
+    find: "      if (sign && !(await sign.isKept())) throw new SiteCleared()\n      await pause",
+    replace: "      await pause",
+    caughtBy: Rule.SETTLES,
+  },
+  {
     name: "begins-to-watch-without-a-look",
-    file: storeFile("disk-watch.ts"),
+    file: DISK_WATCH,
     find: "  doubtFile(w)\n  const ms = youthLeft(sign)\n",
     replace: "  const ms = youthLeft(sign)\n",
     caughtBy: Rule.OLD_ENDS,
@@ -303,7 +340,7 @@ export const mutants: readonly SuiteMutant[] = [
   },
   {
     name: "does-not-watch-the-sites-data",
-    file: storeFile("disk-watch.ts"),
+    file: DISK_WATCH,
     find: "    if (signal.aborted) end()\n",
     replace: "    if (!signal.aborted) end()\n",
     caughtBy: Rule.OLD_ENDS,

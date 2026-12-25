@@ -23,28 +23,41 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
     tabs: [PHONE, PHONE],
     steps: [step(Act.PUBLISH, 1, 80), step(Act.HIDE, 0), step(Act.CRASH_DISK, 0, REST_MS)],
   },
+}
+
+/** What was wrong once. */
+export const repairedCases: Readonly<Record<string, TabsInput>> = {
   // The second tab follows. Its page is busy when the first one is hidden and seen again.
-  [Known.LOSES_TO_THE_LINE]: phone(
+  "a tab that comes back while the one in line is busy": phone(
     step(Act.STALL, 1, 0, 1),
     step(Act.HIDE, 0, 600),
     step(Act.SHOW, 0, REST_MS),
   ),
   // The first tab is opened in the background, and its page is busy at once. The browser looks often whether it can stop it.
-  [Known.STOPPED_WHILE_LOOKING]: {
+  "a hidden tab that is stopped while it looks whether the volume is free": {
     engine: Engine.Chromium,
     tabs: [{ ...PHONE, startsHidden: true }, PHONE],
     steps: [step(Act.PUBLISH, 1, 3)]
       .concat(Array.from({ length: 8 }, () => step(Act.SUSPEND, 0)))
       .concat(step(Act.STALL, 0, 2 * REST_MS, 1)),
   },
-}
-
-/** What was wrong once. */
-export const repairedCases: Readonly<Record<string, TabsInput>> = {
+  // The first tab waits for its volume, which the second one has. Both are hidden, and the browser stops the first one.
+  "a tab that is hidden just as its turn for the volume comes": phone(
+    step(Act.HIDE, 0, 1500),
+    step(Act.SHOW, 0, 300),
+    step(Act.HIDE, 1, 1),
+    step(Act.SUSPEND, 0, 2 * REST_MS),
+  ),
   "a clear while a tab opens its volume": {
     engine: Engine.Chromium,
     tabs: [DESKTOP, DESKTOP],
     steps: [step(Act.PUBLISH, 1, 30), step(Act.CLEAR, 0, REST_MS)],
+  },
+  // WebKit has the same error for the old file for ever.
+  "a clear while a tab opens its volume, in WebKit": {
+    engine: Engine.WebKit,
+    tabs: [DESKTOP],
+    steps: [step(Act.PUBLISH, 0, 45), step(Act.CLEAR, 0, 2 * REST_MS)],
   },
   "a clear before the runtime of a tab has looked at the site's databases": {
     engine: Engine.Chromium,
@@ -149,6 +162,12 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const besideKnown: Readonly<Record<string, TabsInput>> = {
+  "follower-waits-for-the-volume-itself":
+    repairedCases["a tab that comes back while the one in line is busy"]!,
+  "looks-at-the-volume-by-asking-for-it":
+    repairedCases["a hidden tab that is stopped while it looks whether the volume is free"]!,
+  "sleeps-on-a-lock-that-came-too-late":
+    repairedCases["a tab that is hidden just as its turn for the volume comes"]!,
   // The browser keeps the first page for the way back. It comes back long after its last save, and the second one has the volume.
   "leads-before-it-has-its-volume-back": {
     engine: Engine.Chromium,
@@ -181,10 +200,10 @@ export const besideKnown: Readonly<Record<string, TabsInput>> = {
       step(Act.SHOW, 0, REST_MS),
     ],
   },
-  // The second tab's page is busy for seven seconds. Half a second before that ends, the first tab is hidden and seen again.
+  // The second tab's disk Worker gets the volume, and its page is busy for seven seconds just then. So nothing is written.
   "gives-up-too-soon-on-its-volume": phone(
-    step(Act.STALL, 1, 6500, 1),
-    step(Act.HIDE, 0, 60),
+    step(Act.HIDE, 0, 20),
+    step(Act.STALL, 1, 100, 1),
     step(Act.SHOW, 0, REST_MS),
   ),
   "does-not-watch-the-sites-data": {
@@ -193,6 +212,7 @@ export const besideKnown: Readonly<Record<string, TabsInput>> = {
     steps: [step(Act.PUBLISH, 0, REST_MS), step(Act.CLEAR, 0, REST_MS)],
   },
   "ends-a-start-with-the-browsers-error": repairedCases["a clear while a tab opens its volume"]!,
+  "tries-on-after-a-clear": repairedCases["a clear while a tab opens its volume, in WebKit"]!,
   "begins-to-watch-without-a-look":
     repairedCases["a clear before the runtime of a tab has looked at the site's databases"]!,
   "asks-for-a-lock-before-the-folder":

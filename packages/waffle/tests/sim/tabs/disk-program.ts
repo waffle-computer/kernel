@@ -113,7 +113,7 @@ async function work(setup: OwnDiskSetup, { post, going, ...device }: Around): Pr
       owner: STORE_OWNER,
       disk: disk as unknown as SharedDisk,
       file,
-      sleep: rest(w) as unknown as DiskSleep,
+      sleep: rest(w, device) as unknown as DiskSleep,
       takeLock: async (signal) => void (giveBack = await takeAgain(name, signal)),
       giveLockBack: () => giveBack(),
     })
@@ -131,8 +131,11 @@ async function mount(file: OpenFile, open: () => OneRecord): Promise<OneRecord> 
   if (!(await file.reopen())) throw new SiteCleared()
   return mount(file, open)
 }
-/** The Worker's sleep, which gives its turn away. See `AWAITS` in `suite.ts`. */
+/** The Worker's sleep, which gives its turn away. See `AWAITS` in `suite.ts`. Nothing of the browser reaches it meanwhile. */
 const rest =
-  (w: Int32Array) =>
-  async (wake: number, limitMs: number): Promise<void> =>
-    void (await Atomics.waitAsync(w, Head.DISK_WAKE, wake, limitMs).value)
+  (w: Int32Array, { sleeps }: DiskSetup) =>
+  async (wake: number, limitMs: number): Promise<void> => {
+    sleeps(true)
+    await Atomics.waitAsync(w, Head.DISK_WAKE, wake, limitMs).value
+    sleeps(false)
+  }
