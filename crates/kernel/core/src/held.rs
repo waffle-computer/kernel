@@ -5,6 +5,7 @@ use crate::calls::{AT_CWD, Caller, begin};
 use crate::ends::{can_drop, drop_use};
 use crate::locks;
 use crate::terminals;
+use abi::layout::kernel::NONE;
 use abi::layout::{Errno, step};
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
@@ -104,13 +105,17 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
 #[unsafe(no_mangle)]
 pub extern "C" fn keep_starts(caller: u32, from: i32, to: i32) -> Answer {
     let (me, mut outside) = begin(caller);
+    let asked = [(me.thread.uses(), from), (me.thread.uses_too(), to)];
     if !me.has_threads() {
-        // The other thread may have ended since this one began to wait, and may have gone elsewhere before.
-        let has_kept = !(me.thread.uses().is(None) && me.thread.uses_too().is(None));
+        // The other thread may have ended since this one began to wait, and may have gone elsewhere before. Something else may be in
+        // the place that nobody has asked for.
+        let has_kept = asked
+            .iter()
+            .all(|&(word, start)| start == NONE || !word.is(None));
         return Ok::<_, Refusal>(has_kept).into();
     }
     lock::with(&mut outside, me.worker, |locked| {
-        for (word, start) in [(me.thread.uses(), from), (me.thread.uses_too(), to)] {
+        for (word, start) in asked {
             // The numbers below that are no program's.
             let file = me.directory(start).filter(|_| start >= AT_CWD);
             if let Some(file) = file.filter(|_| word.is(None)) {
