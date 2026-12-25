@@ -449,11 +449,14 @@ export class SharedDisk {
     Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
   }
 
-  /** What the mount has changed comes before everything else. */
+  private hasLeftovers = true
+  /** What the mount has changed comes before everything else. Then the files that nobody has open any more give their room back. */
   private applyLeftovers(): void {
-    if (this.leftovers.length === 0) return
-    this.unlogged.unshift(this.leftovers)
+    if (!this.hasLeftovers) return
+    const plain = this.sweep.dropPlain(SWEEP_NAMES)
+    this.unlogged.unshift(...[this.leftovers, plain].filter(({ length }) => length > 0))
     this.leftovers = this.leftovers.subarray(0, 0)
+    this.hasLeftovers = false
   }
   /** Take some names away in folders that nobody can reach. The next commit saves that. */
   private sweepNames(most: number): void {

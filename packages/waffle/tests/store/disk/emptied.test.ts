@@ -360,14 +360,14 @@ test("old files don't come into the tables, and programs go on between the steps
   isRight(system)
 })
 
-/** Pages of old files, and of a new one that has no room beside them. A file keeps some segments ahead, which are about 1500. */
-const [OLD_PAGES, NEW_PAGES, CHUNK] = [5000, 4000, 100]
+const [OLD_PAGES, CHUNK] = [5000, 100]
 function writeLarge(store: SharedStore, path: string, pages: number): number {
   const handle = store.open(ROOT_INO, path, NEW, 0o644)
   if (handle < 0) return handle
   const bytes = new Uint8Array(CHUNK * PAGE).fill(7)
   let result = 0
-  for (let at = 0; at < pages && result >= 0; at += CHUNK) result = store.write(handle, bytes, at * PAGE)
+  for (let at = 0; at < pages && result >= 0; at += CHUNK)
+    result = store.write(handle, bytes, at * PAGE)
   expect(store.close(handle)).toBe(0)
   return result < 0 ? result : store.sync()
 }
@@ -378,13 +378,15 @@ test("on a full device the old files make room for whoever waits", () => {
   expect(writeLarge(before.store, "/tmp/large", OLD_PAGES)).toBe(0)
   rest(before)
   file.limit = file.getSize()
+  // Half of the old files have to go for it.
+  const pages = before.disk.space.free + OLD_PAGES / 2
   const full = new MemoryFile(file)
   full.limit = file.limit
-  expect(writeLarge(open(full, undefined).store, "/large", NEW_PAGES)).toBe(-StoreErrno.NOSPC)
+  expect(writeLarge(open(full, undefined).store, "/large", pages)).toBe(-StoreErrno.NOSPC)
 
   // Nobody has made a step yet.
   const system = open(file)
-  expect(writeLarge(system.store, "/large", NEW_PAGES)).toBe(0)
+  expect(writeLarge(system.store, "/large", pages)).toBe(0)
   rest(system)
   isRight(system)
 })

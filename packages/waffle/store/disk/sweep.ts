@@ -62,6 +62,22 @@ export class Sweep {
   }
 
   /**
+   * The records that free those of the first `most` that have nothing in them, such as a file that was open when it was deleted.
+   * Only before the first step.
+   */
+  dropPlain(most: number): Int32Array {
+    const out = new Words()
+    const rest = this.nameless.slice(0, most).filter((file) => {
+      const inode = this.unlessDamaged(() => this.readAll(file))
+      const isPlain = inode !== undefined && !isFilled(inode)
+      if (isPlain) out.push(Record.DROP, file)
+      return !isPlain
+    })
+    this.nameless.splice(0, most, ...rest)
+    return out.taken()
+  }
+
+  /**
    * Go on with the first one, and take at most `most` names away. Returns the records of that. The tree must have them before the
    * next step. Everything is read before anything else happens, because reading can fail when the browser ends the file.
    */
