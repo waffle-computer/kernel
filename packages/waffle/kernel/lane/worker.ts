@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** The Worker that answers all lanes. */
-import { admission } from "../worker/admission-office.ts"
+import { admission } from "../worker/admission/office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
 import { takeForkFile } from "../worker/fork-files.ts"
