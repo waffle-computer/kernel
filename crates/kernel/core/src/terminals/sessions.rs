@@ -166,6 +166,8 @@ fn stop_group(locked: Locked, slot: Slot, signal: Signal) -> Packed<Result<(), S
     // Before the signal, which moves the wake word.
     let seen = wait_alone(slot);
     signal_group(locked, group.group, signal, None);
+    // Another thread may take the signal, and even handle it before this one sleeps. Then nobody else tells this one to look again.
+    locked.wake(slot);
     Packed::new(Err(Stop::NotYet(seen)))
 }
 

@@ -361,5 +361,17 @@ const cases: readonly Case[] = [
     script: "thread-jobs parked; echo status $?",
     out: lines("stopped by 19", "it says nothing", 'then "line\\n"', "exited with 0", "status 0"),
   },
+  {
+    name: "a call from the background ends when the first thread has taken the signal for it",
+    script: "thread-jobs raced; echo status $?",
+    out: lines(
+      "reads: each call ends, exited with 0",
+      "writes: each call ends, exited with 0",
+      "changes: each call ends, exited with 0",
+      "status 0",
+    ),
+    limitMs: 200_000,
+    fails: { typescript: "nobody wakes the thread that called" },
+  },
 ]
 export default cases

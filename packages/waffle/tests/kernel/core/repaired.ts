@@ -8,8 +8,14 @@ import { Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kerne
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
-import { stopClock } from "../world.ts"
+import {
+  defaultTermios,
+  Ioctl,
+  Lflag,
+  TermiosWord,
+} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { Disposition, Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
+import { stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
@@ -27,9 +33,10 @@ import {
   threadExit,
   threadKill,
 } from "./programs.ts"
-import { OUT, Program } from "./program.ts"
-import { childOf, NEXT, START, thread } from "./relatives.ts"
+import { Asleep, OUT, Program } from "./program.ts"
+import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import "./timers.ts"
+import "./with-terminals.ts"
 import { chooseCore } from "./version.ts"
 
 const FIRST_THREAD = 1
@@ -77,6 +84,22 @@ function isAt(
 const waitsFor = (h: Hand, { slot }: Task): number => {
   const { kernel } = h.world
   return kernel.proc(slot, P.Pending) | kernel.proc(slot, P.Shared)
+}
+
+/** What nobody may do from the background of a terminal with `TOSTOP`, and the signal for it. */
+const FROM_BACKGROUND = {
+  read: [Signal.TTIN, (program: Program, fd: number) => program.readText(fd)],
+  write: [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "x")],
+  change: [
+    Signal.TTOU,
+    (program: Program, fd: number) => program.ioctl(fd, Ioctl.TCSETS, toStop()),
+  ],
+} as const
+/** What a new terminal has, and that nobody in the background may print. */
+function toStop(): Uint8Array {
+  const words = defaultTermios()
+  words[TermiosWord.LFLAG]! |= Lflag.TOSTOP
+  return new Uint8Array(words.buffer)
 }
 
 const cases: Cases = {
@@ -374,6 +397,32 @@ const cases: Cases = {
     f.equal("of another user", limitsOf(h, CORE, owner.pid), -Errno.PERM)
     f.equal("a limit for another user", setLimits(h, CORE, [1n, 1n], owner.pid), -Errno.PERM)
     f.isWhole(h)
+  },
+  "a thread's call from the background looks again when another thread has taken the signal for it"(
+    f,
+  ) {
+    for (const [name, [signal, call]] of Object.entries(FROM_BACKGROUND)) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const [shell, program] = [new Program(h), new Program(h)]
+      kernel.setsid(h.task.slot)
+      const [, slave] = shell.terminal()
+      f.equal("TOSTOP", shell.ioctl(slave, Ioctl.TCSETS, toStop()), 0)
+      const job = childOf(h, h.task, WORKER)
+      kernel.setpgid(h.task.slot, job.slot, job.pid)
+      kernel.dispose(job.slot, signal, Disposition.Handle, false)
+      const caller = (program.by = secondThread(h, job))
+      const seen = { signal: 0, sleeps: true }
+      program.onPark = () => {
+        seen.signal = kernel.claimSignal(job.slot)
+        seen.sleeps = kernel.proc(caller.slot, P.Wake) === kernel.parkedAt
+        throw new Asleep("nobody has more for it")
+      }
+      call(program, slave)
+      f.equal(`${name}: what the first thread takes`, seen.signal, signal)
+      f.equal(`${name}: whether the other one sleeps for ever`, seen.sleeps, false)
+      f.isWhole(h)
+    }
   },
   "a flag or a mode without a meaning is refused, and nothing changes"(f) {
     const h = new Hand(false)

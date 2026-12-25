@@ -22,7 +22,7 @@ import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, secondThread } from "./relatives.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
 import { kill } from "./programs.ts"
@@ -57,11 +57,6 @@ function onWaits(program: Program, ...acts: readonly (() => void)[]): () => numb
     act()
   }
   return () => waits
-}
-function secondThread(h: Hand): Task {
-  const slot = thread(h, h.task, true)
-  h.task.threaded = true
-  return new Task(slot, h.task.pid, h.task.slot, h.world.kernel.proc(slot, P.Thread))
 }
 /** From now on another process makes the program's calls. It has the same open files, and a thread has only one call at a time. */
 const byChild = (h: Hand, program: Program): Task => (program.by = childOf(h, h.task, WORKER))
