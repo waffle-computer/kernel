@@ -6,6 +6,7 @@
  */
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { HandleField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { F, Head, P, Task } from "../core.ts"
@@ -19,9 +20,10 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
-import { Findings } from "./findings.ts"
+import { BUFFER, Program } from "./program.ts"
 import { bytesOf, fstat, read, seek, setTimes, toldOf, truncate, write } from "./programs.ts"
-import { secondThread, Talker } from "./talker.ts"
+import { RESULT } from "./socket-steps.ts"
+import { secondThread } from "./talker.ts"
 
 const PATH = "/open/read"
 const [OWN, SPARE] = [0, 1] as const
@@ -33,6 +35,8 @@ const STEP = 8192
 const SHORT = 100
 const THEIRS = 3000
 const MOST_STEPS = 100_000
+/** The memory of a program that has a place for each answer about a socket. */
+const SOCKET_PAGES = 8
 /** Each word says where it is, and `kind` whose it is. */
 function text(kind: number, length = LENGTH): Uint8Array {
   return new Uint8Array(
@@ -200,15 +204,19 @@ function readWhileWritten(bad: string[]): string {
 /** From some step on the number of a socket stands for another one. Each is a socket, so nobody may hear that there is none. */
 function sendWhileReplaced(bad: string[]): string {
   const h = new Hand(false)
-  const talker = new Talker(new Findings(), h)
-  const [own] = talker.pair()
-  const [next] = talker.pair()
+  const program = new Program(h, SOCKET_PAGES)
+  const pair = (): number => {
+    const errno = program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
+    if (errno !== 0) bad.push(`socketpair: errno ${errno}`)
+    return program.view.getUint32(RESULT, true)
+  }
+  const [own, next] = [pair(), pair()]
   const helper = secondThread(h)
   const act = (other: Hand): void => {
     if (other.world.calls.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
   }
   return atEachStep("send while another thread puts a socket there", h, OWN, act, (step) => {
-    const errno = new Talker(talker.f, h).send(own, step & 0xff)
+    const errno = new Program(h, SOCKET_PAGES).net("send", own, BUFFER, SHORT, 0, RESULT)
     if (errno !== 0) bad.push(`send, at step ${step}: errno ${errno}`)
   })
 }
