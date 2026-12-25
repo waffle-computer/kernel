@@ -24,7 +24,7 @@ import {
   type SeldomWaits,
   type SystemCall,
 } from "./placement.ts"
-import { MOST_AT_ONCE, resultOf, writeStat } from "./results.ts"
+import { accessErrno, areEmpty, MOST_AT_ONCE, resultOf, writeStat } from "./results.ts"
 import { releasedImports } from "./today/released.ts"
 import { LEAVE } from "./trap.ts"
 import {
@@ -35,16 +35,22 @@ import {
   EFAULT,
   EINTR,
   EINVAL,
+  EISDIR,
   ENOSYS,
   ENOTSUP,
+  EPERM,
   ERANGE,
+  ESRCH,
   FdFlag,
+  FT_DIR,
   type GuestMemory,
   MOST_PIECES,
   msOfNs,
+  msOfTime,
   Open,
   pickTime,
   rightsOfAccess,
+  saysTimes,
   SetTime,
   SignalMode,
   Signal,
@@ -65,6 +71,8 @@ const SIGINFO_BYTES = 24
 const KERNEL_CWD = 1
 /** Seconds in 8 bytes, then nanoseconds in 4. */
 const TIMESPEC_BYTES = 12
+/** Linux counts nanoseconds in 63 bits, so nobody hears of more than that, about 292 years. More would be a negative number of seconds. */
+const LONGEST_REST_MS = 9_223_372_036_000
 /** A signal mask, or one of the two halves of a limit. */
 const LONG_BYTES = 8
 const NO_DISPATCH = 0x100
@@ -182,7 +190,7 @@ const SELDOM_WAIT = new Set([
 ])
 /** Handlers run at once, and the call goes on after them. */
 export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
-/** Imports that have no result or that are stubs with fewer arguments than the guest passes. */
+/** Stubs with fewer arguments than the guest passes. */
 const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
 export type AnyImport = (...args: never[]) => unknown
@@ -247,6 +255,7 @@ export function makeImports<P>(
     const pieces = guest.pieces(iovs >>> 0, count)
     if (!pieces) return endMove(out, EFAULT)
     let skip = seat.progress
+    if (skip === 0 && areEmpty(pieces, count)) return readNothing(fd, count, out)
     for (let i = 0; i < count; i++) {
       const ptr = pieces[i * 2]!
       const len = pieces[i * 2 + 1]!
@@ -263,6 +272,12 @@ export function makeImports<P>(
       if (n === ENDED) break
     }
     return endMove(out, 0)
+  }
+  /** It never waits, but it still says when a longer one would be refused. As on Linux, `readv` doesn't ask what the file is. */
+  function readNothing(fd: number, count: number, out: number): number {
+    const errno = accessErrno(calls, seat.proc, fd, Access.READ, fdstat)
+    if (errno !== 0) return errno
+    return endMove(out, count === 1 && fdstat.type === FT_DIR ? EISDIR : 0)
   }
   /** Answers 0 when all came, and otherwise `ENDED`, `AWAY` when the turn is over, or what the kernel said. */
   function readPiece(fd: number, ptr: number, len: number): number {
@@ -431,16 +446,22 @@ export function makeImports<P>(
     return 0
   }
 
-  function sleepDeadline(clock: number, flags: number, time: DataView): number {
-    const ms = Number(time.getBigInt64(0, true)) * 1000 + time.getInt32(8, true) / 1e6
-    return flags & TIMER_ABSTIME ? deadlineAt(clock, ms) : performance.now() + ms
+  /** Sets when the sleep ends, and answers 0 or a negative errno. A time that has passed is no error. */
+  function beginSleep(clock: number, flags: number, request: number): number {
+    if (clock === Clock.PROCESS_CPU || clock === Clock.THREAD_CPU) return -ENOTSUP
+    if (clock !== Clock.REALTIME && clock !== Clock.MONOTONIC) return -EINVAL
+    if ((flags & ~TIMER_ABSTIME) !== 0) return -EINVAL
+    const time = guest.take(request >>> 0, TIMESPEC_BYTES)
+    if (!time) return -EFAULT
+    const ms = msOfTime(time)
+    if (ms === undefined) return -EINVAL
+    seat.deadline = flags & TIMER_ABSTIME ? deadlineAt(clock, ms) : performance.now() + ms
+    return 0
   }
   function sleep(clock: number, flags: number, request: number): number {
-    if (clock !== Clock.REALTIME && clock !== Clock.MONOTONIC) return -EINVAL
     if (seat.deadline === NO_DEADLINE) {
-      const time = guest.take(request >>> 0, TIMESPEC_BYTES)
-      if (!time) return -EFAULT
-      seat.deadline = sleepDeadline(clock, flags, time)
+      const errno = beginSleep(clock, flags, request)
+      if (errno !== 0) return errno
     }
     const result = calls.sleep(seat.proc, seat.deadline)
     if (result !== BLOCK) seat.deadline = NO_DEADLINE
@@ -452,7 +473,7 @@ export function makeImports<P>(
     _request: number,
     remaining: number,
   ): number {
-    const left = Math.max(0, seat.deadline - performance.now())
+    const left = Math.min(Math.max(0, seat.deadline - performance.now()), LONGEST_REST_MS)
     seat.deadline = NO_DEADLINE
     if (remaining && !(flags & TIMER_ABSTIME)) {
       if (!guest.holds(remaining >>> 0, TIMESPEC_BYTES)) return -EFAULT
@@ -522,7 +543,7 @@ export function makeImports<P>(
       return EFAULT
     if (!guest.copyTo(askedBytes, 0, inPtr, count * Sub.BYTES)) return EFAULT
     const { entries, timed, timeout, since } = pollEntries(count)
-    const ready = calls.poll(seat.proc, entries, timeout, isMasked)
+    const ready = calls.poll(seat.proc, entries, timeout, isMasked && !seat.isLeft)
     // Each clock has a time of its own, so what stays on the seat is when the call began.
     seat.deadline = ready === BLOCK ? since : NO_DEADLINE
     if (ready === BLOCK) return BLOCK
@@ -636,25 +657,27 @@ export function makeImports<P>(
     view.setInt32((out >>> 0) + 8, info.status, true)
     return signal
   }
+  /** Whether another process has this number. A negative one is no process, though `kill` knows groups by such numbers. */
+  const isAlive = (pid: number): boolean => pid > 0 && calls.kill(seat.proc, pid, 0) !== -ESRCH
   function prlimit(pid: number, resource: number, next: number, old: number): number {
-    if (pid !== 0 && pid !== calls.pid(seat.proc)) return -ENOTSUP
+    if (pid !== 0 && pid !== calls.pid(seat.proc)) return isAlive(pid) ? -EPERM : -ESRCH
     if (resource < 0 || resource > 15) return -EINVAL
     const asked = guest.take(next >>> 0, LONG_BYTES * 2)
     if (!asked || !guest.holds(old >>> 0, LONG_BYTES * 2)) return -EFAULT
     const { view } = guest
-    const infinite = 0xffffffffffffffffn
-    const wire = (value: number): bigint => (value === Infinity ? infinite : BigInt(value))
-    const value = (raw: bigint): number => (raw === infinite ? Infinity : Number(raw))
-    const current = calls.getLimit(seat.proc, resource)
+    const [soft, hard] = calls.getLimit(seat.proc, resource)
     if (next) {
-      const soft = value(asked.getBigUint64(0, true))
-      const hard = value(asked.getBigUint64(LONG_BYTES, true))
-      const result = calls.setLimit(seat.proc, resource, soft, hard)
+      const result = calls.setLimit(
+        seat.proc,
+        resource,
+        asked.getBigUint64(0, true),
+        asked.getBigUint64(LONG_BYTES, true),
+      )
       if (result < 0) return result
     }
     if (old) {
-      view.setBigUint64(old >>> 0, wire(current[0]), true)
-      view.setBigUint64((old >>> 0) + 8, wire(current[1]), true)
+      view.setBigUint64(old >>> 0, soft, true)
+      view.setBigUint64((old >>> 0) + LONG_BYTES, hard, true)
     }
     return 0
   }
@@ -795,6 +818,7 @@ export function makeImports<P>(
       mtime: bigint,
       flags: number,
     ) => {
+      if (!saysTimes(flags)) return EINVAL
       return code(
         calls.setTimes(
           seat.proc,
