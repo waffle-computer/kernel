@@ -9,6 +9,7 @@ import { epollSearchesOf } from "../parts/epoll/orders.ts"
 import { epoll } from "../parts/epoll/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
 import { fileLocks } from "../parts/file-locks/suite.ts"
+import { keptFileSearchesOf } from "../parts/kept-files/orders.ts"
 import { keptFiles } from "../parts/kept-files/suite.ts"
 import { BEGAN_ANEW } from "../parts/pipe/beginnings.ts"
 import { pipeSearchesOf, pipeSearchesOfRust } from "../parts/pipe/orders.ts"
@@ -63,6 +64,7 @@ export const partSearchesInRust = named({
   ...pipeSearchesOfRust(pipeInRust),
   ...epollSearchesOf(epollInRust),
   ...fileLockSearchesOf(fileLocksInRust),
+  ...keptFileSearchesOf(keptFilesInRust),
 })
 export const rustSearches: Readonly<Record<string, Search>> = {
   ...lockSearchesInRust,

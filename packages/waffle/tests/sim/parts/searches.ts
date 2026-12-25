@@ -4,6 +4,8 @@ import { epollSearchesOf } from "./epoll/orders.ts"
 import { epoll } from "./epoll/suite.ts"
 import { fastSearches } from "./fast/orders.ts"
 import { fileLockSearches } from "./file-locks/orders.ts"
+import { keptFileSearchesOf } from "./kept-files/orders.ts"
+import { keptFiles } from "./kept-files/suite.ts"
 import { maskSearches } from "./mask/orders.ts"
 import { pipeSearches } from "./pipe/orders.ts"
 
@@ -13,6 +15,7 @@ export const partSearches = {
   ...pipeSearches,
   ...epollSearchesOf(epoll),
   ...fileLockSearches,
+  ...keptFileSearchesOf(keptFiles),
 } satisfies Readonly<Record<string, Search>>
 type Name = keyof typeof partSearches
 

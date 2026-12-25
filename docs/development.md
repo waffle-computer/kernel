@@ -150,6 +150,11 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   runs three or four of them wait for each other in a circle, and one has to be refused. In
   `file-locks/orders.ts` two of them want each other's bytes, or one ends before each access of its calls
   while another one waits.
+- `kept-files` has a process with two threads. One reads from a descriptor or writes to it, and the other one
+  closes that descriptor meanwhile or puts another pipe there. A call has to stay with the pipe that it began
+  with, and that pipe has to stay open for as long as the call needs it, and no longer. In some runs one thread
+  ends the process while the other one is in a call. `kept-files/orders.ts` changes the descriptor at each
+  access of a call.
 
 Some things do not happen in these suites yet:
 
@@ -157,6 +162,7 @@ Some things do not happen in these suites yet:
 - `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
   in a pipe.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
+- `kept-files`: only one thread makes calls that can sleep, and nobody ends without leaving by itself.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and
@@ -195,9 +201,9 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 
 ### Simulate threads with the core in Rust
 
-The suites of the lock, of pipes, of `epoll` and of file locks are there once more, with the same plans and the
-same rules: `lock-lives-in-rust`, `lock-turns-in-rust`, `pipe-in-rust`, `epoll-in-rust` and
-`file-locks-in-rust`. There the Workers make their changes with the
+The suites of the lock, of pipes, of `epoll`, of file locks and of a call that keeps its file are there once
+more, with the same plans and the same rules: `lock-lives-in-rust`, `lock-turns-in-rust`, `pipe-in-rust`,
+`epoll-in-rust`, `file-locks-in-rust` and `kept-files-in-rust`. There the Workers make their changes with the
 [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it does not have the lock
 itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
 that take it again and again step aside after each change, and that is TypeScript, as is all that the page
@@ -233,7 +239,7 @@ A run that finds nothing says less there than the words "the core passes" would:
   `epoll_pwait` for one end of a pipe, file locks, `close` and the end of a process. They also take blocks and
   give them back, and the page clears away one program. The rest of the kernel has no suite on this core.
 - An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
-- Each program has one thread.
+- Each program has one thread, except in `kept-files-in-rust`. There TypeScript makes the second one.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
   does for a pipe, an epoll and a file lock what that part does: it moves the bytes, waits, and makes a call
   again. It has no signals and no time limits, moves all bytes from one place, and gives the range of a lock
