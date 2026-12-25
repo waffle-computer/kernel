@@ -15,7 +15,8 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import "../scripts/wafflify-ci.test.ts"
+import { PRODUCER } from "../scripts/build-kernel-files.ts"
+import "../scripts/built-wasm-ci.test.ts"
 import "./kernel-shares.test.ts"
 import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
 import { recordName } from "../../../tools/ci-same-tree.ts"
@@ -1176,6 +1177,15 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
   }
   const runner = importClosure(["packages/waffle/tests/kernel/run.ts"], { dynamic: false })
   expect(runner.filter((path) => !selected("browser", path))).toEqual([])
+})
+
+test("the kernel's core is built again when anything has changed that its build reads", () => {
+  const inputs = PRODUCER.inputs(resolve(import.meta.dir, "../../.."))
+  const scripts = importClosure(["packages/waffle/scripts/build-kernel-files.ts"])
+  expect(scripts.filter((path) => !inputs.includes(path))).toEqual([])
+  expect(inputs).toContain("crates/kernel/core/src/lib.rs")
+  expect(inputs.filter((path) => path.includes("/target/"))).toEqual([])
+  expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
 })
 
 test("each part of each of the kernel's suites runs in one browser job, also of a suite that nobody has timed", () => {
@@ -2341,7 +2351,7 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
   // cache is empty or evicted (binary-cache cache-hit != 'true').
   const evalCondition = (
     expr: unknown,
-    state: { relay: boolean; binaryHit: boolean; wafflifyHit: boolean },
+    state: { relay: boolean; binaryHit: boolean; wasmHit: boolean },
   ): boolean => {
     if (expr === undefined) return true
     if (typeof expr !== "string") throw new Error(`unexpected artifacts condition: ${typeof expr}`)
@@ -2349,7 +2359,10 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
     const vars: Record<string, boolean> = {
       "steps.select.outputs.relay == 'true'": state.relay,
       "steps.binary-cache.outputs.cache-hit != 'true'": !state.binaryHit,
-      "steps.wafflify-artifact.outputs.cache-hit != 'true'": !state.wafflifyHit,
+      "steps.wafflify-artifact.outputs.cache-hit != 'true'": !state.wasmHit,
+      "steps.kernel-artifact.outputs.cache-hit != 'true'": !state.wasmHit,
+      "steps.wafflify-artifact.outputs.cache-hit != 'true' || steps.kernel-artifact.outputs.cache-hit != 'true'":
+        !state.wasmHit,
       "steps.pack.outcome == 'success'": true,
       "success() && env.CI_RELEASE_CACHE_INITIAL != ''": false,
     }
@@ -2361,20 +2374,21 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
       return state.relay && !state.binaryHit
     throw new Error(`unexpected artifacts condition: ${text}`)
   }
-  const coldWafflify = artifactSteps.filter((step) =>
-    evalCondition(step.if, { relay: false, binaryHit: true, wafflifyHit: false }),
+  const coldWasm = artifactSteps.filter((step) =>
+    evalCondition(step.if, { relay: false, binaryHit: true, wasmHit: false }),
   )
-  expect(coldWafflify.filter((step) => step.uses === "dtolnay/rust-toolchain@stable")).toHaveLength(
-    1,
-  )
+  expect(coldWasm.filter((step) => step.uses === "dtolnay/rust-toolchain@stable")).toHaveLength(1)
   expect(
-    coldWafflify.filter((step) => step.name === "Build Wafflify Wasm on a cache miss"),
+    coldWasm.filter((step) => step.name === "Build Wafflify Wasm on a cache miss"),
+  ).toHaveLength(1)
+  expect(
+    coldWasm.filter((step) => step.name === "Build the kernel's core on a cache miss"),
   ).toHaveLength(1)
   // Packing the runtime needs the tools on every run.
-  expect(coldWafflify.some((step) => step.uses === "./.github/actions/setup-tools")).toBe(true)
+  expect(coldWasm.some((step) => step.uses === "./.github/actions/setup-tools")).toBe(true)
   for (const binaryHit of [true, false]) {
     const active = artifactSteps
-      .filter((step) => evalCondition(step.if, { relay: false, binaryHit, wafflifyHit: true }))
+      .filter((step) => evalCondition(step.if, { relay: false, binaryHit, wasmHit: true }))
       .map((step) => step.id ?? step.name ?? step.uses)
     expect(active, `binaryHit=${binaryHit}`).toEqual([
       "actions/checkout@v4",
@@ -2382,10 +2396,14 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
       "select",
       "wafflify-key",
       "wafflify-artifact",
+      "kernel-key",
+      "kernel-artifact",
       "./.github/actions/release-downloads",
       "./.github/actions/setup-tools",
       "Verify Wafflify Wasm before upload",
       "Upload Wafflify Wasm",
+      "Verify the kernel's core before upload",
+      "Upload the kernel's core",
       "Restore Bun package downloads",
       "Install the packing dependencies",
       "pack",
@@ -2394,12 +2412,12 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
   }
   // And when relay=true, a warm binary cache skips compiling while a cold cache builds once.
   const warmRelay = artifactSteps
-    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: true, wafflifyHit: true }))
+    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: true, wasmHit: true }))
     .map((step) => step.id ?? step.name ?? step.uses)
   expect(warmRelay).not.toContain("build")
   expect(warmRelay).toContain("Upload the native relay fixture")
   const coldRelay = artifactSteps
-    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: false, wafflifyHit: true }))
+    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: false, wasmHit: true }))
     .map((step) => step.id ?? step.name ?? step.uses)
   expect(coldRelay).toContain("build")
   expect(coldRelay).toContain("Upload the native relay fixture")

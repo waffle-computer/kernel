@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { dirname, join, resolve } from "node:path"
+import { type BuiltWasm, verifyBuilt } from "./built-wasm.ts"
 
 /** Repository directory the program tools come from, relative to the repository root. */
 export const programToolsSourceDirectory = "tools"
@@ -161,31 +162,47 @@ export const WAFFLIFY_ASSETS = {
   checksums: "wafflify.sha256",
   inputHash: "wafflify.input-hash",
 } as const
-
-const WAFFLIFY_MODULES = [WAFFLIFY_ASSETS.companion, WAFFLIFY_ASSETS.prepare] as const
-
-/** One `sha256sum` line per build, so neither can be replaced or left out alone. */
-export function wafflifyChecksums(root: string): string {
-  return WAFFLIFY_MODULES.map((module) => {
-    const bytes = readFileSync(join(root, "interrupt", module))
-    return `${createHash("sha256").update(bytes).digest("hex")}  ${module}\n`
-  }).join("")
+export const WAFFLIFY: BuiltWasm = {
+  name: "Wafflify",
+  folder: "interrupt",
+  modules: [WAFFLIFY_ASSETS.companion, WAFFLIFY_ASSETS.prepare],
+  checksums: WAFFLIFY_ASSETS.checksums,
+  inputHash: WAFFLIFY_ASSETS.inputHash,
 }
 
-/** A prepared archive has no Rust workspace and never launches a compiler. */
-export function verifyWafflify(root: string): void {
-  assert.equal(
-    readFileSync(join(root, "interrupt", WAFFLIFY_ASSETS.checksums), "utf8"),
-    wafflifyChecksums(root),
-    "Wafflify artifact checksum mismatch",
-  )
+/** The kernel's core. The archive has it when the runtime does, and until then only this repository builds it. */
+export const KERNEL_ASSETS = {
+  /** `CORE_FILE` in `kernel/core/source.ts`. */
+  core: "kernel.wasm",
+  /** `LANES_FILE` there. */
+  lanes: "kernel-lanes.wasm",
+  checksums: "kernel.sha256",
+  inputHash: "kernel.input-hash",
+} as const
+export const KERNEL: BuiltWasm = {
+  name: "Kernel",
+  folder: "kernel/core",
+  modules: [KERNEL_ASSETS.core, KERNEL_ASSETS.lanes],
+  checksums: KERNEL_ASSETS.checksums,
+  inputHash: KERNEL_ASSETS.inputHash,
 }
+
+const isRepository = (root: string): boolean => {
+  const repository = resolve(root, "../..")
+  return resolve(root) === join(repository, "packages/waffle") && canonicalRepository(repository)
+}
+const run = (root: string, script: string): void =>
+  void execFileSync(process.execPath, [join(root, script)], { stdio: "inherit" })
 
 export function prepareWafflify(root: string): void {
-  const repository = resolve(root, "../..")
-  if (resolve(root) === join(repository, "packages/waffle") && canonicalRepository(repository)) {
-    execFileSync(process.execPath, [join(root, "scripts/build-wafflify.ts")], { stdio: "inherit" })
-    return
-  }
-  verifyWafflify(root)
+  if (isRepository(root)) return run(root, "scripts/build-wafflify.ts")
+  verifyBuilt(root, WAFFLIFY)
+}
+/** Answers what `dist` gets of it, which is nothing where the archive has no core. */
+export function prepareKernel(root: string): readonly string[] {
+  if (!isRepository(root)) return []
+  // Without a compiler nothing may change what the files were made of.
+  if (process.env.WAFFLE_KERNEL_PREBUILT !== "1") run(root, "tooling/kernel-tables.ts")
+  run(root, "scripts/build-kernel-files.ts")
+  return KERNEL.modules
 }
