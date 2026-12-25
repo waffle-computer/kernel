@@ -363,7 +363,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
    * very file, see `Kernel.keepProgram`. It takes no descriptor. Answers 0, or why it can't be.
    */
   keepProgram(slot: number, opened: number): number {
-    this.letGoOfLeftover(slot)
+    this.letGoOfKept(slot)
     const { files, kernel } = this
     files.begin()
     const file = kernel.freeFile(slot)
@@ -419,13 +419,16 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return p.threaded && this.kernel.hasThreads(p.slot) ? this.keepFile(p, fd) : this.kernel.file(p.home, fd)
   }
   private keepFile(p: Task, fd: number): number {
-    if (p.uses.length === 0) this.letGoOfLeftover(p.slot)
+    if (p.uses.length === 0) this.letGoOfKept(p.slot)
     const file = this.kernel.useFile(p.slot, fd)
     if (file >= 0) p.uses.push({ fd, file })
     return file
   }
-  /** A call in Rust that an exception ended has left its file. */
-  private letGoOfLeftover(slot: number): void {
+  /**
+   * A call in Rust still keeps its file while it waits when the other threads have ended since it began. A handler that runs
+   * meanwhile needs the room for its own calls, and it may jump away.
+   */
+  letGoOfKept(slot: number): void {
     if (this.kernel.proc(slot, P.Uses) !== 0) this.kernel.releaseFiles(slot)
   }
   /** A call that has begun in Rust goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
@@ -602,7 +605,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
     out.fifo = pipe
     out.mode = 0o600
     out.nlink = 1
-    out.uid = out.gid = 0
+    out.uid = pipe ? kernel.fileWord(file, F.Uid) : 0
+    out.gid = pipe ? kernel.fileWord(file, F.Gid) : 0
     out.size = pipe ? kernel.held(object) : 0
     out.blocks = 0
     out.rdev = pipe || added ? 0 : TERMINAL_RDEV + object

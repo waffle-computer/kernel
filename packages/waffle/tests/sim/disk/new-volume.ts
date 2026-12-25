@@ -22,7 +22,7 @@ function writtenPlaces(medium: Medium): readonly number[] {
 }
 
 /**
- * A new volume has lost all flushes with a whole root record, and only a piece of a torn one is left, or up to `most` of them
+ * A new volume has lost all flushes with a whole root record, and only a piece of a torn one is left, or `most` of them
  * in different places. So it does not open. `medium` is the disk after the power cut, and `said` is what the mount has said.
  * This goes by what the disk itself knows: once a whole record is there, or was for certain, or without those pieces the
  * volume did not open either, it is another fault.
@@ -32,7 +32,7 @@ export function hasOnlyTornRoot(
   medium: Medium,
   { pages, clock }: AuditOptions,
   said: string,
-  most = 1,
+  most: number,
 ): boolean {
   if (medium.mustHaveRoot || !REFUSALS.includes(said)) return false
   const places = writtenPlaces(medium)

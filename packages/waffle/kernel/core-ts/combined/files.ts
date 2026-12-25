@@ -513,10 +513,8 @@ export class Files extends SharedStore implements Handles {
   }
   private nodeStep(dir: number, path: string, type: number, mode: number, attach: (ino: number) => number): number {
     this.begin()
-    const parent = this.placeFor(dir, path)
+    const parent = this.placeForOther(dir, path)
     if (parent < 0) return this.abort(parent)
-    // A slash at the end asks for a directory.
-    if (this.paths.who[Who.SLASH_BEHIND] !== 0) return this.abort(-Errno.NOENT)
     const ino = this.add(parent, type, mode)
     const row = ino < 0 ? ino : attach(ino)
     if (row < 0) return this.abort(row)
@@ -558,8 +556,7 @@ export class Files extends SharedStore implements Handles {
   }
   /** The other steps for one that has many pages. A handle keeps the file, because its name can mean another one by now. */
   private imageFileRest(ino: number, source: Int32Array, size: number): number {
-    const kept = this.keep(ino)
-    if (kept === 0) return this.abort(-Errno.NFILE)
+    if (this.keep(ino) === 0) return this.abort(-Errno.NFILE)
     let result = MORE
     while (result === MORE) {
       this.nextStep()
@@ -568,8 +565,7 @@ export class Files extends SharedStore implements Handles {
       result = isOurs ? this.dropContents(ino) : -Errno.AGAIN
     }
     if (result === 0) this.setFloat(this.inode(ino) + I.SIZE, size)
-    this.release(kept)
-    return this.end()
+    return this.endKeeping()
   }
   /** Take a name away, when it is a program of the system image and `isKnown` does not know its contents any more. One that has them here stays, because nothing says which they are. */
   dropImageFile(path: string, isKnown: (source: Int32Array) => boolean): number {

@@ -223,8 +223,8 @@ const result = await runtime.run("/hello")
 ```
 
 The runtime snapshots the array and validates each receipt before starting workers. It rejects
-malformed or outdated receipts and conflicting entries for one output SHA-256. Identical
-entries are fine. The runtime checks execute permission and mount policy on each launch.
+malformed or outdated receipts and conflicting entries for one output SHA-256. Entries that are
+identical or differ only in `copies` are fine. The runtime checks execute permission and mount policy on each launch.
 On first use of a file revision it hashes the leased bytes and selects the receipt by
 `output.sha256`. Links and byte-identical copies work without path registration. Unknown
 bytes go through ordinary admission. A matching receipt that fails validation stops the
@@ -240,7 +240,9 @@ The receipt records:
 - `functions`: `[output, source, count]` runs saying which source function each output function
   came from. Rewind copies, the resume bodies split from large copies and the functions
   outlined from large bodies map to the function they come from; imports and generated
-  functions have no entry.
+  functions have no entry;
+- `copies`, only in the generated module: the absolute addresses of the files with the program's
+  [copies for `fork`](contributor/program-builds.md#make-the-copies-for-fork-in-the-build).
 
 The loader compiles prepared bytes without the interrupt rewrite and without the cross-reload
 store. It still checks and records everything the rewrite path does:
@@ -250,6 +252,7 @@ store. It still checks and records everything the rewrite path does:
 - the instrumentation imports the profile needs;
 - the `__wafflify_abi` export against `fork`;
 - the module's memory declaration, its thread declaration and its default-launcher summary;
+- the format and the tool revision that a packed program names, and the number of its files against `copies`;
 - with symbol diagnostics on, the module-name nonce and the source hash and function map.
 
 A mismatch at load time is `ENOEXEC`.
@@ -257,8 +260,8 @@ Prepared bytes can't be prepared again, so a receipt from another revision names
 
 Registration copies the receipt and freezes the copy, so a page that changes its receipt object
 afterwards doesn't change what the loader checks. Registration only copies it: a receipt that
-isn't plain data, such as one holding a function, is a `TypeError` when the program is
-registered, while a receipt with a wrong shape is `ENOEXEC` when the program loads.
+isn't plain data, such as one holding a function, or that has a relative address in `copies`, is a
+`TypeError` when the program is registered, while a receipt with a wrong shape is `ENOEXEC` when the program loads.
 
 A receipt pins the bytes, the way a subresource integrity hash does, but it does not prove they
 are the tool's output: that is the page's claim. The import check shows the instrumentation
@@ -286,8 +289,8 @@ a process owner and run without a memory group or graphics grant. The build tran
   the parent resumes with a negative WASI errno: `ENOMEM` when the browser has no memory left for
   the child, otherwise `EAGAIN`.
 
-The first `fork` in a page of a program that came without its rewind code downloads
-`wafflify.wasm`. If that fails or takes longer than 45 seconds, `fork_reserve` returns `-EIO`
+The first `fork` in a page of a program that came without its rewind code, or whose files of it do
+not load, downloads `wafflify.wasm`. If that fails or takes longer than 45 seconds, `fork_reserve` returns `-EIO`
 (`-29`), as [a spawn does](#process-admission) when a file it needs cannot be fetched, and the page
 gets [the reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct equivalent,
 because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for memory, and
@@ -3229,6 +3232,8 @@ defers lazy rewind copies out of `main.wasm` into an on-demand companion module 
 Prepared programs from wafflify revision 8 require `waffleHostInterface` 11. Checking for a signal
 only in loops, once on every circle of calls and where many calls hang under a function, and filling
 and copying large ranges in pieces of 1 MiB, change `process()` output.
+A new format of packed programs (`PACK_VERSION` in `kernel/worker/packed.ts`) requires a new
+`waffleHostInterface` too, because a runtime runs only its own.
 
 Runtime instances that share memory must be the same build. A host page and a worker bundled
 with its own copy of `@waffle-os/runtime` (for example a prebundled shell worker) exchange pipe

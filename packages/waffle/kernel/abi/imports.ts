@@ -197,7 +197,7 @@ const waitsOf = (name: string): SeldomWaits | undefined => {
   if (name === EXEC_ACCESS) return LIKE_EXEC
   return SELDOM_WAIT.has(name) ? GOES_ON : undefined
 }
-/** Imports that have no result or that are stubs with fewer arguments than the guest passes. */
+/** Stubs with fewer arguments than the guest passes. */
 const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
 export type AnyImport = (...args: never[]) => unknown

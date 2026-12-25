@@ -112,6 +112,8 @@ export async function fileRuntime({
     image,
     watches: () => watches,
     bring: (...file) => pending.bringContents(...file),
+    placeCopies: () => {},
+    packedProblem: () => undefined,
     stop: () => (disk === Disk.NONE ? Promise.resolve(true) : saved(files)),
   })
   return {

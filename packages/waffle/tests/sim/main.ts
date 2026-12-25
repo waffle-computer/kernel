@@ -1,4 +1,6 @@
 import { beyondSuites, diskSuites } from "./disk/suites.ts"
-import { main } from "./engine.ts"
+import { type AnySuite, main } from "./engine.ts"
+import { lockSuites } from "./lock/suites.ts"
 
-await main({ suites: diskSuites, byName: beyondSuites, main: import.meta.path })
+const suites: readonly AnySuite[] = lockSuites.concat(diskSuites)
+await main({ suites, byName: beyondSuites, main: import.meta.path })

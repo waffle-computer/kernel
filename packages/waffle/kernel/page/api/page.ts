@@ -34,6 +34,13 @@ export interface Machine {
     signal: AbortSignal,
     given?: { readonly bytes: Uint8Array },
   ) => Promise<number>
+  /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
+  readonly placeCopies: (program: number, addresses: readonly string[]) => void
+  /** Why a program can't run here, or not with these addresses. It is here because only a page that runs programs loads the code for that. */
+  readonly packedProblem: (
+    program: Uint8Array,
+    addresses: readonly string[] | undefined,
+  ) => string | undefined
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }

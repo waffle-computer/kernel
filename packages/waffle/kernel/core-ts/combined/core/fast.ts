@@ -285,8 +285,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
    * descriptor is for that one, whatever its name means by then. The tables can have become full in between.
    */
   function openLong(home: number, view: DataView, limit: number, dir: number, at: number, length: number, ino: number, flags: number, fileFlags: number, fdBits: number): number {
-    const kept = files.keep(ino)
-    if (kept === 0) return files.abort(-Errno.NFILE)
+    if (files.keep(ino) === 0) return files.abort(-Errno.NFILE)
     files.emptyRest(ino)
     const row = PROCS + home * P.WORDS
     const fd = freeFd(row)
@@ -296,8 +295,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
       kernel.openAs(home, fd, file, FileKind.Regular, handle, 0, fileFlags, fdBits)
       files.tellOpened(handle, false, view, limit, dir, at, length)
     }
-    files.release(kept)
-    files.end()
+    files.endKeeping()
     if (fd < 0) return -Errno.MFILE
     return handle === 0 ? -Errno.NFILE : fd
   }
