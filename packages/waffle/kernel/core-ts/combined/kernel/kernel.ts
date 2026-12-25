@@ -3,6 +3,7 @@
 // undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
 import { AT_CWD } from "../../abi/calls.ts"
 import { sharedNow } from "../../../../store/clock.ts"
+import { nsAt, putNs } from "../../../../store/time.ts"
 import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock, type UnderLock } from "../../files/src/shared/lock.ts"
 import { sleep } from "../../files/src/shared/sleep.ts"
@@ -957,7 +958,10 @@ export class Kernel {
     this.set(row + P.JobBytes, job.bytes)
     this.set(row + P.JobArena, job.arena)
     this.set(row + P.JobFrom, job.from)
-    if (job.kind !== Job.Exec || job.module !== NONE) return
+    if (job.kind !== Job.Exec) return
+    // That of the program before, whose threads need it no more.
+    this.closeProgramLocked(row)
+    if (job.module !== NONE) return
     this.set(row + P.Program, this.words[rowOf(opener) + P.Uses]!)
     this.set(rowOf(opener) + P.Uses, 0)
   }
@@ -1833,11 +1837,18 @@ export class Kernel {
     return at
   }
 
-  /** Another thread for the process of `caller`. An idle Worker gets it, or it waits in the queue. Answers its number. */
-  spawnThread(caller: number, module: number, argument: number): number {
-    return this.change(this, this.spawnThreadLocked, caller, module, argument)
+  /**
+   * Another thread for the process of `caller`. An idle Worker gets it, or it waits in the queue. Answers its number. `version`
+   * says which contents of the file `P.Program` the process runs, when that is where its program is.
+   */
+  spawnThread(caller: number, module: number, argument: number, version = 0n): number {
+    return this.change(this, this.spawnThreadLocked, caller, module, argument, version)
   }
-  private spawnThreadLocked(caller: number, module: number, argument: number): number {
+  /** The `version` that this thread was started with. */
+  versionFor(slot: number): bigint {
+    return nsAt(this.words, rowOf(slot) + P.Version)
+  }
+  private spawnThreadLocked(caller: number, module: number, argument: number, version: bigint): number {
     const { words } = this
     const own = rowOf(caller)
     const home = words[own + P.Home]!
@@ -1860,6 +1871,7 @@ export class Kernel {
       this.set(row + P.Shared, words[row + P.Shared]! | words[row + P.Pending]!)
       this.set(row + P.Pending, 0)
     }
+    putNs(words, at + P.Version, version)
     this.setJob(slot, { kind: Job.Thread, module, block: 0, value: argument, bytes: 0, arena: number, from: words[row + P.Memory]! - 1 })
     this.place(slot)
     return number

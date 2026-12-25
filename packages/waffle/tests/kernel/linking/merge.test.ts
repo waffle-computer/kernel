@@ -1,7 +1,7 @@
 /** One module of a core and its libraries, run as the engine runs it. */
 import { expect, test } from "bun:test"
 import { mergeLinked } from "../../../kernel/linking/merge.ts"
-import { prepare } from "../../../kernel/worker/prepare.ts"
+import { prepare } from "../../../kernel/worker/prepare/prepare.ts"
 import { Section, sections } from "../../../kernel/worker/wasm-code.ts"
 import { source as groupMember } from "../../fixtures/link-initialization.ts"
 import { core, coreMember, FILL, library, member } from "./members.ts"

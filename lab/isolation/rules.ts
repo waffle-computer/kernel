@@ -22,7 +22,7 @@ const MOST = 40
 const LAST_OWNER = MAX_WORKERS + 2
 const UNCATCHABLE = (1 << Signal.KILL) | (1 << Signal.STOP)
 const FD_BITS = FD_FILE | FD_CLOEXEC | FD_PREOPEN
-const FILE_TYPES: ReadonlySet<number> = new Set([FileType.DIR, FileType.FILE, FileType.LINK, FileType.CHAR])
+const FILE_TYPES: ReadonlySet<number> = new Set([FileType.DIR, FileType.FILE, FileType.LINK, FileType.CHAR, FileType.FIFO])
 
 type Say = (rule: string, text: string) => void
 const within = (value: number, end: number): boolean => value >= 0 && value < end
