@@ -19,6 +19,8 @@ export const KeptProperty = {
   ANSWERS: "kept-files.answers",
   /** The other process hears that nobody has the far end any more, and only when a descriptor or a call no longer has it. */
   END: "kept-files.end",
+  /** A thread that sleeps in its call is called when the other one ends the process. */
+  TOLD: "kept-files.told",
   /** In the end nothing is taken by a pipe that nobody has. */
   LEFT: "kept-files.left",
 } as const
@@ -40,7 +42,8 @@ interface Call {
   readonly wanted: number
   /** What its descriptor can have stood for when it looked. */
   readonly places: Set<Place>
-  /** It has looked. */
+  /** It has looked: it keeps that file, or it sleeps, or it has moved bytes. Giving the lock back says nothing, because a call in Rust that
+   * finds the lock taken waits for it in TypeScript, gives it back, and only then begins. */
   isDecided: boolean
   moved: number
 }
@@ -57,6 +60,8 @@ class Story {
   /** What the descriptor is about to stand for. */
   private next: Place | undefined
   private call: Call | undefined
+  /** The word at which the first thread sleeps in its call. */
+  private asleep: { readonly address: number; isBeforeTheEnd: boolean } | undefined
   private readonly left = new Set<number>()
   /** Pipes that the other process has let go of, or is about to. */
   private readonly closed = new Set<number>()
@@ -72,6 +77,7 @@ class Story {
   add(note: Note): void {
     this.parts.add(note)
     const { actor, kind, a, b, d } = note
+    if (actor === CALLER) this.asleep = undefined
     if (kind === N.RUN) return void this.got.get(actor)?.push({ writer: a, first: b, length: d })
     this.compare(actor)
     switch (kind) {
@@ -80,8 +86,14 @@ class Story {
       case N.ANSWERED:
         return this.answered(note)
       case Called.SLEEPS:
+        return this.sleeps(note)
+      case Called.CHANGED:
+        return this.calls(a)
+      case Saw.KEEPS:
+        return this.decide()
       case Seen.LOCK:
-        return this.looks(note)
+        if (actor === PARTNER && b === 0) this.had = this.held()
+        return
       case N.MOVES:
         return this.moves(a)
       case N.MOVED:
@@ -89,6 +101,8 @@ class Story {
         return void (this.next = undefined)
       case N.LEAVES:
         return this.leaves(note)
+      case N.LEFT:
+        return this.hasLeft(note)
       case N.CLOSES:
         return void this.closed.add(a)
       case N.GOT:
@@ -108,11 +122,27 @@ class Story {
     this.next = to
     if (this.call && !this.call.isDecided) this.call.places.add(to)
   }
-  /** Whoever gives the lock back has looked at everything it needs. */
-  private looks({ actor, kind, b }: Note): void {
-    if (kind === (Seen.LOCK as number) && b !== 0) return
-    if (actor === CALLER && this.call) this.call.isDecided = true
-    if (actor === PARTNER) this.had = this.held()
+  private decide(): void {
+    if (this.call) this.call.isDecided = true
+  }
+  private sleeps({ actor, a: address }: Note): void {
+    if (actor === PARTNER) return void (this.had = this.held())
+    if (actor !== CALLER) return
+    this.decide()
+    this.asleep = { address, isBeforeTheEnd: false }
+  }
+  private calls(address: number): void {
+    if (this.asleep?.address === address) this.asleep = undefined
+  }
+  /** When it fell asleep only after the other one began to leave, it may still find out by itself. */
+  private hasLeft({ actor, step }: Note): void {
+    if (actor === CALLER || !this.plan.exits[actor]) return
+    this.rules.always(
+      KeptProperty.TOLD,
+      !this.asleep?.isBeforeTheEnd,
+      "a thread sleeps in its call, and the other one has ended the process",
+      `at step ${step}`,
+    )
   }
   /** By a descriptor that is not about to change, or by a call that still needs it. */
   private held(): readonly number[] {
@@ -137,6 +167,7 @@ class Story {
       "a call moved bytes at a pipe that it did not begin with",
       `at pipe ${pipe} at step ${step}, and it can have begun with ${Array.from(call.places).join(" or ")}`,
     )
+    call.isDecided = true
     call.places.clear()
     call.places.add(pipe)
     call.moved += bytes
@@ -193,6 +224,7 @@ class Story {
   }
   private leaves({ actor, a: isCutShort }: Note): void {
     this.left.add(actor)
+    if (this.asleep) this.asleep.isBeforeTheEnd = true
     if (isCutShort) this.rules.sometimes(KeptMoment.TOLD)
     if (actor === CALLER) this.call = undefined
   }

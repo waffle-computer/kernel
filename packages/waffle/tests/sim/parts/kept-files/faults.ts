@@ -1,11 +1,10 @@
-import { ThreadProperty } from "../../engine.ts"
 import { fault } from "../../lock/changes.ts"
 import { Source } from "../changes.ts"
 import { PartProperty } from "../rules.ts"
 import { KeptProperty } from "./rules.ts"
 
 const { KERNEL } = Source
-const { END, LEFT } = KeptProperty
+const { END, LEFT, TOLD } = KeptProperty
 
 export const faults = [
   fault(
@@ -31,7 +30,7 @@ export const faults = [
   ),
   fault(
     "told-to-leave-and-not-called",
-    ThreadProperty.PROGRESS,
+    TOLD,
     KERNEL,
     "this.set(at + P.Kill, why)\n      this.wakes.push(at + P.Wake)\n",
     "this.set(at + P.Kill, why)\n",

@@ -13,6 +13,8 @@ export enum Place {
 }
 export const PIPES = 2
 
+/** So often does the second thread change the descriptor in one run. */
+export const MOST_MOVES = 2
 export interface Move {
   readonly to: Place.SECOND | Place.NOWHERE
   /** The second thread rests so long before it. */
@@ -52,9 +54,13 @@ export enum N {
   WROTE = 8,
   /** This thread is about to leave, and does so in the middle of a call when `a` is 1. */
   LEAVES = 9,
+  /** It has left, and everybody was called who has to hear of that. */
+  LEFT = 10,
 }
 /** What the simulator saw: `b` bytes went into pipe `a`, or out of it. */
 export enum Saw {
   IN = FIRST_OF_PART,
   OUT = FIRST_OF_PART + 1,
+  /** The first thread has written down which open file its call keeps. */
+  KEEPS = FIRST_OF_PART + 2,
 }

@@ -27,8 +27,9 @@ const told = ({ memory, numbers }: WasmContext, { at }: Kernel): Record<string, 
  *   at a pipe too, and hears that it is none. `program.ts` looks at what they answer.
  */
 const MAY_ANSWER_SO: ReadonlySet<string> = new Set(["take_over", "take_pages", "rest"])
+export class LeftToTypeScript extends Error {}
 function leave(name: string): never {
-  throw new Error(`the core in Rust left ${name} to TypeScript`)
+  throw new LeftToTypeScript(`the core in Rust left ${name} to TypeScript`)
 }
 type Call = (...given: unknown[]) => unknown
 /** One number, two in one, or a long one, see `Answer`, `Reply` and `LongAnswer` in `crates/kernel/abi`. */

@@ -91,6 +91,7 @@ function runThread(
   }
   note(N.LEAVES, Number(isCutShort))
   kernel.end(slot, plan.exits[me] ? 0 : THREAD_OVER)
+  note(N.LEFT)
 }
 
 function writeTo(context: Context<KeptPlan>, calls: KeptCalls, pipe: number): void {
@@ -127,11 +128,13 @@ const PLACES: ReadonlyMap<number, readonly [what: Saw, pipe: number]> = new Map(
   [wordOf(Place.SECOND, I.Head), [Saw.IN, Place.SECOND]],
   [wordOf(Place.SECOND, I.Tail), [Saw.OUT, Place.SECOND]],
 ])
+const KEPT = K.PROC_BASE + HOME_SLOT * P.WORDS + P.Uses
 class KeptWatch extends CallWatch {
   override stored(address: number, old: number, now: number): void {
     super.stored(address, old, now)
     const place = PLACES.get(address)
     if (place) this.watching.note(place[0], place[1], (now - old) | 0)
+    if (address === KEPT && now !== 0) this.watching.note(Saw.KEEPS)
   }
 }
 
