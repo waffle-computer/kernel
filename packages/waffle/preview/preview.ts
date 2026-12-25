@@ -1,6 +1,7 @@
 import type {
   ConnectionSink,
   PreviewConnection,
+  PreviewConnectOptions,
   PreviewRequestOptions,
   PreviewSink,
 } from "./connection.js"
@@ -16,7 +17,12 @@ export interface PreviewServer {
     sink: PreviewSink,
     options?: PreviewRequestOptions,
   ): boolean
-  connect(port: number, sink: ConnectionSink): PreviewConnection | null
+  /** Aborting `options.signal` drops what the server has not read yet, so whoever wraps a server passes the options on. */
+  connect(
+    port: number,
+    sink: ConnectionSink,
+    options: PreviewConnectOptions,
+  ): PreviewConnection | null
 }
 
 export interface PreviewOptions {
@@ -50,7 +56,8 @@ export class PreviewRouter {
       {
         request: (port, request, sink, options) =>
           this.servers.get(port)?.request(port, request, sink, options) ?? false,
-        connect: (port, sink) => this.servers.get(port)?.connect(port, sink) ?? null,
+        connect: (port, sink, options) =>
+          this.servers.get(port)?.connect(port, sink, options) ?? null,
       },
       this.owner,
       {
