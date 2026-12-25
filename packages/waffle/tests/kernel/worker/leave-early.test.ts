@@ -47,7 +47,8 @@ async function run(script: string, { prepare, instead, roomFrom }: Given = {}) {
   }
   const host = await bootReleased({
     diagnostic: () => {},
-    spread: roomFrom ? Spread.BUSY : Spread.NONE,
+    // The shell gets an instance of its own when a turn ends, and on a busy computer that can be before `cat` is compiled.
+    ...(roomFrom ? { spread: Spread.BUSY } : { spread: Spread.NONE, sliceMs: Infinity }),
     trace,
     compile: (id, source, checked, signal) =>
       instead && rows[id]?.id === "cat"
@@ -88,9 +89,10 @@ testReleased("it ends when there is no memory for the copy that is compiled", as
   expect(out).toBe("137\na\n0\n")
 })
 testReleased("it goes to another Worker only once its program is compiled", async () => {
-  // The first job computes here, and the page can start another Worker just before the second one becomes `cat`.
-  const count = "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done"
-  const script = `echo a >x; (${count}) & cat x & wait`
+  // The first job computes here until the second one is over, however long that takes to compile. The page can start another
+  // Worker just before the second one becomes `cat`.
+  const script =
+    "echo a >x; (while :; do :; done) & job=$!; cat x & wait $!; kill $job; wait $job || :"
   const { host, out } = await run(script, { roomFrom: "0/3 getcwd" })
   expect(out).toBe("a\n")
   expect(host.counters.sent).toBe(1)

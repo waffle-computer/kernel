@@ -40,6 +40,9 @@ import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 
+/** The largest number that a word of the tables can have. A larger budget says only that there shall be no limit. */
+const MOST_PAGES = 0x7fffffff
+
 /**
  * The disk Worker's part of opening a volume, which is one file: get `memory` ready for it, or make it new. Reads the log
  * and what that changes in the tree, and of the contents only those that came with the last commit. Names come when a
@@ -66,7 +69,8 @@ export function openVolume(
     putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
   for (const file of found.index.orphans()) leftovers.push(Record.DROP, file)
   w[Head.DURABLE] = 1
-  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += places
+  const limit = mountRow(FIRST_VOLUME) + MountField.LIMIT
+  w[limit] = Math.min(w[limit]! + places, MOST_PAGES)
   return new SharedDisk(memory, at, owner, { ...found, leftovers: leftovers.taken() }, places)
 }
 
