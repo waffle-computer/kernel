@@ -7,9 +7,10 @@ const js = (script: string): string => `jsguest -e '${script}'`
  * into the buffers, asks for calls that do not exist, and goes on using the lane.
  */
 const ATTACK = `
-const { load, store, notify } = Atomics
+const { add, load, store, notify } = Atomics
 const seen = new Set()
 Atomics.load = (words, at) => { seen.add(words); return load(words, at) }
+Atomics.add = (words, at, by) => { seen.add(words); return add(words, at, by) }
 os.read("/work/f")
 let x = Number(os.read("/work/seed")) | 0
 const random = () => (x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff) >>> 8
@@ -82,9 +83,9 @@ export const attacks = (count: number): readonly string[] =>
   Array.from({ length: count }, (_, i) => `echo f > /work/f; echo ${i * 7919 + 1} > /work/seed; jsguest /work/attack.js > /dev/null 2>&1; :`)
 export const ATTACK_SCRIPT = ATTACK
 
-/** What the Worker sleeps on that answers all lanes, found as `ATTACK` finds it. */
-const FIND_BELL = `const { load } = Atomics; const seen = new Set(); Atomics.load = (words, at) => { seen.add(words); return load(words, at) }
-  os.read("/work/f"); Atomics.load = load; const bell = Array.from(seen).find(({ length }) => length === 16)`
+/** What the Worker sleeps on that answers all lanes. Each call adds to it. */
+const FIND_BELL = `const { add } = Atomics; const seen = new Set(); Atomics.add = (words, at, by) => { seen.add(words); return add(words, at, by) }
+  os.read("/work/f"); Atomics.add = add; const bell = Array.from(seen).find(({ length }) => length === 16)`
 const RINGS_FOR_EVER = `echo f > /work/f; rm -f /work/up; ${js(`${FIND_BELL}; os.write("up\\n"); for (;;) bell.fill(0)`)} > /work/up`
 /** It writes into the bell without an end. The script goes on once it does, and has its number in `$!`. */
 export const RINGER = `${RINGS_FOR_EVER} & while ! [ -s /work/up ]; do :; done`
