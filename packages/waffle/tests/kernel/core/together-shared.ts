@@ -76,8 +76,10 @@ const withPath = (
   text: `${name}(${path}, ${after.join()})`,
   run: (at) => {
     const bytes = new Uint8Array(at.runners.get(slot)!.place.memory!.buffer)
-    const { written } = new TextEncoder().encodeInto(path, bytes.subarray(PATH))
-    return at.call(slot, name, before.concat(PATH, written, after))
+    // Browsers don't let `encodeInto` write to shared memory.
+    const encoded = new TextEncoder().encode(path)
+    bytes.set(encoded, PATH)
+    return at.call(slot, name, before.concat(PATH, encoded.length, after))
   },
 })
 const open = (slot: number, path: string, rights: number, fdFlags: number): Step =>
