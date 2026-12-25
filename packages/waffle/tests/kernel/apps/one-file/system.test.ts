@@ -52,10 +52,13 @@ async function withKilledCopy(dir: string): Promise<World> {
   const { promise: isAsked, resolve } = Promise.withResolvers<void>()
   let isSlow = true
   const made = await world({
-    compile: (id, ...rest) => {
-      if (!isSlow || id === NONE) return compileChecked(id, ...rest)
+    compile: (id, source, checked, signal) => {
+      if (!isSlow || id === NONE) return compileChecked(id, source, checked, signal)
+      const compiling = Promise.withResolvers<never>()
+      // Its bytes count until it ends.
+      signal.addEventListener("abort", () => compiling.reject(signal.reason))
       resolve()
-      return new Promise(() => {})
+      return compiling.promise
     },
   })
   const { host, kernel, start, ended } = made
