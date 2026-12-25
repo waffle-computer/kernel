@@ -18,7 +18,7 @@ await runtime.programs.ready;
 await runtime.programs.preload("rg");
 ```
 
-`createRuntime` returns synchronously. `programs.ready` waits for the configured markers, registrations, payload preparation, and preload compilation. Await it before enabling commands that require those preloads. A rejected preload leaves its program registered with an error state. Retry with `preload`. The original startup promise keeps its original result. The process service waits for initial metadata registration, not for unrelated preloads.
+`createRuntime` returns synchronously. `programs.ready` waits for the configured markers, registrations, payload preparation, and preload compilation. Await it before enabling commands that require those preloads. A rejected preload leaves its program registered with an error state. Retry with `preload`. The error's `code` is `ENOEXEC` for bytes that are no program and `ENOENT` for a script whose interpreter is missing, and its `name` is `AbortError` when the program was removed meanwhile. The original startup promise keeps its original result. The process service waits for initial metadata registration, not for unrelated preloads.
 
 `onDemand` writes markers and registers executable metadata. Lookup, including aliases and missing names, does not fetch or compile programs. The first execution prepares and compiles its program. Both paths check a prepared receipt when supplied. Unprepared bytes go through the interrupt rewriter. Preloading does not launch a process or instantiate a guest.
 
@@ -132,7 +132,7 @@ import { gitWasi } from "@waffle-os/git-wasi";
 await runtime.programs.onDemand(gitWasi);
 ```
 
-For a script package, register its interpreter and create the executable file first. Lookup checks the registration without fetching the script or loading the interpreter. Preload and execution prepare the script and resolve the interpreter. A missing interpreter makes the script unavailable.
+For a script package, register its interpreter and create the executable file first. Lookup checks the registration without fetching the script or loading the interpreter. Preload and execution prepare the script and resolve the interpreter. A missing interpreter makes the script unavailable, and its preload fails.
 
 The lower-level `registerProgram` and `installPrograms` APIs remain available for caller-driven registration and installation. They do not implicitly install base. The collection does not own registrations created outside it. Live filesystem admission still governs all execution, including symlinks, user-written shebang scripts, deleted markers, and non-runnable files.
 
