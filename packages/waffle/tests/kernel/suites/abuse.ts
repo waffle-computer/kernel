@@ -32,8 +32,12 @@ const RUNS = 30
 /** Room for one program of so many pages, but not for two, and some for small ones. */
 const LITTLE = { pages: 4096, spare: 512, small: 256 }
 const HALF = 2000
-/** So many short rests end at some time before a program is refused once more. In a Worker that stops while it waits one or two would. */
+/**
+ * So many short rests of another program end at some time before one that asks in a loop is refused once more, and before one
+ * that also starts programs or forks is. In a Worker that stops while it waits they are up to 2 and up to 6.
+ */
 const RESTS = 5
+const MORE_RESTS = 10
 /**
  * Whoever grows by this holds half as much again. There is room for that and for one saved copy of this size beside some shells,
  * but not for two copies.
@@ -46,6 +50,8 @@ interface Insisting {
   /** What asks for more than there is room for, until somebody ends it, and what it says on each refusal. */
   readonly script: string
   readonly says: string
+  /** So many of another program end meanwhile, see `RESTS`. */
+  readonly rests: number
 }
 const MIB = [64, 1024]
 
@@ -75,10 +81,10 @@ async function bootLittle(page: KernelPage, way: string): Promise<void> {
   const { host, ...options } = WAYS[way]!
   await page.boot({ ...options, host: { ...host, memory: LITTLE } })
 }
-/** How many short rests of another program end, at most, between two lines that `file` gets. */
-async function restsBetween(page: KernelPage, file: string): Promise<number> {
+/** How many short rests of another program end, at most, between two lines that `file` gets. It stops at `enough`. */
+async function restsBetween(page: KernelPage, file: string, enough: number): Promise<number> {
   const { out } = await page.sh(
-    `until [ -s ${file} ]; do clear; done >/dev/null; memory rests ${file} ${RESTS}`,
+    `until [ -s ${file} ]; do clear; done >/dev/null; memory rests ${file} ${enough}`,
   )
   return Number(out)
 }
@@ -86,7 +92,7 @@ async function restsBetween(page: KernelPage, file: string): Promise<number> {
 async function insists(
   page: KernelPage,
   way: string,
-  { script, says }: Insisting,
+  { script, says, rests }: Insisting,
 ): Promise<string | undefined> {
   await bootLittle(page, way)
   // `long` has 200 MiB, and only a few bytes of that are anywhere.
@@ -94,26 +100,26 @@ async function insists(
     `${NEW}; cp x long; ${print(ends(MOST))} >x; dd if=/dev/null of=long bs=1M seek=200 count=0 2>/dev/null`,
   )
   const asking = page.sh(`echo $$ >pid; ${script}`)
-  const rests = await restsBetween(page, "said")
+  const rested = await restsBetween(page, "said", rests)
   const { out, err } = await page.sh("kill -9 $(cat pid); head -n 1 said")
   const { status } = await asking
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  const isRight = out === `${says}\n` && status === KILLED && rests >= RESTS
+  const isRight = out === `${says}\n` && status === KILLED && rested >= rests
   if (isRight && wrong.length === 0) return undefined
-  return JSON.stringify({ out, err, status, rests, wrong })
+  return JSON.stringify({ out, err, status, rested, wrong })
 }
 /** Each of these forks leaves a parent without room, which ends by that. A shell and the last child go on. */
 async function follows(page: KernelPage, way: string): Promise<string | undefined> {
   await bootLittle(page, way)
   const chain = page.sh(`memory chain ${THIRD} 2>/dev/null | cat >forks; tail -n 1 forks`)
-  const rests = await restsBetween(page, "forks")
+  const rested = await restsBetween(page, "forks", MORE_RESTS)
   await page.sh(">stop")
   const { out } = await chain
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  if (out === "the last one\n" && rests >= RESTS && wrong.length === 0) return undefined
-  return JSON.stringify({ out, rests, wrong })
+  if (out === "the last one\n" && rested >= MORE_RESTS && wrong.length === 0) return undefined
+  return JSON.stringify({ out, rested, wrong })
 }
 const OTHER_WORKER = 1
 const BROKEN = 1
@@ -146,13 +152,26 @@ const print = (bytes: Uint8Array): string =>
 const NEW = "cp /usr/bin/clear x"
 const TEN = Array(10).fill("p").join(" ")
 const INSISTS: Readonly<Record<string, Insisting>> = {
-  "a fork": { script: `exec memory insist ${HALF} >said`, says: "Out of memory" },
+  "a fork": {
+    script: `exec memory insist ${HALF} >said`,
+    says: "Out of memory",
+    rests: RESTS,
+  },
   "a fork in a signal handler": {
     script: `exec memory handle ${HALF} >said`,
     says: "Out of memory",
+    rests: RESTS,
   },
-  "an exec": { script: `exec memory insist ${HALF} ./long >said`, says: "Out of memory" },
-  "a program that is too large": { script: "while :; do ./x; done 2>said", says: "Killed" },
+  "an exec": {
+    script: `exec memory insist ${HALF} ./long >said`,
+    says: "Out of memory",
+    rests: RESTS,
+  },
+  "a program that is too large": {
+    script: "while :; do ./x; done 2>said",
+    says: "Killed",
+    rests: MORE_RESTS,
+  },
 }
 /** 100,000 pieces of data, as many as engines allow. All are the same, so the shell can make ten times as many of them at once. */
 function pieces(): string {
