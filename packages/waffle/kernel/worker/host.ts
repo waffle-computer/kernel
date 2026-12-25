@@ -1052,13 +1052,13 @@ export abstract class Host implements Lifecycle {
   }
   /** 0 when there is room for `program`, here or where it starts. Whoever asks for it can still hear that there is none. */
   private makeRoom(p: Task, program: Program): number {
-    const leaves = this.isTaken(p, program) && this.fitsElsewhere(program)
+    const leaves = this.isTaken(p, program) && this.fitsElsewhere(p, program)
     return leaves ? 0 : this.room.reserve(p, program)
   }
   /** All Workers have one amount of memory together. Shared memories and those in lanes don't count. */
-  private fitsElsewhere(program: Program): boolean {
+  private fitsElsewhere(p: Task, program: Program): boolean {
     if (program.shared || this.hasLane(program)) return true
-    return this.budget.hasRoom(program.first.pages)
+    return this.budget.hasRoom(program.first.pages, this.room.leavingWith(p))
   }
   /** Whether another Worker takes `p` to start `program` there. */
   private isTaken(p: Task, program: Program): boolean {
@@ -1195,7 +1195,7 @@ export abstract class Host implements Lifecycle {
   private startApart(p: Task, { request, name, file }: Starting, program: Program): number {
     const { calls, kernel } = this
     const { executable, argv, environ } = request
-    if (!this.room.finds(() => this.fitsElsewhere(program))) return -ENOMEM
+    if (!this.room.finds(() => this.fitsElsewhere(p, program))) return -ENOMEM
     // Whatever can fail comes before the old program is gone. Another Worker reads a program from the file that this one has open.
     const errno = program.id === NONE ? calls.keepProgram(p.slot, file!.handle) : 0
     if (errno < 0) return errno

@@ -118,9 +118,9 @@ export class MemoryBudget {
       return false
     }
   }
-  /** Whether a program of this size can be saved when it forks. */
-  hasRoom(pages: number): boolean {
-    const has = (): boolean => this.kernel.memoryHeld() + pages <= this.mostFor(pages)
+  /** Whether there is room for so many `pages`, once `leaving` others have gone. */
+  hasRoom(pages: number, leaving = 0): boolean {
+    const has = (): boolean => this.kernel.memoryHeld() - leaving + pages <= this.mostFor(pages)
     return has() || (dropLarge() && has())
   }
   /** Like the start of an instance, which gets a `RangeError` and does the same. */
@@ -157,6 +157,14 @@ export interface Supply {
   readonly clear: () => void
   readonly diagnostic: ((text: string) => void) | undefined
 }
+/** What somebody wants of a new instance. */
+interface Wants {
+  /** For so many it must have room. */
+  readonly pages: number
+  readonly mostTries?: number
+  /** So many go before it is needed. When it fits only then, nobody waits for more room. */
+  readonly leaving?: number
+}
 /**
  * Finds instances, and reserves them for processes that still have another one. So a call that starts a program or forks
  * can say that there is no memory while whoever has made it is there to hear it.
@@ -183,21 +191,22 @@ export class Room {
   instance(program: Program, p: Task, pages = 0, mostTries = ROOM_TRIES): Image | undefined {
     const image = this.reserved.get(p)
     if (image?.program !== program || !this.budget.fit(image, pages))
-      return this.newInstance(program, p, pages, mostTries)
+      return this.newInstance(program, p, { pages, mostTries })
     this.reserved.delete(p)
     return image
   }
-  private newInstance(
-    program: Program,
-    p: Task,
-    pages: number,
-    mostTries = ROOM_TRIES,
-  ): Image | undefined {
+  private newInstance(program: Program, p: Task, wants: Wants): Image | undefined {
+    const { pages, mostTries = ROOM_TRIES, leaving = 0 } = wants
     program.runs++
     for (let tries = 0; ; tries++) {
       try {
         return this.supply.make(program, p, pages)
       } catch (error) {
+        if (this.fitsOnlyAfter(program, leaving)) {
+          // That run is still to come.
+          program.runs--
+          return undefined
+        }
         if (isFailedAllocation(error) && tries < mostTries) {
           this.makeRoom()
           continue
@@ -208,6 +217,16 @@ export class Room {
         return undefined
       }
     }
+  }
+  /** Whether all programs together have too much for `program` now, but not once `leaving` pages have gone. */
+  private fitsOnlyAfter({ first: { pages } }: Program, leaving: number): boolean {
+    const { budget } = this
+    return leaving > 0 && !budget.hasRoom(pages) && budget.hasRoom(pages, leaving)
+  }
+  /** What goes when `p` becomes another program, in pages. Shared memories don't count, and a borrowed one stays. */
+  leavingWith({ image }: Task): number {
+    const isItsOwn = image !== undefined && image.number === NONE && image.lenders.length === 0
+    return isItsOwn ? sizeOf(image) : 0
   }
   /** Gives up what nobody uses, and waits a moment for the other Workers to do the same. */
   makeRoom(): void {
@@ -223,19 +242,22 @@ export class Room {
     return fits()
   }
 
-  /** Reserves an instance for the next `program` of `p`. 0, or why there is none. */
+  /**
+   * Reserves an instance for the next `program` of `p`. 0, or why there is none. When only one of the two fits into what all
+   * programs may have, nothing is reserved: the next one begins once `p` has given its memory back.
+   */
   reserve(p: Task, program: Program): number {
     this.drop(p)
     const { image } = p
     const hasShared = program.shared && image !== undefined && image.number !== NONE
-    if (!hasShared) return this.reserveNew(p, program, 0) ? 0 : -this.why
+    if (!hasShared) return this.reserveBeside(p, program)
     const lender = image.lenders.at(-1)
     // It keeps its memory, which only has to be large enough.
     if (!lender) return this.fits(image, program) ? 0 : -ENOMEM
     // A process has only one shared memory. The one that it has borrowed goes back first.
     const { kernel } = this
     kernel.passMemory(p.home, lender.proc.home)
-    if (this.reserveNew(p, program, 0)) return 0
+    if (this.reserveNew(p, program, { pages: 0 })) return 0
     kernel.releaseMemory(p.slot)
     kernel.passMemory(lender.proc.home, p.home)
     return -this.why
@@ -248,13 +270,18 @@ export class Room {
     const pages = pagesOf(image)
     if (!this.budget.hasRoom(pages)) return false
     if (!this.isScarce || image.number !== NONE || this.reserved.has(p)) return true
-    if (!this.reserveNew(p, image.program, pages)) return false
+    if (!this.reserveNew(p, image.program, { pages })) return false
     if (this.budget.hasRoom(pages)) return true
     this.drop(p)
     return false
   }
-  private reserveNew(p: Task, program: Program, pages: number): boolean {
-    const image = this.newInstance(program, p, pages)
+  private reserveBeside(p: Task, program: Program): number {
+    const leaving = this.leavingWith(p)
+    if (this.reserveNew(p, program, { pages: 0, leaving })) return 0
+    return this.fitsOnlyAfter(program, leaving) ? 0 : -this.why
+  }
+  private reserveNew(p: Task, program: Program, wants: Wants): boolean {
+    const image = this.newInstance(program, p, wants)
     if (image) this.reserved.set(p, image)
     return image !== undefined
   }
