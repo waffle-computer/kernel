@@ -99,6 +99,14 @@ test("two functions of the kernel with one name stay two when they take somethin
   )
   expect(await toldBy(await compiled(coreText()), bytes)).toEqual([2.5, 3])
 })
+test("a function whose name begins with a byte order mark is another one than without it", async () => {
+  const marked = '"\\ef\\bb\\bfa"'
+  const other = `(func (export ${marked}) (type $one) (i32.add (local.get 0) (i32.const 400)))`
+  const wants = `(import "env" "a" (func $a (type $one))) (import "env" ${marked} (func $marked (type $one)))`
+  const calls = "(call $tell (call $a (i32.const 1))) (call $tell (call $marked (i32.const 1)))"
+  const bytes = await library(libraryText(calls, wants))
+  expect(await toldBy(await compiled(coreText(other)), bytes)).toEqual([101, 401])
+})
 test("a function with something that the join doesn't know is refused by name", async () => {
   // No text for it: two groups of locals become one of the type `(ref null 1)`, and an instruction that does nothing.
   const [TWO_GROUPS, ONE_REFERENCE] = [
@@ -125,7 +133,11 @@ describe("a core whose table can't be told from its file is refused", () => {
       "(elem (offset (i32.add (i32.const 2) (i32.const 3))) func $a)",
       "from a place that has to be computed",
     ],
-    ["with expressions", "(elem (i32.const 1) funcref (ref.func $a))", "with expressions"],
+    [
+      "with expressions",
+      "(elem (i32.const 1) funcref (ref.func $a) (ref.null func))",
+      "with expressions",
+    ],
     ["behind its end", "(elem (i32.const 9) func $a $b)", "more entries than its table has"],
   ]
   test.each(cases)("%s", async (_, elements, reason) => {
