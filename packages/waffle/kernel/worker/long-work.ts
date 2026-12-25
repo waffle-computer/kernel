@@ -6,7 +6,6 @@
  * The question does not go through the loop check. That would let a signal handler run in the middle of the instruction,
  * and the copies that a fork continues in do not know the functions here.
  */
-import { Ask } from "./first-memory.ts"
 import { body, get, I32, i32, Misc, Op, u32, VOID } from "./wasm-code.ts"
 
 /** What a program may move between two questions: about 0.1 ms. */
@@ -27,14 +26,23 @@ export enum Work {
 }
 /** An entry of a table takes an engine about as long as so many bytes, as a power of two. */
 export const ENTRY_SHIFT = 6
-/** Filling a table is one instruction, and nothing can split it. With so many entries it takes a few milliseconds. */
+/**
+ * So many entries all tables of a program have together. Filling a table is one instruction, and nothing can split it.
+ * With so many entries it takes a few milliseconds. Each thread has the tables again, which takes `ENTRY_BYTES` for each.
+ */
 export const MOST_ENTRIES = 1 << 19
+/** What an engine needs for a table without entries is not more than for so many. */
+export const EMPTY_TABLE = 16
+/** What one takes in the engine that needs most for it. */
+export const ENTRY_BYTES = 40
 export interface Places {
   /** The global that counts. */
   readonly left: number
   /** The number of the first new function. */
   readonly work: number
   readonly table: number
+  /** Where in it the function is that asks. */
+  readonly pause: number
   /** The type of a function that takes an i32 and answers one. */
   readonly unary: number
 }
@@ -51,7 +59,7 @@ const constant = (value: number): number[] => [Op.I32_CONST].concat(i32(value))
 const set = (local: number, value: readonly number[]): number[] => value.concat(Op.LOCAL_SET, local)
 const move = (local: number, op: Op): number[] => set(local, get(local).concat(get(STEP_NOW), op))
 
-export function workBodies({ left, work, table, unary }: Places): Uint8Array[] {
+export function workBodies({ left, work, table, pause, unary }: Places): Uint8Array[] {
   const leftNow = [Op.GLOBAL_GET].concat(u32(left))
   const setLeft = (value: readonly number[]): number[] => value.concat(Op.GLOBAL_SET, u32(left))
   /** At least `STEP` bytes were moved since the last question. */
@@ -59,7 +67,7 @@ export function workBodies({ left, work, table, unary }: Places): Uint8Array[] {
     get(bytes).concat(
       constant(STEP),
       Op.I32_OR,
-      constant(Ask.PAUSE),
+      constant(pause),
       Op.CALL_INDIRECT,
       u32(unary),
       u32(table),

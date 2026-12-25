@@ -18,6 +18,7 @@ import {
   Condemned,
   type Kernel,
   HOME,
+  Job,
   NONE,
   P,
   Signal,
@@ -33,6 +34,7 @@ import type { ProgramFile } from "./program-file.ts"
 import { arenaOf, type Image, Mode, type Program, rewind, type Snapshot } from "./program.ts"
 import { LEAVE } from "../abi/trap.ts"
 import type { SystemImage } from "../late/system-image.ts"
+import { FOREIGN } from "../late/vouched.ts"
 import { Turns } from "./turns.ts"
 import { WakeListener } from "./wake-listener.ts"
 
@@ -49,6 +51,8 @@ const FRAMES_AHEAD = 256
 /** Throws at once when the stack is nearly full, and not in the middle of what follows. */
 const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
 
+/** How many slices one turn of the event loop has room for. After that a program that begins gives way at once. */
+const MOST_SLICES = 4
 /** How often a program that has unwound already asks for the copies that it needs. It can do nothing but end after that. */
 const COPY_TRIES = 5
 /** Its first pause between two tries. Each one after that is twice as long. */
@@ -115,6 +119,7 @@ export class SuspendHost extends Host {
   /** Take part: other Workers may give this one programs from now on. */
   open(): void {
     this.kernel.begin()
+    this.kernel.addModule(FOREIGN, Job.Thread)
     this.listener.open()
     // Whoever this Worker was started for waits in the queue.
     this.look()
@@ -263,7 +268,8 @@ export class SuspendHost extends Host {
     const time = performance.now()
     if (this.current !== p) {
       this.beginTurn(p, time)
-      return 0
+      // Signal handlers that end at once can let two programs take turns in microtasks, and each would begin a new slice for ever.
+      return time - this.turnStart < MOST_SLICES * this.sliceMs ? 0 : this.giveTurn(p)
     }
     if (p.threaded && this.kernel.mustHold(p.home)) return this.giveTurn(p)
     if (time < this.turnEnd(p, time)) return 0
@@ -441,10 +447,12 @@ export class SuspendHost extends Host {
     // The kernel may be waking a list of programs at this moment. Another change of the tables would begin that list again.
     queueMicrotask(() => this.tellStill(p))
   }
+  /** This Worker has woken a process of its own, or given itself a job. */
   private woken(slot: number): void {
     this.calls.atOnce.get(slot)?.()
     const p = this.waiting.get(slot)
     if (p) this.wake(p)
+    else if (this.kernel.proc(slot, P.Job) !== Job.None) this.later(() => this.takeJobs())
   }
 
   /** Look whether other Workers have woken a program that waits here, or sent one. With nothing to do here, also take one that waits for a Worker. */
@@ -499,33 +507,49 @@ export class SuspendHost extends Host {
   private launchNext(p: Task, program: Program): Image | undefined {
     if (program.module) return this.launch(p)
     this.resumed()
-    void this.launchLater(p, program, () => {
+    const bring = (): number => {
       this.load(program, this.image.bytesOf(program.id))
       return this.waitFor(p, program)
-    })
+    }
+    void this.launchLater(p, program, bring, (errno) => this.startCompiled(p, program, errno))
     return undefined
   }
-  protected compileFor(p: Task, program: Program, file: ProgramFile): undefined {
+  protected compileFor(
+    p: Task,
+    program: Program,
+    file: ProgramFile,
+    start: (errno: number) => Image | undefined,
+  ): undefined {
     this.resumed()
-    void this.startLater(p, program, file)
+    void this.startLater(p, program, file, start)
   }
-  private async startLater(p: Task, program: Program, file: ProgramFile): Promise<void> {
-    await this.launchLater(p, program, () => this.compileFile(p, program, file))
+  private async startLater(
+    p: Task,
+    program: Program,
+    file: ProgramFile,
+    start: (errno: number) => Image | undefined,
+  ): Promise<void> {
+    await this.launchLater(p, program, () => this.compileFile(p, program, file), start)
     file.forget()
   }
   /**
-   * Start `p` once `program` is compiled, or can't be. `bring` begins that, and answers `BLOCK`, or why there are no bytes. When
-   * there was no memory to compile it, only the first one who hears so ends. The next one finds no failure, and brings it again.
+   * `start` something in `p` once `program` is compiled, or can't be. `bring` begins that, and answers `BLOCK`, or why there are
+   * no bytes. When there was no memory to compile it, only the first one who hears so ends. The next one finds no failure, and
+   * brings it again.
    */
-  private async launchLater(p: Task, program: Program, bring: () => number): Promise<void> {
+  private async launchLater(
+    p: Task,
+    program: Program,
+    bring: () => number,
+    start: (errno: number) => Image | undefined,
+  ): Promise<void> {
     let result = BLOCK
     while (result === BLOCK && !program.toRun.module && !program.failure && !this.calls.gone(p)) {
       result = program.work ? this.waitFor(p, program) : bring()
       if (result === BLOCK) await this.pause(p)
     }
     // In the same turn, before others who wait look.
-    this.kernel.closeProgram(p.slot)
-    const image = this.startCompiled(p, program, result === BLOCK ? 0 : -result)
+    const image = start(result === BLOCK ? 0 : -result)
     if (image) this.enter(image)
     else this.suspended()
   }

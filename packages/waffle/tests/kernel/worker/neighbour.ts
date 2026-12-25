@@ -2,9 +2,10 @@
  * A system with one program that has done nothing wrong: it holds text in its memory, reads from a pipe, has a file open and
  * waits. Whatever another program does beside it, this one must end as if it had been alone.
  */
-import { boot } from "../check.ts"
+// Without it the calls for sockets, events, terminals and named pipes would not be there, unless another test had loaded it.
+import "../../../kernel/core-install.ts"
+import { bootReleased } from "../check.ts"
 import { type Result, sh } from "../../../kernel/worker/driver.ts"
-import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { type Kernel, P, ProcState, ROOT_UID, brokenRulesLocked } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
@@ -18,8 +19,8 @@ const STRANGER = 1000
 export const OWNER = { user: ROOT_UID }
 export const NOT_DONE: unique symbol = Symbol("not done")
 const GO = "/neighbour/go"
-/** The shell keeps 3,000 numbers in a variable. `cat` waits on a pipe that the shell feeds after the gate opens. */
-const SCRIPT = `x=$(seq 1 3000); exec 3</neighbour/f0; { while [ ! -e ${GO} ]; do cat /dev/null; read gate </neighbour/gate; done; echo "$x"; } | cat | sha256sum; cat <&3 | sha256sum; echo end $?`
+/** The shell keeps 3,000 numbers in a variable, with eight letters between them that no other program may ever have. `cat` waits on a pipe that the shell feeds after the gate opens. */
+const SCRIPT = `s=not; x=$(seq -s "\${s}yours" 1 3000); exec 3</neighbour/f0; { while [ ! -e ${GO} ]; do cat /dev/null; read gate </neighbour/gate; done; echo "$x"; } | cat | sha256sum; cat <&3 | sha256sum; echo end $?`
 
 export class Neighbourhood {
   private constructor(
@@ -28,8 +29,8 @@ export class Neighbourhood {
     private readonly patterns: readonly Uint8Array[],
   ) {}
 
-  static async open(more: Partial<HostOptions> = {}): Promise<Neighbourhood> {
-    const host = await boot(undefined, { diagnostic: () => {}, ...more })
+  static async open(more: Parameters<typeof bootReleased>[0] = {}): Promise<Neighbourhood> {
+    const host = await bootReleased({ diagnostic: () => {}, ...more })
     const patterns = Array.from({ length: FILES }, (_, i) =>
       new Uint8Array(FILE_BYTES + i).fill(i + 1),
     )

@@ -16,8 +16,10 @@ const MOST_BYTES = 1 << 30
  * Which file, and which contents of it. No two have the same, also when the contents were replaced under the same number and
  * with the same date: `cp -p` and `tar` set that, and no program can set when the contents changed.
  */
-export const keyOf = ({ volume, ino, times }: Stat): string =>
-  `${volume}:${ino}:${nsAt(times, Time.CONTENTS)}`
+export const keyOf = (stat: Stat): string => keyWith(stat, versionOf(stat))
+const versionOf = ({ times }: Stat): bigint => nsAt(times, Time.CONTENTS)
+const keyWith = ({ volume, ino }: Pick<Stat, "volume" | "ino">, version: bigint): string =>
+  `${volume}:${ino}:${version}`
 
 /** The bytes of a program for whoever compiles it. Nobody else has them, and they count until they are given back. */
 export interface Lent extends Held {
@@ -27,6 +29,10 @@ export interface Lent extends Held {
 export class ProgramFile {
   /** Which contents it had when it was opened, or when they came. */
   readonly key: string
+  /** What tells them from others that this file has had. */
+  readonly version: bigint
+  /** The key of this file with the contents of another time. */
+  readonly keyAt: (version: bigint) => string
   /** Its contents are still to come. Until then the page may not know which they are, or how many bytes. */
   readonly isPending: boolean
   /** Where the store has it, for as long as it is open. */
@@ -44,7 +50,10 @@ export class ProgramFile {
     stat: Stat,
     private readonly budget: MemoryBudget,
   ) {
-    this.key = keyOf(stat)
+    const { volume, ino } = stat
+    this.version = versionOf(stat)
+    this.keyAt = (version) => keyWith({ volume, ino }, version)
+    this.key = this.keyAt(this.version)
     this.isPending = stat.aux !== 0
     this.row = stat.row
     this.size = stat.size

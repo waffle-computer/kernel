@@ -9,10 +9,10 @@
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission.ts"
-import { MAIN } from "./first-memory.ts"
+import { MAIN, type Prepared } from "./first-memory.ts"
 import { memoryOutside, NONE } from "../core.ts"
 import { isPacked, OtherVersion, packedIn, packedOf, versionProblem } from "./packed.ts"
-import { prepare, prepareCompanion, type Prepared } from "./prepare.ts"
+import { prepare, prepareCompanion } from "./prepare/prepare.ts"
 import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
@@ -97,15 +97,24 @@ export function compileNow(
 function compiledFrom(
   id: number,
   module: WebAssembly.Module,
-  { first, again, shared, long }: Prepared,
+  { first, again, shared, long, tables }: Prepared,
   source: Uint8Array<ArrayBuffer>,
 ): Compiled {
   const fork = forkPartsOf(module, source, id !== NONE)
-  return { id, module, first, again, shared, long, fork }
+  return { id, module, first, again, shared, long, tables, fork }
 }
 function unpack(id: number, module: WebAssembly.Module): Compiled {
   const { first, again, shared, long, fork } = packedOf(module)
-  return { id, module, first: { ...first, bytes: new Uint8Array(0) }, again, shared, long, fork }
+  return {
+    id,
+    module,
+    first: { ...first, bytes: new Uint8Array(0) },
+    again,
+    shared,
+    long,
+    tables: 0,
+    fork,
+  }
 }
 /** Undefined for a program that never forks. */
 export function forkPartsOf(
