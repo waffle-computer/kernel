@@ -2,8 +2,8 @@
 import { expect, test } from "bun:test"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
-import { makeVouched } from "../../../../../kernel/late/vouched.ts"
-import { MAX_PROGRAMS, NONE } from "../../../core.ts"
+import { FOREIGN, makeVouched } from "../../../../../kernel/late/vouched.ts"
+import { NONE } from "../../../core.ts"
 import { bytesOf } from "./world.ts"
 
 const SYSTEM = bytesOf("system")
@@ -33,8 +33,8 @@ test("a Worker knows a program by exactly its bytes, with a number behind those 
 test("no program gets a number that the kernel does not have", async () => {
   const image = new SystemImage(await imageData())
   const size = 1
-  for (let number = 1; number < MAX_PROGRAMS; number++)
+  for (let number = 1; number < FOREIGN; number++)
     expect(image.vouched.add(new Int32Array(8).fill(number), size)).toBe(number)
-  expect(image.vouched.add(new Int32Array(8).fill(MAX_PROGRAMS), size)).toBe(NONE)
+  expect(image.vouched.add(new Int32Array(8).fill(FOREIGN), size)).toBe(NONE)
   expect(image.vouched.add(new Int32Array(8).fill(1), size)).toBe(1)
 })
