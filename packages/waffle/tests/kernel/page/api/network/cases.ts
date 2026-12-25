@@ -7,6 +7,20 @@ import { DASH, ENV, type PageCase, type Place, textOf } from "../case.ts"
 import { type Client, Service } from "./service.ts"
 
 const DIALS = "/usr/bin/dials"
+const ADDRESSES = "/usr/bin/addresses"
+const HOSTS = "/etc/hosts"
+const LOCALHOST = ["::1", "127.0.0.1"]
+/** Those that a program can reach here come first. */
+const IN_ORDER = [
+  "::1",
+  "127.0.0.1",
+  "0.0.0.0",
+  "::",
+  "::ffff:127.0.0.2",
+  "fe80::5",
+  "2001:db8::1",
+  "192.0.2.5",
+]
 const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
 const EXITED = { kind: "exited", code: 0, status: 0 }
@@ -156,6 +170,29 @@ export const networkCases: readonly PageCase[] = [
       const [shell, last] = textOf((await command).stdout.bytes).split("\n")
       const { job, pid } = owner as { readonly job?: number; readonly pid?: number }
       return { isOfCommand: job === Number(shell), isItsChild: pid !== job, answer, left, last }
+    },
+  },
+  {
+    name: "a name has the same addresses in the same order for a program and for the page",
+    right: [LOCALHOST, LOCALHOST, IN_ORDER, IN_ORDER],
+    async got({ runtime }) {
+      const { filesystem } = runtime
+      const network = await runtime.network()
+      const both = async (name: string): Promise<string[][]> => {
+        const { stdout } = await runtime.run(ADDRESSES, [name], { env: ENV })
+        const found = await network.lookup(name)
+        return [textOf(stdout.bytes).trim().split("\n"), found.map(({ address }) => address)]
+      }
+      // With the file that every system has.
+      const own = await filesystem.readText(HOSTS)
+      const local = await both("localhost")
+      const lines = IN_ORDER.toReversed().map((address) => `${address} all.test\n`)
+      await filesystem.writeFile(HOSTS, lines.join(""))
+      try {
+        return local.concat(await both("all.test"))
+      } finally {
+        await filesystem.writeFile(HOSTS, own ?? "")
+      }
     },
   },
 ]

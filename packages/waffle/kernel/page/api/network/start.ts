@@ -2,9 +2,9 @@
 import { Outside } from "../../../sockets/outside.ts"
 import { ServerList } from "../../own/network/server-list.ts"
 import type { RuntimeNetwork } from "../../types/network.ts"
-import { notBuiltLater } from "../not-built.ts"
 import type { Page, Started } from "../page.ts"
 import { LocalListeners } from "./local.ts"
+import { lookupIn } from "./lookup.ts"
 
 export interface RunningNetwork {
   readonly network: RuntimeNetwork
@@ -12,7 +12,7 @@ export interface RunningNetwork {
 }
 
 export async function startNetwork(
-  { kernel, files, notices }: Started,
+  { kernel, files, store, notices }: Started,
   { directories, ending }: Page,
 ): Promise<RunningNetwork> {
   // At the end it waits for the kernel's lock no longer than the files do.
@@ -31,7 +31,7 @@ export async function startNetwork(
       ending.mustGoOn()
       return local.listen(bind)
     },
-    lookup: notBuiltLater("network.lookup"),
+    lookup: lookupIn(store.contents, ending),
     getListenerSnapshot: () => servers.look(),
     subscribeListeners: (callback) => {
       ending.mustGoOn()
