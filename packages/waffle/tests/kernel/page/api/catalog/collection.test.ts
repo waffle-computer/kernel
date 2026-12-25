@@ -24,6 +24,7 @@ import {
   wasmOf,
   World,
 } from "./world.ts"
+import type { Behaviour } from "../fake-worker.ts"
 import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../../../core.ts"
 import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
 import { withSection } from "../../../../../kernel/worker/pack.ts"
@@ -351,6 +352,186 @@ test("a registered program that finds another file tells its listener", async ()
   expect(await heard.promise).toBeInstanceOf(ProgramConflictError)
   expect(await world.runtime.filesystem.readText("/bin/tool")).toBe("mine")
 })
+test("a registered program is loaded and compiled before anybody starts it, if the page wants that", async () => {
+  const world = new World({ "/bin/early": tell, "/bin/late": tell })
+  const kinds: string[] = []
+  const onLoad = ({ kind }: { kind: string }): void => void kinds.push(kind)
+  let loads = 0
+  const source = async (): Promise<Uint8Array> => (loads++, WASM)
+  register(world, "/bin/late", { source: () => expect.unreachable("nobody wants it") })
+  register(world, "/bin/early", { source, preload: true, onLoad })
+  await until(() => world.compiled.length > 0)
+  expect(world.compiled).toEqual(["/bin/early"])
+  expect(kinds).toEqual(["preparing", "loaded"])
+  expect(world.started).toEqual([])
+  expect(await world.print("/bin/early")).toBe("/bin/early")
+  expect(loads).toBe(1)
+})
+test("a program that is loaded ahead is not even asked for before the first command has said something", async () => {
+  const mayTalk = Promise.withResolvers<void>()
+  const first: Behaviour = async ({ write }) => {
+    await mayTalk.promise
+    await write(1, "$ ")
+    return 0
+  }
+  const kinds: string[] = []
+  const loaded: string[] = []
+  let before: readonly string[] = []
+  const runs: Behaviour = async (program) => {
+    before = kinds.slice()
+    return tell(program)
+  }
+  const world = new World({ "/bin/first": first, "/bin/early": tell, "/bin/runs": runs })
+  const early = (name: string): void => {
+    const source = async (): Promise<Uint8Array> => (loaded.push(name), WASM)
+    const onLoad = ({ kind }: { kind: string }): void => void kinds.push(`${name} ${kind}`)
+    register(world, `/bin/${name}`, { source, preload: true, onLoad })
+  }
+  register(world, "/bin/first", { source: WASM })
+  const command = world.print("/bin/first")
+  early("early")
+  early("runs")
+  await world.runtime.programs.ready
+  await settle()
+  expect([loaded, kinds]).toEqual([[], []])
+  // Whoever starts one of them doesn't wait for the first command.
+  expect(await world.print("/bin/runs")).toBe("/bin/runs")
+  expect(before).toEqual(["runs preparing", "runs loaded"])
+  await until(() => world.compiled.includes("/bin/early"))
+  mayTalk.resolve()
+  expect(await command).toBe("$ ")
+})
+test("a program that is released before its turn is not loaded, nor is the next one at its path", async () => {
+  const mayTalk = Promise.withResolvers<void>()
+  const first: Behaviour = async ({ write }) => {
+    await mayTalk.promise
+    await write(1, "$ ")
+    return 0
+  }
+  const world = new World({ "/bin/first": first })
+  const loaded: string[] = []
+  const from = (name: string) => async (): Promise<Uint8Array> => (loaded.push(name), WASM)
+  register(world, "/bin/first", { source: WASM })
+  const command = world.print("/bin/first")
+  const release = register(world, "/bin/tool", { source: from("before"), preload: true })
+  await world.runtime.programs.ready
+  release()
+  // Its path is taken until everything about it is gone.
+  const isFree = (): boolean => {
+    try {
+      register(world, "/bin/tool", { source: from("after") })
+      return true
+    } catch {
+      return false
+    }
+  }
+  await until(isFree)
+  register(world, "/bin/last", { source: from("last"), preload: true })
+  mayTalk.resolve()
+  expect(await command).toBe("$ ")
+  await until(() => world.compiled.length > 0)
+  expect([loaded, world.compiled]).toEqual([["last"], ["/bin/last"]])
+})
+test("nor does it wait for good for a first command that says nothing", async () => {
+  const world = new World({ "/bin/silent": ({ sleep }) => sleep(), "/bin/early": tell })
+  register(world, "/bin/silent", { source: WASM })
+  const silent = world.runtime.spawn("/bin/silent")
+  register(world, "/bin/early", { source: WASM, preload: true })
+  await until(() => world.compiled.includes("/bin/early"))
+  await silent.kill()
+})
+/** A page whose first command says nothing, and a program that waits for it with its load. */
+async function silentWorld() {
+  const world = new World({ "/bin/silent": ({ sleep }) => sleep() })
+  const heard: string[] = []
+  register(world, "/bin/silent", { source: WASM })
+  const silent = world.runtime.spawn("/bin/silent")
+  register(world, "/bin/early", {
+    source: async () => (heard.push("asked for"), WASM),
+    preload: true,
+    onLoad: ({ kind }) => void heard.push(kind),
+  })
+  await until(() => world.started.length > 0)
+  await settle()
+  expect(heard).toEqual([])
+  return { world, silent, heard }
+}
+test("the end of the runtime doesn't begin a load that still waited for the first command", async () => {
+  const { world, silent, heard } = await silentWorld()
+  const ended = failureOf(silent.result)
+  await world.runtime.dispose()
+  await ended
+  await settle()
+  expect([heard, world.compiled]).toEqual([[], []])
+})
+test("nor does a first command that ends because the workspace is lost", async () => {
+  const { world, silent, heard } = await silentWorld()
+  world.loseWorkspace()
+  await silent.kill()
+  await settle()
+  expect([heard, world.compiled]).toEqual([[], []])
+})
+test("in a page that has started nothing, what is loaded ahead waits for nothing", async () => {
+  const world = new World()
+  register(world, "/bin/early", { source: WASM, preload: true })
+  const isCompiled = until(() => world.compiled.length > 0).then(() => "compiled")
+  // Less than what a silent first command would cost.
+  expect(await Promise.race([isCompiled, Bun.sleep(1000)])).toBe("compiled")
+})
+test("a first start tries a preload again that failed, and nobody waits for one", async () => {
+  const world = new World({ "/bin/tool": tell, "/bin/other": tell })
+  const kinds: string[] = []
+  const arrives = Promise.withResolvers<Uint8Array>()
+  let loads = 0
+  const source = async (): Promise<Uint8Array> => {
+    if (++loads === 1) throw new Error("the source is not available")
+    return WASM
+  }
+  register(world, "/bin/tool", {
+    source,
+    preload: true,
+    onLoad: ({ kind }) => void kinds.push(kind),
+  })
+  register(world, "/bin/slow", { source: () => arrives.promise, preload: true })
+  register(world, "/bin/other", { source: WASM })
+  expect(await world.print("/bin/other")).toBe("/bin/other")
+  await until(() => kinds.includes("error"))
+  expect(await world.print("/bin/tool")).toBe("/bin/tool")
+  expect(kinds).toEqual(["preparing", "error", "preparing", "loaded"])
+  arrives.resolve(WASM)
+})
+test("preloads at the same time share the compiling too, and a later one looks again", async () => {
+  const world = new World()
+  const { programs } = world.runtime
+  await programs.onDemand(new Tool().pkg)
+  await Promise.all([programs.preload("tool"), programs.get("tool")!.preload()])
+  expect(world.compiled).toEqual(["/usr/bin/tool"])
+  await programs.preload("tool")
+  expect(world.compiled).toEqual(["/usr/bin/tool", "/usr/bin/tool"])
+})
+test("a program that is released while it is loaded ahead is not compiled", async () => {
+  const world = new World()
+  const arrives = Promise.withResolvers<Uint8Array>()
+  let isAsked = false
+  const source = (): Promise<Uint8Array> => ((isAsked = true), arrives.promise)
+  const release = register(world, "/bin/tool", { source, preload: true })
+  await until(() => isAsked)
+  release()
+  arrives.resolve(WASM)
+  await settle()
+  expect(world.compiled).toEqual([])
+  expect(await world.mode("/bin/tool")).toBeUndefined()
+})
+test("a preload of the collection compiles the program too, and of a script what runs it", async () => {
+  const world = new World()
+  const script = { interpreter: "/bin/runs", source: async () => "" }
+  const programs = [
+    { path: "/bin/script", script },
+    { path: "/bin/runs", source: async () => WASM },
+  ]
+  await world.runtime.programs.preload({ name: "both", programs })
+  expect(new Set(world.compiled)).toEqual(new Set(["/bin/runs"]))
+})
 test("an adapter is refused by name", () => {
   const world = new World()
   expect(() => register(world, "/bin/tool", { source: WASM, adapter: "bun" })).toThrow("adapter")
@@ -378,7 +559,7 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
   expect(await world.exit("/bin/changed")).toMatchObject({ code: 0 })
   for (const [name, prepared] of Object.entries(wrong)) {
     await installPrograms(world.runtime, [one(name, { prepared })])
-    expect(await world.exit(`/bin/${name}`)).toMatchObject({ error: "ENOEXEC" })
+    expect(await world.exit(`/bin/${name}`)).toMatchObject({ error: "EIO" })
   }
   const code = failureOf(installPrograms(world.runtime, [one("code", { prepared: () => 1 })]))
   expect(await code).toBeInstanceOf(TypeError)
@@ -447,7 +628,7 @@ test("a program with a receipt is refused when the kernel can know no more", asy
   await installPrograms(world.runtime, [one("late", { prepared: await receiptFor(WASM) })])
   for (let number = 1; number <= MAX_PROGRAMS; number++)
     world.image.vouched.add(new Int32Array(SOURCE_WORDS).fill(number), 1)
-  expect(await world.exit("/bin/late")).toMatchObject({ error: "ENOEXEC" })
+  expect(await world.exit("/bin/late")).toMatchObject({ error: "EIO" })
 })
 test("the page vouches for a program with a receipt before its file has the bytes, and for no other one", async () => {
   const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })
