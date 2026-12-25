@@ -47,6 +47,7 @@ import {
   type ThreadEntry,
 } from "../core.ts"
 import { page } from "../graphics/questions.ts"
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
@@ -494,7 +495,7 @@ export abstract class Host implements Lifecycle {
         this.slots.give(image)
         throw new RangeError("no memory left")
       } catch (error) {
-        if (error instanceof RangeError && tries < ROOM_TRIES) {
+        if (isFailedAllocation(error) && tries < ROOM_TRIES) {
           this.makeRoom()
           continue
         }
@@ -523,11 +524,13 @@ export abstract class Host implements Lifecycle {
     const kept = this.shared.take(program, memory.number)
     if (kept) return kept
     this.shared.counts.made++
-    return instantiate(
-      program,
-      makePlace(program, this.calls, this.placement, this.core, memory.memory),
-      this.entrance,
-      memory,
+    return memory.makeOn(() =>
+      instantiate(
+        program,
+        makePlace(program, this.calls, this.placement, this.core, memory.memory),
+        this.entrance,
+        memory,
+      ),
     )
   }
   protected launch(p: Task): Image | undefined {

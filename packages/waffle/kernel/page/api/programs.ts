@@ -19,6 +19,7 @@ import type {
   RunningCommand,
 } from "../types/commands.ts"
 import { snapshotCommand } from "./command-options.ts"
+import { type OpenGateway, WayOut } from "./network/way-out.ts"
 import { refuse } from "./not-built.ts"
 import type { Page, Started } from "./page.ts"
 import type { OpenStreams, Outputs, Streams } from "./streams.ts"
@@ -30,14 +31,27 @@ export type ProgramsApi = Pick<Runtime, "run" | "spawn">
 const StopRequest = { KILL: "kill", DEADLINE: "deadline" } as const
 type StopRequest = (typeof StopRequest)[keyof typeof StopRequest]
 
-export function programsOf(page: Page, open: OpenStreams, graphics: GraphicsPrograms): ProgramsApi {
+export function programsOf(
+  page: Page,
+  open: OpenStreams,
+  openGateway: OpenGateway,
+  graphics: GraphicsPrograms,
+): ProgramsApi {
   const spawn: ProgramsApi["spawn"] = (executable, args = [], options = {}) => {
     page.ending.mustGoOn()
     const input = snapshotCommand(executable, { ...options, args, filesystem: "runtime-root" })
     refuse(input, ["audio", "media"])
     if (input.graphics) graphics.check(input.graphics)
     page.use.start()
-    return new Command(page, streamsFor(page, input.terminal, open), executable, input, graphics)
+    const wayOut = new WayOut(openGateway, input.networkEgress)
+    return new Command(
+      page,
+      streamsFor(page, input.terminal, open),
+      wayOut,
+      executable,
+      input,
+      graphics,
+    )
   }
   return { spawn, run: async (...given) => spawn(...given).result }
 }
@@ -56,6 +70,7 @@ class Command implements RunningCommand {
   constructor(
     private readonly page: Page,
     private readonly open: OpenStreams,
+    private readonly wayOut: WayOut,
     private readonly executable: string,
     private readonly input: CommandOptions,
     private readonly graphics: GraphicsPrograms,
@@ -125,6 +140,7 @@ class Command implements RunningCommand {
       const exit = await this.live(started.process, streams)
       return this.answer(exit, streams.results())
     } finally {
+      this.wayOut.close()
       await streams.close()
     }
   }
@@ -145,9 +161,11 @@ class Command implements RunningCommand {
     const { args = [], cwd = "/", env = {}, graphics } = this.input
     const path = this.executable
     const { given: descriptors, terminal } = streams
-    const plan = { path, argv: [path].concat(args), env, cwd, descriptors, terminal }
+    const { signal } = this.stopping
     try {
-      const program = await process.start(plan, this.stopping.signal, streams.mustGoOn)
+      const gateway = await this.wayOut.open(signal)
+      const plan = { path, argv: [path].concat(args), env, cwd, descriptors, terminal, gateway }
+      const program = await process.start(plan, signal, streams.mustGoOn)
       // At once: its first question about the graphics card may be on its way.
       if (program && graphics) this.graphics.allow(graphics, program)
       this.begun.resolve(program)
@@ -158,13 +176,17 @@ class Command implements RunningCommand {
   }
   /** Until nobody of its tree is left. */
   private async lead(program: Program, streams: Streams): Promise<ProcessExit> {
-    const kill = (): void => void program.endTree(Signal.SIGKILL)
+    const { promise: stopped, resolve } = Promise.withResolvers<void>()
+    const kill = (): void => {
+      void program.endTree(Signal.SIGKILL)
+      resolve()
+    }
     const { signal } = this.stopping
     if (signal.aborted) kill()
     signal.addEventListener("abort", kill)
     if (this.input.onLeaderExit === CommandLeaderExit.STOP) program.over.then(kill, () => {})
     try {
-      await streams.carry(program.left)
+      await streams.carry(program.left, stopped)
       return exitOf(await program.over)
     } catch (error) {
       kill()
