@@ -70,7 +70,20 @@ const HOSTS: Cases = {
     },
     call: endResting,
   },
-  "end a Worker that is busy": { call: (p) => endResting(p) },
+  "end a Worker that is busy": {
+    prepare: (p) => {
+      rests(p)
+      p.world.words[WORKER_BASE + RESTING * W.WORDS + W.State] = WorkerState.Busy
+    },
+    call: (p) => endResting(p),
+  },
+  "end a Worker that has programs": {
+    prepare: (p) => {
+      rests(p)
+      p.world.words[WORKER_BASE + RESTING * W.WORDS + W.Load] = 1
+    },
+    call: (p) => endResting(p),
+  },
   "a process of the page when all rows are taken": {
     prepare: (p) => fillAll(() => host(p)),
     call: host,
