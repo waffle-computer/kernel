@@ -105,19 +105,18 @@ test("after a clear the lock is given back at once, and nobody looks for the fil
   expect(browser.events).toEqual(["lock", "given back"])
 })
 
-test.each([
-  { when: "before the look for its record", record: undefined, failures: 0 },
-  { when: "between that and the opening of its file", record: { file: AT.file }, failures: 1 },
-])(
-  "a waiting tab learns that the site was cleared $when, not that something is broken",
-  async ({ record, failures }) => {
-    const browser = new PlayedLine()
-    browser.record = record
-    browser.failures.file = failures
-    browser.fileError = () => new SiteCleared()
-    const opened = await Line.with(AT, browser)
-      .open(() => {})
-      .catch((error: unknown) => error)
-    expect(opened).toBeInstanceOf(SiteCleared)
-  },
-)
+test("a waiting tab learns that the site was cleared before the look for its record, not that something is broken", async () => {
+  const browser = new PlayedLine()
+  browser.record = undefined
+  await expect(Line.with(AT, browser).open(() => {})).rejects.toBeInstanceOf(SiteCleared)
+})
+test("the same between that and the opening of its file, which nobody tries again then", async () => {
+  const browser = new PlayedLine()
+  browser.failures.file = 1
+  browser.fileError = () => {
+    browser.ends()
+    browser.record = undefined
+    return new DOMException("no such file", "NotFoundError")
+  }
+  await expect(Line.with(AT, browser).open(() => {})).rejects.toBeInstanceOf(SiteCleared)
+})

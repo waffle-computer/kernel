@@ -4,6 +4,7 @@ import {
   SiteCleared,
   VolumeFile,
   isVolumeThere,
+  openUnlessCleared,
 } from "../../../store/disk/disk-file.ts"
 import { type SignBook, SiteSign } from "../../../store/disk/site-sign.ts"
 import { FakeStorage } from "../fake-storage.ts"
@@ -182,7 +183,8 @@ test.each(HAPPENS)(
       else restarts()
       throw new DOMException("no such file", "NotFoundError")
     })
-    await expect(VolumeFile.open("main", root, storage, sign)).rejects.toThrow(says)
+    const opening = openUnlessCleared(() => VolumeFile.open("main", root, storage, sign), sign)
+    await expect(opening).rejects.toThrow(says)
   },
 )
 test("while the site's sign is there, nobody asks for its folder", async () => {

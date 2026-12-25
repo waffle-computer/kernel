@@ -4,11 +4,13 @@ import {
   type DiskFile,
   type SiteStorage,
   VolumeFile,
+  openUnlessCleared,
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
 import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
 import type { SiteSign } from "../../store/disk/site-sign.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
 import { FileState } from "../core.ts"
@@ -208,11 +210,11 @@ type OpenVolume<File> = (
  */
 export const openOwn =
   (finding?: Promise<SiteSign | undefined>): OpenVolume<VolumeFile> =>
-  (...given) =>
-    openWith(
-      async (name, root, storage) => VolumeFile.open(name, root, storage, await finding),
-      ...given,
-    )
+  (...given) => {
+    const open = async (name: string, root: Directory, storage: SiteStorage): Promise<VolumeFile> =>
+      VolumeFile.open(name, root, storage, await finding)
+    return openUnlessCleared(() => openWith(open, ...given), finding)
+  }
 /** The same without a sign, and it never makes a file. */
 export const openThere: OpenVolume<VolumeFile | undefined> = (...given) =>
   openWith(VolumeFile.find, ...given)
@@ -237,12 +239,16 @@ async function openWith<File>(
   storage.started()
   return { file, giveBack }
 }
+/** Firefox breaks this off when a clear begins. Nothing was read yet, so the volume can as well be the one after that. */
+const BROKEN_OFF = "AbortError"
 /** A private window of WebKit has another word for it, and a browser without this storage lacks the function. */
 const NO_ROOT: readonly string[] = ["UnknownError", "TypeError"]
 const isDenied = (error: unknown): boolean => DENIED.includes(nameOf(error))
 async function rootOf(storage: HandoffStorage): Promise<Directory> {
   try {
-    return await VolumeFile.root(storage)
+    return await patiently(() => VolumeFile.root(storage), {
+      isAnswer: (error) => nameOf(error) !== BROKEN_OFF,
+    })
   } catch (error) {
     if (!isDenied(error) && !NO_ROOT.includes(nameOf(error))) throw error
     throw new DiskRefusal(notAllowed(error, "/"))

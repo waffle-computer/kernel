@@ -9,7 +9,13 @@ import {
 import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal } from "../../../../kernel/page/disk-trouble.ts"
 import { Errno } from "../../../../vfs/errno.ts"
-import type { DiskFile, Directory, SiteStorage } from "../../../../store/disk/disk-file.ts"
+import {
+  type DiskFile,
+  type Directory,
+  SiteCleared,
+  type SiteStorage,
+} from "../../../../store/disk/disk-file.ts"
+import { type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 
 const NEVER = 60_000
@@ -165,6 +171,34 @@ test("the file is opened only once the browser has answered about the site's sig
   expect(site.opened).toBe(0)
   finding.resolve(undefined)
   await opening
+  expect(site.opened).toBe(1)
+})
+const book = (read: () => Promise<string>): SignBook => ({ read, close: () => {} })
+const ended = async (): Promise<string> => Promise.reject(new Named(LOST))
+/** The site's sign after the browser has ended the connection to it, with this text in the database now. */
+const signWith = (text: string): Promise<SiteSign> =>
+  Promise.resolve(new SiteSign(async () => book(async () => text), book(ended), "first"))
+test.each([
+  { step: "the site's folder", site: noRoot(new Named("NotFoundError")) },
+  { step: "the file", site: new Site([LOST, LOST]) },
+])("when $step fails, the site's sign says whether everything was cleared", async ({ site }) => {
+  const opening = async (text: string): Promise<unknown> => {
+    const own = openOwn(signWith(text))
+    return own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  }
+  await expect(opening("second")).rejects.toBeInstanceOf(SiteCleared)
+  await expect(opening("first")).rejects.not.toBeInstanceOf(SiteCleared)
+})
+test("a clear that breaks off the look for the site's folder doesn't end the start", async () => {
+  const site = new Site()
+  const folder = site.getDirectory()
+  let isBrokenOff = false
+  site.getDirectory = () => {
+    if (isBrokenOff) return folder
+    isBrokenOff = true
+    return Promise.reject(new Named("AbortError"))
+  }
+  await openIn(site, 0, () => {})
   expect(site.opened).toBe(1)
 })
 test("how much more the site may store reaches whoever saves the volume", async () => {

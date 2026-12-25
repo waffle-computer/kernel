@@ -93,6 +93,22 @@ export class SiteCleared extends Error {
     super("the site's data was cleared, so this page has to be loaded again")
   }
 }
+/**
+ * A clear can come between any two steps while a volume is being opened, and each browser has other errors for that. So whoever opens
+ * it asks the sign what an error meant.
+ */
+export async function openUnlessCleared<T>(
+  open: () => Promise<T>,
+  finding?: SiteSign | Promise<SiteSign | undefined>,
+): Promise<T> {
+  try {
+    return await open()
+  } catch (error) {
+    const sign = await finding
+    if (sign && !(await sign.isKept())) throw new SiteCleared()
+    throw error
+  }
+}
 
 /**
  * The open file of a volume, with what it takes to tell whether it is still the site's. Its name has a random part, and
@@ -123,20 +139,6 @@ export class VolumeFile implements DiskFile {
     root: Directory,
     storage = siteStorage(),
     sign?: SiteSign,
-  ): Promise<VolumeFile> {
-    try {
-      return await VolumeFile.openOrMake(volume, root, storage, sign)
-    } catch (error) {
-      // A clear can come between any two steps, and each browser has other errors for that.
-      if (sign && !(await sign.isKept())) throw new SiteCleared()
-      throw error
-    }
-  }
-  private static async openOrMake(
-    volume: string,
-    root: Directory,
-    storage: SiteStorage,
-    sign: SiteSign | undefined,
   ): Promise<VolumeFile> {
     const known = await pathIn(volume, root, storage)
     const path = known ?? `${volume}.${crypto.randomUUID()}`
