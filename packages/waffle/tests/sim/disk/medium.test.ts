@@ -184,15 +184,16 @@ test("a copy goes its own way", () => {
   expect(byteAt(medium, 0)).toBe(2)
 })
 
-test("a disk without an order never shows a length that the file did not have", () => {
+test("a disk without an order shows only lengths that the file had, unless many of them are lost", () => {
   const medium = new Medium(2)
   medium.resize(8 * SECTOR)
   medium.write(filled(1), 0)
   medium.flush()
   medium.resize(16 * SECTOR)
   medium.write(filled(2), 9 * SECTOR)
-  const [lengthLost, allLost] = [medium.copy(), medium.copy()]
+  const [lengthLost, manyLost, allLost] = [medium.copy(), medium.copy(), medium.copy()]
   lengthLost.cutLoosely([survive(Survival.ALL), survive(Survival.ALL, 0, 1)], () => 0)
+  manyLost.cutLoosely([survive(Survival.ALL), survive(Survival.ALL, 0, 2)], () => 0)
   allLost.cutLoosely([survive(Survival.ALL), survive(Survival.NONE)], () => 0)
-  expect([lengthLost.size, allLost.size]).toEqual([16 * SECTOR, 8 * SECTOR])
+  expect([lengthLost, manyLost, allLost].map(({ size }) => size / SECTOR)).toEqual([16, 10, 8])
 })

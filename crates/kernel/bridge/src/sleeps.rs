@@ -32,7 +32,7 @@ const NS_PER_SECOND: u32 = 1_000_000_000;
 /// seconds.
 const LONGEST_REST_MS: f64 = 9_223_372_036_000.0;
 /// `struct timespec`: seconds in 64 bits, and nanoseconds in 32.
-pub const TIME_BYTES: u32 = 16;
+pub const TIMESPEC_BYTES: u32 = 16;
 
 #[unsafe(export_name = "runtime_proc.clock_nanosleep")]
 pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) -> Done {
@@ -55,10 +55,10 @@ fn sleep(clock: i32, flags: i32, time: u32, left: u32) -> Here<u32> {
         return Some(Err(Errno::EINVAL.into()));
     }
     let is_absolute = flags != 0;
-    let Some(time) = milliseconds(Span::of(time, TIME_BYTES)?) else {
+    let Some(time) = milliseconds(Span::of(time, TIMESPEC_BYTES)?) else {
         return Some(Err(Errno::EINVAL.into()));
     };
-    let left = Span::of(left, TIME_BYTES)?.unless_at_zero();
+    let left = Span::of(left, TIMESPEC_BYTES)?.unless_at_zero();
     let until = if is_absolute {
         moment_of(clock, time)
     } else {
@@ -74,7 +74,7 @@ fn sleep(clock: i32, flags: i32, time: u32, left: u32) -> Here<u32> {
 }
 /// When the clock says so many milliseconds, on the clock of all time limits.
 #[inline(never)]
-fn moment_of(clock: Clock, time: f64) -> f64 {
+pub fn moment_of(clock: Clock, time: f64) -> f64 {
     if matches!(clock, Clock::Realtime) {
         host::of_wall(time)
     } else {

@@ -11,6 +11,7 @@ import {
   type FileWatches,
   InotifyState,
   watchPath,
+  type WatchesInRust,
 } from "../core.ts"
 import { Lookout } from "../events/lookout.ts"
 import { reportLater, tell } from "./own/callbacks.ts"
@@ -49,25 +50,18 @@ export class PageWatches {
     private readonly kernel: Kernel,
     private readonly files: PageFiles,
     private readonly watches: FileWatches,
+    /** The same calls in Rust, when the system has that core. */
+    private readonly inRust?: WatchesInRust | undefined,
   ) {}
 
   /** From when this is answered, `onBatch` hears of every change. The answer ends it. */
   async watch(path: string, options: WatchOptions): Promise<() => Promise<void>> {
     const watcher = { ...options, events: [] }
-    const add = (): number => {
-      this.files.actFor(0, 0)
-      this.inotify ??= this.watches.open(InotifyState.PAGE)
-      return watchPath(
-        this.files,
-        this.watches,
-        this.inotify,
-        ROOT_INO,
-        path,
-        WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0),
-      )
-    }
+    const mask = WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0)
+    const add = (): number => this.add(path, mask)
     const number = await this.files.patient(() => {
-      const given = this.files.withNames(() => this.kernel.update(add))
+      const given =
+        this.addInRust(path, mask) ?? this.files.withNames(() => this.kernel.update(add))
       if (given > 0) this.enter(given, watcher)
       return given
     })
@@ -92,14 +86,35 @@ export class PageWatches {
     this.watchers.set(number, all)
     all.add(watcher)
   }
+  private add(path: string, mask: number): number {
+    const { files, watches } = this
+    files.actFor(0, 0)
+    const inotify = this.inotify ?? watches.open(InotifyState.PAGE)
+    // None is free now, and the next call may find one.
+    if (inotify < 0) return inotify
+    this.inotify = inotify
+    return watchPath(files, watches, inotify, ROOT_INO, path, mask)
+  }
+  /** Nothing when TypeScript has to do it. */
+  private addInRust(path: string, mask: number): number | undefined {
+    const { inRust } = this
+    if (!inRust) return undefined
+    if (this.inotify === undefined) {
+      const inotify = inRust.open()
+      if (inotify === undefined || inotify < 0) return inotify
+      this.inotify = inotify
+    }
+    return inRust.add(path, mask)
+  }
   private async leave(number: number, watcher: Watcher): Promise<void> {
     const all = this.watchers.get(number)
     if (!all?.delete(watcher) || all.size > 0) return
     this.forget(number)
+    const remove = (): number => this.watches.remove(this.inotify!, number)
     await this.files.patient(() => {
       // Somebody may have begun to watch the same file meanwhile.
       if (this.watchers.has(number)) return 0
-      return this.kernel.update(() => this.watches.remove(this.inotify!, number))
+      return this.inRust?.remove(number) ?? this.kernel.update(remove)
     })
   }
   /** With nobody left the page no longer looks. The next watch begins that again. */
@@ -133,7 +148,7 @@ export class PageWatches {
     try {
       let count: number | undefined
       do count = this.takeSome()
-      while (count)
+      while (count !== undefined && count > 0)
       return count !== undefined
     } finally {
       this.deliver()
@@ -141,6 +156,11 @@ export class PageWatches {
   }
   /** Notes as many events as the buffer holds. Answers how many bytes that were, or nothing when somebody else has the lock. */
   private takeSome(): number | undefined {
+    const taken = this.inRust?.take(this.buffer)
+    if (taken !== undefined) {
+      this.noteAll(taken)
+      return taken
+    }
     let count = 0
     try {
       const isFree = this.kernel.tryUpdate(() => {
@@ -149,11 +169,13 @@ export class PageWatches {
       return isFree ? count : undefined
     } finally {
       // The tables have them no more, also when something throws after the change.
-      if (count > 0) {
-        this.sort(count)
-        this.lookout?.sooner()
-      }
+      this.noteAll(count)
     }
+  }
+  private noteAll(count: number): void {
+    if (count <= 0) return
+    this.sort(count)
+    this.lookout?.sooner()
   }
   private sort(count: number): void {
     const { buffer } = this

@@ -16,11 +16,8 @@ import {
   type StoreStat as Stat,
   CombinedCalls,
   type Lifecycle,
-  type Around,
-  type CoreModules,
-  RustCore,
+  type RustCore,
   type Files,
-  Condemned,
   Errno,
   type JobRequest,
   type Kernel,
@@ -108,7 +105,6 @@ const MANY_LOOKS = 100
 const keepsFile = ({ id, shared }: Program): boolean => id === NONE && shared
 /** What another Worker must have to go on with a process of `program` that this one has captured. */
 export const resumeJob = ({ isWhole }: Program): Job => (isWhole ? Job.ResumeWhole : Job.Resume)
-const usualCore = (modules: CoreModules, around: Around): RustCore => new RustCore(modules, around)
 export const mapOf = (program: Program): ForkMap =>
   (program.forkMap ??= new ForkMap(program.module!))
 
@@ -163,8 +159,7 @@ export abstract class Host implements Lifecycle {
       options.memory,
       options.checked,
     )
-    const { core, coreOf = usualCore } = options
-    this.core = core && coreOf(core, kernel)
+    this.core = options.core?.(kernel)
     kernel.core = this.core
     this.slots = new Slots(
       options.kept,
@@ -190,10 +185,13 @@ export abstract class Host implements Lifecycle {
     )
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
     this.programFiles = new ProgramFiles(this.calls)
-    this.calls.proc.refresh = (slot) => {
+    const measure = (slot: number): void => {
       const p = this.tasks.get(slot)
       if (p) this.cpuTime(p, false)
     }
+    this.calls.proc.refresh = measure
+    if (this.core) this.core.onMeasure = measure
+    this.core?.askThrough(files.questions)
   }
 
   abstract tick(p: Task): number
@@ -212,8 +210,7 @@ export abstract class Host implements Lifecycle {
 
   /** Another Worker compiled a program. */
   learn(compiled: Compiled): void {
-    const { id, key } = compiled
-    const program = key === undefined ? this.programs.of(id) : this.programs.in(key)
+    const program = this.programs.of(compiled.id)
     if (!program.module) {
       this.ready(program, compiled)
       this.askJobs()
@@ -378,21 +375,17 @@ export abstract class Host implements Lifecycle {
     if (program.module) return
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
-    // Its threads are about to start in other Workers. Without this each of those would prepare it again.
-    else if (program.shared) this.options.share?.({ ...compiled, key: program.name })
+    // Its threads are about to start in other Workers. Without this each of those would prepare it again. It never forks, so none
+    // needs its bytes.
+    else if (program.shared)
+      this.options.shareFile?.({ key: program.name, compiled: { ...compiled, source: undefined } })
   }
   /** Compile while this Worker waits for it. */
   protected loadNow(program: Program, bytes: Uint8Array): void {
     try {
       this.compiled(
         program,
-        compileNow(
-          program.id,
-          bytes.slice(),
-          this.options.admit,
-          this.options.checked,
-          this.core !== undefined,
-        ),
+        compileNow(program.id, bytes.slice(), this.options.admit, this.options.checked),
       )
       this.prepareFork(program)
     } catch (error) {
@@ -464,7 +457,8 @@ export abstract class Host implements Lifecycle {
 
   private made(program: Program): Image {
     const { first } = program
-    const memory = this.slots.takeMemory(program)
+    // Nobody has measured yet whether this is faster with the core in TypeScript too.
+    const memory = this.core && this.slots.takeMemory(program)
     const make = (): Image => this.make(program, memory)
     const image = memory
       ? this.budget.madeIn(memory, program, make)
@@ -620,6 +614,7 @@ export abstract class Host implements Lifecycle {
     return this.kernel.timeOf(p.slot, all) / TIME_UNITS
   }
   protected startClock(p: Task): void {
+    this.kernel.wakesUp(p.slot)
     p.since = performance.now()
   }
   protected stopClock(p: Task): void {
@@ -689,8 +684,12 @@ export abstract class Host implements Lifecycle {
   /**
    * Whatever cut a program off, such as a full stack, may have done so in the middle of a call. Then others wait for its lock,
    * and what it has noted here would count for the next call of somebody else.
+   *
+   * A Worker that was told to stop does nothing of that and nothing more, for its lock can be somebody else's already. It asks
+   * by itself, because what comes out of a program doesn't say so: a call that hears of it ends the program with a trap.
    */
   private abandonCall(): void {
+    this.kernel.heed()
     this.files.waiter = Waiter.NOBODY
     this.calls.halfOpen = 0
     this.core?.abandon()
@@ -1014,7 +1013,6 @@ export abstract class Host implements Lifecycle {
       try {
         return this.resume(image, lender)
       } catch (error) {
-        if (error instanceof Condemned) throw error
         this.outcome(image, error)
         clearSeat(image.place.seat)
         lender.proc.image = undefined
@@ -1419,7 +1417,6 @@ export abstract class Host implements Lifecycle {
     try {
       return this.start(task, job)
     } catch (error) {
-      if (error instanceof Condemned) throw error
       return this.failed(task, error)
     }
   }
@@ -1582,7 +1579,7 @@ export abstract class Host implements Lifecycle {
     if (p.preparing && p.preparing.request !== request) this.giveUp(p, p.preparing)
     const begun = p.preparing ? 0 : this.beginSpawn(p, request)
     if (begun !== 0) return begun
-    const { child } = p.preparing!
+    const child = this.childOf(p.preparing!)
     const result = this.prepare(p, p.preparing!)
     if (result === BLOCK) return BLOCK
     if (result !== GONE) {
@@ -1606,8 +1603,15 @@ export abstract class Host implements Lifecycle {
     if (typeof names !== "number" && this.loaded(p, request, names) === BLOCK) return BLOCK
     const slot = this.calls.spawnChild(p, request)
     if (slot < 0) return slot
-    const unfinished = new Unfinished(p.slot)
-    p.preparing = { request, child: this.child(p, slot), done: 0, unfinished }
+    // Before anything can go wrong: whoever gives up the call has to find the child.
+    p.preparing = {
+      request,
+      slot,
+      pid: this.kernel.proc(slot, P.Pid),
+      done: 0,
+      unfinished: new Unfinished(p.slot),
+    }
+    this.child(p, slot)
     return 0
   }
   /** Do what is left for the child. `GONE` when its program can start, `BLOCK` when `p` has to wait first, or why it cannot. */
@@ -1621,7 +1625,8 @@ export abstract class Host implements Lifecycle {
   }
   /** 0 when all file actions of the child are done. */
   private actFor(preparing: Preparing): number {
-    const { request, child, unfinished } = preparing
+    const { request, unfinished } = preparing
+    const child = this.childOf(preparing)
     while (preparing.done < request.fileActions.length) {
       const result = this.calls.act(child, request.fileActions[preparing.done]!, unfinished)
       if (result < 0) return result
@@ -1630,14 +1635,30 @@ export abstract class Host implements Lifecycle {
     return 0
   }
   /** The child looks for the file itself: what was done for it can have changed where that is. */
-  private startChild({ request, child }: Preparing): number {
+  private startChild(preparing: Preparing): number {
+    const { request } = preparing
     const names = candidates(request)
-    return typeof names === "number" ? names : this.exec(child, request, names)
+    return typeof names === "number" ? names : this.exec(this.childOf(preparing), request, names)
   }
-  private giveUp(p: Task, { child }: Preparing): void {
+  leaveSpawn(p: Task): void {
+    if (p.preparing) this.giveUp(p, p.preparing)
+  }
+  /** The call may have broken down before this Worker knew the child. */
+  private childOf({ slot }: Preparing): Task {
+    return this.tasks.get(slot) ?? this.adoptTask(slot)
+  }
+  /** When this breaks down, `p` still knows the child, and its own end tries again. By then the row can be somebody else's. */
+  private giveUp(p: Task, preparing: Preparing): void {
+    const isOver = this.kernel.find(preparing.pid) !== preparing.slot
+    if (!isOver) this.endUnstarted(this.childOf(preparing))
     p.preparing = undefined
+  }
+  /** The end of a child that has run nothing. One that another Worker has already goes on there. */
+  private endUnstarted(child: Task): void {
+    const { kernel } = this
+    if (kernel.proc(child.slot, P.Worker) !== kernel.worker) return this.forgetTask(child)
     child.over = exited(CANNOT_START + 1)
-    this.kernel.forgetChild(child.slot)
+    kernel.forgetChild(child.slot)
     this.finish(child)
   }
   /** Start the program of a spawned child while its parent's call is still running. */

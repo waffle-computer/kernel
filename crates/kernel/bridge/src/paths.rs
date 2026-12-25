@@ -5,7 +5,7 @@ use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, elsewhere, finish, turns};
-use crate::{Here, errno_of};
+use crate::{Here, again, errno_of};
 use abi::layout::{Errno, FileType, access, open, open_how, stat_has, store, wire};
 use abi::makes_directory;
 
@@ -165,10 +165,13 @@ impl Wanted {
         let how = self.how();
         let mut starts = Starts::at(self.directory);
         loop {
-            let opened = starts.find(|directory, _| {
-                path.send();
-                registers::open(directory, self.flags, how, self.mode, path).result()
-            })?;
+            let opened = match again::done_before() {
+                Some(opened) => Ok(opened),
+                None => starts.find(|directory, _| {
+                    path.send();
+                    registers::open(directory, self.flags, how, self.mode, path).result()
+                })?,
+            };
             let whole = match opened {
                 Ok(opened) => fifos::whole(opened),
                 Err(failure) => return Some(Err(failure)),

@@ -252,6 +252,11 @@ export class Space {
     return this.isDeviceFull ? this.whole : this.empty
   }
 
+  /** Files have so many pages more, or fewer. */
+  countFiles(change: number): void {
+    this.files += change
+  }
+
   /** Blocks that contents can still get without the file growing. */
   get free(): number {
     if (this.isDeviceFull)

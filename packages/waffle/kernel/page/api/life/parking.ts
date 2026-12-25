@@ -75,10 +75,11 @@ export class Parking {
     tellHidden(w, this.view.isHidden())
   }
   /** The runtime ends. Only a page that is left still hurries its disk Worker: to take the volume back now would keep the end from its own. */
-  end(): void {
+  end(isLost: boolean): void {
     if (this.isEnding) return
     this.isEnding = true
-    tellOfVolume({ fate: Fate.Ended })
+    // Whoever shares the volume hears of the loss, perhaps only after this. For them it is no app that has finished.
+    if (!isLost) tellOfVolume({ fate: Fate.Ended })
   }
   stop(): void {
     this.isOver = true

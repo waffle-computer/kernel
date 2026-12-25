@@ -2,7 +2,7 @@
  * Two may never have the lock at once, also when a Worker is ended while it has it. One thread plays the page and all Workers.
  * The lock's `chaos` runs after a look at who has it and before what follows from that look, so each test has exactly one order.
  */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import {
   Condemned,
   DISK_OWNER,
@@ -42,7 +42,8 @@ function scene() {
     worker.begin()
     return worker
   }
-  return { page, files, start, other: start(OTHER), gone: start(GONE) }
+  const storeOf = (number: number): Files => new Files(memory, at, number + 1)
+  return { page, files, start, storeOf, other: start(OTHER), gone: start(GONE) }
 }
 function thrownBy(work: () => void): unknown {
   try {
@@ -143,6 +144,32 @@ test.each([
   },
 )
 
+test.each([
+  ["the kernel", (worker: Kernel): void => worker.abandon()],
+  ["the file store", (_: Kernel, files: Files): void => void files.rollback()],
+] as const)(
+  "a Worker that was told to stop is cut off with the lock, and somebody takes it while %s tidies up: the other change stays",
+  (_, tidyUp) => {
+    const { page, storeOf, other, gone } = scene()
+    const files = storeOf(GONE)
+    gone.handles = files
+    endWithTheLock(page, gone)
+    let before = 0
+    for (const lock of [gone.mutex, files.lock]) {
+      const held = spyOn(lock, "held").mockImplementationOnce(() => {
+        held.mockRestore()
+        const isHeld = lock.held()
+        before = beginChange(other)
+        return isHeld
+      })
+    }
+    expect(() => tidyUp(gone, files)).toThrow(Condemned)
+    endChange(other, before)
+    expect(page.mutex.holder).toBe(0)
+    expect(page.audit()).toEqual([])
+  },
+)
+
 test("a Worker that was told to stop has waited for the lock without sleeping: it changes nothing", async () => {
   const { page, other, gone } = scene()
   endWithTheLock(page, gone)
@@ -220,12 +247,13 @@ test("two at work: the second one is found as soon as it begins", () => {
   expect(files.w[Head.UNDO]).toBe(1)
 })
 
-test("two at work: the message says what became of the first one, and who took the lock from it", () => {
+test("two at work: the message says what became of the first one, and who took the lock from it", async () => {
   const { page, start, other } = scene()
   const early = start(GONE + 1)
   page.condemn(GONE + 1)
-  void page.recover(GONE + 1)
-  void page.revive(GONE + 1)
+  // Nobody gives the lock back at the end. A recovery that isn't over by then would ask for it during all later tests.
+  await page.recover(GONE + 1)
+  await page.revive(GONE + 1)
   const late = start(GONE + 1)
   beginChange(late)
   // As if the first one, which was thought to be gone, gave back what it took for its own.

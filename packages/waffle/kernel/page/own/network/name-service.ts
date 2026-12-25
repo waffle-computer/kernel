@@ -42,7 +42,7 @@ export class NameService {
   private async hosts(): Promise<Uint8Array> {
     const none = new Uint8Array(0)
     try {
-      const file = (await this.contents.read(HOSTS, MOST_HOSTS)) ?? none
+      const file = (await this.contents.readAnyway(HOSTS, MOST_HOSTS)) ?? none
       if (file instanceof Uint8Array) return file
     } catch (error) {
       if (isErrno(error, Errno.ENOTDIR, Errno.EACCES, Errno.EISDIR)) return none

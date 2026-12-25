@@ -144,6 +144,33 @@ static void writer(void) {
   puts(end_of(job));
 }
 
+/* The leader computes while its terminal hangs up. SIGHUP has ended it by its next call, so that call has no answer any more. */
+enum { TIMES = 60, SPINS = 500 };
+static void computes(void) {
+  if (setsid() < 0 || ioctl(slave, TIOCSCTTY, 0) != 0) give_up("a new session");
+  while (put(slave, "x")[0] == 'o')
+    for (volatile int at = 0; at < SPINS; at++) continue;
+  _exit(1);
+}
+static void computing(void) {
+  int by_signal = 0;
+  for (int at = 0; at < TIMES; at++) {
+    open_pair();
+    fflush(stdout);
+    pid_t leader = checked(copy());
+    if (leader == 0) {
+      close(master);
+      computes();
+    }
+    exactly(master, 100 + (size_t)at);
+    close_pair();
+    const char *news = news_with(leader, 0);
+    if (strcmp(news, "ended by 1") == 0) by_signal++;
+    else printf("%d: %s\n", at, news);
+  }
+  printf("ended by SIGHUP: %d\n", by_signal);
+}
+
 /* The other way round: with no slave open the master reads what is left, and then an error until somebody opens it again. */
 static void slave_leaves(void) {
   open_pair();
@@ -160,6 +187,7 @@ int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"waiting", waiting},       {"two", two},       {"with-handler", with_handler},
       {"afterwards", afterwards}, {"isatty", is_none}, {"writer", writer}, {"slave-leaves", slave_leaves},
+      {"computing", computing},
       {0},
   };
   return play(count, args, scenes);

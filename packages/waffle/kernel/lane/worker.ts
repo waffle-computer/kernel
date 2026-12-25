@@ -3,6 +3,8 @@
 import { admission } from "../worker/admission/office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
+import { coreFrom, LaneCore } from "../core.ts"
+import { tellFailures } from "../worker/failures.ts"
 import { takeForkFile } from "../worker/fork-files.ts"
 import { join, Refusal, type WorkerSetup } from "../worker/join.ts"
 import { SystemImage } from "../late/system-image.ts"
@@ -20,11 +22,14 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
   if (joined === Refusal.Ended) return
   host = new LaneHost(joined.kernel, joined.files, new SystemImage(setup.image), {
     ...setup.options,
+    core: coreFrom(setup.options.core),
+    LaneCore,
     spare,
     spins,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     companion,
     share: (compiled) => post({ compiled }),
+    shareFile: (compiledFile) => post({ compiledFile }),
     want: (asked) => post({ asked }),
     diagnostic: (text) => console.error(text),
     complain: (problem) => post({ problem }),
@@ -48,8 +53,4 @@ onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if (host) take(data)
   else early.push(data)
 }
-// The page hears of errors but not of these, and would wait for ever if this Worker failed while it started.
-addEventListener("unhandledrejection", (event) => {
-  event.preventDefault()
-  reportError((event as PromiseRejectionEvent).reason)
-})
+tellFailures()

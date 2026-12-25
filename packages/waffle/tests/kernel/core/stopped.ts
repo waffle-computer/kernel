@@ -30,20 +30,17 @@ import {
   PAGE_WORDS,
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { FileType, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import {
-  LockKind,
-  LockMode,
-  Locks,
-  NO_END,
-} from "../../../kernel/core-ts/terminals/kernel/locks.ts"
+import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
   abandonCall,
   Fate,
+  repair,
   type Stop,
   stopEverywhere,
   STOPS,
@@ -53,12 +50,14 @@ import {
   BLOCK_BYTES,
   Device,
   Disposition,
+  F,
   G,
   Head,
   Job,
   KEPT_BLOCKS,
   NONE,
   P,
+  Proc,
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
@@ -83,7 +82,9 @@ import {
   type Tables,
   tablesOf,
   WORKER,
+  type World,
 } from "../world.ts"
+import { toRead, toWrite } from "./polling.ts"
 import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
 import {
   access,
@@ -103,12 +104,14 @@ import {
   killGroup,
   leaves,
   link,
+  locksAll,
   list,
   lock,
   mkdir,
   mkfifo,
   openAs,
   pipe,
+  poll,
   read,
   readAt,
   readlink,
@@ -141,10 +144,20 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
+import { eventStops, followed, watchAll } from "./event-stops.ts"
+import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
-import { addFifos } from "./fifos.ts"
+import { eventsOf } from "./eventful.ts"
+import {
+  SOCKET_ENDS,
+  SOCKET_STOPS,
+  SOCKETS_KEEP_FIRST,
+  SOCKETS_ONLY_IN_RUST,
+} from "./stopped-sockets.ts"
+import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
-import { epollsOf, Watching } from "./watching.ts"
+import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
+import { Watching } from "./watching.ts"
 
 class Stopped extends Error {}
 
@@ -156,6 +169,7 @@ const LONG_MS = 1e9
 const CORE = 4
 /** Where a thread waits. */
 const WORD = 64
+const NAMES_COME = "/open/names"
 
 // ---- Processes ----
 
@@ -182,17 +196,6 @@ function thread(h: Hand, runs: boolean): number {
   if (at === NONE) throw new Error("nobody took the thread")
   kernel.finishJob(at)
   return at
-}
-/** With a lock of the process, and with one of the file. */
-function locksAll(h: Hand, fd: number): void {
-  const { files, kernel, seat } = h.world
-  const { slot } = seat.proc
-  const file = kernel.file(slot, fd)
-  const inode = files.inoOf(kernel.handleOf(file))
-  for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
-    const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
-    if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
-  }
 }
 function as(h: Hand, task: Task): Hand {
   h.world.seat.proc = task
@@ -299,6 +302,29 @@ function askDisk(h: Hand): void {
   waits(() => read(h, 0, 100))
   kernel.wakeDiskWaiters()
 }
+/** One of its two threads makes the next call, in a directory whose names the page brings. */
+function worksWhereNamesCome(h: Hand): void {
+  mkdir(h, NAMES_COME)
+  h.world.files.awaitNames(NAMES_COME)
+  chdir(h, NAMES_COME)
+  thread(h, true)
+}
+const volumes = ({ world: { files, kernel } }: Hand): Volumes =>
+  new Volumes(files, kernel.core as RustCore | undefined)
+/** A file of `/proc` that is the same at every try. */
+function aText(h: Hand): void {
+  h.addProc()
+  h.open("/proc/self/status")
+}
+/** The same after its first bytes, so that the rest is kept. */
+function startedText(h: Hand): void {
+  aText(h)
+  read(h, 0, 4)
+}
+function theLoad(h: Hand): void {
+  h.addProc()
+  h.open("/proc/loadavg")
+}
 /** The first pages of a file are in its row, and this is the first one that is on a page of the map. */
 const FIRST_MAPPED = 7 * 4096
 /** The first one behind a page of such pages. */
@@ -316,6 +342,8 @@ function aChild(h: Hand): void {
 }
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
+  ...SOCKET_STOPS,
+  ...GATEWAY_STOPS,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -368,11 +396,6 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => h.world.kernel.setProc(h.task.slot, P.FileLimit, 1),
     call: (h) => pipe(h),
     quiet: true,
-  },
-  "make a file while the disk Worker sleeps": {
-    prepare: ({ world: { words, at } }) => void (words[at.base + Head.DISK_IDLE] = DiskState.IDLE),
-    call: (h) => h.open("/open/new-one", { flags: Open.CREAT, write: true }),
-    several: true,
   },
   "write a little": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100) },
   "write several pieces": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100, 0, 3000) },
@@ -432,7 +455,7 @@ const single: Readonly<Record<string, Stop>> = {
       going(h, () => watching.sleepOn(outer), child(h))
     },
     call: (h) => {
-      epollsOf(h.world.kernel)
+      eventsOf(h.world)
       write(h, 1, 100)
     },
     wakes: true,
@@ -449,7 +472,7 @@ const single: Readonly<Record<string, Stop>> = {
       }
     },
     call: (h) => {
-      epollsOf(h.world.kernel)
+      eventsOf(h.world)
       read(h, 0, 5000)
     },
     wakes: true,
@@ -465,8 +488,7 @@ const single: Readonly<Record<string, Stop>> = {
       timing.set(timer, -1, LONG_MS)
     },
     call: (h) => {
-      epollsOf(h.world.kernel)
-      new Timing(h)
+      eventsOf(h.world)
       read(h, 0, TIMER_BYTES)
     },
     wakes: true,
@@ -478,8 +500,65 @@ const single: Readonly<Record<string, Stop>> = {
       thread(h, true)
     },
     call: (h) => {
-      new Timing(h)
+      eventsOf(h.world)
       waits(() => read(h, 0, TIMER_BYTES))
+    },
+  },
+  "poll that finds something": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 100)
+    },
+    call: (h) => poll(h, toRead(0), toWrite(1)),
+    quiet: true,
+  },
+  "poll that has to wait for each kind of file": {
+    prepare: (h) => {
+      pipe(h)
+      pipe(h)
+      write(h, 3, BLOCK_BYTES)
+      const { events, signals } = eventsOf(h.world)
+      const { slot } = h.task
+      events.create(slot, 0, false, false, false)
+      signals.create(slot, 1 << Signal.INT, false, false)
+      const [timing, watching] = [new Timing(h), new Watching(h)]
+      timing.set(timing.create(), LONG_MS)
+      watching.control(watching.create(), Ctl.ADD, 0)
+    },
+    call: (h) => {
+      eventsOf(h.world)
+      // An `eventfd`, a `signalfd`, a `timerfd` and an epoll.
+      const others = [4, 5, 6, 7].map(toRead)
+      waits(() => poll(h, toRead(0), toWrite(3), ...others))
+    },
+  },
+  "poll of a timer that is due": {
+    prepare: (h) => {
+      const [timing, watching] = [new Timing(h), new Watching(h)]
+      const timer = timing.create()
+      going(h, () => waits(() => read(h, timer, TIMER_BYTES)), child(h))
+      watching.control(watching.create(), Ctl.ADD, timer)
+      timing.set(timer, -1, LONG_MS)
+    },
+    call: (h) => {
+      eventsOf(h.world)
+      poll(h, toRead(0))
+    },
+    wakes: true,
+  },
+  "poll of an epoll that watches a signal": {
+    prepare: (h) => {
+      const { slot, pid } = h.task
+      const { kernel } = h.world
+      const fd = eventsOf(h.world).signals.create(slot, 1 << Signal.INT, false, false)
+      const watching = new Watching(h)
+      watching.control(watching.create(), Ctl.ADD, fd)
+      kernel.changeMask(slot, 0, 1 << Signal.INT)
+      kernel.kill(pid, Signal.INT)
+    },
+    call: (h) => {
+      eventsOf(h.world)
+      poll(h, toRead(1))
     },
   },
   "open a FIFO that nobody has, and wait": {
@@ -853,6 +932,76 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => read(h, 0, 100),
     quiet: true,
   },
+  "read a file of /proc": { prepare: aText, call: (h) => read(h, 0, 4096) },
+  "read a piece of a file of /proc": { prepare: aText, call: (h) => read(h, 0, 4) },
+  "read its next piece": { prepare: startedText, call: (h) => read(h, 0, 4) },
+  "read its last piece": { prepare: startedText, call: (h) => read(h, 0, 4096) },
+  "read a piece of it from the start again": {
+    prepare: (h) => {
+      startedText(h)
+      h.world.calls.seek(h.task, 0, 0, Whence.SET)
+    },
+    call: (h) => read(h, 0, 4),
+  },
+  "close it before its last piece": {
+    prepare: startedText,
+    call: (h) => h.world.five.close(0),
+    several: true,
+  },
+  "open a file of /proc": {
+    prepare: (h) => h.addProc(),
+    call: (h) => h.open("/proc/self/stat"),
+  },
+  "mount a volume": { call: (h) => volumes(h).mount("/open/d") },
+  "mount /proc": {
+    prepare: (h) => h.world.files.makeDirs("/proc"),
+    call: (h) => volumes(h).mount("/proc", { computed: true }),
+  },
+  // Its files go in changes of their own.
+  "unmount a volume with files": {
+    prepare: (h) => {
+      volumes(h).mount("/open/d")
+      for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) mkdir(h, path)
+      fill(h, h.open("/open/d/one/file", { flags: Open.CREAT, write: true }), 9000)
+      h.world.five.close(0)
+    },
+    call: (h) => volumes(h).unmount("/open/d"),
+    several: true,
+  },
+  // It also notes how long the machine has had nothing to do, and that depends on when it is tried.
+  "read how long the machine runs": {
+    prepare: (h) => {
+      h.addProc()
+      h.open("/proc/uptime")
+    },
+    call: (h) => read(h, 0, 4096),
+    several: true,
+  },
+  "read the load of the machine": {
+    prepare: theLoad,
+    call: (h) => read(h, 0, 4096),
+    several: true,
+  },
+  "read it for the page": {
+    prepare: theLoad,
+    call: (h) => {
+      const { kernel, files } = h.world
+      const handle = h.row(0, F.Target)
+      const core = kernel.core as RustCore | undefined
+      return core
+        ? core.textOf(handle)
+        : new Proc(kernel, files).readAt(handle, new Uint8Array(100), 0)
+    },
+    several: true,
+  },
+  "give a process a name": {
+    prepare: (h) => {
+      h.addProc()
+      h.world.kernel.commands.rename(h.task.slot, "its-old-name")
+      h.open("/proc/self/comm", { write: true })
+    },
+    call: (h) => write(h, 0, 5),
+  },
   mkdir: { call: (h) => mkdir(h, "/open/more") },
   "mkdir with a long name, where others were": {
     prepare: (h) => {
@@ -1060,6 +1209,23 @@ const single: Readonly<Record<string, Stop>> = {
     several: true,
     quiet: true,
   },
+  // It keeps the directory where it began.
+  "stat that waits for a name of the page, in a thread": {
+    prepare: worksWhereNamesCome,
+    call: (h) => {
+      h.world.files.questions.tell = () => {}
+      // Each try begins the call anew. TypeScript also remembers beside the tables what a call has kept.
+      h.task.uses.length = 0
+      waits(() => stat(h, "coming"))
+    },
+    several: true,
+  },
+  // It keeps both directories, and lets go of them when it has the answer.
+  "rename of a name that the page doesn't have, in a thread": {
+    prepare: worksWhereNamesCome,
+    call: (h) => rename(h, "coming", "gone"),
+    several: true,
+  },
   readlink: { call: (h) => readlink(h, "/l1"), quiet: true },
   "wait for one that has ended": {
     prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),
@@ -1075,6 +1241,7 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => wait(h, WaitOption.STOPPED),
   },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
+  ...TERMINAL_STOPS,
   kill: { prepare: aChild, call: (h) => kill(h, LAST.pid, Signal.INT), wakes: true },
   "kill with SIGCHLD": {
     prepare: (h) => {
@@ -1222,6 +1389,14 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => chdir(h, "u"),
   },
+  "chdir into /proc": { prepare: (h) => h.addProc(), call: (h) => chdir(h, "/proc/self") },
+  "chdir out of /proc": {
+    prepare: (h) => {
+      h.addProc()
+      chdir(h, "/proc/self/fd")
+    },
+    call: (h) => chdir(h, "/home"),
+  },
   fchdir: { prepare: (h) => void h.open("/home/u"), call: (h) => fchdir(h, 0) },
   "another umask": { call: (h) => umask(h, 0o077) },
   // Of these two the TypeScript core changes nothing in the tables, or not in one step.
@@ -1356,6 +1531,8 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: aChild,
     call: (h) => going(h, () => setsid(h), new Task(LAST.at, LAST.pid)),
   },
+  ...eventStops,
+  ...watchStops,
   ...HOST_STOPS,
 }
 
@@ -1369,6 +1546,8 @@ interface End {
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
+  /** What somebody else still has to get done after each stop, and what is wrong with it. */
+  afterwards?(h: Hand): readonly string[]
 }
 const STATUS = 5 << 8
 /** Of a child that has `signal` still to take, in a group of its own. */
@@ -1416,6 +1595,8 @@ function hasAnother(h: Hand): void {
   going(h, () => waits(() => read(h, 0, 100)), h.task)
 }
 const ends: Readonly<Record<string, End>> = {
+  ...SOCKET_ENDS,
+  ...WATCH_ENDS,
   exit: {},
   "tell another Worker to stop, and be lost": {
     prepare: hasAnother,
@@ -1463,10 +1644,8 @@ const ends: Readonly<Record<string, End>> = {
   // Of all files with a name only a FIFO can be watched.
   "copy a file onto a FIFO that has locks and a watch, and be lost": {
     prepare: (h) => {
-      const { files } = h.world
-      addFifos(h.world)
-      files.waited(files.node(ROOT_INO, "/open/fifo", FileType.FIFO, 0o666, () => 0))
-      h.open("/open/fifo", { write: true })
+      makeFifo(h.world)
+      h.open(FIFO, { write: true })
       h.open("/etc")
       locksAll(h, 0)
       const watching = new Watching(h)
@@ -1483,6 +1662,12 @@ const ends: Readonly<Record<string, End>> = {
       pipe(h)
       write(h, 3, 60_000)
     },
+  },
+  "exit of one that descriptors stand for": {
+    prepare: (h) => {
+      LAST.at = followed(h)
+    },
+    slot: () => LAST.at,
   },
   "exit with open files": {
     prepare: (h) => {
@@ -1504,6 +1689,7 @@ const ends: Readonly<Record<string, End>> = {
       h.world.five.close(3)
     },
   },
+  "exit with watched files": { prepare: (h) => void watchAll(h, 1) },
   "exit with FIFOs": {
     prepare: (h) => {
       makeFifo(h.world)
@@ -1700,6 +1886,7 @@ const ends: Readonly<Record<string, End>> = {
       goesOn(h, h.task)
     },
   },
+  ...TERMINAL_ENDS,
 }
 
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
@@ -1712,7 +1899,9 @@ export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
-  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+  for (let slot = 0; slot < at.processes; slot++)
+    for (const word of [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall])
+      words[PROC_BASE + slot * P.WORDS + word] = 0
   for (let worker = 0; worker < MAX_WORKERS; worker++)
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0
@@ -1721,6 +1910,7 @@ function comparable(live: Tables): Tables {
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of [
     G.OverWake,
+    G.ScreenWake,
     G.Demand,
     G.Deaths,
     G.LocksRecovered,
@@ -1728,13 +1918,14 @@ function comparable(live: Tables): Tables {
     G.WordsUndone,
   ])
     words[word] = 0
+  words[NETWORK_BASE + Network.Listeners] = 0
   dropOldNotes(words, at.processes)
   return copy
 }
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
 async function tryEnd(
   name: string,
-  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS }: End,
+  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, afterwards }: End,
   fate: Fate,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
@@ -1756,8 +1947,7 @@ async function tryEnd(
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
-  addFifos(judge)
-  epollsOf(judge.kernel)
+  eventsOf(judge)
   let left = Infinity
   const relic = copyOf(before)
   let isLeft = false
@@ -1772,8 +1962,7 @@ async function tryEnd(
     left = Infinity
     isLeft = false
     const doomed = newWorker(memory, at, WORKER, tasks, step)
-    addFifos(doomed)
-    epollsOf(doomed.kernel)
+    eventsOf(doomed)
     left = steps
     try {
       if (call) await call(as(hand.with(doomed), me))
@@ -1815,6 +2004,7 @@ async function tryEnd(
     if (notOld.length > 0 && notDone.length > 0)
       for (const text of notOld.concat("or", notDone)) say(text)
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
+    for (const text of afterwards?.(hand.with(judge)) ?? []) say(text)
   }
   return {
     steps,
@@ -1829,8 +2019,24 @@ const KEEPS_FIRST = [
   "read in a thread that has to wait",
   "read in a thread that waits for the disk",
   "read of a timer that has to wait",
+  "read an eventfd in a thread that has to wait",
+  "read what has changed in a thread that has to wait",
+  "read no bytes in a thread that has to wait",
   "seek in a file that others have",
   "fstat of a file that others have",
+].concat(SOCKETS_KEEP_FIRST)
+/** Whoever watches a file hears of a read in a change of its own. */
+const TELLS_APART = [
+  "read a file that is watched",
+  "read a file that is watched at a place",
+  "tell of a change in the next block",
+]
+/** An event that TypeScript has told is a change of its own. */
+const TELLS_ONE_BY_ONE = [
+  "epoll tells of all kinds of files",
+  "epoll tells of changes",
+  "epoll tells once",
+  "epoll that has to wait",
 ]
 
 /** It frees what nobody names any more in a change of its own, after the one that takes the name away. */
@@ -1844,6 +2050,10 @@ const FREES_LATER = [
   "rmdir",
   "rmdir where somebody works",
   "move a file to the number of another",
+  "rename a file that is watched onto another one",
+  "unlink a file that is watched",
+  "unlink the only file that is watched",
+  "rmdir of a directory that is watched",
 ]
 /** It sets the soft limit and then the hard one, without the lock. */
 const SETS_BOTH = ["set the limit of descriptors"]
@@ -1853,14 +2063,69 @@ const SPAWNS_FIRST = [
   "spawn a child with a group, a mask and no handlers",
 ]
 /** TypeScript opens a file for a call that names it, in a change of its own. */
-const OPENS_FIRST = ["utimensat", "truncate"]
+const OPENS_FIRST = [
+  "utimensat",
+  "truncate",
+  "set the times of a file that is watched",
+  "cut a file that is watched",
+]
+/** It takes the output for the page, and then hangs up or lets somebody else print. */
+const TAKES_OUTPUT_FIRST = [
+  "the page takes the last output, and hangs up",
+  "the page takes a part of the last output",
+]
 const IN_TWO_CHANGES = new Set(
-  KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST),
+  KEEPS_FIRST.concat(
+    TELLS_APART,
+    TELLS_ONE_BY_ONE,
+    FREES_LATER,
+    SETS_BOTH,
+    SPAWNS_FIRST,
+    OPENS_FIRST,
+    TAKES_OUTPUT_FIRST,
+  ),
 )
-/** TypeScript stores where a list goes on in no step. */
-const IN_NO_STEP = new Set(["list"])
+/** TypeScript stores where a list goes on in no step, and of a file of `/proc` nothing but the position. */
+const READS_PROC = [
+  "read a file of /proc",
+  "read a piece of a file of /proc",
+  "read its next piece",
+  "read its last piece",
+  "read a piece of it from the start again",
+  "read how long the machine runs",
+  "read the load of the machine",
+  "read it for the page",
+]
+const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
 /** In TypeScript the page makes several calls for it. */
 const ONLY_IN_RUST = new Set(["the page's process begins in the root directory"])
+
+/** What the kernel does after a Worker that is lost, and has no name for outside of it. */
+interface Finishing {
+  finishClosed(): void
+}
+/** After the undo comes what a Worker does whose neighbour is lost: it closes the files that were closed halfway. */
+const undo = repair.with
+repair.with = (judge, gone) => {
+  undo(judge, gone)
+  eventsOf(judge)
+  finishClosed(judge)
+}
+
+/**
+ * TypeScript takes an open file from its last holder before it forgets the watches, one after the other. When the program breaks
+ * down between two of them, the file stays until a Worker is lost. In Rust it keeps its holder until they are gone.
+ */
+const CLOSES_LATER = new Set([
+  "dup onto the last of an eventfd that two epolls watch",
+  "close an eventfd that two epolls watch",
+  "close an inotify with watches and news",
+  "close an epoll that watches all kinds of files",
+  "close a socket that is watched, while somebody has a lock on a file",
+  "close a FIFO that is watched from both ends",
+])
+const finishClosed = ({ kernel }: World): void =>
+  kernel.update(() => (kernel as unknown as Finishing).finishClosed())
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(
@@ -1880,9 +2145,12 @@ export async function stopped(
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
     const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
+    const finish = !isInRust && CLOSES_LATER.has(name) ? finishClosed : undefined
     for (const durable of [false, true]) {
-      const tried = tryAll(name, { ...stop, several, quiet }, durable, fate, ({ kernel }) =>
-        epollsOf(kernel).audit().concat(auditAdded(kernel)),
+      const tried = tryAll(name, { ...stop, several, quiet, finish }, durable, fate, (world) =>
+        eventsOf(world)
+          .epolls.audit()
+          .concat(eventsOf(world).files.audit(), auditAdded(world.kernel)),
       )
       said.push(
         `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,

@@ -3,7 +3,8 @@ import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
-import { type BytesOf, compileCore } from "../../../kernel/core/load.ts"
+import type { BytesOf } from "../../../kernel/core/source.ts"
+import { compileCore } from "../../../kernel/core/load.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import {
@@ -11,6 +12,8 @@ import {
   fiveCalls,
   type FiveCalls,
   Head,
+  type KernelLayout,
+  PAGE_OWNER,
   SIGNATURES,
   type Task,
 } from "../core.ts"
@@ -44,8 +47,12 @@ export const memories = new WeakMap<SharedArrayBuffer, WebAssembly.Memory>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
 const typescript = { ...answering }
-/** From now on this core answers. */
-export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
+/** From now on this core answers. With lanes, the tables have the room for their calls too. */
+export async function chooseCore(
+  chosen: string | undefined,
+  bytesOf: BytesOf,
+  hasLanes = false,
+): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, typescript)
   const modules = await compileCore(buildOf(core, bytesOf))
@@ -53,7 +60,7 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
   answering.isStepped = isStepped
   answering.isRepaired = true
   answering.tables = (at) => {
-    const tables = newTables(at)
+    const tables = newTables(at, hasLanes)
     const words = tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words
@@ -92,12 +99,13 @@ const NO_WAITS: Omit<Waits, "pause"> = {
 /** A test may look at every pause, see `store-check.ts`. */
 export const watch: {
   stores?:
-    | ((
-        tables: WebAssembly.Memory,
-        calls: CombinedCalls,
-      ) => (site: number, address: number) => void)
+    | ((tables: WebAssembly.Memory, calls: InWorker) => (site: number, address: number) => void)
     | undefined
 } = {}
+/** Which Worker makes the calls, and how large its tables are. */
+export interface InWorker {
+  readonly kernel: { readonly at: KernelLayout; readonly worker: number }
+}
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
 function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => void): Sim {
   const { files, kernel } = calls
@@ -144,6 +152,8 @@ function besideWorld(
     : new RustCore(modules, kernel)
   if (core instanceof CheckedCore) tallies.push(core.tally)
   kernel.core = core
+  // The page's core keeps its own, and asks nobody.
+  if (kernel.worker !== PAGE_OWNER) core.askThrough(calls.files.questions)
   const others = fiveCalls(calls, seat, guest)
   // As in a program, where the quick way comes first and the other one is behind the same gate.
   const slow: Record<Name, unknown> = { ...others, mask: others.quickMask }

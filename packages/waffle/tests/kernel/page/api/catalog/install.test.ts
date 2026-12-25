@@ -48,18 +48,62 @@ test("an installed program is there at once, and nothing is loaded until it runs
 test("a package can bring its program in any kind of buffer", async () => {
   const world = new World(toolBehaviours(tell))
   const room = { maxByteLength: 2 * WASM.length }
-  for (const buffer of [
+  for (const bytes of [
     new ArrayBuffer(WASM.length, room),
     new SharedArrayBuffer(WASM.length),
     new SharedArrayBuffer(WASM.length, room),
-  ]) {
-    const bytes = new Uint8Array(buffer)
+  ].flatMap((buffer) => [new Uint8Array(buffer), Buffer.from(buffer)])) {
     bytes.set(WASM)
     const { dispose } = await installPrograms(world.runtime, [new Tool({ bytes }).pkg])
     expect(await world.print("/usr/bin/tool")).toBe("/usr/bin/tool")
     await dispose()
   }
 })
+const nothing = (): Promise<never> => Promise.reject(new Error("changed after the call"))
+/** What the page changes right after the call that installs it. Each program prints the name it was started with. */
+const CHANGED = {
+  "its source": () => {
+    const program = { path: "/bin/tool", source: async (): Promise<Uint8Array> => WASM }
+    return { program, change: () => (program.source = nothing) }
+  },
+  "its address": () => {
+    const wasm = new URL(`data:application/wasm;base64,${WASM.toBase64()}`)
+    const program = { path: "/bin/tool", wasm }
+    return { program, change: () => (wasm.href = "data:,changed") }
+  },
+  "its largest size": () => {
+    const wasm = new URL(`data:application/wasm;base64,${WASM.toBase64()}`)
+    const program = { path: "/bin/tool", wasm, maxDownloadBytes: WASM.length }
+    return { program, change: () => (program.maxDownloadBytes = 1) }
+  },
+  "a script's text": () => {
+    const script = { interpreter: "/bin/run", source: async () => "" }
+    return { program: { path: "/bin/tool", script }, change: () => (script.source = nothing) }
+  },
+  "a script's interpreter": () => {
+    const script = { interpreter: "/bin/run", source: async () => "" }
+    const change = (): string => (script.interpreter = "/bin/missing")
+    return { program: { path: "/bin/tool", script }, change }
+  },
+} satisfies Record<string, () => { program: PackageProgram; change: () => unknown }>
+test.each(Object.entries(CHANGED))(
+  "a package that changes right after the call is installed as it was: %s",
+  async (_, make) => {
+    const world = new World({ "/bin/tool": tell, "/bin/run": tell })
+    const { program, change } = make()
+    const heard = new Set<PackageProgram>()
+    const packages = [one("run"), { name: "tool", programs: [program] }]
+    const installing = installPrograms(world.runtime, packages, {
+      onLoad: (each) => void (each.path === "/bin/tool" && heard.add(each)),
+    })
+    change()
+    await installing
+    expect(await world.print("/bin/tool")).toEndWith("/bin/tool")
+    // The page knows its own one again.
+    expect(heard.size).toBe(1)
+    expect(heard.has(program)).toBe(true)
+  },
+)
 test("programs that start together share one load, also under other names", async () => {
   const world = new World(toolBehaviours(tell))
   const tool = new Tool()
@@ -341,6 +385,20 @@ test.each(LATE_CASES)(
     LATE[outcome]!(late)
     await settle()
     expect([states, world.started]).toEqual([["preparing"], []])
+  },
+)
+test.each([
+  ["a Uint8Array", Uint8Array.from(WASM)],
+  // Its `slice` makes no copy.
+  ["a Buffer", Buffer.from(WASM)],
+])(
+  "a registered program stays as it was when the page changes its bytes in %s",
+  async (_, source) => {
+    const world = new World(toolBehaviours(tell))
+    world.runtime.registerProgram("/usr/bin/tool", { source })
+    source.fill(0)
+    expect(await world.print("/usr/bin/tool")).toBe("/usr/bin/tool")
+    expect(await world.runtime.filesystem.readFile("/usr/bin/tool")).toEqual(WASM)
   },
 )
 test("a registered program's source is given up too, and its late answer is not for the next one", async () => {

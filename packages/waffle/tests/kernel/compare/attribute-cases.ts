@@ -1,7 +1,6 @@
 /** Calls that ask what a file is, or change its mode, its times or its size, and those that list and seek. */
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import {
-  Change,
   FileType,
   FOLLOW,
   Head,
@@ -13,6 +12,7 @@ import {
   STAT_BYTES,
   STEP_PAGES,
 } from "../core.ts"
+import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {
   allSaved,
@@ -25,6 +25,7 @@ import {
   GROUP,
   MEMORY,
   mountMemory,
+  observe,
   open,
   OWNER,
   pipe,
@@ -108,15 +109,6 @@ function fullDirectory(p: Program): void {
     p.call("path_create_directory", CWD, `/open/e/${name}`)
   }
   open(p, "/open/e", { flags: Open.DIRECTORY })
-}
-/** Whoever changes something says that then. */
-function witnessed({ world: { files } }: Program): void {
-  files.witness = {
-    tell: () => {},
-    tellOpen: () => {},
-    tellGone: () => {},
-    spread: () => {},
-  }
 }
 export const ATTRIBUTE_CASES: Cases = {
   // ---- stat ----
@@ -224,12 +216,8 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => chmod(p, `${MEMORY}/file`, 0o600),
   },
   "change a mode that somebody watches": {
-    notInRust: true,
-    prepare: ({ world: { files } }) => void (files.w[Head.WATCHED] = Change.ATTRIBUTES),
-    call: (p) => {
-      witnessed(p)
-      return chmod(p, "/open/a", 0o600)
-    },
+    prepare: (p) => observe(p, "/open/a"),
+    call: (p) => chmod(telling(p), "/open/a", 0o600),
   },
   "change the mode of an open file": {
     prepare: (p) => open(p.as(OWNER), "/home/u/file"),
@@ -272,6 +260,10 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => times(p.as(STRANGER), "/etc/passwd", BOTH_NOW),
   },
   "set the times of nothing": { call: (p) => times(p, "/open/none", BOTH) },
+  "set the times of a file that somebody watches": {
+    prepare: (p) => observe(p, "/open/a"),
+    call: (p) => times(telling(p), "/open/a", BOTH),
+  },
   "set the times of an open file": {
     prepare: (p) => open(p, "/home/u/file"),
     call: (p) => ftimes(p, 0, BOTH),
@@ -479,6 +471,10 @@ export const ATTRIBUTE_CASES: Cases = {
       p.write(0, 9000)
     },
     call: (p) => resize(p, 1),
+  },
+  "cut a file by its name that somebody watches": {
+    prepare: (p) => observe(p, "/open/a"),
+    call: (p) => truncate(telling(p), "/open/a", 7),
   },
   "cut a file by its name": { call: (p) => truncate(p.as(OWNER), "/homel/file", 4097) },
   "make a file longer by its name": { call: (p) => truncate(p, "/open/b", 100_000) },

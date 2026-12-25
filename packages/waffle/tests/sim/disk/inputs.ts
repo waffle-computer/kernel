@@ -137,13 +137,20 @@ const ops = fc.oneof(
 
 /**
  * One of the first calls after some flush. All that matters lies between two of them: an owner proves the last commit,
- * then sets its mark, writes contents, a chunk, and the nodes and the map of a tree.
+ * then sets its mark, waits for some flushes more, writes contents, a chunk, and the nodes and the map of a tree.
  */
 const aroundFlush: fc.Arbitrary<IoPoint> = fc.record({
   call: fc.constant(IoCall.FLUSH),
   flush: fc.constantFrom(0, 1, 1, 2, 2, 3, 3, 4, 5, 6),
   nth: fc.constantFrom(0, 1, 2, 3, 4),
   mounting: calm,
+})
+/** One of the first writes and flushes for commits. Most owners make so many flushes before that few of the others get there. */
+const inCommits: fc.Arbitrary<IoPoint> = fc.record({
+  call: fc.constantFrom(IoCall.WRITE, IoCall.WRITE, IoCall.FLUSH),
+  nth: fc.constantFrom(0, 0, 1, 1, 2, 3, 4, 6, 9),
+  mounting: calm,
+  inCommits: busy,
 })
 const whileMounting: fc.Arbitrary<IoPoint> = fc.record({
   call: fc.constantFrom(...Object.values(IoCall)),
@@ -159,8 +166,11 @@ const atFlush: fc.Arbitrary<IoPoint> = fc.record({
 const moment = fc.oneof(
   { weight: 4, arbitrary: aroundFlush },
   { weight: 3, arbitrary: atFlush },
-  { weight: 1, arbitrary: whileMounting },
+  { weight: 5, arbitrary: inCommits },
+  { weight: 2, arbitrary: whileMounting },
 )
+/** When a tab is told to hide. */
+const hiding = fc.oneof({ weight: 2, arbitrary: aroundFlush }, { weight: 1, arbitrary: inCommits })
 const anyRead: fc.Arbitrary<IoPoint> = fc.record({
   call: fc.constant(IoCall.READ),
   nth: fc.nat({ max: 6 }),
@@ -185,7 +195,7 @@ const {
   ENDED_FORGETTING,
   RESTARTED,
 } = FaultKind
-/** What the disk is like. Most have none, so that a refused call counts. */
+/** What the disk is like. Most have none, so that a refused call counts. A full one comes twice, because it can go on afterwards. */
 const DISKS: readonly (readonly FaultKind[])[] = [
   [],
   [],
@@ -195,6 +205,7 @@ const DISKS: readonly (readonly FaultKind[])[] = [
   [ENDED, ENDED_AFTER, RESTARTED],
   [ENDED_FORGETTING],
   [BROKEN, ENDED],
+  [FULL, SHORT],
   [FULL, SHORT],
   FAULTS,
 ]
@@ -231,7 +242,7 @@ const turnFields = {
   beside: fc.array(request(changeBeside, busy), { maxLength: 2 }),
   hidden: fc.array(request(fc.oneof(change, only(SYNC)), calm), { maxLength: 2 }),
   // Half of them have none: `freq` says that one of so many is nothing.
-  hideAt: fc.option(aroundFlush, { freq: 2 }),
+  hideAt: fc.option(hiding, { freq: 2 }),
   stop: fc.option(moment, { freq: 2 }),
   sectors: fc.nat({ max: 9 }),
   refusals: fc.constantFrom(0, 0, 0, 1, 20),
@@ -251,6 +262,9 @@ const ENDS: readonly (readonly End[])[] = [
 ]
 const CHANGES = Object.values(OpKind).filter((kind) => !ALWAYS_ON.includes(kind))
 
+/** More than one step frees, and more than the tables take. */
+const OLD_FILES = 600
+
 const fields = {
   // With fewer than about 170 it can be too small for one step of a write.
   pages: fc.constantFrom(256, 192),
@@ -267,8 +281,26 @@ const fields = {
   loose: fc.constant(0),
   ends: fc.constantFrom(...ENDS),
   turns: fc.array(turn, { minLength: 1, maxLength: 5 }),
+  old: fc.constant(0),
 }
-export const diskInput: fc.Arbitrary<DiskInput> = fc.record(fields)
+/**
+ * The old folder goes only after a mount's first save, and in several commits only when these are small. So most ends are at one
+ * of the mount's own commits, wherever that is. A volume that is harmed shows what it had, and a rescue the old files too.
+ */
+const withOld = (input: DiskInput): DiskInput => ({
+  ...input,
+  harms: 0,
+  isForgetful: true,
+  turns: input.turns.map((each) => ({ ...each, stop: each.stop && atOwnCommit(each.stop) })),
+})
+function atOwnCommit(point: IoPoint): IoPoint {
+  if (!("call" in point)) return point
+  const { call, nth, mounting } = point
+  return { call, nth, mounting, inCommits: true }
+}
+export const diskInput: fc.Arbitrary<DiskInput> = fc
+  .record({ ...fields, old: fc.constantFrom(0, 0, 0, OLD_FILES) })
+  .map((input) => (input.old > 0 ? withOld(input) : input))
 
 /** The most flushes that may be out of order while a volume still opens, see `APART` in `flushes.ts`. */
 const LOOSE_MOST = 4
@@ -315,7 +347,7 @@ const tornFields = {
   ),
   end: fc.constantFrom(End.HIDE, End.HIDE, End.HIDE, End.HIDE, End.POWER, End.KILL),
   stop: fc.option(moment, { freq: 5 }),
-  hideAt: fc.option(aroundFlush, { freq: 3 }),
+  hideAt: fc.option(hiding, { freq: 3 }),
   refusals: fc.constantFrom(0, 0, 0, 1),
   faults: fc.oneof(
     { weight: 2, arbitrary: fc.array(tornRoot, { maxLength: 0 }) },

@@ -4,36 +4,81 @@ use crate::registers::{put_whole, take_into};
 use crate::turns::caller;
 use abi::layout::{area, wire};
 use abi::{ON_STAGE, REGISTERS};
-use core::arch::{asm, global_asm, wasm32::memory_size};
+use core::arch::asm;
+use memory::{holds, start};
 
-// How large the memory was when that last mattered. It only ever grows.
-global_asm!(".globaltype known, i64", "known:");
+/// All of the memory that this module sees is the program's.
+#[cfg(not(feature = "lane"))]
+mod memory {
+    use core::arch::{asm, global_asm, wasm32::memory_size};
 
-/// Whether so many bytes from `at` on are in the memory. It never says yes for bytes that go around its end.
-#[inline(always)]
-fn holds(at: u32, bytes: u32) -> bool {
-    let end = at as u64 + bytes as u64;
-    let known: u64;
-    // SAFETY: the global is made above with this type. This leaves the operand stack as it was.
-    unsafe {
-        asm!("global.get known", "local.set {}", out(local) known, options(pure, readonly, nostack))
-    };
-    end <= known || has_grown(end)
+    // How large the memory was when that last mattered. It only ever grows.
+    global_asm!(".globaltype known, i64", "known:");
+
+    /// Where the program's address 0 is.
+    #[inline(always)]
+    pub fn start() -> u32 {
+        0
+    }
+    /// Whether so many bytes from `at` on are in the memory. It never says yes for bytes that go around its end.
+    #[inline(always)]
+    pub fn holds(at: u32, bytes: u32) -> bool {
+        let end = at as u64 + bytes as u64;
+        let known: u64;
+        // SAFETY: the global is made above with this type. This leaves the operand stack as it was.
+        unsafe {
+            asm!("global.get known", "local.set {}", out(local) known, options(pure, readonly, nostack))
+        };
+        end <= known || has_grown(end)
+    }
+    /// Asking for the size leaves Wasm in Firefox, so it is not done for every call.
+    #[inline(never)]
+    fn has_grown(end: u64) -> bool {
+        const PAGE_BITS: u32 = 16;
+        let size = (memory_size(0) as u64) << PAGE_BITS;
+        // SAFETY: as in `holds`, and it can be changed.
+        unsafe { asm!("local.get {}", "global.set known", in(local) size, options(nostack)) };
+        end <= size
+    }
 }
-/// Asking for the size leaves Wasm in Firefox, so it is not done for every call.
-#[inline(never)]
-fn has_grown(end: u64) -> bool {
-    const PAGE_BITS: u32 = 16;
-    let size = (memory_size(0) as u64) << PAGE_BITS;
-    // SAFETY: as in `holds`, and it can be changed.
-    unsafe { asm!("local.get {}", "global.set known", in(local) size, options(nostack)) };
-    end <= size
+/// The memory has the tables of the kernel, and the program's is only the room behind them. JavaScript copies there what a call
+/// names, to the place that this has in the window of the program's lane. So an address of the program is one in the window.
+///
+/// The program writes the window at any time. Whatever it says, this is the only limit between it and the tables.
+#[cfg(feature = "lane")]
+mod memory {
+    use abi::layout::lane::WINDOW_BYTES;
+    use core::arch::{asm, global_asm};
+
+    // It can't change, and the sizes of the tables decide it. JavaScript gives no other number than where the room begins, and has
+    // looked that all of the room is in the memory.
+    global_asm!(
+        ".globaltype room, i32, immutable",
+        ".import_module room, room",
+        ".import_name room, start",
+    );
+    /// Where the program's address 0 is.
+    #[inline(always)]
+    pub fn start() -> u32 {
+        let start: u32;
+        // SAFETY: the global is imported above with this type. This leaves the operand stack as it was.
+        unsafe {
+            asm!("global.get room", "local.set {}", out(local) start, options(pure, nomem, nostack))
+        };
+        start
+    }
+    /// Whether so many bytes from `at` on are in the room. It never says yes for bytes that go around its end: the sum of two such
+    /// numbers fits into 64 bits.
+    #[inline(always)]
+    pub fn holds(at: u32, bytes: u32) -> bool {
+        at as u64 + bytes as u64 <= WINDOW_BYTES as u64
+    }
 }
 
 /// Some bytes that the program has named. They are in its memory, which never shrinks, so this holds for good. A place in it is a
 /// distance from its start, and one outside is a mistake of this module, which ends the program as a trap does.
 #[derive(Clone, Copy)]
-// Safety invariant: `bytes` bytes from `at` on are in the memory of the program.
+// Safety invariant: `bytes` bytes from `at` on are in the memory of the program, where `at` is an address as the program has it.
 pub struct Span {
     at: u32,
     bytes: u32,
@@ -65,25 +110,47 @@ impl Span {
     fn is_empty(self) -> bool {
         self.bytes == 0
     }
-    /// The address, for something that takes `bytes` bytes from there.
+    /// How many they are.
+    #[inline(always)]
+    pub fn bytes(self) -> u32 {
+        self.bytes
+    }
+    /// The first `bytes` of them, or all if there are fewer.
+    #[inline(always)]
+    pub fn first(mut self, bytes: u32) -> Span {
+        self.split_off(self.bytes.min(bytes))
+    }
+    /// Puts them onto the stage, at its start. There may not be more than it holds.
+    #[inline(always)]
+    pub fn to_stage(self) {
+        put(0, self);
+    }
+    /// Fills them from the start of the stage.
+    #[inline(always)]
+    pub fn fill_from_stage(self) {
+        take(0, self);
+    }
+    /// Where this is for the module, for something that takes `bytes` bytes from there. Nothing else makes such an address.
     ///
     /// # Safety-usable invariant
     ///
     /// So many bytes from the address on are in the memory of the program.
     #[inline(always)]
     pub fn place(self, bytes: u32) -> u32 {
+        self.need(bytes);
+        start() + self.at
+    }
+    #[inline(always)]
+    fn need(self, bytes: u32) {
         if bytes > self.bytes {
             core::arch::wasm32::unreachable();
         }
-        self.at
     }
     /// The first `bytes` of them. This one goes on behind those.
     #[inline(always)]
-    fn split_off(&mut self, bytes: u32) -> Span {
-        let first = Span {
-            at: self.place(bytes),
-            bytes,
-        };
+    pub fn split_off(&mut self, bytes: u32) -> Span {
+        self.need(bytes);
+        let first = Span { at: self.at, bytes };
         *self = Span {
             at: self.at.wrapping_add(bytes),
             bytes: self.bytes - bytes,
@@ -114,10 +181,12 @@ macro_rules! loads {
 }
 loads! {
     byte: u8, u32 = "i32.load8_u";
+    half: u16, u32 = "i32.load16_u";
     word: u32, u32 = "i32.load";
     long: u64, u64 = "i64.load";
 }
 // The word at the start, as all threads of the program agree on it by now. It has to be aligned, or the program ends.
+#[cfg(not(feature = "lane"))]
 macro_rules! shared_loads {
     ($($name:ident: $Type:ty = $code:literal;)+) => {
         impl Span {$(
@@ -137,6 +206,7 @@ macro_rules! shared_loads {
         )+}
     };
 }
+#[cfg(not(feature = "lane"))]
 shared_loads! {
     shared_word: u32 = "i32.atomic.load";
     shared_long: u64 = "i64.atomic.load";
@@ -160,13 +230,15 @@ macro_rules! stores {
 }
 stores! {
     put_byte: u8, u32 = "i32.store8";
+    put_half: u16, u32 = "i32.store16";
     put_word: u32, u32 = "i32.store";
     put_long: u64, u64 = "i64.store";
 }
 
 // Between the program and the stage
 
-/// JavaScript copies many bytes at once faster than registers do. It does so while nobody has the lock.
+/// JavaScript copies many bytes at once faster than registers do. It does so while nobody has the lock. The addresses are as the
+/// program has them.
 mod stage {
     // SAFETY: JavaScript offers functions with these types. The callers have looked that the addresses are in the memory.
     #[link(wasm_import_module = "stage")]
@@ -186,13 +258,25 @@ mod kernel {
 }
 
 const LONG: u32 = size_of::<u64>() as u32;
-/// From so many bytes on, JavaScript copies them faster than registers do.
-const FOR_JAVASCRIPT: u32 = 2048;
+/// Whether JavaScript copies so many bytes, because it is faster with many than registers are. Those of a program behind a lane it
+/// always does: it takes them from the window and puts them there, so they never are in the room.
+#[inline(always)]
+fn is_for_javascript(bytes: u32) -> bool {
+    const FROM: u32 = 2048;
+    cfg!(feature = "lane") || bytes >= FROM
+}
 
+impl Span {
+    /// Fills it with what is on the stage from `offset` on.
+    #[inline(always)]
+    pub fn take_from_stage(self, offset: u32) {
+        take(offset, self);
+    }
+}
 /// Bytes of the program onto the stage.
 #[inline(never)]
-fn put(mut offset: u32, mut from: Span) {
-    if from.bytes >= FOR_JAVASCRIPT {
+pub fn put(mut offset: u32, mut from: Span) {
+    if is_for_javascript(from.bytes) {
         return stage::fill(from.at, offset, from.bytes);
     }
     while from.bytes >= REGISTERS {
@@ -214,8 +298,8 @@ fn put(mut offset: u32, mut from: Span) {
 }
 /// Bytes from the stage into the program.
 #[inline(never)]
-fn take(mut offset: u32, mut to: Span) {
-    if to.bytes >= FOR_JAVASCRIPT {
+pub fn take(mut offset: u32, mut to: Span) {
+    if is_for_javascript(to.bytes) {
         return stage::empty(offset, to.at, to.bytes);
     }
     while to.bytes >= REGISTERS {
@@ -245,8 +329,8 @@ fn take(mut offset: u32, mut to: Span) {
 /// goes over the stage.
 #[derive(Clone, Copy)]
 pub struct Path {
-    /// Safety invariant: 64 bytes from here on are in the memory.
-    registers: u32,
+    /// The 64 bytes that go into registers.
+    registers: Span,
     /// What goes over the stage, when that is needed.
     text: Span,
     /// As the kernel gets it.
@@ -266,7 +350,10 @@ impl Path {
         };
         match Span::of(at, whole) {
             Some(text) => Some(Path {
-                registers: at,
+                registers: Span {
+                    at,
+                    bytes: REGISTERS,
+                },
                 text,
                 bytes,
             }),
@@ -277,7 +364,7 @@ impl Path {
     #[inline(always)]
     fn at_the_end(at: u32, bytes: u32) -> Option<Path> {
         Some(Path {
-            registers: Span::of(0, REGISTERS)?.at,
+            registers: Span::of(0, REGISTERS)?,
             text: Span::of(at, bytes)?,
             bytes: if bytes == 0 { 0 } else { bytes | ON_STAGE },
         })
@@ -287,14 +374,14 @@ impl Path {
     pub fn bytes(self) -> u32 {
         self.bytes
     }
-    /// Where its first bytes are, unless they are on the stage.
+    /// Where its first bytes are for the module, unless they are on the stage.
     ///
     /// # Safety-usable invariant
     ///
     /// 64 bytes from there on are in the memory of the program.
     #[inline(always)]
     pub fn start(self) -> u32 {
-        self.registers
+        self.registers.place(REGISTERS)
     }
     /// Puts a long one onto the stage. A walk under the lock writes over it there, so it goes before each call of the kernel.
     #[inline(always)]
@@ -330,7 +417,7 @@ fn send_whole(mut path: Span, mut offset: u32) {
 /// An address and a length.
 const PIECE_BYTES: u32 = 8;
 /// One call moves no more, as on Linux: the largest count that ends with a page.
-const LONGEST_CALL: u32 = 0x7fff_f000;
+pub const LONGEST_CALL: u32 = 0x7fff_f000;
 
 /// The list of a call, and how far the call has come in it. It reads each piece once, when it gets there, and keeps it.
 #[derive(Clone, Copy)]
@@ -362,6 +449,14 @@ impl Pieces {
             total,
         ))
     }
+    /// All bytes of a call that has no list.
+    #[inline(always)]
+    pub fn one(bytes: Span) -> Pieces {
+        Pieces {
+            list: Span::NONE,
+            current: bytes,
+        }
+    }
     /// The next bytes that are together, `most` of them or fewer, and none at the end. A piece that another thread has put outside
     /// the memory since `of` looked ends the list.
     #[inline(always)]
@@ -391,6 +486,11 @@ impl Pieces {
             done += part.bytes;
         }
         done
+    }
+    /// Whether the next so many bytes are together.
+    #[inline(always)]
+    pub fn begin_with(mut self, bytes: u32) -> bool {
+        self.next(bytes).bytes == bytes
     }
     /// Puts the next `most` bytes onto the stage. Answers how many there were.
     #[inline(always)]
