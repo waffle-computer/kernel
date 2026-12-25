@@ -227,6 +227,7 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       send(waiter)
       f.equal("how it ends", endOf(waiter, INT, LONG_MS), "left")
       f.equal("handlers that ran before it slept", atWait, 1)
+      isInRust(f, waiter.h, counted)
     },
     "a signal that it lets in ends the program"(f) {
       const waiter = make()

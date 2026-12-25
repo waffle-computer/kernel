@@ -129,40 +129,48 @@ fn change(how: i32, set: u32, old: u32) -> Here<u32> {
     Some(Ok(0))
 }
 
-/// Makes a call that waits while its thread has another mask, see [`Masked::with`].
-#[inline(always)]
-pub fn with_mask<T>(mask: Option<u32>, wait: impl FnOnce() -> Here<T>) -> Here<T> {
-    let _masked = Masked::with(mask)?;
-    wait()
-}
-/// Its thread has another mask until this goes. A call with much in it keeps one of these and needs no closure, which would lie on
-/// a stack in memory.
+/// A thread has another mask until this goes. A call keeps one of these and needs no closure, which would lie on a stack in memory.
 pub struct Masked {
     has_mask: bool,
 }
 impl Masked {
-    /// Without a mask the thread waits with its own one. Nothing when the mask would hold back a signal that has come already: its
-    /// handler runs before the call, and the import that was there before sees to that.
+    /// Without a mask the thread waits with its own one.
     #[inline(always)]
-    fn with(mask: Option<u32>) -> Option<Masked> {
-        if mask.is_some_and(|mask| kernel::holds_back(caller(), mask)) {
-            return None;
-        }
+    fn with(mask: Option<u32>) -> Masked {
         // Neither of the two has an errno.
         let _ =
             once_free(|| kernel::suspend(caller(), i32::from(mask.is_some()), mask.unwrap_or(0)));
-        Some(Masked { has_mask: true })
+        Masked { has_mask: true }
     }
-    /// The same with the mask at this address of the program. At 0 there is none, and this does nothing.
+    /// With the mask at this address of the program. When it would hold back a signal that has come already, the handler of that runs
+    /// before the call, and may change the mask. This looks again after a stop too, but not for ever: a program can leave a signal
+    /// where it is, as the C library does while it has a lock of its own.
+    #[inline(always)]
+    fn read_from(address: u32) -> Here<Masked> {
+        const LOOKS: u32 = 3;
+        let mut left = LOOKS;
+        loop {
+            let Some(mask) = mask_at(address) else {
+                return bad_address();
+            };
+            if left == 0 || !kernel::holds_back(caller(), mask) {
+                return Some(Ok(Masked::with(Some(mask))));
+            }
+            // A lane runs handlers only when a call is over.
+            if cfg!(feature = "lane") {
+                return None;
+            }
+            host::run_handlers();
+            left -= 1;
+        }
+    }
+    /// The same, but at 0 there is no mask, and this does nothing.
     #[inline(always)]
     pub fn at(address: u32) -> Here<Masked> {
         if address == 0 {
             return Some(Ok(Masked { has_mask: false }));
         }
-        let Some(mask) = mask_at(address) else {
-            return bad_address();
-        };
-        Masked::with(Some(mask)).map(Ok)
+        Masked::read_from(address)
     }
 }
 impl Drop for Masked {
@@ -193,13 +201,15 @@ fn suspend(mask: u32, bytes: u32) -> Here<u32> {
     if !matches!(bytes, 0 | MASK_BYTES) {
         return Some(Err(Errno::EINVAL.into()));
     }
-    let Some(set) = Span::of(mask, MASK_BYTES) else {
-        return bad_address();
+    let _masked = if bytes == 0 {
+        Masked::with(None)
+    } else {
+        match Masked::read_from(mask)? {
+            Ok(masked) => masked,
+            Err(failure) => return Some(Err(failure)),
+        }
     };
-    let mask = (bytes != 0).then(|| from_program(set.long::<0>()));
-    with_mask(mask, || {
-        Tries::new(Handled::Ends).until_over(|how| kernel::pause(caller(), how))
-    })
+    Tries::new(Handled::Ends).until_over(|how| kernel::pause(caller(), how))
 }
 
 /// Without `info` the program doesn't ask who sent the signal, and without `time` it waits as long as it takes.

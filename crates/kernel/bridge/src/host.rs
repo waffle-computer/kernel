@@ -79,7 +79,8 @@ fn errno_of_wait(
     }
 }
 /// Runs the signal handlers that are due. A program that is stopped goes on after this when it is continued, and one that has ended
-/// does not. Only `returns` in `turns.rs` calls it, at the end of every call.
+/// does not. `returns` in `turns.rs` calls it at the end of every call, and besides that only [`Masked`](crate::signals::Masked)
+/// before a wait.
 #[inline(always)]
 pub fn run_handlers() {
     // It never waits for anything that a handler could cut short, so there is no errno.
