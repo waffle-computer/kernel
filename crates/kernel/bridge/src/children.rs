@@ -1,9 +1,12 @@
 //! `pipe2`, and `waitid`, which may have to wait for a child.
 use crate::program::Span;
-use crate::turns::{Call, caller, finish, missed, turns};
-use crate::{Here, host, once_free, or_negative, registers};
-use abi::layout::{ChildCode, WaitFor, WaitId, child_status, signal, wait_event, wait_option};
-use abi::{RefusalOf, StopOf};
+use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
+use crate::waits::{Handled, Tries};
+use crate::{Here, once_free, or_negative, registers};
+use abi::child::became;
+use abi::layout::{
+    ChildCode, Errno, WaitFor, WaitId, pipe_ends, signal, wait_event, wait_how, wait_option,
+};
 
 mod kernel {
     use abi::Answer;
@@ -26,22 +29,25 @@ mod slow {
 }
 
 #[unsafe(export_name = "runtime_proc.pipe2")]
-pub extern "C" fn pipe2(out: u32, flags: i32) -> i32 {
-    let Some(made) = make_pipe(out, flags) else {
-        missed(Call::Pipe, 0, 0);
-        return slow::pipe2(out, flags);
-    };
-    finish(Call::Pipe, 0, or_negative(made))
+pub extern "C" fn pipe2(out: u32, flags: i32) -> Done {
+    match make_pipe(out, flags) {
+        Some(made) => finish(Call::Pipe, 0, or_negative(made)),
+        None => elsewhere(Call::Pipe, 0, 0, || slow::pipe2(out, flags)),
+    }
 }
 #[inline(always)]
 fn make_pipe(out: u32, flags: i32) -> Here<u32> {
     const BYTES: u32 = 8;
-    turns(0)?;
+    const CLOSES_WITH_EXEC: i32 = 1;
+    turns(0);
+    if flags & !CLOSES_WITH_EXEC != 0 {
+        return Some(Err(Errno::EINVAL.into()));
+    }
     let out = Span::of(out, BYTES)?;
     let made = once_free(|| kernel::pipe(caller(), flags))?;
     Some(made.map(|ends| {
-        out.put_word::<0>(ends & 0xffff);
-        out.put_word::<4>(ends >> 16);
+        out.put_word::<0>(ends & pipe_ends::READS);
+        out.put_word::<4>(ends >> pipe_ends::WRITES_SHIFT);
         0
     }))
 }
@@ -53,19 +59,20 @@ const _: () = assert!(
         && WaitId::Pgid as i32 == WaitFor::Group as i32
 );
 #[unsafe(export_name = "runtime_proc.waitid")]
-pub extern "C" fn waitid(kind: i32, id: i32, options: i32, out: u32) -> i32 {
-    let Some(waited) = wait(kind, id, options, out) else {
-        missed(Call::Wait, 0, 0);
-        return slow::waitid(kind, id, options, out);
-    };
-    finish(Call::Wait, 0, or_negative(waited))
+pub extern "C" fn waitid(kind: i32, id: i32, options: i32, out: u32) -> Done {
+    match wait(kind, id, options, out) {
+        Some(waited) => finish(Call::Wait, 0, or_negative(waited)),
+        None => elsewhere(Call::Wait, 0, 0, || slow::waitid(kind, id, options, out)),
+    }
 }
 #[inline(always)]
 fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
     /// `siginfo` up to the status, and with the usage behind it.
     const INFO_BYTES: u32 = 20;
     const LONG_INFO_BYTES: u32 = 32;
-    turns(0)?;
+    /// The kernel counts in hundredths of a millisecond.
+    const NS_PER_UNIT: u64 = 10_000;
+    turns(0);
     let how = asked(options)?;
     let has_usage = options & wait_option::WUSAGE != 0;
     let out = Span::of(
@@ -76,36 +83,24 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
             INFO_BYTES
         },
     )?;
-    loop {
-        let (reply, status) = registers::wait(kind, id, how);
-        let pid = match reply.result() {
-            Ok(pid) => pid,
-            Err(StopOf::NotYet(seen) | StopOf::FromDisk(seen)) => {
-                match host::wait_for_child(seen) {
-                    Ok(()) => continue,
-                    Err(failure) => return Some(Err(failure)),
-                }
-            }
-            Err(StopOf::Refused(RefusalOf::Busy)) => {
-                host::wait_for_lock();
-                continue;
-            }
-            Err(StopOf::Refused(RefusalOf::NotHere)) => return None,
-            Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Some(Err(failure)),
-        };
+    let tries = Tries::new(Handled::Restarts).for_child();
+    let (mut status, mut time) = (0, 0);
+    let waited = tries.until_over(|_| {
+        let (reply, said, ran) = registers::wait(kind, id, how);
+        (status, time) = (said, ran);
+        reply
+    })?;
+    if let Ok(pid) = waited {
         tell(out, pid, status);
         if has_usage {
-            out.put_long::<24>(0);
+            out.put_long::<24>(time * NS_PER_UNIT);
         }
-        return Some(Ok(0));
     }
+    Some(waited.map(|_| 0))
 }
-/// What the kernel takes besides the kind of children: two options, and from bit 8 on the events. Nothing when no event is asked.
+/// What the kernel takes besides the kind of children, see `layout::wait_how`. Nothing when no event is asked.
 #[inline(always)]
 fn asked(options: i32) -> Option<i32> {
-    const RETURNS: i32 = 1;
-    const KEEPS: i32 = 2;
-    const EVENTS_SHIFT: i32 = 8;
     let if_asked = |option: i32, bit: i32| if options & option != 0 { bit } else { 0 };
     let events = if_asked(wait_option::EXITED, wait_event::ENDED)
         | if_asked(wait_option::STOPPED, wait_event::STOPPED)
@@ -113,8 +108,9 @@ fn asked(options: i32) -> Option<i32> {
     if events == 0 {
         return None;
     }
-    let ways = if_asked(wait_option::NOHANG, RETURNS) | if_asked(wait_option::NOWAIT, KEEPS);
-    Some(ways | events << EVENTS_SHIFT)
+    let ways = if_asked(wait_option::NOHANG, wait_how::RETURNS)
+        | if_asked(wait_option::NOWAIT, wait_how::KEEPS);
+    Some(ways | events << wait_how::EVENTS_SHIFT)
 }
 /// The fields of `siginfo`. All are 0 when there is no child to tell of yet.
 #[inline(always)]
@@ -130,17 +126,4 @@ fn tell(out: Span, pid: u32, status: i32) {
     out.put_word::<8>(value as u32);
     out.put_word::<12>(0);
     out.put_word::<16>(if has_child { signal::CHLD as u32 } else { 0 });
-}
-/// What a status says about a child, and the signal or the number that goes with it.
-#[inline(always)]
-fn became(status: i32) -> (ChildCode, i32) {
-    const SIGNAL: i32 = 127;
-    let value = status >> 8 & 0xff;
-    match (status, status & SIGNAL) {
-        (child_status::CONTINUED, _) => (ChildCode::Continued, signal::CONT),
-        (child_status::SENT, _) => (ChildCode::Sent, 0),
-        (_, child_status::STOPPED) => (ChildCode::Stopped, value),
-        (_, 0) => (ChildCode::Exited, value),
-        (_, signal) => (ChildCode::Killed, signal),
-    }
 }

@@ -24,6 +24,12 @@ export const LivesMoment = {
   HEARD: "lives.heard",
   /** It was ended before it had begun. */
   REFUSED: "lives.refused",
+  /** A call broke down in the middle of a change, and its Worker gave the lock back. */
+  BROKEN_INSIDE: "lives.broken-inside",
+  /** So did what tidies up after it, and the next change of the same Worker did that. */
+  BROKEN_TWICE: "lives.broken-twice",
+  /** The page threw in the middle of a change. */
+  THREW_INSIDE: "lives.threw-inside",
   /** The disk Worker was gone in the middle of a change. */
   DISK_INSIDE: "lives.disk-gone-inside",
 } as const
@@ -43,6 +49,8 @@ class Story {
   /** Who is in the middle of a change, and who was gone there. */
   private inside = NOBODY
   private readonly half = new Set<number>()
+  /** Who broke down in the middle of a change and has not given the lock back since. */
+  private readonly broken = new Set<number>()
   changes = 0
   /** The page wants to give up the system. */
   givesUp = false
@@ -67,6 +75,18 @@ class Story {
     switch (kind) {
       case Happened.DIED:
         return void (this.inside === note.actor && this.half.add(note.actor))
+      case N.THROWS:
+      case Happened.CUT_OFF:
+        return void (this.inside === note.actor && this.broken.add(note.actor))
+      case Seen.LOCK:
+        return this.mend(note)
+      case N.TIDIED:
+        return this.rules.always(
+          LockProperty.FREE,
+          this.lock.owners.holder !== note.actor,
+          "a call broke down, and its Worker still has the lock",
+          `actor ${note.actor} at step ${note.step}`,
+        )
       case N.ENTER:
         return this.enter(note)
       case N.DONE:
@@ -91,9 +111,17 @@ class Story {
         return this.mark(note)
     }
   }
+  /** Whoever comes next sees whether the change was undone. */
+  private mend({ actor, b: now }: Note): void {
+    if (now !== 0 || !this.broken.delete(actor)) return
+    this.inside = NOBODY
+    this.rules.sometimes(actor === PAGE ? LivesMoment.THREW_INSIDE : LivesMoment.BROKEN_INSIDE)
+  }
   private enter({ actor, a: first, b: second, step }: Note): void {
     const { rules, lock, inside } = this
-    const isAlone = inside === NOBODY || lock.owners.isGone(inside)
+    const isOwn = inside === actor && this.broken.delete(actor)
+    if (isOwn) rules.sometimes(LivesMoment.BROKEN_TWICE)
+    const isAlone = inside === NOBODY || isOwn || lock.owners.isGone(inside)
     rules.always(
       LockProperty.ALONE,
       isAlone,
@@ -106,8 +134,8 @@ class Story {
       "somebody saw a change that was half done",
       `actor ${actor} saw ${first} and ${second} at step ${step}`,
     )
-    // The disk Worker still has to save.
-    if (this.isGivenUp && actor !== this.disk)
+    // The disk Worker still has to save, and the page has told only Workers.
+    if (this.isGivenUp && actor !== this.disk && actor !== PAGE)
       rules.always(
         LivesProperty.GIVEN_UP,
         false,

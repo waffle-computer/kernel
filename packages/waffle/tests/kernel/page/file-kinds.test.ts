@@ -18,6 +18,7 @@ import {
   Master,
   MAX_FILES,
   NO_END,
+  P,
   Ready,
   ROOT_INO,
   SocketType,
@@ -117,6 +118,8 @@ const WAYS: Readonly<Record<InPages, (worker: World, slot: number) => number>> =
     return open(worker, slot, PATH, Access.Read)
   },
   INOTIFY: (worker, slot) => watch(worker, slot, FOLDER),
+  PROCESS: ({ kernel }, slot) =>
+    addedTo(kernel).processes.create(slot, kernel.proc(slot, P.Pid), false),
 }
 
 /** Everything is as if the program had never been. */

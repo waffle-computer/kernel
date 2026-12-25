@@ -123,10 +123,11 @@ interface Argument {
 }
 /**
  * One letter for each argument of a program's import. JavaScript gets an `I` as a BigInt, of an `n` only the low half, as
- * a number, an `f` as the nearest number, and an `x` not at all.
+ * a number, an `f` as the nearest number, and an `x` not at all. A `d` is a number with a fraction.
  */
 const ARGUMENTS: Readonly<Record<string, Argument>> = {
   i: { type: I32, inner: [I32], change: [] },
+  d: { type: F64, inner: [F64], change: [] },
   I: { type: I64, inner: [I64], change: [] },
   n: { type: I64, inner: [I32], change: [WRAP] },
   f: { type: I64, inner: [F64], change: [TO_F64] },
@@ -344,6 +345,49 @@ export function follow(
   let module = followers.get(signature)
   if (!module) followers.set(signature, (module = followModule(signature)))
   return enter(module, broken, { p: first, s: second })
+}
+
+const returners = new Map<string, WebAssembly.Module>()
+function returnerModule(signature: string): WebAssembly.Module {
+  const params = typesOf(signature)
+  const result = params.length
+  const [first, wait, back] = [0, 1, 2]
+  const code = [1, 1, I32].concat(
+    params.flatMap((_, i) => [LOCAL_GET, i]),
+    [CALL, first, LOCAL_TEE, result, 0x41],
+    signed(SLOW),
+    [0x47, 0x04, 0x40, LOCAL_GET, result, RETURN, END, CALL, wait, CALL, back, END],
+  )
+  const types = [typeOf(params, I32), typeOf([], EXTERNREF), typeOf([EXTERNREF], I32)]
+  const calls = ["f", "w", "b"].map((name, type) => imported(name, FUNCTION, type))
+  return new WebAssembly.Module(
+    new Uint8Array(
+      [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+        section(1, listed(types)),
+        section(2, listed(calls)),
+        section(3, [1, 0]),
+        section(7, [1, 1, 0x66, 0, calls.length]),
+        section(10, [1].concat(unsigned(code.length), code)),
+      ),
+    ),
+  )
+}
+/**
+ * In front of a wait, for whoever has to put things in order when the program goes on. `first` gets all the arguments and answers
+ * `SLOW` when there is something to wait for. Then the suspending function `wait` answers an object, and `back` gets that before
+ * anything else runs on the program's stack: between the end of a wait and the program, others can run. The result is that of `back`.
+ */
+export function returning<T>(
+  signature: string,
+  first: WebAssembly.ImportValue,
+  wait: WebAssembly.ImportValue,
+  back: (waited: T) => number,
+): WebAssembly.ImportValue {
+  let module = returners.get(signature)
+  if (!module) returners.set(signature, (module = returnerModule(signature)))
+  return new WebAssembly.Instance(module, {
+    g: { f: first, w: wait, b: back as unknown as WebAssembly.ImportValue },
+  }).exports.f as WebAssembly.ImportValue
 }
 
 const FUNCREF = 0x70

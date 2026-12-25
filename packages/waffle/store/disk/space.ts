@@ -181,6 +181,11 @@ export class Space {
     }
   }
 
+  /** Files have so many pages more, or fewer. */
+  countFiles(change: number): void {
+    this.files += change
+  }
+
   /** Blocks that contents can still get without the file growing. */
   get free(): number {
     const inUse = this.segments - this.empty - this.logs

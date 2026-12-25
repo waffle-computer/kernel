@@ -132,7 +132,9 @@ export class Changes {
     while (page !== END) {
       const r = this.at.pageTable + page * P.WORDS
       const next = w[r + P.NEXT]!
-      if ((w[r + P.STATE]! & PageState.DROPPED) !== 0) freePage(w, r, page)
+      const state = w[r + P.STATE]!
+      if ((state & PageState.DROPPED) !== 0) freePage(w, r, page)
+      else if ((state & PageState.HELD) !== 0) w[r + P.STATE] = PageState.HELD
       else {
         w[r + P.STATE] = PageState.FROZEN
         copies.push({ page, file: fileAt(w, this.at, w[r + P.INODE]!), index: w[r + P.INDEX]! })

@@ -1,0 +1,81 @@
+/**
+ * Nobody sleeps on while the pipe has something for it. The kernel calls everybody who waits for it, so this also holds for each
+ * of several. That somebody was called is what the simulator saw, and not what the kernel notes about those who wait.
+ */
+import { BLOCK_BYTES, NONE, P, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
+import { Seen } from "../../lock/watch.ts"
+import type { Note, Rules } from "../../threads.ts"
+import { Called } from "../calls.ts"
+import { rowOf } from "../tables.ts"
+import { actorsOf, N, type PipePlan, readerOf, Saw, slotOf } from "./plan.ts"
+
+export const WAITS = "pipe.waits"
+
+export class Waits {
+  private readonly asleep = new Set<number>()
+  /** Whose process was called since it last looked. Its Worker is woken a few steps later. */
+  private readonly called = new Set<number>()
+  /** Who has changed the pipe and is still in that call. It calls the others before the call is over. */
+  private readonly busy = new Set<number>()
+  /** What a writer asks one call to write. */
+  readonly wants = new Map<number, number>()
+  /** The one that the pipe has its bytes in, or none. */
+  block: number = NONE
+  constructor(
+    private readonly rules: Rules,
+    private readonly plan: PipePlan,
+  ) {}
+  isWriter(actor: number): boolean {
+    return actor < readerOf(this.plan, 0)
+  }
+  get hasSleepingWriter(): boolean {
+    return Array.from(this.asleep).some((actor) => this.isWriter(actor))
+  }
+  hear({ actor, kind, a, b }: Note): void {
+    if (kind === Called.CHANGED) return this.calls(a)
+    // It has looked, and hears of whatever comes after that.
+    if (kind === (Seen.LOCK as number) && b === 0) this.called.delete(actor)
+    this.asleep.delete(actor)
+    switch (kind) {
+      case Called.SLEEPS:
+        this.asleep.add(actor)
+        return void this.busy.delete(actor)
+      case N.WRITES:
+        return void this.wants.set(actor, a)
+      case Saw.BLOCK:
+        this.block = b
+        return void this.busy.add(actor)
+      case Saw.HEAD:
+      case Saw.TAIL:
+        return void this.busy.add(actor)
+      case N.WROTE:
+      case N.GOT:
+      case N.BORROWED:
+      case N.REFUSED:
+        return void this.busy.delete(actor)
+    }
+  }
+  private calls(word: number): void {
+    for (let actor = 0; actor < actorsOf(this.plan); actor++)
+      if (rowOf(slotOf(actor)) + P.Wake === word) this.called.add(actor)
+  }
+  /** After each note, when `held` bytes are in the pipe. */
+  look({ step }: Note, held: number): void {
+    if (this.busy.size > 0) return
+    for (const actor of this.asleep) if (!this.called.has(actor)) this.lookAt(actor, held, step)
+  }
+  private lookAt(actor: number, held: number, step: number): void {
+    const size = this.block === NONE ? SMALL_PIPE_BYTES : BLOCK_BYTES
+    const isWriter = this.isWriter(actor)
+    // A long write goes in piece by piece, but it is not called for a few bytes.
+    const needs = Math.min(this.wants.get(actor) ?? 0, PIPE_BUF)
+    this.rules.always(
+      WAITS,
+      isWriter ? size - held < needs : held === 0,
+      isWriter
+        ? "a writer sleeps although there is room"
+        : "a reader sleeps although there are bytes",
+      `actor ${actor} at step ${step}, with ${held} of ${size} bytes in the pipe`,
+    )
+  }
+}

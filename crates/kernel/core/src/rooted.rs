@@ -1,0 +1,312 @@
+//! Paths of the page that must not leave a directory. It is the root of the path and of every link in it, and no name leads into
+//! another volume, as with `RESOLVE_IN_ROOT` and `RESOLVE_NO_XDEV` of Linux's `openat2`.
+//!
+//! The page is root in there. It stays root behind a link only when nobody else can have put that there: the link is root's, and so
+//! are all directories on the way to it, which others cannot change. That is so for `/bin`, for example, when it leads to
+//! `/usr/bin`. Behind any other link the page is the programs' user, because it can lead to what belongs to the system.
+//!
+//! The page has looked at the same path before, without the lock, and decided what it wants. The call then has to find the same:
+//! the same file, unchanged, in the same directory, or nothing there as before. Otherwise it changes nothing and says `EAGAIN`, and
+//! the page looks once more.
+use crate::entries::may_change;
+use crate::leaf::{Last, child_with, last_name, searched, without_slashes};
+use crate::names::may_take;
+use crate::path::{Miss, Rule, SLASH, Walk, Who, above, count_link, lay_out_link, size_of_link};
+use crate::rights::{expect, is_only_roots, is_planted, is_roots};
+use crate::stat::{Head64, Question};
+use abi::layout::{ActsAs, Errno, FileType, path_how, store};
+use abi::{Refusal, Small};
+use ground::ids::{InodeId, Node};
+use ground::packed::Packed;
+use ground::tables::area::{Area, Asked, Side};
+use ground::tables::store::head;
+
+/// The bits of `path_how`.
+#[derive(Clone, Copy)]
+struct How(u32);
+impl How {
+    #[inline(always)]
+    fn has(self, bit: u32) -> bool {
+        self.0 & bit != 0
+    }
+}
+#[derive(Clone, Copy)]
+struct Rooted {
+    top: InodeId,
+    how: How,
+}
+impl Rule for Rooted {
+    #[inline(always)]
+    fn top(self, is_link: bool) -> Result<InodeId, Errno> {
+        if is_link && self.how.has(path_how::LINKS_RELATIVE) {
+            Err(Errno::EACCES)
+        } else {
+            Ok(self.top)
+        }
+    }
+    #[inline(always)]
+    fn above(self, at: InodeId) -> Result<InodeId, Miss> {
+        if at == self.top {
+            Ok(at)
+        } else {
+            above(at, at.row())
+        }
+    }
+    #[inline(always)]
+    fn enter(self, child: InodeId) -> Result<(), Errno> {
+        let is_outside = !child.row().volume().is(self.top.row().volume().get());
+        if is_outside && self.how.has(path_how::ONE_VOLUME) {
+            Err(Errno::EXDEV)
+        } else {
+            Ok(())
+        }
+    }
+    #[inline(always)]
+    fn behind(self, who: Who, from: InodeId, link: InodeId) -> Result<Who, Errno> {
+        if self.how.has(path_how::LINKS_NONE) {
+            return Err(Errno::ELOOP);
+        }
+        if is_roots(link) && self.is_only_roots_down_to(from) {
+            Ok(who)
+        } else {
+            Ok(Who::PROGRAMS)
+        }
+    }
+}
+impl Rooted {
+    /// Whether nobody but root can have given anything on the way to this directory its name.
+    #[inline(always)]
+    fn is_only_roots_down_to(self, directory: InodeId) -> bool {
+        let mut at = directory;
+        while is_only_roots(at) {
+            if at == self.top {
+                return true;
+            }
+            let Some(parent) = at.row().parent().get().filter(|&parent| parent != at) else {
+                return false;
+            };
+            at = parent;
+        }
+        false
+    }
+}
+
+/// The last name of a path as [`resolve`] has laid it out.
+#[derive(Clone, Copy)]
+struct Named {
+    bytes: u32,
+    by_programs: bool,
+}
+impl Named {
+    #[inline(always)]
+    fn from_small(small: u32) -> Named {
+        Named {
+            bytes: small >> 1,
+            by_programs: small & 1 != 0,
+        }
+    }
+}
+impl Small for Named {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.bytes << 1 | self.by_programs as u32
+    }
+}
+/// The path of a question that is laid out already, as a name in the directory that it leads to.
+#[inline(always)]
+pub fn rooted(
+    area: &'static Area,
+    asked: &'static Asked,
+    question: Question,
+    is_aside: bool,
+) -> Result<Question, Refusal> {
+    let acts = area.acts_as().get().unwrap_or(ActsAs::User);
+    let Named { bytes, by_programs } =
+        Named::from_small(resolve(area, asked, acts, question.bytes).unpack()?);
+    let path = area.path(Side::First);
+    if is_aside {
+        area.aside().take(path.part(0, bytes));
+    }
+    Ok(Question {
+        who: if by_programs {
+            Who::PROGRAMS
+        } else {
+            Who::ROOT
+        },
+        start: Node::Stored(asked.led().get().ok_or(Refusal::NotHere)?),
+        bytes,
+        follow: false,
+        path: Head64::at(path).cut(bytes),
+        ..question
+    })
+}
+#[inline(never)]
+fn resolve(
+    area: &'static Area,
+    asked: &'static Asked,
+    acts: ActsAs,
+    bytes: u32,
+) -> Packed<Result<u32, Refusal>> {
+    let named = Path { area, asked }
+        .end(bytes)
+        .and_then(|end| end.named(area, asked, acts));
+    Packed::new(named.map(Named::small))
+}
+/// What a path ends in. Its last name is still where it was read, and a directory that has no name there is `.`.
+#[derive(Clone, Copy)]
+struct End {
+    directory: InodeId,
+    found: Option<InodeId>,
+    /// Where the name begins, and how long it is. 0 for the directory itself.
+    from: u32,
+    bytes: u32,
+    who: Who,
+}
+#[derive(Clone, Copy)]
+struct Path {
+    area: &'static Area,
+    asked: &'static Asked,
+}
+impl Path {
+    #[inline(always)]
+    fn end(self, own: u32) -> Result<End, Refusal> {
+        let Path { area, asked } = self;
+        let how = How(asked.how().get());
+        let Some(Node::Stored(top)) = asked.from().get() else {
+            return Err(Refusal::NotHere);
+        };
+        if how.has(path_how::KEEPS_NAME) && !head().moved().is(asked.moved().get()) {
+            return Err(Errno::EAGAIN.into());
+        }
+        let rule = Rooted { top, how };
+        let path = area.path(Side::First);
+        let (mut start, mut bytes) = (top, own);
+        let mut who = if how.has(path_how::AS_USER) {
+            Who::PROGRAMS
+        } else {
+            Who::ROOT
+        };
+        loop {
+            let end = without_slashes(path, bytes);
+            let from = last_name(path, end);
+            let mut parent = start;
+            if from > 1 {
+                let mut walk = Walk::new(area, who, rule);
+                let led = walk.follow_stored(Node::Stored(start), from - 1, true);
+                parent = led.map_err(|miss| match miss {
+                    Miss::Refused(refusal) => refusal,
+                    // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds. And no page works
+                    // in `/proc` this way.
+                    Miss::Torn | Miss::UnderLock => Refusal::NotHere,
+                })?;
+                who = walk.who;
+            }
+            let Node::Stored(directory) = searched(parent, who)? else {
+                return Err(Refusal::NotHere);
+            };
+            let name = path.part(from, end - from);
+            let itself = |directory| End {
+                directory,
+                found: Some(directory),
+                from: 0,
+                bytes: 0,
+                who,
+            };
+            let found = match Last::of(name) {
+                Last::Nothing | Last::Here => return Ok(itself(directory)),
+                Last::Above => {
+                    let above = rule.above(directory).map_err(|_| Refusal::NotHere)?;
+                    return Ok(itself(above));
+                }
+                Last::Name(name) => child_with(area, directory, name)?,
+            };
+            let there = End {
+                directory,
+                found,
+                from,
+                bytes: name.len(),
+                who,
+            };
+            let Some(child) = found else {
+                return Ok(there);
+            };
+            rule.enter(child)?;
+            let is_link = child.row().mode().get().is(FileType::Link);
+            if !is_link || !how.has(path_how::FOLLOWED) {
+                return Ok(there);
+            }
+            count_link(area)?;
+            who = rule.behind(who, directory, child)?;
+            bytes = size_of_link(child).ok_or(Refusal::NotHere)?;
+            lay_out_link(area, Side::First, child, bytes);
+            start = if path.byte(0) == SLASH {
+                rule.top(true)?
+            } else {
+                directory
+            };
+        }
+    }
+}
+impl End {
+    /// Looks whether that is what the page has seen, and for whom it acts there. Then it lays the name out.
+    #[inline(always)]
+    fn named(
+        self,
+        area: &'static Area,
+        asked: &'static Asked,
+        acts: ActsAs,
+    ) -> Result<Named, Refusal> {
+        let End {
+            directory,
+            found,
+            from,
+            bytes,
+            who,
+        } = self;
+        self.is_as_seen(asked)?;
+        let by_programs = match acts {
+            ActsAs::User => true,
+            // The page has made something for the user, and now gives it a name there as root.
+            ActsAs::ForUser => {
+                if who == Who::ROOT {
+                    return Err(Errno::EAGAIN.into());
+                }
+                match found {
+                    Some(file) => may_take(who, directory, file)?,
+                    None => may_change(who, directory.row())?,
+                }
+                false
+            }
+            ActsAs::File if found.is_some_and(|file| is_planted(directory, file)) => {
+                return Err(Errno::ENOTCAPABLE.into());
+            }
+            ActsAs::Itself | ActsAs::Name | ActsAs::File | ActsAs::Owned => {
+                if who != Who::ROOT {
+                    return Err(Errno::ENOTCAPABLE.into());
+                }
+                false
+            }
+        };
+        asked.led().put(Some(directory));
+        let path = area.path(Side::First);
+        if bytes == 0 {
+            path.put_byte(0, b'.');
+        } else {
+            path.take(path.part(from, bytes));
+        }
+        Ok(Named {
+            bytes: bytes.max(1),
+            by_programs,
+        })
+    }
+    #[inline(always)]
+    fn is_as_seen(self, asked: &Asked) -> Result<(), Refusal> {
+        let parent = asked.parent().get();
+        let is_new = asked.how().get() & path_how::IS_NEW != 0;
+        let is_there = parent == 0 || self.directory.row().file().get() & !store::ON_DISK == parent;
+        if !is_there || is_new && self.found.is_some() || expect(asked, self.found).is_err() {
+            return Err(Errno::EAGAIN.into());
+        }
+        Ok(())
+    }
+}

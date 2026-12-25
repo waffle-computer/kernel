@@ -1,15 +1,15 @@
 //! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
 //! a number which is cut to them stays inside the memory.
 use crate::abi::layout::{
-    DiskState, FileType, LoadState, dentry, handle, head, inode, load, name_hash, overflow, page,
-    store,
+    DiskState, Durable, FileType, LoadState, ask, dentry, handle, head, inode, load, mount,
+    name_hash, overflow, page, store,
 };
 use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PageId, Slot};
-use crate::rows::{piece, row, row_at};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, Node, Owner, PageId, Slot};
+use crate::rows::{Cut, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Hint, Named, OrZero, Word};
 
@@ -40,6 +40,8 @@ row! {
         next_free: Word<OrZero<InodeId>> = DIRTY;
         /// The number that programs see, and whether it is on disk.
         file: Word<i32> = FILE;
+        /// Of one that nothing names or holds any more: the next such one, see `Head::dying`.
+        next_dying: Word<OrZero<InodeId>> = NEXT_DYING;
 
         // Of a directory
 
@@ -49,6 +51,8 @@ row! {
         count: Word<u32> = COUNT;
         /// Its names are on disk.
         is_absent: Word<bool> = ABSENT;
+        /// Of one that was removed: the number of the directory that it was in.
+        above: Word<i32> = ABOVE;
         cookie: Word<i32> = COOKIE;
 
         // Of everything else
@@ -56,13 +60,14 @@ row! {
         /// When its bytes last changed.
         contents: Word<i64> = CONTENTS;
         aux: Word<i32> = AUX;
-        /// It has a name in memory.
-        is_named: Word<bool> = NAMED;
-        above: Word<i32> = ABOVE;
+        /// How many of its names are in memory.
+        named: Word<u32> = NAMED;
         /// The first pages, then a page of more, and a page of such pages.
         direct: [Word<Place>; DIRECT_ROOM] = DIRECT;
         indirect: Word<Place> = INDIRECT;
         double: Word<Place> = DOUBLE;
+        /// How many of its pages on disk still count, since it was cut.
+        cut: Word<u32> = CUT;
         /// The text of a link, in pieces as a long name has them.
         text: Word<OrZero<EntryId>> = DIRECT;
     }
@@ -180,14 +185,79 @@ pub fn bucket(parent: InodeId, hash: u32) -> &'static Word<OrZero<EntryId>> {
 row! {
     /// What the store knows of an open file.
     Handle at handle, handle::WORDS, aligned 8 {
-        inode: Word<OrZero<InodeId>> = INODE;
+        /// The same word, for what may be a file of `/proc`.
+        node: Word<OrZero<Node>> = INODE;
         flags: Word<i32> = FLAGS;
-        owner: Word<OrZero<FileId>> = OWNER;
+        owner: Word<HandleOwner> = OWNER;
         /// Whether it has a lock on the file.
         flock: Word<i32> = FLOCK;
+        /// Of a directory: the name that its listing was at last, as a hint.
         dir_at: Word<i32> = DIR_AT;
+        /// Of any other file of the store. A move passes it on.
+        opened_by: Word<OpenedBy> = DIR_AT;
+        /// Up to where a file of `/proc` has been read. A read from there goes on with the same text.
+        text_at: Word<u32> = DIR_AT;
         next: Word<OrZero<HandleId>> = NEXT;
         position: Word<f64> = POSITION;
+    }
+}
+/// By which name somebody has opened a file. It is nobody's when nothing has noted it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct OpenedBy(i32);
+impl OpenedBy {
+    pub const UNKNOWN: OpenedBy = OpenedBy(0);
+    /// The name is gone, also when the file has others.
+    pub const REMOVED: OpenedBy = OpenedBy(store::NAME_REMOVED);
+    #[inline(always)]
+    pub fn is_removed(self) -> bool {
+        self.0 & store::NAME_REMOVED != 0
+    }
+    /// The name, or only a hint for those who watch when that `is_removed`.
+    #[inline(always)]
+    pub fn name(self) -> Option<EntryId> {
+        EntryId::from_word(self.0 & !store::NAME_REMOVED)
+    }
+    /// With a name that somebody has looked up, which changes nothing about whether the one it was opened by is gone.
+    #[inline(always)]
+    pub fn or_by(self, found: Option<EntryId>) -> OpenedBy {
+        OpenedBy(self.0 & store::NAME_REMOVED | found.map_or(0, EntryId::word))
+    }
+}
+impl From<EntryId> for OpenedBy {
+    #[inline(always)]
+    fn from(name: EntryId) -> OpenedBy {
+        OpenedBy(name.word())
+    }
+}
+stored_as! {
+    OpenedBy: i32, OpenedBy, |by: OpenedBy| by.0;
+}
+/// Whose a handle is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HandleOwner {
+    File(FileId),
+    /// A Worker has it for itself, so whoever buries that closes it.
+    Worker(Owner),
+}
+impl Stored for HandleOwner {
+    type Bits = i32;
+    type Read = Option<HandleOwner>;
+    type Written = HandleOwner;
+    /// Workers have the numbers that no row has.
+    #[inline(always)]
+    fn read(bits: i32) -> Option<HandleOwner> {
+        match (bits as u32).checked_sub(FileId::MOST + 1) {
+            Some(number) => Some(HandleOwner::Worker(Owner::at(number))),
+            None => FileId::from_word(bits).map(HandleOwner::File),
+        }
+    }
+    #[inline(always)]
+    fn bits(owner: HandleOwner) -> i32 {
+        match owner {
+            HandleOwner::File(file) => file.word(),
+            HandleOwner::Worker(worker) => FileId::MOST as i32 + worker.word(),
+        }
     }
 }
 impl HandleId {
@@ -200,7 +270,20 @@ impl HandleId {
 row! {
     /// What is known of a page of bytes.
     PageRow at page, page::WORDS, aligned 4 {
-        used: Word<i32> = USED;
+        /// The next free page. For one that has to be saved the next such one, see `Head::dirty_pages`.
+        next: Word<OrZero<PageId>> = NEXT;
+        next_dirty: Word<i32> = NEXT;
+        /// Of the bits in `layout::page_state`. 0 when the disk has it or never will.
+        state: Word<i32> = STATE;
+        /// Whose it is, and which one, or a number of `layout::map_page` for one that says where others are.
+        inode: Word<OrZero<InodeId>> = INODE;
+        index: Word<i32> = INDEX;
+        /// Where it is on disk.
+        place: Word<i32> = PLACE;
+        /// How often it was used, for the disk Worker, which chooses the pages that leave memory.
+        used: Hint<i32> = USED;
+        /// The next one that can be taken again, see `Head::page_again`, or that the same Worker holds.
+        again: Word<OrZero<PageId>> = AGAIN;
     }
 }
 impl PageId {
@@ -238,6 +321,19 @@ pub fn page_count() -> u32 {
 }
 
 row! {
+    /// A volume, and how many pages its files may have. The first one counts for all volumes in memory together.
+    Mount at mount, mount::WORDS, aligned 4 {
+        pages: Word<i32> = PAGES;
+        limit: Word<i32> = LIMIT;
+        /// How many of them say where others are. Only in the first row.
+        maps: Word<i32> = MAPS;
+    }
+}
+#[inline(always)]
+pub fn mount(volume: i32) -> &'static Mount {
+    head().mounts().at(volume as u32)
+}
+row! {
     /// The words that there is one of for the whole store.
     Head at head, head::LOADS, aligned 8 {
         /// Who has the lock, see `lock`.
@@ -259,19 +355,55 @@ row! {
         entry_high: Word<u32> = DENTRY_HIGH;
         handle_free: Word<OrZero<HandleId>> = HANDLE_FREE;
         handle_high: Word<u32> = HANDLE_HIGH;
+        page_free: Word<OrZero<PageId>> = PAGE_FREE;
+        page_high: Word<u32> = PAGE_HIGH;
+        /// How many pages are free.
+        pages_left: Word<i32> = PAGES_LEFT;
+        /// Replaced pages that are still on the list for the disk. Whoever needs one for a file on disk takes these first.
+        page_again: Word<OrZero<PageId>> = PAGE_AGAIN;
         /// The first row that has to be saved.
         dirty_inodes: Word<i32> = DIRTY_INODES;
         dirty_entries: Word<i32> = DIRTY_DENTRIES;
+        dirty_pages: Word<i32> = DIRTY_PAGES;
         dirty_page_count: Word<u32> = DIRTY_PAGE_COUNT;
-        /// There is a disk.
-        is_durable: Word<bool> = DURABLE;
+        /// The first file that nothing names or holds any more. Its pages are freed step by step.
+        dying: Word<OrZero<InodeId>> = DYING;
+        /// What becomes of changes in the first volume.
+        durable: Word<Durable> = DURABLE;
         disk_state: Word<DiskState> = DISK_IDLE;
         disk_wake: Word<i32> = DISK_WAKE;
         is_disk_gone: Word<bool> = DISK_GONE;
-        is_full: Word<bool> = FULL;
+        /// How often somebody has asked for everything to be saved, and up to which of these the disk Worker has done that.
+        sync_want: Word<i32> = SYNC_WANT;
+        sync_done: Word<i32> = SYNC_DONE;
+        /// What went wrong the last time.
+        sync_errno: Word<i32> = SYNC_ERRNO;
+        is_committing: Word<bool> = COMMITTING;
+        /// No other tab can take back what this one has found on the disk.
+        is_marked: Word<bool> = MARKED;
+        /// How many pages the disk Worker has room for, and how many of them it had free after it saved last.
+        disk_pages: Word<i32> = DISK_BLOCKS;
+        disk_free: Word<i32> = DISK_FREE;
+        /// How often something has happened after which the volume's file may not be the site's any more, and how many of these times the
+        /// disk Worker has looked into. The page counts the first without the lock.
+        file_doubts: Word<i32> = FILE_DOUBTS;
+        doubts_settled: Word<i32> = DOUBTS_SETTLED;
+        /// Why the disk takes no more than what is unsaved now, as an errno, or 0. And what `changes` said when it was tried last.
+        full: Word<i32> = FULL;
+        full_at: Word<i32> = FULL_AT;
         changes: Word<i32> = CHANGES;
+        /// How often the disk Worker has saved everything.
+        commits: Word<i32> = COMMITS;
+        /// How many pages of files in memory it still keeps although nobody needs them.
+        places_lost: Word<i32> = PLACES_LOST;
+        /// The first page that each Worker has taken for a long write, see `held_pages`.
+        held: [Word<OrZero<PageId>>; Owner::MOST.next_power_of_two() as usize] = HELD;
+        mounts: [Mount; store::MAX_VOLUMES as usize] = MOUNTS;
         next_file: Word<i32> = NEXT_FILE;
         next_memory_file: Word<u32> = NEXT_MEMORY_FILE;
+        /// How many rows all files in memory have together, of the table of inodes and of that of names.
+        memory_inodes: Word<i32> = MEMORY_INODES;
+        memory_entries: Word<i32> = MEMORY_SLOTS;
         /// What somebody wants to hear of, as bits of `layout::told`.
         watched: Word<i32> = WATCHED;
         /// The time of the last change. Each one is later than all before it.
@@ -294,7 +426,24 @@ row! {
         errno: Word<i32> = ERRNO;
     }
 }
+row! {
+    /// A question to the page. It is in the rest of the row for those to the disk.
+    Ask at ask, load::WORDS, aligned 4 {
+        /// Its number while there is no answer. Then 0, or the errno below 0 until the call is over.
+        state: Word<i32> = STATE;
+        /// The directory in which the name is missing, as `Inode::identity` has it.
+        what: Word<i32> = WHAT;
+        /// The hash of the name.
+        name: Word<u32> = NAME;
+    }
+}
 impl Slot {
+    #[inline(always)]
+    pub fn ask(self) -> &'static Ask {
+        let row: *const Load = self.load();
+        // SAFETY: both are the same words, of which any bits are a value, in cells. Both rows have `load::WORDS` and the same alignment.
+        unsafe { &*row.cast() }
+    }
     /// The one question that a process has at a time.
     #[inline(always)]
     pub fn load(self) -> &'static Load {
@@ -315,6 +464,8 @@ pub struct Mode(u32);
 stored_as! { Mode: i32, |bits: i32| Mode(bits as u32), |mode: Mode| mode.0 as i32; }
 impl Mode {
     const TYPE: u32 = 16;
+    /// Of a row that no file has.
+    pub const FREE: Mode = Mode(0);
     #[inline(always)]
     pub fn new(kind: FileType, permissions: u32) -> Mode {
         Mode((kind as u32) << Mode::TYPE | permissions)
@@ -335,5 +486,15 @@ impl Mode {
     #[inline(always)]
     pub fn has(self, flag: i32) -> bool {
         self.0 & flag as u32 != 0
+    }
+    /// The same file with these permissions. Whatever else the word says stays.
+    #[inline(always)]
+    pub fn permitting(self, permissions: u32) -> Mode {
+        const ALL: u32 = store::PERMISSIONS as u32;
+        Mode(self.0 & !ALL | permissions & ALL)
+    }
+    #[inline(always)]
+    pub fn without(self, flag: i32) -> Mode {
+        Mode(self.0 & !(flag as u32))
     }
 }

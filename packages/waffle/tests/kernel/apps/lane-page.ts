@@ -25,7 +25,9 @@ export interface Lanes extends Page {
   /** The process of `early`. */
   readonly pid: number
   readonly vouched: Vouched
-  /** Ends the Worker that answers. */
+  /** Rejects when the Worker that answers has given up, and says why. */
+  readonly broken: Promise<never>
+  /** Ends that Worker. */
   close(): void
 }
 
@@ -91,6 +93,7 @@ export async function openLanes(
     ...page,
     pid,
     vouched: new SystemImage(image).vouched,
+    broken: broken.promise,
     ended: () => Promise.race([page.ended(), broken.promise]),
     close: () => worker.terminate(),
   }

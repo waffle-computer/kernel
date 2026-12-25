@@ -9,7 +9,8 @@ import { outsider } from "./outsider.ts"
 import { Word } from "./silence-words.ts"
 
 const LOOK_MS = 5
-const WORKER_OF = { [Helper.Disk]: "/disk-worker.js", [Helper.Lanes]: "/lane-worker.js" }
+const at = (path: string): string => new URL(path, location.href).href
+const WORKER_OF = { [Helper.Disk]: at("/disk-worker.js"), [Helper.Lanes]: at("/lane-worker.js") }
 const Real = globalThis.Worker
 const terminate = Real.prototype.terminate
 /** The word that silences each Worker, by its script. */

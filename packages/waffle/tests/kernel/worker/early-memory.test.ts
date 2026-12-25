@@ -14,5 +14,5 @@ test.each([0, 1, 31, 32, 63])("Worker %i takes a memory that the page has made",
   kernel.begin()
   kernel.learnMemory(number)
   const slot = kernel.createHost(worker)
-  expect(kernel.takeMemory(slot, () => false)).toBe(number)
+  expect(kernel.takeMemory(slot, 0)).toBe(number)
 })

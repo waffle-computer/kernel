@@ -21,7 +21,7 @@ export enum Restart {
   NOHAND = 2,
   /** Always go on: a loop checkpoint. */
   NOINTR = 3,
-  /** Go on, unless a handler without SA_RESTART took a signal that asks the program to end: it waits for a download, which can take long. */
+  /** Go on, unless a handler without SA_RESTART took a signal that asks the program to end: it waits for a download, which can take long. See `ruleNow`. */
   DOWNLOAD = 4,
 }
 /** What `__waffle_signal_dispatch` returns. */
@@ -72,7 +72,7 @@ export const newSeat = <P>(proc: P): Seat<P> => ({
   broken: newBroken(),
 })
 /** Why the program of this seat came back with `error`. That is a mere trap when a call broke down, see `gate.ts`. */
-export function causeOf<P>({ broken }: Seat<P>, error: unknown): unknown {
+export function causeOf({ broken }: Pick<Seat<unknown>, "broken">, error: unknown): unknown {
   const cause: unknown = broken.value
   broken.value = undefined
   return cause ?? error
@@ -161,6 +161,8 @@ export interface SeldomWaits {
   readonly restart: Restart
   /** The result when it is not made again. */
   readonly interrupted: () => number
+  /** As `isLeft` of a seat, for calls that say themselves when another one begins. Nothing here sees the end of one that waited. */
+  readonly left?: { isLeft: boolean }
 }
 /** How a program waits. */
 export interface Placement<P> {
@@ -186,9 +188,7 @@ export interface Placement<P> {
 export const BYTES_PER_CALL = 16384
 
 interface JspiNamespace {
-  readonly Suspending: new (
-    fn: (...args: number[]) => number | Promise<number>,
-  ) => WebAssembly.ImportValue
+  readonly Suspending: new (fn: (...args: number[]) => unknown) => WebAssembly.ImportValue
   promising(fn: unknown): (...args: number[]) => Promise<number>
 }
 export const Jspi = WebAssembly as unknown as JspiNamespace
@@ -240,6 +240,13 @@ const isDue = <P>(
   a: number,
 ): boolean => calls.deliverable(proc) && !isQuiet?.(a)
 
+/** What a signal does to the wait that a call has just asked for. While the page brings a file, it is the same for all calls. */
+const ruleNow = <P>(
+  calls: Calls<P>,
+  { proc }: Seat<P>,
+  { restart }: SeldomWaits | BlockingImport,
+): Restart => (calls.takeAskedPage?.(proc) ? Restart.DOWNLOAD : restart)
+
 /** Whether the interrupted call is repeated, from the first handler's flags. Zero: none ran, and `NOBODY`: there is none. */
 function repeats(restart: Restart, ran: number): boolean {
   if (ran === 0 || restart === Restart.NOINTR) return true
@@ -263,17 +270,41 @@ function madeAfter(
  * Whether the call ends for a signal that the C library has put off. It tells the library so, which lets the signal in and
  * makes the call again. In a program without a dispatcher no handler can end a download, so there the signal itself does.
  */
-function isCut<P>(
-  calls: Calls<P>,
-  { proc, dispatch }: Seat<P>,
-  { restart }: SeldomWaits | BlockingImport,
-): boolean {
+function isCut<P>(calls: Calls<P>, { proc, dispatch }: Seat<P>, restart: Restart): boolean {
   if (restart === Restart.DOWNLOAD) return !dispatch && calls.isAskedToEnd?.(proc) === true
   return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
 }
+/** The same, before each wait. A signal that has ended the program may have come before the call could note that it waits. */
+function endsNow<P>(calls: Calls<P>, seat: Seat<P>, restart: Restart): boolean {
+  if (calls.gone(seat.proc)) throw LEAVE
+  return isCut(calls, seat, restart)
+}
 /** Whether a signal changes nothing for a call that waits and isn't cut: nobody takes it, and the call goes on for every one. */
-const isFutile = <P>({ dispatch }: Seat<P>, { restart }: SeldomWaits): boolean =>
+const isFutile = <P>({ dispatch }: Seat<P>, restart: Restart): boolean =>
   !dispatch && (restart === Restart.NOINTR || restart === Restart.DOWNLOAD)
+/** Notes whether the program has left the signals that are due, after its handlers `ran`. Then the call looks once more and waits. */
+function noteLeft<P>(calls: Calls<P>, { proc }: Seat<P>, { left }: SeldomWaits, ran: number): void {
+  if (left) left.isLeft = !(ran & RAN) && calls.deliverable(proc)
+}
+/** In the place of a number of stops: it is stopped now. */
+const IS_STOPPED = -1
+/**
+ * What `wasStopped` compares after a sleep. To be asked before `deliverable`: it may go on between the two looks, and then its handlers
+ * are due at once. The number comes first, or a stop between the two would count as an old one.
+ */
+function stopsBefore<P>(calls: Calls<P>, { proc }: Seat<P>): number {
+  const stops = calls.stops?.(proc) ?? 0
+  return calls.isStopped?.(proc) ? IS_STOPPED : stops
+}
+/** Whether a sleep began or went on while the program was stopped. */
+const wasStopped = <P>(calls: Calls<P>, proc: P, before: number): boolean =>
+  (calls.stops?.(proc) ?? 0) !== before
+/** Whether a call that waits sleeps now, or runs its handlers first. Signals that the program has left alone wait until after a sleep. */
+function hasToSleep<P>(calls: Calls<P>, seat: Seat<P>): boolean {
+  const { isLeft } = seat
+  seat.isLeft = false
+  return isLeft || !calls.deliverable(seat.proc)
+}
 /** Of several handlers the first one decides, but any of them can end a download, and a cancel ends everything. */
 function join(first: number, flags: number): number {
   if (flags & NO_RESTART) return RAN | NO_RESTART
@@ -294,7 +325,8 @@ function putAside<P>(seat: Seat<P>): () => void {
   }
 }
 
-interface Waits<P> {
+/** What `promisedWaits` offers. */
+export interface Waits<P> {
   /** Wait, and leave when the process has ended meanwhile. */
   rest(p: P): Promise<void>
   /** What is left of a call whose first try answered `first`: its waits, and the signal handlers that are due. */
@@ -326,6 +358,14 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   async function rest(p: P): Promise<void> {
     await wait(p)
     if (calls.gone(p)) throw LEAVE
+  }
+  /**
+   * Waits for a call. As on Linux, one that was woken looks again before any handler runs, so it gets what it was woken for.
+   * One that was stopped, before or meanwhile, runs its handlers first. Answers whether the call looks again now.
+   */
+  async function sleep(p: P, stops: number): Promise<boolean> {
+    await rest(p)
+    return !wasStopped(calls, p, stops) || !calls.deliverable(p)
   }
   /**
    * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can leave the
@@ -392,22 +432,21 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   ): Promise<number> {
     try {
       let result = first === NOT_MADE ? await afterHandlers(seat, spec, a, b, c, d, e) : first
+      // It holds until the call is made again, also when a program that was stopped goes on.
+      let rule = ruleNow(calls, seat, spec)
       while (result === BLOCK) {
-        // The signal that ended it may have come before the call could note that it waits.
-        if (calls.gone(seat.proc)) throw LEAVE
-        if (isCut(calls, seat, spec)) {
+        if (endsNow(calls, seat, rule)) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (seat.isLeft || !calls.deliverable(seat.proc)) await wait(seat.proc)
-        if (calls.gone(seat.proc)) throw LEAVE
-        const isUp = calls.deliverable(seat.proc)
-        const ran = isUp ? await handlers(seat) : 0
-        seat.isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
-        // Made again before that wait, because what it waits for may have come meanwhile.
-        result = repeats(spec.restart, ran)
-          ? spec.call(a, b, c, d, e)
-          : spec.interrupted(a, b, c, d, e)
+        const stops = stopsBefore(calls, seat)
+        const sleeps = hasToSleep(calls, seat)
+        if (sleeps && !(await sleep(seat.proc, stops))) continue
+        const ran = sleeps ? 0 : await handlers(seat)
+        seat.isLeft = !sleeps && !(ran & RAN) && calls.deliverable(seat.proc)
+        // Made again before it waits, because what it waits for may have come meanwhile.
+        result = repeats(rule, ran) ? spec.call(a, b, c, d, e) : spec.interrupted(a, b, c, d, e)
+        rule = ruleNow(calls, seat, spec)
       }
       if (result === GONE) throw LEAVE
       endCall(seat)
@@ -442,13 +481,22 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   }
   async function again(seat: Seat<P>, waits: SeldomWaits): Promise<number> {
     const { proc } = seat
-    if (calls.gone(proc)) throw LEAVE
-    if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (isFutile(seat, waits) || !calls.deliverable(proc)) await wait(proc)
-    if (calls.gone(proc)) throw LEAVE
-    return calls.deliverable(proc) && !repeats(waits.restart, await handlers(seat))
-      ? endSeldom(seat, waits)
-      : BLOCK
+    const rule = ruleNow(calls, seat, waits)
+    if (endsNow(calls, seat, rule)) return endSeldom(seat, waits)
+    const stops = stopsBefore(calls, seat)
+    if (waits.left?.isLeft || isFutile(seat, rule) || !calls.deliverable(proc)) {
+      const looks = await sleep(proc, stops)
+      // After every sleep, also when handlers run first now: with this mark the call would sleep over the next signal.
+      if (waits.left) waits.left.isLeft = false
+      if (looks) return BLOCK
+    }
+    try {
+      const ran = await handlers(seat)
+      noteLeft(calls, seat, waits, ran)
+      return repeats(rule, ran) ? BLOCK : endSeldom(seat, waits)
+    } catch (error) {
+      return endThrown(seat, error)
+    }
   }
   return { rest, finish, whole, again }
 }
@@ -584,6 +632,12 @@ export function jspiPlacement<P>(
  * returns when the wait may be over. Handlers run on the guest's own stack.
  */
 export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placement<P> {
+  /** Waits for a call, and answers whether it looks again now, as above. */
+  function sleep(p: P, stops: number): boolean {
+    park(p)
+    if (calls.gone(p)) throw LEAVE
+    return !wasStopped(calls, p, stops) || !calls.deliverable(p)
+  }
   /** A program that is stopped, by this call or by another program, sleeps in `spent` until it goes on. */
   function rest(p: P): void {
     calls.spent(p)
@@ -650,21 +704,20 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   ): number {
     try {
       let result = first === NOT_MADE ? afterHandlers(seat, spec, a, b, c, d, e) : first
+      let rule = ruleNow(calls, seat, spec)
       while (result === BLOCK) {
-        // As above.
-        if (calls.gone(seat.proc)) throw LEAVE
-        if (isCut(calls, seat, spec)) {
+        // All as above.
+        if (endsNow(calls, seat, rule)) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (seat.isLeft || !calls.deliverable(seat.proc)) park(seat.proc)
-        if (calls.gone(seat.proc)) throw LEAVE
-        const isUp = calls.deliverable(seat.proc)
-        const ran = isUp ? handlers(seat) : 0
-        seat.isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
-        result = repeats(spec.restart, ran)
-          ? spec.call(a, b, c, d, e)
-          : spec.interrupted(a, b, c, d, e)
+        const stops = stopsBefore(calls, seat)
+        const sleeps = hasToSleep(calls, seat)
+        if (sleeps && !sleep(seat.proc, stops)) continue
+        const ran = sleeps ? 0 : handlers(seat)
+        seat.isLeft = !sleeps && !(ran & RAN) && calls.deliverable(seat.proc)
+        result = repeats(rule, ran) ? spec.call(a, b, c, d, e) : spec.interrupted(a, b, c, d, e)
+        rule = ruleNow(calls, seat, spec)
       }
       if (result === GONE) throw LEAVE
       endCall(seat)
@@ -680,12 +733,22 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   /** As with JSPI: `BLOCK` to make the call again, or its result. */
   function again(seat: Seat<P>, waits: SeldomWaits): number {
     const { proc } = seat
-    if (calls.gone(proc)) throw LEAVE
-    if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (isFutile(seat, waits) || !calls.deliverable(proc)) park(proc)
-    if (calls.gone(proc)) throw LEAVE
-    const isOver = calls.deliverable(proc) && !repeats(waits.restart, handlers(seat))
-    return isOver ? endSeldom(seat, waits) : BLOCK
+    const rule = ruleNow(calls, seat, waits)
+    if (endsNow(calls, seat, rule)) return endSeldom(seat, waits)
+    const stops = stopsBefore(calls, seat)
+    if (waits.left?.isLeft || isFutile(seat, rule) || !calls.deliverable(proc)) {
+      const looks = sleep(proc, stops)
+      // After every sleep, also when handlers run first now: with this mark the call would sleep over the next signal.
+      if (waits.left) waits.left.isLeft = false
+      if (looks) return BLOCK
+    }
+    try {
+      const ran = handlers(seat)
+      noteLeft(calls, seat, waits, ran)
+      return repeats(rule, ran) ? BLOCK : endSeldom(seat, waits)
+    } catch (error) {
+      return endThrown(seat, error)
+    }
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
   return {
@@ -704,6 +767,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       wrapped(
         "i",
         (() => {
+          budget.value = ENDLESS
           const turn = calls.tick(seat.proc)
           if (turn === GONE) throw LEAVE
           if (turn === BLOCK) park(seat.proc)

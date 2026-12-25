@@ -30,6 +30,9 @@ export type VolumeCase = readonly [name: string, run: (t: Steps) => Promise<void
 
 const M = "/work/m"
 const NAP_MS = 300
+const PAGE = 4096
+/** So few pages that a program does not fit into them. */
+const LITTLE = 8
 const FORBIDDEN = "Operation not permitted\n"
 const MISSING = "No such file or directory\n"
 const APART = "Cross-device link\n"
@@ -105,9 +108,11 @@ export const VOLUME_CASES: readonly VolumeCase[] = [
   }],
   ["a full one does not fill the others", async (t) => {
     await t.sh("mkdir m")
-    await t.mount(M, { pages: 8 })
+    await t.mount(M, { pages: LITTLE })
     await t.sh("cat /usr/bin/dash >m/big", "", "cat: write error: No space left on device\n")
-    await t.sh("late stat m/big; cat /usr/bin/dash >big; rm m/big; echo fits >m/a; cat m/a", "0 100644 1\nfits\n")
+    // A write may leave the part that fits.
+    await t.sh(`late stat m/big | { read size rest; [ $size -le ${LITTLE * PAGE} ] && echo "small $rest"; }`, "small 100644 1\n")
+    await t.sh("cat /usr/bin/dash >big; rm m/big; echo fits >m/a; cat m/a", "fits\n")
     await t.unmount()
     // It says that it may have more than there is.
     await t.mount(M, { pages: 1e9 })

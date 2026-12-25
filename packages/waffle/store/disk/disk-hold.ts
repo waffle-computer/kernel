@@ -1,5 +1,6 @@
 import { msAt } from "../time.ts"
-import { DiskHold, FileState, Head, LossState, type SiteState } from "../../kernel/core.ts"
+import { DiskHold, FileState, Head, LossState } from "../../kernel/core.ts"
+import { Flag } from "./head-values.ts"
 
 /**
  * A tab that is hidden has to let go of the volume's file, so that another one can have it. Its programs live on. For
@@ -8,6 +9,16 @@ import { DiskHold, FileState, Head, LossState, type SiteState } from "../../kern
 
 /** Save everything, close the file and give the volume's lock back. Programs that need the disk wait from then on. */
 export const letGo = (w: Int32Array): void => tell(w, DiskHold.LET_GO)
+/**
+ * The same for a page that ends and has time: a disk that refuses the last save is asked again, and until it takes that, the file stays
+ * open. `letGo` ends this. A file that was given up already goes as before.
+ */
+export function letGoOnceSaved(w: Int32Array): void {
+  const before = Atomics.compareExchange(w, Head.DISK_HOLD, DiskHold.KEEP, DiskHold.ONCE_SAVED)
+  if (before !== DiskHold.KEEP) return letGo(w)
+  Atomics.notify(w, Head.DISK_HOLD)
+  wake(w)
+}
 /** Take the lock and open the file again. Goes on only if nobody else has written to the volume since. */
 export const takeBack = (w: Int32Array): void => tell(w, DiskHold.KEEP)
 
@@ -16,17 +27,15 @@ function tell(w: Int32Array, hold: number): void {
   Atomics.notify(w, Head.DISK_HOLD)
   wake(w)
 }
-/** The file may have been deleted, and nothing says so. The disk Worker finds out at once. */
+/** The file may have been deleted, and nothing says so. The disk Worker finds out at once, and answers no sync before that. */
 export function doubtFile(w: Int32Array): void {
   Atomics.add(w, Head.FILE_DOUBTS, 1)
   wake(w)
 }
-/** What the page knows of the site's data. Whatever it is, the file is worth a look as soon as one is allowed. */
-export function tellSite(w: Int32Array, state: SiteState): void {
-  Atomics.store(w, Head.SITE, state)
-  doubtFile(w)
+/** Somebody looks at the page. From now on the disk Worker makes the flushes ahead that the first save needs. */
+export function tellSeen(w: Int32Array): void {
+  if (Atomics.exchange(w, Head.SEEN, Flag.UP) === Flag.DOWN) wake(w)
 }
-export const siteState = (w: Int32Array): SiteState => Atomics.load(w, Head.SITE) as SiteState
 /** Since when changes that were saved are missing, in ms since 1970, or undefined when none are. 0 when nothing is left. See `Loss`. */
 export function lostSince(w: Int32Array): number | undefined {
   if (Atomics.load(w, Head.LOSS) === LossState.NONE) return undefined
@@ -51,9 +60,12 @@ export const isLetGo = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_HOL
 /** The last save begins, and has everything that was changed before the page has let go. */
 export const hearLetGo = (w: Int32Array): void =>
   void Atomics.compareExchange(w, Head.DISK_HOLD, DiskHold.LET_GO, DiskHold.HEARD)
-/** The page has not let go once more since then, and hasn't asked for the file back. */
+/** The page ends, and gives the disk time to take the last save. */
+export const isOnceSaved = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.DISK_HOLD) === DiskHold.ONCE_SAVED
+/** The page has not let go once more since then, and hasn't asked for the file back. One that ends does so only once. */
 export const isHeard = (w: Int32Array): boolean =>
-  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD
+  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD || isOnceSaved(w)
 /** Its last save is done, and nobody can use the file. It may be on its way back. */
 export const isClosed = (w: Int32Array): boolean =>
   fileState(w) === FileState.CLOSED || fileState(w) === FileState.RETURNING

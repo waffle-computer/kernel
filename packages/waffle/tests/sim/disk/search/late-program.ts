@@ -13,6 +13,7 @@ import { FIRST_FILLING, FIRST_VERSION, LateFiles } from "./late-files.ts"
 import { ActKind, type FileChange, type LateAct, type LateInput } from "./late-input.ts"
 import { type Cut, LateMedium } from "./late-medium.ts"
 import { mounted, type Mounted } from "./mounted.ts"
+import { flushAhead } from "./recorded.ts"
 import { type Finding, findingOf, type Referee, Wrong } from "./referee.ts"
 
 const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 8, pages: 128 }
@@ -106,6 +107,7 @@ class LateHistory {
       case ActKind.STEPS:
         this.referee.note("a few steps for the tree")
         for (let steps = STEPS; steps > 0 && this.at.disk.step(); steps--);
+        flushAhead(this.at, APART)
         return
       case ActKind.MAKE_ROOM:
         return this.putDown()
@@ -206,9 +208,12 @@ class LateHistory {
     return result
   }
   private save(): void {
-    const { disk } = this.at
+    const { store, disk } = this.at
+    // As a program hears it.
+    const ticket = store.askSync()
     disk.save(true)
-    const errno = disk.refusal
+    disk.answer(ticket)
+    const errno = store.waitSync(ticket)
     if (errno === 0) {
       this.saved()
       return

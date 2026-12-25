@@ -44,6 +44,7 @@ export function stop(kernel: Kernel, slot: number, signal: number): void {
   }
   // Nobody could continue it, so only SIGSTOP itself does it.
   if (signal !== Signal.STOP && isOrphaned(kernel, words[row + P.Group]!, words[row + P.Session]!, NONE)) return
+  kernel.set(row + P.Stops, words[row + P.Stops]! + 1)
   kernel.set(row + P.Stopped, signal)
   Atomics.store(words, row + P.Stopped, signal)
   kernel.set(G.Stopped, words[G.Stopped]! + 1)
@@ -135,6 +136,14 @@ export function isGroupIn(kernel: Kernel, group: number, session: number): boole
     if (isProcess(kernel, slot) && kernel.words[row + P.Group] === group && kernel.words[row + P.Session] === session) return true
   }
   return false
+}
+/** The session of a group, or 0 when there is no such group. As on Linux, a process that leads none may stand for one. */
+export function sessionOfGroup(kernel: Kernel, group: number): number {
+  for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {
+    const row = rowOf(slot)
+    if (isProcess(kernel, slot) && (kernel.words[row + P.Group] === group || kernel.words[row + P.Pid] === group)) return kernel.words[row + P.Session]!
+  }
+  return 0
 }
 
 export function setsid(kernel: Kernel, slot: number): number {

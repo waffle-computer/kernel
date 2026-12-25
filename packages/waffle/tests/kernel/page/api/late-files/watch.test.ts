@@ -5,6 +5,7 @@ import type {
   FilesystemWatchOptions,
 } from "../../../../../kernel/page/types/files.ts"
 import { Kernel, nextTurn, ROOT_INO, USER } from "../../../core.ts"
+import { WatchesInRust } from "../../../../../kernel/core/watches-in-rust.ts"
 import { newWorker } from "../../../world.ts"
 import { Disk, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, start } from "../rooted/product.ts"
@@ -195,11 +196,12 @@ test("many changes at once come in few batches, whole and in their order", async
 
 /** How often the page looks for changes in a moment in which nothing happens. */
 async function looksAtRest({ watches }: FileRuntime): Promise<number> {
-  const looks = spyOn(watches, "takeFor")
+  // With the core in Rust the page asks that one.
+  const looks = [spyOn(watches, "takeFor"), spyOn(WatchesInRust.prototype, "take")] as const
   await Bun.sleep(MOMENT_MS)
-  const { length } = looks.mock.calls
-  looks.mockRestore()
-  return length
+  const count = looks[0].mock.calls.length + looks[1].mock.calls.length
+  for (const look of looks) look.mockRestore()
+  return count
 }
 test("a page looks for changes only as long as somebody watches", async () => {
   const runtime = await start()

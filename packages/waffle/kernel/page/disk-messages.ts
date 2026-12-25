@@ -66,6 +66,8 @@ export type DiskTrouble = { readonly message: string } & (
 )
 export type TellStage = (stage: RuntimeStartupStage, detail?: StorageErrorDetail) => void
 
+/** The disk Worker says `moved` no more often than that. So for so long after one the page can't know whether the disk goes on. */
+export const TELL_EVERY_MS = 100
 /** To the page. */
 export type FromDisk =
   /** It holds its Web Lock, which tells its end from now on. It has not touched the store yet. */

@@ -1,3 +1,7 @@
 # As in the checkout's root: Bun reads only the file of the folder where it starts. `Bun.build` doesn't take this over.
 [define]
 LOCK_CHECKS = "true"
+
+# A test may take as long as in the full suite, see the file.
+[test]
+preload = ["./scripts/hang-cap.ts"]

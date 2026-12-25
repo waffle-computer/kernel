@@ -1,12 +1,9 @@
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { nativeEntry, nativeMain } from "../../testing/page-runner/native.js"
 import { storageAdapter } from "../../testing/page-runner/storage-host.js"
-import { SUBPROCESS_TEST_MS } from "../subprocess-caps.ts"
 import { RUNNER_TMPDIR_LAYOUT, scratchTemplate } from "../../testing/browser-tmpdir.js"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 test("native CLI rejects relative result paths before allocating anything", async () => {
   expect(await nativeMain(storageAdapter, ["--result", "relative.json"])).toBe(3)

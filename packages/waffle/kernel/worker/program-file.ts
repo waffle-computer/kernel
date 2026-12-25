@@ -5,17 +5,19 @@
  */
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
 import {
-  type CombinedCalls,
   type Files,
   FileType,
+  keyOf,
   newStat,
   OpenFlag,
+  type ProgramFacts,
+  type ProgramFiles,
   ROOT_INO,
   type StoreStat as Stat,
-  Time,
+  type Unfinished,
+  versionOf,
 } from "../core.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
-import { nsAt } from "../../store/time.ts"
 import type { KnownPrograms } from "./known-programs.ts"
 import type { Held, MemoryBudget } from "./memory-budget.ts"
 import { type CompiledFile, compiledOf, type Program } from "./program.ts"
@@ -24,15 +26,6 @@ import { type CompiledFile, compiledOf, type Program } from "./program.ts"
 const READ_BYTES = 1 << 18
 /** No engine compiles a module that is longer: https://webassembly.github.io/spec/js-api/#limits */
 const MOST_BYTES = 1 << 30
-
-/**
- * Which file, and which contents of it. No two have the same, also when the contents were replaced under the same number and
- * with the same date: `cp -p` and `tar` set that, and no program can set when the contents changed.
- */
-export const keyOf = (stat: Stat): string => keyWith(stat, versionOf(stat))
-const versionOf = ({ times }: Stat): bigint => nsAt(times, Time.CONTENTS)
-const keyWith = ({ volume, ino }: Pick<Stat, "volume" | "ino">, version: bigint): string =>
-  `${volume}:${ino}:${version}`
 
 /** Whether a file that begins so is a program, and no script. */
 export function isWasm(bytes: Uint8Array): boolean {
@@ -60,58 +53,57 @@ export interface Contents {
   keyAt(version: bigint): string
   readonly size: number
   /** Its contents are still to come. Until then the page may not know which they are, or how many bytes. */
-  readonly pending?: Pending | undefined
-  /** Answers how many bytes it has read. `BLOCK` when that has to be asked again, for the same call of `waiter`. */
-  read(into: Uint8Array, at: number, waiter: number): number
+  readonly pending?: StoredContents | undefined
+  /** Answers how many bytes it has read. `BLOCK` when that has to be asked again. */
+  read(into: Uint8Array, at: number): number
   /** 0, or `ETXTBSY` when somebody has written to the file since it was opened. */
   check(): number
   /** The call of the thread `slot` keeps it too, so that another Worker can read that very file. Answers 0, or why it can't be. */
   keep(slot: number): number
   close(): void
 }
-/** Where the store has a file, for as long as it is open. */
-export interface Pending {
-  readonly handle: number
-  readonly row: number
-}
 /** One of the store. */
 export class StoredContents implements Contents {
-  readonly key: string
-  readonly version: bigint
-  readonly size: number
-  readonly pending: Pending | undefined
-  private readonly file: Pick<Stat, "volume" | "ino">
-  /** `stat` is what the open file was then. */
+  /** `facts` are what it was when it was opened, or when its contents came. `slot` has it open, and `by` waits for its bytes. */
   constructor(
-    private readonly calls: CombinedCalls,
-    private readonly handle: number,
-    stat: Stat,
-  ) {
-    this.file = { volume: stat.volume, ino: stat.ino }
-    this.version = versionOf(stat)
-    this.key = this.keyAt(this.version)
-    this.size = stat.size
-    this.pending = stat.aux === 0 ? undefined : { handle, row: stat.row }
+    private readonly files: ProgramFiles,
+    private readonly slot: number,
+    private readonly facts: ProgramFacts,
+    private readonly by: Unfinished,
+  ) {}
+  get key(): string {
+    return this.facts.key
+  }
+  get version(): bigint {
+    return this.facts.version
+  }
+  get size(): number {
+    return this.facts.size
+  }
+  get pending(): StoredContents | undefined {
+    return this.facts.source ? this : undefined
   }
   keyAt(version: bigint): string {
-    return keyWith(this.file, version)
+    const { volume, ino } = this.facts
+    return keyOf({ volume, ino, version })
   }
-  read(into: Uint8Array, at: number, waiter: number): number {
-    const { files } = this.calls
-    files.waiter = waiter
-    return files.waited(files.readAt(this.handle, into, at))
+  read(into: Uint8Array, at: number): number {
+    return this.files.read(this.slot, this.facts.handle, into, at, this.by)
   }
   check(): number {
-    const now = newStat()
-    const errno = this.calls.files.fstat(this.handle, now)
-    if (errno < 0) return errno
-    return keyOf(now) === this.key ? 0 : -ETXTBSY
+    const now = this.now()
+    if (typeof now === "number") return now
+    return now.key === this.key ? 0 : -ETXTBSY
+  }
+  /** What it is by now. */
+  now(): ProgramFacts | number {
+    return this.files.now(this.slot, this.facts.handle)
   }
   keep(slot: number): number {
-    return this.calls.keepProgram(slot, this.handle)
+    return this.files.keep(slot, this.facts.handle)
   }
   close(): void {
-    this.calls.files.close(this.handle)
+    this.files.close(this.slot, this.facts.handle)
   }
 }
 /** Programs in files that are not in the store, such as those in a folder of the computer in Node. */
@@ -146,24 +138,24 @@ export class ProgramFile {
   }
 
   /**
-   * All of its bytes, for a call of `waiter`. `BLOCK` while the disk brings them, and what is there already is kept. When
-   * somebody has written to the file since it was opened they may be parts of two programs, and so nobody gets them. Nor
-   * when they are still to come: whoever found the program has waited for that, so this is another one by now.
+   * All of its bytes. `BLOCK` while the disk brings them, and what is there already is kept. When somebody has written to the
+   * file since it was opened they may be parts of two programs, and so nobody gets them. Nor when they are still to come:
+   * whoever found the program has waited for that, so this is another one by now.
    */
-  readAll(waiter: number): Uint8Array | number {
+  readAll(): Uint8Array | number {
     const { contents } = this
     if (contents.pending) return -ETXTBSY
-    const bytes = this.read(contents.size, waiter)
+    const bytes = this.read(contents.size)
     return typeof bytes === "number" ? bytes : contents.check() || bytes
   }
   /** The same for the first `length` bytes, or for all when there are fewer, whatever they are by now. */
-  read(length: number, waiter: number): Uint8Array | number {
+  read(length: number): Uint8Array | number {
     const { contents } = this
     const end = Math.min(length, contents.size)
     if (!this.hasRoom(end)) return -ENOMEM
     for (let n = 1; n > 0 && this.at < end; this.at += n) {
       const into = this.bytes.subarray(this.at, Math.min(end, this.at + READ_BYTES))
-      n = contents.read(into, this.at, waiter)
+      n = contents.read(into, this.at)
       if (n < 0) return n
     }
     return this.bytes.subarray(0, Math.min(end, this.at))
@@ -247,7 +239,7 @@ async function compileOpen(compiler: Compiler, handle: number): Promise<Compiled
   const stat = statOf(compiler.files, handle)
   // One of the image, or its contents are still to come.
   if (stat.type !== FileType.FILE || stat.aux !== 0) return undefined
-  const key = keyOf(stat)
+  const key = keyOfStat(stat)
   if (isNew(compiler.programs.in(key))) await load(compiler, handle, key, stat.size)
   const program = compiler.programs.in(key)
   await worked(program)
@@ -265,7 +257,7 @@ async function load(compiler: Compiler, handle: number, key: string, size: numbe
   const bytes = await readOpen(files, handle, size).catch(() => undefined)
   const program = compiler.programs.in(key)
   // When somebody has written to it meanwhile, these may be parts of two programs.
-  if (isNew(program) && bytes && isWasm(bytes) && keyOf(statOf(files, handle)) === key)
+  if (isNew(program) && bytes && isWasm(bytes) && keyOfStat(statOf(files, handle)) === key)
     return compiler.load(program, { bytes, back: held.back })
   held.back()
 }
@@ -285,6 +277,10 @@ function statOf(files: Files, handle: number): Stat {
   const stat = newStat()
   files.fstat(handle, stat)
   return stat
+}
+function keyOfStat(stat: Stat): string {
+  const { volume, ino } = stat
+  return keyOf({ volume, ino, version: versionOf(stat) })
 }
 /** Nobody has compiled it, or is about to. */
 const isNew = ({ work, module, failure }: Program): boolean => !work && !module && !failure

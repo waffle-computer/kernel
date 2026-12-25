@@ -3,14 +3,8 @@ import { addedTo } from "../../../../../kernel/core-install.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import {
-  Kernel,
-  kernelLayout,
-  newMemory,
-  PAGE_OWNER,
-  SharedStore,
-  StoreErrno,
-} from "../../../core.ts"
+import { Kernel, kernelLayout, PAGE_OWNER, SharedStore, StoreErrno } from "../../../core.ts"
+import { memoryFor, pageCore } from "../memory.ts"
 import { NO_END } from "../start-later.ts"
 
 const SIZES = { pages: 512, processes: 64 }
@@ -22,15 +16,17 @@ export function machineOf(
   lastCalls = NO_END,
 ): Machine {
   const at = kernelLayout(SIZES)
-  const memory = newMemory(at)
+  const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = new PageFiles(memory, at, lastCalls)
+  const core = pageCore(kernel, modules)
+  const files = new PageFiles(memory, at, lastCalls, core?.files)
   for (const path of FOLDERS) files.makeDirs(path)
   kernel.mutex.mayPark = false
   return {
     kernel,
     files,
+    core,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),

@@ -1,9 +1,11 @@
 //! The words that there is one of for the whole page. They are at the start of the memory.
 use super::files::WaitList;
-use super::processes::{Pid, Status};
-use crate::ids::{FileId, PipeId, Slot};
+use super::memory_groups::{Loss, RunnerId};
+use super::processes::{Pid, Status, Workers};
+use crate::at;
+use crate::ids::{FileId, PipeId, Slot, WorkerId};
 use crate::layout::{Over, global};
-use crate::rows::Field;
+use crate::rows::{Cut, Field};
 use crate::word::{Hint, OrZero, Word};
 
 macro_rules! globals {
@@ -20,6 +22,17 @@ macro_rules! globals {
         }
     )+};
 }
+/// How many processors programs hear of.
+#[inline(always)]
+pub fn processors() -> u32 {
+    at::processors()
+}
+/// All that programs could ever share: the tables, the contents of files and the pipes, in bytes.
+#[inline(always)]
+pub fn memory_bytes() -> u64 {
+    const PAGE_BITS: u32 = 16;
+    (core::arch::wasm32::memory_size(0) as u64) << PAGE_BITS
+}
 /// # Safety
 ///
 /// The caller must ensure that `place` is not 0, aligned for `T`, and that all of a `T` is in the memory there.
@@ -29,6 +42,8 @@ unsafe fn fixed<T: Field>(place: u32) -> &'static T {
     unsafe { &*(place as *const T) }
 }
 globals! {
+    /// When the system began, on the clock that nobody can set. The page says it before anything runs.
+    began: Word<f64> = BEGAN;
     /// The number that the next process gets, or 0 before the first.
     next_pid: Word<Pid> = NEXT_PID;
     /// The numbers have begun again, so each has to be looked for.
@@ -38,8 +53,20 @@ globals! {
     pipe_hint: Hint<PipeId> = PIPE_HINT;
     /// How many blocks somebody has.
     blocks: Word<u32> = BLOCKS;
-    /// How much memory programs have asked for. Nothing here uses it.
+    /// How many Workers are gone, how many had the lock then, how many of these were in the middle of a change, and how many words
+    /// of it were put back.
+    deaths: Word<u32> = DEATHS;
+    locks_recovered: Word<u32> = LOCKS_RECOVERED;
+    updates_undone: Word<u32> = UPDATES_UNDONE;
+    words_undone: Word<u32> = WORDS_UNDONE;
+    /// A bit for each Worker that waits for a memory. They change it without the lock.
+    starving: Workers = STARVING;
+    /// The page sleeps on this word until somebody needs another Worker.
     demand: Word<i32> = DEMAND;
+    /// How many more Workers may come. The page changes it.
+    room: Word<u32> = ROOM;
+    /// How often a Worker had nothing to do any more.
+    uses: Word<i32> = USES;
     /// Process number 1.
     first: Word<OrZero<Slot>> = FIRST;
     over: Word<Over> = OVER;
@@ -51,12 +78,45 @@ globals! {
     queued: Word<u32> = QUEUED;
     /// How many processes are stopped.
     stopped: Word<u32> = STOPPED;
-    /// The page has left something to do.
-    notes: Word<bool> = NOTES;
-    /// Whether any process has a lock on a file.
-    locks: Word<bool> = LOCKS;
+    /// Terminals that whoever has the lock next looks after, a bit each.
+    notes: Word<u32> = NOTES;
+    /// Terminals with something to draw that the page has not looked at yet, and the word that wakes it.
+    screens: Word<u32> = SCREENS;
+    screen_wake: Word<i32> = SCREEN_WAKE;
+    /// How many locks there are on files.
+    locks: Word<u32> = LOCKS;
     /// All rows from here on are free.
     proc_high: Word<u32> = PROC_HIGH;
+    /// The longest idle time that `/proc` has told anybody, in ticks.
+    idle: Word<u32> = IDLE;
+    /// Up to when the load averages count, in ticks, and for how many milliseconds programs had run by then.
+    load_at: Word<u32> = LOAD_AT;
+    load_ran: Word<u32> = LOAD_RAN;
+    /// Those of the last minute, of five and of fifteen, see `proc::load`.
+    load_one: Word<u32> = LOAD_ONE;
+    load_five: Word<u32> = LOAD_FIVE;
+    load_fifteen: Word<u32> = LOAD_FIFTEEN;
+    /// So many processes may share one memory, and so many of them were lost.
+    most_members: Word<u32> = MOST_MEMBERS;
+    /// So many pages may they have for themselves together.
+    most_member_pages: Word<u32> = MOST_MEMBER_PAGES;
+    losses: Word<Loss> = LOSSES;
+    /// The last one that got a number.
+    runners: Word<OrZero<RunnerId>> = RUNNERS;
+    /// Where to look first for a free row of the memory groups. All from the second number on were never used.
+    group_row_hint: Hint<u32> = GROUP_ROW_HINT;
+    group_row_high: Word<u32> = GROUP_ROW_HIGH;
     /// Who waits for the disk Worker.
     disk_wait: WaitList = DISK_WAIT;
+}
+/// Whether a Worker waits for a memory.
+#[inline(always)]
+pub fn starves(worker: WorkerId, does: bool) {
+    let word = starving().at(worker.index() / u32::BITS);
+    let bit = 1u32.wrapping_shl(worker.index());
+    if does {
+        word.set_bits(bit);
+    } else {
+        word.clear_bits(bit);
+    }
 }

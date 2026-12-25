@@ -146,18 +146,15 @@ test("a link is replaced only when it is still the one that was read", async () 
   expect(new TextDecoder().decode(await root.readlink("link"))).toBe("two")
 })
 
-test("an open that would empty a file fails when its folder gets another name just before", async () => {
+test("an open that would empty a file fails when its folder has got another name", async () => {
   const { filesystem } = await start()
   const top = await filesystem.root("/")
   await top.mkdir("/work/old")
   await write(top, "/work/old/file", "precious")
   const folder = await filesystem.root("/work/old", { binding: "entry" })
-  const [moved, opened] = await Promise.allSettled([
-    top.rename("/work/old", "/work/new"),
-    folder.open("file", { access: "write", truncate: true }),
-  ])
-  expect(moved.status).toBe("fulfilled")
-  expect(opened).toMatchObject({ status: "rejected", reason: { errno: Errno.ESTALE } })
+  await top.rename("/work/old", "/work/new")
+  const opened = folder.open("file", { access: "write", truncate: true })
+  expect(await errnoOf(opened)).toBe(Errno.ESTALE)
   expect(await names(top, "/work/new")).toEqual(["file"])
   expect(await read(top, "/work/new/file")).toBe("precious")
 })

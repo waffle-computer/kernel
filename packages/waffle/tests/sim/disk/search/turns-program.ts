@@ -13,6 +13,7 @@ import { VolumeError } from "../../../../store/disk/damage.ts"
 import { type DiskFile, HandleLost } from "../../../../store/disk/disk-file.ts"
 import { TurnCheck, TurnWitness } from "./checks.ts"
 import { mounted, type Mounted } from "./mounted.ts"
+import { flushAhead } from "./recorded.ts"
 import { type Finding, findingOf, type Referee, Wrong } from "./referee.ts"
 import { SharedFile, TabFile } from "./turns-file.ts"
 import {
@@ -77,7 +78,6 @@ class Turns {
   private readonly file: SharedFile
   private readonly tabs: (Tab | undefined)[] = Array.from({ length: TABS }, () => undefined)
   private saved: ReadonlyMap<string, number> = new Map(PATHS.map((path) => [path, NOT_THERE]))
-  /** A sync has been answered in this volume, or a page that was left has heard that all is saved. */
   /** What tabs that are gone had written and never saved. It may be there. */
   private readonly loose = new Map<string, number[]>()
   /** Tabs that only looked and have written a root record all the same. */
@@ -194,6 +194,7 @@ class Turns {
         return tab.disk.putDown()
       case TabAct.STEPS:
         for (let left = step.steps; left > 0 && tab.disk.step(); left--);
+        flushAhead(tab, step.steps)
         return
       case TabAct.WRITE:
         this.write(tab, step)

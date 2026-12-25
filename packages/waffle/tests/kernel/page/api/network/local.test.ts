@@ -375,8 +375,8 @@ test("the end of the runtime ends every listener, also one that is on its way", 
   await Promise.all([runtime.dispose(), late.catch(() => {})])
   expect(left).toEqual([undefined, undefined, "Error: Runtime is disposed"])
   expect((await nextOf(stream)).length).toBe(0)
-  // Only the program itself.
-  expect(processes(all)).toBe(1)
+  // Only the program itself, and with the core in Rust the one of the page that asks for files.
+  expect(processes(all)).toBe(all.core ? 2 : 1)
   expect(await runtime.network().catch(String)).toBe("Error: Runtime is disposed")
 })
 test("the runtime ends also when a Worker keeps the kernel's lock for good", async () => {
@@ -392,4 +392,4 @@ test("the runtime ends also when a Worker keeps the kernel's lock for good", asy
   expect(await Promise.race([end, Bun.sleep(HANG_MS)])).toBe("ended")
   await close
   for (const asked of [receive, send]) expect(await asked).toMatchObject({ errno: ECANCELED })
-}, 30_000)
+})

@@ -74,7 +74,7 @@ static inline const char *error_name(int error) {
       {ELOOP, "ELOOP"},     {EMFILE, "EMFILE"},   {ENOENT, "ENOENT"},     {ENOLCK, "ENOLCK"},   {ENOSYS, "ENOSYS"},
       {ENOTDIR, "ENOTDIR"}, {ENOTTY, "ENOTTY"},   {ENXIO, "ENXIO"},       {EPERM, "EPERM"},     {EPIPE, "EPIPE"},
       {ERANGE, "ERANGE"},   {ESPIPE, "ESPIPE"},   {EOVERFLOW, "EOVERFLOW"}, {ENOTSUP, "ENOTSUP"}, {ENOBUFS, "ENOBUFS"},
-      {ENOTSOCK, "ENOTSOCK"},
+      {ENOTSOCK, "ENOTSOCK"}, {EXDEV, "EXDEV"},
 #ifdef ETOOMANYREFS
       {ETOOMANYREFS, "ETOOMANYREFS"},
 #endif

@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 /** The thread of one actor. It stays from run to run, and starts the code under test anew for each. */
 import type { ProgramGlobals } from "../program.ts"
-import { Baton, Over, type Timing } from "./baton.ts"
+import { Baton, CutOff, Over, type Timing } from "./baton.ts"
 import { type Loaded, loadCode, outsiderOf } from "./code.ts"
 import { A, ACTORS_AT, C, type ControlMemory, End, readText, Status } from "./control.ts"
 import { globalsFor } from "./globals.ts"
@@ -11,7 +11,7 @@ import { guardNatives } from "./natives.ts"
 import { enter, Realm } from "./realm.ts"
 import { rest } from "./rest.ts"
 import type { Context, Subject } from "./subject.ts"
-import { refuseCopies } from "./views.ts"
+import { watchCopies } from "./views.ts"
 
 export interface ActorSetup {
   readonly me: number
@@ -56,6 +56,8 @@ function contextOf({ me, memories }: Actor, realm: Realm, plan: unknown): Contex
       baton.step(C.ATOMIC_ODDS)
       baton.doom(actor, steps)
     },
+    cutOff: (steps) => baton.cutOff(steps),
+    wasCutOff: (error) => error instanceof CutOff,
     atRisk: () => void (baton.isAtRisk = true),
     isGone: (actor) => baton.statusOf(actor) === Status.DEAD,
     gone: (actor) =>
@@ -91,9 +93,9 @@ async function run(actor: Actor): Promise<void> {
 function fail(baton: Baton, error: unknown): void {
   // Whoever is over does not have the turn any more, whatever its own code made of that.
   if (baton.over || error instanceof Over) return
-  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  baton.report(error)
   try {
-    baton.finish(End.THREW, text)
+    baton.finish(End.THREW)
   } catch {
     // The end of the run ends this actor too.
   }
@@ -117,7 +119,7 @@ process.on("unhandledRejection", (error) => {
   if (!(error instanceof Over)) running?.fail(error)
 })
 self.onmessage = async ({ data }: MessageEvent<ActorSetup>) => {
-  refuseCopies()
+  watchCopies()
   guardNatives()
   const { code, added, ...rest } = data
   const { names, boot } = await loadCode(code)

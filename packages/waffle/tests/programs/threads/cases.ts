@@ -11,7 +11,7 @@ const cases: readonly Case[] = [
       "above the highest: EPERM, the wrong way round: EINVAL",
     ),
     fails: {
-      new: "RLIMIT_NPROC is kept and has no effect, and anybody may raise its highest value",
+      typescript: "RLIMIT_NPROC is kept and has no effect, and anybody may raise its highest value",
     },
   },
   {

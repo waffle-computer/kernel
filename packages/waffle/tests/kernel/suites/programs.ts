@@ -1,12 +1,21 @@
 /** Runs the cases of `tests/programs` on Linux or on one of the kernels. */
-import { DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
+import { type Case, DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
+import { isInRust } from "../core/files.ts"
 import { ENV, HUNG, type Machine, programsOf, type Ran } from "../hosts/machine.ts"
 import type { CaseTime } from "../runner/case-time.ts"
 import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { machineFor } from "../runner/machines.ts"
 import { siteOf } from "../runner/sites.ts"
-import { longestFor, MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
+import {
+  LARGE,
+  longestFor,
+  MINUTE_MS,
+  partOf,
+  shares,
+  type Suite,
+  withThreads,
+} from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 /** What a program left behind needs a moment to end. */
@@ -16,14 +25,15 @@ const LOOK_MS = 20
 const UNTESTED = "not tested: "
 
 async function programs(run: TestRun): Promise<void> {
-  const chosen = run.choose(withThreads(run, shareOf(run, await findCases(run.plan.wanted))))
+  const mine = partOf(run, await findCases(run.plan.wanted), ({ each }) => each.isLarge)
+  const chosen = run.choose(withoutChance(run, withThreads(run, mine)))
   if (chosen.length === 0) return
   const machine = await machineFor(run)
   await machine.boot()
   if (chosen.some(({ each }) => each.python)) await machine.addPython()
   for (const found of chosen) {
     const { name, each } = found
-    const known = each.fails?.[run.plan.engine === Engine.Linux ? Engine.Linux : run.plan.kernel]
+    const known = noteOf(run, each)
     const note = (text: string): void => run.note(`${name}: ${text}`)
     await run.test(name, (time) => check(machine, found, { known, note, time }), { known })
   }
@@ -33,6 +43,23 @@ async function programs(run: TestRun): Promise<void> {
   await machine.dispose()
 }
 
+/** Whether this is the new kernel with its core in TypeScript. */
+const isInTypeScript = ({ plan: { engine, kernel } }: TestRun): boolean =>
+  engine !== Engine.Linux && kernel === Kernel.New && !isInRust()
+/** Leaves out what the core in TypeScript does right only by chance, and says so. */
+function withoutChance(run: TestRun, all: readonly FoundCase[]): readonly FoundCase[] {
+  if (!isInTypeScript(run)) return all
+  const sure = all.filter(({ each }) => each.onlyInRust === undefined)
+  const left = all.length - sure.length
+  if (left > 0) run.note(`${left} not run: the core in TypeScript is right there only by chance`)
+  return sure
+}
+/** Why the kernel of this run is known to fail a case. */
+function noteOf(run: TestRun, { fails }: Case): string | undefined {
+  const { engine, kernel } = run.plan
+  if (engine === Engine.Linux) return fails?.linux
+  return isInTypeScript(run) ? (fails?.typescript ?? fails?.new) : fails?.[kernel]
+}
 interface Trial {
   readonly known?: string | undefined
   readonly note: (text: string) => void
@@ -131,7 +158,7 @@ const suite: Suite = {
   about: "The cases of tests/programs: scripts, C programs and terminals, with the output of Linux",
   engines: Object.values(Engine),
   kernels: Object.values(Kernel),
-  parts: shares(4),
+  parts: [LARGE].concat(shares(4)),
   limitMs: 10 * MINUTE_MS,
   when: When.Change,
   site: siteOf,

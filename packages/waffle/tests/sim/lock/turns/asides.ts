@@ -19,6 +19,8 @@ import {
 const ASIDE = 1 * MICROSECONDS
 /** Times are rounded. */
 const ROUNDED = 2
+/** It decides for whom it waits with one look, and falls asleep after another one. A mark that both have found is one that it knows of. */
+const LOOKS = 2
 
 /** What has happened since a Worker began to want the lock. */
 interface Wish {
@@ -117,7 +119,8 @@ export class Asides {
   /**
    * From here on nobody waits for the page. Only a writer that stands aside may see to that, and only after the page had its time.
    * One that has begun to wait for a Worker does not look for new marks. When its shorter time is over, it takes back the one
-   * that the page has left meanwhile. The page leaves another one with its next look.
+   * that the page has left meanwhile. The page leaves another one with its next look. A writer that has seen the mark before it
+   * fell asleep has to give the page its time, see `sleeps`.
    */
   private takeBack(aside: Aside | undefined, { actor, at, step }: Note): void {
     const { rules, asks } = this
@@ -222,9 +225,15 @@ export class Asides {
       aside.isTold ||= isEarned && !isLate && aside.wakes > 0
     }
   }
-  private sleeps({ actor, step }: Note): void {
+  private sleeps({ actor, at, step, b: limit, d: looks }: Note): void {
     const aside = this.asides.get(actor)
     if (!aside) return
+    this.rules.always(
+      TurnProperty.PAGE,
+      looks < LOOKS || at + limit - aside.at + ROUNDED >= ASIDE_FOR_PAGE,
+      "a writer has seen that the page waits, and gives it no more time than a Worker",
+      placeOf(actor, step),
+    )
     const hasReason = aside.isForPage || aside.wakes > 0
     this.rules.always(
       TurnProperty.SHORT,

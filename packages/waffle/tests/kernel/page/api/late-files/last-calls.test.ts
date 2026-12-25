@@ -38,4 +38,4 @@ test("a runtime ends although fills, leases and lazy names wait for the lock", a
   const answers = await Promise.race([all, Bun.sleep(HANG_MS)])
   expect(answers).toEqual(calls.map(() => expect.any(Number)))
   expect(errors).toEqual([])
-}, 30_000)
+})

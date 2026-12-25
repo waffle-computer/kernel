@@ -207,7 +207,6 @@ test("a thread has taken a signal and has to leave before the handler begins: th
     expect(page.kill(pid, TERM)).toBe(0)
     expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
     exec(second)
-    first.kernel.giveBack(first.slot, TERM)
     for (const thread of [first, third, second]) leave(thread)
     expect(outcome(all)).toBe(isHeld ? runs(bits(TERM), bits(TERM)) : ended(TERM))
   }
@@ -218,15 +217,16 @@ test("a taken signal counts as handled when the C library begins the handler, an
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const calls = new CombinedCalls(kernel, new Files(page.memory, page.at, FIRST), image, idle)
   const task = new Task(slot, pid)
+  const taken = (): number => kernel.proc(slot, P.Taken)
   const begins = (): number => {
     calls.signal(task, 0, SignalMode.CRITICAL_ENTER)
     expect(calls.claim(task, new SignalInfo())).toBe(TERM)
-    expect(task.taken).toBe(TERM)
+    expect(taken()).toBe(TERM)
     return calls.signal(task, 0, SignalMode.CRITICAL_EXIT)
   }
   page.kill(pid, TERM)
   expect(begins()).toBe(0)
-  expect(task.taken).toBe(0)
+  expect(taken()).toBe(0)
   page.kill(pid, TERM)
   const claim = calls.claim.bind(calls)
   calls.claim = (...args) => {
@@ -235,7 +235,7 @@ test("a taken signal counts as handled when the C library begins the handler, an
     return signal
   }
   expect(begins()).toBe(GONE)
-  expect(task.taken).toBe(TERM)
+  expect(taken()).toBe(TERM)
 })
 test("a signal that a thread has taken goes back for a next program only", () => {
   const all = caught()
@@ -244,7 +244,7 @@ test("a signal that a thread has taken goes back for a next program only", () =>
   mask(all.third, TERM)
   expect(page.kill(pid, TERM)).toBe(0)
   expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
-  first.kernel.giveBack(first.slot, TERM)
+  first.kernel.end(first.slot, THREAD_OVER)
   expect(page.waitingSignals(slot)).toBe(0)
 })
 

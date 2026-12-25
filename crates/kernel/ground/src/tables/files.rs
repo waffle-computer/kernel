@@ -1,10 +1,14 @@
 //! Open files, pipes and terminals, and the lists of who waits for them.
-use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
+use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, notices, pipe, wire};
+use crate::abi::stored::Stored;
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId};
+use crate::ids::{
+    BlockId, EpollId, EventId, FifoId, FileId, HandleId, InotifyId, PipeId, ProcessFileId,
+    SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId, WorkerId,
+};
 use crate::rows::{Field, piece, row, row_at};
-use crate::tables::processes::{Gid, Pid, Uid};
+use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrMinusOne, OrZero, Word};
 use core::num::NonZeroU32;
 
@@ -17,12 +21,28 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, or a pipe.
+        /// What it is open on: a handle of the store, a pipe, or whatever else its kind says. For the others it is the number of a row.
+        target: Word<i32> = TARGET;
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
+        terminal: Word<TerminalId> = TARGET;
+        event: Word<EventId> = TARGET;
+        timer: Word<TimerId> = TARGET;
+        signals: Word<SignalFileId> = TARGET;
+        epoll: Word<EpollId> = TARGET;
+        socket: Word<SocketId> = TARGET;
+        inotify: Word<InotifyId> = TARGET;
+        process: Word<ProcessFileId> = TARGET;
+        fifo: Word<FifoId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
-        /// Who made it. Only a pipe and a socket have this, where others have `aux` and a word of TypeScript.
+        /// Of a file of `/proc`.
+        text: Word<KeptText> = AUX;
+        /// The handle on the name of a FIFO.
+        name: Word<OrZero<HandleId>> = AUX;
+        /// How often the other end of a FIFO had been opened when this one was. Whoever finds another number there has met somebody.
+        others: Word<u32> = OWN;
+        /// Who made it. Only a pipe and a socket have this, in the place of `aux` and `others`.
         uid: Word<Uid> = UID;
         gid: Word<Gid> = GID;
         /// How many want to hear of it as long as it is open.
@@ -50,9 +70,11 @@ crate::abi::stored_as! { FileFlags: i32, |bits: i32| FileFlags(bits as u32), |fl
 impl FileFlags {
     /// It is only a name. Nothing can be read or written.
     pub const PATH_ONLY: FileFlags = FileFlags(kernel::FILE_PATH_ONLY as u32);
+    /// It is a program that starts. Whoever may execute it needs no right to read it.
+    pub const TO_RUN: FileFlags = FileFlags(0);
     /// `access` is of the numbers in `layout::access`.
     #[inline(always)]
-    pub fn new(flags: i32, access: i32, is_path_only: bool) -> FileFlags {
+    pub const fn new(flags: i32, access: i32, is_path_only: bool) -> FileFlags {
         let path_only = if is_path_only {
             kernel::FILE_PATH_ONLY
         } else {
@@ -61,9 +83,12 @@ impl FileFlags {
         FileFlags((flags & kernel::FILE_FLAGS | access << kernel::FILE_ACCESS | path_only) as u32)
     }
     #[inline(always)]
+    pub fn is_path_only(self) -> bool {
+        self.0 & kernel::FILE_PATH_ONLY as u32 != 0
+    }
+    #[inline(always)]
     fn allows(self, wanted: i32) -> bool {
-        self.0 & kernel::FILE_PATH_ONLY as u32 == 0
-            && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
+        !self.is_path_only() && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
     }
     #[inline(always)]
     pub fn may_read(self) -> bool {
@@ -76,6 +101,26 @@ impl FileFlags {
     #[inline(always)]
     pub fn is_nonblocking(self) -> bool {
         self.0 & fd_flag::NONBLOCK as u32 != 0
+    }
+    /// A write is over when the disk has it.
+    #[inline(always)]
+    pub fn saves(self) -> bool {
+        self.0 & wire::SAVING_FLAGS as u32 != 0
+    }
+    /// Of the bits in `layout::fd_flag`.
+    #[inline(always)]
+    pub fn flags(self) -> i32 {
+        self.0 as i32 & kernel::FILE_FLAGS
+    }
+    /// The same open file with other flags.
+    #[inline(always)]
+    pub fn with(self, flags: i32) -> FileFlags {
+        FileFlags(self.0 & !(kernel::FILE_FLAGS as u32) | (flags & kernel::FILE_FLAGS) as u32)
+    }
+    /// Of the bits in `layout::access`. One that is only a name may have some too.
+    #[inline(always)]
+    pub fn access(self) -> i32 {
+        (self.0 >> kernel::FILE_ACCESS) as i32 & (access::READ | access::WRITE)
     }
 }
 /// What a descriptor says: which open file, and whether `exec` closes it.
@@ -96,6 +141,26 @@ impl Descriptor {
     pub fn file(self) -> FileId {
         FileId::at((self.0.get() & kernel::FD_FILE as u32).wrapping_sub(1))
     }
+    /// The same descriptor, but `exec` keeps it.
+    #[inline(always)]
+    pub fn kept_by_exec(self) -> Descriptor {
+        let bits = self.0.get() & !(kernel::FD_CLOEXEC as u32);
+        Descriptor(NonZeroU32::new(bits).unwrap_or(NonZeroU32::MIN))
+    }
+    #[inline(always)]
+    pub fn closes_with_exec(self) -> bool {
+        self.0.get() & kernel::FD_CLOEXEC as u32 != 0
+    }
+    /// The same descriptor, but the host has opened it, see `is_of_host`.
+    #[inline(always)]
+    pub fn of_host(self) -> Descriptor {
+        Descriptor(self.0 | kernel::FD_PREOPEN as u32)
+    }
+    /// The host has opened it, for paths that start at the root. It stays open with `exec`, whatever the program says.
+    #[inline(always)]
+    pub fn is_of_host(self) -> bool {
+        self.0.get() & kernel::FD_PREOPEN as u32 != 0
+    }
 }
 impl Named for Descriptor {
     #[inline(always)]
@@ -108,12 +173,44 @@ impl Named for Descriptor {
     }
 }
 
-/// Who waits for something: a bit for each process.
+/// What an open file of `/proc` keeps of its text between two reads, so that a program that reads it in pieces gets one text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeptText {
+    /// The next read makes it.
+    Nothing,
+    /// A read has come to its end, so the next one there gets nothing, however much there would be to say by now.
+    Over,
+    /// All of it, behind its length.
+    In(BlockId),
+}
+impl Stored for KeptText {
+    type Bits = i32;
+    type Read = KeptText;
+    type Written = KeptText;
+    #[inline(always)]
+    fn read(bits: i32) -> KeptText {
+        match bits {
+            0 => KeptText::Nothing,
+            kernel::TEXT_OVER => KeptText::Over,
+            _ => KeptText::In(BlockId::at(bits as u32 - 1)),
+        }
+    }
+    #[inline(always)]
+    fn bits(kept: KeptText) -> i32 {
+        match kept {
+            KeptText::Nothing => 0,
+            KeptText::Over => kernel::TEXT_OVER,
+            KeptText::In(block) => block.index() as i32 + 1,
+        }
+    }
+}
+
+/// Who waits for something: a bit for each thread, and the watches of `epoll` that want to hear of every change.
 #[repr(C)]
 pub struct WaitList {
     pub waiting: [Word<u32>; kernel::MASK_WORDS as usize],
-    /// JavaScript, or a list of `epoll`, wants to hear of every change.
-    pub is_watched: Word<bool>,
+    /// The first of them. Each names the one after it, see `WatchId::after_on`.
+    pub watch: Word<OrZero<WatchId>>,
 }
 const _: () = assert!(size_of::<WaitList>() == kernel::LIST_WORDS as usize * WORD as usize);
 // SAFETY: words, without anything between them.
@@ -197,7 +294,8 @@ impl BlockId {
         }
     }
 }
-/// One number for each process and for each pipe.
+/// One number for each process, for each pipe and for each terminal, one for each Worker that was told to stop and may still write
+/// into what its processes had, and one for whoever else has blocks.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct BlockOwner(NonZeroU32);
@@ -213,6 +311,36 @@ impl From<PipeId> for BlockOwner {
         BlockOwner(NonZeroU32::MIN.saturating_add(kernel::MOST_PROCS as u32 + pipe.index()))
     }
 }
+impl From<TerminalId> for BlockOwner {
+    #[inline(always)]
+    fn from(terminal: TerminalId) -> BlockOwner {
+        BlockOwner(NonZeroU32::MIN.saturating_add(kernel::MODULE_TAG as u32 - 1 + terminal.index()))
+    }
+}
+impl From<WorkerId> for BlockOwner {
+    #[inline(always)]
+    fn from(gone: WorkerId) -> BlockOwner {
+        const BEFORE: u32 = kernel::MOST_PROCS as u32 + PipeId::MOST;
+        BlockOwner(NonZeroU32::MIN.saturating_add(BEFORE + gone.index()))
+    }
+}
+impl From<InotifyId> for BlockOwner {
+    #[inline(always)]
+    fn from(inotify: InotifyId) -> BlockOwner {
+        BlockOwner(NonZeroU32::MIN.saturating_add(notices::EVENTS_TAG as u32 - 1 + inotify.index()))
+    }
+}
+impl BlockOwner {
+    /// All watches on files together.
+    pub const FILE_WATCHES: BlockOwner =
+        BlockOwner(NonZeroU32::MIN.saturating_add(notices::ROWS_TAG as u32 - 1));
+}
+impl From<FileId> for BlockOwner {
+    #[inline(always)]
+    fn from(file: FileId) -> BlockOwner {
+        BlockOwner(NonZeroU32::MIN.saturating_add(kernel::TEXT_TAG as u32 - 1 + file.index()))
+    }
+}
 impl Named for BlockOwner {
     #[inline(always)]
     fn from_word(word: i32) -> Option<BlockOwner> {
@@ -221,22 +349,5 @@ impl Named for BlockOwner {
     #[inline(always)]
     fn word(self) -> i32 {
         self.0.get() as i32
-    }
-}
-
-row! {
-    Terminal at terminal, terminal::WORDS, aligned 4 {
-        is_used: Word<bool> = STATE;
-        /// The group that may read from it.
-        foreground: Word<Pid> = FOREGROUND;
-        /// Who is in the middle of a write, or 0.
-        writer: Word<i32> = WRITER;
-    }
-}
-impl TerminalId {
-    #[inline(always)]
-    pub fn row(self) -> &'static Terminal {
-        // SAFETY: every memory has `MAX_TERMINALS` rows there, and the number of a terminal is below that.
-        unsafe { row_at(kernel::TERMINAL_BASE as u32 * WORD, self.index()) }
     }
 }

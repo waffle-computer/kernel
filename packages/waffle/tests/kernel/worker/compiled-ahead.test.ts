@@ -4,11 +4,10 @@ import { sourceOf } from "../../../kernel/late/source.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import type { Compiled, CompiledFile } from "../../../kernel/worker/program.ts"
-import { keyOf } from "../../../kernel/worker/program-file.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { bootWith } from "../check.ts"
-import { newStat, NONE, OpenFlag, ROOT_INO } from "../core.ts"
+import { keyOf, newStat, NONE, OpenFlag, ROOT_INO, versionOf } from "../core.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { build } from "./module.ts"
@@ -50,7 +49,7 @@ const put = (host: SuspendHost, bytes: Uint8Array): Promise<unknown> =>
 async function keyIn({ files }: SuspendHost): Promise<string> {
   const stat = newStat()
   expect(await files.patient(() => files.stat(ROOT_INO, PATH, true, stat))).toBe(0)
-  return keyOf(stat)
+  return keyOf({ volume: stat.volume, ino: stat.ino, version: versionOf(stat) })
 }
 
 testReleased(

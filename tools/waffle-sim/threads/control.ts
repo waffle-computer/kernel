@@ -50,6 +50,8 @@ export enum C {
   WAITING = 27,
   /** Times that somebody was put aside. */
   PAUSES = 28,
+  /** 1 once an actor had an error that nobody handles. `MESSAGE` belongs to the first one. */
+  REPORTED = 29,
   WORDS = 32,
 }
 export enum A {

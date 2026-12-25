@@ -27,7 +27,18 @@ export const DISK_OWNER = MAX_WORKERS + 1
 export const OWNER_WORDS = (DISK_OWNER >>> 5) + 1
 /** As many as Linux allows a process at first. */
 export const MAX_FDS = 1024
+/** What a process can have limits of, by the numbers of `setrlimit`, and the words for each. */
+export const LIMITS = 16
+const LIMIT_WORDS = 4
+/** Beside a limit of descriptors, so that it can be 0. */
+export const LIMIT_IS_SET = 1 << 16
+/** How many descriptors a process may have, by its word `FileLimit` or `FileLimitHard`. */
+export const descriptorsIn = (limit: number): number => limit === 0 ? MAX_FDS : Math.min(MAX_FDS, limit & ~LIMIT_IS_SET)
 export const MAX_FILES = 4096
+/** In `F.Aux` of an open file of `/proc`: its text has been read to the end. Above 0 it is the block with the text, plus 1. */
+export const TEXT_OVER = -1
+/** The tag of a block with the text of the open file 0. It is above all other tags. */
+export const TEXT_TAG = 1 << 16
 export const MAX_TERMINALS = 32
 /** Programs of the system image. All others are read from their files. */
 export const MAX_PROGRAMS = 1024
@@ -54,9 +65,9 @@ export const ROOT_UID = 0
 export const USER = 1000
 /** The Worker that the page starts first and programs through. It stays as long as the page. */
 export const HOME = 0
-/** The first process number, and the last one, which is Linux's. */
+/** The first process number, and the last one. `/proc` has room for so many between `COMPUTED` and the end of a word. */
 export const FIRST_PID = 2
-export const LAST_PID = 0x3fffff
+export const LAST_PID = 0x7ffff
 
 /** Global words. */
 export enum G {
@@ -110,7 +121,14 @@ export enum G {
   Idle = 71,
   /** Who waits for the disk Worker. */
   DiskWait = 72,
-  WORDS = DiskWait + LIST_WORDS,
+  /** Up to when the load averages of `/proc` count, in ticks, and for how many milliseconds programs had run by then. */
+  LoadAt = DiskWait + LIST_WORDS,
+  LoadRan = LoadAt + 1,
+  /** Those of the last minute, of five and of fifteen. The low 11 bits are behind the point. */
+  LoadOne = LoadAt + 2,
+  LoadFive = LoadAt + 3,
+  LoadFifteen = LoadAt + 4,
+  WORDS = LoadAt + 5,
 }
 
 /** One process. The wake word sits on its own cache line. */
@@ -147,7 +165,7 @@ export enum P {
   Cwd = 26,
   /** Its terminal, plus one. */
   Terminal = 27,
-  /** Soft and hard limit of descriptors. Zero stands for `MAX_FDS`. */
+  /** Soft and hard limit of descriptors, with `LIMIT_IS_SET` beside them. Zero stands for `MAX_FDS`. */
   FileLimit = 28,
   FileLimitHard = 29,
   /** For whom it opens, looks up and makes files. */
@@ -233,16 +251,40 @@ export enum P {
   /** When it rings, on the clock that all Workers share, and how long after that it rings again, or 0. Both are doubles. */
   AlarmAt = 70,
   AlarmEvery = 72,
+  /** When its `read` on a terminal gives up, two words: a moment on the clock of `kernel/clock.ts`, or 0. */
+  TtyUntil = 74,
+  /** How far its `read` or `write` on a terminal has come, or 0 for none, see `TtyCall` in `terminals/kernel/tty.ts`. */
+  TtyCall = 76,
+  /** An open file, as a row number plus one, that no descriptor of this process has any more and that is still to be closed, see `put_descriptor` in `ends.rs`. */
+  Closing = 77,
+  /** The wake word with which it went to sleep, see `asleepAt`, or 0 while it runs or waits for its turn. Only `/proc` asks. */
+  Asleep = 78,
+  /** The signal that a thread has taken for its process until the handler begins, or 0. When it leaves before, the next program gets it. */
+  Taken = 80,
+  /** Which of its limits the process has set, a bit each. The others are as every process begins with them. */
+  Limits = 81,
+  /** How long the thread had run that called `exec`, until its program goes on as the first thread. */
+  ExecCpu = 82,
+  /** What the words of the four times above have no room for, a byte each in the order of `LongTime`, see `long-times.ts`. */
+  LongTimes = 85,
   /** For a thread that is about to start: which contents of the file `Program` its process runs, as their `Time.CONTENTS`, in two words. */
   Version = 86,
+  /** For a process: how often it was stopped. Both cores count that, but only calls of the core in Rust look at it, see `CombinedCalls.stops`. */
+  Stops = 89,
   /**
-   * Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's
-   * cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between `Version` and
-   * this is room for more fields.
+   * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
+   * processor's cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between
+   * `Stops` and this is room for more fields. Word 88 is reserved for a thread that has a memory of its own, not that of its process.
    */
   Fds = 96,
-  WORDS = Fds + MAX_FDS,
+  /** Soft and hard, 64 bits each, for what `Limits` has a bit of. Of the others they mean nothing. That of descriptors is above. */
+  LimitPairs = Fds + MAX_FDS,
+  WORDS = LimitPairs + LIMITS * LIMIT_WORDS,
 }
+/** What `P.Asleep` says when it went to sleep at this wake word. Whoever wakes it changes that word, and then this is wrong. */
+export const asleepAt = (wake: number): number => (wake << 1) | 1
+/** What a process may not give to new files, until it says otherwise. */
+export const FIRST_UMASK = 0o22
 /** The number of a process's first thread. */
 export const MAIN_THREAD = 1
 /** In `P.Kill`, above all signals: the thread has to go, because its process ends or runs another program. */
@@ -449,7 +491,7 @@ export const COMMAND_BASE = Math.ceil((KNOWN_BASE + MAX_WORKERS * KNOWN_WORDS) /
 export const COMMAND_WORDS = 64
 /** Tables of modules beside the kernel, and room for those of features to come, see `kernel/core/regions.ts`. */
 export const MODULE_BASE = COMMAND_BASE + MOST_PROCS * COMMAND_WORDS
-export const MODULE_WORDS = 50 << 12
+export const MODULE_WORDS = 52 << 12
 /** On a cache line of its own, as each row is. */
 export const PROC_BASE = Math.ceil((MODULE_BASE + MODULE_WORDS) / 16) * 16
 /** The small rings of all pipes, in bytes. The system gives memory to those that were ever used. */
@@ -513,6 +555,7 @@ export enum Errno {
 export enum Signal {
   HUP = 1,
   INT = 2,
+  QUIT = 3,
   ILL = 4,
   TRAP = 5,
   BUS = 7,

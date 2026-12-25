@@ -9,8 +9,8 @@ const MAX_DEFAULT_PARALLEL = 12
  * How long one test of the full suite may run before it counts as hung. Bun's default of 5 s also
  * stops healthy tests: many files share each core, so a busy host can slow one test several times.
  */
-const TEST_HANG_CAP_MS = 30_000
-/** `bun run test` and CI's `tooling/test-stall/reporter.ts` both pass this. */
+export const TEST_HANG_CAP_MS = 30_000
+/** `bun run test` and CI's `tooling/test-stall/reporter.ts` both pass this. For files that are run by hand see `hang-cap.ts`. */
 export const TEST_HANG_CAP_FLAG = `--timeout=${TEST_HANG_CAP_MS}`
 
 /**

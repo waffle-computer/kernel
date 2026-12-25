@@ -23,9 +23,14 @@ const SLOW_MS = 700
 const LIMIT_MS = 1_400
 /** After a refusal the kernel waits a second before it asks the disk again. An end that only waited for that would find nothing saved. */
 const SHORT_MS = 500
+/** Such an end tries again until its limit is over, so that one is short. */
+const NEVER_SAVED: RuntimeOptions = {
+  workers: { disk: fullDisk },
+  filesystem: { shutdownTimeoutMs: SHORT_MS },
+}
 /** Time for something that should not happen. */
 const SETTLE_MS = 100
-export const saved = (name: string, script: string): Promise<string> =>
+const saved = (name: string, script: string): Promise<string> =>
   withRuntime(inVolume(name), (runtime) => sh(runtime, script))
 
 /** Each case has a volume of its own, or it could find the file of another one. */
@@ -89,6 +94,29 @@ export const endCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a save that fails once at the end is tried again",
+    right: ["ENOSPC", true, undefined, `${MARK}\n`, {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const room = noRoom()
+      const said: unknown[] = []
+      const left = await leftBy(async () => {
+        const options = { workers: { disk: () => fullForNow(room) } }
+        const runtime = createRuntime(inVolume("save-again", options))
+        await sh(runtime, "sync")
+        await runtime.filesystem.writeFile(NEW, encoder.encode(`${MARK}\n`))
+        // The next try by itself is a second away now, so the end has the one that is refused.
+        said.push(await codeOf(runtime.filesystem.sync()))
+        Atomics.store(room, 0, Room.AFTER_ONE_MORE)
+        const ended = await codeOf(runtime.dispose())
+        // Without that refusal this case would show nothing.
+        said.push(Atomics.load(room, 0) === Room.FREE, ended)
+        said.push(await saved("save-again", `cat ${NEW}`))
+      })
+      return said.concat(left)
+    },
+  },
+  {
     name: "a disk that needs longer than the limit in all, but not for one call, saves everything",
     right: [true, undefined, `${FILES}\n`, {}],
     async got(place) {
@@ -118,7 +146,7 @@ export const endCases: readonly PageCase[] = [
       await place.runtime.dispose()
       const said: unknown[] = []
       const left = await leftBy(async () => {
-        const runtime = createRuntime(inVolume("save-never", { workers: { disk: fullDisk } }))
+        const runtime = createRuntime(inVolume("save-never", NEVER_SAVED))
         await sh(runtime, "echo first >/work/first; sync")
         await runtime.filesystem.writeFile(NEW, encoder.encode(MARK))
         const ending = runtime.dispose()
@@ -127,6 +155,21 @@ export const endCases: readonly PageCase[] = [
         said.push(await saved("save-never", "cat /work/first"))
       })
       return said.concat(left)
+    },
+  },
+  {
+    name: "an end that couldn't save names the volume",
+    right: ["OWNER_LOST", true],
+    async got(place) {
+      await place.runtime.dispose()
+      const runtime = createRuntime(inVolume("save-named", NEVER_SAVED))
+      await sh(runtime, "sync")
+      await runtime.filesystem.writeFile(NEW, encoder.encode(MARK))
+      const failure = await runtime.dispose().then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      return [await codeOf(Promise.reject(failure)), String(failure).includes("save-named")]
     },
   },
   {

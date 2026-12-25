@@ -15,12 +15,57 @@ global_asm!(
     ".functype stat (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32, i64, i64, i64, i64, i64, i64, i64)",
     ".import_module stat, kernel",
     ".import_name stat, stat",
+    ".functype fstat (i32, i32) -> (i32, i64, i64, i64, i64, i64, i64, i64)",
+    ".import_module fstat, kernel",
+    ".import_name fstat, fstat",
     ".functype open (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module open, kernel",
     ".import_name open, open",
-    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
+    ".functype watch_file (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module watch_file, kernel",
+    ".import_name watch_file, watch_file",
+    ".functype mknod (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module mknod, kernel",
+    ".import_name mknod, mknod",
+    ".functype chdir (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module chdir, kernel",
+    ".import_name chdir, chdir",
+    ".functype remove (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module remove, kernel",
+    ".import_name remove, remove",
+    ".functype chmod (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module chmod, kernel",
+    ".import_name chmod, chmod",
+    ".functype access (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module access, kernel",
+    ".import_name access, access",
+    ".functype readlink (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module readlink, kernel",
+    ".import_name readlink, readlink",
+    ".functype truncate_at (i32, i32, i64, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module truncate_at, kernel",
+    ".import_name truncate_at, truncate_at",
+    ".functype set_times_at (i32, i32, i32, i32, v128, v128, v128, v128, i32, i64, i64) -> (i32)",
+    ".import_module set_times_at, kernel",
+    ".import_name set_times_at, set_times_at",
+    ".functype rename (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
+    ".import_module rename, kernel",
+    ".import_name rename, rename",
+    ".functype link (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
+    ".import_module link, kernel",
+    ".import_name link, link",
+    ".functype symlink (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
+    ".import_module symlink, kernel",
+    ".import_name symlink, symlink",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i64)",
     ".import_module wait, kernel",
     ".import_name wait, wait",
+    ".functype take_signal (i32, i32, i32) -> (i32, i32, i32, i32)",
+    ".import_module take_signal, kernel",
+    ".import_name take_signal, take_signal",
+    ".functype prlimit (i32, i32, i32, i32, i64, i64) -> (i32, i64, i64)",
+    ".import_module prlimit, kernel",
+    ".import_name prlimit, prlimit",
     // 64 bytes from the stage into the program's memory. Rust's inline assembly has no operands of this size.
     ".globl take_whole",
     ".type take_whole, @function",
@@ -95,6 +140,15 @@ pub struct Found {
     pub modified: u64,
     pub changed: u64,
 }
+/// The results of `stat` and `fstat`, from the operand stack.
+macro_rules! take_found {
+    () => {
+        concat!(
+            "local.set {changed}\nlocal.set {modified}\nlocal.set {accessed}\nlocal.set {size}\n",
+            "local.set {links}\nlocal.set {owner}\nlocal.set {ids}\nlocal.set {answer}",
+        )
+    };
+}
 /// The fields mean nothing when the answer is an error.
 #[inline(always)]
 pub fn stat(directory: i32, follow: i32, path: Path) -> (Answer, Found) {
@@ -113,14 +167,7 @@ pub fn stat(directory: i32, follow: i32, path: Path) -> (Answer, Found) {
             "local.get {path}", "v128.load 32:p2align=0",
             "local.get {path}", "v128.load 48:p2align=0",
             "call stat",
-            "local.set {changed}",
-            "local.set {modified}",
-            "local.set {accessed}",
-            "local.set {size}",
-            "local.set {links}",
-            "local.set {owner}",
-            "local.set {ids}",
-            "local.set {answer}",
+            take_found!(),
             caller = in(local) caller(), directory = in(local) directory, follow = in(local) follow,
             bytes = in(local) path.bytes(), path = in(local) path.start(),
             answer = out(local) answer, ids = out(local) ids, owner = out(local) owner, links = out(local) links,
@@ -140,6 +187,36 @@ pub fn stat(directory: i32, follow: i32, path: Path) -> (Answer, Found) {
             changed,
         },
     )
+}
+/// The same for an open file.
+#[inline(always)]
+pub fn fstat(fd: i32) -> (Answer, Found) {
+    let (answer, ids, owner, links): (i32, u64, u64, u64);
+    let (size, accessed, modified, changed): (u64, u64, u64, u64);
+    // SAFETY: the call takes numbers and has the type that is declared above. This takes all of its results from the operand
+    // stack.
+    unsafe {
+        asm!(
+            "local.get {caller}",
+            "local.get {fd}",
+            "call fstat",
+            take_found!(),
+            caller = in(local) caller(), fd = in(local) fd,
+            answer = out(local) answer, ids = out(local) ids, owner = out(local) owner, links = out(local) links,
+            size = out(local) size, accessed = out(local) accessed, modified = out(local) modified, changed = out(local) changed,
+            options(nostack),
+        )
+    };
+    let found = Found {
+        ids,
+        owner,
+        links,
+        size,
+        accessed,
+        modified,
+        changed,
+    };
+    (Answer::from_number(answer), found)
 }
 /// `how` as the kernel's `open` has it.
 #[inline(always)]
@@ -167,20 +244,195 @@ pub fn open(directory: i32, flags: i32, how: i32, mode: i32, path: Path) -> Answ
     };
     Answer::from_number(answer)
 }
-/// The number of a child, or 0, and its status. `how` as the kernel's `wait` has it.
+/// The 64 bytes at the start of a `Path`, onto the operand stack.
+macro_rules! head_of {
+    ($path:literal) => {
+        concat!(
+            "local.get {",
+            $path,
+            "}\nv128.load 0:p2align=0\n",
+            "local.get {",
+            $path,
+            "}\nv128.load 16:p2align=0\n",
+            "local.get {",
+            $path,
+            "}\nv128.load 32:p2align=0\n",
+            "local.get {",
+            $path,
+            "}\nv128.load 48:p2align=0",
+        )
+    };
+}
+/// Calls with one path that take a number besides.
+macro_rules! with_path {
+    ($(#[$doc:meta] $name:ident;)+) => {$(
+        #[$doc]
+        #[inline(always)]
+        pub fn $name(directory: i32, number: i32, path: Path) -> Answer {
+            let answer: i32;
+            // SAFETY: as in `stat`.
+            unsafe {
+                asm!(
+                    "local.get {caller}", "local.get {directory}", "local.get {number}", "local.get {bytes}",
+                    head_of!("path"),
+                    concat!("call ", stringify!($name)),
+                    "local.set {answer}",
+                    caller = in(local) caller(), directory = in(local) directory, number = in(local) number,
+                    bytes = in(local) path.bytes(), path = in(local) path.start(), answer = out(local) answer,
+                    options(nostack),
+                )
+            };
+            Answer::from_number(answer)
+        }
+    )+};
+}
+with_path! {
+    /// The number is the mode, with `MAKE_FIFO` for a FIFO instead of a directory.
+    mknod;
+    /// The number says whether it is a directory.
+    remove;
+    /// The number is the mode.
+    chmod;
+    /// The number is as the kernel's `access` has it.
+    access;
+    /// The number means nothing.
+    readlink;
+    /// In place of the directory it takes a descriptor of `inotify`, and the number is the mask. Answers the number of the watch.
+    watch_file;
+    /// Neither number means anything.
+    chdir;
+}
 #[inline(always)]
-pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32) {
-    let (answer, first, second): (i32, u32, i32);
+pub fn truncate_at(directory: i32, size: i64, path: Path) -> Answer {
+    let answer: i32;
+    // SAFETY: as in `stat`.
+    unsafe {
+        asm!(
+            "local.get {caller}", "local.get {directory}", "local.get {size}", "local.get {bytes}",
+            head_of!("path"),
+            "call truncate_at",
+            "local.set {answer}",
+            caller = in(local) caller(), directory = in(local) directory, size = in(local) size,
+            bytes = in(local) path.bytes(), path = in(local) path.start(), answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    Answer::from_number(answer)
+}
+/// `which` has bits of `layout::set_time`.
+#[inline(always)]
+pub fn set_times_at(
+    directory: i32,
+    follow: i32,
+    path: Path,
+    which: i32,
+    accessed: i64,
+    modified: i64,
+) -> Answer {
+    let answer: i32;
+    // SAFETY: as in `stat`.
+    unsafe {
+        asm!(
+            "local.get {caller}", "local.get {directory}", "local.get {follow}", "local.get {bytes}",
+            head_of!("path"),
+            "local.get {which}", "local.get {accessed}", "local.get {modified}",
+            "call set_times_at",
+            "local.set {answer}",
+            caller = in(local) caller(), directory = in(local) directory, follow = in(local) follow,
+            bytes = in(local) path.bytes(), path = in(local) path.start(), which = in(local) which,
+            accessed = in(local) accessed, modified = in(local) modified, answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    Answer::from_number(answer)
+}
+/// Calls with two paths, each with the directory where it starts.
+macro_rules! with_two_paths {
+    ($($name:ident($($how:ident)?))+) => {$(
+        #[inline(always)]
+        pub fn $name($($how: i32,)? from: i32, path: Path, to: i32, other: Path) -> Answer {
+            let answer: i32;
+            // SAFETY: as in `stat`, for both of them.
+            unsafe {
+                asm!(
+                    "local.get {caller}",
+                    $(concat!("local.get {", stringify!($how), "}"),)?
+                    "local.get {from}", "local.get {bytes}", "local.get {to}", "local.get {other_bytes}",
+                    head_of!("path"),
+                    head_of!("other"),
+                    concat!("call ", stringify!($name)),
+                    "local.set {answer}",
+                    caller = in(local) caller(), $($how = in(local) $how,)? from = in(local) from, bytes = in(local) path.bytes(),
+                    to = in(local) to, other_bytes = in(local) other.bytes(),
+                    path = in(local) path.start(), other = in(local) other.start(), answer = out(local) answer,
+                    options(nostack),
+                )
+            };
+            Answer::from_number(answer)
+        }
+    )+};
+}
+with_two_paths! { rename() link(follow) symlink() }
+/// The number of a child, or 0, its status, and how long it has run in hundredths of a millisecond. `how` as the kernel's `wait` has
+/// it.
+#[inline(always)]
+pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32, u64) {
+    let (answer, pid, status, time): (i32, u32, i32, u64);
     // SAFETY: the call takes numbers and has the type that is declared above. This takes its results from the operand stack.
     unsafe {
         asm!(
             "local.get {caller}", "local.get {kind}", "local.get {id}", "local.get {how}",
             "call wait",
-            "local.set {second}", "local.set {first}", "local.set {answer}",
+            "local.set {time}", "local.set {status}", "local.set {pid}", "local.set {answer}",
             caller = in(local) caller(), kind = in(local) kind, id = in(local) id, how = in(local) how,
-            second = out(local) second, first = out(local) first, answer = out(local) answer,
+            time = out(local) time, status = out(local) status, pid = out(local) pid, answer = out(local) answer,
             options(nostack),
         )
     };
-    (Reply::with(Answer::from_number(answer), first), second)
+    (Reply::with(Answer::from_number(answer), pid), status, time)
+}
+/// What the limit was, the soft one and the hard one. They mean nothing when the answer is an error. `to` is what it becomes, if it
+/// is to change.
+#[inline(always)]
+pub fn prlimit(pid: i32, resource: i32, to: Option<(u64, u64)>) -> (Answer, u64, u64) {
+    let (soft, hard) = to.unwrap_or((0, 0));
+    let changes = i32::from(to.is_some());
+    let answer: i32;
+    let (was_soft, was_hard): (u64, u64);
+    // SAFETY: the call takes numbers and has the type that is declared above. This takes its results from the operand stack.
+    unsafe {
+        asm!(
+            "local.get {caller}", "local.get {pid}", "local.get {resource}", "local.get {changes}",
+            "local.get {soft}", "local.get {hard}",
+            "call prlimit",
+            "local.set {was_hard}", "local.set {was_soft}", "local.set {answer}",
+            caller = in(local) caller(), pid = in(local) pid, resource = in(local) resource, changes = in(local) changes,
+            soft = in(local) soft, hard = in(local) hard,
+            was_hard = out(local) was_hard, was_soft = out(local) was_soft, answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    (Answer::from_number(answer), was_soft, was_hard)
+}
+/// A signal as `claim_signal` tells it, then the process that sent it, or 0, and what became of that child. `how` is in the bits
+/// of `layout::step`.
+#[inline(always)]
+pub fn take_signal(signals: u32, how: u32) -> (Reply, u32, i32) {
+    let (answer, claimed, sender, status): (i32, u32, u32, i32);
+    // SAFETY: the call takes numbers and has the type that is declared above. This takes its results from the operand stack.
+    unsafe {
+        asm!(
+            "local.get {caller}", "local.get {signals}", "local.get {how}",
+            "call take_signal",
+            "local.set {status}", "local.set {sender}", "local.set {claimed}", "local.set {answer}",
+            caller = in(local) caller(), signals = in(local) signals, how = in(local) how,
+            status = out(local) status, sender = out(local) sender, claimed = out(local) claimed, answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    (
+        Reply::with(Answer::from_number(answer), claimed),
+        sender,
+        status,
+    )
 }
