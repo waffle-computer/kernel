@@ -1090,9 +1090,10 @@ export abstract class Host implements Lifecycle {
     this.files.questions.forget(p.slot)
     p.argv = request.argv
     p.environ = request.environ
-    this.kernel.prepareExec(p.slot)
     const path = this.absolute(p, request.executable)
+    // The path can lead through a descriptor that closes with this program.
     this.kernel.runs(p.slot, { path, args: request.argv.bytes, name })
+    this.kernel.prepareExec(p.slot)
     p.entry = undefined
     p.threaded = false
     // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
