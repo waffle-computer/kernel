@@ -70,6 +70,8 @@ export interface Timing {
 
 /** Ends an actor's code at the access that it was about to make. Nothing that it still runs reaches shared memory. */
 export class Over extends Error {}
+/** What an access throws where the actor's code is cut off. */
+export class CutOff extends Error {}
 
 export class Baton {
   readonly c: Int32Array
@@ -120,6 +122,17 @@ export class Baton {
     return this.c[ACTORS_AT + actor * A.WORDS + A.STATUS]!
   }
 
+  /** The access before which this actor's code is cut off. */
+  private cutAt = Infinity
+  /** After so many more. */
+  cutOff(steps: number): void {
+    this.cutAt = this.steps + steps
+  }
+  private cut(): never {
+    this.cutAt = Infinity
+    this.note(this.me, Happened.CUT_OFF)
+    throw new CutOff("cut off")
+  }
   /** Set by code that has looked at something and acts on it with its next access. */
   isAtRisk = false
   /** Before an access. Somebody else may go on first, and this actor may die here. `isTold` when the access tells others something. */
@@ -129,6 +142,7 @@ export class Baton {
     t[T.CLOCK]! += this.stepMs
     if (c[C.DYING]! > 0) this.endSleepers()
     if (step >= c[row + A.DIES_AT]!) this.die()
+    if (step > this.cutAt) this.cut()
     const pause = this.pauses.get(step) ?? this.aside(isTold)
     this.isAtRisk = false
     if (pause !== undefined) return this.stopFor(pause, step)
@@ -174,6 +188,10 @@ export class Baton {
     t[T.DEADLINE + me] = this.clock + ms
     this.giveTo(this.successor(step), step)
     t[T.DEADLINE + me] = Infinity
+  }
+  /** Whether this actor ends at its next access. */
+  get isLast(): boolean {
+    return this.steps + 1 >= this.c[this.row + A.DIES_AT]!
   }
   private count(): number {
     const { c, row } = this
@@ -521,11 +539,18 @@ export class Baton {
     this.leave(why)
     this.give(next)
   }
+  /** An error that nobody handles. The run fails with it, also when this actor ends before its event loop comes to it. */
+  report(error: unknown): void {
+    const { c } = this
+    if (c[C.REPORTED] !== 0) return
+    c[C.REPORTED] = 1
+    const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    writeText(c, C.MESSAGE, this.memory.message, text)
+  }
   /** The run is over for everybody. */
-  finish(how: End, message = ""): never {
+  finish(how: End): never {
     const { c, me } = this
-    c[C.END] = how
-    writeText(c, C.MESSAGE, this.memory.message, message)
+    c[C.END] = c[C.REPORTED] === 0 ? how : End.THREW
     const over = this.leave("the run is over")
     for (let actor = 0; actor < this.actors; actor++) if (actor !== me) this.give(actor)
     throw over
