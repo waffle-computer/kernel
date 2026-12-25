@@ -15,6 +15,7 @@ import {
   Master,
   Oflag,
   P,
+  PTY_MAJOR,
   PtyFlag,
   Signal,
   T,
@@ -23,7 +24,6 @@ import {
   TermiosWord,
   THREAD_OVER,
 } from "../core.ts"
-import { PTY_MAJOR } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { terminalsOf } from "../core/with-terminals.ts"
 import { GONE } from "../world.ts"
 import { as, type Cases, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
