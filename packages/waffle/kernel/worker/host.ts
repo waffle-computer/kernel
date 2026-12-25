@@ -20,7 +20,6 @@ import {
   type CoreModules,
   RustCore,
   type Files,
-  Condemned,
   Errno,
   type JobRequest,
   type Kernel,
@@ -690,8 +689,12 @@ export abstract class Host implements Lifecycle {
   /**
    * Whatever cut a program off, such as a full stack, may have done so in the middle of a call. Then others wait for its lock,
    * and what it has noted here would count for the next call of somebody else.
+   *
+   * A Worker that was told to stop does nothing of that and nothing more, for its lock can be somebody else's already. It asks
+   * by itself, because what comes out of a program doesn't say so: a call that hears of it ends the program with a trap.
    */
   private abandonCall(): void {
+    this.kernel.heed()
     this.files.waiter = Waiter.NOBODY
     this.calls.halfOpen = 0
     this.core?.abandon()
@@ -1015,7 +1018,6 @@ export abstract class Host implements Lifecycle {
       try {
         return this.resume(image, lender)
       } catch (error) {
-        if (error instanceof Condemned) throw error
         this.outcome(image, error)
         clearSeat(image.place.seat)
         lender.proc.image = undefined
@@ -1420,7 +1422,6 @@ export abstract class Host implements Lifecycle {
     try {
       return this.start(task, job)
     } catch (error) {
-      if (error instanceof Condemned) throw error
       return this.failed(task, error)
     }
   }
