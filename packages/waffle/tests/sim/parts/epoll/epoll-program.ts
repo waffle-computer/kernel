@@ -56,7 +56,7 @@ const MOST = 8
 const LONG_MS = 1000
 
 const NONBLOCK = 4
-/** As `fcntl` does it. */
+/** As `fcntl` does it. The core in Rust asks the open file whether a read may wait. */
 function neverWaitFor(kernel: Kernel, fd: number): void {
   const { FILE_BASE, F } = KernelRows
   const word = FILE_BASE + kernel.file(PARENT_SLOT, fd) * F.WORDS + F.Flags
