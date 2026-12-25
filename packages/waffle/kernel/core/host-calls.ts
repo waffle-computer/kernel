@@ -161,6 +161,7 @@ export interface KernelExports {
   pass_memory(caller: number, to: number): number
   create_host(caller: number, uid: number, gid: number, now: number): number
   wait_into(caller: number, which: number, id: number, how: number): number
+  kill(caller: number, pid: number, signal: number): number
   thread_kill(caller: number, thread: number, signal: number): number
   leave_wait(caller: number): number
   wake_again(caller: number): number
@@ -711,6 +712,10 @@ export abstract class HostCalls {
 
   // Signals
 
+  /** The process of `slot` sends it, see `Calls.kill`. `undefined` when TypeScript has to do it. */
+  kill(slot: number, pid: number, signal: number): number | undefined {
+    return this.call("kill", this.caller(slot), pid, signal)
+  }
   /** To one thread of the process of `slot`. */
   tell(slot: number, thread: number, signal: number): number {
     return this.ask("thread_kill", this.caller(slot), thread, signal)

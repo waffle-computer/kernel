@@ -4,8 +4,10 @@ use super::telling::{Called, is_path, length_of, put_path};
 use crate::calls::Caller;
 use crate::held::{Step, opened};
 use crate::pipes::{free_block, has_spare_block};
-use crate::waits::{wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, InotifyState, notice, notice_block, notices, watch_bit};
+use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
+use abi::layout::{
+    Errno, FileKind, InotifyState, feature, notice, notice_block, notices, watch_bit,
+};
 use abi::{Refusal, Stop};
 use ground::bytes::Bytes;
 use ground::ids::{BlockId, FileWatchId, InotifyId, Node};
@@ -24,6 +26,18 @@ const NOBODY: i32 = -1;
 
 // Leaving a record
 
+/// What a change may write down after the last record: each reader can still lose something, and hear nothing of its watch on a file
+/// that is gone, which leaves two lists and frees its row. The first number is for the last record itself, and the end of its watch.
+/// What else the same change writes down isn't counted: open files that are renamed, pages of a removed file, sleepers on an `inotify`.
+/// Each of these fits beside it. Thousands of such files with hundreds of threads in one change don't, and trap.
+const MOST_AFTER: i32 = 64 + feature::MAX_INOTIFY * (1 + 7);
+/// Whether so many have heard of this change that whoever comes now loses it. There is no end to how many can watch a file and all
+/// that is above it, but there is to what one change can write down.
+#[inline(always)]
+pub fn is_full(me: Locked) -> bool {
+    const { assert!(MOST_AFTER < MOST_BESIDE_WAKES) };
+    me.written() >= (MOST_BESIDE_WAKES - MOST_AFTER) as u32
+}
 /// Leaves a record for the owner of a watch. `called` is what the change is about, somewhere below the directory that is watched,
 /// and the record says how it is called from there. Without one it is about the watched file itself.
 #[inline(never)]
@@ -35,6 +49,9 @@ pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, called: Option
     let row = inotify.row();
     if row.has_lost().get() {
         return;
+    }
+    if is_full(me) {
+        return lose(me, inotify);
     }
     // Only what is in the store is told of what changes below it.
     let called = match watch.node().get() {

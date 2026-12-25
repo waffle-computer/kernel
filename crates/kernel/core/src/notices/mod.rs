@@ -46,13 +46,15 @@ pub fn make(me: Locked) -> Result<InotifyId, Errno> {
     me.set(new.id().row().state(), InotifyState::Descriptor);
     Ok(new.id())
 }
-/// Before it closes it watches nothing any more. Each watch goes in a step of its own.
+/// Before it closes it watches nothing any more. Each watch goes in steps of its own.
 #[inline(never)]
 pub fn empty(me: Locked, inotify: InotifyId) {
     let row = inotify.row();
     while let Some(watch) = row.watches().get() {
+        if let Some(node) = watch.row().node().get() {
+            leave_files_near(me, inotify, node);
+        }
         me.set(row.watches(), watch.row().next().get());
-        leave_file(me, watch);
         free_row(me, watch);
         if row.watches().is(None) && !head().watched().is(0) {
             sum_up(me);
@@ -176,6 +178,24 @@ fn leave_file(me: Locked, watch: FileWatchId) {
     take_out(me, watches_near(node), watch, FileWatch::next_here);
     if follow(watches_near(node).get(), node).is_none() {
         keep_row(me, node, false);
+    }
+}
+/// Takes all watches of this one from a list at once, because there can be thousands on it, and each would have to be looked for.
+#[inline(always)]
+fn leave_files_near(me: Locked, inotify: InotifyId, node: Node) {
+    let mut link = watches_near(node);
+    while let Some(watch) = link.get() {
+        let row = watch.row();
+        let Some(node) = row.node().get().filter(|_| row.owner().is(Some(inotify))) else {
+            link = row.next_here();
+            continue;
+        };
+        me.set(link, row.next_here().get());
+        me.set(row.node(), None);
+        if follow(watches_near(node).get(), node).is_none() {
+            keep_row(me, node, false);
+        }
+        me.savepoint();
     }
 }
 type Link = Word<OrZero<FileWatchId>>;

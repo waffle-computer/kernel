@@ -1,9 +1,9 @@
-//! `timerfd`. Nobody watches the clock for a timer. Whoever comes by counts how often its time has come since
-//! the last look, and whoever waits looks again when it is due.
+//! `timerfd`. Nobody watches the clock for a timer. Whoever waits for it looks again when it is due, and the first who comes by then
+//! tells the others. How often its time has come is counted when somebody reads it.
 use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
 use crate::ready::{Now, Unsaid, is_ready_at};
-use crate::waits::{look_again_at, wait_if_it_may, wake_waiters};
+use crate::waits::{look_again, look_again_at, wait_if_it_may, wake_waiters};
 use abi::layout::{Clock, Errno, FileKind, TimerClockName, timer_flag};
 use abi::times::{Milliseconds, Moment};
 use abi::{Answer, Numbered, Refusal, Stop};
@@ -12,7 +12,7 @@ use ground::host;
 use ground::ids::TimerId;
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
-use ground::tables::events::Timer;
+use ground::tables::events::{Ticks, Timer};
 
 /// How often its time has come is a number of 64 bits.
 const COUNT_BYTES: u32 = 8;
@@ -51,6 +51,10 @@ pub fn clock_of(name: i32) -> Result<Clock, Errno> {
 pub extern "C" fn set_timer(caller: u32, fd: i32, flags: i32, first: f64, period: f64) -> Answer {
     const KNOWN: i32 = timer_flag::ABSTIME | timer_flag::CANCEL_ON_SET;
     let (me, outside) = begin(caller);
+    // As on Linux, before anybody looks for the timer.
+    if flags & !KNOWN != 0 || first < 0.0 || period < 0.0 {
+        return Refusal::from(Errno::EINVAL).into();
+    }
     let is_moment = flags & timer_flag::ABSTIME != 0;
     // Only whoever has the lock can look which clock the timer has, and nobody can ask for a time then.
     let on_wall = if is_moment {
@@ -59,9 +63,6 @@ pub extern "C" fn set_timer(caller: u32, fd: i32, flags: i32, first: f64, period
         Moment(first)
     };
     with_moment(outside, me, fd, |locked, timer, now| {
-        if flags & !KNOWN != 0 || first < 0.0 || period < 0.0 {
-            return Err(Errno::EINVAL);
-        }
         tell(locked, me, timer, now);
         let due = if !is_moment {
             now.after(Milliseconds(first))
@@ -72,9 +73,8 @@ pub extern "C" fn set_timer(caller: u32, fd: i32, flags: i32, first: f64, period
         };
         locked.set(timer.due(), (first > 0.0).then_some(due));
         locked.set(timer.period(), Milliseconds(period));
-        locked.set(timer.ticks(), 0);
-        // Whoever sleeps until the old moment has to look at the new one.
-        wake_waiters(locked, timer.wait());
+        locked.set(timer.ticks(), Ticks::NONE);
+        look_again(locked, timer.wait());
         Ok(())
     })
     .into()
@@ -128,7 +128,7 @@ fn timer_of(me: Caller, fd: i32) -> Result<&'static Timer, Errno> {
 #[inline(always)]
 fn tell(locked: Locked, me: Caller, timer: &Timer, now: Moment) {
     const LEAST: Milliseconds = Milliseconds(1e-6);
-    catch_up(locked, timer, now);
+    count_up(locked, timer, now);
     let left = match timer.due().get() {
         None => Milliseconds(0.0),
         Some(due) if due <= now.after(LEAST) => LEAST,
@@ -163,50 +163,74 @@ pub fn read(
             return Err(Errno::EINVAL.into());
         }
         let timer = row.timer().get().row();
-        catch_up(locked, timer, now);
-        let ticks = timer.ticks().get();
-        if ticks <= 0 {
+        let count = count_up(locked, timer, now);
+        if count == 0 {
             let seen = wait_if_it_may(locked, me, file, timer.wait())?;
             return Err(look_again_at(me, seen, timer.due().get()));
         }
-        me.area().staged(0).put_long(0, ticks as u64);
-        locked.set(timer.ticks(), 0);
+        me.area().staged(0).put_long(0, count);
+        locked.set(timer.ticks(), Ticks::NONE);
         Ok(COUNT_BYTES)
     });
     Packed::new(answer)
 }
-/// Whether there is something to read. When there isn't, whoever asks hears when the next time comes.
+/// Whether there is something to read. The first who sees that its time has come tells the others. As on Linux, they hear nothing of
+/// the times after it, until somebody has read the timer or asked what it is set to.
 #[inline(always)]
 pub fn is_due(me: Locked, timer: &Timer, now: Now) -> Result<bool, Unsaid> {
-    // One that is off or was due already is the same at any time.
-    if timer.due().get().is_some() {
-        catch_up(me, timer, now.moment()?);
+    let ticks = timer.ticks().get();
+    if ticks.is_told() {
+        return Ok(true);
     }
-    let is_due = timer.ticks().get() > 0;
-    if !is_due {
-        is_ready_at(me, timer.due().get());
+    let due = timer.due().get();
+    if let Some(due) = due
+        && due <= now.moment()?
+    {
+        me.set(timer.ticks(), ticks.told());
+        wake_waiters(me, timer.wait());
+        return Ok(true);
     }
-    Ok(is_due)
+    // Also when there is something to read, because some want to hear only of what comes next.
+    is_ready_at(me, due);
+    Ok(ticks.count() > 0)
 }
-/// Counts the times that have come. The first who comes by does it, and tells the others.
+/// Counts the times that have come by now, and answers how many nobody has read yet. Whoever waits hears of the next one again.
 #[inline(always)]
-fn catch_up(me: Locked, timer: &Timer, now: Moment) {
-    let Some(due) = timer.due().get().filter(|due| *due <= now) else {
-        return;
+fn count_up(me: Locked, timer: &Timer, now: Moment) -> u64 {
+    let ticks = timer.ticks().get();
+    let before = ticks.count();
+    let due = timer.due().get();
+    // The clock of whoever has told the others may be a little ahead of this one.
+    let is_known = ticks.is_told() && before == 0;
+    let (times, next) = match due.filter(|&due| due <= now || is_known) {
+        Some(due) => times_since(due, timer.period().get(), now),
+        None => (0, due),
     };
-    let Milliseconds(period) = timer.period().get();
-    // This one, and after it one for each whole period until now.
-    let (times, next) = if period > 0.0 {
-        let times = 1 + (now.since(due).0 / period) as i64;
-        let all = Milliseconds(times as f64 * period);
-        (times, Some(due.after(all)))
-    } else {
-        (1, None)
-    };
-    me.set(timer.due(), next);
-    me.set(
-        timer.ticks(),
-        timer.ticks().get().wrapping_add(times as i32),
-    );
-    wake_waiters(me, timer.wait());
+    let count = before + times;
+    if times > 0 {
+        me.set(timer.due(), next);
+    }
+    if times > 0 || ticks.is_told() {
+        me.set(timer.ticks(), Ticks::of(count));
+    }
+    if ticks.is_told() && next.is_some() {
+        look_again(me, timer.wait());
+    } else if !ticks.is_told() && times > 0 {
+        wake_waiters(me, timer.wait());
+    }
+    count
+}
+/// This time, and one more for each whole period until now. And when the next one comes.
+#[inline(always)]
+fn times_since(
+    due: Moment,
+    Milliseconds(period): Milliseconds,
+    now: Moment,
+) -> (u64, Option<Moment>) {
+    if period <= 0.0 {
+        return (1, None);
+    }
+    let times = 1 + (now.since(due).0 / period) as u64;
+    let next = due.after(Milliseconds(times as f64 * period));
+    (times, Some(next))
 }

@@ -158,7 +158,7 @@ pub enum Behind {
     Watching,
     /// What `pidfd_open` makes.
     Process,
-    /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
+    /// The file is closed, or the word says nothing we know. TypeScript makes the call then.
     Elsewhere,
 }
 impl Behind {

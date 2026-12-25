@@ -1739,7 +1739,8 @@ export class Kernel {
 
   /** `from` is the process that asks. Without one it is the system. */
   kill(pid: number, signal: number, from = NONE): number {
-    return this.change(this, this.sendToPid, pid, signal, from)
+    const sent = from === NONE ? undefined : this.core?.kill(from, pid, signal)
+    return sent ?? this.change(this, this.sendToPid, pid, signal, from)
   }
   private sendToPid(pid: number, signal: number, from: number): number {
     const slot = this.find(pid)

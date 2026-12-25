@@ -490,8 +490,18 @@ interface Table {
   /** Fields that hold a time of day, or a note that says nothing about the system. */
   readonly times?: readonly number[]
 }
-/** Rows of what programs wait for like files. The first word of each is 0 when it is free. */
-const FEATURES = [
+interface Feature extends Pick<Table, "name" | "words" | "isUnused"> {
+  readonly first: number
+  readonly count: number
+  /** The field that is 0 in a free row. */
+  readonly state: number
+}
+/** Who stands beside a watch among those with something to tell means nothing while it isn't one of them. */
+const isNeighbourOfNone = (table: Int32Array, row: number, field: number): boolean =>
+  (field === features.Watch.NextReady || field === features.Watch.PreviousReady) &&
+  table[row + features.Watch.IsReady] === 0
+/** Rows of what programs wait for like files. */
+const FEATURES: readonly Feature[] = [
   {
     name: "eventfd",
     first: features.EVENT_BASE,
@@ -526,6 +536,7 @@ const FEATURES = [
     words: features.Watch.WORDS,
     count: features.MAX_WATCHES,
     state: features.Watch.Epoll,
+    isUnused: isNeighbourOfNone,
   },
   {
     name: "inotify",
@@ -541,7 +552,7 @@ const FEATURES = [
     count: features.MAX_PROCESS_FILES,
     state: features.ProcessFile.Life,
   },
-] as const
+]
 /** What a new file fills in. The other fields are as they have to be in a free inode already. */
 const IDLE_INODE = [
   I.UID,
@@ -862,7 +873,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       idle: upTo(COMMAND_WORDS),
       isFree: hasNoProcess,
     },
-    ...FEATURES.map(({ name, first, words, count, state }) => ({
+    ...FEATURES.map(({ name, first, words, count, state, isUnused }) => ({
       name,
       of: "kernel" as const,
       from: first,
@@ -870,6 +881,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       words,
       idle: upTo(words),
       isFree: (table: Int32Array, row: number) => table[row + state] === 0,
+      isUnused,
     })),
     {
       name: "socket",
