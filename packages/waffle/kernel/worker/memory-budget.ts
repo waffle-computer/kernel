@@ -42,7 +42,24 @@ export class MemoryBudget {
   made(pages: number, make: () => Image): Image {
     if (!this.reserve(pages, this.mostFor(pages)))
       throw new RangeError("the programs of this page have no memory left")
+    this.countMemories(1)
     return this.counted(pages, make)
+  }
+  /**
+   * An empty memory of one page for some later program, which gets it with `madeIn`. Undefined when all programs of the page
+   * have `most` memories or more, or no room.
+   */
+  empty(maximum: number | undefined, most: number): WebAssembly.Memory | undefined {
+    if (this.memories >= most || !this.kernel.reserveMemory(1, this.mostFor(1))) return undefined
+    try {
+      const limits = maximum === undefined ? { initial: 1 } : { initial: 1, maximum }
+      const memory = new WebAssembly.Memory(limits)
+      this.countMemories(1)
+      return memory
+    } catch {
+      this.count(-1)
+      return undefined
+    }
   }
   /** The same in a `memory` that another program has left. It is counted already. */
   madeIn(memory: WebAssembly.Memory, pages: number, make: () => Image): Image {
@@ -64,9 +81,14 @@ export class MemoryBudget {
         throw new WebAssembly.CompileError(`a memory of ${has} pages that says it has ${pages}`)
       return image
     } catch (error) {
-      this.count(-pages)
+      this.gone(pages)
       throw error
     }
+  }
+  /** A memory of `pages` is gone. */
+  gone(pages: number): void {
+    this.count(-pages)
+    this.countMemories(-1)
   }
   /** Count `bytes` that are needed before a program runs. Undefined when there is no room. */
   hold(bytes: number): Held | undefined {
@@ -84,6 +106,14 @@ export class MemoryBudget {
   count(pages: number): void {
     const has = this.kernel.countMemory(pages)
     if (this.checked && has < 0) throw new Error(`the programs of a Worker have ${has} pages`)
+  }
+  /** How many memories all programs of the page have. */
+  get memories(): number {
+    return this.kernel.memoriesHeld()
+  }
+  private countMemories(change: number): void {
+    const has = this.kernel.countMemories(change)
+    if (this.checked && has < 0) throw new Error(`the programs of a Worker have ${has} memories`)
   }
   /**
    * Make a memory at least `missing` pages larger, for its program. It gets half as much again as it has grown since it

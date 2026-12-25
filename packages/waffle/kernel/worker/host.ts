@@ -160,9 +160,9 @@ export abstract class Host implements Lifecycle {
     this.core = core && coreOf(core, kernel)
     kernel.core = this.core
     this.slots = new Slots(
+      this.budget,
       options.kept,
       options.checked ? (program) => this.untouched(program) : undefined,
-      (pages) => this.budget.count(-pages),
     )
     this.shared = new SharedImages(kernel, options.mostPages ?? MOST_PAGES, (known) =>
       options.shareMemory?.(known),

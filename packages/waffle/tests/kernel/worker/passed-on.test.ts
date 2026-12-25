@@ -1,6 +1,6 @@
 /**
- * Once a Worker has seven memories, that of a program that has run only once goes to the next new program. Only when memories
- * come from outside.
+ * A Worker with nothing to do makes empty memories for the next new programs. Once the programs of a page have seven, that of
+ * one that has run only once goes to the next new one. Only when memories come from outside.
  */
 import { expect } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
@@ -9,6 +9,7 @@ import { sh } from "../../../kernel/worker/driver.ts"
 import { MEMORY } from "../../../kernel/worker/memory-budget.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
+import { Kernel } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
 import { build, call, constant } from "./module.ts"
 
@@ -41,7 +42,7 @@ testReleased("the eighth program begins in the memory of the first that has ende
   expect(host.slots.counts.dropped).toBe(0)
   expect(host.slots.counts.checked).toBeGreaterThan(0)
   host.slots.makeRoom()
-  expect(host.kernel.memoryHeld()).toBe(0)
+  expect([host.kernel.memoryHeld(), host.kernel.memoriesHeld()]).toEqual([0, 0])
   expect(host.kernel.audit()).toEqual([])
   // The Worker has none now, so the next ones make theirs.
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
@@ -96,4 +97,45 @@ testReleased("they go before the file of a program is too large to read", async 
   await host.files.put("/tmp/program", program, 0o755)
   expect(await sh(host, "exec /tmp/program")).toMatchObject({ status: 7, err: "" })
   isRight(host)
+})
+
+/** Long enough for a Worker that has nothing to do. */
+const IDLE_MS = 50
+async function afterwards({ slots, kernel }: Host): Promise<{ ahead: number; held: number }> {
+  await Bun.sleep(IDLE_MS)
+  return { ahead: slots.counts.ahead, held: kernel.memoriesHeld() }
+}
+/** As if programs of another Worker had so many memories. */
+const elsewhere = ({ kernel: { memory, at } }: Host, memories: number): void =>
+  void new Kernel(memory, at, 1).countMemories(memories)
+
+testReleased("two empty memories wait for the next new programs", async () => {
+  const host = await boot()
+  expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 2, held: 4 })
+  // `cat` and `wc` take them, and two others are made afterwards.
+  expect(await memories(host, "echo a | cat | wc -c")).toEqual({ made: 2, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 4, held: 6 })
+  // `seq` takes one, and with another one the page would have eight.
+  expect(await memories(host, "seq 1")).toEqual({ made: 1, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 5, held: 7 })
+  expect(host.kernel.memoryHeld()).toBe(host.slots.held)
+  host.slots.rest()
+  expect(await afterwards(host)).toMatchObject({ ahead: 5 })
+  host.slots.makeRoom()
+  expect([host.kernel.memoryHeld(), host.kernel.memoriesHeld()]).toEqual([0, 0])
+})
+testReleased("the memories of all Workers count", async () => {
+  const host = await boot()
+  elsewhere(host, 4)
+  expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 1, held: 7 })
+  // The first one takes the empty memory, and the second one that of `clear`.
+  expect(await memories(host, "seq 1; wc /dev/null")).toEqual({ made: 1, passedOn: 1 })
+  expect(await afterwards(host)).toEqual({ ahead: 1, held: 7 })
+})
+testReleased("there are none for programs that make their memories themselves", async () => {
+  const host = await bootReleased({ checked: true })
+  expect(await memories(host, "clear; seq 1")).toEqual({ made: 3, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 0, held: 3 })
 })

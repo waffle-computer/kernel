@@ -3,8 +3,12 @@
  * program at a time, and only the same program gets the instance again. Before that it is put back to how a new instance
  * is, when its Worker has nothing else to do or at the latest when it is taken. Another program may get its memory, see
  * `takeMemory`.
+ *
+ * WebKit takes milliseconds to make a memory, and from the fourth on it collects garbage for each. So a Worker with nothing
+ * else to do also makes a few empty ones, and the first commands that somebody types need not wait for that.
  */
 import { GLOBAL_PREFIX } from "./first-memory.ts"
+import type { MemoryBudget } from "./memory-budget.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "./program.ts"
 
 export interface SlotLimits {
@@ -16,8 +20,10 @@ export interface SlotLimits {
   /** After so long without a program that runs, a Worker keeps only so many pages, those used last. */
   readonly restMs?: number
   readonly rested?: number
-  /** While a Worker has no more memories than this, each program gets one of its own. */
+  /** While the programs of the page have fewer memories than this, each gets one of its own. */
   readonly own?: number
+  /** So many empty memories wait in a Worker for programs that are new there, as long as the page has fewer than `own`. */
+  readonly ahead?: number
 }
 /** The small programs of a script, and two or three shells. */
 const LIMITS: SlotLimits = { slots: 12, pages: 480, grown: 32 }
@@ -26,6 +32,8 @@ const REST_MS = 10_000
 const RESTED = 64
 /** WebKit has fast places for eight memories in a page, and the tables are in one of them. */
 const OWN = 7
+/** With what the shell and a command before it leave, that is enough for `echo hello | cat | wc -c`. */
+const AHEAD = 2
 
 export interface SlotCounts {
   /** New instances, runs in a kept one, and instances that were given up. */
@@ -34,6 +42,8 @@ export interface SlotCounts {
   dropped: number
   /** Memories that went to a new instance of another program. */
   passedOn: number
+  /** Empty memories that were made for later. */
+  ahead: number
   /** Comparisons with an instance that never ran, and what they found. */
   checked: number
   readonly wrong: string[]
@@ -43,6 +53,9 @@ export class Slots {
   /** The one used last is at the end. */
   private readonly idle: Image[] = []
   private pages = 0
+  /** Empty memories for later programs, and what the last new one asked of its memory. */
+  private readonly empty: WebAssembly.Memory[] = []
+  private asked: Program["outside"]
   /** Instances let go since the last collection that this Worker asked for. */
   private dead = 0
   readonly counts: SlotCounts = {
@@ -50,19 +63,20 @@ export class Slots {
     reused: 0,
     dropped: 0,
     passedOn: 0,
+    ahead: 0,
     checked: 0,
     wrong: [],
   }
   /** With `fresh`, which makes an instance that nobody runs, every kept one is compared with it. */
   constructor(
+    private readonly budget: Pick<MemoryBudget, "empty" | "gone" | "memories">,
     private readonly most = LIMITS,
     private readonly fresh?: (program: Program) => Image,
-    private readonly onDrop: (pages: number) => void = () => {},
   ) {}
 
-  /** What they have, in pages. */
+  /** What they and the empty memories have, in pages. */
   get held(): number {
-    return this.pages
+    return this.pages + this.empty.length
   }
   take(program: Program): Image | undefined {
     const at = this.idle.findLastIndex((image) => image.program === program)
@@ -75,20 +89,28 @@ export class Slots {
     return image
   }
   /**
-   * A memory for a new instance of `program`, as empty as a new one: that of a program that has run only once, and may never
-   * come back. It may be smaller. WebKit collects garbage for each new memory once its fast places are taken. A program
-   * that comes back keeps its instance from then on, so it gets a memory of its own, and none that a third one has to miss
-   * later. Undefined when there is none, or when instances make their memories themselves.
+   * A memory for a new instance of `program`, as empty as a new one. It may be smaller. Undefined when there is none, or when
+   * instances make their memories themselves.
    */
-  takeMemory({ outside, runs, first: { pages } }: Program): WebAssembly.Memory | undefined {
-    const { made, passedOn, dropped } = this.counts
-    const isRoom = made - passedOn - dropped < (this.most.own ?? OWN)
-    if (!outside || runs > 1 || isRoom) return undefined
+  takeMemory(program: Program): WebAssembly.Memory | undefined {
+    const { outside } = program
+    if (!outside) return undefined
+    if (outside.maximum !== this.asked?.maximum) this.dropEmpty()
+    this.asked = outside
+    return this.empty.pop() ?? this.passOn(program)
+  }
+  /**
+   * That of a program that has run only once, and may never come back. WebKit collects garbage for each new memory once its
+   * fast places are taken. A program that comes back keeps its instance from then on, so it gets a memory of its own, and none
+   * that a third one has to miss later.
+   */
+  private passOn({ outside, runs, first: { pages } }: Program): WebAssembly.Memory | undefined {
+    if (runs > 1 || this.budget.memories < (this.most.own ?? OWN)) return undefined
     const at = this.idle.findIndex(
       (image) =>
         image.program.runs === 1 &&
         image.program.outside !== undefined &&
-        image.program.outside.maximum === outside.maximum &&
+        image.program.outside.maximum === outside?.maximum &&
         sizeOf(image) <= pages + this.most.grown,
     )
     if (at < 0) return undefined
@@ -99,6 +121,19 @@ export class Slots {
     image.exports.__waffle_clear(first.from, first.from + first.bytes.length)
     this.counts.passedOn++
     return image.memory
+  }
+  private makeEmpty(): void {
+    const { own = OWN, ahead = AHEAD } = this.most
+    while (this.asked && this.empty.length < ahead) {
+      const memory = this.budget.empty(this.asked.maximum, own)
+      if (!memory) return
+      this.empty.push(memory)
+      this.counts.ahead++
+    }
+  }
+  private dropEmpty(): void {
+    this.dead += this.empty.length
+    for (const _ of this.empty.splice(0)) this.budget.gone(1)
   }
   /** A new instance has begun in such a memory. Its globals are new. */
   begun(image: Image): void {
@@ -141,6 +176,7 @@ export class Slots {
   /** The Worker has nothing else to do. */
   tidy(): void {
     for (const image of this.idle) if (image.used) this.putBack(image)
+    this.makeEmpty()
   }
   private putBack(image: Image): void {
     putBack(image)
@@ -148,7 +184,7 @@ export class Slots {
     if (this.fresh) this.check(image, "put back")
   }
   private drop(image: Image): void {
-    this.onDrop(sizeOf(image))
+    this.budget.gone(sizeOf(image))
     this.counts.dropped++
     this.dead++
   }
@@ -156,6 +192,7 @@ export class Slots {
   makeRoom(): void {
     for (const image of this.idle.splice(0)) this.drop(image)
     this.pages = 0
+    this.dropEmpty()
     if (dropLarge()) this.dead++
     if (this.dead === 0) return
     this.dead = 0

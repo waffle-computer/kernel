@@ -98,13 +98,32 @@ const budget = (checked: boolean): { readonly kernel: Kernel; readonly budget: M
 }
 /** An instance of which only the size counts. */
 const withPages = (pages: number): Image =>
-  ({ place: { guest: { bytes: { length: pages * PAGE } } } }) as unknown as Image
+  ({ place: { guest: { all: { length: pages * PAGE } } } }) as unknown as Image
 test("an instance whose memory is not as large as it was counted is not used", () => {
   const { kernel, budget: counted } = budget(false)
+  const held = (): readonly number[] => [kernel.memoryHeld(), kernel.memoriesHeld()]
   expect(() => counted.made(1, () => withPages(8192))).toThrow(WebAssembly.CompileError)
-  expect(kernel.memoryHeld()).toBe(0)
+  expect(held()).toEqual([0, 0])
   counted.made(9, () => withPages(9))
-  expect(kernel.memoryHeld()).toBe(9)
+  expect(held()).toEqual([9, 1])
+  counted.gone(9)
+  expect(held()).toEqual([0, 0])
+})
+test("an empty memory counts until its program is gone, and there is none without room", () => {
+  const { kernel, budget: counted } = budget(true)
+  const held = (): readonly number[] => [kernel.memoryHeld(), kernel.memoriesHeld()]
+  const memory = counted.empty(100, 1)!
+  expect(held()).toEqual([1, 1])
+  expect(counted.empty(100, 1)).toBeUndefined()
+  counted.madeIn(memory, 5, () => withPages(memory.buffer.byteLength / PAGE))
+  expect(held()).toEqual([5, 1])
+  counted.gone(5)
+  // An engine makes none that may grow so far.
+  expect(counted.empty(PAGE + 1, 1)).toBeUndefined()
+  counted.count(LIMITS.pages)
+  expect(counted.empty(100, 1)).toBeUndefined()
+  counted.count(-LIMITS.pages)
+  expect(held()).toEqual([0, 0])
 })
 test("the checked build notices when a Worker gives back more than it had", () => {
   const { budget: counted } = budget(true)
