@@ -1,7 +1,19 @@
 /** A page that uses the package as an app does. The Workers beside it are those that the package ships. */
 import { playDisk } from "../../../../../lab/faults/hold-disk.ts"
-import { createRuntime, type Runtime, type RuntimeOptions, VfsError } from "../../../index.ts"
+import {
+  createRuntime,
+  type PreparedReceipt,
+  type Runtime,
+  type RuntimeOptions,
+  VfsError,
+} from "../../../index.ts"
 
+/** The two files of a program with JavaScript of its own, and what its build says, which one of the system's programs doesn't need. */
+interface Printing {
+  readonly adapter: string
+  readonly file: string
+  readonly prepared?: PreparedReceipt | undefined
+}
 /** What a command has printed, and how it ended. */
 export interface Printed {
   readonly out: string
@@ -11,7 +23,7 @@ export interface Printed {
 const LIMIT_BYTES = 1 << 20
 const RUNNER = "/runner.js"
 const PRINTER = "/usr/bin/printer"
-const PRINTING = { adapter: "/adapter.js", file: "/jsguest.wasm" }
+const PRINTING: Printing = { adapter: "/adapter.js", file: "/jsguest.wasm" }
 const decoder = new TextDecoder()
 let runtime: Runtime | undefined
 /** What the runtime has told the app outside of any call. */
@@ -62,11 +74,11 @@ const ops = {
       programs: [{ path, wasm: new URL(file, location.href) }],
     }),
   /** A program with JavaScript of its own. The runtime loads both files when somebody runs it. */
-  async adapt(path: string, { adapter, file }: typeof PRINTING): Promise<void> {
+  async adapt(path: string, { adapter, file, prepared }: Printing): Promise<void> {
     const source = async (): Promise<Uint8Array> =>
       new Uint8Array(await (await fetch(file)).arrayBuffer())
     current().registerAdapter(adapter, adapter)
-    current().registerProgram(path, { adapter, source })
+    current().registerProgram(path, { adapter, source, prepared })
   },
   /**
    * Such a program in a new runtime, whose files are all at the root of the site. Ends with how often the page was asked for the

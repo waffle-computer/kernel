@@ -307,7 +307,8 @@ const endCases: readonly PageCase[] = [
     async got(place) {
       await place.runtime.dispose()
       const watch = new Watch()
-      const lanes = (): string[] => LANE_WORKERS.filter((url) => watch.urls.includes(url))
+      const lanes = (): string[] =>
+        LANE_WORKERS.filter((path) => watch.urls.includes(new URL(path, location.href).href))
       try {
         return await withOptions(place, {}, async (own) => {
           mark(own)

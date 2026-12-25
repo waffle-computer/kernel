@@ -12,8 +12,13 @@ runtime.registerAdapter("scripts", new URL("/scripts.js", location.href))
 runtime.registerProgram("/usr/bin/js", {
   adapter: "scripts",
   source: async () => new Uint8Array(await (await fetch("/js.wasm")).arrayBuffer()),
+  prepared: receipt,
 })
 ```
+
+`prepared` is the [receipt](../host-abi.md#prepared-programs) that the program's build has made. Without it
+a program can import nothing but the kernel's functions. One that imports a function of its adapter then
+can't start (`ENOEXEC`), and the console says why: `unsupported import js.print`.
 
 In a Vite app with `waffle()`, let Vite make the adapter's file, also from TypeScript with imports of its own:
 

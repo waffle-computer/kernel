@@ -9,7 +9,7 @@ import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
 import { planned } from "../runner/plan.ts"
-import { programFile } from "../runner/programs.ts"
+import { programFile, receiptOf } from "../runner/programs.ts"
 import { Site } from "../runner/sites.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -108,7 +108,7 @@ interface Case {
   /** What the runtime has to load for it, beside what every start needs. */
   readonly loads: readonly string[]
   readonly out: string
-  work(page: TestPage): Promise<{ readonly out: string; readonly err: string }>
+  work(page: TestPage, run: TestRun): Promise<{ readonly out: string; readonly err: string }>
 }
 const CASES: readonly Case[] = [
   {
@@ -139,9 +139,10 @@ const CASES: readonly Case[] = [
     name: "a program with JavaScript of its own",
     loads: ["runtime/lane-worker.js", "runtime/runner.js", "tools/jsguest.wasm", ADAPTER],
     out: "adapter: here\n",
-    async work(page) {
+    async work(page, { plan }) {
+      const prepared = await receiptOf("jsguest", plan)
       const files = { adapter: `./${ADAPTER}`, file: `${TOOLS}jsguest.wasm` }
-      await ask(page, "adapt", PRINTER, files)
+      await ask(page, "adapt", PRINTER, { ...files, prepared })
       return ask(page, "run", PRINTER, "-e", "here")
     },
   },
@@ -167,7 +168,7 @@ async function underPath(run: TestRun): Promise<void> {
       asked.clear()
       const why = await ask(page, "start", { ...options, files: FILES })
       if (why !== undefined) return why
-      const got = await work(page)
+      const got = await work(page, run)
       const missing = loads.filter((file) => !asked.here.has(file))
       return unlike([got.out, got.err, missing, asked.elsewhere], [out, "", [], []])
     }
