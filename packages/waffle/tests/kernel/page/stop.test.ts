@@ -40,6 +40,7 @@ async function systemWith(kernel: Kernel, files: Files, own = mountedDisk()): Pr
     remotes: new Map(),
     pending: { stop: () => {} },
     ended: new AbortController(),
+    keeperEnd: new AbortController(),
     pageLock: { release: () => {} },
   }) as unknown as System
 }
