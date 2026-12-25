@@ -263,7 +263,8 @@ const OPENING: Cases = {
       openMaster(p)
       ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
     },
-    call: (p) => openPeer(p, MASTER, PtyFlag.WRONLY),
+    // Without `NOCTTY` TypeScript would make it the terminal of the session, see `core/repaired.ts`.
+    call: (p) => openPeer(p, MASTER, PtyFlag.WRONLY | PtyFlag.NOCTTY),
   },
   "open the other side in a way that there is not": {
     prepare: (p) => {

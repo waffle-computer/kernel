@@ -46,7 +46,7 @@ const [OWNER, STRANGER] = [1, 3]
 /** Where `waitid` writes the time of the child, in nanoseconds. */
 const TIME_IN_INFO = 24
 /** Signals that the list for programs doesn't have. */
-const Rare = { TSTP: 20, XCPU: 24, SYS: 31 } as const
+const Rare = { TSTP: 20, TTIN: 21, XCPU: 24, SYS: 31 } as const
 /** Limits that are only remembered: how large a core dump may be, and all memory of a program. */
 const [CORE, MEMORY] = [4, 9]
 /** Signals in a mask of the tables. */
@@ -89,7 +89,7 @@ const waitsFor = (h: Hand, { slot }: Task): number => {
 
 /** What nobody may do from the background of a terminal with `TOSTOP`, and the signal for it. */
 const FROM_BACKGROUND = {
-  read: [Signal.TTIN, (program: Program, fd: number) => program.readText(fd)],
+  read: [Rare.TTIN, (program: Program, fd: number) => program.readText(fd)],
   write: [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "x")],
   change: [
     Signal.TTOU,
@@ -404,7 +404,7 @@ const cases: Cases = {
   ) {
     for (const [name, [signal, call]] of Object.entries(FROM_BACKGROUND)) {
       const h = new Hand(false)
-      const { kernel } = h.world
+      const { calls, kernel } = h.world
       const [shell, program] = [new Program(h), new Program(h)]
       kernel.setsid(h.task.slot)
       const [, slave] = shell.terminal()
@@ -414,8 +414,13 @@ const cases: Cases = {
       kernel.dispose(job.slot, signal, Disposition.Handle, false)
       const caller = (program.by = secondThread(h, job))
       const seen = { signal: 0, sleeps: true }
+      // The first thread is there before the caller has looked whether a signal waits for it.
+      const gone = calls.gone.bind(calls)
+      calls.gone = (proc) => {
+        seen.signal ||= kernel.claimSignal(job.slot)
+        return gone(proc)
+      }
       program.onPark = () => {
-        seen.signal = kernel.claimSignal(job.slot)
         seen.sleeps = kernel.proc(caller.slot, P.Wake) === kernel.parkedAt
         throw new Asleep("nobody has more for it")
       }
@@ -434,7 +439,7 @@ const cases: Cases = {
     const [, slave] = program.terminal(PtyFlag.WRONLY)
     f.equal("after it was opened", terminal(), 0)
     kernel.setProc(h.task.slot, P.Uid, USERS[OWNER]!.uid)
-    f.equal("TIOCSCTTY", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), Errno.PERM)
+    f.equal("TIOCSCTTY", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), -Errno.PERM)
     f.equal("after that", terminal(), 0)
     kernel.setProc(h.task.slot, P.Uid, USERS[0]!.uid)
     f.equal("TIOCSCTTY of root", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
