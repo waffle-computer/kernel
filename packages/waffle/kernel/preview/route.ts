@@ -8,14 +8,14 @@ import {
 } from "../../browser/net/http1.ts"
 import type { ConnectionSink } from "../../preview/connection.ts"
 import type { RuntimeNetworkListenerRoute } from "../page/types/network.ts"
-import type { Outside } from "../sockets/outside.ts"
-import { isThere, Line, type Listener } from "./line.ts"
+import type { Outside, Server } from "../sockets/outside.ts"
+import { Line } from "./line.ts"
 
 /**
  * Leads to this listener and to no other. Once it has closed, `request` answers false and `connect` null, also when another
  * server has the port by then. It reaches only the sockets of this system, never a port of the computer.
  */
-export function routeTo(outside: Outside, listener: Listener): RuntimeNetworkListenerRoute {
+export function routeTo(outside: Outside, listener: Server): RuntimeNetworkListenerRoute {
   return Object.freeze({
     request(request, sink, options = {}) {
       const { signal, host = `localhost:${listener.port}` } = options
@@ -23,13 +23,13 @@ export function routeTo(outside: Outside, listener: Listener): RuntimeNetworkLis
       const isHead = request.method.toUpperCase() === HttpMethod.Head
       const bytes = serializeRequest(copyOf(request), host)
       const told = responsesTo(sink)
-      if (!isThere(outside, listener)) return false
+      if (!outside.isListening(listener)) return false
       if (!signal?.aborted) send(outside, listener, { bytes, isHead, signal }, told)
       return true
     },
     connect(sink) {
       const told = bytesTo(sink)
-      if (!isThere(outside, listener)) return null
+      if (!outside.isListening(listener)) return null
       const line = new Line(outside, listener, told)
       return { write: (bytes) => line.write(bytes), close: () => line.close() }
     },
@@ -60,7 +60,7 @@ interface Asked {
 /** Sends one request, and tells `sink` of the answer. An abort resets the connection, and the sink hears nothing more. */
 function send(
   outside: Outside,
-  listener: Listener,
+  listener: Server,
   { bytes, isHead, signal }: Asked,
   sink: ResponseSink,
 ): void {
