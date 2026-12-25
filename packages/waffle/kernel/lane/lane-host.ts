@@ -51,6 +51,7 @@ import {
   Turn,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
+import { LaneCore } from "./lane-core.ts"
 import type { RunnerInit, RunnerLost } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
@@ -174,6 +175,8 @@ export class LaneHost extends Host {
    * Wasm, as in front of those with many arguments, and that would make a number of the promise.
    */
   private late: Promise<number> | undefined
+  /** Makes the calls that are in Rust. */
+  private readonly rust: LaneCore | undefined
 
   constructor(
     kernel: Kernel,
@@ -185,7 +188,18 @@ export class LaneHost extends Host {
     this.bell = kernel.bell!.words
     this.spins = own.spins ?? SPINS
     this.seenWake = kernel.workerWake
-    const { whole, again } = promisedWaits<Task>(this.calls, (p) => this.wait(p))
+    const waits = promisedWaits<Task>(this.calls, (p) => this.wait(p))
+    const { whole, again } = waits
+    const note = (answer: Promise<number>): number => {
+      this.late = answer
+      return WAITS
+    }
+    const { core } = this
+    if (core?.modules.lanes)
+      this.rust = new LaneCore(core, core.modules.lanes, this.calls, waits, {
+        note,
+        take: () => this.takeLate(),
+      })
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -197,9 +211,7 @@ export class LaneHost extends Host {
       (call: LaneImport): LaneImport =>
       (...args) => {
         const answer = call(...args)
-        if (typeof answer === "number") return answer
-        this.late = answer
-        return WAITS
+        return typeof answer === "number" ? answer : note(answer)
       }
     this.placement = {
       plain: (seat, call, signature, seldom) =>
@@ -609,6 +621,7 @@ export class LaneHost extends Host {
     p.next = undefined
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
+    this.rust?.join(imports, seat, runner.lane.window)
     p.isWatched = guest.isShared
     p.hears = true
     seat.dispatch = async () => {

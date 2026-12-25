@@ -326,6 +326,83 @@ export function follow(
     .f as WebAssembly.ImportValue
 }
 
+const EXTERNREF = 0x6f
+const returners = new Map<string, WebAssembly.Module>()
+function returnerModule(signature: string): WebAssembly.Module {
+  const params = typesOf(signature)
+  const result = params.length
+  const [first, wait, back] = [0, 1, 2]
+  const code = [1, 1, I32].concat(
+    params.flatMap((_, i) => [LOCAL_GET, i]),
+    [CALL, first, LOCAL_TEE, result, 0x41],
+    signed(SLOW),
+    [0x47, 0x04, 0x40, LOCAL_GET, result, RETURN, 0x0b, CALL, wait, CALL, back, 0x0b],
+  )
+  return new WebAssembly.Module(
+    new Uint8Array(
+      [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+        section(
+          1,
+          [3, 0x60, params.length].concat(params, [
+            1,
+            I32,
+            0x60,
+            0,
+            1,
+            EXTERNREF,
+            0x60,
+            1,
+            EXTERNREF,
+            1,
+            I32,
+          ]),
+        ),
+        section(2, [
+          3,
+          1,
+          0x67,
+          1,
+          0x66,
+          0,
+          first,
+          1,
+          0x67,
+          1,
+          0x77,
+          0,
+          wait,
+          1,
+          0x67,
+          1,
+          0x62,
+          0,
+          back,
+        ]),
+        section(3, [1, 0]),
+        section(7, [1, 1, 0x66, 0, 3]),
+        section(10, [1, code.length].concat(code)),
+      ),
+    ),
+  )
+}
+/**
+ * In front of a wait, for whoever has to put things in order when the program goes on. `first` gets all the arguments and answers
+ * `SLOW` when there is something to wait for. Then the suspending function `wait` answers an object, and `back` gets that before
+ * anything else runs on the program's stack: between the end of a wait and the program, others can run. The result is that of `back`.
+ */
+export function returning<T>(
+  signature: string,
+  first: WebAssembly.ImportValue,
+  wait: WebAssembly.ImportValue,
+  back: (waited: T) => number,
+): WebAssembly.ImportValue {
+  let module = returners.get(signature)
+  if (!module) returners.set(signature, (module = returnerModule(signature)))
+  return new WebAssembly.Instance(module, {
+    g: { f: first, w: wait, b: back as unknown as WebAssembly.ImportValue },
+  }).exports.f as WebAssembly.ImportValue
+}
+
 const FUNCREF = 0x70
 const CALL_INDIRECT = 0x11
 /** What an entrance calls: a program's `_start`, its signal dispatcher, and a thread that begins or goes on after a fork. */

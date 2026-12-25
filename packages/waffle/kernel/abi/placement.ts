@@ -168,9 +168,7 @@ export interface Placement<P> {
 export const BYTES_PER_CALL = 16384
 
 interface JspiNamespace {
-  readonly Suspending: new (
-    fn: (...args: number[]) => number | Promise<number>,
-  ) => WebAssembly.ImportValue
+  readonly Suspending: new (fn: (...args: number[]) => unknown) => WebAssembly.ImportValue
   promising(fn: unknown): (...args: number[]) => Promise<number>
 }
 export const Jspi = WebAssembly as unknown as JspiNamespace
@@ -256,7 +254,8 @@ function join(first: number, flags: number): number {
   return first === 0 ? flags : first
 }
 
-interface Waits<P> {
+/** What `promisedWaits` offers. */
+export interface Waits<P> {
   /** Wait, and leave when the process has ended meanwhile. */
   rest(p: P): Promise<void>
   /** What is left of a call whose first try answered `first`: its waits, and the signal handlers that are due. */
