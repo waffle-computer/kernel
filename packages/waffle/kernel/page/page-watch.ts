@@ -56,24 +56,35 @@ export class PageWatches {
 
   /** From when this is answered, `onBatch` hears of every change. The answer ends it. */
   async watch(path: string, options: WatchOptions): Promise<() => Promise<void>> {
+    const watcher = { ...options, events: [] }
     const mask = WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0)
     const add = (): number => this.add(path, mask)
-    const number = await this.files.patient(
-      () => this.addInRust(path, mask) ?? this.files.withNames(() => this.kernel.update(add)),
-    )
+    const number = await this.files.patient(() => {
+      const given =
+        this.addInRust(path, mask) ?? this.files.withNames(() => this.kernel.update(add))
+      if (given > 0) this.enter(given, watcher)
+      return given
+    })
     // Nobody would stop its lookout.
     if (this.isOver) throw canceled()
     if (number < 0) throw new Error(`cannot watch ${path}: ${number}`)
+    this.beginLooking()
+    return () => this.leave(number, watcher)
+  }
+  private beginLooking(): void {
+    // The file may be gone again by now, and then nobody would stop it.
+    if (this.watchers.size === 0) return
     this.lookout ??= new Lookout(
       this.kernel.words,
       INOTIFY_BASE + this.inotify! * Inotify.WORDS + Inotify.PageWake,
       () => this.look(),
     )
+  }
+  /** In the same step in which the tables have named the number, because others who leave it look here whether anybody has it. */
+  private enter(number: number, watcher: Watcher): void {
     const all = this.watchers.get(number) ?? new Set()
     this.watchers.set(number, all)
-    const watcher = { ...options, events: [] }
     all.add(watcher)
-    return () => this.leave(number, watcher)
   }
   private add(path: string, mask: number): number {
     const { files, watches } = this
@@ -98,19 +109,30 @@ export class PageWatches {
   private async leave(number: number, watcher: Watcher): Promise<void> {
     const all = this.watchers.get(number)
     if (!all?.delete(watcher) || all.size > 0) return
-    this.watchers.delete(number)
+    this.forget(number)
     const remove = (): number => this.watches.remove(this.inotify!, number)
-    await this.files.patient(() => this.inRust?.remove(number) ?? this.kernel.update(remove))
+    await this.files.patient(() => {
+      // Somebody may have begun to watch the same file meanwhile.
+      if (this.watchers.has(number)) return 0
+      return this.inRust?.remove(number) ?? this.kernel.update(remove)
+    })
+  }
+  /** With nobody left the page no longer looks. The next watch begins that again. */
+  private forget(number: number): void {
+    this.watchers.delete(number)
+    if (this.watchers.size > 0) return
+    this.lookout?.stop()
+    this.lookout = undefined
   }
 
+  /** Settled when all that has happened before was handed over. */
+  async flush(): Promise<void> {
+    const isDone = (): boolean => this.isOver || this.inotify === undefined || this.handOver()
+    if (!isDone()) await this.kernel.mutex.again(() => isDone() || undefined)
+  }
   /** The page never waits here: with the lock taken, it asks for it and comes again. */
   private look(): void {
-    try {
-      if (this.isOver || this.handOver() || this.isAsking) return
-    } catch (error) {
-      // Whoever calls this looks again later.
-      return reportLater(error)
-    }
+    if (this.isOver || this.handOver() || this.isAsking) return
     this.isAsking = true
     const again = this.kernel.mutex.again(() => {
       // Before the work, because that may throw.
@@ -123,23 +145,37 @@ export class PageWatches {
   }
   /** Hands over what has happened. False when somebody else has the lock, and there may be more. */
   private handOver(): boolean {
-    let count = this.take()
-    while (count !== undefined && count > 0) {
-      this.sort(count)
-      this.lookout?.sooner()
-      count = this.take()
+    try {
+      let count: number | undefined
+      do count = this.takeSome()
+      while (count !== undefined && count > 0)
+      return count !== undefined
+    } finally {
+      this.deliver()
     }
-    this.deliver()
-    return count !== undefined
   }
-  /** Fills the buffer with what has happened, and answers how many bytes that is. Nothing when somebody else has the lock. */
-  private take(): number | undefined {
-    const { inRust, kernel, watches, buffer } = this
-    const taken = inRust?.take(buffer)
-    if (taken !== undefined) return taken
+  /** Notes as many events as the buffer holds. Answers how many bytes that were, or nothing when somebody else has the lock. */
+  private takeSome(): number | undefined {
+    const taken = this.inRust?.take(this.buffer)
+    if (taken !== undefined) {
+      this.noteAll(taken)
+      return taken
+    }
     let count = 0
-    const isFree = kernel.tryUpdate(() => void (count = watches.takeFor(this.inotify!, buffer)))
-    return isFree ? count : undefined
+    try {
+      const isFree = this.kernel.tryUpdate(() => {
+        count = this.watches.takeFor(this.inotify!, this.buffer)
+      })
+      return isFree ? count : undefined
+    } finally {
+      // The tables have them no more, also when something throws after the change.
+      this.noteAll(count)
+    }
+  }
+  private noteAll(count: number): void {
+    if (count <= 0) return
+    this.sort(count)
+    this.lookout?.sooner()
   }
   private sort(count: number): void {
     const { buffer } = this
@@ -160,7 +196,7 @@ export class PageWatches {
     if (!all) return
     if (mask & Bit.IGNORED) {
       this.deliver()
-      this.watchers.delete(number)
+      this.forget(number)
       for (const { onBatch } of all) tell(onBatch, { kind: WatchBatchKind.closed, events: [] })
       return
     }

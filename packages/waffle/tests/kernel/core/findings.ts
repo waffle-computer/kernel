@@ -33,12 +33,6 @@ export class Findings {
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
 
-/** Somebody wants to hear of `change` from now on. Only TypeScript tells such things, so calls go on there. */
-export function hearOf({ world: { files } }: Hand, change: number): void {
-  files.witness = { tell() {}, tellOpen() {}, tellGone() {}, spread() {} }
-  files.w[Head.WATCHED] = change
-}
-
 /** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
 export class ColdFile {
   private readonly w: Int32Array
@@ -87,6 +81,17 @@ export function onWaits(program: Program, ...acts: readonly (() => void)[]): () 
     act()
   }
   return () => waits
+}
+
+/** Tells everybody who has asked the disk for something that it is there, or why it isn't: a negative errno. */
+export function answerAll({ world }: Hand, errno = 0): void {
+  const { w, at } = world.files
+  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS) {
+    if (w[row + LoadField.STATE] !== LoadState.ASKED) continue
+    w[row + LoadField.ERRNO] = errno
+    w[row + LoadField.STATE] = LoadState.DONE
+  }
+  world.kernel.wakeDiskWaiters()
 }
 
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */

@@ -1,19 +1,19 @@
 //! Names in directories: a new one, and one that goes. A name is in the chain of its hash, where every lookup finds it, and in the
 //! list of its directory, in the order in which the names came. Whoever changes either has let the readers of names wait.
-use crate::inodes::{dirty, is_kept, no_room};
+use crate::inodes::{dirty, is_kept, lacks_room, no_room};
 use crate::path::{Name, Who};
+use crate::shares::{count_rows, may_have};
 use abi::Refusal;
 use abi::layout::{Errno, FileType, dentry_flag, may, store};
 use ground::bytes::Bytes;
 use ground::edit::Edit;
-use ground::free::{Free, Unread, has_free};
+use ground::free::{Free, Listed, Unread, has_free};
 use ground::ids::{EntryId, InodeId};
-use ground::lock::Quiet;
-use ground::tables::store::{Entry, NamePiece, bucket, head};
+use ground::tables::store::{Entry, Inode, NamePiece, bucket, head};
 use ground::word::{OrZero, Word};
 
 /// To add names to a directory and take them away.
-pub const MAY_CHANGE: i32 = may::WRITE | may::SEARCH;
+const MAY_CHANGE: i32 = may::WRITE | may::SEARCH;
 const WORD: u32 = 4;
 
 /// Whether somebody may give this name to a file in `parent`, where none has it. `NotHere` is for whoever has looked for it.
@@ -27,6 +27,11 @@ pub fn may_add(who: Who, parent: InodeId, name: Name) -> Result<(), Errno> {
     if has_zero(name.text) {
         return Err(Errno::EINVAL);
     }
+    may_change(who, directory)
+}
+/// Whether `who` may change the names in a directory.
+#[inline(always)]
+pub fn may_change(who: Who, directory: &Inode) -> Result<(), Errno> {
     if who.may(directory, directory.mode().get(), MAY_CHANGE) {
         Ok(())
     } else {
@@ -39,6 +44,10 @@ fn has_zero(name: &Bytes) -> bool {
     (0..name.len()).any(|place| name.byte(place) == 0)
 }
 
+/// Such a part of the rows stays free then for the names of a directory that is only on the disk. Without them, nothing in it can be
+/// deleted, and only that gives the disk room.
+const SPARED: u32 = 16;
+
 /// A name that a directory does not have yet, and the row for it.
 #[derive(Clone, Copy)]
 pub struct NewEntry {
@@ -47,30 +56,38 @@ pub struct NewEntry {
     entry: Free<EntryId>,
 }
 impl NewEntry {
-    /// Looks whether there is room for it, and for a text of `text` bytes that the same change puts into rows of this table.
+    /// Looks whether there is room for it, and for a text of `text` bytes that the same change puts into rows of this table. So many
+    /// rows of other names in this volume are `leaving` in that change.
     #[inline(always)]
     pub fn plan(
-        quiet: Quiet,
+        edit: Edit,
         parent: InodeId,
         name: Name<'static>,
         text: u32,
+        leaving: u32,
     ) -> Result<NewEntry, Refusal> {
+        let (quiet, volume) = (edit.quiet(), parent.row().volume().get());
         if parent.row().cookie().get() > store::LAST_COOKIE || is_crowded(bucket(parent, name.hash))
         {
             return Err(Errno::ENOSPC.into());
         }
-        let long = if name.text.len() > Entry::NAME_BYTES {
-            pieces(name.text.len())
+        let rows = rows_for_name(name.text.len()) + pieces(text);
+        if !may_have::<EntryId>(volume, rows, leaving) {
+            return Err(Errno::ENOSPC.into());
+        }
+        // Only a move comes here while the disk takes nothing more. Its old name keeps a row until the disk has heard of it.
+        let spared = if lacks_room(volume) {
+            EntryId::count() / SPARED
         } else {
             0
         };
-        if !has_free::<EntryId>(quiet, 1 + long + pieces(text)) {
-            return Err(no_room());
+        if !has_free::<EntryId>(quiet, rows + spared) {
+            return Err(no_room(edit, volume, 0));
         }
         Ok(NewEntry {
             parent,
             name,
-            entry: Free::find(quiet).ok_or(no_room())?,
+            entry: Free::find(quiet).ok_or_else(|| no_room(edit, volume, 0))?,
         })
     }
     #[inline(always)]
@@ -124,6 +141,8 @@ impl NewEntry {
         } else {
             put_pieces(edit, new.field(Entry::pieces), name.text);
         }
+        let volume = directory.volume().get();
+        count_rows::<EntryId>(edit, volume, rows_for_name(name.text.len()) as i32);
         count_name(edit, child, 1);
         dirty_entry(edit, entry.id, parent);
         entry.id
@@ -183,8 +202,9 @@ pub fn take_away(edit: Edit, entry: EntryId) {
     marked.put(count, count.get() - 1);
 
     count_name(edit, child, -1);
-    if !is_kept(directory.volume().get()) {
-        return free_entry(edit, entry);
+    let volume = directory.volume().get();
+    if !is_kept(volume) {
+        return free_entry(edit, volume, entry);
     }
     // The disk may know this name, so its row stays until the disk Worker has written that it is gone.
     let length = row.length();
@@ -207,12 +227,13 @@ fn link_to(
     }
 }
 #[inline(always)]
-fn free_entry(edit: Edit, entry: EntryId) {
+fn free_entry(edit: Edit, volume: i32, entry: EntryId) {
     let row = entry.row();
     if row.name_bytes() > Entry::NAME_BYTES {
-        free_pieces(edit, row.pieces().get());
+        free_pieces(edit, volume, row.pieces().get());
     }
     free_row(edit, entry);
+    count_rows::<EntryId>(edit, volume, -1);
 }
 #[inline(always)]
 fn free_row(edit: Edit, entry: EntryId) {
@@ -229,9 +250,22 @@ fn free_row(edit: Edit, entry: EntryId) {
 
 // Texts that take rows of their own
 
+/// How many rows the name of an entry takes, with its own.
+#[inline(always)]
+pub fn rows_of(entry: EntryId) -> u32 {
+    rows_for_name(entry.row().name_bytes())
+}
+#[inline(always)]
+fn rows_for_name(bytes: u32) -> u32 {
+    if bytes > Entry::NAME_BYTES {
+        1 + pieces(bytes)
+    } else {
+        1
+    }
+}
 /// How many rows so many bytes take.
 #[inline(always)]
-fn pieces(bytes: u32) -> u32 {
+pub fn pieces(bytes: u32) -> u32 {
     bytes.div_ceil(NamePiece::BYTES)
 }
 /// Puts a long name, or the text of a link, into rows of its own, and leads there from `link`. `NewEntry::plan` has looked that
@@ -258,14 +292,17 @@ pub fn put_pieces(edit: Edit, mut link: Unread<OrZero<EntryId>>, text: &Bytes) {
         done += NamePiece::BYTES;
     }
 }
-/// Nobody needs these rows any more, from the first one on.
+/// Nobody needs these rows of something in `volume` any more, from the first one on.
 #[inline(never)]
-pub fn free_pieces(edit: Edit, first: Option<EntryId>) {
+pub fn free_pieces(edit: Edit, volume: i32, first: Option<EntryId>) {
     let mut left = first;
+    let mut count = 0;
     while let Some(piece) = left {
         left = piece.piece().next().get();
         free_row(edit, piece);
+        count += 1;
     }
+    count_rows::<EntryId>(edit, volume, -count);
 }
 /// Whole words, with zeros after the last byte.
 #[inline(always)]

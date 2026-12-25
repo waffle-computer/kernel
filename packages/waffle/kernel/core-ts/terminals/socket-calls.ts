@@ -1,4 +1,5 @@
 /** The system calls of sockets, `runtime_net` in docs/host-abi.md. Each answers a positive errno, or 0. */
+import { isOwnAddress, isWildcard } from "../../../browser/net/own-address.ts"
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { type BlockingImport, Restart, type Seat, type SystemCall } from "../abi/placement.ts"
 import {
@@ -16,6 +17,8 @@ import { Kind } from "./kernel/kinds.ts"
 import { type Address, Domain, newAddress, newReceived, Option, type Sockets, SocketState, SocketType } from "./kernel/sockets.ts"
 import { Socket as K } from "./kernel/rows.ts"
 
+/** Of a socket without a name. */
+const SOCKET_MODE = 0o777
 const NONBLOCK_FILE = 4
 const LOOPBACK4 = 127
 const SLASH = 47
@@ -41,7 +44,6 @@ function hostBytes(domain: Domain, port: number, isAny: boolean, host: Uint8Arra
   else wire.set(isV4 ? [LOOPBACK4, 0, 0, 1] : [1], isV4 ? 3 : 3 + 15)
   return wire
 }
-const isZero = (bytes: Uint8Array): boolean => bytes.every((byte) => byte === 0)
 /** Reads the address of the wire form, or answers an errno. The bytes are nobody else's. */
 function parse(bytes: Uint8Array, out: Address): number {
   out.port = out.inode = out.named = 0
@@ -60,10 +62,8 @@ function parse(bytes: Uint8Array, out: Address): number {
   out.port = (bytes[1]! << 8) | bytes[2]!
   const host = bytes.subarray(3, isV4 ? INET4_BYTES : INET6_BYTES - 4)
   out.host = host
-  out.isAny = isZero(host)
-  const isLoopback6 = !isV4 && isZero(host.subarray(0, 15)) && host[15] === 1
-  const isMapped = !isV4 && isZero(host.subarray(0, 10)) && host[10] === 0xff && host[11] === 0xff && host[12] === LOOPBACK4
-  out.isLocal = out.isAny || isLoopback6 || isMapped || (isV4 && host[0] === LOOPBACK4)
+  out.isAny = isWildcard(host)
+  out.isLocal = isOwnAddress(host)
   return 0
 }
 
@@ -107,6 +107,11 @@ export function addSocketCalls(calls: CombinedCalls, sockets: Sockets): void {
     type: FileType.SOCKET,
     isWhole: true,
     unread: (file) => sockets.unread(file),
+    describe(file, out) {
+      out.mode = SOCKET_MODE
+      out.uid = calls.kernel.fileWord(file, F.Uid)
+      out.gid = calls.kernel.fileWord(file, F.Gid)
+    },
     read(p, file, into, nonblock) {
       if (wasHandled(p)) return -EINTR
       return limited(p, sockets.read(p.slot, file, !nonblock && mayWait(p, sockets, file, K.ReceiveLimit), into, false))
@@ -153,7 +158,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     calls.mayWait(seat.proc)
     calls.actFor(seat.proc.home)
     if (address.name[0] === SLASH) return ROOT_INO
-    return files.inoOf(kernel.fileWord(kernel.proc(seat.proc.home, P.Cwd) - 1, F.Target))
+    return calls.cwd(seat.proc)
   }
   /** Finds the socket behind a path. */
   function lookUp(): number {

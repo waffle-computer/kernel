@@ -1,4 +1,4 @@
-import { InodeField as I, MORE, type SharedStore, FileType } from "../kernel/core.ts"
+import { FileType, InodeField as I, MORE, type SharedStore, StoreErrno } from "../kernel/core.ts"
 
 /** The steps of a change that `Files` makes such files with. */
 interface Steps {
@@ -38,7 +38,7 @@ export function setSource(
     if (errno < 0) return steps.abort(errno)
     steps.openInode(r)
     if (hash === undefined) steps.dropSource(ino)
-    else if (!steps.putSource(ino, hash)) throw new Error("the table of names is full")
+    else if (!steps.putSource(ino, hash)) return steps.abort(-StoreErrno.NOSPC)
     steps.setFloat(r + I.SIZE, size)
     steps.dirtyInode(ino)
     return steps.end()

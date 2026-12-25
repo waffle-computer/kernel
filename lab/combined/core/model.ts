@@ -140,7 +140,8 @@ export class Model {
     }
     return at
   }
-  private leaf(from: Node, path: string, way: { readonly person: Person; links: number }): Leaf | Failed {
+  /** For a new file, a slash behind the name counts before its length, as on Linux. */
+  private leaf(from: Node, path: string, way: { readonly person: Person; links: number }, isNewFile = false): Leaf | Failed {
     if (path === "") return -ENOENT
     const bare = path.replace(/(?<=.)\/+$/, "")
     const cut = bare.lastIndexOf("/") + 1
@@ -149,7 +150,9 @@ export class Model {
     if (directory.type !== FileType.DIR) return -ENOTDIR
     if (!this.may(way.person, directory, May.SEARCH)) return -EACCES
     const name = bare.slice(cut)
-    return name.length > LONGEST_NAME ? -ENAMETOOLONG : { directory, name, hasSlash: bare.length < path.length }
+    const hasSlash = bare.length < path.length
+    const isTooLong = name.length > LONGEST_NAME && !(isNewFile && hasSlash)
+    return isTooLong ? -ENAMETOOLONG : { directory, name, hasSlash }
   }
   private add(person: Person, { directory, name }: Leaf, make: () => Node | Failed): Node | Failed {
     if (directory.nlink === 0) return -ENOENT
@@ -199,10 +202,10 @@ export class Model {
     }
     return found
   }
-  /** The links that lead from one last name to the next are counted here, and those among the directories of each path by themselves. */
+  /** The links that lead from one last name to the next are counted here. TypeScript counts those among the directories of each path by themselves. */
   private made(from: Node, path: string, flags: number, follow: boolean, mode: number, way: { readonly person: Person; links: number }): [Node | Failed, boolean] {
     if ((flags & Open.DIRECTORY) !== 0) return [-EINVAL, false]
-    const leaf = this.leaf(from, path, { person: way.person, links: 0 })
+    const leaf = this.leaf(from, path, this.isRepaired ? way : { person: way.person, links: 0 }, this.isRepaired)
     if (failed(leaf)) return [leaf, false]
     const isNoName = ["", ".", ".."].includes(leaf.name)
     if (isNoName && this.isRepaired && (flags & Open.EXCL) !== 0) return [-EXIST, false]
@@ -304,19 +307,21 @@ export class Model {
     return size
   }
   mkdir(p: Process, dirfd: number, path: string, mode: number): number {
-    return this.adding(p, dirfd, path, () => this.node(FileType.DIR, mode & ~p.umask & 0o1777, p))
+    return this.adding(p, dirfd, path, () => this.node(FileType.DIR, mode & ~p.umask & 0o1777, p), true)
   }
   symlinkAt(p: Process, text: string, path: string): number {
     return this.adding(p, AT_CWD, path, () => this.node(FileType.LINK, 0o777, p, { text, size: text.length }))
   }
-  private adding(p: Process, dirfd: number, path: string, make: () => Node | Failed): number {
+  private adding(p: Process, dirfd: number, path: string, make: () => Node | Failed, isDirectory = false): number {
     const from = this.base(p, dirfd, path)
-    return failed(from) ? from : this.addAt(p, from, path, make)
+    return failed(from) ? from : this.addAt(p, from, path, make, isDirectory)
   }
-  private addAt(person: Person, from: Node, path: string, make: () => Node | Failed): number {
+  private addAt(person: Person, from: Node, path: string, make: () => Node | Failed, isDirectory = false): number {
     const leaf = this.leaf(from, path, { person, links: 0 })
     if (failed(leaf)) return leaf
     if (["", ".", ".."].includes(leaf.name) || leaf.directory.names.has(leaf.name)) return -EXIST
+    // Only a directory gets a name with a slash behind it.
+    if (leaf.hasSlash && !isDirectory) return -ENOENT
     const made = this.add(person, leaf, make)
     return failed(made) ? made : 0
   }

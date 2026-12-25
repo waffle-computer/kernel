@@ -28,10 +28,15 @@ mod slow {
     }
 }
 
+/// Waits until the disk has everything that is written by now. No signal ends that, as on Linux. The errno, as Preview 1 returns it.
+#[inline(never)]
+pub fn errno_of_saving() -> i32 {
+    // This never needs the import that was there before.
+    save(|| kernel::save_all(caller())).map_or_else(|| core::arch::wasm32::unreachable(), errno_of)
+}
 /// Asks the disk Worker, and waits until it is done.
 #[inline(always)]
 fn save(ask: impl Fn() -> LongAnswer) -> Here<u32> {
-    turns(0);
     match once_free_long(ask)? {
         Ok(0) => Some(Ok(0)),
         Ok(ticket) => {
@@ -42,6 +47,7 @@ fn save(ask: impl Fn() -> LongAnswer) -> Here<u32> {
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_sync")]
 pub extern "C" fn fd_sync(fd: i32) -> Done {
+    turns(0);
     match save(|| kernel::save(caller(), fd)) {
         Some(saved) => finish(Call::Save, 0, errno_of(saved)),
         None => elsewhere(Call::Save, 0, 0, || slow::fd_sync(fd)),
@@ -49,6 +55,7 @@ pub extern "C" fn fd_sync(fd: i32) -> Done {
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_datasync")]
 pub extern "C" fn fd_datasync(fd: i32) -> Done {
+    turns(0);
     match save(|| kernel::save(caller(), fd)) {
         Some(saved) => finish(Call::SaveData, 0, errno_of(saved)),
         None => elsewhere(Call::SaveData, 0, 0, || slow::fd_datasync(fd)),
@@ -57,6 +64,7 @@ pub extern "C" fn fd_datasync(fd: i32) -> Done {
 /// Its result is an errno below 0.
 #[unsafe(export_name = "runtime_fs.sync")]
 pub extern "C" fn sync() -> Done {
+    turns(0);
     match save(|| kernel::save_all(caller())) {
         Some(saved) => finish(Call::SaveAll, 0, -errno_of(saved)),
         None => elsewhere(Call::SaveAll, 0, 0, || slow::sync()),

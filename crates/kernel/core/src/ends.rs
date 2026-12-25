@@ -10,6 +10,7 @@ use crate::first::end_system;
 use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
 use crate::locks;
+use crate::long_times::{add_time, time_of};
 use crate::memories::free_memory;
 use crate::notices;
 use crate::pipes::close_end;
@@ -21,7 +22,8 @@ use crate::sockets;
 use crate::waits::wait_alone;
 use crate::watches::drop_all_of;
 use abi::layout::{
-    ChildNews, Errno, FileKind, Job, Life, Over, ProcessState, WaitFor, wait_event, wait_how,
+    ChildNews, Errno, FileKind, Job, Life, LongTime, Over, ProcessState, WaitFor, wait_event,
+    wait_how,
 };
 use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
@@ -239,7 +241,7 @@ fn drop_stored(me: Locked, file: FileId) {
 }
 /// The store forgets an open file that was on more than a handle.
 #[inline(always)]
-fn release_handle(me: Locked, handle: Option<HandleId>) {
+pub fn release_handle(me: Locked, handle: Option<HandleId>) {
     let Some(handle) = handle else {
         ground::trap();
     };
@@ -348,7 +350,7 @@ fn drop_thread(me: Locked, slot: Slot) {
     let home = row.home().get();
     let process = home.row();
     pass_alarm_on(me, slot);
-    me.add(process.cpu_past(), row.cpu().get() as i32);
+    add_time(me, process, LongTime::Past, time_of(row, LongTime::Cpu));
     let Some(before) =
         threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)))
     else {
@@ -620,9 +622,10 @@ impl Which {
 struct Child {
     pid: Pid,
     status: Status,
-    time: u32,
+    time: u64,
 }
-/// The two words of a [`Reply`] with the child's number, then its status and its [`time_of`]. All are 0 when there is none yet.
+/// The two words of a [`Reply`] with the child's number, then its status and its [`time_with_children`]. All are 0 when there is
+/// none yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loaded {
     let (me, mut outside) = begin(caller);
@@ -642,7 +645,7 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loade
     reply.at(0).put(answer.number());
     reply.at(1).put(value as i32);
     reply.at(2).put(status);
-    reply.at(3).put(time as i32);
+    me.area().child_time().put(time);
     reply.into()
 }
 /// Nothing when no child has anything to tell and the caller does not wait.
@@ -686,7 +689,7 @@ fn wait_for(
             let child = Child {
                 pid: row.pid().get(),
                 status,
-                time: time_of(locked.quiet(), slot),
+                time: time_with_children(locked.quiet(), slot),
             };
             if !wait.keeps {
                 collect(locked, slot, me.process, is_over.then_some(child.time));
@@ -720,19 +723,19 @@ fn news_of(row: &Process, wait: Wait) -> Option<Status> {
         None
     }
 }
-/// How long a process and the children that it has waited for have run, in hundredths of a millisecond.
+/// How long a process and the children that it has waited for have run.
 #[inline(always)]
-fn time_of(quiet: Quiet, home: Slot) -> u32 {
+fn time_with_children(quiet: Quiet, home: Slot) -> u64 {
     let row = home.row();
-    let past = row.cpu_past().get().wrapping_add(row.cpu_children().get());
-    threads_of(quiet, home).fold(past, |sum, slot| sum.wrapping_add(slot.row().cpu().get()))
+    let past = time_of(row, LongTime::Past) + time_of(row, LongTime::Children);
+    threads_of(quiet, home).fold(past, |sum, slot| sum + time_of(slot.row(), LongTime::Cpu))
 }
 /// The parent has been told. A child that is over leaves it the time that it has run.
 #[inline(always)]
-fn collect(me: Locked, child: Slot, parent: &Process, time: Option<u32>) {
+fn collect(me: Locked, child: Slot, parent: &Process, time: Option<u64>) {
     let Some(time) = time else {
         return me.set(child.row().news(), ChildNews::None);
     };
-    me.add(parent.cpu_children(), time as i32);
+    add_time(me, parent, LongTime::Children, time);
     vacate(me, child);
 }

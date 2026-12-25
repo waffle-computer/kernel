@@ -33,12 +33,7 @@ fn path_of(me: Caller, name: &Bytes) -> Given {
     }
     let path = me.area().path(Side::First);
     path.take(name.part(0, bytes));
-    Given {
-        directory: AT_CWD,
-        follow: true,
-        bytes,
-        path: Head64::at(path),
-    }
+    Given::new(AT_CWD, true, bytes, Head64::at(path))
 }
 /// The number that a socket and its file both have. That of a file in memory is below zero, so it isn't the one of a file on disk.
 #[inline(always)]
@@ -90,6 +85,7 @@ pub fn bind_to_path(outside: &mut Outside, me: Caller, fd: i32, bytes: u32) -> R
         let file = make_named(
             edit,
             me.number(),
+            question.who,
             question.start,
             question.bytes,
             FileType::Socket,

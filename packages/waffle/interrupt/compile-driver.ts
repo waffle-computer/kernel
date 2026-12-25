@@ -1,6 +1,8 @@
 import { RuntimeFileError, RuntimeFileFailure } from "../core/control/runtime-file-error.js"
+import type { PreparedIdentity } from "../core/wasi/prepared-receipt.js"
 import { isStackExhaustion } from "../proc/intrinsics/core.js"
 import { outOfMemory } from "../proc/start-failure.js"
+import { sha256Hex } from "./admitted-store.js"
 
 const FIRST_SERVER_ERROR = 500
 const WASM_TYPE = "application/wasm"
@@ -11,6 +13,8 @@ export interface DriverRequest {
   readonly signal?: AbortSignal
   /** Set after a failed download, whose response the browser's HTTP cache may have kept. */
   readonly bypassCache?: boolean
+  /** What the file has to contain. Any other file is `INVALID`, and no more than so many bytes are read. */
+  readonly content?: PreparedIdentity
 }
 
 /** The file did not arrive in time. Without this reason, whoever wanted the file has left. */
@@ -21,26 +25,31 @@ export class DownloadTimeout extends Error {
   }
 }
 
-/** A compiled file. Only its first use shows whether it is the driver. */
+class OtherContent extends Error {
+  override readonly name = "OtherContent"
+}
+
+/** A compiled file. Without its `content`, only its first use shows whether it is the right one. */
 export interface DriverFile {
   readonly module: WebAssembly.Module
   readonly url: URL
   readonly status?: number
 }
 
-/** Load and compile a Wafflify driver. A request that may pass the second time is sent twice. */
+/** Load and compile a file for `fork`. A request that may pass the second time is sent twice. */
 export async function compileDriver(
   url: URL,
-  { signal, bypassCache = false }: DriverRequest = {},
+  { bypassCache = false, ...wanted }: DriverRequest = {},
 ): Promise<DriverFile> {
-  if (url.protocol === "file:") return compileFile(url, signal)
+  if (url.protocol === "file:") return compileFile(url, wanted)
   try {
-    return await download(url, bypassCache ? "reload" : "default", signal)
+    return await download(url, bypassCache ? "reload" : "default", wanted)
   } catch (error) {
-    if (signal?.aborted || !mayPass(error)) throw error
-    return download(url, "reload", signal)
+    if (wanted.signal?.aborted || !mayPass(error)) throw error
+    return download(url, "reload", wanted)
   }
 }
+type Wanted = Pick<DriverRequest, "signal" | "content">
 
 type Instantiate = (
   module: WebAssembly.Module,
@@ -91,14 +100,33 @@ function mayPass(error: unknown): boolean {
   return error.status !== undefined && error.status >= FIRST_SERVER_ERROR
 }
 
-async function download(
+/**
+ * One request. When it fails, the browser is told that nobody reads the rest of the answer, because a server may never end it.
+ * That is a listener on `signal` and no `AbortSignal.any`, for which WebKit keeps a page for good.
+ */
+async function download(url: URL, cache: RequestCache, wanted: Wanted): Promise<DriverFile> {
+  const { signal } = wanted
+  const request = new AbortController()
+  const end = (): void => request.abort(signal?.reason)
+  signal?.addEventListener("abort", end, { once: true })
+  if (signal?.aborted) end()
+  try {
+    return await answered(url, { cache, signal: request.signal }, wanted)
+  } catch (error) {
+    end()
+    throw error
+  } finally {
+    signal?.removeEventListener("abort", end)
+  }
+}
+async function answered(
   url: URL,
-  cache: RequestCache,
-  signal: AbortSignal | undefined,
+  request: RequestInit,
+  { signal, content }: Wanted,
 ): Promise<DriverFile> {
   let response: Response
   try {
-    response = await fetch(url, { cache, signal })
+    response = await fetch(url, request)
   } catch (cause) {
     if (abandoned(signal)) throw cause
     throw unreachable(url, signal, cause)
@@ -107,17 +135,53 @@ async function download(
   if (!response.ok) throw new RuntimeFileError(url, RuntimeFileFailure.REFUSED, { status })
   const type = response.headers.get("Content-Type")
   try {
-    return { module: await WebAssembly.compileStreaming(response), url, status }
+    return { module: await compileResponse(response, content), url, status }
   } catch (cause) {
     if (abandoned(signal) || outOfMemory(cause)) throw cause
     // Browsers reject another content type and a body cut short alike, with a TypeError.
-    const wrong = cause instanceof WebAssembly.CompileError || type?.toLowerCase() !== WASM_TYPE
+    const wrong = isWrong(cause) || type?.toLowerCase() !== WASM_TYPE
     if (signal?.aborted || !wrong) throw unreachable(url, signal, cause, status)
     throw new RuntimeFileError(url, RuntimeFileFailure.INVALID, { status, cause })
   }
 }
 
-async function compileFile(url: URL, signal: AbortSignal | undefined): Promise<DriverFile> {
+const isWrong = (cause: unknown): boolean =>
+  cause instanceof WebAssembly.CompileError || cause instanceof OtherContent
+
+/** Compiles it while it arrives. Nobody gets the module before the content is known, and until then it does nothing. */
+async function compileResponse(
+  response: Response,
+  content: PreparedIdentity | undefined,
+): Promise<WebAssembly.Module> {
+  if (!content) return WebAssembly.compileStreaming(response)
+  const other = response.clone()
+  const [module] = await Promise.all([
+    WebAssembly.compileStreaming(response),
+    readUpTo(content.bytes, other).then((bytes) => mustBe(bytes, content)),
+  ])
+  return module
+}
+/** All of the answer, unless it is longer. */
+async function readUpTo(most: number, { body }: Response): Promise<Uint8Array<ArrayBuffer>> {
+  const all = new Uint8Array(most)
+  const reader = body?.getReader()
+  let size = 0
+  for (;;) {
+    const part = (await reader?.read())?.value
+    if (!part) return all.subarray(0, size)
+    if (size + part.length > most)
+      throw new OtherContent(`The file has more than the ${most} bytes that are expected`)
+    all.set(part, size)
+    size += part.length
+  }
+}
+async function mustBe(bytes: Uint8Array<ArrayBuffer>, { sha256 }: PreparedIdentity): Promise<void> {
+  const is = await sha256Hex(bytes)
+  if (is !== sha256)
+    throw new OtherContent(`The file has the SHA-256 ${is}, but ${sha256} is expected`)
+}
+
+async function compileFile(url: URL, { signal, content }: Wanted): Promise<DriverFile> {
   const adapter = "node:fs/promises"
   const files: {
     readFile(url: URL, options?: { signal?: AbortSignal }): Promise<Uint8Array<ArrayBuffer>>
@@ -126,5 +190,9 @@ async function compileFile(url: URL, signal: AbortSignal | undefined): Promise<D
     if (abandoned(signal)) throw cause
     throw unreachable(url, signal, cause)
   })
+  if (content)
+    await mustBe(bytes, content).catch((cause: unknown) => {
+      throw new RuntimeFileError(url, RuntimeFileFailure.INVALID, { cause })
+    })
   return { module: await WebAssembly.compile(bytes), url }
 }

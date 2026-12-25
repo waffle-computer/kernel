@@ -20,6 +20,7 @@ import { chooseCore } from "./version.ts"
 
 const RAN_AND_RESTARTS = 1 | 2
 const LONG_MS = 100_000
+const SHORT_MS = 5
 const bitOf = (signal: Signal): bigint => 1n << BigInt(signal - 1)
 const [INT, TERM] = [bitOf(Signal.INT), bitOf(Signal.TERM)]
 
@@ -93,6 +94,14 @@ function handles({ h, program }: Waiter, act = (): void => {}): () => number {
   }
   return () => handled
 }
+/** One has come that it would handle, and its dispatcher takes none. */
+function leaves(waiter: Waiter): void {
+  const { h, program } = waiter
+  h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+  program.place.seat.dispatch = () => 0
+  program.mask(MaskChange.Block, INT)
+  send(waiter)
+}
 /** The waiter holds SIGINT back, and one has come. */
 function holdsOne(waiter: Waiter): () => number {
   const handled = handles(waiter)
@@ -159,6 +168,26 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       f.equal("what it found", waiter.found(), late)
       f.equal("handlers that ran", handled(), 0)
       f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+      isRight(f, waiter)
+    },
+    "a signal that the program leaves for later, and a wait for no time"(f) {
+      const waiter = make()
+      leaves(waiter)
+      onWaits(waiter.program)
+      f.equal("the wait", waiter.wait(0n, 0), 0)
+      f.equal("what it found", waiter.found(), late)
+      isRight(f, waiter)
+    },
+    "a signal that the program leaves for later, and a wait with a limit"(f) {
+      const waiter = make()
+      leaves(waiter)
+      const waits = onWaits(waiter.program, () => {
+        const { deadline } = waiter.h.task
+        while (performance.now() < deadline) Bun.sleepSync(1)
+      })
+      f.equal("the wait", waiter.wait(0n, SHORT_MS), 0)
+      f.equal("times that it slept", waits(), 1)
+      f.equal("what it found", waiter.found(), late)
       isRight(f, waiter)
     },
     // Elsewhere it would have interrupted the program before the call. The wait would hold it back as long as it lasts.

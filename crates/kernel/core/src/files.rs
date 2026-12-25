@@ -4,16 +4,17 @@ use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::{can_close, put_descriptor};
 use crate::fifos;
+use crate::held::hold;
 use crate::leaf::{Last, Leaf, entry_of, walk_locked};
 use crate::notices::{is_told_of_end, name_behind, tell_opened};
 use crate::path::*;
 use crate::stat::Question;
-use crate::writes::{empty, is_long};
+use crate::writes::empty;
 use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
     store,
 };
-use abi::{HALF_OPEN, Refusal, Small, makes_directory};
+use abi::{Opened, Refusal, makes_directory};
 use ground::Cut;
 use ground::change::commit_hot;
 use ground::edit::{Edit, edit_hot};
@@ -25,7 +26,7 @@ use ground::tables::area::{Led, Side};
 use ground::tables::files::{Descriptor, File, FileFlags};
 use ground::tables::global;
 use ground::tables::processes::Process;
-use ground::tables::store::{Handle, Inode, head};
+use ground::tables::store::{Handle, HandleOwner, Inode, head};
 use ground::undo::{Marked, Notes};
 
 /// What a program asks for.
@@ -38,8 +39,8 @@ pub struct Wanted {
     /// Of the bits in `layout::fd_flag`.
     pub fd_flags: i32,
     pub mode: u32,
-    /// `finish_open` never comes, so nothing changes when it would have to.
-    pub is_whole: bool,
+    /// The thread keeps the file for a call of several steps, and the program gets no descriptor.
+    pub is_for_call: bool,
 }
 impl Wanted {
     /// `O_PATH` opens a name: it makes, empties and reads nothing, whatever else is asked, as on Linux.
@@ -93,28 +94,13 @@ impl Wanted {
             | only_if(self.writes(), flag::WRITE)
             | only_if(self.fd_flags & fd_flag::APPEND != 0, flag::APPEND)
             | only_if(!follow, flag::NOFOLLOW)
+            // Nobody hears that a call opens a file for itself, as with a mere name.
+            | only_if(self.is_for_call, flag::PATH)
     }
 }
 
 // Opening
 
-/// What an `open` has made.
-pub enum Opened {
-    At(Fd),
-    /// It is on a FIFO, and the thread keeps it. `finish_open` gives it a descriptor, which closes with `exec` or not.
-    Half {
-        closes_with_exec: bool,
-    },
-}
-impl Small for Opened {
-    #[inline(always)]
-    fn small(self) -> u32 {
-        match self {
-            Opened::At(fd) => fd.index(),
-            Opened::Half { closes_with_exec } => HALF_OPEN + closes_with_exec as u32,
-        }
-    }
-}
 #[inline(always)]
 pub fn open(
     outside: &mut Outside,
@@ -130,7 +116,7 @@ pub fn open(
     };
     let opened = edit_hot(outside, me.worker, |edit| {
         let question = given.by(edit.quiet(), me)?;
-        let opening = Opening::plan(edit.quiet(), me, question, wanted)?;
+        let opening = Opening::plan(edit, me, question, wanted)?;
         opening.make(edit, me, question, wanted, ms)
     });
     charge_links(outside, me.area());
@@ -139,10 +125,13 @@ pub fn open(
 /// What an `open` takes.
 #[derive(Clone, Copy)]
 struct Opening {
-    fd: Fd,
+    /// None when the thread keeps the file.
+    fd: Option<Fd>,
     file: Fresh<FileId>,
     handle: Free<HandleId>,
     target: Target,
+    /// A FIFO waits for its other end, and has no descriptor before that.
+    is_half: bool,
 }
 #[derive(Clone, Copy)]
 enum Target {
@@ -153,29 +142,37 @@ enum Target {
 impl Opening {
     #[inline(always)]
     fn plan(
-        quiet: Quiet,
+        edit: Edit,
         me: Caller,
         question: Question,
         wanted: Wanted,
     ) -> Result<Opening, Refusal> {
+        let quiet = edit.quiet();
         // A full table is told before a wrong path.
-        let fd = free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?;
+        let fd = if wanted.is_for_call {
+            None
+        } else {
+            Some(free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?)
+        };
         let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
         let handle = Free::find(quiet).ok_or(Errno::ENFILE)?;
         let target = if wanted.has(flag::CREAT) {
-            find_or_plan(quiet, question, wanted)?
+            find_or_plan(edit, question, wanted)?
         } else {
             Target::There(find(quiet, question)?, None)
         };
+        let mut is_half = false;
         // Whoever makes a file has it open as asked, whatever its mode says.
         if let Target::There(inode, _) = target {
             may_open(question.who, inode.row(), wanted)?;
+            is_half = !wanted.has(flag::PATH) && inode.row().mode().get().is(FileType::Fifo);
         }
         Ok(Opening {
             fd,
             file,
             handle,
             target,
+            is_half,
         })
     }
     #[inline(always)]
@@ -192,18 +189,21 @@ impl Opening {
             file,
             handle,
             target,
+            is_half,
         } = self;
+        let mut left = 0;
         let is_emptied = wanted.has(flag::TRUNC) && matches!(target, Target::There(..));
         let (inode, name) = match target {
             Target::There(inode, name) => {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
-                    empty(edit, inode, ms);
+                    left = empty(edit, inode, ms, Some(me.process));
                 }
                 let name = name.or_else(|| name_behind(edit.quiet(), question, inode));
                 (inode, name)
             }
             Target::New(new) => {
+                question.area.has_made().put(true);
                 // Also the bits for the user, the group and the names in a directory, as on Linux.
                 let all = store::PERMISSIONS as u32;
                 let permissions = wanted.mode & all & !me.process.umask().get();
@@ -232,16 +232,21 @@ impl Opening {
         let opened = notes.note_hot(behind.inode());
         let opens = notes.note_hot(row.opens());
         let file_kind = notes.note_hot(to.row().kind());
-        let descriptor = notes.note_hot(me.place(fd));
-        let high = notes.note_hot(me.process.fd_high());
+        let placed = fd.map(|fd| {
+            (
+                fd,
+                notes.note_hot(me.place(fd)),
+                notes.note_hot(me.process.fd_high()),
+            )
+        });
         let marked = notes.mark();
         taking.take(marked);
-        let new = handle.fresh();
-        marked.fill(new.field(Handle::flags), wanted.for_store(question.follow));
-        marked.fill(new.field(Handle::owner), Some(to));
-        marked.fill(new.field(Handle::flock), 0);
-        marked.fill(new.field(Handle::dir_at), 0);
-        marked.fill(new.field(Handle::position), 0.0);
+        fill_handle(
+            marked,
+            handle.fresh(),
+            wanted.for_store(question.follow),
+            HandleOwner::File(to),
+        );
         marked.put(opened, Some(inode));
         marked.put(opens, opens.get() + 1);
 
@@ -252,32 +257,44 @@ impl Opening {
         marked.fill(file.field(File::aux), aux);
         marked.fill(file.field(File::mark), 0);
         marked.put(file_kind, kind_of(kind));
+        // That a long one is empty is told with the last step.
+        tell_opened(*edit, handle.id, inode, name, is_emptied && left == 0);
+        let Some((fd, descriptor, high)) = placed else {
+            marked.fill(global::file_hint(), to.next());
+            edit.set(me.thread.uses(), Some(to));
+            return Ok(Opened::At(0));
+        };
+        if fd.index() >= high.get() {
+            marked.put(high, fd.index() + 1);
+        }
+        if is_half {
+            fifos::attach(*edit, me.process, to)?;
+            edit.set(me.thread.uses(), Some(to));
+            edit.fill(global::file_hint(), to.next());
+            let closes_with_exec = wanted.has(open::CLOEXEC);
+            return Ok(Opened::Half { closes_with_exec });
+        }
         marked.put(
             descriptor,
             Some(Descriptor::new(to, wanted.has(open::CLOEXEC))),
         );
-        if fd.index() >= high.get() {
-            marked.put(high, fd.index() + 1);
+        marked.fill(global::file_hint(), to.next());
+        let fd = fd.index();
+        if left == 0 {
+            return Ok(Opened::At(fd));
         }
-        let is_half = kind == Some(FileType::Fifo) && !wanted.has(flag::PATH);
-        if is_half {
-            // An exception may have ended an earlier call of the thread, and then it still keeps the file of that.
-            if wanted.is_whole || !me.thread.uses().is(None) {
-                return Err(Refusal::NotHere);
-            }
-            fifos::attach(*edit, me.process, to)?;
-            edit.set(me.place(fd), None);
-            edit.set(me.thread.uses(), Some(to));
-        }
-        tell_opened(*edit, handle.id, inode, name, is_emptied);
-        // Last, because nothing takes it back when a FIFO can't be opened.
-        edit.fill(global::file_hint(), to.next());
-        if is_half {
-            let closes_with_exec = wanted.has(open::CLOEXEC);
-            return Ok(Opened::Half { closes_with_exec });
-        }
-        Ok(Opened::At(fd))
+        hold(*edit, me, to);
+        Ok(Opened::TooLong(fd))
     }
+}
+/// What a new handle says, but for its file.
+#[inline(always)]
+pub fn fill_handle(marked: Marked, new: Fresh<HandleId>, flags: i32, owner: HandleOwner) {
+    marked.fill(new.field(Handle::flags), flags);
+    marked.fill(new.field(Handle::owner), owner);
+    marked.fill(new.field(Handle::flock), 0);
+    marked.fill(new.field(Handle::dir_at), 0);
+    marked.fill(new.field(Handle::position), 0.0);
 }
 /// Whether the file at `row` can be opened as asked. `NotHere` when TypeScript has to do it.
 #[inline(always)]
@@ -306,12 +323,9 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
     let is_plain = match kind {
         Some(FileType::Dir) => true,
         Some(FileType::Char) => is_plain_device(row.aux().get()),
-        // One whose bytes are in the system image, or still with the page, says so here. Of a long one it takes several changes to
-        // free the pages.
-        Some(FileType::File) => {
-            row.aux().is(0) && !(wanted.has(flag::TRUNC) && is_long(row.size().get()))
-        }
-        Some(FileType::Fifo) => true,
+        // One whose bytes are in the system image, or still with the page, says so here.
+        Some(FileType::File) => row.aux().is(0),
+        Some(FileType::Fifo) => !wanted.is_for_call,
         Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => false,
     };
     if is_plain {
@@ -364,17 +378,15 @@ pub fn find(_: Quiet, question: Question) -> Result<InodeId, Refusal> {
 }
 /// For `O_CREAT`. A link as the last name leads on to where the file is or shall be.
 #[inline(always)]
-fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Target, Refusal> {
+fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target, Refusal> {
     let known = question.known().filter(|_| !wanted.has(flag::EXCL));
     if let Some(Led::To(inode)) = known.filter(is_no_directory) {
         return Ok(Target::There(inode, None));
     }
     question.lay_out();
     let mut at = question;
-    let mut links = 0;
-    let mut linked = 0;
     loop {
-        let leaf = Leaf::of(quiet, at)?;
+        let leaf = Leaf::of(edit.quiet(), at)?;
         let name = match leaf.last {
             Last::Name(name) if !leaf.has_slash => name,
             // A slash at the end asks for a directory, and this makes files.
@@ -384,8 +396,8 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
             }
             Last::Nothing | Last::Here | Last::Above => return Err(Errno::EISDIR.into()),
         };
-        let Some(entry) = entry_of(quiet, leaf.parent, name)? else {
-            let new = NewFile::plan(quiet, at.who, leaf.parent, name, 0)?;
+        let Some(entry) = entry_of(edit, leaf.parent, name)? else {
+            let new = NewFile::plan(edit, at.who, leaf.parent, name, 0)?;
             return Ok(Target::New(new));
         };
         if wanted.has(flag::EXCL) {
@@ -399,15 +411,8 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
         if !mode.is(FileType::Link) || !at.follow {
             return Ok(Target::There(inode, Some(entry)));
         }
-        links += 1;
-        if links > LOOP_MAX {
-            return Err(Errno::ELOOP.into());
-        }
+        count_link(at.area)?;
         at.bytes = size_of_link(inode).ok_or(Errno::ENOENT)?;
-        linked += at.bytes;
-        if linked > MOST_LINK_TEXT {
-            return Err(Errno::ELOOP.into());
-        }
         lay_out_link(at.area, Side::First, inode, at.bytes);
         at.start = if at.area.path(Side::First).byte(0) == SLASH {
             InodeId::ROOT
@@ -456,7 +461,7 @@ pub fn free_descriptor(_: Quiet, me: Caller, from: u32) -> Option<Fd> {
         .find(|&fd| me.place(fd).is(None))
 }
 
-/// An open file that nobody has yet. `open_on` puts in what it is open on, such as a pipe.
+/// An open file that nobody has yet. `open_on` puts in what it is open on, such as a pipe, and what is in `aux`.
 #[inline(always)]
 pub fn new_file(
     me: Locked,
@@ -470,11 +475,16 @@ pub fn new_file(
     me.fill(new.field(File::refs), 0);
     me.fill(new.field(File::flags), flags);
     open_on(new);
-    me.fill(new.field(File::aux), 0);
     me.fill(new.field(File::mark), 0);
     me.set(file.row().kind(), kind);
     me.fill(global::file_hint(), file.next());
     Ok(file)
+}
+/// Who has made a pipe or a socket. Each end of one says it.
+#[inline(always)]
+pub fn note_maker(me: Locked, caller: Caller, new: Fresh<FileId>) {
+    me.fill(new.field(File::uid), caller.process.uid().get());
+    me.fill(new.field(File::gid), caller.process.gid().get());
 }
 /// The first free descriptor gets this open file.
 #[inline(always)]

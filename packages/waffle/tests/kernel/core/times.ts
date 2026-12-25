@@ -2,6 +2,8 @@
  * What the part beside a program makes of the times that the kernel tells while a call waits. The kernel here is a list of
  * answers, and the clock stands still but for the waits. `LAB_CORE_MODULES=DIRECTORY bun packages/waffle/tests/kernel/core/times.ts`.
  */
+import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
+import { THROWN } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { bridgesAlone, withTheRest } from "./files.ts"
 
@@ -104,7 +106,11 @@ function played(tries: readonly Try[]): readonly string[] {
       now: () => now().at,
       of_shared: (moment: number) => moment - ORIGIN,
     },
-    turns: { budget: new WebAssembly.Global({ value: "i32", mutable: true }, BUDGET) },
+    turns: {
+      budget: new WebAssembly.Global({ value: "i32", mutable: true }, BUDGET),
+      broken: newBroken(),
+      [THROWN[1]]: JS_TAG,
+    },
   } as unknown as Imports
   const { exports } = new WebAssembly.Instance(module, withTheRest(module, offered))
   const call = exports["wasi_snapshot_preview1.fd_read"] as (...args: number[]) => number

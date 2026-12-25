@@ -8,19 +8,20 @@ import {
   ON_DISK,
   PAGE,
   ROOT_INO,
+  SiteState,
   STAT_BYTES,
   STEP_PAGES,
 } from "../core.ts"
 import { telling } from "../core/eventful.ts"
-import { allWritten, LONG } from "../world.ts"
+import { keepInMemory, LONG } from "../world.ts"
 import {
+  allSaved,
   type Cases,
   close,
   CREATE,
   CWD,
   dup2,
   fillFarApart,
-  freezePages,
   GROUP,
   MEMORY,
   mountMemory,
@@ -63,6 +64,16 @@ const times = (p: Program, path: string, which: number, flags: number = FOLLOW):
   p.call("path_filestat_set_times", CWD, flags, path, EARLY, LATE, which)
 const ftimes = (p: Program, fd: number, which: number): Answer =>
   p.call("fd_filestat_set_times", fd, EARLY, LATE, which)
+const [EITHER_READ, EITHER_WRITTEN] = [
+  SetTime.ATIME | SetTime.ATIME_NOW,
+  SetTime.MTIME | SetTime.MTIME_NOW,
+] as const
+const UNKNOWN_TIME = (EITHER_READ | EITHER_WRITTEN) + 1
+const bothTimes = (p: Program, which: number): readonly Answer[] => [
+  open(p, "/open/a"),
+  times(p, "/open/a", which),
+  ftimes(p, 0, which),
+]
 const [READS, WRITES, RUNS] = [4, 2, 1] as const
 const access = (p: Program, path: string, mode: number, flags: number = FOLLOW): Answer =>
   p.call("path_access", CWD, path, mode, flags)
@@ -79,7 +90,8 @@ const list = (p: Program, room: number, cookie: number = 0, fd = 0): Answer =>
 /** A file of so many bytes that the caller can read and write. */
 function file(p: Program, bytes: number, how: { fdflags?: number } = {}): void {
   open(p, "/open/file", { ...CREATE, ...how })
-  p.write(0, bytes)
+  // Of more bytes at once the versions take the pages in another order.
+  for (let left = bytes; left > 0; left -= PAGE) p.write(0, Math.min(left, PAGE))
 }
 /** Of an entry in a list, without its name. */
 const ENTRY = 24
@@ -97,12 +109,6 @@ function fullDirectory(p: Program): void {
     p.call("path_create_directory", CWD, `/open/e/${name}`)
   }
   open(p, "/open/e", { flags: Open.DIRECTORY })
-}
-/** As right after the disk Worker has saved everything. */
-function allSaved(p: Program): void {
-  freezePages(p)
-  allWritten(p.world)
-  p.world.files.w[Head.MARKED] = 1
 }
 export const ATTRIBUTE_CASES: Cases = {
   // ---- stat ----
@@ -122,6 +128,10 @@ export const ATTRIBUTE_CASES: Cases = {
   "look at an open file, as Preview 1 has it": {
     prepare: (p) => open(p, "/home/u/file"),
     call: (p) => p.call("fd_filestat_get", 0),
+  },
+  "look at an open file of one byte and one page": {
+    prepare: (p) => file(p, 4097),
+    call: (p) => fstat(p, 0),
   },
   "look at an open file in a thread": {
     prepare: (p) => {
@@ -162,10 +172,11 @@ export const ATTRIBUTE_CASES: Cases = {
     },
     call: (p) => fstat(p, 0),
   },
-  "look at a pipe": {
+  "look at a pipe of somebody else": {
     prepare: (p) => {
-      pipe(p)
+      pipe(p.as(OWNER))
       p.write(1, 700)
+      p.as(STRANGER)
     },
     call: (p) => {
       const errno = fstat(p, 0)
@@ -260,6 +271,15 @@ export const ATTRIBUTE_CASES: Cases = {
   "set the times of an open file to now": {
     prepare: (p) => open(p.as(STRANGER), "/open/a"),
     call: (p) => ftimes(p, 0, BOTH_NOW),
+  },
+  // Each of them for both calls. No bit but those of `SetTime` means anything.
+  "set a read time to what is given and to now": { call: (p) => bothTimes(p, EITHER_READ) },
+  "set a change time to what is given and to now": { call: (p) => bothTimes(p, EITHER_WRITTEN) },
+  "set times in a way that nobody knows": {
+    call: (p) => bothTimes(p, SetTime.ATIME | UNKNOWN_TIME),
+  },
+  "set the times of nothing to what is given and to now": {
+    call: (p) => [times(p, "/open/none", EITHER_READ), ftimes(p, ANY_FD, EITHER_READ)],
   },
   "set the times of a pipe": { prepare: (p) => pipe(p), call: (p) => ftimes(p, 0, BOTH) },
   "set the times of what is not open": { call: (p) => ftimes(p, ANY_FD, BOTH) },
@@ -430,10 +450,11 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => resize(p, 1),
   },
   "cut a file by its name in several steps": {
+    // The thread keeps the file in its own row meanwhile. TypeScript has a handle for that, which belongs to the Worker. Whoever
+    // clears up after a thread or a process lets go of what it keeps, see "open that empties a file" in `core/stopped.ts`.
+    isInPieces: true,
     prepare: (p) => fillFarApart(p, "/open/file"),
     call: (p) => truncate(p, "/open/file", 1),
-    // The path could lead to another file at the next step, and only TypeScript keeps the first one open.
-    notInRust: true,
   },
   "make a file too long": { prepare: (p) => file(p, 10), call: (p) => resize(p, 2 ** 52) },
   "give a file less than nothing": { prepare: (p) => file(p, 10), call: (p) => resize(p, -1) },
@@ -528,18 +549,6 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "list a file": { prepare: (p) => open(p, "/open/a"), call: (p) => list(p, 4096) },
   "list what is not open": { call: (p) => list(p, 4096, 0, ANY_FD) },
-  "list a directory whose names are on disk": {
-    notInRust: true,
-    prepare: (p) => {
-      open(p, "/open/e")
-      const { files } = p.world
-      const row = files.at.inode + files.find(ROOT_INO, "/open/e", true) * InodeField.WORDS
-      files.w[row + InodeField.ABSENT] = 1
-      files.w[row + InodeField.COUNT] = 1
-    },
-    call: (p) => list(p, 4096),
-  },
-
   // ---- readlink ----
   "read a link": { call: (p) => readlink(p.as(OWNER), "/up") },
   "read a link that is not there into a place outside the memory": {
@@ -561,6 +570,21 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "save everything": { prepare: (p) => file(p, 100), call: (p) => p.call("sync") },
   "save a directory": { prepare: (p) => open(p, "/open"), call: (p) => p.call("fd_sync", 0) },
+  "save a file on a page without storage": {
+    prepare: (p) => {
+      file(p, 100)
+      keepInMemory(p.world, 1)
+    },
+    call: (p) => [p.call("fd_sync", 0), p.call("fd_datasync", 0), p.call("sync")],
+  },
+  "save a file on a page without storage when the disk Worker is gone": {
+    prepare: (p) => {
+      file(p, 100)
+      keepInMemory(p.world, 1)
+      p.world.files.w[Head.DISK_GONE] = 1
+    },
+    call: (p) => [p.call("fd_sync", 0), p.call("sync")],
+  },
   "save a file when nothing has changed": {
     prepare: (p) => {
       open(p, "/open/a")
@@ -573,6 +597,29 @@ export const ATTRIBUTE_CASES: Cases = {
       open(p, "/open/a")
       allSaved(p)
       p.world.files.w[Head.MARKED] = 0
+    },
+    call: (p) => p.call("fd_sync", 0),
+  },
+  "save a file while the page doesn't know whether the site was cleared": {
+    prepare: (p) => {
+      open(p, "/open/a")
+      allSaved(p)
+      p.world.files.w[Head.SITE] = SiteState.UNSURE
+    },
+    call: (p) => p.call("fd_sync", 0),
+  },
+  "save everything while the page doesn't know whether the site was cleared": {
+    prepare: (p) => {
+      allSaved(p)
+      p.world.files.w[Head.SITE] = SiteState.UNSURE
+    },
+    call: (p) => p.call("sync"),
+  },
+  "save a file when the site was cleared": {
+    prepare: (p) => {
+      open(p, "/open/a")
+      allSaved(p)
+      p.world.files.w[Head.SITE] = SiteState.CLEARED
     },
     call: (p) => p.call("fd_sync", 0),
   },

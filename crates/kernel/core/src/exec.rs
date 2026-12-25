@@ -2,10 +2,11 @@
 //! the program at once, and with more once all of them have left the one before.
 use crate::calls::{Caller, begin};
 use crate::ends::{can_anybody_end, can_drop, dismiss, drop_from, end_process, put_descriptor};
-use crate::jobs::{Request, place, place_in, set_job};
+use crate::jobs::{Request, can_leave_file, place, place_in, set_job};
+use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
 use crate::signals::settle;
-use abi::layout::{Job, kernel};
+use abi::layout::{Job, LongTime, kernel};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
 use ground::Cut;
@@ -51,7 +52,7 @@ fn begin_program(me: Locked, process: &Process) {
     me.set(process.suspended(), false);
     me.set(process.taken(), None);
     me.set(process.last_thread(), 0);
-    me.set(process.executed(), true);
+    me.add(process.executed(), 1);
 }
 
 /// The program that the process begins has been read, so its file closes.
@@ -97,6 +98,9 @@ pub extern "C" fn replace(
         if !own.kill().is(None) {
             return Ok(false);
         }
+        if !can_leave_file(locked.quiet(), process, request) {
+            return Err(Refusal::NotHere);
+        }
         let home = own.home().get();
         set_job(locked, home, request, own);
         locked.set(process.job(), Job::None);
@@ -104,7 +108,7 @@ pub extern "C" fn replace(
         let only = WorkerId::from_word(only.wrapping_add(1));
         locked.set(process.after_in(), only);
         locked.set(process.after_mask(), own.blocked().get());
-        locked.set(process.exec_cpu(), own.cpu().get());
+        set_time(locked, process, LongTime::Exec, time_of(own, LongTime::Cpu));
         // The program goes on as this thread, so what waits for it alone goes with it. For all others it is lost.
         let waiting = process.shared().get().and(own.pending().get());
         locked.set(process.shared(), waiting);
@@ -147,11 +151,12 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
 
 /// The program goes on with the time of the thread that called `exec`, as that thread. The process has run as long as before.
 fn count_as_first(me: Locked, process: &Process) {
-    let own = process.exec_cpu().get();
-    let others = process.cpu().get().wrapping_sub(own);
-    me.add(process.cpu_past(), others as i32);
-    me.set(process.cpu(), own);
-    me.set(process.exec_cpu(), 0);
+    let own = time_of(process, LongTime::Exec);
+    let others = time_of(process, LongTime::Cpu).wrapping_sub(own);
+    let past = time_of(process, LongTime::Past).wrapping_add(others);
+    set_time(me, process, LongTime::Past, past);
+    set_time(me, process, LongTime::Cpu, own);
+    set_time(me, process, LongTime::Exec, 0);
 }
 
 /// What `/proc` tells about the program. The name is on the stage with zeros behind it, then the path, and then the arguments with

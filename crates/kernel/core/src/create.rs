@@ -1,20 +1,22 @@
 //! A new file, directory or link under a name.
 use crate::calls::Caller;
-use crate::entries::{NewEntry, may_add, put_pieces};
+use crate::entries::{NewEntry, may_add, pieces, put_pieces};
 use crate::inodes::{Times, dirty_inode, lacks_room, no_room, touch_directory};
 use crate::names::new_name;
 use crate::notices::{By, tell};
 use crate::path::{Name, Who};
+use crate::rights::owner_of_new;
+use crate::shares::{count_rows, may_have};
 use crate::stat::{Head64, Question};
 use abi::Refusal;
-use abi::layout::{Errno, FileType, inode, store, told};
+use abi::layout::{Errno, FileType, inode, mode_bit, store, told};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names};
 use ground::free::{Free, Fresh};
 use ground::ids::{EntryId, InodeId};
-use ground::lock::Quiet;
 use ground::packed::Packed;
 use ground::tables::area::Side;
+use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::{Inode, Mode, head};
 use ground::word::{Named, Word};
 
@@ -73,7 +75,7 @@ impl NewFile {
     /// Looks whether there can be one with this name in `parent`, where none has it. `text` is how long the text of a link is.
     #[inline(always)]
     pub fn plan(
-        quiet: Quiet,
+        edit: Edit,
         who: Who,
         parent: InodeId,
         name: Name<'static>,
@@ -82,12 +84,16 @@ impl NewFile {
         may_add(who, parent, name)?;
         let volume = parent.row().volume().get();
         if lacks_room(volume) {
-            return Err(no_room());
+            return Err(no_room(edit, volume, 0));
+        }
+        // Waiting for the disk wouldn't help.
+        if !may_have::<InodeId>(volume, 1, 0) {
+            return Err(Errno::ENOSPC.into());
         }
         Ok(NewFile {
             parent,
-            entry: NewEntry::plan(quiet, parent, name, text)?,
-            inode: Free::find(quiet).ok_or(no_room())?,
+            entry: NewEntry::plan(edit, parent, name, text, 0)?,
+            inode: Free::find(edit.quiet()).ok_or_else(|| no_room(edit, volume, 0))?,
             number: Number::next(volume).ok_or(Errno::ENOSPC)?,
         })
     }
@@ -106,7 +112,9 @@ impl NewFile {
         } = self;
         let is_directory = maker.kind == FileType::Dir;
         let times = Times::take(edit.quiet(), maker.ms);
+        let owner = owner_of_new(edit.worker(), maker.who);
         let (row, directory) = (inode.id.row(), parent.row());
+        let (gid, permissions) = handed_down(directory, owner, maker);
         edit.open_names(Names::Come, inode.id, parent);
 
         // Of a free row, only the words that say it is free, or lead to the next one.
@@ -119,10 +127,10 @@ impl NewFile {
         marked.put(next_file, number.next);
         taking.take(marked);
         let new = inode.fresh();
-        marked.put(mode, Mode::new(maker.kind, maker.permissions));
+        marked.put(mode, Mode::new(maker.kind, permissions));
         marked.put(dirty, 0);
-        marked.fill(new.field(Inode::uid), maker.who.uid);
-        marked.fill(new.field(Inode::gid), maker.who.gid);
+        marked.fill(new.field(Inode::uid), owner.uid);
+        marked.fill(new.field(Inode::gid), gid);
         // A directory is also named by the `.` in it.
         marked.fill(new.field(Inode::links), if is_directory { 2 } else { 1 });
         marked.fill(new.field(Inode::size), 0.0);
@@ -149,6 +157,7 @@ impl NewFile {
         } else {
             marked.fill(new.field(Inode::contents), times.latest);
         }
+        count_rows::<InodeId>(edit, directory.volume().get(), 1);
         dirty_inode(edit, inode.id);
         let name = entry.give(edit, inode.id);
         if is_directory {
@@ -160,6 +169,36 @@ impl NewFile {
         new
     }
 }
+/// The group of a new file, and its permissions. A directory with the set-group bit gives its group to everything in it, and the bit to
+/// the directories.
+#[inline(always)]
+fn handed_down(directory: &Inode, owner: Who, maker: Maker) -> (Gid, u32) {
+    let Maker {
+        kind,
+        who,
+        permissions,
+        ..
+    } = maker;
+    if directory.mode().get().bits() & mode_bit::SET_GROUP == 0 {
+        return (owner.gid, permissions);
+    }
+    let gid = directory.gid().get();
+    if kind == FileType::Dir {
+        return (gid, permissions | mode_bit::SET_GROUP);
+    }
+    // Nobody makes a program that runs as a group that they aren't in.
+    let is_member = who.uid == Uid::ROOT || gid == who.gid;
+    if runs_as_group(permissions) && !is_member {
+        return (gid, permissions & !mode_bit::SET_GROUP);
+    }
+    (gid, permissions)
+}
+/// Whether these permissions make whoever runs the file one of its group.
+#[inline(always)]
+pub fn runs_as_group(permissions: u32) -> bool {
+    const SET_AND_RUN: u32 = mode_bit::SET_GROUP | 0o010;
+    permissions & SET_AND_RUN == SET_AND_RUN
+}
 /// Makes a file at a path that is laid out in the area. Not inlined, because three calls have it. `number` is how long the text of
 /// a link is, which lies aside, or what a socket has beside it.
 #[inline(never)]
@@ -167,6 +206,7 @@ impl NewFile {
 pub fn make_named(
     edit: Edit,
     caller: u32,
+    who: Who,
     start: InodeId,
     bytes: u32,
     kind: FileType,
@@ -177,7 +217,7 @@ pub fn make_named(
     let me = Caller::of(caller);
     let question = Question {
         area: me.area(),
-        who: Who::of(me.process),
+        who,
         start,
         bytes,
         follow: false,
@@ -195,13 +235,13 @@ fn make_at(
     number: u32,
     ms: f64,
 ) -> Result<InodeId, Refusal> {
-    let (parent, name) = new_name(edit.quiet(), question, kind == FileType::Dir)?;
+    let (parent, name) = new_name(edit, question, kind == FileType::Dir)?;
     let (text, aux) = if kind == FileType::Link {
         (number, 0)
     } else {
         (0, number as i32)
     };
-    let new = NewFile::plan(edit.quiet(), question.who, parent, name, text)?;
+    let new = NewFile::plan(edit, question.who, parent, name, text)?;
     let maker = Maker {
         kind,
         who: question.who,
@@ -224,4 +264,6 @@ pub fn put_link_text(edit: Edit, new: Fresh<InodeId>, text: &Bytes) {
     let marked = notes.mark();
     marked.fill(new.field(Inode::size), text.len() as f64);
     put_pieces(edit, new.field(Inode::text), text);
+    let volume = new.id().row().volume().get();
+    count_rows::<EntryId>(edit, volume, pieces(text.len()) as i32);
 }

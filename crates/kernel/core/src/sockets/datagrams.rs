@@ -7,7 +7,7 @@ use super::names::{Address, Form, Purpose, at_port, have_port};
 use super::{socket_of, told, wait, wake_all};
 use crate::calls::{Caller, begin};
 use crate::ends::{can_drop, drop_from};
-use crate::files::new_file;
+use crate::files::{new_file, note_maker};
 use crate::held::{Step, hold, keep};
 use crate::pipes::{PIPE_BUF, grow, held, new_pipe_within, parts, put_in};
 use crate::waits::wake_waiters;
@@ -132,7 +132,8 @@ fn add_part(
         me.set(pipe.row().readers(), 0);
         let flags = FileFlags::new(0, 0, false);
         let open = new_file(me, caller, FileKind::PipeWrite, flags, |new| {
-            me.fill(new.field(File::pipe), pipe)
+            me.fill(new.field(File::pipe), pipe);
+            note_maker(me, caller, new);
         })?;
         me.set(open.row().refs(), 1);
         me.set(own, Some(open));

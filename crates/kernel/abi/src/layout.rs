@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1518071161;
+pub const VERSION: i32 = 112185860;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -111,6 +111,8 @@ pub mod proc {
     pub const TAKEN: u32 = 320;
     pub const LIMITS: u32 = 324;
     pub const EXEC_CPU: u32 = 328;
+    pub const LONG_TIMES: u32 = 340;
+    pub const VERSION: u32 = 344;
     pub const FDS: u32 = 384;
     pub const LIMIT_PAIRS: u32 = 4480;
     pub const WORDS: u32 = 4736;
@@ -125,6 +127,8 @@ pub mod file {
     pub const OWN: u32 = 24;
     pub const MARK: u32 = 28;
     pub const WORDS: u32 = 32;
+    pub const UID: u32 = 16;
+    pub const GID: u32 = 24;
 }
 pub mod pipe {
     pub const STATE: u32 = 0;
@@ -250,6 +254,17 @@ crate::numbered! { Over
     Halt = 3,
     Init = 4,
     Stopped = 5,
+}
+crate::numbered! { LongTime
+    Cpu = 0,
+    Past = 1,
+    Children = 2,
+    Exec = 3,
+}
+pub mod long_time {
+    pub const STEP: u32 = 2147483648;
+    pub const MARGIN: u32 = 1073741824;
+    pub const MOST_STEPS: u32 = 255;
 }
 pub mod reboot_command {
     pub const AUTOBOOT: u32 = 19088743;
@@ -451,8 +466,12 @@ pub mod head {
     pub const DISK_BLOCKS: u32 = 1344;
     pub const DISK_FREE: u32 = 1348;
     pub const DISK_AVAILABLE: u32 = 1352;
+    pub const SITE: u32 = 1356;
+    pub const MEMORY_INODES: u32 = 1364;
+    pub const MEMORY_SLOTS: u32 = 1368;
     pub const MOUNTS: u32 = 1408;
-    pub const LOADS: u32 = 1920;
+    pub const HELD: u32 = 1920;
+    pub const LOADS: u32 = 2432;
 }
 pub mod inode {
     pub const MODE: u32 = 0;
@@ -555,6 +574,7 @@ pub mod page_state {
     pub const DIRTY: i32 = 1;
     pub const FROZEN: i32 = 2;
     pub const DROPPED: i32 = 4;
+    pub const HELD: i32 = 8;
 }
 pub mod map_page {
     pub const FIRST: i32 = -1;
@@ -569,6 +589,16 @@ crate::numbered! { DiskState
     Awake = 0,
     Idle = 1,
     Gathering = 2,
+}
+crate::numbered! { Durable
+    No = 0,
+    Disk = 1,
+    Worker = 2,
+}
+crate::numbered! { SiteState
+    Kept = 0,
+    Unsure = 1,
+    Cleared = 2,
 }
 crate::numbered! { FileType
     Unknown = 0,
@@ -640,6 +670,7 @@ pub mod store {
     pub const LONGEST_NAME: i32 = 255;
     pub const LONGEST_PATH: i32 = 4095;
     pub const LONG_COPY: i32 = 65536;
+    pub const LONG_WRITE_PAGES: i32 = 1024;
     pub const MAX_VOLUMES: i32 = 16;
     pub const MAX_WORKERS: i32 = 256;
     pub const MEMORY_PLACES: i32 = 131072;
@@ -855,9 +886,10 @@ pub mod socket {
     pub const RECEIVE_LIMIT: u32 = 76;
     pub const SEND_LIMIT: u32 = 80;
     pub const LINGER: u32 = 84;
-    pub const WAIT: u32 = 88;
-    pub const NAME: u32 = 220;
-    pub const WORDS: u32 = 328;
+    pub const PEER_IMAGE: u32 = 88;
+    pub const WAIT: u32 = 92;
+    pub const NAME: u32 = 224;
+    pub const WORDS: u32 = 332;
 }
 pub mod network {
     pub const NUMBER: u32 = 0;
@@ -1030,19 +1062,19 @@ crate::numbered! { Life
     Gone = 3,
 }
 pub mod feature {
-    pub const APP_BASE: i32 = 342352;
+    pub const APP_BASE: i32 = 343376;
     pub const DATAGRAM_PID_BIT: i32 = 4;
     pub const DATAGRAM_PORT_BIT: i32 = 16;
     pub const EPOLL_BASE: i32 = 205040;
     pub const EVENT_BASE: i32 = 191280;
-    pub const FIFO_BASE: i32 = 328568;
+    pub const FIFO_BASE: i32 = 329592;
     pub const FIRST_FREE_PORT: i32 = 32768;
-    pub const INOTIFY_BASE: i32 = 330808;
+    pub const INOTIFY_BASE: i32 = 331832;
     pub const LAST_PORT: i32 = 65535;
     pub const LINKS: i32 = 2;
-    pub const LOCK_BASE: i32 = 322160;
+    pub const LOCK_BASE: i32 = 323184;
     pub const LOCK_LISTS: i32 = 8;
-    pub const LOCK_WAIT_BASE: i32 = 326256;
+    pub const LOCK_WAIT_BASE: i32 = 327280;
     pub const LONGEST_DATAGRAM: i32 = 65507;
     pub const LONGEST_DATAGRAM6: i32 = 65527;
     pub const MAX_APPS: i32 = 256;
@@ -1057,16 +1089,16 @@ pub mod feature {
     pub const MAX_TIMERS: i32 = 64;
     pub const MAX_WATCHES: i32 = 2048;
     pub const MAX_WATCH_BLOCKS: i32 = 8;
-    pub const NETWORK_BASE: i32 = 342340;
-    pub const PROCESS_FILES_OPEN: i32 = 348688;
-    pub const PROCESS_FILE_BASE: i32 = 346448;
+    pub const NETWORK_BASE: i32 = 343364;
+    pub const PROCESS_FILES_OPEN: i32 = 349712;
+    pub const PROCESS_FILE_BASE: i32 = 347472;
     pub const SIGNAL_BASE: i32 = 202800;
     pub const SOCKET_BASE: i32 = 238192;
     pub const TIMER_BASE: i32 = 200240;
-    pub const WATCHING_BASE: i32 = 342072;
+    pub const WATCHING_BASE: i32 = 343096;
     pub const WATCH_BASE: i32 = 207472;
     pub const WATCH_LISTS: i32 = 256;
-    pub const WATCH_LIST_BASE: i32 = 342084;
+    pub const WATCH_LIST_BASE: i32 = 343108;
 }
 pub mod region {
     pub const MAX_MEMORY_MAPS: i32 = 1024;
@@ -1075,19 +1107,19 @@ pub mod region {
     pub const MAX_PROCESS_TIMERS: i32 = 128;
     pub const MAX_QUEUED_SIGNALS: i32 = 512;
     pub const MAX_SEMAPHORES: i32 = 256;
-    pub const MEMORY_MAP_BASE: i32 = 377376;
+    pub const MEMORY_MAP_BASE: i32 = 378400;
     pub const MEMORY_MAP_WORDS: i32 = 16;
-    pub const MEMORY_OBJECT_BASE: i32 = 360992;
+    pub const MEMORY_OBJECT_BASE: i32 = 362016;
     pub const MEMORY_OBJECT_WORDS: i32 = 16;
-    pub const PORT_BASE: i32 = 399904;
+    pub const PORT_BASE: i32 = 400928;
     pub const PORT_WORDS: i32 = 8;
-    pub const PROCESS_TIMER_BASE: i32 = 397856;
+    pub const PROCESS_TIMER_BASE: i32 = 398880;
     pub const PROCESS_TIMER_WORDS: i32 = 16;
-    pub const QUEUED_SIGNAL_BASE: i32 = 393760;
+    pub const QUEUED_SIGNAL_BASE: i32 = 394784;
     pub const QUEUED_SIGNAL_WORDS: i32 = 8;
-    pub const SEMAPHORE_BASE: i32 = 348704;
+    pub const SEMAPHORE_BASE: i32 = 349728;
     pub const SEMAPHORE_WORDS: i32 = 48;
-    pub const UNUSED_BASE: i32 = 401952;
+    pub const UNUSED_BASE: i32 = 402976;
 }
 crate::numbered! { Device
     Null = 259,
@@ -1168,6 +1200,7 @@ crate::numbered! { Errno
     ETIMEDOUT = 73,
     ETXTBSY = 74,
     EXDEV = 75,
+    ENOTCAPABLE = 76,
 }
 pub mod open {
     pub const CREAT: i32 = 1;
@@ -1237,6 +1270,11 @@ pub mod set_time {
     pub const ATIME_NOW: i32 = 2;
     pub const MTIME: i32 = 4;
     pub const MTIME_NOW: i32 = 8;
+}
+pub mod mode_bit {
+    pub const SET_USER: u32 = 2048;
+    pub const SET_GROUP: u32 = 1024;
+    pub const STICKY: u32 = 512;
 }
 pub mod signal_mode {
     pub const DEFAULT: i32 = 0;
@@ -1343,6 +1381,7 @@ pub mod socket_wire {
     pub const RING_BYTES: i32 = 65536;
     pub const TCP_NODELAY: i32 = 1;
     pub const TIMEVAL_BYTES: i32 = 16;
+    pub const DNS_PORT: i32 = 53;
 }
 pub mod wire {
     pub const CHANGEABLE_FLAGS: i32 = 5;
@@ -1378,6 +1417,7 @@ pub mod answer {
     pub const LIMITED: i32 = -65539;
     pub const LIMITED_ONCE: i32 = -65540;
     pub const BUSY: i32 = -2147483647;
+    pub const NEEDS: i32 = -2147483646;
     pub const NOT_HERE: i32 = -2147483648;
 }
 pub mod caller {
@@ -1398,8 +1438,12 @@ pub mod step {
 pub mod open_how {
     pub const ACCESS: i32 = 3;
     pub const FOLLOW: i32 = 4;
-    pub const WHOLE: i32 = 8;
+    pub const FOR_CALL: i32 = 8;
     pub const FD_FLAGS_SHIFT: i32 = 8;
+}
+pub mod open_has {
+    pub const HALF: u32 = 536870912;
+    pub const TOO_LONG: u32 = 1073741824;
 }
 pub mod spawn_how {
     pub const BEGINS_SESSION: u32 = 1;
@@ -1426,6 +1470,24 @@ pub mod wait_how {
 pub mod taken_over {
     pub const NOT_THEIRS: i32 = -2147483648;
 }
+crate::numbered! { ActsAs
+    Itself = 0,
+    User = 1,
+    Name = 2,
+    File = 3,
+    Owned = 4,
+    ForUser = 5,
+}
+pub mod path_how {
+    pub const IS_ROOTED: u32 = 1;
+    pub const ONE_VOLUME: u32 = 2;
+    pub const LINKS_RELATIVE: u32 = 4;
+    pub const LINKS_NONE: u32 = 8;
+    pub const FOLLOWED: u32 = 16;
+    pub const AS_USER: u32 = 32;
+    pub const KEEPS_NAME: u32 = 64;
+    pub const IS_NEW: u32 = 128;
+}
 pub mod area {
     pub const STAGE: u32 = 64;
     pub const STAGE_BYTES: u32 = 8192;
@@ -1439,33 +1501,48 @@ pub mod area {
     pub const TEXT_END: u32 = 90488;
     pub const HAS_WAITED: u32 = 90492;
     pub const LINKED: u32 = 90496;
-    pub const TRAIL: u32 = 90500;
+    pub const LINKS: u32 = 90500;
+    pub const TRAIL: u32 = 90504;
     pub const TRAIL_ROOM: u32 = 64;
     pub const TRAIL_BYTES: u32 = 8;
-    pub const OPENED: u32 = 91012;
+    pub const OPENED: u32 = 91016;
     pub const OPENED_ROOM: u32 = 8;
-    pub const OPENED_COUNT: u32 = 91044;
-    pub const AT_END: u32 = 91048;
-    pub const TAKEN: u32 = 91052;
-    pub const TAKEN_SINCE: u32 = 91056;
-    pub const REST: u32 = 91060;
-    pub const FIRST_WOKEN: u32 = 91064;
-    pub const LOOK_AT: u32 = 91072;
-    pub const LIMIT: u32 = 91080;
-    pub const ASIDE: u32 = 91136;
-    pub const NAMED: u32 = 95296;
+    pub const OPENED_COUNT: u32 = 91048;
+    pub const AT_END: u32 = 91052;
+    pub const TAKEN: u32 = 91056;
+    pub const TAKEN_SINCE: u32 = 91060;
+    pub const REST: u32 = 91064;
+    pub const HELD_FROM: u32 = 91068;
+    pub const COPIED: u32 = 91072;
+    pub const COPY_TO: u32 = 91076;
+    pub const NEED_OF: u32 = 91080;
+    pub const NEED_FIRST: u32 = 91084;
+    pub const NEED_COUNT: u32 = 91088;
+    pub const ASKED_BEFORE: u32 = 91092;
+    pub const ASKED_SAVE: u32 = 91096;
+    pub const ACTS_AS: u32 = 91100;
+    pub const ASKED: u32 = 91104;
+    pub const ASKED_BYTES: u32 = 56;
+    pub const ASKED_ROOM: u32 = 2;
+    pub const HAS_MADE: u32 = 91216;
+    pub const FIRST_WOKEN: u32 = 91220;
+    pub const LOOK_AT: u32 = 91224;
+    pub const LIMIT: u32 = 91232;
+    pub const ASIDE: u32 = 91264;
+    pub const NAMED: u32 = 95424;
     pub const NAMES_KEPT: u32 = 256;
     pub const COUNT: u32 = 65;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
     pub const PATH_ROOM: u32 = 4160;
     pub const OUT: u32 = 0;
+    pub const CHILD_TIME: u32 = 16;
     pub const FENCE: u32 = 56;
     pub const PATHS: u32 = 64;
     pub const KEPT: u32 = 8384;
     pub const KEPT_BITS: u32 = 9;
     pub const KEPT_BYTES: u32 = 160;
-    pub const BYTES: u32 = 96320;
+    pub const BYTES: u32 = 96448;
 }
 pub mod kept {
     pub const VERSION: u32 = 0;
@@ -1479,4 +1556,28 @@ pub mod kept {
     pub const PATH: u32 = 32;
     pub const FOUND: u32 = 96;
     pub const WORDS: u32 = 160;
+}
+pub mod asked {
+    pub const FROM: u32 = 0;
+    pub const HOW: u32 = 4;
+    pub const INO: u32 = 8;
+    pub const VOLUME: u32 = 12;
+    pub const PARENT: u32 = 16;
+    pub const MOVED: u32 = 20;
+    pub const LENGTH: u32 = 24;
+    pub const SINCE: u32 = 32;
+    pub const CHANGED: u32 = 40;
+    pub const LED: u32 = 48;
+    pub const WORDS: u32 = 56;
+}
+pub mod program {
+    pub const CONTENTS: u32 = 0;
+    pub const LENGTH: u32 = 8;
+    pub const VOLUME: u32 = 16;
+    pub const INO: u32 = 20;
+    pub const ROW: u32 = 24;
+    pub const HANDLE: u32 = 28;
+    pub const IS_ELSEWHERE: u32 = 32;
+    pub const SOURCE: u32 = 40;
+    pub const WORDS: u32 = 72;
 }

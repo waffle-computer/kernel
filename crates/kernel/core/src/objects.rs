@@ -75,6 +75,7 @@ fn make_object(
     let flags_of_file = FileFlags::new(nonblocking, allowed, false);
     let file = new_file(locked, me, kind, flags_of_file, |file| {
         locked.fill(file.field(File::target), target as i32);
+        locked.fill(file.field(File::aux), 0);
     })?;
     // As on Linux, the program that an `exec` starts never gets what stands for a process.
     let closes = flags & object_flag::CLOEXEC != 0 || matches!(kind, FileKind::Process);

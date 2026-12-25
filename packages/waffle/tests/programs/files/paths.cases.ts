@@ -119,7 +119,7 @@ const cases: readonly ScriptCase[] = [
       "lstat of-target: file",
       "a second name of the file: 1",
     ),
-    fails: { new: "linkat follows no link when it is asked to" },
+    fails: { typescript: "linkat follows no link when it is asked to" },
   },
   {
     name: "only the real /dev and /proc have devices and descriptors",
@@ -258,7 +258,7 @@ const cases: readonly ScriptCase[] = [
     name: "and twenty of them reach a file too",
     script: "long-links many",
     out: lines('hop0 has "text"'),
-    fails: { new: "the text of all links of a path may have 16 KiB together" },
+    fails: { typescript: "the text of all links of a path may have 16 KiB together" },
   },
   {
     name: "one name and one path have their limits",
@@ -361,7 +361,7 @@ const cases: readonly ScriptCase[] = [
       "open dir/. O_WRONLY | O_CREAT | O_EXCL: EEXIST",
       "open dir/../ O_WRONLY | O_CREAT | O_EXCL: EEXIST",
     ),
-    fails: { new: "it is EISDIR for a new file with dots at the end" },
+    fails: { typescript: "it is EISDIR for a new file with dots at the end" },
   },
   {
     name: "a folder is removed with slashes and not with dots at the end",
@@ -456,7 +456,6 @@ const cases: readonly ScriptCase[] = [
       'link("dir/", "new/"): ENOENT',
       "lstat new: ENOENT",
     ),
-    fails: { typescript: "link and symlink don't see the slash at the end" },
   },
   {
     name: "the root can't be removed, moved, replaced or written",

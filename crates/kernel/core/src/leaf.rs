@@ -5,6 +5,7 @@ use crate::stat::Question;
 use abi::Refusal;
 use abi::layout::{Errno, FileType, may};
 use ground::bytes::Bytes;
+use ground::edit::Edit;
 use ground::ids::{EntryId, InodeId};
 use ground::lock::Quiet;
 use ground::packed::Packed;
@@ -34,31 +35,25 @@ impl Leaf {
     /// Of a path that is laid out in the Worker's area. The name stays there until the next one is.
     #[inline(always)]
     pub fn of(_: Quiet, question: Question) -> Result<Leaf, Refusal> {
-        let Question {
-            area,
-            who,
-            start,
-            bytes,
-            ..
-        } = question;
+        Leaf::at(question.area, question.who, question.start, question.bytes)
+    }
+    /// The same for whoever looks for `who`.
+    #[inline(always)]
+    pub fn at(area: &'static Area, who: Who, start: InodeId, bytes: u32) -> Result<Leaf, Refusal> {
         let path = area.path(Side::First);
         let end = without_slashes(path, bytes);
         let from = last_name(path, end);
         let parent = parent_of(area, who.uid, who.gid, start, from).unpack()?;
-        let name = path.part(from, end - from);
-        if name.len() > LONGEST_NAME {
-            return Err(Errno::ENAMETOOLONG.into());
-        }
         Ok(Leaf {
             parent,
-            last: Last::of(name),
+            last: Last::of(path.part(from, end - from)),
             has_slash: end < bytes,
         })
     }
 }
 impl Last {
     #[inline(always)]
-    fn of(name: &'static Bytes) -> Last {
+    pub fn of(name: &'static Bytes) -> Last {
         if name.is_empty() {
             return Last::Nothing;
         }
@@ -69,16 +64,30 @@ impl Last {
         }
     }
 }
-/// The entry of a directory with this name, if there is one. `NotHere` when the name may be on disk or still come.
+/// The entry of a directory with this name, if there is one. `NotHere` when the name may still come.
 #[inline(always)]
-pub fn entry_of(_: Quiet, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
+pub fn entry_of(edit: Edit, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
+    entry_with(edit.worker().area(), parent, name)
+}
+/// What this name leads to there.
+#[inline(always)]
+pub fn child_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<InodeId>, Refusal> {
+    match entry_with(area, parent, name)? {
+        Some(entry) => entry.row().child().get().ok_or(Refusal::NotHere).map(Some),
+        None => Ok(None),
+    }
+}
+#[inline(always)]
+pub fn entry_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
+    if name.text.len() > LONGEST_NAME {
+        return Err(Errno::ENAMETOOLONG.into());
+    }
     // Nobody changes anything now, so a chain without an end means that the tables are wrong. TypeScript says what it finds.
     let entry = name.find(parent).map_err(|_| Refusal::NotHere)?;
     if entry.is_some() {
         return Ok(entry);
     }
-    let row = parent.row();
-    match missing(row, row.mode().get()) {
+    match missing(area, parent, parent.row().mode().get()) {
         Refusal::Errno(Errno::ENOENT) => Ok(None),
         elsewhere => Err(elsewhere),
     }
@@ -93,7 +102,7 @@ pub fn walk_locked(
     bytes: u32,
     follow: bool,
 ) -> Packed<Result<InodeId, Refusal>> {
-    let walked = Walk::new(area, Who { uid, gid }).follow(start, bytes, follow);
+    let walked = Walk::new(area, Who { uid, gid }, Everywhere).follow(start, bytes, follow);
     Packed::new(walked.map_err(|miss| match miss {
         Miss::Refused(refusal) => refusal,
         // As in `entry_of`.
@@ -117,8 +126,9 @@ fn parent_of(
     };
     Packed::new(parent.and_then(|parent| searched(parent, Who { uid, gid })))
 }
+/// The directory, when it is one that `who` may search.
 #[inline(always)]
-fn searched(directory: InodeId, who: Who) -> Result<InodeId, Refusal> {
+pub fn searched(directory: InodeId, who: Who) -> Result<InodeId, Refusal> {
     let row = directory.row();
     let mode = row.mode().get();
     if !mode.is(FileType::Dir) {
@@ -131,7 +141,7 @@ fn searched(directory: InodeId, who: Who) -> Result<InodeId, Refusal> {
     }
 }
 #[inline(always)]
-fn without_slashes(path: &Bytes, mut end: u32) -> u32 {
+pub fn without_slashes(path: &Bytes, mut end: u32) -> u32 {
     while end > 1 && path.byte(end - 1) == SLASH {
         end -= 1;
     }
@@ -139,7 +149,7 @@ fn without_slashes(path: &Bytes, mut end: u32) -> u32 {
 }
 /// Where the last name before `end` begins.
 #[inline(always)]
-fn last_name(path: &Bytes, end: u32) -> u32 {
+pub fn last_name(path: &Bytes, end: u32) -> u32 {
     let mut from = end;
     while from > 0 && path.byte(from - 1) != SLASH {
         from -= 1;

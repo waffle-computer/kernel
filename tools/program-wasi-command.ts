@@ -48,6 +48,7 @@ import {
   ENOSYS,
   ENOTTY,
 } from "../packages/waffle/core/control/errno.ts"
+import { answerProgram, ASK_TABLE } from "./program-wasi-ask.ts"
 import { loadStockLocks, type StockLockPreview1, type StockLocks } from "./program-wasi-locks.ts"
 import { guestPathOf, refuseKernelCommand, type DirectoryGrant } from "./program-wasi-kernel.ts"
 import { wasmImports } from "./wasm-function-imports.ts"
@@ -639,6 +640,9 @@ export function runWasiCommand(bytes: Uint8Array, options: WasiCommandOptions): 
     throw new Error("Expected a WASI command exporting memory")
   guest.memory = instance.exports.memory
   guest.dispatch = instance.exports.__waffle_signal_dispatch
+  // Only a packed program has it.
+  const ask = instance.exports[ASK_TABLE]
+  if (ask instanceof WebAssembly.Table) answerProgram(ask, guest.memory)
   try {
     const status = wasi.start(instance)
     if (status === SUCCESS && options.requireClockRead && !clock.wasRead())

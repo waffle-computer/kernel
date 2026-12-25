@@ -12,7 +12,7 @@ pub use ready::{lists_of, readiness};
 pub use streams::{read, write};
 
 use crate::calls::{Caller, begin};
-use crate::files::{bind, new_file};
+use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, opened};
 use crate::pipes::{End, Ends, close_end, held, new_pipe_within};
 use crate::waits::{MOST_BESIDE_WAKES, give_up_after, wait_if_it_may, wake_waiters};
@@ -25,7 +25,7 @@ use ground::ids::{Fd, FileId, PipeId, SocketId};
 use ground::lock::{self, Locked};
 use ground::packed::Packed;
 use ground::tables::files::{File, FileFlags, WaitList};
-use ground::tables::processes::Pid;
+use ground::tables::processes::Process;
 use ground::tables::sockets::{Marks, Shut, Socket};
 use ground::word::Word;
 
@@ -201,8 +201,7 @@ pub extern "C" fn socket_pair(caller: u32, ways: i32) -> Answer {
 fn make_pair(me: Locked, caller: u32, ways: Ways) -> Result<Ends, Errno> {
     let one = create(me, Domain::Unix, SocketType::Stream).ok_or(Errno::ENFILE)?;
     let other = create(me, Domain::Unix, SocketType::Stream).ok_or(Errno::ENFILE)?;
-    let pid = Caller::of(caller).process.pid().get();
-    join(me, one, other, pid, pid).ok_or(Errno::ENFILE)?;
+    join(me, one, other, Caller::of(caller).process).ok_or(Errno::ENFILE)?;
     Ok(Ends {
         reads: give(me, caller, one, ways).unpack()?,
         writes: give(me, caller, other, ways).unpack()?,
@@ -223,29 +222,43 @@ fn create(me: Locked, domain: Domain, kind: SocketType) -> Option<SocketId> {
     }
     Some(new.id())
 }
-/// Two pipes between two sockets. Each side learns which process made the other.
+/// Two pipes between two sockets of one process.
 #[inline(always)]
-fn join(me: Locked, one: SocketId, other: SocketId, of_one: Pid, of_other: Pid) -> Option<()> {
+fn join(me: Locked, one: SocketId, other: SocketId, maker: &Process) -> Option<()> {
     let there = new_pipe_within(me)?;
     let back = new_pipe_within(me)?;
-    connect_to(me, one, other, back, there, of_other);
-    connect_to(me, other, one, there, back, of_one);
+    connect_to(me, one, other, back, there, Some(maker));
+    connect_to(me, other, one, there, back, Some(maker));
     Some(())
 }
+/// One side of a connection, which learns which process made the other one, and in which of its programs.
 #[inline(never)]
-fn connect_to(me: Locked, one: SocketId, peer: SocketId, from: PipeId, to: PipeId, pid: Pid) {
+fn connect_to(
+    me: Locked,
+    one: SocketId,
+    peer: SocketId,
+    from: PipeId,
+    to: PipeId,
+    maker: Option<&Process>,
+) {
     let row = one.row();
     me.set(row.peer(), Some(peer));
     me.set(row.incoming(), Some(from));
     me.set(row.outgoing(), Some(to));
-    me.set(row.peer_pid(), pid);
+    if let Some(maker) = maker {
+        me.set(row.peer_pid(), maker.pid().get());
+        me.set(row.peer_image(), maker.executed().get());
+    }
     me.set(row.state(), SocketState::Connected);
 }
 /// The first free descriptor of the caller gets the socket.
 #[inline(never)]
 fn give(me: Locked, caller: u32, socket: SocketId, ways: Ways) -> Packed<Result<Fd, Errno>> {
     let caller = Caller::of(caller);
-    let open_on = |new: Fresh<_>| me.fill(new.field(File::socket), socket);
+    let open_on = |new: Fresh<_>| {
+        me.fill(new.field(File::socket), socket);
+        note_maker(me, caller, new);
+    };
     let file = new_file(me, caller, FileKind::Socket, ways.flags(), open_on);
     Packed::new(file.and_then(|file| bind(me, caller, file, ways.closes_with_exec())))
 }

@@ -24,12 +24,8 @@ pub extern "C" fn watch_file(
     d: v128,
 ) -> Answer {
     let (me, mut outside) = begin(caller);
-    let given = Given {
-        directory: AT_CWD,
-        follow: mask & watch_bit::DONT_FOLLOW == 0,
-        bytes,
-        path: Head64(a, b, c, d),
-    };
+    let follows = mask & watch_bit::DONT_FOLLOW == 0;
+    let given = Given::new(AT_CWD, follows, bytes, Head64(a, b, c, d));
     lock::with(&mut outside, me.worker, |locked| {
         let inotify = inotify_of(me, fd, mask)?;
         let asked = given.by(locked.quiet(), me)?;

@@ -368,6 +368,7 @@ const isLooked = (kind: number): boolean => kind === (Kind.TIMER as number) || k
 /** A descriptor for a new object, or an errno with everything of this update taken back. */
 export function newFileFor(kernel: Kernel, slot: number, kind: Kind, object: number, flags: number, fdFlags: number): number {
   const file = kernel.newFile(kind as number, object, flags)
+  if (file !== NONE && kind === Kind.SOCKET) kernel.setMaker(file, slot)
   const fd = file === NONE ? -Errno.NFILE : kernel.bind(slot, 0, file, fdFlags)
   if (fd < 0) kernel.undoAll()
   return fd

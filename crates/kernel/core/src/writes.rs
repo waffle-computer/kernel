@@ -1,33 +1,36 @@
 //! `write`, and the writing of files. The bytes are on the Worker's stage, and go into the file as one change. So who reads
-//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write needs several
-//! steps, and TypeScript makes those.
+//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write is in
+//! `long_writes`, unless there are too few pages for it.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
 use crate::files::find;
 use crate::held::{Step, keep, opened};
-use crate::inodes::{Times, lacks_room, touch_file};
-use crate::loads::ask_for;
+use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
+use crate::loads::stop_of;
+use crate::needs::Need;
 use crate::notices::{tell_found, tell_open};
 use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
 };
+use crate::rights::expect_open;
 use crate::stat::Head64;
 use crate::{events, pipes, sockets};
 use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
-use abi::{Answer, Numbered, Refusal, Reply, Stop};
+use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit, edit_hot};
 use ground::host;
-use ground::ids::{HandleId, InodeId, PageId};
+use ground::ids::{FileId, HandleId, InodeId, PageId};
 use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
+use ground::tables::processes::Process;
 use ground::tables::store::{Handle, PAGE_BYTES, Place};
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
 /// that the program has so many in all. They go to `place`, as `pwrite` wants it, or where the position of the open file is when
-/// that is below 0. With `O_APPEND` it is always the end, as on Linux.
+/// that is below 0. With `O_APPEND` it is always the end, as on Linux. [`TO_SAVE`] may be beside the count.
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
@@ -120,25 +123,31 @@ fn write_file(
 ) -> Result<u32, Stop> {
     let ms = host::now(outside);
     let written = edit_hot(outside, me.worker, |edit| {
-        let (handle, inode) = file_of(me, fd, step)?;
+        let target = target_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
-        write_from(edit, handle, inode, spot, from, ms)
+        let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
+        Ok(count | target.to_save())
     });
-    match written {
-        Ok(count) => Ok(count),
-        Err(Halt::Refused(refusal)) => Err(refusal.into()),
-        Err(Halt::Cold(page)) => Err(ask_for(outside, me, fd, step, page, 1)),
-        // Nobody changes a file while this has the lock.
-        Err(Halt::Torn) => Err(Refusal::NotHere.into()),
+    written.map_err(|halt| stop_of(halt, outside, me, fd, step))
+}
+/// A file of the store that a descriptor can write.
+pub struct Target {
+    file: &'static File,
+    pub handle: HandleId,
+    pub inode: InodeId,
+}
+impl Target {
+    /// What goes beside the count of a write. A file that is only in memory has nothing to wait for.
+    #[inline(always)]
+    pub fn to_save(&self) -> u32 {
+        let has_to = self.file.flags().get().saves() && is_kept(self.inode.row().volume().get());
+        if has_to { TO_SAVE } else { 0 }
     }
 }
-/// The file of the store that a descriptor can write.
 #[inline(always)]
-pub fn file_of(me: Caller, fd: i32, step: Step) -> Result<(HandleId, InodeId), Refusal> {
+pub fn target_of(me: Caller, fd: i32, step: Step) -> Result<Target, Refusal> {
     let row = opened(me, fd, step)?.row();
-    let flags = row.flags().get();
-    // Nothing here waits for the disk.
-    let is_usual = row.kind().is(FileKind::Regular) && flags.may_write() && !flags.saves();
+    let is_usual = row.kind().is(FileKind::Regular) && row.flags().get().may_write();
     if !is_usual {
         return Err(Refusal::NotHere);
     }
@@ -147,12 +156,18 @@ pub fn file_of(me: Caller, fd: i32, step: Step) -> Result<(HandleId, InodeId), R
     if inode.is_computed() || !inode.row().mode().get().is(FileType::File) {
         return Err(Refusal::NotHere);
     }
-    Ok((handle, inode))
+    expect_open(me, inode)?;
+    Ok(Target {
+        file: row,
+        handle,
+        inode,
+    })
 }
 /// With `O_APPEND` at the end. The position moves in the same change.
 #[inline(always)]
 fn write_from(
     edit: Edit,
+    me: Caller,
     opened: HandleId,
     inode: InodeId,
     spot: Spot,
@@ -160,9 +175,9 @@ fn write_from(
     ms: f64,
 ) -> Result<u32, Halt> {
     let (row, handle) = (inode.row(), opened.row());
-    // The disk Worker may find room when it looks again.
-    if lacks_room(row.volume().get()) {
-        return Err(Refusal::NotHere.into());
+    let volume = row.volume().get();
+    if lacks_room(volume) {
+        return Err(no_room(edit, volume, 0).into());
     }
     let size = row.size().get();
     let start = if handle.flags().get() & open_flag::APPEND != 0 {
@@ -188,7 +203,8 @@ fn write_from(
         edit.set_hot(handle.position(), end);
     }
     let size = if end > size { end } else { size };
-    touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
+    let times = Times::take(edit.quiet(), ms);
+    touch_file(edit, inode, size, times, Some(me.process));
     tell_open(*edit, told::WRITTEN, inode, opened);
     Ok(count)
 }
@@ -328,14 +344,18 @@ fn resize_open(
 ) -> Result<u32, Stop> {
     let ms = host::now(outside);
     let resized = edit(outside, me.worker, |edit| {
+        is_size(size)?;
+        if step.is_later() {
+            return cut_on(edit, me, opened(me, fd, step)?, size_of_file(size)?, ms);
+        }
         // A step that goes on has its file already.
         if me.thread.uses().is(None) {
             me.file(fd)?;
         }
         let file = opened(me, fd, step)?;
         can_resize(file.row())?;
-        let (handle, inode) = file_of(me, fd, step)?;
-        let is_more_left = resize(edit, inode, size_of_file(size)?, ms)?;
+        let Target { handle, inode, .. } = target_of(me, fd, step)?;
+        let is_more_left = resize(edit, me.process, inode, size_of_file(size)?, ms)?;
         keep(*edit, me, file, step);
         // Once for the whole call.
         if !is_more_left {
@@ -345,10 +365,22 @@ fn resize_open(
     });
     match resized {
         Ok(is_more_left) => Ok(is_more_left as u32),
-        Err(Halt::Refused(refusal)) => Err(refusal.into()),
-        Err(Halt::Cold(page)) => Err(ask_for(outside, me, fd, step, page, 1)),
-        Err(Halt::Torn) => Err(Refusal::NotHere.into()),
+        Err(halt) => Err(stop_of(halt, outside, me, fd, step)),
     }
+}
+/// The next step of a call that was allowed to cut the file. Others may have changed it since. All of this call comes before that, so
+/// it only takes more away, and it is over when there is nothing to take.
+#[inline(always)]
+fn cut_on(edit: Edit, me: Caller, file: FileId, size: f64, ms: f64) -> Result<bool, Halt> {
+    let handle = file.row().handle().get().ok_or(Refusal::NotHere)?;
+    let inode = handle.row().inode().get().ok_or(Refusal::NotHere)?;
+    let row = inode.row();
+    let has_more = row.aux().is(0) && row.size().get() > size;
+    let is_more_left = has_more && resize(edit, me.process, inode, size, ms)?;
+    if !is_more_left {
+        tell_open(*edit, told::WRITTEN, inode, handle);
+    }
+    Ok(is_more_left)
 }
 /// Whether a program may change the size of what it has open.
 #[inline(always)]
@@ -364,7 +396,8 @@ fn can_resize(row: &File) -> Result<(), Refusal> {
         Err(Errno::EINVAL.into())
     }
 }
-/// `truncate`, when one change is enough for it.
+/// `truncate`. The answer is 1 when it takes several steps. Then it has changed nothing yet, because the path could lead to another
+/// file by the next one, and the file has to be opened for the time of the call.
 #[unsafe(no_mangle)]
 pub extern "C" fn truncate_at(
     caller: u32,
@@ -380,6 +413,7 @@ pub extern "C" fn truncate_at(
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
+            is_size(size)?;
             let question = given.by(edit.quiet(), me)?;
             let inode = find(edit.quiet(), question)?;
             let row = inode.row();
@@ -395,25 +429,28 @@ pub extern "C" fn truncate_at(
                 return Err(Errno::EACCES.into());
             }
             let size = size_of_file(size)?;
-            // By the next step the path could lead to another file. TypeScript keeps this one for all steps.
             if is_long(row.size().get() - size) {
-                return Err(Refusal::NotHere);
+                return Ok(true);
             }
-            resize(edit, inode, size, ms).map_err(|halt| match halt {
+            resize(edit, me.process, inode, size, ms).map_err(|halt| match halt {
                 Halt::Refused(refusal) => refusal,
-                Halt::Cold(_) | Halt::Torn => Refusal::NotHere,
+                Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
+                // Nobody changes a file while this has the lock.
+                Halt::Torn => Refusal::NotHere,
             })?;
             tell_found(*edit, told::WRITTEN, inode, question);
-            Ok(())
+            Ok(false)
         })
     })
 }
-/// The size that a program asks for, if a file can have it.
+/// No file has such a size, whatever a call says of the file. Linux tells that first.
+#[inline(always)]
+fn is_size(size: i64) -> Result<(), Errno> {
+    if size < 0 { Err(Errno::EINVAL) } else { Ok(()) }
+}
+/// The size that a program asks for, if a file can be so long.
 #[inline(always)]
 fn size_of_file(size: i64) -> Result<f64, Errno> {
-    if size < 0 {
-        return Err(Errno::EINVAL);
-    }
     let size = size as f64;
     if size > LARGEST {
         return Err(Errno::EFBIG);
@@ -422,15 +459,16 @@ fn size_of_file(size: i64) -> Result<f64, Errno> {
 }
 /// Gives a file another size. Of a long one it only cuts off a part, which leaves it whole, and answers that there is more.
 #[inline(always)]
-fn resize(edit: Edit, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
+fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
     let row = inode.row();
     // Its bytes are elsewhere, so somebody has to bring what stays.
     if !row.aux().is(0) {
         return Err(Refusal::NotHere.into());
     }
     let old = row.size().get();
-    if size > old && lacks_room(row.volume().get()) {
-        return Err(Refusal::NotHere.into());
+    let volume = row.volume().get();
+    if size > old && lacks_room(volume) {
+        return Err(no_room(edit, volume, 0).into());
     }
     edit.open(inode);
     let wanted = pages_of(size);
@@ -447,7 +485,7 @@ fn resize(edit: Edit, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> 
     } else {
         size
     };
-    touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
+    touch_file(edit, inode, size, Times::take(edit.quiet(), ms), Some(by));
     Ok(is_more_left)
 }
 /// Whether one change could not free all pages of a file with so many bytes.
@@ -457,10 +495,10 @@ pub fn is_long(size: f64) -> bool {
 }
 /// Takes a file's bytes away, or of a long one as many as one change can. Answers how many pages are left.
 #[inline(always)]
-pub fn empty(edit: Edit, inode: InodeId, ms: f64) -> u32 {
+pub fn empty(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
     edit.open(inode);
     let left = cut_pages(edit, inode, pages_of(inode.row().size().get()), 0);
     let size = left as f64 * PAGE_BYTES as f64;
-    touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
+    touch_file(edit, inode, size, Times::take(edit.quiet(), ms), by);
     left
 }

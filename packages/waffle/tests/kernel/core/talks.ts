@@ -3,6 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/talks.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import {
   LINGER_BYTES,
   Message,
@@ -22,11 +23,12 @@ import {
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno, P, Signal } from "../core.ts"
-import { answering, newWorker, OTHER } from "../world.ts"
+import { answering, newWorker, OTHER, USERS } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Case, runCases } from "./findings.ts"
+import { type Case, isInRust as isFileCallInRust, runCases } from "./findings.ts"
+import { fstat, modeOf, ownerOf } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER } from "./program.ts"
@@ -714,6 +716,85 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     if (h.world.kernel.core instanceof CheckedCore)
       f.equal("polls in TypeScript", h.world.kernel.core.tally.calls.poll_oneoff!.missed, 0)
+  },
+  "everybody may use a socket, and it belongs to whoever has made it"(f) {
+    const h = new Hand(false)
+    const [OWNER, STRANGER] = [1, 3] as const
+    const ownerIs = (user: number): string => `${USERS[user]!.uid},${USERS[user]!.gid}`
+    const talker = new Talker(f, h)
+    talker.program.by = h.as(OWNER).task
+    const HERE = inet(PORT)
+    const listener = talker.listener(HERE)
+    const client = talker.socket()
+    f.equal("connect", talker.connect(client, HERE), 0)
+    f.equal("accept4", talker.accept(listener), 0)
+    const made = [listener, client, talker.told, ...talker.pair()]
+    const says = (whose: string, user: number): void => {
+      for (const fd of made) {
+        f.equal(`fstat of ${fd}, ${whose}`, fstat(h, fd), 0)
+        f.equal(`the mode of ${fd}, ${whose}`, modeOf(h), 0o777)
+        f.equal(`the owner of ${fd}, ${whose}`, ownerOf(h), ownerIs(user))
+      }
+    }
+    says("to who has made it", OWNER)
+    const { uid, gid } = USERS[STRANGER]!
+    const { kernel } = h.world
+    kernel.setProc(h.task.slot, P.Uid, uid)
+    kernel.setProc(h.task.slot, P.Gid, gid)
+    says("when they have become somebody else", OWNER)
+    f.isWhole(h)
+    isFileCallInRust(f, h, "fd_filestat_ext")
+  },
+  "a program has no socket at the port of the name server"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    for (const type of [SocketType.STREAM, SocketType.DGRAM]) {
+      const fd = talker.socket(Domain.INET4, type)
+      const at = (port: number): number | undefined =>
+        talker.net("bind", fd, ...putAddress(talker.program.place.memory!, inet(port)))
+      f.equal(`bind of type ${type}`, at(DNS_PORT), Errno.ACCES)
+      f.equal(`the next port, type ${type}`, at(DNS_PORT + 1), 0)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "bind")
+  },
+  "a thread reaches other computers through the gateway of its process"(f) {
+    const [h, page, thread] = two(f)
+    const { kernel } = h.world
+    const sockets = socketsOf(kernel)
+    const slot = thread.program.by!.slot
+    const gateway = kernel.file(h.task.slot, page.socket())
+    kernel.setProc(h.task.slot, P.Gateway, sockets.openGateway(gateway))
+    kernel.setProc(slot, P.Gateway, 0)
+    const fd = thread.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    f.equal("connect", thread.connect(fd, FAR), NetErrno.INPROGRESS)
+    f.isWhole(h)
+    isInRust(f, h, "connect")
+  },
+  "a connection knows which program its other side ran when it was made"(f) {
+    const h = new Hand(false)
+    const server = new Talker(f, h)
+    const { kernel } = h.world
+    const listener = server.listener(inet(PORT))
+    const client = anotherProcess(server)
+    const { pid, slot } = client.program.by!
+    const [OWN, OTHERS] = [2, 3] as const
+    kernel.setProc(h.task.slot, P.Executed, OWN)
+    kernel.setProc(slot, P.Executed, OTHERS)
+    const fd = client.socket()
+    f.equal("connect", client.connect(fd, inet(PORT)), 0)
+    // It counts what the other side ran then, and not what it runs later.
+    kernel.setProc(slot, P.Executed, OTHERS + 1)
+    f.equal("accept4", server.accept(listener), 0)
+    const sockets = socketsOf(kernel)
+    const peerOf = (own: number): string => {
+      const socket = sockets.socketOf(kernel.file(h.task.slot, own))
+      return `${sockets.get(socket, Socket.PeerPid)}, ${sockets.get(socket, Socket.PeerImage)}`
+    }
+    f.equal("the client", peerOf(server.told), `${pid}, ${OTHERS}`)
+    for (const own of server.pair()) f.equal("a pair", peerOf(own), `${h.task.pid}, ${OWN}`)
+    f.isWhole(h)
+    isInRust(f, h, "connect", "accept4", "socketpair")
   },
   "sockets that are none"(f) {
     const h = new Hand(false)

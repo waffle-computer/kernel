@@ -353,6 +353,23 @@ const alone: readonly Case[] = [
     fails: { typescript: "another socket can take the port of a client that is connected" },
   },
   {
+    name: "no program gets the port of the name server",
+    script: "ports names",
+    out: lines(
+      "TCP: EACCES EACCES EACCES EACCES EACCES EACCES",
+      "UDP: EACCES EACCES EACCES EACCES EACCES EACCES",
+    ),
+  },
+  {
+    name: "a socket of IPv6 treats a mapped address as its IPv4 one",
+    script: "ports mapped",
+    out: lines(
+      "::ffff:127.0.0.1: connect 1, sendto a, send b, bind 0",
+      "::ffff:127.0.0.2: connect 1, sendto a, send b, bind 0",
+      "::ffff:0.0.0.0: connect 1, sendto a, send b, bind 0",
+    ),
+  },
+  {
     name: "a queue for N connections takes one more",
     script: "backlog size",
     out: lines("0: 1 wait", "1: 2 wait", "2: 3 wait", "3: 4 wait"),

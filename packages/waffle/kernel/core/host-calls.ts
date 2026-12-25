@@ -4,17 +4,24 @@ import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
+import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
-import { AREA } from "./area.ts"
+import { BLOCK } from "../abi/calls.ts"
+import { AREA, PROGRAM } from "./area.ts"
+import { answerOf, valueOf } from "./reply.ts"
 import {
   Answer,
   Caller,
   Claimed,
+  OpenHas,
   OpenHow,
   PipeEnds,
   SpawnHow,
+  Step,
   TakenOver,
 } from "./shared-numbers.ts"
+import { keyOf, type ProgramFacts } from "../core-ts/combined/program-files.ts"
+import type { Unfinished } from "../core-ts/combined/unfinished.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -33,12 +40,24 @@ export interface StartedWith {
   readonly uid: number
   readonly gid: number
   readonly terminal: number
+  readonly gateway: number
   readonly descriptors: readonly [number, number, number]
   /** It is process number 1 of its system. */
   readonly isFirst: boolean
 }
-/** Block, bytes, user, group, terminal, the three descriptors and whether it is the first one. */
-type StartWords = readonly [number, number, number, number, number, number, number, number, number]
+/** Block, bytes, user, group, terminal, gateway, the three descriptors and whether it is the first one. */
+type StartWords = readonly [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+]
 /** Bits of `SpawnHow`, the group, the mask and the signals without a handler. */
 type ChildWords = readonly [number, number, number, number]
 /** What an `open` asks for. */
@@ -65,8 +84,16 @@ export interface KernelExports {
   fork(caller: number, now: number): number
   spawn_child(caller: number, now: number, ...start: ChildWords): number
   end(caller: number, status: number, now: number): number
+  give_pages_back(caller: number): number
   forget_child(caller: number): number
-  spawn_thread(caller: number, program: number, argument: number, now: number): number
+  spawn_thread(
+    caller: number,
+    program: number,
+    argument: number,
+    versionLow: number,
+    versionHigh: number,
+    now: number,
+  ): number
   hold_threads(caller: number): number
   release_threads(caller: number): number
   send_job(caller: number, to: number, now: number, ...job: JobWords): number
@@ -83,6 +110,15 @@ export interface KernelExports {
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   pipes(caller: number, count: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
+  chdir_staged(caller: number, bytes: number): number
+  fchdir(caller: number, fd: number): number
+  settle_in(caller: number): number
+  find_program(caller: number, bytes: number): number
+  open_program(caller: number, bytes: number): number
+  opened_program(caller: number, handle: number): number
+  read_program(caller: number, handle: number, position: number, bytes: number): number
+  keep_program(caller: number, handle: number): number
+  forget_program(caller: number, handle: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
   runs(caller: number, pathBytes: number, argumentBytes: number): number
   release_memory(caller: number): number
@@ -124,6 +160,7 @@ export interface KernelExports {
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
+  abandon(caller: number): undefined
   count_memory(caller: number, pages: number): number
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
@@ -141,6 +178,20 @@ export interface WithoutLock {
   allow(worker: number, birth: number): undefined
 }
 
+/** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
+type Cut = [caller: number, fd: number, size: bigint, how: number]
+/** What the module offers with an answer of two numbers, see `answerOf`. */
+interface InSteps {
+  /** The second number says whether there is more to do. */
+  truncate(...given: Cut): bigint
+  /** One number: for what to wait with `is_brought`, or an errno below zero. */
+  ask_disk(caller: number, asked: number): bigint
+  is_brought(caller: number, what: bigint): bigint
+  finish_open_for(waiter: number, child: number, closesWithExec: number): bigint
+}
+/** Nobody waits in the calls here that take no `Unfinished`, so they may not need the disk. */
+const needsDisk = (name: string): Error => new Error(`${name} needs something from the disk`)
+
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
   abstract readonly kernel: WebAssembly.Exports
@@ -148,30 +199,98 @@ export abstract class HostCalls {
   /** The memory with the tables. */
   protected abstract readonly words: Int32Array
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
-  protected abstract readonly stage: Uint8Array
+  abstract readonly stage: Uint8Array
   protected abstract readonly around: {
     /** Waits until the lock is free. Whoever calls it takes the lock by itself then. */
     awaitLock(): void
+    /** The wake word of a thread that has to wait, as it was before anybody could wake it. */
+    parkedAt: number
   }
 
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
   }
+  private get steps(): InSteps {
+    return this.kernel as unknown as InSteps
+  }
   caller(slot: number): number {
     return slot | (this.worker << Caller.SLOT_BITS)
   }
-  /** Makes a call again until it has got the lock. `undefined` when TypeScript has to do it, with nothing changed. */
+  /** `undefined` when TypeScript has to make the call, with nothing changed. */
   protected call<Name extends keyof KernelExports>(
     name: Name,
     ...given: Parameters<KernelExports[Name]>
   ): number | undefined {
-    const call: (...given: number[]) => number = this.calls[name]
+    const answer = this.locked(name, ...given)
+    if (answer === Answer.NEEDS) throw needsDisk(name)
+    return answer === Answer.NOT_HERE ? undefined : answer
+  }
+  /**
+   * Makes a call for which the disk Worker may have to bring something first. `BLOCK` when `by.waiter` has to wait for that. The
+   * same call comes here again then.
+   */
+  private withDisk(by: Unfinished, call: () => number): number | undefined {
     for (;;) {
-      const answer = call(...given)
-      if (answer === Answer.NOT_HERE) return undefined
-      if (answer !== Answer.BUSY) return answer
-      this.around.awaitLock()
+      const why = by.what === undefined ? Answer.DONE : this.brought(by, by.what)
+      if (why < 0) return why
+      const answer = call()
+      if (answer !== Answer.NEEDS) return answer === Answer.NOT_HERE ? undefined : answer
+      by.what = this.steps.ask_disk(this.caller(by.waiter), by.asked++)
     }
+  }
+  /** 0 when it is there, `BLOCK`, or why it can't be. */
+  private brought(by: Unfinished, what: bigint): number {
+    const waiter = this.caller(by.waiter)
+    const answer =
+      what < 0n ? Number(what) : this.parks(this.replied(() => this.steps.is_brought(waiter, what)))
+    if (answer !== BLOCK) by.what = undefined
+    return answer
+  }
+  /** The first number of `reply`. With `BLOCK` its thread waits for what comes with that. */
+  private parks(reply: bigint): number {
+    const answer = answerOf(reply)
+    if (answer === BLOCK) this.around.parkedAt = valueOf(reply) | 0
+    return answer
+  }
+  private replied(call: () => bigint): bigint {
+    return this.whole(() => {
+      for (;;) {
+        const reply = call()
+        if (answerOf(reply) !== Answer.BUSY) return reply
+        this.around.awaitLock()
+      }
+    })
+  }
+  /** Makes a call again until it has got the lock. */
+  protected locked<Name extends keyof KernelExports>(
+    name: Name,
+    ...given: Parameters<KernelExports[Name]>
+  ): number {
+    const call: (...given: number[]) => number = this.calls[name]
+    return this.whole(() => {
+      for (;;) {
+        const answer = call(...given)
+        if (answer !== Answer.BUSY) return answer
+        this.around.awaitLock()
+      }
+    })
+  }
+  /** Whoever catches what goes wrong in `work` finds the tables as they were before, and the lock free. */
+  whole<T>(work: () => T): T {
+    try {
+      return work()
+    } catch (error) {
+      this.abandon()
+      throw error
+    }
+  }
+  /**
+   * Comes after each call that was cut off, as by a full stack: takes back what it left half done, and gives the lock back, for
+   * which others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
+   */
+  abandon(): void {
+    // Whose call it was makes no difference.
+    this.withoutLock("abandon", this.caller(0))
   }
   /** Makes a call that takes no lock. */
   protected withoutLock<Name extends keyof WithoutLock>(
@@ -188,6 +307,8 @@ export abstract class HostCalls {
   }
   /** Whether the process goes on with another program that nobody is there to start, or `undefined` when TypeScript has to do it. */
   end(slot: number, status: number): boolean | undefined {
+    // An exception may have ended the program in the middle of a long write.
+    this.call("give_pages_back", this.caller(slot))
     const answer = this.call("end", this.caller(slot), status, sharedNow())
     return answer === undefined ? undefined : answer !== 0
   }
@@ -197,7 +318,7 @@ export abstract class HostCalls {
   }
   /** Only for a Worker that has stopped for good. How many words it left half done, or `undefined` when it didn't have the lock. */
   takeOver(gone: number): number | undefined {
-    const settled = this.calls.take_over(this.caller(0), gone)
+    const settled = this.whole(() => this.calls.take_over(this.caller(0), gone))
     return settled === TakenOver.NOT_THEIRS ? undefined : settled
   }
   /** The same once nobody has the lock because of it: others get what it had. `undefined` when TypeScript has to do it. */
@@ -237,16 +358,110 @@ export abstract class HostCalls {
   close(slot: number, fd: number): number | undefined {
     return this.call("close", this.caller(slot), fd)
   }
-  /** The descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
+  /** The descriptor or a negative errno, `BLOCK`, or `undefined` when TypeScript has to do it. */
   open(
     slot: number,
     path: string,
     { flags, access, follow, fdFlags, mode }: Opens,
+    by: Unfinished,
   ): number | undefined {
-    // Nobody here could wait until somebody opens the other end of a FIFO.
-    const whole = OpenHow.WHOLE | (follow ? OpenHow.FOLLOW : 0)
-    const how = access | whole | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
-    return this.call("open_staged", this.caller(slot), flags, how, mode, this.stagePath(path))
+    const caller = this.caller(slot)
+    if (by.half !== undefined) return this.finishOpen(caller, by, by.half)
+    const how = access | (follow ? OpenHow.FOLLOW : 0) | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
+    const opened = this.withDisk(by, () =>
+      this.locked("open_staged", caller, flags, how, mode, this.stagePath(path)),
+    )
+    if (opened === undefined || opened < OpenHas.HALF) return opened
+    if (opened < OpenHas.TOO_LONG) return this.finishOpen(caller, by, opened - OpenHas.HALF)
+    const fd = opened - OpenHas.TOO_LONG
+    this.empty(caller, fd)
+    return fd
+  }
+  /** The process has opened a FIFO, and gets a descriptor when somebody has opened the other end. */
+  private finishOpen(caller: number, by: Unfinished, half: number): number {
+    const waiter = this.caller(by.waiter)
+    const reply = this.replied(() => this.steps.finish_open_for(waiter, caller, half))
+    const answer = this.parks(reply)
+    by.half = answer === BLOCK ? half : undefined
+    return answer === Answer.DONE ? valueOf(reply) : answer
+  }
+  /** 0 or a negative errno, `BLOCK`, or `undefined` when TypeScript has to do it. */
+  chdir(slot: number, path: string, by: Unfinished): number | undefined {
+    const caller = this.caller(slot)
+    return this.withDisk(by, () => this.locked("chdir_staged", caller, this.stagePath(path)))
+  }
+  /** The page's process works in the root directory, and its programs find that at the first descriptor after the usual three. */
+  settleIn(slot: number): number {
+    return this.ask("settle_in", this.caller(slot))
+  }
+  /** See `ProgramFiles`. All of these answer `undefined` when TypeScript has to do it. */
+  findProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number | undefined {
+    const caller = this.caller(slot)
+    return this.factsAt(
+      this.withDisk(by, () => this.locked("find_program", caller, this.stagePath(path))),
+    )
+  }
+  openProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number | undefined {
+    const caller = this.caller(slot)
+    return this.factsAt(
+      this.withDisk(by, () => this.locked("open_program", caller, this.stagePath(path))),
+    )
+  }
+  openedProgram(slot: number, handle: number): ProgramFacts | number | undefined {
+    return this.factsAt(this.call("opened_program", this.caller(slot), handle))
+  }
+  /** `address` is where the module has put them, or a negative answer. */
+  private factsAt(address: number | undefined): ProgramFacts | number | undefined {
+    if (address === undefined || address < 0) return address
+    const { words } = this
+    const at = address / WORD_BYTES
+    const [size] = new Float64Array(words.buffer, address + PROGRAM.LENGTH * WORD_BYTES, 1)
+    const isElsewhere = words[at + PROGRAM.IS_ELSEWHERE] !== 0
+    const contents = {
+      volume: words[at + PROGRAM.VOLUME]!,
+      ino: words[at + PROGRAM.INO]!,
+      version: nsAt(words, at + PROGRAM.CONTENTS),
+    }
+    return {
+      ...contents,
+      key: keyOf(contents),
+      row: words[at + PROGRAM.ROW]!,
+      size: size!,
+      source: isElsewhere ? words.slice(at + PROGRAM.SOURCE, at + PROGRAM.WORDS) : undefined,
+      handle: words[at + PROGRAM.HANDLE]!,
+    }
+  }
+  readProgram(
+    slot: number,
+    handle: number,
+    into: Uint8Array,
+    at: number,
+    by: Unfinished,
+  ): number | undefined {
+    const caller = this.caller(slot)
+    const count = this.withDisk(by, () =>
+      this.locked("read_program", caller, handle, at, into.length),
+    )
+    if (count === undefined || count < 0) return count
+    into.set(this.stage.subarray(0, count))
+    // The next ones are another question.
+    by.asked = 0
+    return count
+  }
+  keepProgram(slot: number, handle: number): number | undefined {
+    return this.call("keep_program", this.caller(slot), handle)
+  }
+  forgetProgram(slot: number, handle: number): number | undefined {
+    return this.call("forget_program", this.caller(slot), handle)
+  }
+  fchdir(slot: number, fd: number): number | undefined {
+    return this.call("fchdir", this.caller(slot), fd)
+  }
+  /** Goes on with a long file that `open` has begun to empty. That was allowed to, so nothing stops the other steps. */
+  private empty(caller: number, fd: number): void {
+    let reply: bigint
+    do reply = this.replied(() => this.steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER))
+    while (answerOf(reply) === Answer.DONE && valueOf(reply) !== 0)
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */
   private stagePath(path: string): number {
@@ -304,8 +519,9 @@ export abstract class HostCalls {
     return this.ask("spawn_child", this.caller(slot), sharedNow(), ...start)
   }
   /** Another thread for the process of `slot`. Answers its number or a negative errno. */
-  spawnThread(slot: number, program: number, argument: number): number {
-    return this.ask("spawn_thread", this.caller(slot), program, argument, sharedNow())
+  spawnThread(slot: number, program: number, argument: number, version: bigint): number {
+    const [low, high] = [Number(BigInt.asIntN(32, version)), Number(version >> 32n)]
+    return this.ask("spawn_thread", this.caller(slot), program, argument, low, high, sharedNow())
   }
   holdThreads(slot: number): boolean {
     return this.ask("hold_threads", this.caller(slot)) !== 0
@@ -361,13 +577,16 @@ export abstract class HostCalls {
   }
   /** Collects a child, see `Kernel.wait`. `undefined` when TypeScript has to do it. */
   wait(slot: number, which: number, id: number, how: number): Waited | undefined {
-    for (;;) {
-      const at = this.calls.wait_into(this.caller(slot), which, id, how) / WORD_BYTES
-      const [answer, value, status] = [this.words[at]!, this.words[at + 1]!, this.words[at + 2]!]
-      if (answer === Answer.NOT_HERE) return undefined
-      if (answer !== Answer.BUSY) return { answer, value, status }
-      this.around.awaitLock()
-    }
+    return this.whole(() => {
+      for (;;) {
+        const at = this.calls.wait_into(this.caller(slot), which, id, how) / WORD_BYTES
+        const [answer, value, status] = [this.words[at]!, this.words[at + 1]!, this.words[at + 2]!]
+        if (answer === Answer.NOT_HERE) return undefined
+        if (answer === Answer.NEEDS) throw needsDisk("wait_into")
+        if (answer !== Answer.BUSY) return { answer, value, status }
+        this.around.awaitLock()
+      }
+    })
   }
 
   // Signals
@@ -434,8 +653,17 @@ export abstract class HostCalls {
 
   /** What the program finds is in blocks that `page` has reserved. They are still its own when this answers an errno. */
   startFor(page: number, block: number, bytes: number, how: StartedWith): number | undefined {
-    const { uid, gid, terminal, descriptors, isFirst } = how
-    const words = [block, bytes, uid, gid, terminal, ...descriptors, Number(isFirst)] as const
+    const { uid, gid, terminal, gateway, descriptors, isFirst } = how
+    const words = [
+      block,
+      bytes,
+      uid,
+      gid,
+      terminal,
+      gateway,
+      ...descriptors,
+      Number(isFirst),
+    ] as const
     return this.call("start_for", this.caller(page), sharedNow(), ...words)
   }
   endApp(app: number, signal: number): number | undefined {

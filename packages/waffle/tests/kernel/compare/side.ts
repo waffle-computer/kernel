@@ -5,6 +5,8 @@ import {
   Futex,
   G,
   Head,
+  LoadField,
+  LoadState,
   MAX_WORKERS,
   P,
   PROC_BASE,
@@ -17,7 +19,9 @@ import {
   type Answering,
   answering,
   broken,
+  clearFreeFiles,
   clearFreeHandles,
+  clearOldLinks,
   clock,
   copyOf,
   joinWaiting,
@@ -49,8 +53,8 @@ const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.Wor
 
 /**
  * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
- * for a word that doesn't any more, what free handles say, and how many changes the call was. TypeScript frees a file in a change of its
- * own, after the one that takes its last name.
+ * for a word that doesn't any more, what free files and handles say, a question for the disk that nobody has asked yet, and how many
+ * changes the call was. TypeScript frees a file in a change of its own, after the one that takes its last name.
  */
 export function comparable(live: Tables): Tables {
   const tables = copyOf(live)
@@ -68,12 +72,21 @@ export function comparable(live: Tables): Tables {
   }
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
+  clearNotAsked(tables)
+  clearFreeFiles(tables)
   clearFreeHandles(tables)
+  clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0
   joinWaiting(tables)
   return tables
 }
 
+/** What a call has written down of a question, before the word that asks it. The next question writes over that. */
+function clearNotAsked({ store, at }: Tables): void {
+  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
+    if (store[row + LoadField.STATE] === LoadState.NONE)
+      store.fill(0, row + LoadField.INODE, row + LoadField.ERRNO)
+}
 /** A system in which a case has made its preparations. */
 export class Side {
   readonly program: Program
@@ -137,7 +150,8 @@ export class Side {
     for (const handle of files.orphansOf(WORKER)) files.close(handle)
   }
   broken(): readonly string[] {
-    return broken(this.judge)
+    // A start has the file of its program open for its Worker.
+    return broken(this.judge, this.judge.files.orphansOf(WORKER))
   }
   private wakeWords(): readonly number[] {
     const { kernel, at } = this.program.world

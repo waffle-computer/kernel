@@ -3,7 +3,8 @@
 //! Opening one may have to wait, so it takes two steps. [`attach`] is part of the change that opens the file: the open file, the
 //! handle and the count of readers or writers come to be together. [`meet`] lets those go on who waited for this end, and waits
 //! until somebody has opened the other one. Whoever opens a file for a program needs both.
-use crate::calls::begin;
+use crate::calls::{Caller, begin};
+use crate::ends::drop_use;
 use crate::files::bind;
 use crate::pipes::{self, End, close_end, kept_from, new_pipe_apart};
 use crate::ready::Lists;
@@ -128,7 +129,7 @@ fn has_met(row: &File) -> bool {
     opens.get() != row.others().get()
 }
 
-/// The second step of an `open` that has said [`abi::HALF_OPEN`]. The answer is the descriptor.
+/// The second step of an `open` that has said `open_has::HALF`. The answer is the descriptor.
 ///
 /// Until now the thread has kept the open file, as a call that waits does, and the process has no descriptor for it. So nobody can
 /// close it, a child doesn't get it, and it closes when the thread leaves for another program. On Linux it is the same.
@@ -143,6 +144,22 @@ pub extern "C" fn finish_open(caller: u32, closes_with_exec: u32) -> Reply {
         meet(locked, me.slot, file)?;
         // Another thread may have taken the last one meanwhile. Then nobody is woken either.
         let fd = bind(locked, me, file, closes_with_exec != 0)?;
+        Ok::<u32, Stop>(fd.index())
+    })
+    .into()
+}
+/// The same for a child that `posix_spawn` makes. Nothing runs in it yet, so the thread `waiter` of its parent waits, and this lets
+/// go of the file.
+#[unsafe(no_mangle)]
+pub extern "C" fn finish_open_for(waiter: u32, child: u32, closes_with_exec: u32) -> Reply {
+    let (waiter, mut outside) = begin(waiter);
+    let child = Caller::of(child);
+    lock::with(&mut outside, waiter.worker, |locked| {
+        let kept = child.thread.uses();
+        let file = kept.get().ok_or(Refusal::NotHere)?;
+        meet(locked, waiter.slot, file)?;
+        let fd = bind(locked, child, file, closes_with_exec != 0)?;
+        drop_use(locked, child.thread, kept);
         Ok::<u32, Stop>(fd.index())
     })
     .into()

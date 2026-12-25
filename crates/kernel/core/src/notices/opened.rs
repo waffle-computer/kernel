@@ -2,7 +2,7 @@
 //! that nobody has to go through all names later.
 use super::telling::{By, tell_watchers};
 use super::{is_heard, tell_open};
-use crate::leaf::{Last, Leaf, entry_of};
+use crate::leaf::{Last, Leaf, entry_with};
 use crate::path::{LOOP_MAX, SLASH, Who, lay_out_link, size_of_link};
 use crate::stat::{Head64, Question};
 use abi::layout::{FileType, open_flag, told};
@@ -43,7 +43,7 @@ pub fn name_behind(quiet: Quiet, question: Question, inode: InodeId) -> Option<E
         let Last::Name(name) = leaf.last else {
             return None;
         };
-        let entry = entry_of(quiet, leaf.parent, name).ok()??;
+        let entry = entry_with(at.area, leaf.parent, name).ok()??;
         let child = entry.row().child().get()?;
         if child == inode {
             return Some(entry);

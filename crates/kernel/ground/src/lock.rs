@@ -13,7 +13,7 @@ use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::sockets::Network;
 use crate::tables::store::head;
-use crate::undo::{Notes, settle, undo, undo_with_readers};
+use crate::undo::{self, Notes, settle, undo_with_readers};
 use crate::word::{Count, Unnoted, Word};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
@@ -96,9 +96,10 @@ pub fn with_hot<T, E: Ending>(
     }
     result
 }
-/// Takes the lock from the Worker `gone`, puts right what it left half done, and gives the lock back. Answers what `settle` did. Nothing when that Worker doesn't have the lock, or no longer: one that was told to stop may have
-/// won it once more, and whoever waits may take it from there at any moment. What the list says is theirs then. So the swap comes
-/// first, and only who wins it gets to the list. There is no other way to `settle`.
+/// Takes the lock from the Worker `gone`, puts right what it left half done, and gives the lock back. Answers what `settle` did.
+/// Nothing when that Worker doesn't have the lock, or no longer: one that was told to stop may have won it once more, and whoever
+/// waits may take it from there at any moment. What the list says is theirs then. So the swap comes first, and only who wins it
+/// gets to the list.
 ///
 /// # Safety
 ///
@@ -128,6 +129,26 @@ fn count_recovered(me: Locked, settled: i32) {
         me.add(global::updates_undone(), 1);
         me.add(global::words_undone(), settled);
     }
+}
+
+/// After a call of this Worker that was cut off, as by a full stack: takes its change back, or finishes it when it was done but for
+/// its readers, gives the lock back, and wakes whoever the change was going to wake. Without this nobody else gets the lock until
+/// this Worker makes its next change, and it may have nothing to do for long. A call that left nothing needs nothing, so this may
+/// follow any error.
+#[inline(always)]
+pub fn abandon(_: &mut Outside, worker: Owner) {
+    let mine = owner_word(worker, life(worker));
+    // Nobody works under it any more: that call is over, and `Outside` says that no other has begun.
+    if is_owned_as(mine) && may_keep(worker, mine) {
+        // It may have been a call in TypeScript, which says that it is at work.
+        head().at_work().put(0);
+        settle();
+        unlock();
+    } else {
+        // The page doesn't wait for the lock, but breaks off its call. Whoever never had the lock has had no turn.
+        worker.area().has_waited().put(false);
+    }
+    wake_marked(worker);
 }
 
 /// The lock is this Worker's. It has to be given back with one of the functions that take it. Dropping it any other way calls an
@@ -189,7 +210,7 @@ impl Held {
     #[inline(always)]
     pub(crate) fn give_up(self) {
         if !head().undo().is(0) {
-            undo();
+            undo::undo();
         }
         self.release();
     }
@@ -203,9 +224,7 @@ impl Held {
     pub(crate) fn release(self) {
         let worker = ManuallyDrop::new(self).worker;
         unlock();
-        if worker.area().has_wakes().get() {
-            wake_all(worker);
-        }
+        wake_marked(worker);
     }
 }
 #[inline(never)]
@@ -299,6 +318,11 @@ impl<'held> Locked<'held> {
     pub fn notes(self) -> Notes<'held> {
         Notes::so_far(self.quiet)
     }
+    /// What a word said before this change began, or since the last `savepoint`. For what happens seldom.
+    #[inline(always)]
+    pub fn before(self, word: &Word<i32>) -> i32 {
+        undo::before(word)
+    }
     /// The tables are whole here, so what came before need not be undone. The lock stays taken.
     #[inline(always)]
     pub fn savepoint(self) {
@@ -366,9 +390,16 @@ pub fn bit_of(slot: Slot) -> u32 {
 
 // Waking
 
-/// The lock is free. Each mark goes after its wake, and the one that says that there are any goes last. JavaScript hears of
-/// some, and a full stack may cut that short: then the marks are still there, and the next call that gives the lock back makes up
-/// for it. To wake somebody twice does no harm. If this Worker ends before it is through, whoever buries it wakes everybody.
+/// The lock is free, and whoever a change was going to wake is woken.
+#[inline(always)]
+fn wake_marked(worker: Owner) {
+    if worker.area().has_wakes().get() {
+        wake_all(worker);
+    }
+}
+/// Each mark goes after its wake, and the one that says that there are any goes last. JavaScript hears of some, and a full stack
+/// may cut that short: then the marks are still there, and `abandon` makes up for it, or the next call that gives the lock back.
+/// To wake somebody twice does no harm. If this Worker ends before it is through, whoever buries it wakes everybody.
 ///
 /// Whoever is woken first here also runs first, and may take all that the others were woken for too, such as the bytes of a pipe.
 /// So it begins behind the process that was first the last time, and those that wait for the same thing take turns.
@@ -507,7 +538,12 @@ fn take(worker: Owner) -> bool {
     if !head().lock().exchange(0, mine) && !spin(worker, mine) {
         return false;
     }
-    // Not before it has the lock: whoever tells it to stop has the lock at that moment.
+    may_keep(worker, mine)
+}
+/// Whether this Worker goes on with the lock that it has just found to be its own. One that was told to stop gives it back. Not
+/// before it has the lock: whoever tells it to stop has the lock at that moment.
+#[inline(always)]
+fn may_keep(worker: Owner, mine: i32) -> bool {
     if life(worker) & store::IS_RETIRED != 0 {
         release_for(mine);
         return false;
@@ -517,7 +553,7 @@ fn take(worker: Owner) -> bool {
 #[inline(never)]
 fn spin(worker: Owner, mine: i32) -> bool {
     let lock = head().lock();
-    if lock.load() & store::LOCK_OWNER == mine {
+    if is_owned_as(mine) {
         return false;
     }
     if (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine)) {
@@ -569,6 +605,11 @@ fn unlock() {
     if global::notes().load() {
         host::notes();
     }
+}
+/// Whether the lock belongs to the Worker with this word.
+#[inline(always)]
+fn is_owned_as(mine: i32) -> bool {
+    head().lock().load() & store::LOCK_OWNER == mine
 }
 /// Whether anybody has the lock.
 #[inline(always)]

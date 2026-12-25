@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { Errno, type ErrnoCode, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../../../../kernel/page/types/files.ts"
-import { type Files, newStat, OpenFlag, ROOT_INO, USER } from "../../../core.ts"
+import { newStat, OpenFlag, ROOT_INO, USER } from "../../../core.ts"
+import { after, onceAfter, onceBefore } from "./around.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 
 const MIB = 1024 * 1024
@@ -68,15 +69,7 @@ test("a read is of one moment, also when a program writes in the middle of it", 
   const { filesystem, files, others } = await start()
   const [old, next] = [pattern(MIB, 1), pattern(MIB, 2)]
   await filesystem.writeFile("/work/file", old)
-  const read = files.read.bind(files)
-  Object.assign(files, {
-    read: (...given: Parameters<Files["read"]>): number => {
-      const count = read(...given)
-      Object.assign(files, { read })
-      others.putNow("/work/file", next)
-      return count
-    },
-  })
+  onceAfter(files, "read", () => others.putNow("/work/file", next))
   expect(Bun.hash((await filesystem.readFile("/work/file"))!)).toBe(Bun.hash(next))
 })
 test("content belongs to the call from its start on", async () => {
@@ -266,13 +259,7 @@ test("a signal stops a read", async () => {
   await expect(read).rejects.toBe(reason)
   // In the middle of it.
   const late = new AbortController()
-  const readOn = files.read.bind(files)
-  Object.assign(files, {
-    read: (...given: Parameters<Files["read"]>): number => {
-      late.abort(reason)
-      return readOn(...given)
-    },
-  })
+  onceBefore(files, "read", () => late.abort(reason))
   await expect(filesystem.readFile("/work/file", { signal: late.signal })).rejects.toBe(reason)
 })
 
@@ -330,8 +317,14 @@ test("contents change only when they are as expected", async () => {
     ["/work/link", "two"],
     ["/work/missing", ""],
     ["/work", ""],
+    // A slash at the end asks for a directory.
+    ["/work/file/", "two"],
+    ["/work/link/", "two"],
+    ["/work/missing/", ""],
   ] as const)
     expect([path, await change(path, from, "three")]).toEqual([path, Errno.EAGAIN])
+  for (const path of ["/work/file/below", "/work/file/below/"])
+    expect([path, await change(path, "two", "three")]).toEqual([path, Errno.ENOTDIR])
   expect(await filesystem.readText("/work/file")).toBe("two")
   expect(await change("/work/file", "two", "")).toEqual({ answer: undefined })
   expect(await change("/work/file", "", "")).toEqual({ answer: undefined })
@@ -355,49 +348,37 @@ test("of many who change the same contents, one wins", async () => {
 test("a program that writes between the look and the change is not overwritten", async () => {
   const { filesystem, files, others } = await start()
   await filesystem.writeFile("/work/file", "one")
-  const read = files.read.bind(files)
   // The page has compared the old contents by then.
-  const meanwhile = (handle: number, into: Uint8Array, at: number): number => {
-    const count = read(handle, into, at)
+  const end = after(files, "read", () => {
     const own = others.open(ROOT_INO, "/work/file", OpenFlag.WRITE, 0)
     others.write(own, bytesOf("own"), 0)
     others.close(own)
-    return count
-  }
-  Object.assign(files, { read: meanwhile })
+  })
   const ifContent = bytesOf("one")
   expect(await errnoOf(filesystem.writeFile("/work/file", "two", { ifContent }))).toBe(Errno.EAGAIN)
   others.actFor(0, 0)
   others.putNow("/work/file", ifContent)
   expect(await filesystem.remove("/work/file", { ifContent })).toBe(false)
-  Object.assign(files, { read })
+  end()
   expect(await filesystem.readText("/work/file")).toBe("own")
 })
 test("what a program appends right after a conditional change stays", async () => {
   const { filesystem, files, others } = await start()
-  const { write, truncate } = {
-    write: files.write.bind(files),
-    truncate: files.truncate.bind(files),
-  }
   let isAppended = false
   // Right after the first step that changes the file.
-  const append = (result: number): number => {
-    if (isAppended) return result
+  const append = (): void => {
+    if (isAppended) return
     isAppended = true
     const own = others.open(ROOT_INO, "/work/log", OpenFlag.WRITE, 0)
     others.write(own, bytesOf("own"), -1)
     others.close(own)
-    return result
   }
   for (const text of ["", "12"]) {
     await filesystem.writeFile("/work/log", "12345")
     isAppended = false
-    Object.assign(files, {
-      write: (...given: Parameters<Files["write"]>) => append(write(...given)),
-      truncate: (...given: Parameters<Files["truncate"]>) => append(truncate(...given)),
-    })
+    const ends = [after(files, "write", append), after(files, "truncate", append)]
     await filesystem.writeFile("/work/log", text, { ifContent: bytesOf("12345") })
-    Object.assign(files, { write, truncate })
+    for (const end of ends) end()
     expect(await filesystem.readText("/work/log")).toBe(`${text}own`)
   }
 })
@@ -411,6 +392,8 @@ test("a file goes away only when it has the expected contents", async () => {
   expect(await remove("/work/link", "one")).toBe(false)
   expect(await remove("/work/missing", "")).toBe(false)
   expect(await remove("/work", "")).toBe(false)
+  expect(await remove("/work/file/", "one")).toBe(false)
+  expect(await remove("/work/link/", "one")).toBe(false)
   expect(await remove("/work/file", "one")).toBe(true)
   expect(await filesystem.lookup("/work/file")).toBeUndefined()
   const wrong = { ifContent: "one" } as unknown as { ifContent: Uint8Array }

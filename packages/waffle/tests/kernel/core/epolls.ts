@@ -26,7 +26,7 @@ import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
-import { open, Rights } from "./programs.ts"
+import { openAs, Rights } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { inet, unix } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
@@ -279,7 +279,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program] = programOf()
     makeFifo(h.world)
     const epoll = program.epoll()!
-    const fifo = open(h, FIFO, Rights.BOTH)
+    const fifo = openAs(h, FIFO, Rights.BOTH)
     program.watch(epoll, fifo, Ready.In | Ready.Out | EDGE)
     tells(f, program, epoll, "room", "1 out")
     tells(f, program, epoll, "no change", "")
@@ -297,7 +297,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program] = programOf()
     makeFifo(h.world)
     const epoll = program.epoll()!
-    const opens = (rights: Rights): number => open(h, FIFO, rights, FdFlag.NONBLOCK)
+    const opens = (rights: Rights): number => openAs(h, FIFO, rights, FdFlag.NONBLOCK)
     const reader = opens(Rights.READ)
     program.watch(epoll, reader)
     tells(f, program, epoll, "before there was a writer", "")

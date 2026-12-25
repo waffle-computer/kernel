@@ -10,8 +10,6 @@ import { Model, type Node, type Process } from "./model.ts"
 import { answering, AT_CWD, broken, clock, type Furnished, furnish, LONG, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
 
 const PATH_AT = 1024
-/** So many bytes of a path go to Rust at once. */
-const PIECE = 64
 const OUT_AT = 24_576
 const GUEST_BYTES = 65536
 /** Whole tables are compared this often. */
@@ -96,10 +94,7 @@ function openStep(dice: Dice): Step {
       // Linux looks at the flags before it looks for the path.
       if (model.refusesFlags(oflags)) return EINVAL
       if (isOutside(at, path.length)) return EFAULT
-      // The memory ends before Rust could load all pieces of the path, so TypeScript answers.
-      model.isRepaired = answering.isRepaired && !isOutside(at, Math.max(1, Math.ceil(path.length / PIECE)) * PIECE)
       const fd = model.open(process, dir, path, follow, oflags, rights, fdflags, mode)
-      model.isRepaired = answering.isRepaired
       if (fd < 0) return -fd
       memory.setInt32(out, fd, true)
       return 0
@@ -127,7 +122,8 @@ function statStep(dice: Dice): Step {
     },
   }
 }
-const BLOCK = 512
+/** A file takes whole pages, and `stat` counts 512 bytes. */
+const blocksOf = (size: number): number => Math.ceil(size / 4096) * 8
 /** What a program sees as the device of a file: the volume that it is on. The first one is on disk, if there is a disk. */
 const FIRST_VOLUME = FileSystem.FILES
 /** The record that `stat` leaves, field by field as the C library declares it. */
@@ -135,7 +131,7 @@ function record(memory: DataView, out: number, node: Node, ino: number): void {
   const long = (at: number, value: number | bigint): void => memory.setBigUint64(out + at, BigInt(value), true)
   const word = (at: number, value: number): void => memory.setUint32(out + at, value, true)
   const rdev = node.type === FileType.CHAR ? node.rdev : 0
-  for (const [at, value] of [[0, FIRST_VOLUME], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, Math.ceil(node.size / BLOCK)]] as const) long(at, value)
+  for (const [at, value] of [[0, FIRST_VOLUME], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, blocksOf(node.size)]] as const) long(at, value)
   for (const [at, value] of [[40, node.atime], [48, node.mtime], [56, node.ctime]] as const) long(at, value)
   for (const [at, value] of [[64, StatHas.MODE | StatHas.OWNER | StatHas.BLOCKS | (rdev === 0 ? 0 : StatHas.RDEV)], [68, node.mode], [72, node.uid], [76, node.gid], [88, rdev], [92, 0]] as const) word(at, value)
 }

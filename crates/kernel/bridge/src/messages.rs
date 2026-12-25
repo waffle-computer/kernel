@@ -132,7 +132,7 @@ fn told(call: Call, came: Answer, make: impl FnOnce() -> i32) -> Done {
     match came.result() {
         Ok(_) => finish(call, 0, wire::SUCCESS),
         Err(RefusalOf::Errno(failure)) => finish(call, 0, failure.number()),
-        Err(RefusalOf::NotHere | RefusalOf::Busy) => elsewhere(call, 0, 0, make),
+        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::Needs) => elsewhere(call, 0, 0, make),
     }
 }
 #[inline(always)]
@@ -296,7 +296,11 @@ pub fn moved(reply: Reply) -> Moved {
         Err(StopOf::Refused(RefusalOf::Errno(failure))) => (0, Some(Err(failure))),
         Err(_) => (0, None),
     };
-    Moved { bytes, end }
+    Moved {
+        bytes,
+        end,
+        has_to_save: false,
+    }
 }
 
 // Receiving

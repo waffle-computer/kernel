@@ -3,7 +3,7 @@
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
 use crate::calls::{Caller, begin};
 use crate::fifos;
-use crate::files::{bind, new_file};
+use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
 use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends};
@@ -410,7 +410,8 @@ fn new_end(
 ) -> Result<FileId, Errno> {
     let flags = FileFlags::new(0, access, false);
     new_file(me, caller, end, flags, |new| {
-        me.fill(new.field(File::pipe), pipe)
+        me.fill(new.field(File::pipe), pipe);
+        note_maker(me, caller, new);
     })
 }
 

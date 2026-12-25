@@ -47,6 +47,8 @@ row! {
         /// How many milliseconds a call waits at most, or 0 for as long as it takes.
         receive_limit: Word<u32> = RECEIVE_LIMIT;
         send_limit: Word<u32> = SEND_LIMIT;
+        /// Which of its programs that process ran then, as its `Process::executed`. It stays, whatever the process does later.
+        peer_image: Word<u32> = PEER_IMAGE;
         /// The seconds of `SO_LINGER` plus one, or 0 when it is off. No close waits here, so it is only told.
         linger: Word<u32> = LINGER;
         /// Who waits for a connection, or for a place among those that wait for `accept`.

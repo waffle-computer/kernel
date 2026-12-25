@@ -1,6 +1,7 @@
 /** The Rust module for tests: it can be made to stop at any step, and it counts. A page needs nothing of this. */
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
@@ -106,6 +107,8 @@ export const CALLS = [
   "inotify_add_watch",
   "inotify_rm_watch",
   "pidfd_open",
+  "chdir",
+  "fchdir",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */
@@ -204,25 +207,32 @@ export class CheckedCore extends RustCore {
     this.mustBeFree("notes")
     super.notes()
   }
-  protected override call<Name extends keyof KernelExports>(
-    name: Name,
-    ...given: Parameters<KernelExports[Name]>
-  ): number | undefined {
+  /** For what the host asks for by itself. No call that a program makes in Wasm comes here. */
+  private byHost<T>(work: () => T): T {
     ownWork.depth++
     try {
-      const answer = super.call(name, ...given)
-      this.mustBeFree(name)
-      this.tally.count(name, answer !== undefined)
-      return answer
+      return work()
     } finally {
       ownWork.depth--
     }
+  }
+  override whole<T>(work: () => T): T {
+    return this.byHost(() => super.whole(work))
+  }
+  protected override locked<Name extends keyof KernelExports>(
+    name: Name,
+    ...given: Parameters<KernelExports[Name]>
+  ): number {
+    const answer = super.locked(name, ...given)
+    this.mustBeFree(name)
+    this.tally.count(name, answer !== Answer.NOT_HERE)
+    return answer
   }
   protected override withoutLock<Name extends keyof WithoutLock>(
     name: Name,
     ...given: Parameters<WithoutLock[Name]>
   ): number | undefined {
-    const answer = super.withoutLock(name, ...given)
+    const answer = this.byHost(() => super.withoutLock(name, ...given))
     this.tally.count(name, true)
     return answer
   }

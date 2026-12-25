@@ -1,6 +1,6 @@
 /** A program without code: a test makes its calls and looks into its memory. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -28,7 +28,7 @@ const EVENTFUL = [
 ] as const
 const WATCHING = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch"] as const
 const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
-/** Without `fd_pread`, which `makePlace` has to give to a program that reads. */
+/** Without `fd_pread` and `fd_pwrite`, which `makePlace` has to give to a program that reads and writes. */
 const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
@@ -101,8 +101,20 @@ export const threadsMemory = (pages = 1): WebAssembly.Memory =>
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 
-/** What a test throws where a program would sleep. Nothing else may come out of a call. */
+/** What a test throws where a program would sleep. */
 export class Asleep extends Error {}
+/** What `siglongjmp` throws. Of all that comes out of a call only this is the program's own, and it goes on after that. */
+export const JUMP = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
+/** Whether a handler jumped out of `call`. */
+export function isLeft(call: () => unknown): boolean {
+  try {
+    call()
+    return false
+  } catch (error) {
+    if (error !== JUMP) throw error
+    return true
+  }
+}
 
 export class Program {
   readonly place: Place
@@ -165,7 +177,8 @@ export class Program {
     ) => number
     try {
       return call(...args)
-    } catch (error) {
+    } catch (thrown) {
+      const error = causeOf(this.place.seat, thrown)
       if (error instanceof Asleep) return undefined
       throw error
     }
@@ -273,6 +286,9 @@ export class Program {
   write(fd: number): number | undefined {
     return this.call(WASI, "fd_write", fd, LIST, this.pieces, OUT)
   }
+  writeAt(fd: number, position: number): number | undefined {
+    return this.call(WASI, "fd_pwrite", fd, LIST, this.pieces, BigInt(position), OUT)
+  }
   sync(fd: number): number | undefined {
     return this.call(WASI, "fd_sync", fd)
   }
@@ -329,14 +345,14 @@ export class Program {
   /** Until a time of the clock, or with `isLong` for so many milliseconds. */
   sleep(clock: Clock, milliseconds: number, isLong: boolean): number | undefined {
     const seconds = Math.floor(milliseconds / MS_PER_SECOND)
-    return this.sleepFor(clock, seconds, (milliseconds % MS_PER_SECOND) * NS_PER_MS, isLong)
+    const rest = (milliseconds % MS_PER_SECOND) * NS_PER_MS
+    return this.sleepFor(clock, seconds, rest, isLong ? 0 : TIMER_ABSTIME)
   }
-  /** The same with seconds and nanoseconds, as a program says it. */
-  sleepFor(clock: Clock, seconds: number, rest: number, isLong: boolean): number | undefined {
+  /** The same with seconds, nanoseconds and flags, as a program says it. */
+  sleepFor(clock: Clock, seconds: number, rest: number, flags: number): number | undefined {
     this.view.setBigInt64(TIME, BigInt(seconds), true)
     this.view.setInt32(TIME + 8, rest, true)
     this.view.setBigInt64(TIME_LEFT, -1n, true)
-    const flags = isLong ? 0 : TIMER_ABSTIME
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
   }
   startThread(argument: number): number | undefined {

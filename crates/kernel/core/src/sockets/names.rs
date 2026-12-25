@@ -25,6 +25,7 @@ const ONE_BYTE: u32 = 0xff;
 const MAPPED: u64 = 0xffff_0000;
 const FIRST_FREE_PORT: u32 = feature::FIRST_FREE_PORT as u32;
 const LAST_PORT: u32 = feature::LAST_PORT as u32;
+const DNS_PORT: u32 = socket_wire::DNS_PORT as u32;
 
 /// What a program's address says, in one register: the port, the domain, whether it is this computer, and which family reaches it.
 /// The name or the host is still on the stage.
@@ -339,14 +340,21 @@ pub extern "C" fn bind(caller: u32, fd: i32, bytes: u32) -> Answer {
     if is_path(me.worker, bytes) {
         return bind_to_path(&mut outside, me, fd, bytes).into();
     }
-    with_socket(caller, fd, |me, _, socket| {
+    with_socket(caller, fd, |me, caller, socket| {
         let address = parse(me.worker(), bytes).unpack()?;
-        bind_to(me, socket.row(), address, bytes).map_err(Refusal::from)
+        let is_page = caller.process.is_page().get();
+        bind_to(me, socket.row(), address, bytes, is_page).map_err(Refusal::from)
     })
     .into()
 }
 #[inline(always)]
-fn bind_to(me: Locked, row: &Socket, address: Address, bytes: u32) -> Result<(), Errno> {
+fn bind_to(
+    me: Locked,
+    row: &Socket,
+    address: Address,
+    bytes: u32,
+    is_page: bool,
+) -> Result<(), Errno> {
     if !row.port().is(0) || !row.name_length().is(0) {
         return Err(Errno::EINVAL);
     }
@@ -361,6 +369,10 @@ fn bind_to(me: Locked, row: &Socket, address: Address, bytes: u32) -> Result<(),
         }
         set_name(me, row, staged(me.worker(), NAME, bytes - NAME));
         return Ok(());
+    }
+    // As on Linux for a user who isn't root. The page's name server is there.
+    if !is_page && address.is_local() && address.port() == DNS_PORT {
+        return Err(Errno::EACCES);
     }
     let marks = row.marks().get();
     // `::` is every address of both families, or of IPv6 alone when the socket says so. Any other one leaves its family.

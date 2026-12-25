@@ -2,7 +2,7 @@
 //! threads have the same ones, a child begins with those of its parent, and `exec` leaves them as they are. Only the limits of
 //! descriptors and of processes hold. All others are remembered for whoever asks.
 use crate::calls::begin;
-use crate::groups::find;
+use crate::groups::{find, missing};
 use crate::signals::rows_in_use;
 use crate::threads::NO_THREAD;
 use abi::Refusal;
@@ -70,7 +70,8 @@ pub extern "C" fn prlimit_into(
     let (me, mut outside) = begin(caller);
     let told = lock::with(&mut outside, me.worker, |locked| {
         // As on Linux: first who it is about, then what.
-        let home = find(locked, me.thread.home().get(), Pid(pid)).ok_or(Errno::ESRCH)?;
+        let pid = Pid(pid);
+        let home = find(locked, me.thread.home().get(), pid).ok_or_else(|| missing(pid))?;
         let row = home.row();
         let is_root = me.process.uid().is(Uid::ROOT);
         let is_same_user =

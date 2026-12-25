@@ -45,6 +45,7 @@ import {
   link,
   mkdir,
   open,
+  openAs,
   readAt,
   rename,
   resize,
@@ -263,9 +264,9 @@ const cases: Readonly<Record<string, Case>> = {
     program.observe(fd, "/open", ALL_CHANGES)
     makeFifo(h.world)
     tells(f, program, fd, "a new one", "1:100 fifo")
-    const reader = open(h, FIFO, Rights.READ, FdFlag.NONBLOCK)
+    const reader = openAs(h, FIFO, Rights.READ, FdFlag.NONBLOCK)
     tells(f, program, fd, "its reader", "1:20 fifo")
-    const writer = open(h, FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+    const writer = openAs(h, FIFO, Rights.WRITE, FdFlag.NONBLOCK)
     tells(f, program, fd, "its writer", "1:20 fifo")
     program.close(writer)
     tells(f, program, fd, "without its writer", "1:8 fifo")
@@ -386,6 +387,40 @@ const cases: Readonly<Record<string, Case>> = {
     works(f, "ftruncate", resize(h, file, 1))
     tells(f, program, fd, "told once", "1:2 big")
     isGood(f, h, "fd_filestat_set_size")
+  },
+  "a file that takes several steps to empty, and one to cut by its name"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const ALL = Change.WRITTEN | Change.OPENED | Change.CLOSED_WRITER | Change.CLOSED_READER
+    for (const [what, call, want] of [
+      ["truncate", () => truncate(h, "/open/big", 1), "1:2 big"],
+      [
+        "O_TRUNC",
+        () => h.world.five.close(open(h, "/open/big", Open.TRUNC)),
+        "1:20 big, 1:2 big, 1:8 big",
+      ],
+    ] as const) {
+      f.equal("close", h.world.five.close(longFile(f, h)), 0)
+      program.observe(fd, "/open", ALL)
+      f.equal(what, call(), 0)
+      tells(f, program, fd, what, want)
+      program.forget(fd, 1)
+      program.news(fd)
+    }
+    isGood(f, h, "path_truncate", "path_open_mode")
+  },
+  "a write of more than one stage, and one of several steps"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    program.observe(fd, "/open", Change.WRITTEN)
+    const file = h.open("/open/b", { write: true })
+    for (const bytes of [40_000, 150_000]) {
+      program.list([BUFFER, bytes])
+      f.equal(`write of ${bytes}`, program.write(file), 0)
+      f.equal("how much", program.moved, bytes)
+      tells(f, program, fd, `what a write of ${bytes} tells`, "1:2 b")
+    }
+    isGood(f, h, "fd_write")
   },
   "another file is written after the first step of a cut"(f) {
     const [h, program] = programOf()

@@ -143,7 +143,7 @@ export class Locks implements DescriptorLocks {
     }
     return false
   }
-  private stopWaiting(slot: number): void {
+  stopWaiting(slot: number): void {
     if (this.kernel.words[waitOf(slot) + Q.Pid] !== 0) this.kernel.set(waitOf(slot) + Q.Pid, 0)
   }
 

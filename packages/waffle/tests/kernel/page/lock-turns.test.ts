@@ -1,29 +1,22 @@
 /** A long write takes the lock again and again. Whoever waits for the lock has it in between, however long they take to come. */
 import { afterEach, expect, spyOn, test } from "bun:test"
 import {
-  Files,
-  FilesInRust,
+  type Files,
   Head,
-  Kernel,
+  type Kernel,
   LOCK_WAITERS,
   OpenFlag,
-  PAGE_OWNER,
   PAGE_WAITS,
   ROOT_INO,
   SharedLock,
-  SharedStore,
-  WatchesInRust,
-  kernelLayout,
 } from "../core.ts"
 import { watchesFor } from "../../../kernel/core-install.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
-import { PageWatches } from "../../../kernel/page/page-watch.ts"
+import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
-import { memoryFor, pageCore } from "./api/memory.ts"
-import { NO_END } from "./api/start-later.ts"
 import { type Played, Side, STEPS } from "./lock-worker.ts"
+import { type PageStore, pageStore } from "./page-store.ts"
 
 const HANG_MS = 20_000
 const [PAGE, WRITER, SLEEPER] = [1, 2, 3] as const
@@ -55,26 +48,6 @@ test(
   },
   HANG_MS,
 )
-/** A store without a disk, what a page has of it, and a Worker. */
-function pageStore() {
-  const at = kernelLayout({ pages: 512, processes: 64 })
-  const { memory, core: modules } = memoryFor(at)
-  SharedStore.format(memory, at, false)
-  const page = new Kernel(memory, at, PAGE_OWNER)
-  const core = pageCore(page, modules)
-  const files = new PageFiles(memory, at, NO_END, core && new FilesInRust(core))
-  page.mutex.mayPark = false
-  page.handles = files
-  const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  const worker = new Kernel(memory, at, 0)
-  const theirs = new Files(memory, at, worker.worker + 1)
-  worker.handles = theirs
-  const inRust = core && new WatchesInRust(core)
-  const tables = watchesFor(page, files)
-  const watches = new PageWatches(page, files, tables, inRust)
-  return { page, files, words, worker, theirs, tables, inRust, watches }
-}
-type PageStore = ReturnType<typeof pageStore>
 /** Once the page fails to take its file events, with whichever core. The answer ends that. */
 function failToTake({ tables, inRust }: PageStore): () => void {
   const fail = (): never => {

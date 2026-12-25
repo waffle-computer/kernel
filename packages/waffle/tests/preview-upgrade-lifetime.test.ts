@@ -27,6 +27,7 @@ async function fixture(mode: TransportMode) {
           state.writes++
           if (mode !== "sync") throw writeError
           void output.data(encoder.encode(state.writes === 1 ? "head-response" : "duplex-response"))
+          return Promise.resolve()
         },
         close() {
           state.closes++

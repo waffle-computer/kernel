@@ -22,6 +22,7 @@ mod exec;
 mod fifos;
 mod files;
 mod first;
+mod folder;
 mod futexes;
 mod groups;
 mod handlers;
@@ -34,9 +35,12 @@ mod limits;
 mod listing;
 mod loads;
 mod locks;
+mod long_times;
+mod long_writes;
 mod masks;
 mod memories;
 mod names;
+mod needs;
 mod notices;
 mod objects;
 mod pages;
@@ -46,9 +50,13 @@ mod polls;
 mod positions;
 mod process_files;
 mod processes;
+mod programs;
 mod reads;
 mod ready;
+mod rights;
+mod rooted;
 mod saves;
+mod shares;
 mod signal_files;
 mod signals;
 mod sockets;
@@ -198,13 +206,13 @@ core::arch::global_asm!(
     "end_function",
     ".export_name take, take",
 );
-// `wait` answers four numbers, see `ends.rs`.
+// `wait` answers four numbers, see `ends.rs`. The last one is a long one.
 core::arch::global_asm!(
     ".functype wait_into (i32, i32, i32, i32) -> (i32)",
     ".globl wait",
     ".type wait, @function",
     "wait:",
-    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i32)",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i64)",
     "local.get 0",
     "local.get 1",
     "local.get 2",
@@ -217,7 +225,7 @@ core::arch::global_asm!(
     "local.get 0",
     "i32.load 8",
     "local.get 0",
-    "i32.load 12",
+    "i64.load 16",
     "end_function",
     ".export_name wait, wait",
 );

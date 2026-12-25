@@ -16,7 +16,7 @@ import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
-import { locksAll, net, netWith, open, Rights, socketPair } from "./programs.ts"
+import { locksAll, net, netWith, openAs, Rights, socketPair } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { inet, RESULT } from "./socket-steps.ts"
 
@@ -225,7 +225,7 @@ export const eventStops: Readonly<Record<string, Stop>> = {
   "watch a FIFO that is open for both ends": {
     prepare: (h) => {
       makeFifo(h.world)
-      works(open(h, FIFO, Rights.BOTH), programOf(h).epoll())
+      works(openAs(h, FIFO, Rights.BOTH), programOf(h).epoll())
       move(programOf(h), "write", FIRST, 100)
     },
     call: (h) => works(programOf(h).watch(SECOND, FIRST, Ready.In | Ready.Out)),
@@ -234,7 +234,7 @@ export const eventStops: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       makeFifo(h.world)
       for (const rights of [Rights.READ, Rights.WRITE])
-        works(open(h, FIFO, rights, FdFlag.NONBLOCK))
+        works(openAs(h, FIFO, rights, FdFlag.NONBLOCK))
       // An error is told to whoever asks for nothing too.
       works(programOf(h).epoll(), programOf(h).watch(THIRD, SECOND, 0))
     },
@@ -244,7 +244,7 @@ export const eventStops: Readonly<Record<string, Stop>> = {
   "close a FIFO that is watched from both ends": {
     prepare: (h) => {
       makeFifo(h.world)
-      works(open(h, FIFO, Rights.BOTH), programOf(h).epoll())
+      works(openAs(h, FIFO, Rights.BOTH), programOf(h).epoll())
       works(programOf(h).watch(SECOND, FIRST, Ready.In | Ready.Out))
     },
     call: (h) => works(programOf(h).close(FIRST)),

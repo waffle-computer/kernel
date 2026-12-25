@@ -16,7 +16,7 @@ import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { type Asked, atMoment, forEnd, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
-import { open, Rights, socketPair } from "./programs.ts"
+import { openAs, Rights, socketPair } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { Timing } from "./timers.ts"
 import { chooseCore } from "./version.ts"
@@ -108,7 +108,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const program = new Program(h)
     makeFifo(h.world)
-    const opens = (rights: Rights): number => open(h, FIFO, rights, FdFlag.NONBLOCK)
+    const opens = (rights: Rights): number => openAs(h, FIFO, rights, FdFlag.NONBLOCK)
     f.equal("its reader", opens(Rights.READ), 0)
     f.equal("before there was a writer: a poll", program.poll(toRead(0), toWrite(0)), undefined)
     f.equal("its writer", opens(Rights.WRITE), 1)
@@ -135,7 +135,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const [program, other] = [new Program(h), new Program(h)]
     makeFifo(h.world)
-    f.equal("its descriptor", open(h, FIFO, Rights.BOTH), 0)
+    f.equal("its descriptor", openAs(h, FIFO, Rights.BOTH), 0)
     const both = [toRead(0), toWrite(0)]
     asks(f, program, "an empty one", "2 out", ...both)
     const comes = onWaits(program, () => writes(f, other, 0))
@@ -147,7 +147,7 @@ const cases: Readonly<Record<string, Case>> = {
     const goes = onWaits(program, () => reads(f, other, 0, 4096))
     asks(f, program, "a wait for room", "1 out", toWrite(0))
     f.equal("waits for room", goes(), 1)
-    f.equal("a reader more", open(h, FIFO, Rights.READ), 1)
+    f.equal("a reader more", openAs(h, FIFO, Rights.READ), 1)
     program.close(1)
     asks(f, program, "it reads what it writes, so nothing is over", "1 in, 2 out", ...both)
     f.isWhole(h)

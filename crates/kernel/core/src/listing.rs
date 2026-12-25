@@ -2,6 +2,7 @@
 use crate::attributes::inode_behind;
 use crate::calls::{AT_CWD, Behind, Caller, Given, begin, with_paths};
 use crate::files::find;
+use crate::needs::Need;
 use crate::path::{Miss, above, lay_out_link, names_are_elsewhere, size_of_link};
 use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, FileType, dentry_flag, store};
@@ -48,9 +49,16 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
     if !file.kind().is(FileKind::Directory) {
         return Err(Errno::ENOTDIR.into());
     }
+    // Whoever may only search it can open it too, but not to learn the names.
+    if !file.flags().get().may_read() {
+        return Err(Errno::EBADF.into());
+    }
     let directory = inode_behind(file)?;
     let row = directory.row();
-    if names_are_elsewhere(row, row.mode().get()) {
+    if row.is_absent().get() {
+        return Err(Need::Names(directory).note(me.area()));
+    }
+    if names_are_elsewhere(row.mode().get()) {
         return Err(Refusal::NotHere);
     }
     // It has no name any more, so not even `.` and `..` are in it, as on Linux.

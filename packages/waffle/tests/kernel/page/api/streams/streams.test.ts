@@ -28,19 +28,21 @@ interface Playing {
   readonly streams: Streams
   readonly carried: Promise<void>
   readonly fds: readonly [stdin: number, stdout: number, stderr: number]
+  /** The program ends, and somebody else still has the same descriptors. */
+  leave(): void
   end(): Promise<void>
 }
-async function play(options: StreamOptions): Promise<Playing> {
+async function play(options: StreamOptions, stopped?: Promise<void>): Promise<Playing> {
   const streams = await openStreams(process, options)
   const [stdin, stdout, stderr] = streams.given
   const { promise: over, resolve } = Promise.withResolvers<void>()
-  const carried = streams.carry(over)
+  const carried = streams.carry(over, stopped)
   carried.catch(() => {})
   const end = async (): Promise<void> => {
     await streams.handedOver()
     resolve()
   }
-  return { streams, carried, fds: [stdin, stdout, stderr], end }
+  return { streams, carried, fds: [stdin, stdout, stderr], leave: resolve, end }
 }
 /** A stream that gives these chunks when it is asked, and then ends or has nothing more. */
 function scripted(chunks: readonly unknown[], isEnding: boolean) {
@@ -357,6 +359,27 @@ test("the last bytes come before the end", async () => {
   await carried
   const { stdout, stderr } = streams.results()
   expect([textOf(stdout.bytes), textOf(stderr.bytes)]).toEqual(["last", "words"])
+})
+test("a stopped command waits for nobody else who writes into its output, whenever the stop comes", async () => {
+  const before = page.counts()
+  for (let turns = 0; turns < TURNS; turns++) {
+    const { promise: stopped, resolve: stop } = Promise.withResolvers<void>()
+    const { streams, fds, carried, leave } = await play({}, stopped)
+    await process.give(fds[1], encoder.encode("first"))
+    const writeForEver = async (): Promise<void> => {
+      while ((await process.give(fds[2], new Uint8Array(PIPE_BYTES))) >= 0);
+    }
+    const writing = writeForEver()
+    for (let turn = 0; turn < turns; turn++) await undefined
+    leave()
+    stop()
+    await carried
+    await streams.close()
+    await writing
+    await streams.handedOver()
+    expect(textOf(streams.results().stdout.bytes)).toBe("first")
+  }
+  expect(page.counts()).toEqual(before)
 })
 test("no callback is called after one has thrown", async () => {
   const calls: string[] = []
