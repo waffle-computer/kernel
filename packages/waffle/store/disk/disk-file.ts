@@ -243,22 +243,23 @@ export class VolumeFile implements DiskFile {
     if (this.isSure && (await sign?.isUnbroken())) return true
     const isOld = sign?.isOld ?? false
     if (!(await this.isSiteKept())) return false
+    let isSame: boolean
     try {
-      if (await isSameRoot(this.storage, this.root)) {
-        this.isSure = isOld
-        return true
-      }
+      isSame = await isSameRoot(this.storage, this.root)
     } catch {
       return this.askClosed(handle)
     }
     if (this.handle !== handle) return true
-    // Another root, and the handle has ended with it: that is a restart of the browser's storage, or a clear. `reopen` finds out.
+    // The handle has ended: that is a restart of the browser's storage, or a clear. `reopen` finds out. The handle has to be asked
+    // also when the root is the same: in Firefox it is after a clear too.
     try {
       this.getSize()
     } catch (error) {
       if (!(error instanceof HandleLost)) throw error
+      return false
     }
-    return false
+    if (isSame) this.isSure = isOld
+    return isSame
   }
 
   /** How much more the browser would let this site store, or `undefined` when it does not say. */
