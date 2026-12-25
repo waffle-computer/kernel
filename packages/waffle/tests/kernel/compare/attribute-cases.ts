@@ -9,6 +9,7 @@ import {
   ON_DISK,
   PAGE,
   ROOT_INO,
+  SiteState,
   STAT_BYTES,
   STEP_PAGES,
 } from "../core.ts"
@@ -567,6 +568,29 @@ export const ATTRIBUTE_CASES: Cases = {
       open(p, "/open/a")
       allSaved(p)
       p.world.files.w[Head.MARKED] = 0
+    },
+    call: (p) => p.call("fd_sync", 0),
+  },
+  "save a file while the page doesn't know whether the site was cleared": {
+    prepare: (p) => {
+      open(p, "/open/a")
+      allSaved(p)
+      p.world.files.w[Head.SITE] = SiteState.UNSURE
+    },
+    call: (p) => p.call("fd_sync", 0),
+  },
+  "save everything while the page doesn't know whether the site was cleared": {
+    prepare: (p) => {
+      allSaved(p)
+      p.world.files.w[Head.SITE] = SiteState.UNSURE
+    },
+    call: (p) => p.call("sync"),
+  },
+  "save a file when the site was cleared": {
+    prepare: (p) => {
+      open(p, "/open/a")
+      allSaved(p)
+      p.world.files.w[Head.SITE] = SiteState.CLEARED
     },
     call: (p) => p.call("fd_sync", 0),
   },

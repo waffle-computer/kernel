@@ -2,7 +2,7 @@
 //! when the call began, whatever file that is in. A file that is only in memory has nothing to wait for, as on Linux.
 use crate::calls::{Behind, Caller, begin};
 use crate::waits::wait_on;
-use abi::layout::{DiskState, Errno, store};
+use abi::layout::{DiskState, Errno, SiteState, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::global;
@@ -77,13 +77,15 @@ pub fn ask_for_save() -> i32 {
     head.disk_wake().without_lock().wake();
     ticket
 }
-/// A name that the last save could not write is in no list any more, and then only the error says so.
+/// A name that the last save could not write is in no list any more, and then only the error says so. While the site's data may be
+/// gone, only the disk Worker can say it.
 #[inline(always)]
 fn is_all_saved(_: Quiet) -> bool {
     let head = head();
     head.sync_errno().is(0)
         && head.is_committing().is(false)
         && head.is_marked().get()
+        && head.site().is(SiteState::Kept)
         && head.dirty_inodes().is(store::END)
         && head.dirty_entries().is(store::END)
         && head.dirty_pages().is(store::END)

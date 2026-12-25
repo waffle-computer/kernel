@@ -224,6 +224,7 @@ const files: readonly Numbers[] = [
   values("map_page", store.MapPage),
   values("dentry_flag", store.DentryFlag),
   states("DiskState", store.DiskState),
+  states("SiteState", store.SiteState),
   states("FileType", FileType),
   values("open_flag", OpenFlag),
   values("mode_flag", store.ModeFlag),
