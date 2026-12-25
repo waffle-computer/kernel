@@ -24,8 +24,8 @@ export const Known = {
   STOPPED_WHILE_OPENING: "known.a-stopped-tab-has-the-lock-and-no-file",
   /**
    * A page that wants to know whether somebody has the volume asks for its lock, and has it for a moment if it is free. A hidden page
-   * that is still joining asks too. If the browser stops it before it has heard the answer, it keeps the lock. Nobody else can have the volume until
-   * somebody looks at that tab again.
+   * that is still joining asks too. If the browser stops it before it has heard the answer, it keeps the lock. Nobody else can have
+   * the volume until somebody looks at that tab again.
    */
   STOPPED_WHILE_ASKING: "known.a-stopped-page-has-asked-for-the-volume",
   /**

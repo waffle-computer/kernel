@@ -16,7 +16,7 @@ import { PageWindow } from "./window.ts"
 
 /** What sets the browsers apart here. */
 export const Engine = {
-  /** After a clear of the site's data, new pages and new Workers have other locks than those from before. */
+  /** After a clear of the site's data, the locks are other ones for each page and Worker that had not asked for any. */
   Chromium: "chromium",
   /** A clear closes all files and leaves the locks alone. A page that is stopped loses its locks, and its Workers keep theirs. */
   WebKit: "webkit",
@@ -35,8 +35,13 @@ const STAND_LOOK_MS = 1
 interface Client {
   readonly actor: Actor
   readonly files: OpfsClient
-  /** The locks that the site had when it began. */
+  /**
+   * The site's locks as it has them. Its first `request` or `query` settles which: after a clear, one that had asked before
+   * keeps the old ones, and one that had not gets the new ones. Seen in Chromium 159.0.8154.6.
+   */
   readonly locks: FakeLocks
+  /** The same, settled from now on. */
+  readonly bind: () => FakeLocks
 }
 interface Peer {
   readonly name: string
@@ -101,15 +106,30 @@ export class Browser {
     this.world.perform({ kind, queue: `world:${kind} ${actor.name}`, delay, run })
   }
   private clientOf(actor: Actor): Client {
-    const client = { actor, files: new OpfsClient(actor.name), locks: this.origin.locks }
+    const { origin } = this
+    let bound: FakeLocks | undefined
+    const client = {
+      actor,
+      files: new OpfsClient(actor.name),
+      get locks(): FakeLocks {
+        return bound ?? origin.locks
+      },
+      bind: (): FakeLocks => (bound ??= origin.locks),
+    }
     this.clients.set(actor.name, client)
     return client
   }
-  private navigatorOf({ actor, files, locks }: Client): object {
+  private navigatorOf({ actor, files, bind }: Client): object {
     const { origin } = this
     const { name } = actor
     return {
-      locks: locks.manager(name),
+      locks: {
+        query: () => bind().manager(name).query(),
+        request: (...given: Parameters<LockManager["request"]>) =>
+          bind()
+            .manager(name)
+            .request(...given),
+      },
       storage: storageOf({
         origin,
         client: files,
@@ -131,8 +151,7 @@ export class Browser {
     let page: Page<Exports> | undefined
     const actor = this.world.spawn(id, program, (actor) => {
       const client = this.clientOf(actor as Actor)
-      const made: Page<Exports> = {
-        ...client,
+      const made: Page<Exports> = Object.assign(client, {
         actor,
         window,
         databases: this.databases.factoryOf(actor.name),
@@ -142,7 +161,7 @@ export class Browser {
         isBusy: false,
         standing: undefined,
         tellDropped: undefined,
-      }
+      })
       page = made
       return { ...this.pageGlobals(made), reportError }
     })
@@ -192,7 +211,7 @@ export class Browser {
       client = this.clientOf(actor as Actor)
       return { navigator: this.navigatorOf(client) }
     })
-    const worker = { ...(client ?? this.never(actor.name)), actor, isEnding: false }
+    const worker = Object.assign(client ?? this.never(actor.name), { actor, isEnding: false })
     page.workers.push(worker)
     return worker
   }
