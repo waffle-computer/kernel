@@ -28,7 +28,7 @@ test("a core with very many exports and a library with very many globals and dat
     const exported = many(MANY, (index) => `(export "e${index}" (func $a))`)
     const inside = many(MANY, () => '(global i32 (i32.const 1)) (data "x")')
     await Bun.write(core, await compiled(coreText(exported)))
-    await Bun.write(side, await library(libraryText("", inside)))
+    await Bun.write(side, await library(libraryText("", inside), { memory: MANY }))
     const entry = join(import.meta.dir, "../../../kernel/linking/merge.ts")
     const built = await Bun.build({ entrypoints: [entry], outdir: folder, target: "node" })
     const merge = built.outputs[0]!.path
