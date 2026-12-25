@@ -17,10 +17,25 @@ export interface MemoryLimits {
 /** 8 GiB, and 256 MiB of it for programs of up to 16 MiB. */
 export const MEMORY: MemoryLimits = { pages: 1 << 17, spare: 1 << 12, small: 1 << 8 }
 
+/** How often somebody asks again for memory after everybody has made room. */
+export const ROOM_TRIES = 8
+
+/** Memory that counts although no program has it. */
+export interface Held {
+  /** It is not needed any more. Only the first call does something. */
+  back(): void
+}
+
 export class MemoryBudget {
+  /**
+   * `makeRoom` gives up what this Worker and the others only keep. With `checked` it throws when a Worker has given back more
+   * than it had.
+   */
   constructor(
     private readonly kernel: Kernel,
+    private readonly makeRoom: () => void,
     private readonly limits: MemoryLimits = MEMORY,
+    private readonly checked = false,
   ) {}
 
   /** `make` an instance that begins with `pages`. Throws a `RangeError` when there are none left, like an engine. */
@@ -42,11 +57,33 @@ export class MemoryBudget {
   }
   private counted(pages: number, make: () => Image): Image {
     try {
-      return make()
+      const image = make()
+      const has = sizeOf(image)
+      // What it has is given back when it goes. If that were more than was counted, the others could have too much.
+      if (has !== pages)
+        throw new WebAssembly.CompileError(`a memory of ${has} pages that says it has ${pages}`)
+      return image
     } catch (error) {
-      this.kernel.countMemory(-pages)
+      this.count(-pages)
       throw error
     }
+  }
+  /** Count `bytes` that are needed before a program runs. Undefined when there is no room. */
+  hold(bytes: number): Held | undefined {
+    // What is smaller than a page doesn't count, so that a script can start when others have taken everything.
+    let pages = Math.floor(bytes / PAGE)
+    if (pages > 0 && !this.reserveOrMakeRoom(pages)) return undefined
+    return {
+      back: () => {
+        this.count(-pages)
+        pages = 0
+      },
+    }
+  }
+  /** The programs of this Worker have `pages` more, or fewer. */
+  count(pages: number): void {
+    const has = this.kernel.countMemory(pages)
+    if (this.checked && has < 0) throw new Error(`the programs of a Worker have ${has} pages`)
   }
   /**
    * Make a memory at least `missing` pages larger, for its program. It gets half as much again as it has grown since it
@@ -73,7 +110,7 @@ export class MemoryBudget {
       image.memory.grow(pages)
       return true
     } catch {
-      this.kernel.countMemory(-pages)
+      this.count(-pages)
       return false
     }
   }
@@ -81,6 +118,16 @@ export class MemoryBudget {
   hasRoom(pages: number): boolean {
     const has = (): boolean => this.kernel.memoryHeld() + pages <= this.mostFor(pages)
     return has() || (dropLarge() && has())
+  }
+  /** Like the start of an instance, which gets a `RangeError` and does the same. */
+  private reserveOrMakeRoom(pages: number): boolean {
+    const most = this.mostFor(pages)
+    if (pages > most) return false
+    for (let tries = 0; !this.reserve(pages, most); tries++) {
+      if (tries === ROOM_TRIES) return false
+      this.makeRoom()
+    }
+    return true
   }
   /** What this Worker only keeps for its next fork goes first. */
   private reserve(pages: number, most: number): boolean {
