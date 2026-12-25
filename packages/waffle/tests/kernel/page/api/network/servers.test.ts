@@ -216,16 +216,16 @@ test("a route leads to one listener, and to nobody once that is closed", async (
   const { route } = network.getListenerSnapshot()[0]!
   const way = network.resolveListener(structuredClone(route))!
   const heard: string[] = []
-  const line = way.connect({ ...sink, data: (bytes) => void heard.push(textOf(bytes)) })!
+  const line = way.connect({ ...sink, data: (bytes) => void heard.push(textOf(bytes)) }, {})!
   const peer = await first.accept()
-  line.write(bytesOf("question"))
+  void line.write(bytesOf("question"))
   await peer.start("question")
   peer.send(bytesOf("answer"))
   await until(() => heard.join("") === "answer")
   line.close()
   first.close()
   server.listen(PORT)
-  expect(way.connect(sink)).toBeNull()
+  expect(way.connect(sink, {})).toBeNull()
   expect(way.request(GET, { ...sink, head() {} })).toBe(false)
   expect(network.resolveListener(route)).toBeUndefined()
   const { route: next } = network.getListenerSnapshot()[0]!
@@ -244,7 +244,7 @@ test("the end of the runtime ends the list and every way at once, and says so", 
   const over = runtime.dispose()
   expect(network.getListenerSnapshot()).toEqual([])
   expect(network.resolveListener(route)).toBeUndefined()
-  expect(way.connect(sink)).toBeNull()
+  expect(way.connect(sink, {})).toBeNull()
   expect(way.request(GET, { ...sink, head() {} })).toBe(false)
   expect(() => network.subscribeListeners(() => {})).toThrow("Runtime is disposed")
   await over
@@ -282,7 +282,7 @@ test("a listener has the address and the family that it was bound to, and one wi
   expect(all.length).toBe(4)
   // The page reaches each of them, whatever its family.
   for (const { route } of all) {
-    network.resolveListener(route)!.connect(sink)
+    network.resolveListener(route)!.connect(sink, {})
     const file = files.get(route.port)!
     await until(() => sockets.accept(slot, file, false, true, true) >= 0)
   }

@@ -27,7 +27,8 @@ import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { Runners } from "../lane/runners.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
-import type { KnownMemory } from "../worker/shared-images.ts"
+import { reservedFor } from "../worker/settled.ts"
+import { type KnownMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { ForkTool } from "./fork-tool.ts"
@@ -87,6 +88,10 @@ export interface SystemOptions extends Sizes {
   /** Ends the start, with all that it has begun. After that, it says that no Worker is to be started any more. */
   readonly signal?: AbortSignal
   readonly sources?: Partial<WorkerSources> | undefined
+  /** Gives the programs that are there from the start. Without it they come from the page's server. */
+  readonly firstPrograms?: (load: Load) => Promise<ImageData>
+  /** Where the tool for the first `fork` is. Without it the page's server has it. */
+  readonly forkTool?: URL
   /** Where its shared memory is counted. */
   readonly counted?: CountedMemory
   /** The volume is not this system's any more. Nothing is saved from then on. */
@@ -98,7 +103,7 @@ export interface SystemOptions extends Sizes {
   readonly workers?: number
   readonly warm?: number
   readonly restMs?: number
-  /** Pages of files in memory, as in `/tmp`, that the disk Worker keeps when the cache has no room for them. */
+  /** Pages of files in memory, as in `/run`, that the disk Worker keeps when the cache has no room for them. */
   readonly memoryPlaces?: number
   readonly host?: Partial<HostOptions>
   /** Workers for programs in `host.lanes` that are started before one is wanted. */
@@ -149,8 +154,6 @@ const REST_MS = 10_000
 /** More have not made anything faster: programs then share the caches and the memory of the computer. */
 const MOST_WORKERS = 8
 export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwareConcurrency || 1)
-/** What a memory of a program with threads may grow to. The released programs ask for that. */
-const MOST_PAGES = 4096
 const GIVEN_UP = "this system was given up"
 
 async function loadPrograms(load: Load, guests: readonly string[]): Promise<ImageData> {
@@ -215,7 +218,7 @@ export class System {
     const make = (): Worker => createModuleWorker(runner)
     if (bell) this.runners = new Runners(bell, make, options.runners ?? 1, options.laneSpins)
     this.forkTool = new ForkTool({
-      url: () => new URL("/wafflify.wasm", location.href),
+      url: () => options.forkTool ?? new URL("/wafflify.wasm", location.href),
       onError: options.onError ?? console.error,
       limitMs: options.forkToolMs,
     })
@@ -247,13 +250,14 @@ export class System {
   }
   private static async begin(options: SystemOptions): Promise<System> {
     const { signal, counted, core: coreBytes, guests = [], onError = console.error } = options
+    const { firstPrograms = (load) => loadPrograms(load, guests) } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [image, core] = await loading(
       (load) =>
         Promise.all([
-          loadPrograms(load, guests),
+          firstPrograms(load),
           coreBytes && loadCore((file) => load(coreBytes, file), at),
         ]),
       options,
@@ -506,7 +510,7 @@ export class System {
   }
   private shareMemory(shared: KnownMemory, from: number): void {
     this.memories.push(shared)
-    this.countPages(this.host.mostPages)
+    this.countPages(reservedFor(this.host.mostPages))
     for (const remote of this.remotes.values()) {
       if (remote.number === from) continue
       this.send(remote, { shared })
