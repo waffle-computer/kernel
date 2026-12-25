@@ -84,7 +84,8 @@ function hashOf(all: Sources): string {
   for (const [path, text] of all) hasher.update(`${path}\0${text.length}\0${text}`)
   return hasher.digest("hex")
 }
-/** Puts the pauses in, and leaves a module and its list of sites in `folder`. */
+const plainOf = (folder: string, name: string): string => join(folder, `plain-${name}.wasm`)
+/** Puts the pauses in, and leaves in `folder` each module with them and without, and its list of sites. */
 function build(all: Sources, folder: string): void {
   for (const [path, text] of all) {
     const file = join(folder, "crates/kernel", path)
@@ -93,7 +94,7 @@ function build(all: Sources, folder: string): void {
   }
   const tool = buildPauses(REPOSITORY)
   for (const name of NAMES) {
-    const plain = join(folder, `plain-${name}.wasm`)
+    const plain = plainOf(folder, name)
     const compiled = compile(folder, name, [], join(folder, "target"))
     // Only for what it refuses: a planted fault can make a function use a stack, and there is none.
     finishModule(name, compiled, KERNEL)
@@ -121,8 +122,11 @@ function builtFrom(all: Sources): string {
 
 async function codeIn(folder: string, name: string): Promise<WasmCode> {
   const sites = JSON.parse(readFileSync(join(folder, `${name}.json`), "utf8")) as readonly Site[]
-  const module = await WebAssembly.compile(readFileSync(join(folder, `${name}.wasm`)))
-  return { module, accesses: accessesOf(sites) }
+  const files = [join(folder, `${name}.wasm`), plainOf(folder, name)]
+  const [module, plain] = await Promise.all(
+    files.map((file) => WebAssembly.compile(readFileSync(file))),
+  )
+  return { module: module!, accesses: accessesOf(sites), plain: plain! }
 }
 const numberOf = ({ name }: Mutant): number =>
   RUST_FAULTS.findIndex((fault) => fault.name === name) + 1

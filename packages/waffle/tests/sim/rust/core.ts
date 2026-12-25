@@ -1,5 +1,5 @@
 /** The kernel's core in Rust, as the page and the Workers of a simulation have it. This is bundled with their program. */
-import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
+import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import { answerOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Waited } from "../../../kernel/core/host-calls.ts"
@@ -8,17 +8,22 @@ import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { Errno, type Kernel, type Terminals } from "../../kernel/core.ts"
-import type { WasmContext } from "../threads.ts"
+import type { WasmAlone, WasmContext } from "../threads.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The part beside programs. Nobody has a program here, so it is a module without anything in it. */
 const nothing = (): WebAssembly.Module =>
   new WebAssembly.Module(Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00))
 /** The module is also told which of its planted faults counts. */
-const told = ({ memory, numbers }: WasmContext, { at }: Kernel): Record<string, number> => ({
+const told = (
+  { memory, numbers }: Pick<WasmContext, "memory" | "numbers">,
+  { at }: Pick<Around, "at">,
+): Record<string, number> => ({
   ...addressesOf(memory, at),
   ...numbers,
 })
+/** None of them, for what is made before a run and asked after it. */
+const NO_FAULT = { planted: 0 } as const
 /**
  * In the system the core in Rust may leave any call to TypeScript, and nobody notices, because both cores keep the same rules. Here
  * each such call fails the run, so a suite that passes has looked at Rust. These may answer so, for these reasons:
@@ -55,8 +60,8 @@ const watched = (offered: WebAssembly.Exports): WebAssembly.Exports =>
   )
 class OnlyRust extends RustCore {
   declare readonly kernel: WebAssembly.Exports
-  constructor(modules: CoreModules, kernel: Kernel, sim: Imports) {
-    super(modules, kernel, sim)
+  constructor(modules: CoreModules, around: Around, sim: Imports) {
+    super(modules, around, sim)
     this.kernel = watched(this.kernel)
   }
   /** Its answer is in the tables, and not what the module gives back. */
@@ -64,11 +69,18 @@ class OnlyRust extends RustCore {
     return super.wait(...given) ?? leave("wait_into")
   }
 }
+function modulesWith(kernel: WebAssembly.Module, tables: WebAssembly.Memory): CoreModules {
+  const bridge = nothing()
+  return { kernel, bridge, sharedBridge: bridge, tables }
+}
 function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
   const { module, sim } = wasm.codes.core!
-  const bridge = nothing()
-  const modules = { kernel: module, bridge, sharedBridge: bridge, tables: wasm.memory }
-  return new OnlyRust(modules, kernel, { sim, at: told(wasm, kernel) })
+  return new OnlyRust(modulesWith(module, wasm.memory), kernel, { sim, at: told(wasm, kernel) })
+}
+/** For whoever has the tables alone. */
+export function coreAlone(around: Around, { memory, modules }: WasmAlone): RustCore {
+  const at = told({ memory, numbers: NO_FAULT }, around)
+  return new OnlyRust(modulesWith(modules.core!, memory), around, { at })
 }
 /** As a Worker for programs has it. */
 export function useRust(kernel: Kernel, wasm: WasmContext): void {

@@ -19,6 +19,7 @@ import { tidy } from "../../lock/tidy.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
+import { runsIn, sceneOf } from "../scene.ts"
 import {
   AT,
   formatTables,
@@ -146,14 +147,14 @@ class FastWatch extends CallWatch {
 
 export const subject: Subject<FastPlan> = {
   sizes: [TABLES_BYTES],
-  setUp([memory], { workers }) {
+  setUp([memory], { workers }, alone) {
     formatTables(memory!)
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const host = kernel.createHost(PAGES_WORKER)
-    kernel.pipe(host, false)
+    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const host = scene.host()
+    scene.pipe(host)
     for (let worker = 0; worker < workers; worker++) {
-      tablesFor(memory!, worker).kernel.begin()
-      kernel.setProc(kernel.fork(host), P.Worker, worker)
+      sceneOf(memory!, worker, alone).begin()
+      runsIn(memory!, scene.fork(host), worker)
     }
   },
   act: (context) => (context.me === pageOf(context.plan) ? endThem(context) : work(context)),
