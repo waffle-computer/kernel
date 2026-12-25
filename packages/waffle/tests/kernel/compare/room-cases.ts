@@ -186,5 +186,6 @@ export const ROOM_CASES: Cases = {
 /** The page puts the contents into a system's file, and a program reads them. */
 function bringAndRead(p: Program): unknown {
   const brought = counting(p, 2, () => p.writeAt(0, 0, PAGE + 100))
-  return brought || counting(p, 0, () => p.readAt(0, 0, PAGE + 100))
+  if (brought !== 0) return brought
+  return counting(p, 0, () => p.readAt(0, 0, PAGE + 100))
 }
