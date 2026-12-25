@@ -10,9 +10,11 @@ import type { Answer, HostSetup, Question } from "../page/api/node/host.ts"
 import { MANIFEST, RECEIPTS } from "../hosts/programs.ts"
 import { type Guest, guestOf } from "../runner/guests.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
-import { Engine, When } from "../runner/names.ts"
+import { Engine, Kernel, When } from "../runner/names.ts"
 import { PACKAGE } from "../runner/places.ts"
+import { planned } from "../runner/plan.ts"
 import { programFile } from "../runner/programs.ts"
+import { ran } from "../runner/ran.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import { answerOf, type TestRun } from "../runner/test-run.ts"
 import { checkOutput, OF_CASES, olderPrograms } from "./page-calls.ts"
@@ -101,6 +103,11 @@ const shipped: BunPlugin = {
   },
 }
 async function build(folder: string): Promise<void> {
+  await ran([
+    process.execPath,
+    join(import.meta.dir, "../runner/shell-package.ts"),
+    planned.programs(folder, Kernel.New),
+  ])
   const built = await Bun.build({
     entrypoints: Object.values(Script).map(sourceOf),
     target: "node",
@@ -177,11 +184,13 @@ async function setupOf({ plan }: TestRun): Promise<string> {
   const files = await Promise.all(
     names.map(async (id) => [id, await programFile(plan, `${id}.wasm`)] as const),
   )
+  const shell = {
+    wasm: await programFile(plan, "shell.wasm"),
+    receipt: await programFile(plan, "shell-prepared.js"),
+  }
+  const setup: HostSetup = { rows, receipts, files: Object.fromEntries(files), shell }
   const path = join(plan.folder, `host-${plan.part}.json`)
-  await Bun.write(
-    path,
-    JSON.stringify({ rows, receipts, files: Object.fromEntries(files) } satisfies HostSetup),
-  )
+  await Bun.write(path, JSON.stringify(setup))
   return path
 }
 

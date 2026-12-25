@@ -184,6 +184,9 @@ makes them, without an error, when the receipt or the row has no `copies`. It th
 program's first `fork` takes longer: for Bash 0.15 to 0.2 seconds more on a desktop computer. `fork` fails only when that
 does not work either.
 
+In Node and Bun it is the same with files of the computer: `import.meta.url` makes `file:` addresses there, and
+`wafflify.wasm` comes from the installed package.
+
 ### Build programs for one version of the runtime
 
 A packed program says which format it has and which revision of Wafflify made it. A runtime runs only its own format and
@@ -196,9 +199,6 @@ The end of a file shows both numbers, `version` and `tool`:
 ```sh
 tail -c 600 dist/app.wasm | strings
 ```
-
-In Node and Bun a program can't find these files yet, and its `fork` fails with `EIO`. For a program that runs there, give
-`packing` the option `insideBytes`, the size in bytes up to which all copies are inside `app.wasm`.
 
 For a new list, stage the program with `WAFFLE_NAMED_PROGRAMS_DIR` set. Then run this in `packages/waffle`, which starts
 ordinary commands in a shell or in `git` and prints the names as JSON:

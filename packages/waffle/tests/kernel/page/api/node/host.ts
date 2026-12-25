@@ -23,6 +23,7 @@ import { rootedCases } from "../rooted/cases.ts"
 import { streamCases } from "../streams/cases.ts"
 import { terminalCases } from "../terminals/cases.ts"
 import { breakerInHost } from "./breaker.ts"
+import { copiesCases } from "./copies-cases.ts"
 import { hostCases, type Outside, outside, type Second, second } from "./cases.ts"
 import { largeCases } from "./large-cases.ts"
 import { running } from "./running.ts"
@@ -74,6 +75,7 @@ if (!("addEventListener" in globalThis))
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   boot: bootCases.concat(bootEndCases),
   commands: commandCases,
+  copies: copiesCases,
   files: filesCases,
   host: hostCases,
   large: largeCases(programs),
