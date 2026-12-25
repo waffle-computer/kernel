@@ -22,6 +22,7 @@ const ROUNDS = 8
 const BEFORE = /^before=(.+)$/
 /** Such as `only=stat,pipe`. */
 const ONLY = /^only=(.+)$/
+const LEFT_LINES = 5
 const MICROSECONDS = 1000
 const FILE = "/work/large"
 const LANES = ["costs-lane"]
@@ -50,6 +51,12 @@ export async function measureCosts(run: TestRun): Promise<void> {
   const only = run.plan.wanted.flatMap((word) => ONLY.exec(word)?.[1]?.split(",") ?? [])
   for (const [call, count] of Object.entries(CALLS))
     if (only.length === 0 || only.includes(call)) rows.push(await row(ways, call, count))
+  const log = await Bun.file(run.plan.log).text()
+  rows.push(
+    Array.from(new Set(log.match(/lane: \d+ calls left/g)))
+      .slice(0, LEFT_LINES)
+      .join(", "),
+  )
   const head = ways.map(({ title }) => title.padStart(12)).join("")
   run.note(
     [`microseconds of one call in ${run.plan.engine}`, `          ${head}`].concat(rows).join("\n"),
