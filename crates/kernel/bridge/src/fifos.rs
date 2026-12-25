@@ -3,7 +3,7 @@ use crate::turns::caller;
 use crate::waits::{Handled, Tries};
 use crate::{Here, or_negative};
 use abi::layout::step;
-use abi::{Answer, NewFd, Opened, RefusalOf};
+use abi::{Answer, Opened, RefusalOf};
 
 mod kernel {
     use abi::Reply;
@@ -14,20 +14,17 @@ mod kernel {
     }
 }
 
-/// The descriptor that the program gets. `open` opens the file, and does so once more when a handler ran while this waited.
+/// The descriptor that the program gets, as the small number of an [`Opened`]. `open` opens the file, and does so once more when a
+/// handler ran while this waited.
 #[inline(always)]
-pub fn whole(mut open: impl FnMut() -> Here<u32>) -> Here<NewFd> {
+pub fn whole(mut open: impl FnMut() -> Here<u32>) -> Here<u32> {
     loop {
-        let closes_with_exec = match open()?.map(Opened::from_small) {
-            Ok(Opened::Half { closes_with_exec }) => closes_with_exec,
-            Ok(Opened::At(new)) => return Some(Ok(new)),
-            Err(failure) => return Some(Err(failure)),
+        let opened = open()?;
+        let Some(closes_with_exec) = opened.ok().and_then(Opened::half) else {
+            return Some(opened);
         };
         match finish(closes_with_exec).result() {
-            Ok(fd) => {
-                let is_too_long = false;
-                return Some(Ok(NewFd { fd, is_too_long }));
-            }
+            Ok(fd) => return Some(Ok(fd)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
             Err(RefusalOf::NotHere | RefusalOf::Busy) => {}
             // It has the open file already, so it asks for no name.

@@ -389,17 +389,24 @@ impl Opened {
     /// This one for a FIFO, and one more when the descriptor is to close with `exec`. No descriptor is as large.
     const HALF: u32 = 1 << 16;
     const TOO_LONG: u32 = 1 << 30;
+    /// Of the small number of one that is `Half`: whether its descriptor closes with `exec`.
+    ///
+    /// The part beside the program looks at the number in two steps. With all of `Opened` it would need a stack.
     #[inline(always)]
-    pub fn from_small(small: u32) -> Opened {
+    pub fn half(small: u32) -> Option<bool> {
         const { assert!(Opened::HALF >= layout::kernel::MAX_FDS as u32) };
-        let is_too_long = small & Opened::TOO_LONG != 0;
-        if small >= Opened::HALF && !is_too_long {
-            return Opened::Half {
-                closes_with_exec: small != Opened::HALF,
-            };
+        let is_half = small & Opened::TOO_LONG == 0 && small >= Opened::HALF;
+        is_half.then_some(small != Opened::HALF)
+    }
+}
+impl NewFd {
+    /// From the small number of an [`Opened`] that isn't `Half`.
+    #[inline(always)]
+    pub fn from_small(small: u32) -> NewFd {
+        NewFd {
+            fd: small & !Opened::TOO_LONG,
+            is_too_long: small & Opened::TOO_LONG != 0,
         }
-        let fd = small & !Opened::TOO_LONG;
-        Opened::At(NewFd { fd, is_too_long })
     }
 }
 impl Small for Opened {

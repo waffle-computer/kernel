@@ -173,7 +173,8 @@ impl Wanted {
                 registers::open(self.directory, self.flags, how, self.mode, path)
             })
         })?;
-        Some(opened.map(|NewFd { fd, is_too_long }| {
+        Some(opened.map(|opened| {
+            let NewFd { fd, is_too_long } = NewFd::from_small(opened);
             if is_too_long {
                 positions::empty(fd as i32);
             }
