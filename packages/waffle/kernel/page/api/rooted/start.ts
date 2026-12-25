@@ -63,3 +63,6 @@ export function startRooted(
     },
   }
 }
+
+// Its files are there already when this one is loaded, see `machine.ts`.
+export { startMachine } from "../../own/machine.ts"

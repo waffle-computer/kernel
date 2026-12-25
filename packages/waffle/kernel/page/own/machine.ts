@@ -1,6 +1,10 @@
 /**
  * Starts the system with its Workers for a runtime. Only the page's first need of it loads this file. It brings the page's side of a
  * started system with it, because every start needs both: as two downloads, what they share would come in many small files.
+ *
+ * What is loaded only once a system runs, and shares much with this file, exports `startMachine` too, though nobody takes it
+ * from there. A build cuts out what two downloads share, and a browser that loads six files at a time then has small ones in front
+ * of the large ones. With that line the start stays whole. It costs nothing, because all of this has come by then.
  */
 import { OPFS_VFS, type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
