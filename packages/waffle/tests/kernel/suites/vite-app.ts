@@ -2,13 +2,11 @@
  * An app that installs the package and lets Vite serve or build it, as docs/getting-started.md says: no option names a file of the
  * runtime, and nothing is copied. In the built one, each file must also come only when it is needed.
  */
-import type { PreparedReceipt } from "../../../core/wasi/prepared-receipt.ts"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
-import { RECEIPTS } from "../hosts/programs.ts"
 import { guestsApart } from "../runner/kernel-guests.ts"
 import { Engine, When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
-import { programFile } from "../runner/programs.ts"
+import { programFile, receiptOf } from "../runner/programs.ts"
 import { Site } from "../runner/sites.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -94,14 +92,6 @@ function listenIn({ closers }: TestRun, server: string, front: Front): string {
   closers.push(() => listening.stop(true))
   return listening.url.href
 }
-async function receiptOf(name: string, { plan }: TestRun): Promise<PreparedReceipt | undefined> {
-  const [bytes, receipts] = await Promise.all([
-    programFile(plan, `${name}.wasm`).then((path) => Bun.file(path).bytes()),
-    programFile(plan, RECEIPTS).then((path) => Bun.file(path).json()),
-  ])
-  const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-  return (receipts as PreparedReceipt[]).find(({ output }) => output.sha256 === sha256)
-}
 
 type Op = keyof App
 type Ask = <Name extends Op>(
@@ -121,8 +111,8 @@ interface Case {
   work(ask: Ask, run: TestRun, reload: () => Promise<void>): Promise<string | undefined>
 }
 /** What becomes of a program with JavaScript of its own, what the app hears, and what becomes of another program after it. */
-async function runBoth(ask: Ask): Promise<string> {
-  await ask("adapt", LANE_GUEST)
+async function runBoth(ask: Ask, { plan }: TestRun): Promise<string> {
+  await ask("adapt", LANE_GUEST, await receiptOf(LANE_GUEST, plan))
   await ask("install", PLAIN)
   const said = await ask("run", LANE_GUEST, "-e", "here")
   const heard = await ask("heard")
@@ -156,8 +146,8 @@ const CASES: readonly Case[] = [
     isForLinked: true,
     loads: [FORK_TOOL, PROGRAM_WORKER],
     says: "child\nparent of 3\nended with 0",
-    async work(ask, run) {
-      await ask("install", FORKER, await receiptOf(FORKER, run))
+    async work(ask, { plan }) {
+      await ask("install", FORKER, await receiptOf(FORKER, plan))
       return ask("run", FORKER)
     },
   },

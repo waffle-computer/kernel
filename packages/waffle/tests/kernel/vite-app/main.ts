@@ -1,3 +1,4 @@
+/// <reference path="./vite-env.d.ts" />
 /** An app made as docs/getting-started.md says. A test asks it for the rest. */
 import { createRuntime, type PreparedReceipt } from "@waffle-os/runtime"
 import { defineProgramPackage } from "@waffle-os/runtime/programs"
@@ -24,11 +25,11 @@ const app = {
     await runtime.programs.onDemand(defineProgramPackage({ name, programs: [program] }))
   },
   /** The same for one with JavaScript of its own, which is a file of this app. */
-  async adapt(name: string): Promise<void> {
+  async adapt(name: string, prepared?: PreparedReceipt): Promise<void> {
     const source = async (): Promise<Uint8Array> =>
       new Uint8Array(await (await fetch(new URL(`${name}.wasm`, release))).arrayBuffer())
     runtime.registerAdapter(name, adapter)
-    runtime.registerProgram(`/usr/bin/${name}`, { adapter: name, source })
+    runtime.registerProgram(`/usr/bin/${name}`, { adapter: name, source, prepared })
   },
   async run(name: string, ...args: readonly string[]): Promise<string> {
     const { stdout, exit } = await runtime.run(`/usr/bin/${name}`, args)
