@@ -1,6 +1,7 @@
 import {
   OpenFlag,
   PAGE,
+  PAGE_WORDS,
   ROOT_INO,
   type SharedStore,
   type StoreSizes,
@@ -14,7 +15,7 @@ import type { Mounted } from "./mounted.ts"
 import { firstLoose, lastStep, rowsOf, tabOn } from "./recorded.ts"
 import { fails } from "./referee.ts"
 
-/** What fills each page of a file. */
+/** What fills each page of a file, beside the page's own number. */
 type Pages = readonly number[]
 /** A page with different bytes. No file is filled with that. */
 const MIXED = 0
@@ -30,9 +31,16 @@ function lineOf(name: string, pages: Pages): string {
   }
   return line
 }
-function fillOf(page: Int32Array): number {
-  const [four = MIXED] = page
-  for (const word of page) if (word !== four) return MIXED
+/** What a program writes from page `first` on. The first word of each page is its number, so that no other page looks like it. */
+function filled(value: number, first: number, pages: number): Uint8Array {
+  const words = new Int32Array(pages * PAGE_WORDS).fill(Math.imul(value, 0x0101_0101))
+  for (let i = 0; i < pages; i++) words[i * PAGE_WORDS] = first + i
+  return new Uint8Array(words.buffer)
+}
+function fillOf(page: Int32Array, number: number): number {
+  const four = page[1] ?? MIXED
+  if (page[0] !== number) return MIXED
+  for (const word of page.subarray(1)) if (word !== four) return MIXED
   const value = four & 0xff
   return Math.imul(value, 0x0101_0101) === four ? value : MIXED
 }
@@ -48,7 +56,7 @@ function lineIn(store: SharedStore, name: string): string {
   if (count < 0) return `${name} errno ${-count}`
   if (done !== size || size % PAGE !== 0) return `${name} ${done} of ${size} bytes`
   const pages = Array.from({ length: size / PAGE }, (_, page) =>
-    fillOf(new Int32Array(bytes.buffer, page * PAGE, PAGE / Int32Array.BYTES_PER_ELEMENT)),
+    fillOf(new Int32Array(bytes.buffer, page * PAGE, PAGE_WORDS), page),
   )
   return lineOf(name, pages)
 }
@@ -87,7 +95,7 @@ export class Told {
   put(store: SharedStore, path: string, value: number, pages: number, first = 0): boolean {
     const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     if (h < 0) return false
-    const wrote = store.write(h, new Uint8Array(pages * PAGE).fill(value), first * PAGE)
+    const wrote = store.write(h, filled(value, first, pages), first * PAGE)
     store.close(h)
     const taken = Math.max(0, wrote) / PAGE
     const before = this.files.get(path) ?? []
@@ -129,7 +137,7 @@ export class Told {
   }
 }
 
-function opened(file: MemoryFile, sizes: StoreSizes, when: string): Mounted {
+export function opened(file: MemoryFile, sizes: StoreSizes, when: string): Mounted {
   try {
     return tabOn(file, sizes)
   } catch (error) {

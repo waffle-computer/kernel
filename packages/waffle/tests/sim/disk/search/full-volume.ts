@@ -117,8 +117,8 @@ const SMALL_PAGES = 40
 const small = (i: number): string => `/small${i}`
 /** Nearly all that is free. */
 const LARGE_PAGES = 800
-/** These are deleted once the file is back. */
-const AFTERWARDS = 16
+/** These are deleted once the file is back. They don't make enough room for a second large file. */
+const AFTERWARDS = 4
 
 /** Just what fits into memory still finds room in it, and it may not grow. */
 function nearlyFull(): Start {

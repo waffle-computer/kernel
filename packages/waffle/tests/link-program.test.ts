@@ -457,12 +457,6 @@ const layoutCases: readonly (readonly [string, number[][], boolean, string])[] =
   ],
   ["missing import section", [sideLinking], true, "side requires imports"],
   [
-    "missing stack pointer",
-    [sideLinking, section(2, vector([sideMemory, sideTable]))],
-    true,
-    "side must import the core stack pointer",
-  ],
-  [
     "defined table",
     [
       sideLinking,
@@ -495,6 +489,10 @@ const layoutCases: readonly (readonly [string, number[][], boolean, string])[] =
     "tags and unknown import kinds are unsupported",
   ],
 ]
+test("a library may use no stack, and then the linker gives it no stack pointer", () => {
+  const bytes = binary(sideLinking, section(2, vector([sideMemory, sideTable])))
+  expect(inspectProfile(bytes, "engine", true).globalImports).toEqual([])
+})
 for (const [label, sections, isSide, message] of layoutCases)
   test(`module layout rejects ${label}`, () => {
     expect(() => inspectProfile(binary(...sections), "engine", isSide)).toThrow(message)
