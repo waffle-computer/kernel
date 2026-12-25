@@ -51,8 +51,8 @@ const ROW_BITS = 13
 const ROW_MASK = (1 << ROW_BITS) - 1
 const NONE = -1
 const MOUNT = ROWS * Row.WORDS
-/** Behind that, the words of each thread's `Turn`. Some threads can still be on their way out when the kernel has as many as it can. */
-export const TURNS = MAX_WORKERS + 8
+/** Behind that, the words of each thread's `Turn`. When the kernel has as many as it can, as many again can still be on their way out. */
+const TURNS = 2 * MAX_WORKERS
 const FIRST_TURN = MOUNT + Mount.WORDS
 export const TABLE_BYTES = (FIRST_TURN + TURNS * TURN_WORDS) * Int32Array.BYTES_PER_ELEMENT
 
