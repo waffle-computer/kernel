@@ -21,9 +21,10 @@ const [, script, setup, name, folder] = process.argv
 const ENDLESS = "/usr/bin/endless"
 const LATER_MS = 500
 
+const hashOf = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex")
 /** Says of a program that its build has prepared it. The runtime then trusts it to look for signals. */
 function falseReceipt(bytes: Uint8Array): PreparedReceipt {
-  const sha256 = createHash("sha256").update(bytes).digest("hex")
+  const sha256 = hashOf(bytes)
   const identity = { bytes: bytes.length, sha256 }
   const what = { source: identity, output: identity, profile: InterruptProfile.Ordinary }
   return { revision: WAFFLIFY_REVISION, ...what, fork: null, functions: [] }
@@ -99,11 +100,10 @@ export const apps = {
     }
   },
   async inMounts(): Promise<void> {
-    const { files } = JSON.parse(await readFile(setup!, "utf8")) as HostSetup
-    const asks = {
-      path: "/usr/bin/asks",
-      source: async () => new Uint8Array(await readFile(files.asks!)),
-    }
+    const { files, receipts } = JSON.parse(await readFile(setup!, "utf8")) as HostSetup
+    const bytes = new Uint8Array(await readFile(files.asks!))
+    const prepared = receipts.find(({ output }) => output.sha256 === hashOf(bytes))!
+    const asks = { path: "/usr/bin/asks", source: async () => bytes, prepared }
     for (const crossMounts of [false, true]) {
       const runtime = createRuntime()
       await installPrograms(runtime, [{ name: "asks", programs: [asks] }])

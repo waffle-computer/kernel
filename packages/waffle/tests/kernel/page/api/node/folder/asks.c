@@ -25,7 +25,8 @@ static int flags_of(const char *letters) {
     char letter;
     int flag;
   } flags[] = {{'w', O_WRONLY},   {'b', O_RDWR},   {'d', O_DIRECTORY}, {'p', O_PATH},     {'n', O_NOFOLLOW},
-               {'c', O_CREAT},    {'x', O_EXCL},   {'t', O_TRUNC},     {'a', O_APPEND},   {'q', O_NONBLOCK}};
+               {'c', O_CREAT},    {'x', O_EXCL},   {'t', O_TRUNC},     {'a', O_APPEND},   {'q', O_NONBLOCK},
+               {'e', O_CLOEXEC}};
   /* In this C library a file that is only read has a flag too. */
   int all = strpbrk(letters, "wbp") ? 0 : O_RDONLY;
   for (; *letters; letters++)
@@ -61,6 +62,16 @@ static long do_open(char **a) {
 static long do_use(char **a) { return fd = atoi(a[0]); }
 static long do_at(char **a) { return at = atoi(a[0]); }
 static long do_close(char **a) { return close(atoi(a[0])); }
+/* How it is open, with the letters of `open`, and `r` for reading. */
+static long do_flags(char **a) {
+  (void)a;
+  int flags = fcntl(fd, F_GETFL);
+  if (flags < 0) return -1;
+  int access = flags & O_ACCMODE;
+  snprintf(text, sizeof text, "%c%s%s", access == O_RDWR ? 'b' : access == O_WRONLY ? 'w' : 'r', flags & O_NONBLOCK ? "q" : "",
+           flags & O_APPEND ? "a" : "");
+  return 0;
+}
 static long do_dup(char **a) { return dup(atoi(a[0])); }
 static long do_read(char **a) { return shown(read(fd, text, (size_t)atoi(a[0]))); }
 static long do_pread(char **a) { return shown(pread(fd, text, (size_t)atoi(a[0]), atoll(a[1]))); }
@@ -152,7 +163,7 @@ static long do_dir(char **a) {
 /* So many of the next names. Bytes that are no letters are shown as numbers. */
 static long do_names(char **a) {
   size_t used = 0;
-  text[0] = 0;
+  if (!listed) return errno = EBADF, -1;
   for (int left = atoi(a[0]); left > 0; left--) {
     errno = 0;
     struct dirent *next = readdir(listed);
@@ -184,6 +195,11 @@ static long do_fork(char **a) {
   snprintf(text, sizeof text, child == 0 ? "child" : "parent");
   return child < 0 ? -1 : 0;
 }
+/* The rest is done by this program anew. */
+static long do_exec(char **a) {
+  fflush(stdout);
+  return execv("/usr/bin/asks", a - 1);
+}
 /* Tells whoever has started this program that it is so far, and waits for a line. */
 static long do_wait(char **a) {
   (void)a;
@@ -208,6 +224,7 @@ static const struct {
     {"rename", 2, do_rename},     {"chmod", 1, do_chmod},     {"truncate", 1, do_truncate}, {"ftruncate", 0, do_ftruncate},
     {"times", 1, do_times},       {"futimes", 0, do_futimes}, {"fsync", 0, do_fsync},     {"dir", 0, do_dir},
     {"names", 1, do_names},       {"count", 0, do_count},     {"fork", 0, do_fork},       {"wait", 0, do_wait},
+    {"exec", 0, do_exec},         {"flags", 0, do_flags},
 };
 
 int main(int count, char **given) {

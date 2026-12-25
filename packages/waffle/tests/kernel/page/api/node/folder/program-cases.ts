@@ -11,6 +11,9 @@ import type { Tree } from "./tree.ts"
 const MANY = 5000
 const MANY_SUM = (MANY * (MANY - 1)) / 2
 const FIRST = 10
+/** So each line is 8 bytes long, and whoever reads whole pages reads whole lines. */
+const FIRST_LINE = 1_000_000
+const LINES = 1 << 17
 const fillMany = (tree: Tree): void => {
   fs.mkdirSync(tree.at("many"))
   for (let i = 0; i < MANY; i++) fs.writeFileSync(tree.at(`many/n${i}`), "")
@@ -24,6 +27,9 @@ const sumOf = (names: string): number =>
 const mode = (path: string, bits: number): void => fs.chmodSync(path, bits)
 const NOT_THERE = "No such file or directory"
 const READ_ONLY = "Read-only file system"
+const LOOP = "Symbolic link loop"
+const DENIED = "Permission denied"
+const NOT_OPEN = "Bad file descriptor"
 
 const CASES: readonly FolderCase[] = [
   {
@@ -41,8 +47,8 @@ const CASES: readonly FolderCase[] = [
       "seek: 5",
       "map: inside",
       "poll: 1",
-      "write: Bad file descriptor",
-      "pwrite: Bad file descriptor",
+      `write: ${NOT_OPEN}`,
+      `pwrite: ${NOT_OPEN}`,
       "fsync: 0",
       "pread: 0",
       "pread: Invalid argument",
@@ -70,6 +76,34 @@ const CASES: readonly FolderCase[] = [
     async got({ asks }) {
       return asks("open /host/a/file . read 2 dup 4 fork read 2 use 5 read 1")
     },
+  },
+  {
+    name: "an open file goes along when its program starts another, but not with O_CLOEXEC",
+    right: [
+      "open: 4",
+      "flags: r",
+      "open: 5",
+      "flags: rq",
+      "use: 4",
+      "read: in",
+      "use: 5",
+      `read: ${NOT_OPEN}`,
+    ],
+    got: ({ asks }) =>
+      asks("open /host/file . flags open /host/a/file qe flags exec use 4 read 2 use 5 read 2"),
+  },
+  {
+    name: "processes that read an open file together get each piece of it once",
+    right: `${LINES}\n`,
+    prepare: (tree) =>
+      fs.writeFileSync(
+        tree.at("lines"),
+        Array.from({ length: LINES }, (_, i) => `${FIRST_LINE + i}\n`).join(""),
+      ),
+    got: ({ sh }) =>
+      sh(
+        "exec 8< /host/lines; for i in 1 2 3 4; do cat <&8 > /work/$i & done; wait; cat /work/[1-4] | sort -u | wc -l",
+      ),
   },
   {
     name: "`stat` tells the file's own numbers, but not the bits that give rights",
@@ -108,7 +142,7 @@ const CASES: readonly FolderCase[] = [
       "open: No such device or address",
       "open: 4",
       "fstat: p",
-      "read: Bad file descriptor",
+      `read: ${NOT_OPEN}`,
     ],
     prepare: (tree) => tree.fifo("fifo"),
     async got({ asks, tree }) {
@@ -208,6 +242,21 @@ const CASES: readonly FolderCase[] = [
     },
   },
   {
+    name: "a path that goes in and out of the folder for ever is an error",
+    right: ["symlink: 0", `open: ${LOOP}`, `open: ${LOOP}`],
+    prepare: (tree) => tree.link("/work/round", "round"),
+    got: ({ asks }) =>
+      asks("symlink /host/round /work/round open /host/round . open /work/round ."),
+  },
+  {
+    name: "a working directory that was deleted has no name",
+    right: ["chdir: 0", "wait: 1", `cwd: ${NOT_THERE}`, `open: ${NOT_THERE}`],
+    got: ({ asks, tree }) =>
+      asks("chdir /host/a/b wait cwd open file .", [
+        () => fs.rmSync(tree.at("a/b"), { recursive: true }),
+      ]),
+  },
+  {
     name: "an open file that was deleted can still be read",
     right: [
       "open: 4",
@@ -241,6 +290,29 @@ const CASES: readonly FolderCase[] = [
         lines.find((line) => line.startsWith(word))!,
       )
       return sumOf(first!) + Number(rest!.split(", ")[1])
+    },
+  },
+  {
+    name: "a listing that begins again shows what is there now",
+    right: ["open: 4", "dir: 0", "count: 4 names, 0", "wait: 1", "dir: 0", "count: 5 names, 0"],
+    got: ({ asks, tree }) =>
+      asks("open /host/a d dir count wait dir count", [
+        () => fs.writeFileSync(tree.at("a/other"), ""),
+      ]),
+  },
+  {
+    name: "a listing doesn't tell names that are gone",
+    right: "few",
+    prepare: fillMany,
+    async got({ asks, tree }) {
+      const lines = await asks(`open /host/many d dir names ${FIRST} wait count`, [
+        () => {
+          for (let i = 0; i < MANY; i++) fs.unlinkSync(tree.at(`many/n${i}`))
+        },
+      ])
+      // The C library had some already.
+      const left = Number(/count: (\d+)/.exec(lines.at(-1)!)![1])
+      return left < MANY / 2 ? "few" : left
     },
   },
   {
@@ -295,28 +367,37 @@ const CASES: readonly FolderCase[] = [
     name: "what can't be opened says why, as on Linux",
     right: [
       "open: Not a directory",
-      "open: Symbolic link loop",
+      `open: ${LOOP}`,
       `open: ${NOT_THERE}`,
       "open: Not a directory",
       "open: Not a directory",
-      "open: Permission denied",
+      `open: ${DENIED}`,
       `open: ${NOT_THERE}`,
       "open: 4",
       "fstat: l",
       "open: 5",
       "read: Is a directory",
       "pread: Is a directory",
-      "access: Permission denied",
+      `access: ${DENIED}`,
       "access: 0",
+      "open: File exists",
+      "open: Is a directory",
+      "chdir: Not a directory",
+      `chdir: ${DENIED}`,
+      "open: 6",
+      `seek: ${NOT_OPEN}`,
+      `fsync: ${NOT_OPEN}`,
+      `pread: ${NOT_OPEN}`,
     ],
     prepare(tree) {
       tree.link("none", "link")
+      fs.mkdirSync(tree.at("closed"), 0o600)
       fs.writeFileSync(tree.at("shut"), "")
       mode(tree.at("shut"), 0)
     },
     async got({ asks }) {
       const lines = await asks(
-        "open /host/a/file d open /host/link n open /host/link . open /host/file/ . open /host/file/x . open /host/shut . open /host/none/x . open /host/link pn fstat open /host/a . read 1 pread 1 0 access /host/file x access /host/a rx",
+        "open /host/a/file d open /host/link n open /host/link . open /host/file/ . open /host/file/x . open /host/shut . open /host/none/x . open /host/link pn fstat open /host/a . read 1 pread 1 0 access /host/file x access /host/a rx open /host/link wcx open /host/a wc chdir /host/file chdir /host/closed open /host/file p seek 0 s fsync pread 1 0",
       )
       return lines.map((line) => line.replace(/^(\w*stat: .) .*/, "$1"))
     },
@@ -325,11 +406,14 @@ const CASES: readonly FolderCase[] = [
     name: "a program of another user than the mount's owner has the rights of others",
     right: [
       "stat: f 640 0:0",
-      "open: Permission denied",
-      "access: Permission denied",
+      `open: ${DENIED}`,
+      `access: ${DENIED}`,
       "open: 4",
       "read: inside",
-      "open: Permission denied",
+      `open: ${DENIED}`,
+      "wait: 1",
+      "stat: d 710 0:0",
+      `stat: ${DENIED}`,
     ],
     options: { owner: { uid: 0, gid: 0 } },
     prepare(tree) {
@@ -337,9 +421,10 @@ const CASES: readonly FolderCase[] = [
       mode(tree.at("a/file"), 0o644)
       mode(tree.at("a/b"), 0o750)
     },
-    async got({ asks }) {
+    async got({ asks, tree }) {
       const lines = await asks(
-        "stat /host/file open /host/file . access /host/file r open /host/a/file . read 9 open /host/a/b/c/file .",
+        "stat /host/file open /host/file . access /host/file r open /host/a/file . read 9 open /host/a/b/c/file . wait stat /host stat /host/file",
+        [() => mode(tree.top, 0o710)],
       )
       return lines.map((line) => line.replace(/^(stat: \S+ \S+ \S+).*/, "$1"))
     },

@@ -1,5 +1,7 @@
 /** What stays of the files that a thread has opened when it ends. The threads are real, and the kernel's tables aren't needed for it. */
+import { openSync } from "node:fs"
 import { extname } from "node:path"
+import { EACCES } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
 import { OpenFiles } from "../../../../../../kernel/node/folder/open-files.ts"
@@ -14,6 +16,8 @@ import { inTree, INSIDE, openIn, type Tree } from "./tree.ts"
 
 const THREAD = 1
 const ROUNDS = 25
+/** More than there is room for. */
+const MANY = 5000
 const partOf = (name: string): string =>
   JSON.stringify(new URL(`./folder/${name}${extname(PROGRAM.pathname)}`, PROGRAM).href)
 /** `open` is the folder as the thread has it, and `from` opens the file. */
@@ -51,12 +55,16 @@ class Scene {
   }
   /** The folder as another thread has it. */
   get others(): OpenFiles {
-    const open = new OpenFiles(() => {
-      throw new Error("the page knows its table")
-    })
-    open.share({ table: this.table, turn: new Turn(new Int32Array(TURN_WORDS)), thread: 0 })
-    return open
+    return filesOf(this.table)
   }
+}
+/** The folder as a thread has it that nobody ends. */
+function filesOf(table: Table): OpenFiles {
+  const open = new OpenFiles(() => {
+    throw new Error("it knows its table")
+  })
+  open.share({ table, turn: new Turn(new Int32Array(TURN_WORDS)), thread: 0 })
+  return open
 }
 const withThread = (work: string, got: (scene: Scene, tree: Tree) => Promise<unknown>) => () =>
   inTree((tree) => got(new Scene(threadWith(tree.at("file"), work)), tree))
@@ -78,6 +86,19 @@ export const endingCases: readonly PageCase[] = [
         return [textOf(bytes), wasOpen, isGone, openIn(tree)]
       },
     ),
+  },
+  {
+    name: "ending: files that can't be opened take no room",
+    right: [-EACCES, true],
+    got: () =>
+      inTree(async (tree) => {
+        const open = filesOf(new Table(new SharedArrayBuffer(TABLE_BYTES)))
+        let said = 0
+        for (let i = 0; i < MANY; i++) said = open.openOwn(() => -EACCES)
+        const ticket = open.openOwn(() => openSync(tree.at("file"), "r"))
+        open.close(ticket)
+        return [said, ticket >= 0]
+      }),
   },
   {
     name: "ending: what no other thread knows of is closed with the thread",
