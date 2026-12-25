@@ -61,7 +61,7 @@ class ChangingFile extends LoopFile {
   }
   private refuse(): never {
     this.refusals++
-    full()
+    return full()
   }
   override flush(): void {
     if (this.isOnceMore) this.lastSave!.course.duringFlush?.(this)
