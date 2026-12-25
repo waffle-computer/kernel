@@ -45,9 +45,9 @@ async function isRight(named: Named, seconds: number): Promise<boolean> {
   if (failure) await show(named, failure)
   if (failure) return false
   console.log(`  ${name}: ${runs} orders${isWhole ? "" : ", and not all of them"}`)
-  if (!isWhole) return runs > 0
-  if (missing.length > 0) console.log(`  ${name} never came to ${missing.join(", ")}`)
-  return missing.length === 0
+  if (missing.length > 0) console.log(`  ${name} has not come to ${missing.join(", ")}`)
+  // The rest of the list may still come to those.
+  return isWhole ? missing.length === 0 : runs > 0
 }
 
 const seconds = Number(values.seconds)

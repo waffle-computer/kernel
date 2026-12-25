@@ -106,6 +106,9 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
 - `lock-lives` gives the same few process numbers to one Worker after the other. They end at any step, and
   the page undoes what they leave half done.
 
+Neither suite checks when a call of the page gives up that has a time limit, and in neither does a change
+throw halfway.
+
 Some mistakes need several threads at one certain step each, and hardly any seed brings that about. For
 those, `orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still
 at each step of a long write. In `lock/lives/` a Worker wins the lock once more after it was told to stop,
@@ -141,11 +144,17 @@ lock before it sleeps. When most steps of a run would be plain reads of words th
 about, `isQuiet` names those words, and nobody comes in between there. Two rules keep the checks honest:
 
 - A check compares what a program says with what the scheduler has seen. Code under test that says it has
-  the lock proves nothing.
-- Each exception in a check has a planted fault beside it that would hide behind a wider one.
+  the lock proves nothing. The same goes for its marks: a mark that is gone does not show that nobody waits.
+- Each exception in a check has a planted fault beside it. If the exception were wider, that fault would
+  pass, or only another check would find it.
 
 The scheduler lets one access happen after the other, in the order of the program. It says nothing about
 engines and processors that move plain reads and writes, and nothing about bugs in an engine.
+
+A program is rewritten so that each way to name one element of shared memory is a step. What can't be
+rewritten is refused when the program is built. Functions that read or write a whole array at once are
+refused when they run. The scheduler does not notice `{ ...array }`, `f.apply(null, array)`, or a method of
+some other array that is called on this one.
 
 ### Run the simulator for hours
 

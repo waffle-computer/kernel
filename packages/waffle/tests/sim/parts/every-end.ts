@@ -1,6 +1,6 @@
 /** Lists of orders in which one actor ends before each of its accesses. */
 import type { Case, ThreadRunner, ThreadSuite } from "../engine.ts"
-import { Scripted, type Search, searchOf } from "../lock/scripted.ts"
+import { type Reaches, Scripted, type Search, searchOf } from "../lock/scripted.ts"
 
 class EveryEnd<Plan> extends Scripted<Plan> {
   *endsOf(plan: Plan, mortal: number): Generator<Case<Plan>> {
@@ -15,7 +15,7 @@ interface Ends<Plan> {
   readonly mortal: number
   readonly first: number
   /** What at least one of the orders must have come to. */
-  readonly reaches: readonly string[]
+  readonly reaches: Reaches
 }
 export const everyEndOf = <Plan>(
   suite: ThreadSuite<Plan>,

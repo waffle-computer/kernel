@@ -1,6 +1,6 @@
 /** What must hold when Workers are ended, from what everybody said, what the simulator saw and what is left in the tables. */
 import { IS_RETIRED } from "../../../kernel/core.ts"
-import type { Note, Rules } from "../../threads.ts"
+import { Happened, type Note, type Rules } from "../../threads.ts"
 import { NOBODY } from "../owners.ts"
 import { LockProperty } from "../properties.ts"
 import { LockRules } from "../rules.ts"
@@ -40,8 +40,9 @@ export interface Left {
 
 class Story {
   readonly lock: LockRules
-  /** Who is in the middle of a change. */
+  /** Who is in the middle of a change, and who was gone there. */
   private inside = NOBODY
+  private readonly half = new Set<number>()
   changes = 0
   /** The page wants to give up the system. */
   givesUp = false
@@ -64,6 +65,8 @@ class Story {
     if (kind === N.STOPPED) this.lock.leaves(note)
     else this.lock.add(note)
     switch (kind) {
+      case Happened.DIED:
+        return void (this.inside === note.actor && this.half.add(note.actor))
       case N.ENTER:
         return this.enter(note)
       case N.DONE:
@@ -75,7 +78,7 @@ class Story {
         this.ended.add(a)
         return void this.ending.add(b + 1)
       case N.FREED:
-        if (d > 0) this.rules.sometimes(LivesMoment.UNDONE)
+        if (d > 0 && this.half.has(a)) this.rules.sometimes(LivesMoment.UNDONE)
         this.ending.delete(b + 1)
         return this.lock.sleepers.forget(a)
       case N.DISK_LOST:

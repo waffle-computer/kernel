@@ -4,7 +4,7 @@ import { LockProperty } from "../properties.ts"
 import { LivesProperty } from "./rules.ts"
 
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
-const { CLEARED, GIVEN_UP, STOPPED } = LivesProperty
+const { CLEARED, GIVEN_UP, STOPPED, TABLES } = LivesProperty
 const { PROGRESS } = ThreadProperty
 const { BURIAL, DISK_STATE, KERNEL, LAYOUT, LIVES, LOCK } = Source
 
@@ -106,5 +106,13 @@ export const faults = [
     DISK_STATE,
     "  for (const seq of [Head.NAMES, Head.MOVED]) if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)\n",
     "",
+  ),
+  // Beside the exception for a system that was given up, whose tables nobody looks at any more.
+  fault(
+    "blocks-set-aside-instead-of-given-back",
+    TABLES,
+    KERNEL,
+    "    this.retag(QUARANTINE_TAG + worker, 0)\n",
+    "    this.retag(0, QUARANTINE_TAG + worker)\n",
   ),
 ]

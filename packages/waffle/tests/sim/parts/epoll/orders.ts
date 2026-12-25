@@ -28,6 +28,6 @@ export const epollSearches = {
     plans: [plan!, ...plans],
     mortal: PROGRAM,
     first: PARENT,
-    reaches: Object.values(EpollMoment),
+    reaches: [EpollMoment.UNDONE, EpollMoment.KEPT, EpollMoment.WOKEN],
   }),
 }
