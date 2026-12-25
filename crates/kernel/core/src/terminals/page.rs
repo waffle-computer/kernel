@@ -102,7 +102,7 @@ pub extern "C" fn make_terminal(
     caller: u32,
     rows: u32,
     columns: u32,
-    owner: u32,
+    owner: i32,
     unseen: u32,
 ) -> Answer {
     let (me, mut outside) = begin(caller);

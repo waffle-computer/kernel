@@ -96,7 +96,7 @@ fn serve(locked: Locked, terminal: TerminalId) {
 /// The page asks with the columns plus one, and from bit 16 on the rows.
 #[inline(always)]
 pub fn asked(rows: u32, columns: u32) -> u32 {
-    rows << 16 | columns + 1
+    rows << 16 | (columns + 1)
 }
 #[inline(always)]
 fn size_of(asked: u32) -> Option<Size> {
