@@ -800,6 +800,21 @@ test("every system's disk Worker looks once at its start, because nobody has tol
   expect(isInDoubt(browser.system.w)).toBe(true)
 })
 
+test("a closed tab leaves no look for a new record behind", async () => {
+  const LEFT_MS = 500
+  browser.record = { file: "volume-1", madeAt: Date.now() + LEFT_MS - 20_000 }
+  const tab = await browser.lead()
+  const { system } = browser
+  void system.is(FileState.CLOSED)
+  await tab.close()
+  // It looks once more, and finds that this is not its system any more.
+  await system.is(FileState.CHANGED)
+  await settle()
+  const doubts = system.w[Head.FILE_DOUBTS]
+  await Bun.sleep(LEFT_MS + 100)
+  expect(system.w[Head.FILE_DOUBTS]).toBe(doubts)
+})
+
 /** A tab looks for its file this often. */
 const FILE_CHECK_MS = 5000
 test("a tab does not look for its file while it looks into a sign of a clear", async () => {

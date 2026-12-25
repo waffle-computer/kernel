@@ -168,7 +168,7 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
         if (this.findFailures-- > 0) throw new DOMException("not now", "UnknownError")
         return this.record
       },
-      findOrMake: async () => RECORD,
+      findOrMake: async () => this.record ?? RECORD,
       forget: async () => {},
       close: end,
     }

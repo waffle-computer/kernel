@@ -61,16 +61,35 @@ test("a connection that ends before the page has read what is in it is a sign to
 
 test("while a clear may still take the new sign away without a word, the disk Worker looks once more when that is over", async () => {
   const databases = new PlayedDatabases()
-  databases.sign = { ...oldSign("young"), madeAt: Date.now() - 19_950 }
+  const madeAt = Date.now() - 19_950
+  databases.sign = { ...oldSign("young"), madeAt }
   const page = new AbortController()
   const w = tables()
   await watchSite(w, page.signal, databases)
   expect(doubts(w)).toBe(1)
-  while (doubts(w) === 1) await Bun.sleep(5)
+  while (doubts(w) === 1) await Bun.sleep(1)
+  // Two clocks, so they can differ a little.
+  expect(Date.now()).toBeGreaterThan(madeAt + 19_990)
   await Bun.sleep(50)
   expect(doubts(w)).toBe(2)
   page.abort()
 })
+
+test.each([{ when: "while it looks for its database" }, { when: "later", isLater: true }])(
+  "a page that ends $when leaves no look for a new sign behind",
+  async ({ isLater = false }) => {
+    const databases = new PlayedDatabases()
+    databases.sign = { ...oldSign("young"), madeAt: Date.now() - 19_950 }
+    const page = new AbortController()
+    const w = tables()
+    const watching = watchSite(w, page.signal, databases)
+    if (isLater) await watching
+    page.abort()
+    await watching
+    await Bun.sleep(100)
+    expect(doubts(w)).toBe(1)
+  },
+)
 
 test("a first look that fails is a sign too, and there is another once the next one works", async () => {
   const databases = new PlayedDatabases()
