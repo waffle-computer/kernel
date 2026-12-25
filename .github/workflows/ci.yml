@@ -1669,6 +1669,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/rooted.ts
           bun packages/waffle/tests/kernel/core/second-module.ts
           bun packages/waffle/tests/kernel/core/readers.ts
+          bun test packages/waffle/tests/kernel/abi/emptied-file.test.ts
           bun packages/waffle/tests/kernel/core/hard-tests.ts noted
           bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
       # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.

@@ -7,7 +7,7 @@ import { AREA } from "../../../kernel/core/area.ts"
 import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Change, Errno, FOLLOW, Head, ROOT_INO } from "../core.ts"
+import { Change, Errno, F, FOLLOW, HandleField, Head, P, PROC_BASE, ROOT_INO } from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -238,6 +238,7 @@ const cases: Cases = {
         call("its new mode", modeOf(h) & 0o777, 0o500)
         call("utimensat", setTimes(h, one))
         call("chdir", chdir(h, one))
+        call("chdir away", chdir(h, "/"))
         call("rmdir", rmdir(h, one))
         call("symlink", symlink(h, one, one))
         call("readlink", readlink(h, one))
@@ -253,6 +254,13 @@ const cases: Cases = {
         call("stat of what is gone", stat(h, one), NOENT)
         call("rename to a new name", rename(h, "/open/second", other))
         call("stat of the new name", stat(h, other))
+        // One of the two begins at the root, and the other one where the program works.
+        call("chdir below", chdir(h, "/open/d"))
+        call("link to a name there", link(h, other, name))
+        call("stat of that", stat(h, `/open/d/${name}`))
+        call("link from there", link(h, name, "/open/fourth"))
+        call("stat of the fourth", stat(h, "/open/fourth"))
+        call("chdir back", chdir(h, "/"))
         atTheEnd.text = undefined
         staysInRust(f, h)
         f.isWhole(h)
@@ -546,6 +554,28 @@ const cases: Cases = {
     }
     f.isWhole(h)
   },
+  "nothing is left of the open directory whose rows the next one gets"(f) {
+    const h = new Hand(false)
+    const { files, kernel } = h.world
+    const rowsOf = (file: number) => {
+      const target = kernel.fileWord(file, F.Target)
+      const place = files.at.handle + target * HandleField.WORDS + HandleField.DIR_AT
+      return { file, target, place: files.w[place], mark: kernel.fileWord(file, F.Mark) }
+    }
+    const fd = h.open("/open", { flags: Open.DIRECTORY })
+    f.equal("a list of it", list(h, fd), 0)
+    const file = kernel.file(h.task.slot, fd)
+    kernel.markFile(file)
+    const old = rowsOf(file)
+    f.isTrue("it has a place and a mark", old.place !== 0 && old.mark !== 0)
+    h.world.five.close(fd)
+    f.equal("chdir", chdir(h, "/open/d"), 0)
+    const next = rowsOf(kernel.words[PROC_BASE + h.task.slot * P.WORDS + P.Cwd]! - 1)
+    f.equal("rows of the next one", `${next.file} ${next.target}`, `${old.file} ${old.target}`)
+    f.equal("its place", next.place, 0)
+    f.equal("its mark", next.mark, 0)
+    f.isWhole(h)
+  },
   "a link that is open can be read by its descriptor"(f) {
     const h = new Hand(false)
     symlink(h, "/open/none", "/open/way")
@@ -556,6 +586,10 @@ const cases: Cases = {
     unlink(h, "/open/way")
     f.equal("without a name", readlink(h, "", fd), 0)
     f.equal("its text then", text(), "/open/none")
+    atTheEnd.text = 0
+    f.equal("without a name, where the memory ends", readlink(h, "", fd), 0)
+    f.equal("its text once more", text(), "/open/none")
+    atTheEnd.text = undefined
     const { BADF, INVAL, NOENT } = Errno
     f.equal("a file", readlink(h, "", h.open("/open/a")), NOENT)
     f.equal("where the program is", readlink(h, ""), NOENT)
