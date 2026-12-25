@@ -22,6 +22,8 @@ import {
   MAX_EPOLLS,
   MAX_WATCHES,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { PTY_MAJOR } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
+import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -64,6 +66,7 @@ import {
   identityOf,
   joinApp,
   list,
+  modeOf,
   open,
   pipe,
   resize,
@@ -632,6 +635,24 @@ const cases: Readonly<Record<string, Case>> = {
       const opened = identityOf(h)
       f.equal(`stat by the name of ${fd}`, stat(h, `/proc/self/fd/${fd}`), 0)
       f.equal(`what the name of ${fd} leads to`, identityOf(h), opened)
+    }
+    f.isWhole(h)
+  },
+  // As `terminals/terminal-calls.ts` and `devices/console.ts` answer, which this small kernel lacks.
+  "the name of a terminal tells what that says itself, and so does the name of the console"(f) {
+    const h = new Hand(false)
+    const { calls, files } = h.world
+    const [PERMISSIONS, ITS_OWN] = [0o777, 0o620] as const
+    for (const [path, number] of [
+      ["/open/terminal", PTY_MAJOR + 3],
+      ["/open/console", CONSOLE],
+    ] as const) {
+      f.equal(`make ${path}`, files.device(path, number), 0)
+      calls.deviceStats.set(number, (out) => void (out.mode = ITS_OWN))
+      f.equal(`stat of ${path}`, stat(h, path), 0)
+      f.equal("its mode", modeOf(h) & PERMISSIONS, ITS_OWN)
+      f.equal("fstat of its name", fstat(h, h.open(path, { flags: Open.PATH })), 0)
+      f.equal("the mode then", modeOf(h) & PERMISSIONS, ITS_OWN)
     }
     f.isWhole(h)
   },

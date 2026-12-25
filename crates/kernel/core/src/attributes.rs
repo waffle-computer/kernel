@@ -5,7 +5,7 @@ use crate::inodes::{Times, dirty_inode};
 use crate::names::unwatched;
 use crate::path::Who;
 use crate::pipes::held;
-use crate::stat::{Head64, read_row};
+use crate::stat::{Head64, is_terminal, read_row};
 use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
@@ -46,6 +46,9 @@ fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
     match Behind::of(row.kind().get()) {
         Behind::Store => {
             let inode = inode_behind(row)?;
+            if is_terminal(inode.row()) {
+                return Err(Refusal::NotHere);
+            }
             let before = inode.row().seq().load();
             if !read_row(me.area(), out, inode, before) {
                 return Ok(None);
