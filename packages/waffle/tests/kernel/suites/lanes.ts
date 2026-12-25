@@ -12,8 +12,10 @@ import {
 } from "../../../../../lab/threads/lane/cases.ts"
 import type { ScriptCase } from "../../programs/case.ts"
 import { programsOf } from "../hosts/machine.ts"
+import { measureCopies } from "../lane/copies.ts"
 import { measureCosts } from "../lane/costs.ts"
 import { openFirst } from "../lane/first-open.ts"
+import { measurePlaces } from "../lane/places.ts"
 import { endWorkers, KILLED_FROM_OUTSIDE } from "../lane/worker-ends.ts"
 import { cPrograms, findCases } from "../runner/areas.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
@@ -35,6 +37,9 @@ const AREA = "lane"
 const OTHER_BYTES = ["-Wl,-z,stack-size=1114112"]
 /** This part runs only when somebody asks for it. */
 const COSTS = "costs"
+/** So does this one. */
+const PLACES = "places"
+const COPIES = "copies"
 /** The Worker that answers is ended by the page. */
 const ENDS = "ends"
 /** What a program opens has to come from the disk or the page. */
@@ -97,7 +102,7 @@ const suite: Suite = {
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: Object.keys(PARTS).concat("programs", FIRST, ENDS, COSTS),
+  parts: Object.keys(PARTS).concat("programs", FIRST, ENDS, COSTS, PLACES, COPIES),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
@@ -111,6 +116,8 @@ const suite: Suite = {
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
+    if (part === PLACES) return run.plan.wanted.includes(PLACES) ? measurePlaces(run) : undefined
+    if (part === COPIES) return run.plan.wanted.includes(COPIES) ? measureCopies(run) : undefined
     const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
     if (part === FIRST) return openFirst(run, lanes, programsOf(AREA), await lateCases())
     if (part === ENDS) return endWorkers(run, lanes, programsOf(AREA), groups[AREA]!)

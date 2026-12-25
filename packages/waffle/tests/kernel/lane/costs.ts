@@ -34,8 +34,8 @@ const median = (all: readonly number[]): number =>
 
 /** Asked for with `lanes ENGINE new costs before=COMMIT`. */
 export async function measureCosts(run: TestRun): Promise<void> {
-  const before = run.plan.wanted.map((word) => BEFORE.exec(word)?.[1]).find(Boolean)
-  const names = (before ? [before] : []).concat(HERE)
+  const before = run.plan.wanted.flatMap((word) => BEFORE.exec(word)?.[1] ?? [])
+  const names = before.concat(HERE)
   const sides = await Promise.all(
     names.map((name, at) => buildSide(name, join(run.plan.folder, `lane-side-${at}`))),
   )

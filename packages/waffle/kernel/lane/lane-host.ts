@@ -43,11 +43,13 @@ import {
   L,
   type LaneBuffers,
   makeLane,
+  makeWindow,
   Reply,
   Special,
   Turn,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
+import { besideLane, WouldWait } from "./lane-core.ts"
 import type { RunnerInit } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
@@ -106,10 +108,14 @@ class Runner {
   /** The wake word of its process, as the program last heard of it. */
   heard = 0
   served: readonly (Served | undefined)[] = []
+  /** Its call has waited in the core in Rust. */
+  waited = false
   constructor(
     readonly number: number,
     readonly lane: LaneBuffers,
     private readonly port: MessagePort,
+    /** With the core in Rust: the memory that the window is the buffer of. */
+    readonly memory: WebAssembly.Memory | undefined,
   ) {
     this.words = new Int32Array(lane.control)
     this.wide = new BigInt64Array(lane.control)
@@ -158,6 +164,8 @@ export class LaneHost extends Host {
    * Wasm, as in front of those with many arguments, and that would make a number of the promise.
    */
   private late: Promise<number> | undefined
+  /** Waits, and answers `BLOCK` when the whole call is to be made again. */
+  private readonly again: (seat: Seat<Task>, seldom: SeldomWaits) => Promise<number>
 
   constructor(
     kernel: Kernel,
@@ -170,6 +178,7 @@ export class LaneHost extends Host {
     this.spins = own.spins ?? SPINS
     this.seenWake = kernel.workerWake
     const { whole, again } = promisedWaits<Task>(this.calls, (p) => this.wait(p))
+    this.again = again
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -221,9 +230,11 @@ export class LaneHost extends Host {
       missing--
     ) {
       const { port1, port2 } = new MessageChannelConstructor()
-      const lane = makeLane(this.bell.buffer as SharedArrayBuffer)
+      const memory = this.core && makeWindow()
+      const window = memory?.buffer as SharedArrayBuffer | undefined
+      const lane = makeLane(this.bell.buffer as SharedArrayBuffer, window)
       const number = this.nextRunner++
-      this.runners.push(new Runner(number, lane, port1))
+      this.runners.push(new Runner(number, lane, port1, memory))
       onWanted(number, { lane, port: port2, spins })
     }
   }
@@ -380,7 +391,7 @@ export class LaneHost extends Host {
    * an `open` may only then come to its second half, and that waits too.
    */
   private serve(runner: Runner, served: Served, args: readonly (number | bigint)[]): void {
-    const now = served.call(...args) as number
+    const now = this.make(runner, served, args)
     const late = this.takeLate()
     if (this.options.traceLanes) this.trace(runner, served.name, args, late ?? now)
     if (!late) return this.done(runner, now)
@@ -390,8 +401,20 @@ export class LaneHost extends Host {
       )
       .catch((error: unknown) => this.leave(runner, error))
   }
+  private make(runner: Runner, { call }: Served, args: readonly (number | bigint)[]): number {
+    try {
+      return call(...args) as number
+    } catch (error) {
+      if (!(error instanceof WouldWait)) throw error
+      runner.waited = true
+      this.late = this.again(runner.seat!, error.seldom)
+      return WAITS
+    }
+  }
   /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
   private done(runner: Runner, result: number): void {
+    if (runner.waited) this.core!.fileOver(runner.task!.slot)
+    runner.waited = false
     clearSeat(runner.seat!)
     this.reply(runner, Reply.Done, result)
   }
@@ -535,11 +558,13 @@ export class LaneHost extends Host {
     return found
   }
   private assign(runner: Runner, p: Task, program: Program): void {
+    const { core } = this
     const wanted = program.wanted.concat(ALWAYS)
     const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.placement)
     p.next = undefined
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
+    if (core && runner.memory) besideLane(core, runner.memory, imports, seat, this.calls)(p.slot)
     p.isWatched = guest.isShared
     p.hears = true
     seat.dispatch = async () => {
