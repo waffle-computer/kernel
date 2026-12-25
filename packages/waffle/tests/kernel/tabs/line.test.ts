@@ -41,6 +41,9 @@ class PlayedLine implements LineBrowser<string> {
       close: () => {},
     }
   }
+  async hasRecords(): Promise<boolean> {
+    return this.record !== undefined
+  }
   async holdVolume(_: string, signal?: AbortSignal): Promise<() => Promise<void>> {
     signal?.throwIfAborted()
     this.events.push("lock")
@@ -101,6 +104,17 @@ test("the volume's record is the sign that its file is still the site's", async 
   browser.ends()
   browser.record = { ...AT, file: "volume-2" }
   expect(await sign.isKept()).toBe(false)
+})
+
+test("a disk Worker that lost its records in a clear makes no new ones", async () => {
+  const browser = new PlayedLine()
+  await Line.with(AT, browser).open(() => {})
+  browser.ends()
+  browser.record = undefined
+  expect([await browser.sign!.isKept(), browser.opens]).toEqual([false, 1])
+  const next = Line.with(AT, browser)
+  await expect(next.takeTurn()).rejects.toBeInstanceOf(SiteCleared)
+  expect(browser.opens).toBe(1)
 })
 
 test("a record that was made just now is not enough as a sign yet", async () => {

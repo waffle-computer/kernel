@@ -173,6 +173,10 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
       close: end,
     }
   }
+  async hasRecords(): Promise<boolean> {
+    if (this.failures-- > 0) throw new DOMException("the storage is gone", "UnknownError")
+    return this.record !== undefined
+  }
   async root(): Promise<FileSystemDirectoryHandle> {
     return {} as FileSystemDirectoryHandle
   }

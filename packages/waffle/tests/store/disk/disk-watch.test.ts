@@ -50,6 +50,20 @@ test("the disk Worker hears once that the page looks from now on, and then each 
   expect(databases.connected).toBe(0)
 })
 
+test("after a clear the page makes no database again, and has told the disk Worker", async () => {
+  const databases = new PlayedDatabases()
+  const page = new AbortController()
+  const w = tables()
+  await watchSite(w, page.signal, databases)
+  databases.lost = 1
+  databases.clears()
+  expect(doubts(w)).toBe(2)
+  while (databases.answered === 0) await Bun.sleep(1)
+  await Bun.sleep(LOOK_MS)
+  expect([databases.opens, databases.connected, databases.sign]).toEqual([1, 0, undefined])
+  page.abort()
+})
+
 test("a connection that ends before the page has read what is in it is a sign too", async () => {
   const databases = new PlayedDatabases()
   const page = new AbortController()

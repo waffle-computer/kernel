@@ -71,6 +71,25 @@ test.each([
   expect(await says(sign)).toEqual([false, false])
 })
 
+test("after a clear nobody makes the database again, however often somebody asks", async () => {
+  const databases = new PlayedDatabases()
+  const sign = await found(databases)
+  databases.clears()
+  for (let i = 0; i < 3; i++) expect(await sign.isKept()).toBe(false)
+  expect([databases.opens, databases.sign]).toEqual([1, undefined])
+})
+
+test.each([
+  { what: "a clear", happens: (databases: PlayedDatabases) => databases.clears(), isKept: false },
+  { what: "a restart", happens: (databases: PlayedDatabases) => databases.ends(), isKept: true },
+])("after $what the browser is asked again when it has lost a question", async (given) => {
+  const databases = new PlayedDatabases()
+  const sign = await found(databases)
+  given.happens(databases)
+  databases.lost = 2
+  expect(await sign.isKept()).toBe(given.isKept)
+})
+
 test("a clear that ends the first look is over at the next one", async () => {
   const databases = new PlayedDatabases()
   databases.failures = 2
