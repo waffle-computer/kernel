@@ -1,17 +1,9 @@
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
-import {
-  epollInRust,
-  fastCallsInRust,
-  fileLocksInRust,
-  maskInRust,
-  partSearchesInRust,
-  pipeInRust,
-} from "./suites.ts"
+import { partSearchesInRust, partSuitesInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
-const suites = [maskInRust, fastCallsInRust, pipeInRust, epollInRust, fileLocksInRust]
 /**
  * The first four need the same lists there. In TypeScript a seed finds a block without a note, and that takes several times as
  * long. The last three faults are only planted here.
@@ -49,9 +41,9 @@ const SHORT_LISTS = [
   "every-end-of-one-epoll-change-in-rust",
 ] as const
 
-for (const suite of suites) {
+for (const suite of partSuitesInRust) {
   testSeeds(suite, SEEDS)
   testFaults(suite, faultsForSeeds(suite, ONLY_IN_ORDERS))
 }
-testFaultsInOrders(ONLY_IN_ORDERS, partSearchesInRust, suites)
+testFaultsInOrders(ONLY_IN_ORDERS, partSearchesInRust, partSuitesInRust)
 for (const name of SHORT_LISTS) testOrders(name, partSearchesInRust[name])
