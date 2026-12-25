@@ -16,6 +16,7 @@ import type { StartLimit } from "../../start-limit.ts"
 import { vouchForAll } from "../catalog/receipts.ts"
 import { sharedDirectories } from "../mounts/directories.ts"
 import type { Life, Machine, Page, Started, StartMachine } from "../page.ts"
+import { Use } from "../use.ts"
 import type { LifePlan } from "./options.ts"
 import { Ownership } from "./ownership.ts"
 import { type PageView, Parking } from "./parking.ts"
@@ -69,8 +70,18 @@ export function live(
     parking?.stop()
     life.memory.endUnused()
   })
+  const use = new Use()
   const directories = sharedDirectories(started, ending)
-  const page: Page = { options, ending, started, life, supplies, directories, installed: started }
+  const page: Page = {
+    options,
+    ending,
+    started,
+    life,
+    supplies,
+    use,
+    directories,
+    installed: started,
+  }
   return { page, api: apiOf(page, leavePage, parking) }
 }
 
@@ -99,7 +110,7 @@ async function begin(
     const machine = await start(options, onError, life, supplies)
     parking?.opened(machine.files.w)
     const started = await orStopped(machine, ending, async () => {
-      vouchForAll(machine.image, life.plan.receipts)
+      vouchForAll(machine, life.plan.receipts)
       // The browser doesn't say which file it waits for, so the error names this one, which has asked.
       const { furnished } = await loading((get) => get(() => rest, import.meta.url), {
         signal: life.signal,

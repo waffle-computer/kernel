@@ -1,4 +1,5 @@
 /** What `openTerminal` answers. It can be used at once, and the terminal behind it is made as soon as the system runs. */
+import type { PageProcess } from "../../own/process.ts"
 import type { Size } from "../../own/terminals.ts"
 import type { Screen } from "../../../terminals/screen.ts"
 import { Typed } from "../../../terminals/typed.ts"
@@ -14,6 +15,11 @@ const held = new WeakMap<object, HeldTerminal>()
 export const heldAs = (handle: unknown): HeldTerminal | undefined =>
   typeof handle === "object" && handle !== null ? held.get(handle) : undefined
 
+/** Whoever ends a terminal in place of its runtime's end, and has to know which ones there are. */
+export interface Keeper {
+  isOver(terminal: HeldTerminal): void
+}
+
 export class HeldTerminal {
   readonly handle: RuntimeTerminal
   /** Settled with nothing when it was over before that. */
@@ -21,21 +27,26 @@ export class HeldTerminal {
   private isClaimed = false
   private readonly typed = new Typed()
   private screen: Screen | undefined
+  private process: PageProcess | undefined
   /** Why nobody can use it any more. */
   private over: Error | undefined
   /** As long as the output has neither ended nor been cancelled. */
   private output: Output | undefined
+  /** Settled when what was taken from the kernel last is in `output`. */
+  private pulled: Promise<void> = Promise.resolve()
+  private drained: Promise<void> | undefined
 
   constructor(
     private readonly page: Page,
     private size: Size,
+    private readonly keeper?: Keeper,
   ) {
-    page.ending.signal.addEventListener("abort", this.dispose)
+    if (!keeper) page.ending.signal.addEventListener("abort", this.dispose)
     this.opened = this.open()
     const output = new ReadableStream<Uint8Array>(
       {
         start: (controller) => void (this.output = controller),
-        pull: () => this.pull(),
+        pull: () => (this.pulled = this.pull()),
         cancel: () => void (this.output = undefined),
       },
       // Nothing is taken from the kernel before somebody wants it.
@@ -67,9 +78,34 @@ export class HeldTerminal {
     if (this.over) throw this.over
   }
 
+  /**
+   * Ends it with all that was printed: whoever reads it later still gets everything. One that isn't there yet ends at once,
+   * because nobody has printed there.
+   */
+  drain(): Promise<void> {
+    return (this.drained ??= this.takeRest())
+  }
+  private async takeRest(): Promise<void> {
+    const { screen } = this
+    if (!screen) return this.end(new Error(Over.CLOSED))
+    if (this.over) return
+    try {
+      const { process } = await this.page.started
+      const rest = await (await process.terminals()).drain(screen)
+      // These bytes were printed before the rest.
+      await this.pulled.catch(() => {})
+      for (const piece of rest) this.output?.enqueue(piece)
+      this.end(new Error(Over.CLOSED))
+    } catch (error) {
+      this.fail(error as Error)
+      throw error
+    }
+  }
+
   private async open(): Promise<Screen | undefined> {
     try {
       const { process } = await this.page.started
+      this.process = process
       const terminals = await process.terminals()
       if (this.over) return undefined
       const { size } = this
@@ -102,8 +138,16 @@ export class HeldTerminal {
   }
   private async pull(): Promise<void> {
     const screen = await this.opened
-    const bytes = await screen?.read()
-    if (bytes) this.output?.enqueue(bytes)
+    try {
+      const bytes = await screen?.read()
+      if (!bytes) return
+      this.output?.enqueue(bytes)
+      this.process?.hasSpoken()
+    } catch (error) {
+      // The stream has the error, and takes nothing more.
+      this.output = undefined
+      throw error
+    }
   }
   private resize(size: Size): void {
     if (this.over) return
@@ -130,6 +174,7 @@ export class HeldTerminal {
     this.page.ending.signal.removeEventListener("abort", this.dispose)
     this.typed.end()
     this.screen?.close()
+    this.keeper?.isOver(this)
     return true
   }
 }

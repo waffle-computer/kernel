@@ -44,14 +44,18 @@ Without the option `mounts`, a runtime starts with these file systems beside its
 
 | Path       | Type     | What it has                                   |
 | ---------- | -------- | --------------------------------------------- |
-| `/tmp`     | `tmpfs`  | Mode `01777`                                  |
 | `/run`     | `tmpfs`  | Mode `0755`. It belongs to the programs' user |
 | `/proc`    | `procfs` | Processes and the system                      |
 | `/dev`     | `devfs`  | Devices                                       |
 | `/dev/shm` | `tmpfs`  | Mode `01777`                                  |
 
-A `tmpfs` is only in memory, also when the root is saved. If a saved file has the name of one of these directories, the
-runtime starts without that mount, and `onError` hears of it.
+A `tmpfs` is only in memory, also when the root is saved. `filesystem.move()` from there to a saved
+directory fails with `EXDEV`, as between any two mounts. If a saved file has the name of one of these
+directories, the runtime starts without that mount, and `onError` hears of it.
+
+`/tmp` is an ordinary directory of the root, so it is saved with it, and a file can be renamed from there into any other
+directory of the root. A page can mount a `tmpfs` at `/tmp`. What is in it is then gone with the runtime, and the limits
+below count for it.
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.
@@ -91,9 +95,13 @@ await mounts.unmount(cache.id)
 - **`list()`** answers at once, with an empty list until the runtime has started. It names each mount by the path that it has
   now. After the runtime has lost its workspace, it throws.
 - **Limits.** `filesystemBudget.tmpfsBytes` is what all `tmpfs` mounts may have together, and `maxBytes` what one of them may
-  have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB beside a saved
-  root. Without a saved root it is 8 MiB for now, whatever a larger budget says. A budget below 8 MiB counts for each mount
-  by itself.
+  have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB. Without a saved
+  root, the files of the root count too, see [Without storage](storage.md#without-storage). Beside a saved root, a budget
+  below 8 MiB counts for each mount by itself.
+- **How many files.** All mounts in memory together may have 2,048 files, folders and links, and 4,096
+  names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
+  says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
+  their room. Deleting files makes room again. `statfs` tells how many still fit.
 - **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs`, `zoneinfofs` and `host`
   fail with `ENOTSUP`.
 
@@ -486,42 +494,27 @@ disposes its runtime first or parks its hidden page (see
 
 ## Formats
 
-Diskfs writes the `waffle-diskfs-v1` format. A volume written by a newer schema fails to open with
-`VfsError` code `UNSUPPORTED_FORMAT`, leaving the data untouched. Open it with a runtime
-that understands its format.
+An OPFS volume is one file. Its first two blocks hold a root record each, and a new record goes over the
+older of the two, so one of them stays whole. The rest is segments of 1 MiB. A segment holds blocks of
+files and nodes of the tree of names, or a part of the log.
 
-This version can open earlier volumes. Its first commit sets the required feature bit
-for pending files, even on a volume with no pending files. Earlier runtimes then refuse
-the volume because they would read missing blocks as zeros. After a crash during a
-fill, reopening finds either the pending file or its complete contents.
+- **A save** writes what the files got, adds one group to the log, and flushes the file once. A group
+  counts only when all of it is there.
+- **A start** reads the tree that a root record names, and repeats the groups that came after it. If the two
+  records name different trees, it takes the older one, which has been on the disk for longer, and the newer
+  one only if a group is missing in between. The tree is written anew every few MiB of log.
+- **Blocks that were given up** wait for four more flushes before anything is written over them. Some
+  browsers don't say in which order a disk writes flushes, so a power cut can undo the last few.
+- **A checksum** covers every block, also those of files. A read of a damaged block fails with `EIO`.
 
-The OPFS volume's `meta` file holds two superblock slots, one block each, followed by a 16-byte
-open-intent token at byte 8,192, past the two 4 KiB blocks. Opening a volume only reads the token. Before an
-owner's first change to the volume, its I/O worker writes and flushes a fresh random token, once
-per open; a park of a writable volume stamps it too. A parked owner resumes only when the token it
-left is still there, so any later writer supersedes it and a reader that changed nothing does not.
-A read-only or forced read-only volume never writes the token, so its `meta` stays byte-identical.
-Older volumes whose `meta` ends after the superblocks have no token yet and gain one on their first
-change; a parked owner never matches a missing token.
+Whoever changes a volume writes a random number of its own into the record first. A hidden page that gave
+the file up goes on with it only while its own number is still there. A page that only read has changed
+nothing.
 
-The first format of a volume writes and flushes a record in the token's place before anything else: the
-8-byte marker `WAFFMKFS`, then the second half of its token. It then writes the extent, the first
-superblock and last its whole token, and flushes each before the next. No token begins like the
-marker, so `meta` holds it only while the volume has never held a change, and a mount that may create
-the volume can format it again. See
-[A first start that stops](storage.md#a-first-start-that-stops). The random half keeps the records of
-two volumes apart, also when only a part of the token lands. A parked reader and the storage check
-below rely on that.
-
-Tokens that earlier builds wrote were random in every bit. One of them begins like the marker with a
-chance of 1 in 2^64, and then only damage to both superblocks could make a start take its volume for
-an unfinished one. That chance is accepted.
-
-A mounted owner also checks its storage. Before each checkpoint, and before it opens, creates or
-removes a file in the volume directory, including each retry of a contended open, the I/O worker reads `meta` through the handle it opened it
-with and compares every byte with what it read at open and has written since, the token included. A
-`meta` that is gone or was replaced ends the runtime's ownership with reason `"storage-lost"`; see
-[Storage ownership](storage.md#storage-cleared-under-a-live-runtime).
+The record names the version of the format and the features that a reader must know. A runtime that doesn't
+know one of them fails to open the volume with `VfsError` code `UNSUPPORTED_FORMAT`, and leaves the data
+untouched. Open it with a runtime that understands its format. A volume whose first save never finished is
+begun anew. See [A first start that stops](storage.md#a-first-start-that-stops).
 
 ## Durability
 

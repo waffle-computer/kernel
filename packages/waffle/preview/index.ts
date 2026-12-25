@@ -1,5 +1,5 @@
 export { PreviewRouter, type PreviewOptions, type PreviewServer } from "./preview.js"
-export type { PreviewRequestOptions } from "./connection.js"
+export type { PreviewConnectOptions, PreviewRequestOptions } from "./connection.js"
 export {
   createPreviewHostRelay,
   type PreviewHostAuthorization,

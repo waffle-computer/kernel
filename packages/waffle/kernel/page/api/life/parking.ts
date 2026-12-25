@@ -5,9 +5,18 @@
  * A hidden page that keeps its volume is not told to save. The disk Worker does that by itself, at most a few seconds after a
  * change, and a browser that only hides a page lets its Workers go on.
  */
-import { doubtFile, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
+import {
+  doubtFile,
+  fileState,
+  isComingBack,
+  letGo,
+  takeBack,
+} from "../../../../store/disk/disk-hold.ts"
+import { FileState, Head } from "../../../core.ts"
+import { changeOrLook } from "../../../events/page-waits.ts"
 import { leaveVolume } from "../../leave.ts"
 import { Park } from "./options.ts"
+import { Fate, tellOfVolume } from "./volume-news.ts"
 
 export const Sight = Object.freeze({
   Hidden: "hidden",
@@ -26,10 +35,16 @@ export interface PageView {
   isHidden(): boolean
   /** The browser stops pages that nobody looks at. */
   isStoppedWhenHidden(): boolean
+  /** So long a page that is left may wait for its last save. Without it, as long as a person who goes on hardly notices. */
+  readonly lastSaveMs?: number
   /** Answers how to end it. */
   listen(listener: (sight: Sight) => void): () => void
 }
 const HIDDEN_START = "The page was hidden while its persistent filesystem was opening"
+/** WebKit loses some wake-ups. */
+const LOOK_MS = 50
+/** In `Head.DISK_GONE`: the disk Worker lives. */
+const HERE = 0
 
 export class Parking {
   private readonly start = new AbortController()
@@ -38,6 +53,7 @@ export class Parking {
   private w: Int32Array | undefined
   private isAway = false
   private isEnding = false
+  private isOver = false
 
   constructor(
     private readonly view: PageView,
@@ -58,10 +74,15 @@ export class Parking {
   }
   /** The runtime ends. Only a page that is left still hurries its disk Worker: to take the volume back now would keep the end from its own. */
   end(): void {
+    if (this.isEnding) return
     this.isEnding = true
+    tellOfVolume({ fate: Fate.Ended })
   }
   stop(): void {
+    this.isOver = true
     this.stopListening()
+    // For `tellBack`, which would look once more.
+    if (this.w) Atomics.notify(this.w, Head.FILE_STATE)
   }
 
   private see(sight: Sight): void {
@@ -73,19 +94,34 @@ export class Parking {
   }
   private hide(): void {
     if (!this.parksWhenHidden) return
-    if (!this.w) return this.start.abort(new Error(HIDDEN_START))
+    if (!this.w) return this.giveUp()
     this.isAway = true
     letGo(this.w)
+    tellOfVolume({ fate: Fate.Away })
+  }
+  private giveUp(): void {
+    tellOfVolume({ fate: Fate.GivenUp })
+    this.start.abort(new Error(HIDDEN_START))
   }
   private leave(): void {
     if (!this.w) return this.hide()
     this.isAway = true
-    leaveVolume(this.w)
+    leaveVolume(this.w, this.view.lastSaveMs)
+    tellOfVolume({ fate: Fate.Away })
   }
   private comeBack(): void {
     if (!this.w || !this.isAway) return
     this.isAway = false
     takeBack(this.w)
+    void this.tellBack(this.w)
+  }
+  /** If somebody else has the volume, or has written to it, the runtime hears of a loss instead. */
+  private async tellBack(w: Int32Array): Promise<void> {
+    const isGone = (): boolean => this.isOver || Atomics.load(w, Head.DISK_GONE) !== HERE
+    while (isComingBack(w) && !isGone())
+      await changeOrLook(w, Head.FILE_STATE, fileState(w), LOOK_MS)
+    if (this.isAway || this.isEnding || fileState(w) !== FileState.OPEN) return
+    tellOfVolume({ fate: Fate.Back })
   }
   private doubt(): void {
     if (this.w) doubtFile(this.w)

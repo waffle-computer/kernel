@@ -3,7 +3,8 @@
  * programs. The suite `page-calls` finds it through `browser.ts`.
  */
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
-import { createRuntime } from "../../../../kernel/page/api/start.ts"
+import type { Machine, StartMachine } from "../../../../kernel/page/api/page.ts"
+import { createRuntime, startWith } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import type { Kernel } from "../../core.ts"
 
@@ -18,17 +19,20 @@ export interface PageCase {
   readonly name: string
   /** It is right when both are equal. */
   readonly right: unknown
+  /** Why the kernel fails it, for now. The suite fails as soon as it is right. */
+  readonly fails?: string
   got(place: Place): Promise<unknown>
 }
 /** One runtime, and what it holds. */
 export class Place {
-  private kernel: Kernel | undefined
+  /** Without a page there is another one. */
+  static start: StartMachine = startWith(async () => ({ startMachine }))
+  private machine: Machine | undefined
   readonly runtime: Runtime
   constructor(options: RuntimeOptions = {}) {
     this.runtime = createRuntime(options, async (...given) => {
-      const machine = await startMachine(...given)
-      this.kernel = machine.kernel
-      return machine
+      this.machine = await Place.start(...given)
+      return this.machine
     })
   }
   /** Its output as text and how it ended. */
@@ -41,7 +45,11 @@ export class Place {
   }
   /** Processes, open files, pipes and blocks in use. */
   counts(): Counts {
-    return this.kernel!.counts()
+    return this.machine!.kernel.counts()
+  }
+  /** Without the page's own calls, once the runtime has started. */
+  get files(): Machine["files"] {
+    return this.machine!.files
   }
   /** What is still there of what `work` has used, after a moment. Nothing is right. */
   async left(work: () => Promise<unknown>): Promise<Partial<Counts>> {
@@ -70,3 +78,10 @@ const isMore = (now: Counts, before: Counts): boolean =>
 export const textOf = (bytes: Uint8Array): string => decoder.decode(bytes)
 export const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
+/** Whether something comes within this time. No timer is left behind. */
+export function comes(what: Promise<unknown>, withinMs: number): Promise<boolean> {
+  const answer = Promise.withResolvers<boolean>()
+  const timer = setTimeout(answer.resolve, withinMs, false)
+  void what.then(() => answer.resolve(true))
+  return answer.promise.finally(() => clearTimeout(timer))
+}

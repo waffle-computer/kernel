@@ -4,17 +4,21 @@ import type { FileWatches } from "../../../../../kernel/core.ts"
 import { Pending } from "../../../../../kernel/late/pending.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
+import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
+import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
+import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
+  DISK_OWNER,
   Files,
+  Head,
   isDirty,
   Kernel,
   type KernelLayout,
   kernelLayout,
   newMemory,
   PAGE_OWNER,
-  SharedStore,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -62,6 +66,35 @@ async function toolImage(tool: Uint8Array<ArrayBuffer> | undefined): Promise<Sys
   const row: ProgramRow = { id: "tool", path: "/bin/tool", aliases: [] }
   return new SystemImage(await loadImage([row], () => Promise.resolve(tool)))
 }
+/** What a page without a volume has: its files may take `pages`, and a Worker, played here, keeps what has no room. Answers how to end it. */
+function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number): () => void {
+  formatInMemory(memory, at, pages)
+  const disk = openInMemory(memory, at, DISK_OWNER + 1, new FileInMemory(), pages)
+  const kernel = new Kernel(memory, at, DISK_OWNER)
+  disk.onAnswered = () => kernel.wakeDiskWaiters()
+  disk.lock.onDropped = kernel.mutex.onDropped
+  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  let hasEnded = false
+  const turn = (): void => {
+    if (hasEnded) return
+    disk.serveLoads()
+    const isAsked = Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)
+    if (isAsked || w[Head.DIRTY_PAGE_COUNT]! > pages >> 2) disk.commit()
+    while (disk.step());
+    setTimeout(turn, 1).unref()
+  }
+  turn()
+  return () => void (hasEnded = true)
+}
+/** Begins the disk that a test wants, and answers how to end it. */
+function startDisk(
+  { memory, at }: Pick<FileRuntime, "memory" | "at">,
+  { disk, file, pages }: Pick<Wanted, "file"> & Required<Pick<Wanted, "disk" | "pages">>,
+): () => void {
+  if (disk === Disk.NONE) return keepInMemory(memory, at, pages)
+  const near = new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
+  return () => near.end()
+}
 export async function fileRuntime({
   disk = Disk.NONE,
   file,
@@ -71,8 +104,7 @@ export async function fileRuntime({
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
   const memory = newMemory(at)
-  if (disk === Disk.NONE) SharedStore.format(memory, at, false)
-  else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
+  const endDisk = startDisk({ memory, at }, { disk, file, pages })
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, supplies, resolve } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
@@ -91,7 +123,15 @@ export async function fileRuntime({
     image,
     watches: () => watches,
     bring: (...file) => pending.bringContents(...file),
-    stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
+    compileAhead: () => Promise.resolve(),
+    placeCopies: () => {},
+    packedProblem: () => undefined,
+    // As the disk's Worker, it goes on until everything is saved.
+    stop: async () => {
+      const isSaved = disk === Disk.NONE || (await saved(files))
+      endDisk()
+      return isSaved
+    },
   })
   return {
     runtime,

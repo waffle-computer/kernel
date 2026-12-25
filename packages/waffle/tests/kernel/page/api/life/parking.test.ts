@@ -2,12 +2,17 @@
 import { afterEach, expect, test } from "bun:test"
 import type { Life, Machine } from "../../../../../kernel/page/api/page.ts"
 import { type PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { fileState, setFileState } from "../../../../../store/disk/disk-hold.ts"
+import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { DiskHold, FileState, Head } from "../../../core.ts"
+import { quiet, until } from "../tabs/played-site.ts"
 import { machineOf } from "./machine.ts"
 
+/** Only a page that hears nothing from its disk waits so long. */
+const PATIENT_MS = 20_000
 type Park = "auto" | "hidden" | "never"
 const ends: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -19,6 +24,7 @@ class Eyes implements PageView {
   constructor(
     private isOn = true,
     private readonly isPhone = false,
+    readonly lastSaveMs?: number,
   ) {}
   get listening(): number {
     return this.listeners.size
@@ -83,6 +89,18 @@ test("a page that is left does not wait for good for a disk that hangs", async (
   const { w } = await running(eyes, saved())
   eyes.see(Sight.Left)
   expect(fileState(w)).toBe(FileState.OPEN)
+})
+test("a page that is left waits for its last save as long as it may", async () => {
+  const eyes = new Eyes(true, false, PATIENT_MS)
+  const { w } = await running(eyes, saved())
+  const disk = new Worker(new URL("./slow-disk.ts", import.meta.url))
+  ends.push(async () => disk.terminate())
+  await new Promise((resolve) => {
+    disk.onmessage = resolve
+    disk.postMessage(w)
+  })
+  eyes.see(Sight.Left)
+  expect(fileState(w)).toBe(FileState.CLOSING)
 })
 test("a window that is used again looks whether its site was cleared", async () => {
   const eyes = new Eyes()
@@ -155,4 +173,84 @@ test("while a runtime ends, only a page that is left hurries its disk Worker", a
   eyes.see(Sight.Left)
   expect(isAway()).toBe(true)
   await ending
+})
+
+function news(): string[] {
+  const story: string[] = []
+  const stop = hearOfVolume(({ fate }) => story.push(fate))
+  ends.push(async () => stop())
+  return story
+}
+test("whoever shares the volume with other tabs hears when a hidden page gives it away, has it again and ends", async () => {
+  const story = news()
+  const eyes = new Eyes()
+  const { runtime } = await running(eyes, saved("hidden"))
+  expect(story).toEqual([])
+  eyes.see(Sight.Hidden)
+  expect(story).toEqual([Fate.Away])
+  eyes.see(Sight.Visible)
+  await until(() => story.length === 2, "the volume is back")
+  const end = runtime.dispose()
+  expect(story).toEqual([Fate.Away, Fate.Back, Fate.Ended])
+  await Promise.all([end, runtime.dispose()])
+  expect(story).toHaveLength(3)
+})
+test("a page that keeps its volume when it is hidden says nothing", async () => {
+  const story = news()
+  const eyes = new Eyes()
+  await running(eyes, saved("never"))
+  eyes.see(Sight.Hidden)
+  eyes.see(Sight.Visible)
+  await quiet()
+  expect(story).toEqual([])
+})
+test("a page has its volume again only when its file is open", async () => {
+  const story = news()
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved("hidden"))
+  eyes.see(Sight.Hidden)
+  setFileState(w, FileState.CLOSED)
+  eyes.see(Sight.Visible)
+  await quiet()
+  expect(story).toEqual([Fate.Away])
+  setFileState(w, FileState.OPEN)
+  await until(() => story.length === 2, "the volume is back")
+  expect(story).toEqual([Fate.Away, Fate.Back])
+})
+test("a page that is hidden again before it had its volume does not say that it has it", async () => {
+  const story = news()
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved("hidden"))
+  eyes.see(Sight.Hidden)
+  setFileState(w, FileState.CLOSED)
+  eyes.see(Sight.Visible)
+  eyes.see(Sight.Hidden)
+  setFileState(w, FileState.OPEN)
+  await quiet()
+  expect(story).toEqual([Fate.Away, Fate.Away])
+})
+test("a start that ends because its page is hidden says so, and not that the runtime has ended", async () => {
+  const story = news()
+  const eyes = new Eyes()
+  const { readiness } = starting(eyes, saved("hidden"))
+  eyes.see(Sight.Hidden)
+  expect(story).toEqual([Fate.GivenUp])
+  await readiness
+})
+test("a volume that is lost is told once, with the reason", async () => {
+  const losses: string[] = []
+  const stop = hearOfVolume((told) => {
+    if (told.fate === Fate.Lost) losses.push(told.loss.reason)
+  })
+  const loss = { reason: OwnerLossReason.Superseded, message: "somebody else has it" }
+  const start = (_: RuntimeOptions, _onError: unknown, { ownership }: Life): Promise<Machine> => {
+    ownership.lose(loss)
+    ownership.lose(loss)
+    return Promise.resolve(machineOf())
+  }
+  const runtime = createRuntime(saved(), start, new Eyes())
+  ends.push(() => runtime.dispose())
+  await runtime.filesystem.ready().catch(() => {})
+  stop()
+  expect(losses).toEqual([OwnerLossReason.Superseded])
 })

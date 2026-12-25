@@ -14,7 +14,7 @@ import {
 import { NO_END } from "../start-later.ts"
 
 const SIZES = { pages: 512, processes: 64 }
-const FOLDERS = ["/bin", "/etc", "/tmp"]
+const FOLDERS = ["/bin", "/dev", "/etc", "/tmp"]
 
 /** `stop` says at the end whether all files were saved. */
 export function machineOf(
@@ -34,6 +34,9 @@ export function machineOf(
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
+    compileAhead: () => Promise.resolve(),
+    placeCopies: () => {},
+    packedProblem: () => undefined,
     stop,
   }
 }

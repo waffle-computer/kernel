@@ -1,6 +1,6 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -10,6 +10,7 @@ import { P, type Task } from "../core.ts"
 import type { World } from "../world.ts"
 
 const GUEST_PAGES = 2
+const MEMORY = { initial: GUEST_PAGES, maximum: GUEST_PAGES } as const
 const [IOVS, OUT, BUFFER] = [0, 256, 4096] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
@@ -35,6 +36,14 @@ export function joinApp(
 class Waits extends Error {}
 
 const places = new WeakMap<World, Place>()
+/** For the programs of Workers that make one call. They run one after the other. */
+let forOneCall: WebAssembly.Memory | undefined
+function memoryFor({ isForOneCall }: World): WebAssembly.Memory | undefined {
+  if (!isForOneCall) return undefined
+  forOneCall ??= new WebAssembly.Memory(MEMORY)
+  new Uint8Array(forOneCall.buffer).fill(0)
+  return forOneCall
+}
 function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
@@ -44,11 +53,12 @@ function placeOf(world: World): Place {
   const place = makePlace(
     {
       wanted: WANTED.map(([module, name]) => ({ module, name })),
-      outside: { initial: GUEST_PAGES, maximum: GUEST_PAGES },
+      outside: MEMORY,
     },
     world.calls,
     placement,
     world.kernel.core as RustCore | undefined,
+    memoryFor(world),
   )
   place.guest.bind(place.memory!)
   places.set(world, place)
@@ -58,7 +68,12 @@ export function made(h: Hand, module: string, name: string, ...args: number[]): 
   const place = placeOf(h.world)
   place.seat.proc = h.task
   place.beside?.enter(h.task.slot)
-  return (place.imports[module]![name] as unknown as (...args: number[]) => number)(...args)
+  const call = place.imports[module]![name] as unknown as (...args: number[]) => number
+  try {
+    return call(...args)
+  } catch (error) {
+    throw causeOf(place.seat, error)
+  }
 }
 function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: number[]): number {
   const {

@@ -3,6 +3,7 @@ import type { RuntimeOptions } from "../../../runtime.ts"
 import type { FileWatches, Kernel } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
+import type { MakeWorker } from "../first-workers.ts"
 import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
 import type { LastCalls } from "../own/last-calls.ts"
@@ -16,6 +17,7 @@ import type { PageWatches } from "../page-watch.ts"
 import type { LifePlan } from "./life/options.ts"
 import type { Ownership } from "./life/ownership.ts"
 import type { Stages } from "./life/stages.ts"
+import type { Use } from "./use.ts"
 
 /** A system with its Workers. A test may give one without any. */
 export interface Machine {
@@ -33,6 +35,15 @@ export interface Machine {
     signal: AbortSignal,
     given?: { readonly bytes: Uint8Array },
   ) => Promise<number>
+  /** Compiles the program at `path` before anybody starts it. Never rejects. */
+  readonly compileAhead: (path: string) => Promise<void>
+  /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
+  readonly placeCopies: (program: number, addresses: readonly string[]) => void
+  /** Why a program can't run here, or not with these addresses. It is here because only a page that runs programs loads the code for that. */
+  readonly packedProblem: (
+    program: Uint8Array,
+    addresses: readonly string[] | undefined,
+  ) => string | undefined
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }
@@ -47,6 +58,8 @@ export interface Life extends Stages {
   readonly ending: AbortSignal
   /** Aborted when nobody waits for the start any more. It then ends what it has begun, and rejects with the reason. */
   readonly signal: AbortSignal
+  /** Gives those that have begun already. Without it, each one begins when it is wanted. */
+  readonly makeWorker?: MakeWorker
 }
 /** `onError` hears of what no call can answer with. `supplies` knows the contents of files that come later. */
 export type StartMachine = (
@@ -72,6 +85,7 @@ export interface Page {
   readonly ending: Ending
   readonly life: Life
   readonly supplies: Supplies
+  readonly use: Use
   /** The directories that callers hold open by a number. All groups have the same ones, and the first need of them loads them. */
   readonly directories: () => Promise<Directories>
   /** Settled when the programs that the options name can be found. The first command waits for it. */

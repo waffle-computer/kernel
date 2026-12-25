@@ -2,6 +2,7 @@
  * The only way to the kernel's core: the tables that all Workers share, the file store in them, and the calls that work on
  * both under one lock. All other code imports it from here and never past this file.
  */
+export { ENXIO } from "./core-ts/abi/wire.ts"
 export { movesAtPlace } from "./core-ts/combined/at-place.ts"
 export { auditFiles } from "./core-ts/combined/audit.ts"
 export { CombinedCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
@@ -106,9 +107,12 @@ export {
 export {
   DiskHold,
   DiskState,
+  END,
+  Durable,
   FIRST_VOLUME,
   FileState,
   Head,
+  InodeField,
   LOAD_NAMES,
   LOAD_ROOM,
   type Layout,
@@ -123,6 +127,7 @@ export {
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
+  SiteState,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,
@@ -164,6 +169,7 @@ export { type Around, type Beside, type CoreModules, RustCore } from "./core/cor
 export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
+export { Waiter } from "./core-ts/late/askings.ts"
 export { Proc } from "./core-ts/late/proc.ts"
 export { processors } from "./core-ts/late/processors.ts"
 export { type Question } from "./core-ts/late/questions.ts"
@@ -176,6 +182,7 @@ export {
   App,
   INOTIFY_BASE,
   Inotify,
+  MAX_SOCKETS,
   NETWORK_BASE,
   Network,
   Socket,
@@ -185,6 +192,7 @@ export {
   NetErrno,
   Option,
   Shut,
+  SocketState,
   SocketType,
   type Sockets,
   newAddress,

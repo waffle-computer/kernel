@@ -159,7 +159,6 @@ const stepsOf = (files: Files, image: SystemImage): Step[] =>
   directories(files).concat(
     volumes(files),
     devices(files),
-    terminals(files),
     programs(files, image),
     formerPrograms(files, image),
   )
@@ -186,7 +185,9 @@ function volumes(files: Files): Step[] {
   ])
 }
 /** What is in `/dev`. */
-export function devices(files: Files): Step[] {
+export const devices = (files: Files): Step[] => usualDevices(files).concat(terminals(files))
+
+function usualDevices(files: Files): Step[] {
   const nodes = Object.entries(DEVICES).map(([name, rdev]): Step => [
     name,
     () => files.device(`/dev/${name}`, rdev),

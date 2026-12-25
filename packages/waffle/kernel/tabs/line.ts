@@ -2,8 +2,9 @@
 import { SiteCleared, VolumeFile } from "../../store/disk/disk-file.ts"
 import { holdVolume } from "../../store/disk/disk-watch.ts"
 import type { GiveBack } from "../../store/disk/web-locks.ts"
+import { explained } from "../page/disk-trouble.ts"
 import type { LineUp } from "./news.ts"
-import { LIMIT_MS, patiently } from "./patience.ts"
+import { LIMIT_MS, patiently } from "../../store/patience.ts"
 import { type RecordBook, Records } from "./record.ts"
 
 /** What it needs of the browser. A test plays it. */
@@ -45,8 +46,15 @@ export class Line<F = VolumeFile> {
     return new Line(line, browser, limitMs)
   }
 
-  /** The first time. `onLock` is called when only the file is missing. */
+  /** The first time. `onLock` is called when only the file is missing. What goes wrong is told for a person, or it is `SiteCleared`. */
   async open(onLock: () => void): Promise<Opened<F>> {
+    try {
+      return await this.openOnce(onLock)
+    } catch (error) {
+      throw explained(error, this.at.file)
+    }
+  }
+  private async openOnce(onLock: () => void): Promise<Opened<F>> {
     // Opened while there is time: it takes far longer than the look.
     const { limitMs } = this
     const records = await patiently(() => this.browser.openRecords(), { limitMs })

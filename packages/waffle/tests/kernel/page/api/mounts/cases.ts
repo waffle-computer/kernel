@@ -1,27 +1,29 @@
 /** File systems beside the root in a real browser, with real programs in them and a real disk below. */
-import type { RuntimeOptions } from "../../../../../runtime.ts"
-import { type PageCase, sleep } from "../case.ts"
+import type { MountSpec } from "../../../../../kernel/page/types/mounts.ts"
+import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import type { PageCase } from "../case.ts"
 import { errnoOf, inOwn, saved } from "../files/cases.ts"
 import { openBeside, sh } from "../life/in-page.ts"
 import { until, withRuntime } from "../life/tools.ts"
 
 const MIB = 1024 * 1024
-const LOOKS = 200
-const LOOK_MS = 10
 const decoder = new TextDecoder()
+/** What `fills-mount` says, and then what a saved file has. */
+const FULL = [
+  "2048 files at the most: No space left on device\nas many as were free, then 0\n",
+  "saved\n",
+]
 
 export const mountCases: readonly PageCase[] = [
   {
     name: "programs write where they always may, and move files from there",
-    right: ["x\ny\nz\n", ["app"], [0o1777, 0o755, 0o1777]],
+    right: ["x\ny\nz\n", ["app"], [0o755, 0o1777]],
     async got(place) {
       const { filesystem } = place.runtime
       const { out } = await place.sh(
         "echo x > /tmp/a && echo y > /dev/shm/b && mkdir /run/app && echo z > /run/app/c && mv /tmp/a /dev/shm/b /run/app/c /work && cat /work/a /work/b /work/c",
       )
-      const stats = await Promise.all(
-        ["/tmp", "/run", "/dev/shm"].map((path) => filesystem.stat(path)),
-      )
+      const stats = await Promise.all(["/run", "/dev/shm"].map((path) => filesystem.stat(path)))
       const inRun = await filesystem.lookup("/run")
       const names = inRun?.kind === "dir" ? Array.from(inRun.children.keys()) : []
       return [out, names, stats.map((stat) => stat?.mode)]
@@ -29,7 +31,7 @@ export const mountCases: readonly PageCase[] = [
   },
   {
     name: "a mount hides a directory for programs, and stays as long as one is in it",
-    right: ["above\n", 16, "none", "below\n"],
+    right: [true, "above\n", 16, "none", "below\n"],
     async got(place) {
       const { filesystem, mounts } = place.runtime
       await filesystem.writeFile("/work/dir/file", "below\n")
@@ -40,16 +42,15 @@ export const mountCases: readonly PageCase[] = [
           start: (input) => ending.signal.addEventListener("abort", () => input.close()),
         }),
       })
-      for (let look = 0; look < LOOKS; look++) {
-        if (await filesystem.stat("/work/dir/ready")) break
-        await sleep(LOOK_MS)
-      }
+      const isReady = await until(
+        async () => (await filesystem.stat("/work/dir/ready")) !== undefined,
+      )
       const above = await filesystem.readText("/work/dir/file")
       const busy = await errnoOf(mounts.unmount(id))
       ending.abort()
       await running
       const free = await errnoOf(mounts.unmount(id))
-      return [above, busy, free, (await place.sh("cat /work/dir/file")).out]
+      return [isReady, above, busy, free, (await place.sh("cat /work/dir/file")).out]
     },
   },
   {
@@ -74,13 +75,13 @@ export const mountCases: readonly PageCase[] = [
       await runtime.dispose()
       const options = saved()
       await inOwn(options, async ({ runtime: { filesystem } }) => {
-        await filesystem.writeFile("/tmp/file", "x")
+        await filesystem.writeFile("/run/file", "x")
         await filesystem.writeFileDurable("/work/file", "kept")
       })
       return inOwn(options, async ({ runtime: { filesystem, mounts } }) => {
         const kept = await filesystem.readText("/work/file")
         const [root] = mounts.list()
-        const lost = (await filesystem.readText("/tmp/file")) ?? "none"
+        const lost = (await filesystem.readText("/run/file")) ?? "none"
         return [`${decoder.decode(root!.at)} ${root!.type}`, kept, lost]
       })
     },
@@ -117,13 +118,68 @@ export const mountCases: readonly PageCase[] = [
         const write = (path: string, mib: number): Promise<unknown> =>
           errnoOf(filesystem.writeFile(path, new Uint8Array(mib * MIB).fill(1)))
         return [
-          await write("/tmp/most", 7),
+          await write("/run/most", 7),
           await write("/dev/shm/much", 5),
           await write("/dev/shm/rest", 4),
-          await write("/tmp/more", 1),
+          await write("/run/more", 1),
           await write("/work/on-disk", 16),
         ]
       })
+    },
+  },
+  {
+    name: "without a saved workspace the budget is for / and /run together, however large it is",
+    right: ["4\n4\n", "none", "none", 28, 28, "none", "large", "none", "works\n"],
+    async got({ runtime }) {
+      await runtime.dispose()
+      const inBudget = <T>(tmpfsBytes: number, work: (own: Runtime) => Promise<T>): Promise<T> =>
+        inOwn({ filesystemBudget: { tmpfsBytes } }, ({ runtime: own }) => work(own))
+      const sizes = "fills-mount / /run"
+      const writeIn =
+        ({ filesystem }: Runtime) =>
+        (path: string, mib: number): Promise<unknown> =>
+          errnoOf(filesystem.writeFile(path, new Uint8Array(mib * MIB).fill(1)))
+      const small = await inBudget(4 * MIB, async (own) => {
+        const write = writeIn(own)
+        const all = [
+          await sh(own, sizes),
+          await write("/work/most", 2),
+          // The system itself has a few files.
+          await write("/run/much", 1.5),
+          await write("/run/rest", 1),
+          await write("/work/more", 1),
+        ]
+        await own.filesystem.remove("/work/most")
+        return all.concat(await write("/run/again", 1.5))
+      })
+      const large = await inBudget(Number.MAX_SAFE_INTEGER, async (own) => {
+        const blocks = (await sh(own, sizes)).trim().split("\n").map(Number)
+        const isLarge = blocks.length === 2 && blocks.every((count) => count > 2 ** 22)
+        return [isLarge ? "large" : blocks, await writeIn(own)("/work/file", 20)]
+      })
+      // Not even enough for what the system itself writes. It starts all the same.
+      return small.concat(large, await inBudget(1, (own) => sh(own, "echo works")))
+    },
+  },
+  {
+    name: "a program can fill /run or a mounted /tmp with files, and the saved ones keep their room",
+    right: FULL.concat(FULL),
+    async got({ runtime }) {
+      await runtime.dispose()
+      const fill = (dir: string, options: RuntimeOptions): Promise<string[]> =>
+        inOwn(options, async ({ runtime: own }) => {
+          const said = await sh(own, `fills-mount ${dir}`)
+          return [
+            said,
+            await sh(own, "mkdir /work/new; echo saved > /work/new/file; cat /work/new/file"),
+          ]
+        })
+      const inRun = await fill("/run", saved())
+      const mounts: MountSpec[] = [
+        { at: "/", type: "diskfs" },
+        { at: "/tmp", type: "tmpfs", rootMode: 0o1777 },
+      ]
+      return inRun.concat(await fill("/tmp", { ...saved(), mounts }))
     },
   },
   {

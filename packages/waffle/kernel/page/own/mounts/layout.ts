@@ -42,7 +42,6 @@ async function layOutUsual(all: Place, onError: (error: unknown) => void): Promi
       onError(error)
     }
   }
-  await attempt(() => mountGiven(all, "/tmp", SHARED_MODE))
   await attempt(() => mountGiven(all, "/run", USUAL_MODE))
   for (const type of SYSTEM_KINDS) await attempt(() => mounts.adopt(type))
   await attempt(() => mountGiven(all, SHARED_MEMORY, SHARED_MODE))

@@ -1,13 +1,27 @@
 /**
  * The one open file from which a program starts. Its name is followed once. Whatever is asked afterwards is asked of the
- * file that was opened, because by then the name, or a link on the way to it, may lead to another one.
+ * file that was opened, because by then the name, or a link on the way to it, may lead to another one. The same file can be
+ * compiled before anybody starts it.
  */
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
-import { type Files, newStat, type StoreStat as Stat, Time } from "../core.ts"
+import {
+  type Files,
+  FileType,
+  newStat,
+  OpenFlag,
+  ROOT_INO,
+  type StoreStat as Stat,
+  Time,
+} from "../core.ts"
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { nsAt } from "../../store/time.ts"
+import type { Held, MemoryBudget } from "./memory-budget.ts"
+import { type CompiledFile, compiledOf, type Program } from "./program.ts"
 
 /** Of a program's file at a time. Its pages have to be in memory together. */
 const READ_BYTES = 1 << 18
+/** No engine compiles a module that is longer: https://webassembly.github.io/spec/js-api/#limits */
+const MOST_BYTES = 1 << 30
 
 /**
  * Which file, and which contents of it. No two have the same, also when the contents were replaced under the same number and
@@ -15,6 +29,22 @@ const READ_BYTES = 1 << 18
  */
 export const keyOf = ({ volume, ino, times }: Stat): string =>
   `${volume}:${ino}:${nsAt(times, Time.CONTENTS)}`
+
+/** Whether a file that begins so is a program, and no script. */
+export function isWasm(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 8 &&
+    bytes[0] === 0 &&
+    bytes[1] === 0x61 &&
+    bytes[2] === 0x73 &&
+    bytes[3] === 0x6d
+  )
+}
+
+/** The bytes of a program for whoever compiles it. Nobody else has them, and they count until they are given back. */
+export interface Lent extends Held {
+  readonly bytes: Uint8Array<ArrayBuffer>
+}
 
 export class ProgramFile {
   /** Which contents it had when it was opened, or when they came. */
@@ -25,6 +55,7 @@ export class ProgramFile {
   readonly row: number
   private readonly size: number
   private bytes = new Uint8Array(0)
+  private held: Held | undefined
   /** So many of them are there. */
   private at = 0
 
@@ -33,6 +64,7 @@ export class ProgramFile {
     private readonly files: Files,
     readonly handle: number,
     stat: Stat,
+    private readonly budget: MemoryBudget,
   ) {
     this.key = keyOf(stat)
     this.isPending = stat.aux !== 0
@@ -42,9 +74,11 @@ export class ProgramFile {
 
   /**
    * All of its bytes, for a call of `waiter`. `BLOCK` while the disk brings them, and what is there already is kept. When
-   * somebody has written to the file since it was opened they may be parts of two programs, and so nobody gets them.
+   * somebody has written to the file since it was opened they may be parts of two programs, and so nobody gets them. Nor
+   * when they are still to come: whoever found the program has waited for that, so this is another one by now.
    */
   readAll(waiter: number): Uint8Array | number {
+    if (this.isPending) return -ETXTBSY
     const bytes = this.read(this.size, waiter)
     if (typeof bytes === "number") return bytes
     const now = newStat()
@@ -67,27 +101,126 @@ export class ProgramFile {
   }
   private hasRoom(length: number): boolean {
     if (this.bytes.length >= length) return true
-    const bytes = roomFor(length)
-    if (!bytes) return false
+    // A file can be as long as this and take no room anywhere, because nobody has written into it.
+    const held = length > MOST_BYTES ? undefined : this.budget.hold(length)
+    const bytes = held && roomFor(length)
+    if (!bytes) {
+      held?.back()
+      return false
+    }
     bytes.set(this.bytes.subarray(0, this.at))
+    this.held?.back()
     this.bytes = bytes
+    this.held = held
     return true
   }
-  /** Whoever compiles it has a copy. If they are needed again, they are read again. */
+  /** All that `readAll` has read, without a copy. If somebody needs the bytes again, they are read again. */
+  lend(): Lent {
+    const { bytes, held } = this
+    this.held = undefined
+    this.forget()
+    return { bytes, back: () => held?.back() }
+  }
+  /** Nobody needs them now. */
   forget(): void {
+    this.held?.back()
+    this.held = undefined
     this.bytes = new Uint8Array(0)
     this.at = 0
   }
   close(): void {
+    this.forget()
     this.files.close(this.handle)
   }
 }
-/** `undefined` when no array can be so long. A file can, as it needs no place where nobody has written. */
+/** `undefined` when the engine has no array that is so long. */
 function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
   try {
     return new Uint8Array(length)
   } catch (error) {
-    if (error instanceof RangeError) return undefined
+    if (isFailedAllocation(error)) return undefined
     throw error
   }
 }
+
+// A program that nobody has started yet
+
+/** What a Worker has to compile it. */
+export interface Compiler {
+  readonly files: Files
+  readonly budget: MemoryBudget
+  /** The program in the file with this key, also when nothing is known of it yet. */
+  readonly programIn: (key: string) => Program
+  /** Begins to compile it. Whoever waits for it and finds that this has failed tries again. */
+  readonly load: (program: Program, lent: Lent) => void
+}
+
+/**
+ * Compiles the program in a file, so that its first start need not wait for that. Answers nothing when there is none, or when it
+ * can't be compiled: whoever starts it tries again, and is told.
+ */
+export async function compileAhead(
+  compiler: Compiler,
+  path: string,
+): Promise<CompiledFile | undefined> {
+  const { files } = compiler
+  const handle = await files.patient(() => {
+    files.actFor(0, 0)
+    return files.open(ROOT_INO, path, OpenFlag.READ, 0)
+  })
+  if (handle < 0) return undefined
+  try {
+    return await compileOpen(compiler, handle)
+  } finally {
+    await files.patient(() => files.close(handle))
+  }
+}
+async function compileOpen(compiler: Compiler, handle: number): Promise<CompiledFile | undefined> {
+  const stat = statOf(compiler.files, handle)
+  // One of the image, or its contents are still to come.
+  if (stat.type !== FileType.FILE || stat.aux !== 0) return undefined
+  const key = keyOf(stat)
+  if (isNew(compiler.programIn(key))) await load(compiler, handle, key, stat.size)
+  const program = compiler.programIn(key)
+  await worked(program)
+  const { toRun } = program
+  return toRun.module ? { key, compiled: compiledOf(toRun) } : undefined
+}
+/** Begins to compile it, unless it is a script, somebody else has while it was read, or there is no memory for it. */
+async function load(compiler: Compiler, handle: number, key: string, size: number): Promise<void> {
+  const { files, budget } = compiler
+  const held = budget.hold(size)
+  if (!held) return
+  const bytes = await readOpen(files, handle, size).catch(() => undefined)
+  const program = compiler.programIn(key)
+  // When somebody has written to it meanwhile, these may be parts of two programs.
+  if (isNew(program) && bytes && isWasm(bytes) && keyOf(statOf(files, handle)) === key)
+    return compiler.load(program, { bytes, back: held.back })
+  held.back()
+}
+/** Undefined when not all of them can be read. */
+async function readOpen(
+  files: Files,
+  handle: number,
+  size: number,
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const bytes = new Uint8Array(size)
+  let at = 0
+  for (let n = 1; n > 0 && at < size; at += Math.max(0, n))
+    n = await files.patient(() => files.readAt(handle, bytes.subarray(at, at + READ_BYTES), at))
+  return at === size ? bytes : undefined
+}
+function statOf(files: Files, handle: number): Stat {
+  const stat = newStat()
+  files.fstat(handle, stat)
+  return stat
+}
+/** Nobody has compiled it, or is about to. */
+const isNew = ({ work, module, failure }: Program): boolean => !work && !module && !failure
+
+/** Resolves when nothing is under way for it any more. */
+export const worked = (program: Program): Promise<void> =>
+  new Promise((resolve) => {
+    const look = (): void => void (program.work ? setTimeout(look, 1) : resolve())
+    look()
+  })

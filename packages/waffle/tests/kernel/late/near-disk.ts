@@ -5,7 +5,6 @@
 import { execFileSync } from "node:child_process"
 import {
   closeSync,
-  fsyncSync,
   ftruncateSync,
   mkdtempSync,
   openSync,
@@ -56,9 +55,8 @@ export class RealFile implements DiskFile {
   write(from: Uint8Array, { at }: { at: number }): number {
     return writeSync(this.fd, from, 0, from.length, at)
   }
-  flush(): void {
-    fsyncSync(this.fd)
-  }
+  /** Nobody pulls the plug here, and whatever was written is read back in any case. To wait for a real disk takes most of a test. */
+  flush(): void {}
   truncate(size: number): void {
     ftruncateSync(this.fd, size)
   }
@@ -81,6 +79,7 @@ export class NearDisk {
   private left = 0
   private askedAt = 0
   private random = Number(process.env.SEED ?? 1)
+  private hasEnded = false
   /** How often it forgot everything that it could. */
   forgot = 0
   constructor(
@@ -102,7 +101,12 @@ export class NearDisk {
     const [least, most] = FORGETS_AFTER
     return least + ((this.random >> 8) % (most - least))
   }
+  /** It answers nobody any more. Without this it goes on beside all later tests of the process. */
+  end(): void {
+    this.hasEnded = true
+  }
   private readonly turn = (): void => {
+    if (this.hasEnded) return
     const isAsked =
       this.serve() || Atomics.load(this.w, Head.SYNC_WANT) !== Atomics.load(this.w, Head.SYNC_DONE)
     if (Atomics.load(this.w, Head.SYNC_WANT) !== Atomics.load(this.w, Head.SYNC_DONE))

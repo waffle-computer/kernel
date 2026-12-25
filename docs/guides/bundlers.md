@@ -63,7 +63,7 @@ const workers = {
 ```
 
 Add the process entries below if this runtime also runs commands. On
-[Node](../getting-started.md#run-on-node), use `nodeWorkers()`.
+[Node](node-host.md), leave out `workers`.
 
 ### Example with `Bun.build`
 
