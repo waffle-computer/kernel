@@ -84,6 +84,10 @@ export async function boot(
 export const bootReleased = async (more?: Options): Promise<SuspendHost> =>
   bootWith(await releasedPrograms(RELEASE), (id) => `${RELEASE}/${id}.wasm`, undefined, more)
 export async function releasedPrograms(folder = PROGRAMS): Promise<ProgramRow[]> {
+  if (!folder)
+    throw new Error(
+      "no folder of programs: `boot` needs LAB_PROGRAMS, `bootReleased` needs WAFFLE_TEST_PROGRAMS",
+    )
   return (
     JSON.parse(await readFile(`${folder}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
   ).programs
