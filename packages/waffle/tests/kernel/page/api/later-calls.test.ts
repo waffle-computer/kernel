@@ -8,8 +8,9 @@ import { readLife } from "../../../../kernel/page/api/life/options.ts"
 import { live } from "../../../../kernel/page/api/life/run.ts"
 import type { Page } from "../../../../kernel/page/api/page.ts"
 import type { ProgramLoadState, ProgramsOptions } from "../../../../kernel/page/types/programs.ts"
+import type { RuntimeOptions } from "../../../../runtime.ts"
 import { Errno } from "../../../../vfs/errno.ts"
-import { exited, NONE } from "../../core.ts"
+import { exited, newStat, NONE, ROOT_INO } from "../../core.ts"
 import { failureOf, one, until, WASM } from "./catalog/world.ts"
 import { machineOf } from "./life/machine.ts"
 
@@ -22,9 +23,13 @@ afterEach(async () => {
   for (const end of ends.splice(0)) await end().catch(() => {})
 })
 /** A page of its own, whose later code comes from `download`. */
-function begin(given: Download, programs: ProgramsOptions = {}, limitMs?: number) {
+function begin(
+  given: Download,
+  programs: ProgramsOptions = {},
+  { limitMs, filesystem }: { limitMs?: number; filesystem?: RuntimeOptions["filesystem"] } = {},
+) {
   const download = mock(given)
-  const { page, api } = live({ programs }, readLife({}), {
+  const { page, api } = live({ programs }, readLife({ filesystem }), {
     start: async () => machineOf(),
     view: undefined,
     onError: () => {},
@@ -137,8 +142,29 @@ test("a program whose registration couldn't load it says so, and leaves its path
   await page.installed
   expect(await files.listFiles("/bin")).toEqual(["/bin/tool"])
 })
-test("the end waits for no code that never comes, and calls that wait for it end", async () => {
-  const { page, files, catalog, end } = begin(() => new Promise(() => {}), {}, 200)
+test("what the page writes just before the end is written, also when the code for it comes later", async () => {
+  const { promise, resolve } = Promise.withResolvers<LaterCode>()
+  const { page, files, end } = begin(() => promise)
+  const { files: kernelFiles } = await page.started
+  const writing = Array.from({ length: 8 }, (_, at) => files.writeFile(`/tmp/${at}`, "last"))
+  const over = end()
+  await settled()
+  resolve(code)
+  await Promise.all(writing)
+  await over
+  const stat = newStat()
+  expect(writing.map((_, at) => kernelFiles.stat(ROOT_INO, `/tmp/${at}`, true, stat))).toEqual(
+    writing.map(() => 0),
+  )
+})
+test("the end doesn't wait for good for code that never comes, and calls that wait for it end", async () => {
+  const { page, files, catalog, end } = begin(
+    () => new Promise(() => {}),
+    {},
+    {
+      filesystem: { shutdownTimeoutMs: 50 },
+    },
+  )
   const reading = failureOf(files.readFile("/tmp/a"))
   const installing = failureOf(catalog.programs.onDemand(one("tool")))
   await page.started
@@ -147,7 +173,7 @@ test("the end waits for no code that never comes, and calls that wait for it end
   expect(await reading).toMatchObject({ errno: Errno.ECANCELED })
 })
 test("a server that never sends it ends the call, and says who has asked", async () => {
-  const { files } = begin(() => new Promise(() => {}), {}, 40)
+  const { files } = begin(() => new Promise(() => {}), {}, { limitMs: 40 })
   expect(await failureOf(files.readFile("/tmp/a"))).toMatchObject({
     name: "RuntimeFileError",
     url: new URL("../../../../kernel/page/api/later.ts", import.meta.url).href,

@@ -2,9 +2,7 @@
  * The plain file calls of the page, on the whole file tree. See `own/store.ts` for whom they act. This checks and copies what the
  * caller gives, which may change it right after the call, and `files/calls.ts` does the work.
  */
-import { memoizeLoad } from "../../../core/control/memoize-load.ts"
-import { unlessAborted } from "../own/aborts.ts"
-import { canceled } from "../own/last-calls.ts"
+import { ComingCalls } from "./files/coming.ts"
 import {
   checkLimit,
   checkMode,
@@ -40,16 +38,13 @@ export type FilesApi = Pick<
 const decoder = new TextDecoder()
 
 export function filesOf(page: Page): FilesApi {
-  const { ending, started, options, later } = page
+  const { ending, started, options, later, life } = page
   const state = new FilesState(page)
-  /** Aborted when no call gets files any more. */
-  const over = new AbortController()
-  // All calls wait for the same promise, so none overtakes one before it.
-  const calls = memoizeLoad(() => unlessAborted(later.files(), over.signal))
+  const calls = new ComingCalls(later.files)
   // Registered before any other hook, so it is the last: hooks may use files, and none is open when they are saved.
   ending.onDispose(async () => {
     const all = await started.catch(() => undefined)
-    over.abort(canceled())
+    await calls.end(life.plan.shutdownTimeoutMs)
     await all?.steps.end()
     state.end()
   })
@@ -62,7 +57,7 @@ export function filesOf(page: Page): FilesApi {
 
   const running = async (): Promise<FileCalls> => {
     ending.mustHaveFiles()
-    return calls()
+    return calls.get()
   }
   const readFile: FilesApi["readFile"] = async (path, asked = {}) => {
     checkLimit(asked)
