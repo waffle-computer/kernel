@@ -161,18 +161,22 @@ testReleased("other contents are another program", async () => {
 })
 testReleased("what somebody writes to while it is read is not taken for a program", async () => {
   const { host, compiled, told, run } = await worker()
-  await put(host, STRANGER)
   const scene = await sceneOf(host)
-  const written: number[] = []
-  const { read } = ProgramFiles.prototype
-  spyOn(ProgramFiles.prototype, "read").mockImplementation(function (this: ProgramFiles, ...given) {
-    const count = read.apply(this, given)
-    if (written.length === 0) written.push(writeOver(scene, PATH, STRANGER.subarray(0, 1)))
-    return count
-  })
-  await host.compileAhead(PATH)
-  expect(written).toEqual([1])
-  expect([compiled, told]).toEqual([[], []])
+  let refused = 0
+  let isRead = false
+  // Each time somebody writes one turn later, until all of it has been read before that.
+  for (let turns = 0; !isRead; turns++) {
+    await put(host, STRANGER)
+    const before = compiled.length
+    const ahead = host.compileAhead(PATH)
+    for (let turn = 0; turn < turns; turn++) await Promise.resolve()
+    isRead = compiled.length > before
+    expect(writeOver(scene, PATH, STRANGER.subarray(0, 1))).toBe(1)
+    await ahead
+    if (compiled.length === before) refused++
+    expect(told).toHaveLength(compiled.length)
+  }
+  expect(refused).toBeGreaterThan(0)
   expect((await run(PATH)).status).toBe(0)
 })
 testReleased("a script still runs after somebody wanted it compiled", async () => {
