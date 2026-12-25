@@ -3,9 +3,12 @@ import { LETTERS, type Run } from "../runs.ts"
 import { Key, type TerminalPlan, type Typed, type Writer } from "./plan.ts"
 
 export const MOST_WRITERS = 3
-/** In a `Run`: who types, and nobody. A byte of nobody is a run of its own, and `first` is the byte. */
-export const [TYPIST, NOBODYS] = [MOST_WRITERS, MOST_WRITERS + 1] as const
-export const [NEW_LINE, RETURN] = [0x0a, 0x0d] as const
+/** In a `Run`: who types. */
+const TYPIST = MOST_WRITERS
+/** In a `Run`: nobody. Each such byte is a run of its own, and `first` is the byte. */
+export const NOBODYS = MOST_WRITERS + 1
+export const NEW_LINE = 0x0a
+const RETURN = 0x0d
 
 /** A key that ends programs shows as `^C`, so no writer has these two. */
 const [FIRST_LETTER, LAST_LETTER, SIGNS] = [0x20, 0x7e, "^C"] as const
