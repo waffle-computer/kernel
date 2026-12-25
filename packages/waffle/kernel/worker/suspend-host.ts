@@ -265,7 +265,7 @@ export class SuspendHost extends Host {
       this.beginTurn(p, time)
       return 0
     }
-    if (p.threaded && this.kernel.mustHold(p.home)) return this.giveTurn(p)
+    if (p.threaded && this.kernel.mustHold(p.slot, p.home)) return this.giveTurn(p)
     if (time < this.turnEnd(p, time)) return 0
     return this.giveTurn(p)
   }

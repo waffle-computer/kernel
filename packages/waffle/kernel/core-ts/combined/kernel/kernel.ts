@@ -2176,9 +2176,10 @@ export class Kernel {
   private stoodStillLocked(home: number): void {
     standsStill(this, home)
   }
-  /** Whether the threads of this process may not go on. */
-  mustHold(home: number): boolean {
-    return this.proc(home, P.Still) !== 0
+  /** Whether this thread may not go on, because another one of its process holds them all. */
+  mustHold(slot: number, home: number): boolean {
+    const holder = this.proc(home, P.Still) - 1
+    return holder !== NONE && holder !== slot
   }
   /** Keeps all other threads of the process where they are. False when another one already does that. */
   holdThreads(caller: number): boolean {

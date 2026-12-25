@@ -578,7 +578,7 @@ export abstract class Host implements Lifecycle {
   protected tellStill(p: Task): void {
     const { kernel } = this
     const seen = kernel.parkedAt
-    if (kernel.mustHold(p.home)) kernel.tellHolder(p.slot)
+    if (kernel.mustHold(p.slot, p.home)) kernel.tellHolder(p.slot)
     kernel.stoodStill(p.home)
     kernel.parkedAt = seen
   }
@@ -590,7 +590,7 @@ export abstract class Host implements Lifecycle {
     const { kernel } = this
     kernel.setRunning(p.slot, true)
     kernel.blockUntil(p.slot)
-    const mayRun = !kernel.mustHold(p.home) && !kernel.isStopped(p.slot)
+    const mayRun = !kernel.mustHold(p.slot, p.home) && !kernel.isStopped(p.slot)
     if (mayRun || this.calls.gone(p)) return true
     this.standStill(p)
     return false

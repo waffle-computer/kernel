@@ -163,6 +163,9 @@ test("a thread that forks sleeps until the others stand still", async () => {
   other.tellHolder(thread)
   await isHeld
   expect(kernel.areHeld(p.slot)).toBe(true)
+  // Only the others stand still. It can wait for something else and go on.
+  expect(inside.mayRun(p)).toBe(true)
+  expect([p.slot, thread].map((slot) => kernel.mustHold(slot, p.home))).toEqual([false, true])
 })
 
 const four = [I32, I32, I32, I32]
