@@ -51,6 +51,7 @@ import {
   type World,
 } from "../world.ts"
 import type { Case } from "./case.ts"
+import { dropNotedEnds } from "../how-it-ends.ts"
 import { Program } from "./program.ts"
 
 export interface Version {
@@ -88,6 +89,7 @@ export function comparable(live: Tables, into?: Tables): Tables {
     if (words[row + P.Futex] !== Futex.Waiting)
       words[row + P.FutexAt] = words[row + P.FutexTurn] = 0
   }
+  dropNotedEnds(words, at.processes)
   for (let worker = 0; worker < MAX_WORKERS; worker++) {
     const row = WORKER_BASE + worker * W.WORDS
     words[row + W.Wake] = 0
