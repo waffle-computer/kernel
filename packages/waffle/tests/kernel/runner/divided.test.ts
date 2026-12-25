@@ -2,23 +2,30 @@
 import { expect, test } from "bun:test"
 import { divided, groupOf } from "./divided.ts"
 
-const SECONDS = { long: 60, middle: 40, short: 30, small: 20, tiny: 10 }
+/** Their order by name is another one than by time. */
+const SECONDS = { files: 20, streams: 60, boot: 10, network: 40, life: 30 }
+const divide = (groups: readonly string[], parts: number): Record<string, number> =>
+  Object.fromEntries(divided(groups, SECONDS, parts))
 
-test("the parts have about the same to do, and each group is in one of them", () => {
-  const partOf = divided(Object.keys(SECONDS), SECONDS, 3)
-  expect(Object.fromEntries(partOf)).toEqual({ long: 0, middle: 1, short: 2, small: 2, tiny: 1 })
+test("the longest group goes first, and each to the part that has the least to do", () => {
+  expect(divide(Object.keys(SECONDS), 3)).toEqual({
+    streams: 0,
+    network: 1,
+    life: 2,
+    files: 2,
+    boot: 1,
+  })
 })
 
 test("every part comes to the same result, in whatever order the groups are", () => {
-  const groups = Object.keys(SECONDS).concat("one that is new", "another")
-  const wanted = divided(groups, SECONDS, 3)
-  const other = divided(groups.toReversed().concat(groups), SECONDS, 3)
-  expect(new Map(Array.from(other).toSorted())).toEqual(new Map(Array.from(wanted).toSorted()))
+  // Nobody knows how long these take, so they count the same.
+  expect(divide(["one", "other"], 2)).toEqual({ one: 0, other: 1 })
+  expect(divide(["other", "one", "other"], 2)).toEqual({ one: 0, other: 1 })
 })
 
 test("a group without a time runs too, and counts as an average one", () => {
-  const partOf = divided(["long", "new", "tiny"], SECONDS, 2)
-  expect(Object.fromEntries(partOf)).toEqual({ long: 0, new: 1, tiny: 1 })
+  // That is 32 seconds, more than `life`.
+  expect(divide(["life", "files", "new"], 2)).toEqual({ new: 0, life: 1, files: 1 })
 })
 
 test("the group of a case ends at the first colon", () => {
