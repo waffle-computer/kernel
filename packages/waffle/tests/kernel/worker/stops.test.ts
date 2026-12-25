@@ -15,12 +15,14 @@ import {
   stoppedBy,
 } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
-import { sceneOf } from "../scene.ts"
+import { chooseForFile, sceneOf } from "../scene.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
 import { SECOND, scene, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
+
+await chooseForFile()
 
 const PROGRAM = 3
 const SOME_PAGES = 10

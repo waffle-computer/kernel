@@ -11,6 +11,7 @@ import {
   ringAlarm,
   setAlarm,
 } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
 import {
   ORDERS,
   PROGRAM,
@@ -25,6 +26,8 @@ import {
   runs,
   scene,
 } from "./exec-scene.ts"
+
+await chooseForFile()
 
 const { ALRM } = Signal
 const [LONG_MS, SOON_MS] = [60_000, 0.01] as const

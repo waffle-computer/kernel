@@ -2,10 +2,10 @@
  * Another Worker in the system of a host, in the same thread, with one process of root. With it a test makes the files for the
  * programs that the host runs, and looks at what they leave. It does that with calls of a program, as they do it themselves.
  */
-import { afterAll } from "bun:test"
+import { afterAll, test } from "bun:test"
 import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { Access, HandleField, Head, type Kernel, P, Task } from "./core.ts"
-import { type Core, coreNamed } from "./core/builds.ts"
+import { Core, coreNamed } from "./core/builds.ts"
 import { coreFile } from "./core/files.ts"
 import { chooseCore, memories } from "./core/version.ts"
 import { AT_CWD, newWorker, type World } from "./world.ts"
@@ -31,6 +31,9 @@ export async function chooseForFile(): Promise<Core> {
   })
   return core
 }
+
+/** For a test that does something at each step of a Worker. Of the two builds in Rust only the one for tests has steps. */
+export const testSteps = test.skipIf(coreNamed(process.env.LAB_CORE) === Core.RUST)
 
 /** The same one each time. */
 export function sceneOf(host: Hosted): Promise<World> {
