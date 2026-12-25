@@ -100,9 +100,9 @@ await mounts.unmount(cache.id)
   root. Without a saved root it is 8 MiB for now, whatever a larger budget says. A budget below 8 MiB counts for each mount
   by itself.
 - **How many files.** Beside a saved root, all mounts in memory together may have 2,048 files, folders and links, and 4,096
-  names. About 50 of both are the devices in `/dev`. A name of more than 28 bytes counts as two to six, and what a symbolic link says counts too, one for each 56 bytes
-  begun. Past either limit a program gets `ENOSPC`, and the saved files keep their room. Deleting files makes room again.
-  `statfs` tells how many still fit.
+  names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
+  says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
+  their room. Deleting files makes room again. `statfs` tells how many still fit.
 - **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs`, `zoneinfofs` and `host`
   fail with `ENOTSUP`.
 
