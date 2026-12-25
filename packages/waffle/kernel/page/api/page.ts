@@ -4,6 +4,7 @@ import type { FileWatches, Kernel } from "../../core.ts"
 import type { Desk, Gone } from "../../graphics/messages.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
+import type { MakeWorker } from "../first-workers.ts"
 import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
 import type { LastCalls } from "../own/last-calls.ts"
@@ -31,6 +32,15 @@ export interface Machine {
   readonly serveGraphics: (desk: Desk) => void
   /** Tells a Worker that nobody uses a connection any more. */
   readonly dropGraphics: (worker: number, gone: Gone) => void
+  /** Compiles the program at `path` before anybody starts it. Never rejects. */
+  readonly compileAhead: (path: string) => Promise<void>
+  /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
+  readonly placeCopies: (program: number, addresses: readonly string[]) => void
+  /** Why a program can't run here, or not with these addresses. It is here because only a page that runs programs loads the code for that. */
+  readonly packedProblem: (
+    program: Uint8Array,
+    addresses: readonly string[] | undefined,
+  ) => string | undefined
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }
@@ -45,6 +55,8 @@ export interface Life extends Stages {
   readonly ending: AbortSignal
   /** Aborted when nobody waits for the start any more. It then ends what it has begun, and rejects with the reason. */
   readonly signal: AbortSignal
+  /** Gives those that have begun already. Without it, each one begins when it is wanted. */
+  readonly makeWorker?: MakeWorker
 }
 /** `onError` hears of what no call can answer with. `supplies` knows the contents of files that come later. */
 export type StartMachine = (

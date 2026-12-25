@@ -1,13 +1,16 @@
 /** What the page can ask for, as a product asks for it. The cases stand in `../page/api/GROUP/cases.ts`. */
 import { join } from "node:path"
 import type { PageCases } from "../page/api/browser.ts"
+import { divided, groupOf } from "../runner/divided.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
 import { kernelGuests } from "../runner/kernel-guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
-import { When } from "../runner/names.ts"
+import { Kernel, When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
+import { planned } from "../runner/plan.ts"
+import { ran } from "../runner/ran.ts"
 import { Site } from "../runner/sites.ts"
-import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
+import { MINUTE_MS, ONLY_NEW, PAGES, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
@@ -28,7 +31,14 @@ const BROUGHT: readonly Guest[] = [
 ].map((guest) => ({ ...guest, isApart: true }))
 /** What the groups' cases run beside the system's programs, in a page as in Node and Bun. */
 export const OF_CASES: readonly Guest[] = [
+  "../../../fixtures/libc-dns.c",
+  "../../../fixtures/libc-egress.c",
+  "../../../fixtures/libc-egress-spawner.c",
+  "../../../fixtures/libc-udp-egress.c",
   "../../../fixtures/pid1-boot-guest.c",
+  "../../../page/network/outside-datagrams.c",
+  "../../../page/network/saves.c",
+  "../../../page/network/ways.c",
   "../../guests/memory/many-files.c",
   "boot/first.c",
   "commands/tree.c",
@@ -67,6 +77,28 @@ const WITH_RUN = [
 ].map((name) => `linux/${name}`)
 export const olderPrograms = async (): Promise<MainProgram[]> =>
   (await mainPrograms()).filter(({ name }) => WITH_RUN.includes(name))
+/** So many pages, side by side where there is room for them. */
+const PARTS = shares(3)
+/** How long each group takes in the browsers, on average. A number that is wrong only makes one part longer than the others. */
+const SECONDS: Readonly<Record<string, number>> = {
+  life: 114,
+  windows: 42,
+  "page files": 35,
+  terminals: 29,
+  "start and end": 29,
+  programs: 28,
+  catalog: 27,
+  commands: 21,
+  streams: 20,
+  boot: 18,
+  mounts: 16,
+  network: 14,
+  files: 13,
+  run: 13,
+  rooted: 8,
+  images: 7,
+  observe: 4,
+}
 /** The page's name for `PageCases`. */
 const READY = "pageCases"
 const HANG_MS = 60_000
@@ -80,15 +112,29 @@ async function pageCalls(run: TestRun): Promise<void> {
     () => (globalThis as unknown as InPage).pageCases.names(),
     undefined,
   )
-  const inPage = names.map((name) => ({ name, work: () => tab.evaluate(runInPage, name) }))
+  const inPage = names.map(([name, known]) => ({
+    name,
+    known,
+    work: () => tab.evaluate(runInPage, name),
+  }))
   const programs = (await olderPrograms()).map((program) => ({
     name: `run: ${program.name}`,
+    known: undefined,
     work: () => check(tab, program),
   }))
-  for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs)))) {
+  const all = inPage.concat(programs)
+  const partOf = divided(
+    all.map(({ name }) => groupOf(name)),
+    SECONDS,
+    PARTS.length,
+  )
+  const part = PARTS.indexOf(run.plan.part)
+  const mine = all.filter(({ name }) => partOf.get(groupOf(name)) === part)
+  for (const { name, work, known } of run.choose(mine)) {
     await run.test(name, work, {
       limitMs: HANG_MS,
-      describe: () => tab.evaluate(describeInPage, undefined),
+      known,
+      describe: () => tab.describe(describeInPage),
       recover: () => startAnew(tab),
     })
     // One that failed can leave a runtime behind, and then no other case could have one. A page that has crashed answers nothing.
@@ -124,11 +170,17 @@ const suite: Suite = {
   about: "The page's own calls: commands, files, terminals and the like",
   engines: PAGES,
   kernels: ONLY_NEW,
-  parts: shares(3),
+  parts: PARTS,
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
   guests: async () => GUESTS.concat((await olderPrograms()).map(({ guest }) => guest)),
+  build: (folder) =>
+    ran([
+      process.execPath,
+      join(import.meta.dir, "../runner/shell-package.ts"),
+      planned.programs(folder, Kernel.New),
+    ]),
   run: pageCalls,
 }
 export default suite

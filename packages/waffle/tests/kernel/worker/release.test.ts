@@ -89,9 +89,10 @@ testReleased(
     let asked = 0
     const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
     const host = await bootReleased({
-      companion: async (source) => {
+      companion: async ({ bytes }) => {
         if (++asked === 1) throw new Error("not found")
-        return WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes))
+        const copies = companionOf(bytes(), (from) => synthesize(from).bytes)
+        return { module: await WebAssembly.compile(copies), hasAll: true }
       },
     })
     const bash = (script: string) =>

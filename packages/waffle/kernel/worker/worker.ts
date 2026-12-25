@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
-import { admission } from "./admission-office.ts"
+import { admission } from "./admission/office.ts"
 import {
   auditFiles,
   type Files,
@@ -18,8 +18,8 @@ import { page } from "../graphics/questions.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
 import { compile } from "./compile.ts"
-import { takeForkTool } from "./fork-tool.ts"
-import type { Compiled } from "./program.ts"
+import { takeForkFile } from "./fork-files.ts"
+import type { Compiled, CompiledFile } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { SystemImage } from "../late/system-image.ts"
 
@@ -39,10 +39,11 @@ const post = (message: FromWorker): void => postMessage(message)
 
 /** Programs that other Workers compiled while this one was starting. */
 const early: Compiled[] = []
+const earlyFiles: CompiledFile[] = []
 const earlyMemories: KnownMemory[] = []
 /** False when this Worker must not touch the tables. */
 async function start(setup: WorkerSetup): Promise<boolean> {
-  const { image, options, known, memories } = setup
+  const { image, options, known, knownFiles, memories } = setup
   const joined = await join(setup)
   if (joined === Refusal.OtherLocks) post({ otherLocks: true })
   if (typeof joined === "string") return false
@@ -52,15 +53,18 @@ async function start(setup: WorkerSetup): Promise<boolean> {
     ...own,
     companion,
     share: (compiled) => post({ compiled }),
+    shareFile: (compiledFile) => post({ compiledFile }),
     want: (asked) => post({ asked }),
     shareMemory: (shared) => post({ shared }),
     diagnostic: (text) => {
       diagnostics += text
       console.error(text)
     },
+    complain: (problem) => post({ problem }),
   }
   host = new SuspendHost(kernel, files, new SystemImage(image), all)
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
+  for (const file of knownFiles.concat(earlyFiles.splice(0))) host.learnFile(file)
   for (const shared of memories.concat(earlyMemories.splice(0))) host.learnMemory(shared)
   return true
 }
@@ -106,6 +110,7 @@ export const ops = {
   mount: (path: string, options?: MountOptions) =>
     files.patient(() => new Volumes(files).mount(path, options)),
   unmount: (path: string) => files.patient(() => new Volumes(files).unmount(path)),
+  compileAhead: (path: string) => host.compileAhead(path),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),
@@ -134,10 +139,12 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
     return
   }
   if ("id" in data) return serve(data.id, data.op, data.args)
-  if ("forkTool" in data) return takeForkTool(data)
   if ("graphics" in data) return page.hear(data)
+  if ("forkFile" in data) return takeForkFile(data)
   if ("shared" in data)
     return void (host ? host.learnMemory(data.shared) : earlyMemories.push(data.shared))
+  if ("compiledFile" in data)
+    return void (host ? host.learnFile(data.compiledFile) : earlyFiles.push(data.compiledFile))
   if (host) host.learn(data.compiled)
   else early.push(data.compiled)
 }

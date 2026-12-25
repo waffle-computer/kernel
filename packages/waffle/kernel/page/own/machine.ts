@@ -4,6 +4,7 @@ import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
 import { kernelLayout, MEMORY_SHARE, PAGE } from "../../core.ts"
 import { SystemImage } from "../../late/system-image.ts"
+import { packedProblem } from "../../worker/packed.ts"
 import type { LifePlan } from "../api/life/options.ts"
 import type { Life, Machine, StartMachine } from "../api/page.ts"
 import type { Patience } from "../disk-messages.ts"
@@ -46,6 +47,9 @@ export async function startSystem(
     bring: (...file) => system.pending.bringContents(...file),
     serveGraphics: (desk) => void (system.desk = desk),
     dropGraphics: (worker, gone) => system.dropGraphics(worker, gone),
+    compileAhead: (path) => system.compileAhead(path),
+    placeCopies: (...given) => system.forkFiles.place(...given),
+    packedProblem,
     // Whoever has lost the volume was told of it, and has nothing left to save.
     stop: async () => (await system.stop()) || system.loss !== undefined,
   }
@@ -53,7 +57,7 @@ export async function startSystem(
 async function boot(
   given: Surroundings & Pick<SystemOptions, "supplier">,
   onError: (error: unknown) => void,
-  { plan, ownership, tellStage, memory, signal, lastCalls }: Life,
+  { plan, ownership, tellStage, memory, signal, lastCalls, makeWorker }: Life,
 ): Promise<System> {
   try {
     return await System.boot({
@@ -65,6 +69,7 @@ async function boot(
       lastCalls,
       tellStage,
       signal,
+      makeWorker,
       counted: memory,
       onLost: (loss) => ownership.lose(loss),
       onError,

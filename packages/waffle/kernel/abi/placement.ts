@@ -398,7 +398,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     if (spec.holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
     const result = spec.call(a, b, c, d, e)
     if (result === GONE) throw LEAVE
-    if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
+    if (result !== BLOCK && !isDue(calls, seat, spec, a) && !calls.spent(seat.proc)) return result
     return finish(seat, spec, result, a, b, c, d, e)
   }
   async function again(seat: Seat<P>, waits: SeldomWaits): Promise<number> {
