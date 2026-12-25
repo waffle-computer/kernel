@@ -64,6 +64,13 @@ async function locks(): Promise<(string | undefined)[]> {
   const { held = [], pending = [] } = await navigator.locks.query()
   return held.concat(pending).map(({ name }) => name)
 }
+/** The volumes of the cases before would take all that a browser gives this site, which can be less than a gigabyte. */
+async function deleteVolumes(): Promise<void> {
+  const root = await navigator.storage.getDirectory()
+  const names = await Array.fromAsync((root as unknown as { keys(): AsyncIterable<string> }).keys())
+  // A file that something still has open stays until the next case.
+  await Promise.allSettled(names.map((name) => root.removeEntry(name, { recursive: true })))
+}
 
 const pageCases = {
   names: (): string[] => Array.from(all.keys()),
@@ -73,6 +80,7 @@ const pageCases = {
     const own = (place = new Place())
     const answer = await got(own).then((answer) => JSON.stringify(answer), String)
     const left = await endOf(own)
+    await deleteVolumes()
     const wanted = JSON.stringify(right)
     return answer === wanted ? left : `got ${answer}, not ${wanted}`
   },

@@ -487,9 +487,9 @@ export class SharedDisk {
   }
 
   private readonly freeing: BlockChanges = {
-    placed: (_: number, count: number) => void (this.space.files += count),
+    placed: (_: number, count: number) => this.space.countFiles(count),
     freed: (block: number) => {
-      this.space.files--
+      this.space.countFiles(-1)
       this.freed.push(block)
     },
   }
