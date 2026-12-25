@@ -4,12 +4,12 @@
 export interface Sim {
   /** Before a store, an atomic access or a fence, and before a plain load in the build `loads`. */
   pause(site: number, address: number): void
-  /** Before a bulk copy. To stop in the middle of it, do a part here and throw. */
+  /** Instead of the instruction, as the next three. To stop in the middle of it, do a part and throw. */
   copy(site: number, to: number, from: number, bytes: number): void
   fill(site: number, to: number, value: number, bytes: number): void
-  /** Instead of the instruction. How many were woken. A count below 0 is all of them. */
+  /** How many were woken. A count below 0 is all of them. */
   notify(site: number, address: number, count: number): number
-  /** Instead of the instruction. 0 woken, 1 not as expected, 2 timed out. Below 0 there is no time limit. */
+  /** 0 woken, 1 not as expected, 2 timed out. Below 0 there is no time limit. */
   wait(site: number, address: number, expected: number, nanoseconds: bigint): number
   wait64(site: number, address: number, expected: bigint, nanoseconds: bigint): number
 }
@@ -22,17 +22,30 @@ export interface Site {
   readonly op: string
 }
 
+/** What `memory.copy` does. It isn't `set`, because a test replaces that to count the copies that JavaScript makes for a call. */
+export function move(bytes: Uint8Array, to: number, from: number, length: number): void {
+  if (Math.min(to, from) < 0 || Math.max(to, from) + length > bytes.length)
+    throw new RangeError("a copy goes past the end of the memory")
+  bytes.copyWithin(to, from, from + length)
+}
 /** The module as it is, with `before` at every pause. */
 export function transparent(memory: WebAssembly.Memory, before: () => void): Sim {
-  const words = new Int32Array(memory.buffer)
+  const { buffer } = memory
+  const [words, all] = [new Int32Array(buffer), new Uint8Array(buffer)]
   // The core never waits: what would have to wait goes through TypeScript.
   const never = (): never => {
     throw new Error("the core waits")
   }
   return {
     pause: before,
-    copy: before,
-    fill: before,
+    copy(_site, to, from, bytes) {
+      before()
+      move(all, to, from, bytes)
+    },
+    fill(_site, to, value, bytes) {
+      before()
+      new Uint8Array(buffer, to, bytes).fill(value)
+    },
     notify(_site, address, count) {
       before()
       return Atomics.notify(words, address >> 2, count < 0 ? undefined : count)

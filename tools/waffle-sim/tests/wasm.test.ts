@@ -6,7 +6,16 @@ import { End } from "../threads/control.ts"
 import { openLab } from "../threads/runner.ts"
 import type { ThreadSuite } from "../threads/suite.ts"
 import { stepped } from "./programs/stepped-module.ts"
-import { ANSWER, CHANGED, Scene, STORED, type SteppedPlan, TIMES } from "./programs/stepped.ts"
+import {
+  ANSWER,
+  CHANGED,
+  HALF_A_COPY,
+  HALF_A_FILL,
+  Scene,
+  STORED,
+  type SteppedPlan,
+  TIMES,
+} from "./programs/stepped.ts"
 
 const suite: ThreadSuite<SteppedPlan> = {
   name: "stepped",
@@ -83,6 +92,20 @@ test("a module that waits by itself ends the run", () => {
     end: End.THREW,
     message: "Error: a module waits by itself, which the simulator doesn't know",
   })
+})
+
+test("others may find a fill or a copy of a module half done", () => {
+  const kinds = Array.from({ length: 100 }, (_, seed) => play(Scene.HALVES, BigInt(seed)).kinds)
+  expect(kinds.flat()).toContain(HALF_A_FILL)
+  expect(kinds.flat()).toContain(HALF_A_COPY)
+})
+
+test("a copy of a module may overlap with what it copies", () => {
+  for (const seed of seeds) expect(play(Scene.OVERLAP, seed).kinds).toEqual([0, 0])
+})
+
+test("a copy of a module that goes past the memory is an error", () => {
+  expect(play(Scene.OUTSIDE)).toMatchObject({ end: End.THREW })
 })
 
 test("an actor that is ended in a module changes nothing after that, and has filled all or nothing", () => {

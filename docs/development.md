@@ -204,13 +204,14 @@ bun run sim:long --only in-rust --jobs 4    # many more seeds, and all lists
 ```
 
 `crates/kernel/pauses` puts a call before each access in the finished module, and `threads/wasm.ts` in the
-simulator makes a step of it. The planted faults are in `tests/sim/rust/`, in `planted.ts` and the files that
-it imports. One build has all of them, and is told with its start which one counts.
+simulator makes a step of it. For `memory.copy` and `memory.fill` the call comes instead of the instruction,
+and makes the copy in two halves, so that others may find it half done. The planted faults are in
+`tests/sim/rust/`, in `planted.ts` and the files that it imports. One build has all of them, and is told with
+its start which one counts.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
-- Nobody comes in between in the middle of `memory.copy` or `memory.fill`, and whoever ends there has done
-  all of it or nothing.
+- A copy or a fill has one place where others come in between, however long it is.
 - In the suites of the lock the only change of a Worker is one of two words, made by a function that is there
   for tests. Besides that the page tells Workers to stop, clears away what they leave, and gives up the system.
 - Of all that programs can ask for, the other two suites have only `read` and `write` at a pipe, file locks,

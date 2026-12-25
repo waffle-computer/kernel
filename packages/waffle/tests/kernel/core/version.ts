@@ -17,7 +17,7 @@ import {
 import { answering, SteppedFiles } from "../world.ts"
 import { buildOf, Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
-import { type Sim, transparent } from "./sim.ts"
+import { move, type Sim, transparent } from "./sim.ts"
 
 /** The imports that a program would have, by the names of the contract. */
 const IMPORTS = {
@@ -110,23 +110,28 @@ function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => vo
     if (address >> 2 === lock && words[lock] === 0 && files instanceof SteppedFiles)
       files.beforeLock()
   }
-  /** A Worker may also end when a part of the bytes is there. The module then moves all of them, those too. */
   const bytes = new Uint8Array(tables.buffer)
+  /** A Worker may also end when a part of the bytes is there. */
   const copy = (site: number, to: number, from: number, length: number): void => {
     look?.(site, to)
     step()
     const half = length >>> 1
-    // Where the two places overlap, the module would find bytes that have moved already.
-    const before = Math.abs(to - from) < length ? bytes.slice(to, to + half) : undefined
-    bytes.copyWithin(to, from, from + half)
+    const first = (): void => move(bytes, to, from, half)
+    const second = (): void => move(bytes, to + half, from + half, length - half)
+    // Where the two places overlap, the other order would move bytes of the later half before their time.
+    const [one, other] = to > from ? [second, first] : [first, second]
+    one()
     step()
-    if (before) bytes.set(before, to)
+    other()
   }
   const fill = (site: number, to: number, value: number, length: number): void => {
     look?.(site, to)
     step()
-    bytes.fill(value, to, to + (length >>> 1))
+    const half = length >>> 1
+    const target = new Uint8Array(tables.buffer, to, length)
+    target.fill(value, 0, half)
     step()
+    target.fill(value, half)
   }
   return { ...transparent(tables, step), pause, copy, fill }
 }

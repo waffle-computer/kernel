@@ -10,6 +10,9 @@ export const Scene = {
   WAKE: "wake",
   WAIT: "wait",
   TERMINATE: "terminate",
+  HALVES: "halves",
+  OVERLAP: "overlap",
+  OUTSIDE: "outside",
   CUT_OFF: "cut off",
 } as const
 export type Scene = (typeof Scene)[keyof typeof Scene]
@@ -28,8 +31,13 @@ const [WORD, SIZE] = [4, 64] as const
 const QUIET = SIZE - 1
 /** Only this word and the next ones are watched. */
 const [WATCHED, END_OF_WATCHED] = [8, 16] as const
-/** Of a copy or a fill. All of it is there, or nothing. */
+/** Of a copy or a fill. */
 const [LONG, LONG_WORDS] = [16, 32] as const
+/** A shorter fill has these words, and a copy of them comes behind it. */
+const [FILLED, COPIED, SHORT_WORDS] = [LONG, LONG + 8, 8] as const
+const PAGE_BYTES = 65_536
+/** What whoever looks on finds half done. */
+export const [HALF_A_FILL, HALF_A_COPY] = [1, 2] as const
 const LONG_MS = 1000
 
 type Play = (
@@ -90,6 +98,26 @@ const first: Readonly<Record<Scene, Play>> = {
     const isSame = long.every((word, i) => word === words[LONG + i])
     note(Number(isSame), new Set(long).size)
   },
+  [Scene.HALVES](_context, code) {
+    const bytes = SHORT_WORDS * WORD
+    code.fill(FILLED * WORD, 1, bytes)
+    code.copy(COPIED * WORD, FILLED * WORD, bytes)
+  },
+  /** One word up, and the same down again. Each notes how many words are wrong. */
+  [Scene.OVERLAP]({ note }, code, words) {
+    const last = LONG_WORDS - 1
+    const wrong = (right: (i: number) => number): number =>
+      Array.from({ length: LONG_WORDS }, (_, i) => i).filter((i) => words[LONG + i] !== right(i))
+        .length
+    for (let i = 0; i < LONG_WORDS; i++) words[LONG + i] = i
+    code.copy((LONG + 1) * WORD, LONG * WORD, last * WORD)
+    note(wrong((i) => Math.max(i - 1, 0)))
+    code.copy(LONG * WORD, (LONG + 1) * WORD, last * WORD)
+    note(wrong((i) => Math.min(i, last - 1)))
+  },
+  [Scene.OUTSIDE](_context, code) {
+    code.copy(0, WORD, PAGE_BYTES)
+  },
   [Scene.CUT_OFF]({ note, cutOff, wasCutOff }, code, words) {
     // Before the store of its second addition.
     cutOff(3)
@@ -110,6 +138,13 @@ const second: Readonly<Partial<Record<Scene, Play>>> = {
   },
   [Scene.WAKE]({ note }, _code, words) {
     note(Atomics.wait(words, 0, 0, LONG_MS) === "timed-out" ? 0 : 2)
+  },
+  /** The first word is there before the last one only if somebody looks in the middle. */
+  [Scene.HALVES]({ note }, _code, words) {
+    for (let i = 0; i < TIMES; i++) {
+      if (words[FILLED]! !== 0 && words[FILLED + SHORT_WORDS - 1]! === 0) note(HALF_A_FILL)
+      if (words[COPIED]! !== 0 && words[COPIED + SHORT_WORDS - 1]! === 0) note(HALF_A_COPY)
+    }
   },
   [Scene.TERMINATE](_context, code) {
     for (let value = 1; ; value++) code.fill(LONG * WORD, value & 0x7f, LONG_WORDS * WORD)

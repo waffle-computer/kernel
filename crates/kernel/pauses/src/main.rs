@@ -5,10 +5,10 @@
 //!
 //! What the new module imports, all from `sim`. An address is where the access is about to happen.
 //! - `pause(site, address)` before a store, an atomic access and a fence, and with `loads` before a plain load.
-//! - `copy(site, to, from, bytes)` and `fill(site, to, value, bytes)` before those two. One that ends the Worker in the middle
-//!   does a part of the work itself and then throws.
+//! - `copy(site, to, from, bytes)` and `fill(site, to, value, bytes)` *instead of* the instructions, so that others can go on, or
+//!   the Worker can end, when a part of the bytes is there.
 //! - `notify(site, address, count) -> woken` and `wait(site, address, expected, nanoseconds) -> result` *instead of* the
-//!   instructions, because the simulator keeps its own list of who sleeps. `wait64` has an `i64` for `expected`.
+//!   instructions too, because the simulator keeps its own list of who sleeps. `wait64` has an `i64` for `expected`.
 mod lines;
 use lines::{DEBUG, Lines, Place, Sections};
 use std::{collections::HashMap, env, error::Error, fs};
@@ -153,7 +153,7 @@ impl Pauses {
         }
         let Some(at) = access.at else {
             self.ask_bulk(f, spare, access, site);
-            return true;
+            return access.instead.is_none();
         };
         f.instruction(&Instruction::LocalSet(spare.address()));
         if access.instead.is_none() {
@@ -196,9 +196,6 @@ impl Pauses {
             f.instruction(&Instruction::LocalGet(local));
         }
         f.instruction(&self.call(bulk));
-        for local in operands {
-            f.instruction(&Instruction::LocalGet(local));
-        }
     }
 }
 /// Nothing in the core may catch what the simulator throws.

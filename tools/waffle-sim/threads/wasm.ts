@@ -1,10 +1,8 @@
 /**
  * Steps for code in WebAssembly. Its module was changed after it was built: before each access to shared memory it calls one of
- * the functions here, and for waits and wakes it calls them instead. `crates/kernel/pauses` makes such modules.
- *
- * What it can't do: nobody else runs in the middle of `memory.copy` or `memory.fill`, and an actor that ends there has done all of
- * it or nothing.
+ * the functions here, and for copies, waits and wakes it calls them instead. `crates/kernel/pauses` makes such modules.
  */
+import { copyMany, type Part } from "./bulk.ts"
 import { C } from "./control.ts"
 import { Op, type Realm } from "./realm.ts"
 
@@ -38,12 +36,12 @@ const TYPE_BYTES: Readonly<Record<string, number>> = { I32: 4, F32: 4, I64: 8, F
 function opOf({ kind, op }: Site): number {
   if (kind === "load") return Op.READ
   if (kind === "store") return Op.WRITE
-  if (kind === "bulk") return Op.WRITE_MANY
   if (op === "AtomicFence") return FENCE
   if (op.includes("AtomicLoad")) return Op.LOAD
   if (op.includes("AtomicStore")) return Op.STORE
   if (op.includes("AtomicRmw")) return Op.CHANGE
   // These don't come to `pause`.
+  if (kind === "bulk") return Op.WRITE_MANY
   if (op.includes("AtomicNotify")) return Op.NOTIFY
   if (op.includes("AtomicWait")) return Op.WAIT
   throw new Error(`the simulator doesn't know the instruction ${op}`)
@@ -62,6 +60,7 @@ export const accessesOf = (sites: readonly Site[]): Uint16Array => Uint16Array.f
 /** An access of 16 bytes that isn't aligned touches so many words. */
 const MOST_WORDS = 5
 const isAtomic = (op: number): boolean => op === Op.LOAD || op === Op.STORE || op === Op.CHANGE
+const WORD_BYTES = 4
 const wordAt = (address: number): number => address >>> 2
 
 /** What an access left is only seen after it, so whatever comes next asks for that first. */
@@ -70,8 +69,7 @@ class Steps {
   private at = 0
   private count = 0
   /** What the words said before. */
-  private old: Int32Array = new Int32Array(0)
-  private readonly few = new Int32Array(MOST_WORDS)
+  private readonly old = new Int32Array(MOST_WORDS)
   constructor(
     private readonly realm: Realm,
     /** The number of the memory, from 1. */
@@ -81,14 +79,13 @@ class Steps {
   ) {}
   /** The words from byte `from` up to byte `to` are about to be touched. */
   private expect(op: Op, from: number, to: number): void {
-    const { few, words, realm } = this
+    const { old, words, realm } = this
     const at = wordAt(from)
     const count = Math.max(wordAt(to - 1) - at + 1, 1)
     this.op = op
     this.at = at
     this.count = count
-    this.old = count > few.length ? words.slice(at, at + count) : few
-    if (count <= few.length) for (let i = 0; i < count; i++) few[i] = words[at + i]!
+    for (let i = 0; i < count; i++) old[i] = words[at + i]!
     realm.baton.pending = this.settle
   }
   private readonly settle = (): void => {
@@ -101,10 +98,9 @@ class Steps {
     realm.saw(op, id, at, this.valueSeen())
     if (op === Op.LOAD) realm.loaded(id, at, words[at]!)
   }
-  /** As `views.ts` has it: the old value for a swap, and for many words how many they are. */
+  /** As `views.ts` has it: the old value for a swap. */
   private valueSeen(): number {
-    const { op, count, old, words, at } = this
-    if (op === Op.WRITE_MANY || op === Op.READ_MANY) return count
+    const { op, old, words, at } = this
     return op === Op.CHANGE ? old[0]! : words[at]!
   }
   readonly pause = (site: number, address: number): void => {
@@ -118,23 +114,47 @@ class Steps {
     else realm.baton.step(C.PLAIN_ODDS)
     this.expect(op, from, from + (access >>> OP_BITS))
   }
-  /** One step, whatever it is long. */
+  /** The bytes at an address. One that is not in the memory is an error, as it is for the instruction. */
+  private bytesAt(address: number, count: number): Uint8Array {
+    return new Uint8Array(this.words.buffer, address >>> 0, count >>> 0)
+  }
+  /** The same change of these bytes, but the watch hears of each word that it changes, as it does after a store. */
+  private told(target: Uint8Array, part: Part): Part {
+    const { realm, id, words } = this
+    const first = target.byteOffset
+    if (!realm.watch?.stored || realm.isQuiet(id, wordAt(first))) return part
+    return (from, to) => {
+      const at = wordAt(first + from)
+      const old = words.slice(at, wordAt(first + to - 1) + 1)
+      part(from, to)
+      for (const [i, word] of old.entries()) realm.stored(id, at + i, word, words[at + i]!)
+    }
+  }
+  /** Makes a copy in two halves, as one in JavaScript, see `copyMany`. They meet where a word begins. */
+  private move(op: Op.READ_MANY | Op.WRITE_MANY, address: number, count: number, part: Part): void {
+    const first = wordAt(address)
+    const words = count === 0 ? 0 : wordAt(address + count - 1) - first + 1
+    const byteOf = (word: number): number =>
+      Math.min(Math.max((first + word) * WORD_BYTES - address, 0), count)
+    copyMany(op, this.id, first, words, (from, to) => part(byteOf(from), byteOf(to)))
+  }
+  /** Instead of the instruction. */
   readonly copy = (_site: number, to: number, from: number, bytes: number): void => {
     const { realm, id } = this
-    const [target, source, count] = [to >>> 0, from >>> 0, bytes >>> 0]
-    if (count === 0) return
-    const isWatched = !realm.isQuiet(id, wordAt(target))
-    if (!isWatched && realm.isQuiet(id, wordAt(source))) return
-    realm.baton.step(C.PLAIN_ODDS)
-    if (isWatched) this.expect(Op.WRITE_MANY, target, target + count)
-    else this.expect(Op.READ_MANY, source, source + count)
+    const [target, all] = [this.bytesAt(to, bytes), this.bytesAt(from, bytes)]
+    const [at, start] = [target.byteOffset, all.byteOffset]
+    // The second half would find bytes there that have moved already.
+    const isOverlap = Math.abs(at - start) < target.length
+    const source = isOverlap ? all.slice() : all
+    const part: Part = (a, b) => target.set(source.subarray(a, b), a)
+    const isRead = realm.isQuiet(id, wordAt(at))
+    if (isRead) return this.move(Op.READ_MANY, start, target.length, part)
+    this.move(Op.WRITE_MANY, at, target.length, this.told(target, part))
   }
-  readonly fill = (_site: number, to: number, _value: number, bytes: number): void => {
-    const { realm, id } = this
-    const [target, count] = [to >>> 0, bytes >>> 0]
-    if (count === 0 || realm.isQuiet(id, wordAt(target))) return
-    realm.baton.step(C.PLAIN_ODDS)
-    this.expect(Op.WRITE_MANY, target, target + count)
+  readonly fill = (_site: number, to: number, value: number, bytes: number): void => {
+    const target = this.bytesAt(to, bytes)
+    const part = this.told(target, (from, to) => void target.fill(value, from, to))
+    this.move(Op.WRITE_MANY, target.byteOffset, target.length, part)
   }
   /** Instead of the instruction. A count below 0 is all of them. */
   readonly notify = (_site: number, address: number, count: number): number =>
