@@ -13,12 +13,9 @@ const later: Record<string, () => unknown> = {
   audio: () => runtime.audio(),
   display: () => runtime.display(),
   media: () => runtime.media(),
-  "network.lookup": async () => (await runtime.network()).lookup("localhost"),
-  "network.getListenerSnapshot": async () => (await runtime.network()).getListenerSnapshot(),
-  "network.subscribeListeners": async () => (await runtime.network()).subscribeListeners(() => {}),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
   "mounts.bind": async () => mounts.bind(await filesystem.root("/"), "/x", { readOnly: true }),
-  joinWorkspace: () => entry.joinWorkspace("x", { start: () => Promise.reject(new Error()) }),
+  shareTerminal: () => entry.shareTerminal({} as never),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {
   const error = await Promise.resolve()
