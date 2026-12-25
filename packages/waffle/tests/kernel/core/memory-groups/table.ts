@@ -41,14 +41,15 @@ export interface Member {
   readonly isWaiting: boolean
 }
 const NONE = -1
-/** So many of the processes take part in these tests. The page's agent, which starts them, has the row behind them. */
+/** So many of the processes take part in these tests. */
 export const PROCESSES = 8
-export const HOST = PROCESSES
 const PARTS: ReadonlySet<GroupRowKind> = new Set([Kind.Pages, Kind.Area, Kind.Kept])
 const USES: ReadonlySet<GroupRowKind> = new Set([Kind.Hold, Kind.Publication])
 /** So many rows for processes there are. */
 export const PROCESS_ROWS = 32
 export const slots: readonly number[] = Array.from({ length: PROCESSES }, (_, slot) => slot)
+/** The page's agent, which starts them, has the row behind them. */
+export const HOST = slots.length
 const allSlots: readonly number[] = Array.from({ length: PROCESS_ROWS }, (_, slot) => slot)
 export const processWord = (slot: number, field: P | MemberField): number =>
   PROC_BASE + slot * P.WORDS + field
