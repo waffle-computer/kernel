@@ -13,6 +13,8 @@ import type { LentBytes, LentView } from "./guest.ts"
 
 export const BLOCK = -0x10000
 export const GONE = -0x10001
+/** `AT_FDCWD` in Waffle's libc. */
+export const AT_CWD = -2
 /** `RLIM_INFINITY`. */
 export const NO_LIMIT = 0xffffffffffffffffn
 
@@ -131,6 +133,10 @@ export interface Calls<P> {
   spent(p: P): boolean
   /** The C library puts signals off for now, and one has come. A call that would wait ends for it. `restarts`: the library may make that call again. */
   cutShort?(p: P, restarts: boolean): boolean
+  /** A handler is about to run. What this answers is called when it is over, and says whether its signal asked the program to end. */
+  handling?(p: P): () => boolean
+  /** A signal waits that asks the program to end, and the program would run a handler for it. */
+  isAskedToEnd?(p: P): boolean
 
   argv(p: P): StringBlock
   environ(p: P): StringBlock

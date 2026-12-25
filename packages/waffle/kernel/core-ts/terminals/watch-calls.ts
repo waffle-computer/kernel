@@ -1,4 +1,5 @@
 /** The system calls of `inotify`, as Linux has them, with one bit more: `IN_RECURSIVE` watches a whole tree. */
+import { AT_CWD } from "../abi/calls.ts"
 import type { Seat } from "../abi/placement.ts"
 import { EBADF, EFAULT, EINVAL, ENOENT, FT_UNKNOWN, type Guest } from "../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
@@ -16,7 +17,6 @@ enum Flag {
   CLOEXEC = 1,
   NONBLOCK = 2,
 }
-const AT_CWD = -2
 const MAY_READ = 4
 
 /** Whoever changes files through `files` tells those who watch, from here on. */

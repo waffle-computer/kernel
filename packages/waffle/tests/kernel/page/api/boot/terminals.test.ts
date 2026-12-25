@@ -10,12 +10,15 @@ interface Steps {
   read(): Promise<Bytes | undefined>
   drain(): Promise<readonly Bytes[]>
 }
-/** A terminal whose screen does what a test says. `closed` counts how often that was closed. */
+/** A terminal whose screen does what a test says. `closed` counts how often that was closed, and `spoken` how often it said that a program has printed something. */
 function open({ read, drain }: Steps) {
-  const counted = { closed: 0 }
+  const counted = { closed: 0, spoken: 0 }
   const close = (): void => void counted.closed++
   const screen = { terminal: 0, read, close, typed: () => {}, resize: () => {} }
-  const process = { terminals: async () => ({ open: async () => screen, drain }) }
+  const process = {
+    terminals: async () => ({ open: async () => screen, drain }),
+    hasSpoken: () => void counted.spoken++,
+  }
   const page = { ending: new Ending(), started: Promise.resolve({ process }) }
   const { handle } = new BootedTerminals(page as unknown as Page).add(SIZE)
   return { terminal: handle, counted }
@@ -24,7 +27,7 @@ const never = (): Promise<never> => new Promise(() => {})
 
 test("bytes that were on their way to a reader come before the rest", async () => {
   const early = Promise.withResolvers<Bytes>()
-  const { terminal } = open({
+  const { terminal, counted } = open({
     read: () => early.promise,
     drain: async () => {
       setTimeout(() => early.resolve(Uint8Array.of(1)), 1)
@@ -34,8 +37,10 @@ test("bytes that were on their way to a reader come before the rest", async () =
   const reader = terminal.output.getReader()
   const first = reader.read()
   await terminal.ready
+  expect(counted.spoken).toBe(0)
   await terminal.closeAndDrain()
   expect((await first).value).toEqual(Uint8Array.of(1))
+  expect(counted.spoken).toBe(1)
   expect((await reader.read()).value).toEqual(Uint8Array.of(2))
   expect((await reader.read()).value).toEqual(Uint8Array.of(3))
   expect((await reader.read()).done).toBe(true)

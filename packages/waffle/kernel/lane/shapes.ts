@@ -113,7 +113,7 @@ const PROC: Readonly<Record<string, string>> = {
   prlimit: "i i *16 *16",
   probe_process: "i",
   process_id: "",
-  release_start_status: "",
+  release_start_status: "i",
   setpgid: "i i",
   setsid: "",
   signal: "i i",
@@ -121,7 +121,7 @@ const PROC: Readonly<Record<string, string>> = {
   // Like `exec`, it has code of its own at the program's end.
   spawn: "i i",
   sigsuspend: "s",
-  start_status: "",
+  start_status: "i",
   thread_id: "",
   thread_id_of: "i",
   thread_kill: "i i",
