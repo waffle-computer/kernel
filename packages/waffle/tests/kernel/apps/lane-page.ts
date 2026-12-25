@@ -41,12 +41,15 @@ export const givesWorkers = (workers: Worker[]): Plan => ({
   },
 })
 
-/** `lanes` are those of the `programs` that run behind a lane, and `early` is one that this Worker is given before it exists. */
+/**
+ * `lanes` are those of the `programs` that run behind a lane, and `early` is one that this Worker is given before it exists. It
+ * looks for the next call `spins` times before it takes a turn.
+ */
 export async function openLanes(
   programs: Readonly<Record<string, Uint8Array>>,
   lanes: readonly string[],
   plan: Plan,
-  early?: string,
+  { early, spins }: { readonly early?: string; readonly spins?: number } = {},
 ): Promise<Lanes> {
   const rows = Object.keys(programs).map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
   const folder = await mkdtemp(`${SCRATCH}/kernel-lanes-`)
@@ -82,7 +85,7 @@ export async function openLanes(
   const pid = early === undefined ? NONE : page.start(early)
   // Worker 0 gives it away, and that rings.
   while (early !== undefined && Atomics.load(bell.words, Bell.Rings) === 0) await Bun.sleep(1)
-  worker.postMessage({ memory, at, bell, image, lanes } satisfies ToLane)
+  worker.postMessage({ memory, at, bell, image, lanes, spins } satisfies ToLane)
   await Promise.race([up.promise, broken.promise])
   return {
     ...page,

@@ -15,6 +15,7 @@ export interface LaneStart {
   readonly image: ImageData
   /** These programs run behind a lane. */
   readonly lanes: readonly string[]
+  readonly spins?: number
 }
 export type ToLane = LaneStart | Extract<ToLaneWorker, { compiled: unknown }> | RunnerLost
 export interface Failed {
@@ -26,7 +27,7 @@ export type FromLane = Extract<FromLaneWorker, { compiled: unknown } | { wanted:
 const COMPILE_MS = 50
 const post = (message: FromLane, moved: Transferable[] = []): void => postMessage(message, moved)
 let host: LaneHost | undefined
-function start({ memory, at, bell, image, lanes }: LaneStart): void {
+function start({ memory, at, bell, image, lanes, spins }: LaneStart): void {
   addFeatures()
   host = new LaneHost(
     new Kernel(memory, at, LANES, bell),
@@ -35,6 +36,7 @@ function start({ memory, at, bell, image, lanes }: LaneStart): void {
     {
       spare: 1,
       lanes,
+      spins,
       askTurn: (turn) => void setImmediate(turn),
       compile: async (id, source, checked, signal) => {
         await Bun.sleep(COMPILE_MS)
