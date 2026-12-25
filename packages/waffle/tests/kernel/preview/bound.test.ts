@@ -1,6 +1,7 @@
 /** How much of what a server has not read stays in the page, over the whole way from the host's messages to the socket. */
 import { heapStats } from "bun:jsc"
 import { afterEach, expect, test } from "bun:test"
+import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import { PreviewRouter } from "../../../preview/preview.ts"
 import type {
@@ -9,8 +10,9 @@ import type {
   PreviewHostOutput,
   PreviewHostRelay,
 } from "../../../preview/preview-host.ts"
-import { Errno, NetErrno } from "../core.ts"
-import { type Peer, Place, until } from "./place.ts"
+import { Errno, Kernel, NetErrno, P } from "../core.ts"
+import { endAll, start } from "../page/api/rooted/product.ts"
+import { type Peer, Place, Process, until } from "./place.ts"
 import { serverOf } from "./product.ts"
 
 const PORT = 3000
@@ -34,6 +36,7 @@ const MESSAGES = 64
 const running: Place[] = []
 afterEach(async () => {
   for (const { outside } of running.splice(0)) await outside.stop()
+  await endAll()
 })
 
 async function begun() {
@@ -41,9 +44,12 @@ async function begun() {
   running.push(place)
   const program = place.process()
   const server = program.listen(PORT)
+  return { server, relay: await relayTo(routeTo(place.outside, server.listener)) }
+}
+function relayTo(route: RuntimeNetworkListenerRoute): Promise<PreviewHostRelay> {
   const router = new PreviewRouter({ originForPort: () => ORIGIN })
-  router.register(PORT, serverOf(routeTo(place.outside, server.listener)))
-  return { server, relay: await router.bindHost({ port: PORT }) }
+  router.register(PORT, serverOf(route))
+  return router.bindHost({ port: PORT })
 }
 /** The host's end of one exchange. */
 class Wire implements PreviewHostExchange {
@@ -123,6 +129,20 @@ test("a server that never reads loses a connection whose host goes on without th
   await until(() => held() - before <= STRAY, "nothing held")
 })
 
+for (const [size, most] of [
+  [1, 2045],
+  [0, 2048],
+] as const)
+  test(`the bound comes also with messages of ${size} bytes, because each one costs something`, async () => {
+    const { server, relay } = await begun()
+    const wire = upgrade(relay)
+    await server.accept()
+    await settle()
+    let sent = 0
+    while (wire.said.length < 2 && sent < 10_000) wire.send(sent++, size)
+    expect([wire.said, sent]).toEqual([["accepted", UNREAD], most + 1])
+  })
+
 test("a server that never reads gives no pull for what still waits", async () => {
   const { server, relay } = await begun()
   const wire = upgrade(relay)
@@ -163,3 +183,22 @@ async function closed(lines: number): Promise<void> {
     expect(await peer.rest()).toMatchObject({ end: RESET })
   }
 }
+
+test("over the runtime's network the end of a relay also drops what closed connections still send", async () => {
+  const { memory, at, runtime } = await start()
+  const worker = new Kernel(memory, at, 0)
+  const slot = worker.createHost(0)
+  worker.setProc(slot, P.IsPage, 0)
+  const server = new Process(worker, slot).listen(PORT)
+  const network = await runtime.network()
+  const [listener] = network.getListenerSnapshot()
+  const relay = await relayTo(network.resolveListener(listener!.route)!)
+  const wire = upgrade(relay)
+  for (let sent = 0; sent < 8; sent++) wire.send(sent)
+  wire.onmessage!({ type: "end" })
+  const peer = await server.accept()
+  await settle()
+  relay.close()
+  const { bytes, end } = await peer.rest()
+  expect([end, bytes.length < 8 * CHUNK]).toEqual([RESET, true])
+})

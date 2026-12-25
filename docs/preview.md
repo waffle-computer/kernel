@@ -148,12 +148,19 @@ is the preview's own.
   so guest servers see the public preview `Host` while keeping non-draining
   completion on normal HTTP responses and immediate reset on abort, timeout, or
   revocation.
-- `connect(port, sink, options?)` opens a raw duplex stream for protocol
+- `connect(port, sink, options)` opens a raw duplex stream for protocol
   upgrades. Closing a raw connection drains queued writes before EOF. Aborting
   `options.signal` drops them and resets the connection, also after a close.
   `write` answers with a receipt that settles when its bytes no longer wait for
   the server. Wait for the receipts: when 1 MiB waits already, the next write
   ends the connection with the error `the server does not read what it is sent`.
+  Each message counts 512 bytes more than it has, also an empty one.
+
+A `PreviewServer` of your own around `binding` must pass on everything, as the
+example above does: the `options` of `request` and `connect`, and the receipt of
+`write`. Without the `signal`, a closed relay leaves behind what its connections
+still send. With a receipt that comes too early, the host sends on although the
+server doesn't read, and the connection ends at 1 MiB.
 
 ## Direct relay API
 
@@ -208,7 +215,7 @@ method, header pairs, and `ArrayBuffer | null` body. Socket opens carry the URL,
 method, and header pairs. Both carry the private authorization on the
 authenticated owner connection.
 
-Outputs carry acceptance, response head, data, end, or error. HTTP acceptance
+Outputs carry acceptance, response head, data, `pull`, end, or error. HTTP acceptance
 precedes the response head; socket acceptance precedes all raw output.
 `dispatch` resolves when that exchange ends and clears and closes its exchange.
 An HTTP `end` input cancels its request. Host lifetime revocation also

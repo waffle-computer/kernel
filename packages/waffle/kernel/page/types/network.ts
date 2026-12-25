@@ -102,7 +102,7 @@ export interface RuntimeNetworkListener {
 /** Owner-side route to exactly one binding. Stale routes return false or null. */
 export interface RuntimeNetworkListenerRoute {
   request(req: PreviewRequest, sink: PreviewSink, options?: PreviewRequestOptions): boolean
-  connect(sink: ConnectionSink, options?: PreviewConnectOptions): PreviewConnection | null
+  connect(sink: ConnectionSink, options: PreviewConnectOptions): PreviewConnection | null
 }
 
 export interface PeerCredentials {

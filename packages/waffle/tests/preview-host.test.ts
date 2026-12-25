@@ -39,7 +39,7 @@ function fixture(reply?: string) {
     peer = sink
     let closed = false
     return {
-      write(bytes) {
+      async write(bytes) {
         received += decoder.decode(bytes)
         if (reply !== undefined) void sink.data(encoder.encode(reply))
       },
@@ -266,7 +266,7 @@ test("two virtual ports have distinct root origins and cannot reuse each other's
     connect(port, sink) {
       secondPort = port
       sink.end()
-      return { write() {}, close() {} }
+      return { async write() {}, close() {} }
     },
   })
   const one = await f.router.bindHost({ port: 3137 })
@@ -379,7 +379,7 @@ test("wire socket acceptance precedes synchronous bytes and end", async () => {
     connect(_port, sink) {
       void sink.data(encoder.encode("upgrade"))
       sink.end()
-      return { write() {}, close() {} }
+      return { async write() {}, close() {} }
     },
   })
   const host = await f.router.bindHost({ port: 3137 })
@@ -404,10 +404,16 @@ test("wire socket acceptance precedes synchronous bytes and end", async () => {
 test("each data input of a wire socket gets its pull when the server has taken it", async () => {
   const f = fixture()
   const receipts: ReturnType<typeof Promise.withResolvers<void>>[] = []
-  let taken: () => Promise<void> | undefined = () => undefined
   f.router.register(3137, {
     request: f.server.request,
-    connect: () => ({ write: () => taken(), close() {} }),
+    connect: () => ({
+      write() {
+        const receipt = Promise.withResolvers<void>()
+        receipts.push(receipt)
+        return receipt.promise
+      },
+      close() {},
+    }),
   })
   const host = await f.router.bindHost({ port: 3137 })
   const messages: string[] = []
@@ -421,26 +427,19 @@ test("each data input of a wire socket gets its pull when the server has taken i
     { type: "socket", authorization: host.authorization, ...socketRequest(origin + "/hmr") },
     exchange,
   )
-  // A server without receipts takes all at once.
-  data()
-  expect(messages).toEqual(["accepted", "pull"])
-  taken = () => {
-    const receipt = Promise.withResolvers<void>()
-    receipts.push(receipt)
-    return receipt.promise
-  }
   data()
   data()
   await Bun.sleep(0)
-  expect(messages).toEqual(["accepted", "pull"])
-  receipts[0]!.resolve()
-  await Bun.sleep(0)
-  expect(messages).toEqual(["accepted", "pull", "pull"])
-  host.close()
-  await completed
+  expect(messages).toEqual(["accepted"])
+  // The first one is that of the head.
   receipts[1]!.resolve()
   await Bun.sleep(0)
-  expect(messages).toEqual(["accepted", "pull", "pull", "error"])
+  expect(messages).toEqual(["accepted", "pull"])
+  host.close()
+  await completed
+  receipts[2]!.resolve()
+  await Bun.sleep(0)
+  expect(messages).toEqual(["accepted", "pull", "error"])
 })
 
 test("revocation after a pending body read resolves cannot strand an exchange awaiting credit", async () => {
@@ -783,7 +782,7 @@ test("replacing a server revokes its old binding before it can reach the new lis
     request: f.server.request,
     connect() {
       replacementConnections++
-      return { write() {}, close() {} }
+      return { async write() {}, close() {} }
     },
   }
   try {
@@ -858,7 +857,7 @@ function retirementFixture(failure: RetirementFailure) {
     request: f.server.request,
     connect() {
       return {
-        write() {
+        async write() {
           writes++
         },
         close() {
@@ -874,7 +873,7 @@ function retirementFixture(failure: RetirementFailure) {
     request: f.server.request,
     connect() {
       replacements++
-      return { write() {}, close() {} }
+      return { async write() {}, close() {} }
     },
   }
   const sink: ConnectionSink = {
@@ -1309,7 +1308,7 @@ for (const mode of ["accepted", "mid-drain", "post-ready"] as const) {
           void sink.data(encoder.encode("second"))
         }
         return {
-          write() {},
+          async write() {},
           close() {
             closes++
             throw new Error("socket close failed")

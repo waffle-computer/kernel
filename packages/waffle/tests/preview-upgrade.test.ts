@@ -28,7 +28,7 @@ async function fixture() {
     connect(port) {
       ports.push(port)
       return {
-        write(bytes) {
+        async write(bytes) {
           writes.push(decoder.decode(bytes))
         },
         close() {},
@@ -102,12 +102,7 @@ test("W1 W9 W12 structured direct and dispatched upgrades serialize once before 
     f.writes.length = 0
     const wire = dispatch(f.host, input, ["trailing-head", "later-data"])
     await wire.completed
-    expect(wire.messages.map((message) => message.type)).toEqual([
-      "accepted",
-      "pull",
-      "pull",
-      "end",
-    ])
+    expect(wire.messages.map((message) => message.type)).toEqual(["accepted", "end"])
     expect(f.writes).toEqual([head, "trailing-head", "later-data"])
     expect(f.ports).toEqual([3000, 3000])
   } finally {

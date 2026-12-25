@@ -65,18 +65,18 @@ Do not mix standalone and shared hosts inside one runtime's shared network.
 
 ## Listener snapshots
 
-`network.getListenerSnapshot()` returns the current committed TCP listeners,
-including both shared host and Preview 1 binds. It includes the assigned port for
-ephemeral binds, the bind address and family, and either a manual owner or a PID
-and job. Filter by `listener.owner.job` after checking `listener.owner.kind ===
-"process"` to observe the ports of one job. A rejected bind never appears. Closing
-a listener or revoking its process removes that listener alongside its binding.
+`network.getListenerSnapshot()` returns the TCP listeners of all programs. Each entry has the
+port, also when the kernel chose it, the bind address and family, and the owner: its PID and
+its job, which is the PID of the first process of the command. Filter by `listener.owner.job`
+after checking `listener.owner.kind === "process"` to observe the ports of one command. A
+rejected bind never appears. A listener is there until the last process that holds it closes
+it or ends. When a server has forked and ends first, its child is the owner from then on.
 
 `network.subscribeListeners(callback)` returns an unsubscribe function. Read the
-initial snapshot with `getListenerSnapshot()`. The callback runs in a microtask
-after changes to the bindings and can read the latest snapshot. Changes in one
-turn can share a notification. Each snapshot and its entries are immutable. The
-array keeps its reference until the listeners change.
+initial snapshot with `getListenerSnapshot()`. The callback runs soon after a change
+and can read the latest snapshot. Several changes can share a notification. Each
+snapshot and its entries are immutable. The array keeps its reference until the
+listeners change.
 
 `network.resolveListener(listener.route)` returns the owner-side route for HTTP
 requests or raw TCP connections. The handle carries the runtime ID, actual port,

@@ -404,7 +404,8 @@ export function createPreviewHostRelay(
     if (item.closed) item.connection.close()
     return {
       write(bytes) {
-        return item.closed ? undefined : item.connection?.write(bytes)
+        if (item.closed || !item.connection) return Promise.resolve()
+        return item.connection.write(bytes)
       },
       close: () => finish(item),
     }
@@ -772,11 +773,6 @@ function dispatchSocket(
   const pull = () => {
     if (!ended) send({ type: PreviewFrame.Pull })
   }
-  const write = (chunk: Uint8Array) => {
-    const receipt = connection?.write(chunk)
-    if (receipt) void receipt.then(pull, pull)
-    else pull()
-  }
   exchange.onmessage = (message) => {
     if (ended) return
     if (!message || typeof message !== "object") {
@@ -785,7 +781,7 @@ function dispatchSocket(
     }
     if (message.type === PreviewFrame.End) finish({ type: PreviewFrame.End })
     else if (message.type === PreviewFrame.Data && message.chunk instanceof Uint8Array)
-      write(message.chunk)
+      void connection?.write(message.chunk).then(pull, pull)
     else finish({ type: PreviewFrame.Error, message: "Invalid preview socket input" })
   }
   lifetime.addEventListener("abort", abort, { once: true })

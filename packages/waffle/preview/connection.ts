@@ -5,9 +5,9 @@ import type { ResponseSink } from "../browser/net/http1.js"
 export interface PreviewConnection {
   /**
    * The receipt settles, never with an error, when these bytes no longer wait for the server. Whoever goes on without it
-   * can lose the connection, because only so much may wait. No receipt means that nothing waits.
+   * can lose the connection, because only so much may wait. Whoever wraps a connection returns the receipt of that one.
    */
-  write(bytes: Uint8Array): void | Promise<void>
+  write(bytes: Uint8Array): Promise<void>
   close(): void
 }
 

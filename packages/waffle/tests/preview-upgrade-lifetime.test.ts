@@ -27,6 +27,7 @@ async function fixture(mode: TransportMode) {
           state.writes++
           if (mode !== "sync") throw writeError
           void output.data(encoder.encode(state.writes === 1 ? "head-response" : "duplex-response"))
+          return Promise.resolve()
         },
         close() {
           state.closes++
@@ -112,7 +113,7 @@ for (const trigger of ["accepted", "head-response"]) {
         { type: "socket", authorization: f.host.authorization, ...request },
         wire,
       )
-      expect(messages).toEqual(["accepted", "head-response", "duplex-response", "pull", "end"])
+      expect(messages).toEqual(["accepted", "head-response", "duplex-response", "end"])
       expect(f.state).toEqual({ connects: 1, closes: 1, writes: 2 })
     } finally {
       f.host.close()

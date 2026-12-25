@@ -17,11 +17,11 @@ export interface PreviewServer {
     sink: PreviewSink,
     options?: PreviewRequestOptions,
   ): boolean
-  /** Aborting `options.signal` drops what the server has not read yet. */
+  /** Aborting `options.signal` drops what the server has not read yet, so whoever wraps a server passes the options on. */
   connect(
     port: number,
     sink: ConnectionSink,
-    options?: PreviewConnectOptions,
+    options: PreviewConnectOptions,
   ): PreviewConnection | null
 }
 
