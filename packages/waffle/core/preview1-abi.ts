@@ -16,6 +16,7 @@ import {
   WasmImportModule,
   WasmWaitImport,
 } from "../memory/wasm-format.ts"
+import { isFailedAllocation } from "../proc/intrinsics/allocation.ts"
 import {
   type DefaultLauncherAbiSummary,
   rememberDefaultLauncherAbi,
@@ -262,6 +263,28 @@ export const RUNTIME_NET_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> 
   ["shutdown", fn([I32, I32])],
 ])
 
+/** The imports of a memory group. A program without one may have them too, and a call then says that they aren't there. */
+const RUNTIME_SHM_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new Map([
+  ["group_grow", fn([I32])],
+  ["shm_create", fn([I32, I32, I32])],
+  ["shm_attach", fn([I32, I32])],
+  ["shm_detach", fn([I32])],
+  ["shm_pin", fn([I32, I32])],
+  ["shm_route", fn([I32, I32])],
+  ["shm_route_group", fn([I32])],
+  ["shm_accept", fn([I32, I32])],
+  ["shm_unpin", fn([I32])],
+  ["shm_publish", fn([I32, I32, I32, I32, I32])],
+  ["shm_publication_open", fn([I32, I32, I32])],
+  ["shm_withdraw", fn([I32])],
+  ["futex_wait32", fn([I32, I32, I64])],
+  ["futex_wait64", fn([I32, I64, I64])],
+  ["futex_wake", fn([I32, I32])],
+  ["futex_watch", fn([I32, I32, I32])],
+  ["futex_unwatch", fn([I32])],
+  ["parallelism", fn([])],
+])
+
 /** `wasi.thread-spawn(start_arg) -> tid`, served only to a threaded image. */
 const WASI_THREADS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new Map([
   [WasiThreads.Spawn, fn([I32])],
@@ -273,6 +296,7 @@ const DEFAULT_NAMESPACES: ReadonlyMap<string, ReadonlyMap<string, WasmFunctionSi
     [WasmImportModule.RuntimeFs, RUNTIME_FS_SIGNATURES],
     [WasmImportModule.RuntimeProc, RUNTIME_PROC_SIGNATURES],
     [WasmImportModule.RuntimeNet, RUNTIME_NET_SIGNATURES],
+    [WasmImportModule.RuntimeShm, RUNTIME_SHM_SIGNATURES],
     [
       WasmImportModule.RuntimeAudio,
       new Map([
@@ -397,6 +421,8 @@ export function inspectDefaultLauncherAbi(
     const err = scanAbiSections(reader, bytes.byteLength, options.rewritten, scan)
     if (err !== undefined) return { valid: false, reason: err }
   } catch (error) {
+    // Without memory nobody knows yet whether it is valid.
+    if (isFailedAllocation(error)) throw error
     return {
       valid: false,
       reason: error instanceof Error ? error.message : "malformed wasm binary",
