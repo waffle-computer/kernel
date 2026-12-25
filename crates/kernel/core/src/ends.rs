@@ -128,6 +128,12 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
     };
     stays && handle.row().flock().is(0)
 }
+/// The same when no other closes in the same change, so that a file which goes with its last holder stays as long as there is
+/// another. Whoever lets go of it cannot have locks on it.
+#[inline(always)]
+pub fn can_drop_alone(quiet: Quiet, file: FileId) -> bool {
+    Dropped::of(quiet, file).is_ok() || can_drop(quiet, Some(file))
+}
 /// One less has an open file. The last one closes it. `can_drop` has said that this is possible here.
 #[inline(never)]
 pub fn drop_file(me: Locked, file: FileId) {

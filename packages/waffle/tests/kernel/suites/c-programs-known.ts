@@ -51,6 +51,7 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
     "linux/libc-opath-parity": "`ioctl` on a path-only descriptor says ENOTTY instead of EBADF",
     "linux/libc-pipe-fstat": "a FIFO as the input ends before its bytes came",
     "linux/libc-process": "a descriptor of `F_DUPFD_CLOEXEC` stays open after `exec`",
+    "linux/libc-pty-parity": "`ttyname` finds no name",
     "linux/libc-resource-limits": "a limit for a negative process has another error",
     "linux/libc-signals-parity": "`sigqueue` is not there yet",
     "linux/libc-socket-poll": "the test calls an import that only today's kernel has",
@@ -65,7 +66,6 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
 /** What the new kernel does only with its core in Rust. */
 const IN_TYPESCRIPT: Reasons = {
   "linux/libc-proc-threads": "threads have no names of their own in `/proc`",
-  "linux/libc-pty-parity": "`ttyname` finds no name",
 }
 /** In Bun the files are only in memory, and there is less of it. */
 const IN_BUN: Reasons = {

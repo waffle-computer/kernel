@@ -74,12 +74,12 @@ export const CALLS = [
   "sigtimedwait",
   "claim_signal",
   "prlimit",
-  "chdir",
-  "fchdir",
-  "getcwd",
   "fd_flock",
   "fd_lock",
   "path_mkfifo",
+  "chdir",
+  "fchdir",
+  "getcwd",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

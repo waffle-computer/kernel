@@ -76,8 +76,8 @@ impl Wanted {
     }
     /// Whether this opens an end of a FIFO, and may have to wait for the other one.
     #[inline(always)]
-    fn meets(self, inode: &Inode) -> bool {
-        inode.mode().get().is(FileType::Fifo) && !self.has(flag::PATH)
+    fn meets(self, kind: Option<FileType>) -> bool {
+        kind == Some(FileType::Fifo) && !self.has(flag::PATH)
     }
     /// What of a file's permissions it takes.
     #[inline(always)]
@@ -135,7 +135,7 @@ pub fn is_watched() -> bool {
 /// What an `open` takes.
 #[derive(Clone, Copy)]
 struct Opening {
-    /// None when the thread keeps the file, for a call of its own or until a FIFO has its other end.
+    /// None when the thread keeps the file for a call of its own.
     fd: Option<Fd>,
     file: Fresh<FileId>,
     handle: Free<HandleId>,
@@ -159,7 +159,7 @@ impl Opening {
             return Err(Refusal::NotHere);
         }
         // A full table is told before a wrong path.
-        let mut fd = if wanted.is_for_call {
+        let fd = if wanted.is_for_call {
             None
         } else {
             Some(free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?)
@@ -175,15 +175,12 @@ impl Opening {
         match target {
             Target::There(Node::Stored(inode)) => {
                 may_open(question.who, inode.row(), wanted)?;
-                let is_half = wanted.meets(inode.row());
+                let is_half = wanted.meets(inode.row().mode().get().kind());
                 let has_steps =
                     is_half || wanted.has(flag::TRUNC) && is_long(inode.row().size().get());
                 // Only a program's own `open` comes back with `finish_open`.
                 if has_steps && wanted.is_whole || is_half && wanted.is_for_call {
                     return Err(Refusal::NotHere);
-                }
-                if is_half {
-                    fd = None;
                 }
                 // An exception has ended an earlier call of the thread, and its file is still kept.
                 if (has_steps || wanted.is_for_call) && !me.thread.uses().is(None) {
@@ -288,16 +285,19 @@ impl Opening {
         marked.put(opened, Some(Node::Stored(inode)));
         marked.put(opens, opens.get() + 1);
         marked.put(file_kind, kind_of(kind));
-        let Some((fd, descriptor, high)) = placed else {
-            return keep(edit, me, row, to, wanted).map_err(Refusal::from);
+        if let Some((fd, _, high)) = placed
+            && fd.index() >= high.get()
+        {
+            marked.put(high, fd.index() + 1);
+        }
+        // `finish_open` gives a FIFO its descriptor, when it has its other end.
+        let Some((fd, descriptor, _)) = placed.filter(|_| !wanted.meets(kind)) else {
+            return keep(edit, me, kind, to, wanted).map_err(Refusal::from);
         };
         marked.put(
             descriptor,
             Some(Descriptor::new(to, wanted.has(open::CLOEXEC))),
         );
-        if fd.index() >= high.get() {
-            marked.put(high, fd.index() + 1);
-        }
         let is_too_long = left > 0;
         if is_too_long {
             hold(*edit, me, to);
@@ -312,11 +312,11 @@ impl Opening {
 fn keep(
     edit: Edit,
     me: Caller,
-    inode: &Inode,
+    kind: Option<FileType>,
     file: FileId,
     wanted: Wanted,
 ) -> Result<Opened, Errno> {
-    let opened = if wanted.meets(inode) {
+    let opened = if wanted.meets(kind) {
         fifos::attach(*edit, me.process, file)?;
         Opened::Half {
             closes_with_exec: wanted.has(open::CLOEXEC),
