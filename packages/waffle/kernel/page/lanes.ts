@@ -17,7 +17,7 @@ import { Runners, type RunnersOptions } from "./runners.ts"
 
 export interface LanesOptions extends RunnersOptions {
   readonly adapted: Adapted
-  /** How many Workers wait for a program. */
+  /** How many Workers wait for the next program with each adapter. */
   readonly spare?: number | undefined
   /** Tries before an end of a lane goes to sleep. */
   readonly spins?: number | undefined

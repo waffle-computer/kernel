@@ -90,6 +90,11 @@ export interface RunnerStart {
   readonly argv: StringBlock
   readonly environ: StringBlock
 }
+/** To the same Worker while it waits: the URL of the adapter that its program will have. */
+export interface AdapterAhead {
+  readonly ahead: string
+}
+export type ToWaiting = RunnerStart | AdapterAhead
 export interface LaneOptions extends HostOptions {
   /** The page is to start a Worker for a program that comes later. */
   readonly onWanted: (runner: number, init: RunnerInit) => void
@@ -98,7 +103,7 @@ export interface LaneOptions extends HostOptions {
   /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
   readonly onSpent: (runner: number) => void
   readonly onRefused: (refused: RefusedStart) => void
-  /** How many Workers wait for a program. */
+  /** How many Workers wait for the next program with each adapter. Before there is an adapter, so many wait for the first one. */
   readonly spare: number
   /** How long to look for the next call before going to sleep, in tries. */
   readonly spins?: number
@@ -130,7 +135,7 @@ class Runner {
   /** The calls that wait for the program's signal handlers, the innermost last. */
   readonly handling: Handling[] = []
   task: Task | undefined
-  /** The number of the one that its program has. */
+  /** The number of the one that its program has or will have. Its Worker loads no other, because each can change the realm. */
   adapter = NO_ADAPTER
   seat: Seat<Task> | undefined
   /** Its program counts as running, so a stop is only reported once this Worker takes that back. */
@@ -156,8 +161,13 @@ class Runner {
   get due(): number {
     return this.busy || !this.task ? Infinity : Math.min(this.task.alarm, this.readyAt)
   }
+  /** Its Worker loads this one now, for the program that comes. */
+  expect({ number, url }: NumberedAdapter): void {
+    this.adapter = number
+    this.port.postMessage({ ahead: url } satisfies ToWaiting)
+  }
   start(start: RunnerStart): void {
-    this.port.postMessage(start)
+    this.port.postMessage(start satisfies ToWaiting)
   }
   /** The program has jumped out of the innermost handler. It says itself how many there are, so that can be any number. */
   get hasJumped(): boolean {
@@ -267,36 +277,51 @@ export class LaneHost extends Host {
     }
   }
   /**
-   * Has Workers ready for the next programs. The channel to each is made here, and this end never moves: Firefox loses
-   * messages of a port that came from elsewhere, when the object it had there is cleaned up.
+   * Has Workers ready for the next programs, with their adapters: loading one can take longer than all the rest of a start.
    */
   private keepSpare(): void {
     this.isShort = !this.starts.isPossible
     if (this.isShort) return
-    const { spins, spare, onWanted } = this.own
-    for (
-      let missing = spare - this.runners.filter(({ task }) => !task).length;
-      missing > 0;
-      missing--
-    ) {
-      const { port1, port2 } = new MessageChannelConstructor()
-      const lane = makeLane(this.bell.buffer as SharedArrayBuffer)
-      const number = this.nextRunner++
-      this.runners.push(new Runner(number, lane, port1))
-      onWanted(number, { lane, port: port2, spins })
-      this.starts.succeeded()
+    if (this.adapters.size === 0) this.keepFor(NO_ADAPTER)
+    for (const number of this.adapters.keys()) this.keepFor(number)
+  }
+  /** `NO_ADAPTER` is for Workers that can still get any. */
+  private keepFor(number: number): void {
+    const adapter = this.adapters.get(number)
+    const waiting = this.runners.filter(({ task }) => !task)
+    const open = adapter ? waiting.filter((each) => each.adapter === NO_ADAPTER) : []
+    const ready = waiting.filter((each) => each.adapter === number)
+    for (let missing = this.own.spare - ready.length; missing > 0; missing--) {
+      const runner = open.pop() ?? this.newRunner()
+      if (adapter) runner.expect(adapter)
     }
+  }
+  /**
+   * The channel to its Worker is made here, and this end never moves: Firefox loses messages of a port that came from elsewhere,
+   * when the object it had there is cleaned up.
+   */
+  private newRunner(): Runner {
+    const { spins, onWanted } = this.own
+    const { port1, port2 } = new MessageChannelConstructor()
+    const lane = makeLane(this.bell.buffer as SharedArrayBuffer)
+    const runner = new Runner(this.nextRunner++, lane, port1)
+    this.runners.push(runner)
+    onWanted(runner.number, { lane, port: port2, spins })
+    this.starts.succeeded()
+    return runner
   }
 
   /** The page tells of each before a file has it. The message may come after the first process that needs it. */
   hearOf(adapter: NumberedAdapter): void {
     this.adapters.set(adapter.number, adapter)
+    // No Worker waits for its programs yet.
+    this.isShort = true
   }
 
   /**
    * One that has lived takes its program with it. If it had none, another one comes after a pause, because that could end the
-   * same way. When the page could not make it and there is no other, whoever waits for one ends, and the next program makes the
-   * page try again.
+   * same way. When the page could not make it and there is no other with that adapter, whoever waits for one ends, and the next
+   * program makes the page try again.
    */
   lose({ lost: number, hasLived }: RunnerLost): void {
     const lost = this.runners.find((runner) => runner.number === number)
@@ -307,9 +332,14 @@ export class LaneHost extends Host {
       this.starts.lost(undefined)
       return this.keepSpare()
     }
-    const hasOther = this.runners.some(({ task }) => !task)
-    const others = hasOther ? [] : this.unplaced.splice(0).map(({ p }) => p)
-    for (const p of (lost.task ? [lost.task] : []).concat(others)) this.failStart(p, EAGAIN)
+    if (lost.task) this.failStart(lost.task, EAGAIN)
+    if (this.waitingFor(lost.adapter)) return
+    for (const ready of this.unplaced.splice(0))
+      if (ready.adapter === lost.adapter) this.failStart(ready.p, EAGAIN)
+      else this.unplaced.push(ready)
+  }
+  private waitingFor(adapter: number): Runner | undefined {
+    return this.runners.find((each) => !each.task && each.adapter === adapter)
   }
   /** `p` is over, and no code of its program has run. `errno` is for whoever asks why, unless somebody has ended it. */
   private failStart(p: Task, errno: number): void {
@@ -726,7 +756,7 @@ export class LaneHost extends Host {
     let found = false
     for (const ready of this.unplaced.splice(0)) {
       const { p, program } = ready
-      const runner = this.runners.find(({ task }) => task === undefined)
+      const runner = this.waitingFor(ready.adapter)
       const adapter = this.adapters.get(ready.adapter)
       if (this.calls.gone(p)) this.failStart(p, 0)
       else if (runner && adapter) this.assign(runner, p, program, adapter)
@@ -751,7 +781,6 @@ export class LaneHost extends Host {
       return flags
     }
     runner.task = p
-    runner.adapter = adapter.number
     runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {
       const shape = SHAPES.get(`${module}.${name}`)

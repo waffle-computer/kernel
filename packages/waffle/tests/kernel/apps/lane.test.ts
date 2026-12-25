@@ -5,7 +5,7 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Guest } from "../../../kernel/abi/wire.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
-import type { RunnerStart } from "../../../kernel/lane/lane-host.ts"
+import type { RunnerStart, ToWaiting } from "../../../kernel/lane/lane-host.ts"
 import { L, REASON_BYTES, ring, Special, Turn } from "../../../kernel/lane/layout.ts"
 import { LANES } from "../../../kernel/core.ts"
 import {
@@ -44,6 +44,7 @@ const LANE = "/usr/bin/lane"
 const PLAIN = "/usr/bin/plain"
 const NOTHING = build({ imports: [], functions: [{ code: [], export: "_start" }] })
 const CONNECTED: NumberedAdapter = { ...ADAPTER, connects: true }
+const SECOND: NumberedAdapter = { number: 2, url: "/second.js", connects: false }
 
 let lanes: Lanes | undefined
 afterEach(() => lanes?.close())
@@ -64,19 +65,30 @@ async function open(plan: Plan, options?: LanesOptions): Promise<Lanes> {
 }
 
 /** The Worker of a program, played by this thread. `says` is its first word, and what it does afterwards. */
-const played = (says: (caller: Caller, start: RunnerStart) => void): Plan => ({
-  wanted: (_, _number, { lane, port }) => {
-    port.onmessage = ({ data }: MessageEvent<RunnerStart>) => {
+const played = (
+  says: (caller: Caller, start: RunnerStart, runner: number) => void,
+  loads: (url: string, runner: number) => void = () => {},
+): Plan => ({
+  wanted: (_, runner, { lane, port }) => {
+    port.onmessage = ({ data }: MessageEvent<ToWaiting>) => {
+      if ("ahead" in data) return loads(data.ahead, runner)
       const caller = new Caller(lane, new Guest())
       caller.imports([], NO_STRINGS, NO_STRINGS)
       try {
-        says(caller, data)
+        says(caller, data, runner)
       } catch (error) {
         if (error !== LEAVE) throw error
       }
     }
   },
 })
+/** From now on `PLAIN` has this adapter. */
+function adaptPlain({ files, image }: Lanes["host"], { number }: NumberedAdapter): void {
+  const stat = newStat()
+  files.actFor(0, 0)
+  files.stat(ROOT_INO, PLAIN, true, stat)
+  image.adapted.add(stat, number)
+}
 function slotOf(kernel: Kernel, pid: number): number {
   const slots = Array.from({ length: kernel.at.processes }, (_, slot) => slot)
   return slots.find((each) => kernel.proc(each, P.Pid) === pid)!
@@ -134,7 +146,8 @@ test(
     const { start, ended, kernel } = await open({
       wanted: (_, _number, { lane, port }) => {
         const words = new Int32Array(lane.control)
-        port.onmessage = () => {
+        port.onmessage = ({ data }: MessageEvent<ToWaiting>) => {
+          if ("ahead" in data) return
           kernel.kill(running, Signal.KILL)
           // Not with `refuse`, which would wait here for ever when the kill is seen first.
           words[L.Import] = Special.Refuses
@@ -157,11 +170,7 @@ test(
   "a program that is killed while its file is read leaves nothing counted",
   async () => {
     const { start, ended, kernel, host } = await open(NEVER, { isStuck: true })
-    const { files, image } = host
-    const stat = newStat()
-    files.actFor(0, 0)
-    files.stat(ROOT_INO, PLAIN, true, stat)
-    image.adapted.add(stat, ADAPTER.number)
+    adaptPlain(host, ADAPTER)
     const before = kernel.memoryHeld()
     const pid = start(PLAIN)
     while (kernel.memoryHeld() === before) await Bun.sleep(1)
@@ -196,12 +205,19 @@ test(
   "a program waits for the address of its adapter, which can come after it",
   async () => {
     const seen: string[] = []
-    const { start, ended, send, kernel } = await open(
-      played((caller, { adapter }) => {
-        seen.push(adapter.url)
-        caller.begins()
-        caller.end(0, 0)
-      }),
+    const workers: number[] = []
+    const plan = played((caller, { adapter }) => {
+      seen.push(adapter.url)
+      caller.begins()
+      caller.end(0, 0)
+    })
+    const { start, ended, send, kernel, newsUntil } = await open(
+      {
+        wanted: (page, runner, init) => {
+          workers.push(runner)
+          plan.wanted(page, runner, init)
+        },
+      },
       { adapters: [] },
     )
     const pid = start(LANE)
@@ -214,6 +230,70 @@ test(
     send({ adapter: ADAPTER })
     expect(await ended()).toEqual([pid, exited(0)])
     expect(seen).toEqual([ADAPTER.url])
+    // It got the Worker that was there, and another one waits.
+    await newsUntil(0)
+    expect(workers).toEqual([0, 1])
+  },
+  HANG_MS,
+)
+test(
+  "a Worker loads the adapter of the next program while it waits, and gets no program with another one",
+  async () => {
+    const urls = [ADAPTER.url, SECOND.url]
+    const paths = [PLAIN, PLAIN, LANE]
+    /** What the Worker of each program and those that wait for others hear. */
+    const heard = Array.from(paths.concat(urls), (): string[] => [])
+    const note = (runner: number, text: string): void => void heard[runner]!.push(text)
+    const { start, ended, host } = await open(
+      played(
+        (caller, { adapter }, runner) => {
+          note(runner, `starts with ${adapter.url}`)
+          caller.begins()
+          caller.end(0, 0)
+        },
+        (url, runner) => note(runner, url),
+      ),
+      { adapters: [ADAPTER, SECOND] },
+    )
+    adaptPlain(host, SECOND)
+    // One waits for each adapter.
+    while (heard.flat().length < urls.length) await Bun.sleep(1)
+    expect(heard.slice(0, urls.length)).toEqual(urls.map((url) => [url]))
+    for (const path of paths) {
+      start(path)
+      await ended()
+    }
+    while (heard.some(({ length }) => length === 0)) await Bun.sleep(1)
+    const used = (url: string): string[] => [url, `starts with ${url}`]
+    expect(heard).toEqual([
+      used(ADAPTER.url),
+      used(SECOND.url),
+      used(SECOND.url),
+      [SECOND.url],
+      [ADAPTER.url],
+    ])
+  },
+  HANG_MS,
+)
+test(
+  "a program goes on waiting for a Worker when one for another adapter can't be made",
+  async () => {
+    const { start, ended, send, kernel } = await open(
+      played((caller) => {
+        caller.begins()
+        caller.end(0, SEVEN)
+      }),
+      { adapters: [ADAPTER, SECOND] },
+    )
+    // After this one comes a pause, in which there is none for the program.
+    send({ lost: 0, hasLived: true })
+    const pid = start(LANE)
+    const slot = slotOf(kernel, pid)
+    while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)
+      await Bun.sleep(1)
+    send({ lost: 1, hasLived: false })
+    expect(await ended()).toEqual([pid, exited(SEVEN)])
+    expect(kernel.audit()).toEqual([])
   },
   HANG_MS,
 )

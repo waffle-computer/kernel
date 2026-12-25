@@ -43,7 +43,7 @@ export interface RunnerLost {
   readonly hasLived: boolean
 }
 export interface LaneSetup {
-  /** How many Workers wait for a program. */
+  /** How many Workers wait for the next program with each adapter. */
   readonly spare: number
   readonly spins?: number
   /** Those that the page has told of so far. */
