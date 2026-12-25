@@ -7,7 +7,6 @@ import { everyEndOf } from "../every-end.ts"
 import {
   actorFor,
   FIRST_PROGRAM,
-  Key,
   Mode,
   PAGE,
   senderOf,
@@ -69,17 +68,15 @@ class Served extends LockOrders<TerminalPlan> {
       .map(({ own }) => [held, own])
   }
 }
-/** A program is stopped. One in another group waits for room, because a key has stopped the output for a while. */
+/** A program is stopped, and one in another group has not begun when the shell ends. */
 const STOPPED: TerminalPlan = {
   ...ONE,
-  writers: [writer(1), writer(LONG)],
+  writers: [writer(1), writer(1)],
   groups: [0, 1],
-  types: [
-    { afterMs: 0, letters: 0, key: Key.STOP },
-    { afterMs: 30, letters: 0, key: Key.START },
-  ],
   sends: [{ to: 0, afterMs: 0, signal: Signal.STOP }],
 }
+/** Longer than the shell takes. */
+const NOT_BEGUN: Pause = [WRITER + 1, 1, 5]
 
 export const terminalSearches = {
   "every-end-of-a-writer": everyEndOf(terminal, {
@@ -95,6 +92,7 @@ export const terminalSearches = {
     plans: [STOPPED],
     mortal: actorFor(shellOf(STOPPED)),
     first: actorFor(senderOf(STOPPED)),
+    pauses: [NOT_BEGUN],
     reaches: [HUNG_UP],
   }),
 }
