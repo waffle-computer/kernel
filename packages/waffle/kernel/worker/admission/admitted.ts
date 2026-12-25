@@ -1,6 +1,6 @@
 /** Programs that nobody vouches for: they are checked, and they get what lets others have their turn. */
-import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
-import { prepare, type Prepared } from "./prepare.ts"
+import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
+import { prepare, type Prepared } from "../prepare.ts"
 
 /** Adds the checks that let the kernel stop a program, also in the middle of a loop. */
 export type Admit = (source: Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer>

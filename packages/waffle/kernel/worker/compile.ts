@@ -8,7 +8,7 @@
  */
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../interrupt/rewind-map.ts"
-import { type Admit, admitted } from "./admission.ts"
+import { type Admit, admitted } from "./admission/admitted.ts"
 import { MAIN } from "./first-memory.ts"
 import { memoryOutside, NONE } from "../core.ts"
 import {

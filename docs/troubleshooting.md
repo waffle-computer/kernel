@@ -44,17 +44,17 @@ A page may own only one live runtime at a time. You called `createRuntime()` aga
 
 Inspect `exit.error`:
 
-| `error`   | Meaning                                                                                                                                                                        |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ENOENT`  | No file exists at the executable path (shell status 127).                                                                                                                      |
+| `error`   | Meaning                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `ENOENT`  | No file exists at the executable path (shell status 127).                                                                            |
 | `EACCES`  | The path is a directory, a non-executable regular file (missing execute mode such as `0o755`), or a target refused by launchability or command-root policy (shell status 126). |
-| `ENOTDIR` | A path component is a file. Check the executable and interpreter paths.                                                                                                        |
-| `ELOOP`   | Resolve the symlink loop before retrying.                                                                                                                                      |
-| `EAGAIN`  | Check process and launch capacity. Reap children before retrying.                                                                                                              |
-| `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                    |
-| `EIO`     | A URL fetch failed or the adapter launcher threw.                                                                                                                              |
-| `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                                                             |
-| `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage).                                           |
+| `ENOTDIR` | A path component is a file. Check the executable and interpreter paths. |
+| `ELOOP` | Resolve the symlink loop before retrying. |
+| `EAGAIN` | Check process and launch capacity. Reap children before retrying. |
+| `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                         |
+| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` gets the reason.                       |
+| `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                   |
+| `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage). |
 
 See [Host ABI](host-abi.md) for all startup error codes and [Shared-memory reservations](shared-memory.md) for Safari sizing guidance.
 
@@ -115,8 +115,8 @@ The workspace was written by a newer or unsupported diskfs format. Waffle does n
 
 The program and runtime may come from different releases. Check the
 [host interface](host-abi.md#compatibility) of each package. Rebuild the
-command with the matching sysroot. The kernel resolves paths and keeps the working
-directory, which `runtime_fs.getcwd` reads.
+command with the matching sysroot. This checkout routes cwd through
+`runtime_fs.cwd_route`.
 
 ## OPFS fails to open
 
