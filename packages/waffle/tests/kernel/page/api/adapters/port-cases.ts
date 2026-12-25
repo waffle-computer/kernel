@@ -128,7 +128,11 @@ class Thefts {
     `import "${moduleOf(STOPS)}"\nimport "${location.origin}/runner.js"`,
   )
   private readonly locks: Locks = {
-    request: async (name, options, use) => {
+    request: async <T>(
+      name: string,
+      options: LockOptions,
+      use: (lock: Lock | null) => T,
+    ): Promise<Awaited<T>> => {
       if (name === this.name && !options.ifAvailable) await this.away
       return navigator.locks.request(name, options, use)
     },
