@@ -9,8 +9,9 @@ use abi::layout::{Domain, Errno, SocketState, SocketType, socket_facts};
 use abi::{Answer, Numbered, Small};
 use ground::ids::{PipeId, SocketId};
 use ground::lock::Locked;
-use ground::tables::processes::{Gid, Pid, Uid};
+use ground::tables::processes::{Gid, Uid};
 use ground::tables::sockets::{Marks, Socket};
+use ground::word::Named;
 
 /// Of a gateway, for the processes that go through it.
 struct Number(i32);
