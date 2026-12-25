@@ -23,7 +23,11 @@ const GUESTS = BROUGHT.concat(
     "boot/first.c",
     "commands/tree.c",
     "life/ticking-threads.c",
+    "mounts/fills-mount.c",
+    "mounts/service.c",
+    "network/addresses.c",
     "network/dials.c",
+    "network/serves.c",
     "rooted/rival.c",
     "streams/yes.c",
     "terminals/glass.c",
@@ -45,7 +49,7 @@ const WITH_RUN = [
   "s2a-sigchld-waitid",
   "s2b-sigpipe",
 ].map((name) => `linux/${name}`)
-const olderPrograms = async (): Promise<MainProgram[]> =>
+export const olderPrograms = async (): Promise<MainProgram[]> =>
   (await mainPrograms()).filter(({ name }) => WITH_RUN.includes(name))
 /** The page's name for `PageCases`. */
 const READY = "pageCases"
@@ -72,8 +76,14 @@ async function pageCalls(run: TestRun): Promise<void> {
       recover: () => tab.reload(),
     })
 }
-async function check(tab: TestPage, { guest, expected }: MainProgram): Promise<string | undefined> {
-  const got = await tab.evaluate(startInPage, pathOf(guest))
+const check = (tab: TestPage, program: MainProgram): Promise<string | undefined> =>
+  checkOutput(program, (path) => tab.evaluate(startInPage, path))
+/** What is wrong with the output and the status of an older program, or nothing. */
+export async function checkOutput(
+  { guest, expected }: MainProgram,
+  start: (path: string) => Promise<string>,
+): Promise<string | undefined> {
+  const got = await start(pathOf(guest))
   const wanted = JSON.stringify([await Bun.file(expected!).text(), 0])
   return got === wanted ? undefined : `got ${got}, not ${wanted}`
 }

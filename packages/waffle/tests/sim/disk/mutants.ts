@@ -73,8 +73,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "block-reused-too-early",
     file: DISK,
-    find: "freed: (block: number) => void this.freed.push(block) }",
-    replace: "freed: (block: number) => this.space.release(block) }",
+    find: "        this.freed.push(block)\n",
+    replace: "        space.release(block)\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "refused-commit-frees-nothing",
   },

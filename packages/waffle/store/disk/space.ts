@@ -86,6 +86,8 @@ export class Space {
   private hand = ROOT_BLOCKS
   /** Blocks in use for anything but logs. */
   contents = 0
+  /** Pages that files have since this was opened. The volume's own lists, which take blocks too, are not among them. */
+  files = 0
   /** A bit for each block that was freed since the tree that is being written began. Not for that tree, see `Checkpoint`. */
   private late = new Int32Array(0)
   private isTreeOnItsWay = false
@@ -102,10 +104,12 @@ export class Space {
 
   constructor(
     readonly file: DiskFile,
-    /** With more blocks in use than this, contents get no more, whatever the length of the file. Only a file in memory has one. */
+    /** With more pages than this, files get no more, whatever the length of the file. Only a file in memory has one. */
     readonly limit = Infinity,
   ) {
     this.isInMemory = limit < Infinity
+    // No browser says beforehand how much memory it has.
+    if (this.isInMemory) this.most = MOST_SEGMENTS
     this.shortRun = this.isInMemory ? 1 : SHORT_RUN
     this.fullest = SEGMENT_BLOCKS - (this.isInMemory ? 1 : WORTH_FILLING)
     this.resize(Math.floor(file.getSize() / SEGMENT))
@@ -197,7 +201,7 @@ export class Space {
   }
   /** Have `blocks` free ones and the whole reserve, if the file may grow. 0, or the errno that kept it from growing. */
   ensure(blocks: number, more = 0): number {
-    if (this.contents > this.limit) return Errno.NOSPC
+    if (this.files > this.limit) return Errno.NOSPC
     try {
       while (!this.hasRoom(blocks, more)) this.grow()
       return 0

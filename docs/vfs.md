@@ -22,19 +22,11 @@ diskfs root, which stores file data in extents in an OPFS directory of its own (
 [Where the files are](storage.md#where-the-files-are)). If OPFS
 or Web Locks are unavailable or denied, startup fails with `StorageUnavailableError`
 (`STORAGE_UNAVAILABLE`) instead of falling back. Contradictory settings (such as `storage: "memory"`
-with a `diskfs` mount, or `storage: "opfs"` with only `tmpfs` mounts) fail with `VfsError` code
+with a `diskfs` mount at `/`, or `storage: "opfs"` with a `tmpfs` there) fail with `VfsError` code
 `INVALID_VFS_SETTINGS`.
 
-Persistent workspace IDs can be up to 1,024 UTF-8 bytes. This applies to the root's
-`filesystem.name` and to `workspace` on a diskfs mount. Waffle rejects longer IDs with
-`ENAMETOOLONG` before opening storage. The limit keeps each mount row small enough for a
-worker reply even when its path is at the filesystem limit. The catalog issues UUIDs as
-workspace IDs and stores display names separately.
-
-The default layout adds tmpfs at `/run`, `/tmp` and `/dev/shm`, procfs at `/proc`
-and devfs at `/dev`. Both `/tmp` and `/dev/shm` start with mode `01777`.
-All tmpfs mounts, including a memory root, share a budget of 512 MiB by default. A write past it fails with
-`ENOSPC`. For a memory root, see [Without storage](storage.md#without-storage).
+A name can have 200 characters, and more than one counts for each that a file name can't have. Waffle
+rejects a longer one with `ENAMETOOLONG` before it opens the storage.
 
 Time zone data needs no mount. When the filesystem has no `/usr/share/zoneinfo`, that
 path serves read-only zone files, and `/etc/localtime` links to the runtime's zone unless
@@ -46,9 +38,75 @@ served files reports nothing, even after a real directory replaces them: open a 
 See the [process and device file reference](reference/procfs-devfs.md) for
 `/proc/self`, task statistics, byte devices and terminal paths.
 
-With `createMountPoint: true`, disk mounts check the path and workspace before creating missing
-directories. Once created, those directories remain if opening or attaching the disk fails, as
-they would after `mkdir -p` followed by a failed mount.
+## Mounts
+
+Without the option `mounts`, a runtime starts with these file systems beside its root:
+
+| Path       | Type     | What it has                                   |
+| ---------- | -------- | --------------------------------------------- |
+| `/run`     | `tmpfs`  | Mode `0755`. It belongs to the programs' user |
+| `/proc`    | `procfs` | Processes and the system                      |
+| `/dev`     | `devfs`  | Devices                                       |
+| `/dev/shm` | `tmpfs`  | Mode `01777`                                  |
+
+A `tmpfs` is only in memory, also when the root is saved. `filesystem.move()` from there to a saved
+directory fails with `EXDEV`, as between any two mounts. If a saved file has the name of one of these
+directories, the runtime starts without that mount, and `onError` hears of it.
+
+`/tmp` is an ordinary directory of the root, so it is saved with it, and a file can be renamed from there into any other
+directory of the root. A page can mount a `tmpfs` at `/tmp`. What is in it is then gone with the runtime, and the limits
+below count for it.
+
+With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
+entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.
+
+```ts
+const runtime = createRuntime({
+  filesystem: { storage: "opfs", name: "notes" },
+  mounts: [
+    { at: "/", type: "diskfs" },
+    { at: "/proc", type: "procfs" },
+    { at: "/dev", type: "devfs" },
+    { at: "/tmp", type: "tmpfs", rootMode: 0o1777, createMountPoint: true },
+  ],
+  filesystemBudget: { tmpfsBytes: 64 * 1024 * 1024 },
+})
+```
+
+`runtime.mounts` changes them later:
+
+```ts
+const { mounts } = runtime
+const cache = await mounts.mount({
+  at: "/work/cache",
+  type: "tmpfs",
+  maxBytes: 16 * 1024 * 1024,
+  createMountPoint: true,
+})
+console.log(mounts.list().map(({ id, type }) => `${id} ${type}`))
+await mounts.unmount(cache.id)
+```
+
+- **The place** is a directory that exists. With `createMountPoint: true` missing directories are made, and they stay when
+  the mount fails. What the directory has is hidden until the mount is gone. Links are followed, but one that a program can
+  have made fails with `EACCES`. A second mount at the same place fails with `EBUSY`.
+- **`unmount(id)`** deletes all files of a `tmpfs`. It fails with `EBUSY` while a file or folder in it is open, while it is a
+  program's current directory, and while another mount is in it. The root can't be unmounted.
+- **`list()`** answers at once, with an empty list until the runtime has started. It names each mount by the path that it has
+  now. After the runtime has lost its workspace, it throws.
+- **Limits.** `filesystemBudget.tmpfsBytes` is what all `tmpfs` mounts may have together, and `maxBytes` what one of them may
+  have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB. Without a saved
+  root, the files of the root count too, see [Without storage](storage.md#without-storage). Beside a saved root, a budget
+  below 8 MiB counts for each mount by itself.
+- **How many files.** All mounts in memory together may have 2,048 files, folders and links, and 4,096
+  names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
+  says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
+  their room. Deleting files makes room again. `statfs` tells how many still fit.
+- **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs`, `zoneinfofs` and `host`
+  fail with `ENOTSUP`.
+
+`mounts.bind()`, `noexec`, `maxBytes` of the root, and `unmount()` with `detach: true` while the mount is in use aren't built
+yet.
 
 ## Rooted filesystems
 
@@ -164,12 +222,12 @@ volume, where only root can look. What a crash leaves there goes the next time t
 
 A replacement can have conditions, which are checked in the same step:
 
-| Option         | Fails with | When                                                               |
-| -------------- | ---------- | ------------------------------------------------------------------ |
-| `ifVersion`    | `ESTALE`   | The name has another file, or the file was changed.                |
-| `exclusive`    | `EEXIST`   | The name is taken.                                                 |
-| `ifSize`       | `EAGAIN`   | The file has another size, or there is none.                       |
-| `ifSingleLink` | `EAGAIN`   | The file has a second name, which would keep the old contents.     |
+| Option         | Fails with | When                                                           |
+| -------------- | ---------- | -------------------------------------------------------------- |
+| `ifVersion`    | `ESTALE`   | The name has another file, or the file was changed.            |
+| `exclusive`    | `EEXIST`   | The name is taken.                                             |
+| `ifSize`       | `EAGAIN`   | The file has another size, or there is none.                   |
+| `ifSingleLink` | `EAGAIN`   | The file has a second name, which would keep the old contents. |
 
 With `durability: "durable"` the call is done when the disk has the change. Files in memory fail with `ENOTSUP`.
 

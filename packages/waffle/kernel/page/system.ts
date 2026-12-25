@@ -41,7 +41,7 @@ import {
   type TellStage,
 } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
-import { formatInMemory, startWhenNeeded } from "./memory-files.ts"
+import { formatInMemory, memoryLimit, startWhenNeeded } from "./memory-files.ts"
 import { DISK_ENDED, isAllSaved, lossOf, type OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "./own/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
@@ -95,6 +95,10 @@ export interface SystemOptions extends Sizes {
   /** Ends the start, with all that it has begun. After that, it says that no Worker is to be started any more. */
   readonly signal?: AbortSignal
   readonly sources?: Partial<WorkerSources> | undefined
+  /** Gives the programs that are there from the start. Without it they come from the page's server. */
+  readonly firstPrograms?: (load: Load) => Promise<ImageData>
+  /** Where the tool for the first `fork` is. Without it the page's server has it. */
+  readonly forkTool?: URL
   /** Where its shared memory is counted. */
   readonly counted?: CountedMemory
   /** The volume is not this system's any more. Nothing is saved from then on. */
@@ -107,7 +111,7 @@ export interface SystemOptions extends Sizes {
   readonly warm?: number
   readonly restMs?: number
   /**
-   * Pages of files in memory, as in `/tmp`, that the disk Worker keeps when the cache has no room for them. Without a volume
+   * Pages of files in memory, as in `/run`, that the disk Worker keeps when the cache has no room for them. Without a volume
    * all files are in memory, and may have so many pages altogether. Then there is no such Worker before one is needed.
    */
   readonly memoryPlaces?: number
@@ -235,7 +239,7 @@ export class System {
     const make = (): Worker => createModuleWorker(runner)
     if (bell) this.runners = new Runners(bell, make, options.runners ?? 1, options.laneSpins)
     this.forkTool = new ForkTool({
-      url: () => new URL("/wafflify.wasm", location.href),
+      url: () => options.forkTool ?? new URL("/wafflify.wasm", location.href),
       onError: options.onError ?? console.error,
       limitMs: options.forkToolMs,
     })
@@ -271,13 +275,14 @@ export class System {
   }
   private static async begin(options: SystemOptions): Promise<System> {
     const { signal, counted, core: coreBytes, guests = [], onError = console.error } = options
+    const { firstPrograms = (load) => loadPrograms(load, guests) } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [image, core] = await loading(
       (load) =>
         Promise.all([
-          loadPrograms(load, guests),
+          firstPrograms(load),
           coreBytes && loadCore((file) => load(coreBytes, file), at),
         ]),
       options,
@@ -396,7 +401,7 @@ export class System {
   private async startKeeper(signal: AbortSignal): Promise<OwnDisk | undefined> {
     const { memory, at, options, pageLock, bell } = this
     const { name: life } = pageLock
-    const { memoryPlaces: places = MEMORY_PLACES } = options
+    const places = memoryLimit(options)
     const setup: MemorySetup = { memory, at, life, pageLock: life, places, bell }
     let hasBegun = false
     const onGoAhead = (): void => void (hasBegun = true)
@@ -935,7 +940,7 @@ async function openFiles(
 ): Promise<OpenFiles> {
   const { volume, checkpointAt, memoryPlaces: places = MEMORY_PLACES } = options
   if (!volume) {
-    formatInMemory(memory, at, places)
+    formatInMemory(memory, at, memoryLimit(options))
     return {}
   }
   const setup: DiskSetup = {

@@ -189,26 +189,16 @@ Storage calls that disposal does not wait for must not hide a stuck volume for e
 begins, the filesystem of every runtime view is revoked, and a volume whose background save failed
 retries it once more. A volume with unsaved writes starts saving at once, without the usual short
 delay. Neither waits for other volumes. Then every volume's final sync runs at once and saves what is
-left, or `dispose()` reports it. That includes a volume unmounted with `{ detach: true }` that
-something still holds open. So a stuck disk does not keep a file that was just written to another
-volume from being saved.
+left, or `dispose()` reports it. So a stuck disk does not keep a file that was just written to
+another volume from being saved.
 
 After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
 and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing
 the handles a moment later, so the next owner's opens and removals wait for them within the handoff
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
-`dispose()` rejects when it could not save a volume, whether the volume is still mounted or was
-detached first, and the message names each workspace. `unmount(id, { detach: true })` returns while
-a file or root still uses the volume, and the close that ends that use may belong to a program with
-no way to hear of a failed commit. So `dispose()` rejects even if a page's own `close()` already
-rejected with the same failure. It does not repeat what `unmount()` reported as the volume closed.
-An `unmount()` whose own commit fails leaves the volume mounted, so `dispose()` still reports that
-one. To learn of a failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. That
-covers detached volumes too. Called while the last close is still saving one, it waits for that
-commit. If the last close of a volume lost writes, the syncs that run meanwhile fail, or else the
-next one does. After that, syncs no longer report it. An `unmount()`, a `close()` or an earlier sync
-that already failed with the same cause does not count, so you can hear of one failure twice.
+`dispose()` rejects when it could not save the workspace. To learn of a failure sooner, call `sync()`
+on a root or file, or `filesystem.sync()`.
 
 ### Start another runtime on the same page
 
@@ -315,12 +305,12 @@ still there, and Firefox 163 opens them again.
 
 With `storage: "memory"`, all files of a runtime are in the page's memory and end with it.
 
-- **Limit.** All files together can have 512 MiB. The volume's own records count too, and the limit
-  is checked only when changes leave the shared memory, so files can end up a few MiB above or below
-  it. The number of files has no limit of its own.
-- **At the limit,** a call that writes fails with `ENOSPC`, also one that only replaces bytes that are
-  there. Reading, deleting and shortening still work, and what is deleted makes room again. The same
-  happens when the browser has no more memory to give.
+- **Limit.** All files together can have 512 MiB, or what `filesystemBudget.tmpfsBytes` says. Those of
+  [mounts](vfs.md#mounts) in memory, such as `/run`, are among them. Each file takes whole pages of
+  4 KiB. In `/` the number of files has no limit of its own.
+- **At the limit,** a call that adds a page fails with `ENOSPC`. Reading, deleting, shortening and
+  replacing bytes that are there still work, and what is deleted makes room again. When the browser has
+  no more memory to give, a call that only replaces bytes fails too.
 - **Memory** is taken as files grow, in parts of 1 MiB, and given back when they go. A page with few
   small files keeps them in the shared memory that it has anyway. For more, it starts the disk
   Worker from `/disk-worker.js`, so the app has to serve that file. The Worker opens no storage.
@@ -515,12 +505,10 @@ presence.onChange = () => {
 
 A follower's `presence.view` lists the leader's terminals in `terminals` and reports changes to
 `onTerminalsChange`. Each `RemoteTerminal` has the shape a terminal UI attaches to. Its `output`
-starts with `ESC c` and the recent scrollback, then continues live. The view attaches while the
-leader's runtime is ready and the follower page is visible. It ends when the leader parks, loses its
-workspace, leaves or closes, and when the follower hides. The view keeps its object and attaches
-again with a fresh reset once the leader is back and the page is shown. A lease's views end with the
-lease. Call `serve` again on the new lease after the leader resumes from a park. See
-[runtime views](guides/runtime-views.md) for flow control and the size policy.
+starts with `ESC c` and the recent output, then continues live. While the follower is hidden its
+terminals stand still, and once it is shown they go on where they were. They end when the leader
+parks, loses its workspace, leaves or closes. Call `serve` again on the new lease after the leader
+resumes from a park. See [runtime views](guides/runtime-views.md) for slow tabs and the size policy.
 
 ## Where the files are
 
@@ -652,28 +640,11 @@ const info = await workspaces.create({ name: "notes", metadata: { title: "Notes"
 await workspaces.setMetadata(info.id, { title: "Notes", starred: true }, { ifVersion: 1 })
 ```
 
-## Mounting catalog workspaces
+## One workspace for each runtime
 
-A diskfs entry in `mounts`, or one passed to `runtime.mounts.mount()`, names a workspace id the
-catalog issued. The kernel worker takes the workspace's lock, the same lock `open` and `remove`
-take, and reads the OPFS catalog row while holding it. It mounts the existing OPFS volume and never
-formats one: only `create` and `import` format storage. A removed id, an id the catalog never
-issued, and an id still being created fail with `ENOENT`, so a stale route cannot bring a deleted
-workspace back empty. A named root (`filesystem.name`) outside the catalog is formatted on first
-use, unless its name is a removed catalog id. A catalog that cannot be read fails the mount with
-`EIO`, `STORAGE_UNAVAILABLE` where the browser denies OPFS or Web Locks, or `CORRUPT_DISK` when
-both catalog slots are damaged, never `ENOENT`. The page starts its OPFS I/O Worker from the shared
-`OpfsIoHost` pool before the catalog is read, so the two load in parallel, and reports Worker loss
-or storage unavailability to the kernel.
-
-`runtime.mounts.list()` returns the kernel's mount table. Once the page detects owner loss or a
-filesystem worker failure, `list()` throws the same error that mount operations reject with.
-
-```ts
-const { id } = await workspaces.create({ name: "project" })
-const runtime = createRuntime({ mounts: [{ at: "/", type: "diskfs", workspace: id }] })
-await runtime.filesystem.ready()
-```
+A runtime has one saved workspace. It is the root, and `filesystem.name` says which one. Another workspace can't be mounted
+beside it: a `diskfs` mount anywhere but at `/` fails with `ENOTSUP`. File systems in memory can be mounted at any
+directory, see [Mounts](vfs.md#mounts).
 
 ## Archives
 

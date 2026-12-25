@@ -10,6 +10,7 @@ import crash from "../suites/crash.ts"
 import faults from "../suites/faults.ts"
 import forkTool from "../suites/fork-tool.ts"
 import forks from "../suites/forks.ts"
+import hostCalls from "../suites/host-calls.ts"
 import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
@@ -60,6 +61,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   sleepers,
   compare,
   "page-calls": pageCalls,
+  "host-calls": hostCalls,
   costs,
   "page-life": pageLife,
   "page-tabs": pageTabs,

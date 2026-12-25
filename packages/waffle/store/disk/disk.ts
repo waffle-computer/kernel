@@ -431,7 +431,14 @@ export class SharedDisk {
   }
 
   private apply(): void {
-    const blocks = { placed: () => {}, freed: (block: number) => void this.freed.push(block) }
+    const { space } = this
+    const blocks = {
+      placed: (_: number, count: number) => void (space.files += count),
+      freed: (block: number) => {
+        space.files--
+        this.freed.push(block)
+      },
+    }
     for (; this.applied < this.unlogged.length; this.applied++)
       this.index.apply(this.unlogged[this.applied]!, blocks)
     this.index.tree.trim(NODES_KEPT)
@@ -508,12 +515,12 @@ export class SharedDisk {
   /**
    * What programs hear about their disk. Blocks that were given up count as free, although they still wait for some flushes.
    * What deletions need, and pages that are changed in memory, stays in reserve, as root's share does on Linux. The limit of
-   * a volume in memory is for contents only, so nothing of it is kept back.
+   * a volume in memory is for the pages of files only, so nothing of it is kept back.
    */
   private tellRoom(): void {
     const { w, space } = this
     const unused = space.unused + this.held.count
-    const free = Math.min(unused, space.limit - space.contents)
+    const free = Math.min(unused, space.limit - space.files)
     Atomics.store(w, Head.DISK_BLOCKS, Math.min(space.most * SEGMENT_BLOCKS, space.limit))
     Atomics.store(w, Head.DISK_FREE, free)
     const kept = space.reserve * SEGMENT_BLOCKS + this.promised

@@ -13,6 +13,7 @@ import {
   type Layout,
   LoadField,
   LoadState,
+  MEMORY_PLACES,
   MountField,
   SharedStore,
   StoreErrno as Errno,
@@ -25,14 +26,24 @@ const LOOK_MS = 1000
 /** Whether a pause after a Worker that could not begin is over. */
 const PAUSE_LOOK_MS = 100
 
-/** Makes an empty file system. Its mounted volumes may have `pages` pages altogether. Before anybody else sees the memory. */
+/**
+ * As many whole parts of the Worker's file as a word of the tables can count in pages. A larger budget says only that there shall
+ * be no limit.
+ */
+const MOST_PAGES = 0x7fffff00
+
+/** How many pages the files of a page without a volume may have. */
+export const memoryLimit = ({ memoryPlaces = MEMORY_PLACES }): number =>
+  Math.min(memoryPlaces, MOST_PAGES)
+
+/** Makes an empty file system. All files, also those of mounted volumes, may have `pages` pages. Before anybody else sees the memory. */
 export function formatInMemory(memory: SharedArrayBuffer, at: Layout, pages: number): void {
   SharedStore.format(memory, at, false)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   w[Head.DURABLE] = Durable.WORKER
   // The Worker keeps these up to date once it is there.
   w[Head.DISK_BLOCKS] = w[Head.DISK_FREE] = w[Head.DISK_AVAILABLE] = pages
-  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += pages
+  w[mountRow(FIRST_VOLUME) + MountField.LIMIT] = pages
 }
 
 /** How the page starts its disk Worker. */
