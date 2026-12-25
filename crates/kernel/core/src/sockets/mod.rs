@@ -13,7 +13,7 @@ pub use ready::{lists_of, readiness};
 pub use streams::{read, write};
 
 use crate::calls::{Caller, begin};
-use crate::files::{bind, new_file};
+use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, opened};
 use crate::pipes::{self, End, Ends, close_end, held, new_pipe_within};
 use crate::waits::{MOST_BESIDE_WAKES, give_up_after, wait_if_it_may, wake_waiters};
@@ -256,7 +256,10 @@ fn connect_to(
 #[inline(never)]
 fn give(me: Locked, caller: u32, socket: SocketId, ways: Ways) -> Packed<Result<Fd, Errno>> {
     let caller = Caller::of(caller);
-    let open_on = |new: Fresh<_>| me.fill(new.field(File::socket), socket);
+    let open_on = |new: Fresh<_>| {
+        me.fill(new.field(File::socket), socket);
+        note_maker(me, caller, new);
+    };
     let file = new_file(me, caller, FileKind::Socket, ways.flags(), open_on);
     Packed::new(file.and_then(|file| bind(me, caller, file, ways.closes_with_exec())))
 }

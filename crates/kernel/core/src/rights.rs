@@ -15,7 +15,7 @@ use abi::Refusal;
 use abi::layout::{ActsAs, Errno, FileType, path_how, store};
 use ground::Cut;
 use ground::bytes::Bytes;
-use ground::ids::{InodeId, Owner};
+use ground::ids::{InodeId, Node, Owner, Slot};
 use ground::lock::Quiet;
 use ground::packed::Packed;
 use ground::tables::area::{Area, Asked, Side};
@@ -25,7 +25,7 @@ use ground::tables::store::Inode;
 /// The same question, asked by whoever the page acts for. A program always acts for itself.
 #[inline(always)]
 pub fn settled(
-    _: Quiet,
+    quiet: Quiet,
     me: Caller,
     question: Question,
     is_aside: bool,
@@ -48,7 +48,8 @@ pub fn settled(
     if is_rooted {
         return rooted(area, asked, question, is_aside);
     }
-    look(area, asked, question.start, question.bytes).unpack()?;
+    let looks = question.thread.home().get();
+    look(quiet, area, asked, looks, question.start, question.bytes).unpack()?;
     let who = match area.acts_as().get() {
         Some(ActsAs::User) => Who::PROGRAMS,
         _ => question.who,
@@ -58,23 +59,27 @@ pub fn settled(
 /// Whether the page may go on as it says. The path is laid out already, and stays so.
 #[inline(never)]
 fn look(
+    quiet: Quiet,
     area: &'static Area,
     asked: &'static Asked,
-    start: InodeId,
+    looks: Slot,
+    start: Node,
     bytes: u32,
 ) -> Packed<Result<(), Refusal>> {
-    Packed::new(may_go_on(area, asked, start, bytes))
+    let leaf = Leaf::at(quiet, area, looks, Who::ROOT, start, bytes);
+    Packed::new(may_go_on(area, asked, leaf, start, bytes))
 }
 #[inline(always)]
 fn may_go_on(
     area: &'static Area,
     asked: &'static Asked,
-    start: InodeId,
+    leaf: Result<Leaf, Refusal>,
+    start: Node,
     bytes: u32,
 ) -> Result<(), Refusal> {
     let acts = area.acts_as().get().unwrap_or(ActsAs::User);
     let is_as_it_says = matches!(acts, ActsAs::Itself | ActsAs::User | ActsAs::ForUser);
-    let leaf = match Leaf::at(area, Who::ROOT, start, bytes) {
+    let leaf = match leaf {
         Ok(leaf) => leaf,
         Err(Refusal::Errno(_)) if asked.file().is(0) => {
             // The call finds the same, or that the user may not know it.
@@ -86,23 +91,31 @@ fn may_go_on(
         }
         Err(refusal) => return Err(refusal),
     };
-    let found = found_at(area, leaf)?;
+    let (Node::Stored(parent), Node::Stored(start)) = (leaf.parent, start) else {
+        // In `/proc` nobody changes anything, and no file there is one that the page has seen.
+        return if is_as_it_says && asked.file().is(0) {
+            Ok(())
+        } else {
+            Err(Refusal::NotHere)
+        };
+    };
+    let found = found_at(area, parent, leaf.last)?;
     expect(asked, found)?;
-    if is_as_it_says || is_root_at(area, start, bytes, leaf.parent, found, acts)? {
+    if is_as_it_says || is_root_at(area, start, bytes, parent, found, acts)? {
         return Ok(());
     }
     Err(Errno::ENOTCAPABLE.into())
 }
 /// What has the last name of the path, if anything does. A link stands for itself.
 #[inline(always)]
-fn found_at(area: &Area, leaf: Leaf) -> Result<Option<InodeId>, Refusal> {
-    match leaf.last {
+fn found_at(area: &Area, parent: InodeId, last: Last) -> Result<Option<InodeId>, Refusal> {
+    match last {
         Last::Nothing => Ok(Some(InodeId::ROOT)),
-        Last::Here => Ok(Some(leaf.parent)),
-        Last::Above => above(leaf.parent, leaf.parent.row())
+        Last::Here => Ok(Some(parent)),
+        Last::Above => above(parent, parent.row())
             .map(Some)
             .map_err(|_| Refusal::NotHere),
-        Last::Name(name) => child_with(area, leaf.parent, name),
+        Last::Name(name) => child_with(area, parent, name),
     }
 }
 /// Whether the name is still the one of the file that the page means, and that has the contents that the page has seen.

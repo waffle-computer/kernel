@@ -64,6 +64,7 @@ function instanceOf(
     host: {
       now: () => Date.now(),
       moment: sharedNow,
+      of_wall: (ms: number) => ms,
       woken: nothing,
       ring: nothing,
       notes: nothing,

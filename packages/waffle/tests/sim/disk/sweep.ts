@@ -2,7 +2,7 @@ import { parseArgs } from "node:util"
 import { prepareSubject, type RunReport } from "../engine.ts"
 import { caseNames, cases, type CaseName } from "./cases.ts"
 import { chosenDefects } from "./defects.ts"
-import type { DiskInput } from "./scenario.ts"
+import { turnsBefore, type DiskInput } from "./scenario.ts"
 import { diskSuite, diskSuiteWith } from "./suite.ts"
 import { pointOf, sweptTurns, type SweptTurn } from "./sweep-points.ts"
 import { runInput, showTrace, turnsOf, type TurnNote } from "./trace.ts"
@@ -51,7 +51,7 @@ function inputOf(name: string): DiskInput {
 
 /** How many steps a turn has when nothing disturbs it. */
 async function stepsOf({ whole, index }: SweptTurn): Promise<TurnNote> {
-  const steps = turnsOf(await runInput(healthy, whole))[index]
+  const steps = turnsOf(await runInput(healthy, whole))[turnsBefore(whole) + index]
   if (!steps) throw new Error(`Turn ${index} never ended`)
   return steps
 }

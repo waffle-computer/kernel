@@ -3,6 +3,7 @@ import { modules } from "../../../kernel/core-ts/combined/modules.ts"
 import { addSocketCalls, socketImports } from "../../../kernel/core-ts/terminals/socket-calls.ts"
 import { Sockets } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import type { Kernel } from "../core.ts"
+import { alsoCount } from "./count-ends.ts"
 
 const known = new WeakMap<Kernel, Sockets>()
 /** The tables of the sockets as TypeScript sees them, for a test that sets something up or looks. */
@@ -14,7 +15,7 @@ export function socketsOf(kernel: Kernel): Sockets {
 modules.kernel.push((kernel) => {
   const sockets = new Sockets(kernel)
   known.set(kernel, sockets)
-  kernel.onAudit = (readers, writers) => sockets.countEnds(readers, writers)
+  alsoCount(kernel, sockets)
 })
 modules.calls.push((calls) => addSocketCalls(calls, socketsOf(calls.kernel)))
 modules.imports.push((seat, guest, calls) =>

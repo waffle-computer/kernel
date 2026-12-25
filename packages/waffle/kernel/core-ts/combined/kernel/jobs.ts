@@ -44,6 +44,7 @@ export function stop(kernel: Kernel, slot: number, signal: number): void {
   }
   // Nobody could continue it, so only SIGSTOP itself does it.
   if (signal !== Signal.STOP && isOrphaned(kernel, words[row + P.Group]!, words[row + P.Session]!, NONE)) return
+  kernel.set(row + P.Stops, words[row + P.Stops]! + 1)
   kernel.set(row + P.Stopped, signal)
   Atomics.store(words, row + P.Stopped, signal)
   kernel.set(G.Stopped, words[G.Stopped]! + 1)

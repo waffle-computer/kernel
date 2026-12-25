@@ -3,8 +3,10 @@ import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/c
 import { answerOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Waited } from "../../../kernel/core/host-calls.ts"
+import type { PageCore } from "../../../kernel/core/page.ts"
+import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
-import { Errno, type Kernel, type PageCore, PipesInRust } from "../../kernel/core.ts"
+import { Errno, type Kernel } from "../../kernel/core.ts"
 import type { WasmContext } from "../threads.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
