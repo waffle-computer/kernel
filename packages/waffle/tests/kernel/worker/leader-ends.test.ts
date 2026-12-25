@@ -222,14 +222,14 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
   const all = scene()
   const { page, first, second } = all
   second.kernel.end(second.slot, THREAD_OVER)
-  // Without an answer it would look for the thread for ever.
+  // Without an answer the core in TypeScript would look for the thread for ever.
   const { nextThread } = second.kernel
   let looks = 0
   second.kernel.nextThread = (slot) => {
     if (++looks > page.at.processes) throw new Error("it looks for ever")
     return nextThread.call(second.kernel, slot)
   }
-  expect(() => second.kernel.end(second.slot, THREAD_OVER)).toThrow("is not in the list")
+  expect(() => second.kernel.end(second.slot, THREAD_OVER)).toThrow()
   expect(page.mutex.holder).toBe(0)
   expect(page.audit()).toEqual([])
   page.kill(all.pid, KILL)

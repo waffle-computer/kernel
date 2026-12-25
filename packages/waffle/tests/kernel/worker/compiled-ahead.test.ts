@@ -166,6 +166,8 @@ testReleased("what somebody writes to while it is read is not taken for a progra
   let isRead = false
   // Each time somebody writes one turn later, until all of it has been read before that.
   for (let turns = 0; !isRead; turns++) {
+    // Another file each time. One that has these bytes already would stay as it is, and somebody may know it.
+    if (turns > 0) expect(scene.root.unlink(PATH)).toBe(0)
     await put(host, STRANGER)
     const before = compiled.length
     const ahead = host.compileAhead(PATH)
