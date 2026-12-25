@@ -522,7 +522,7 @@ export function makeImports<P>(
       return EFAULT
     if (!guest.copyTo(askedBytes, 0, inPtr, count * Sub.BYTES)) return EFAULT
     const { entries, timed, timeout, since } = pollEntries(count)
-    const ready = calls.poll(seat.proc, entries, timeout, isMasked)
+    const ready = calls.poll(seat.proc, entries, timeout, isMasked && !seat.isLeft)
     // Each clock has a time of its own, so what stays on the seat is when the call began.
     seat.deadline = ready === BLOCK ? since : NO_DEADLINE
     if (ready === BLOCK) return BLOCK

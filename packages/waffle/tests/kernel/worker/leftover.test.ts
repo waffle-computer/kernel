@@ -34,6 +34,7 @@ function imageOf(pages: number, stackPointer: number, top: number, real = PAGES)
     dispatch: undefined,
     progress: 0,
     deadline: NO_DEADLINE,
+    isLeft: false,
     request: undefined,
   }
   return {

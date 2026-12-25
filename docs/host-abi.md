@@ -2297,7 +2297,7 @@ set `SA_RESTART`, as on Linux, where only the first signal taken meets the inter
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
 signal first, it is blocked, or the dispatcher left it pending, as libc does while it holds a lock of
-its own, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
+its own, the wait resumes instead of returning `EINTR`, and its time limit still counts. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 
