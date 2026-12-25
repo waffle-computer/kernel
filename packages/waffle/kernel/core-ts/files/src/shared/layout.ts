@@ -183,7 +183,12 @@ export enum LossState {
   SEEN = 2,
 }
 /** What a disk Worker is asked to do with the volume's file. */
-export enum DiskHold { KEEP = 0, LET_GO = 1 }
+export enum DiskHold {
+  KEEP = 0,
+  LET_GO = 1,
+  /** The disk Worker has begun its last save since. */
+  HEARD = 2,
+}
 export enum FileState {
   OPEN = 0,
   /** Closed for another tab. Programs live on, and whoever needs the disk waits. */
@@ -196,6 +201,8 @@ export enum FileState {
   BROKEN = 4,
   /** Whatever could be saved is. The file and the lock are about to be free, in WebKit as soon as the page's own thread has time. */
   CLOSING = 5,
+  /** Somebody wants the file back. The disk Worker is in line for the lock, or has it and opens the file. */
+  RETURNING = 6,
 }
 
 /** What becomes of changes in the first volume. */
