@@ -166,7 +166,6 @@ const PLACES = [
   {
     name: "a page without cross-origin isolation is told so, and stays free",
     work: withoutIsolation,
-    known: "createRuntime() doesn't look, and only its calls fail later",
   },
 ]
 const namesInPage = (): ReturnType<KnownCases["names"]> =>
