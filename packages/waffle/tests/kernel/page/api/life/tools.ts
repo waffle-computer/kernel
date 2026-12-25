@@ -2,10 +2,12 @@
 import { pageSharedMemoryLedger } from "../../../../../memory/reservations.ts"
 import { defaultSharedMemoryPlatform } from "../../../../../memory/platform.ts"
 import type { PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { SITE_SIGN } from "../../../../../store/disk/disk-watch.ts"
 import { sleep } from "../case.ts"
-import { heldLocks } from "./in-page.ts"
+import { heldLocks, sh } from "./in-page.ts"
 
 const LOOK_MS = 10
 export const SETTLE_MS = 10_000
@@ -59,7 +61,7 @@ export const reserved = (): number =>
 /** No connection is left when somebody can delete it at once. */
 export const isDatabaseFree = (): Promise<boolean> =>
   new Promise((resolve) => {
-    const deleting = indexedDB.deleteDatabase("volume-sign")
+    const deleting = indexedDB.deleteDatabase(SITE_SIGN)
     deleting.onsuccess = () => resolve(true)
     deleting.onblocked = deleting.onerror = () => resolve(false)
   })
@@ -72,14 +74,15 @@ export async function until(
     if (await isTrue()) return true
   return false
 }
+type Left = Record<string, unknown>
 /** What `work` leaves behind in the page. Nothing is right. */
-export async function leftBy(work: () => Promise<unknown>): Promise<Record<string, unknown>> {
+async function leftInPage(work: () => Promise<unknown>): Promise<Left> {
   // The runtime before this one may still have Workers that end.
   await until(() => reserved() === 0)
   const timers = new Timers()
   try {
     await work()
-    const left: Record<string, unknown> = {}
+    const left: Left = {}
     if (timers.pending.length > 0) await timers.turn(TIMER_MS)
     if (timers.pending.length > 0) left.timers = timers.pending
     if (runtimeAvailability().state !== "free") left.page = runtimeAvailability().state
@@ -93,13 +96,17 @@ export async function leftBy(work: () => Promise<unknown>): Promise<Record<strin
 }
 
 export type Created = Parameters<typeof createRuntime>
+/** How cases start a runtime and see what is left of it. `../node/host.ts` has its own ways, without a page. */
+export const here: { start?: StartMachine; leftBy: typeof leftInPage } = { leftBy: leftInPage }
+export const leftBy = (work: () => Promise<unknown>): Promise<Left> => here.leftBy(work)
 /** A page has one runtime at a time, so the one that every case gets has to go first. */
 export async function withRuntime<T>(
   options: RuntimeOptions,
   work: (runtime: Runtime) => Promise<T>,
-  ...more: Created extends [unknown?, ...infer Rest] ? Rest : never
+  start: Created[1] = here.start,
+  view?: Created[2],
 ): Promise<T> {
-  const runtime = createRuntime(options, ...more)
+  const runtime = createRuntime(options, start, view)
   try {
     return await work(runtime)
   } finally {
@@ -174,3 +181,5 @@ export class Eyes implements PageView {
     this.listener(sight)
   }
 }
+export const printed = (name: string, script: string): Promise<string> =>
+  withRuntime(inVolume(name), (runtime) => sh(runtime, script))

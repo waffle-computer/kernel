@@ -270,7 +270,7 @@ const fields = {
 }
 export const diskInput: fc.Arbitrary<DiskInput> = fc.record(fields)
 
-/** The most flushes that may be out of order while a volume still opens, see `APART` in `root.ts`. */
+/** The most flushes that may be out of order while a volume still opens, see `APART` in `flushes.ts`. */
 const LOOSE_MOST = 4
 const PROBES = 3
 /** The same on a disk that does not keep the order of flushes. The power cuts come before each flush, on copies. */

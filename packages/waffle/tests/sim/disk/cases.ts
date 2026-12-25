@@ -333,6 +333,31 @@ export const recordWithoutFlush: DiskInput = {
   loose: APART,
 }
 
+/**
+ * One commit has the first pages of `/b`, whose contents come from elsewhere, and what is written `beside` them. The next one
+ * has no contents, but the second root record of a new tree, which says that the one before was saved. Only one flush at a
+ * time is not certain.
+ */
+const bringsPages = (...beside: readonly Op[]): DiskInput => ({
+  ...scenario(
+    CHROMIUM,
+    turn([write, sync]),
+    turn(
+      [op(OpKind.PEND, { path: "/b", length: MAPPED_BLOCKS * BLOCK }), sync].concat(
+        chmodAndSync(APART - 1),
+        begin(op(OpKind.BRING, { path: "/b", length: MAPPED_BLOCKS * BLOCK })),
+        beside,
+        sync,
+        chmodAndSync(1),
+      ),
+      { ...NEW_TREES, probes: 1 },
+    ),
+  ),
+  loose: 1,
+})
+export const pagesToCome = bringsPages()
+export const pagesToComeBesideFile = bringsPages(third)
+
 /** On a disk that keeps what a flush has saved: of the first root record only two bytes arrive, before anything is saved. */
 export const firstRecordCut = scenario(
   CHROMIUM,

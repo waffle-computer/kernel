@@ -86,6 +86,8 @@ export class Space {
   private hand = ROOT_BLOCKS
   /** Blocks in use for anything but logs. */
   contents = 0
+  /** Pages that files have since this was opened. The volume's own lists, which take blocks too, are not among them. */
+  files = 0
   /** Blocks that were freed since the tree that is being written began. Not for that tree, see `Checkpoint`. */
   private readonly late = new BlockSet(SEGMENT_BLOCKS)
   private isTreeOnItsWay = false
@@ -106,8 +108,25 @@ export class Space {
   hasFilledUp = false
   /** Blocks that a commit after a gap has too. Whoever gives one up first leaves it to the other. */
   private readonly shared = new Set<number>()
+  /**
+   * Many short runs cost little more than a long one, but each segment with anything in it takes memory. So contents begin one only
+   * when no other has a free block. Else many files that go would leave far more memory in use than there may be contents.
+   */
+  readonly isInMemory: boolean
+  /** At first, a run has to have so many blocks, and is not looked for in segments with more in use than `fullest`. */
+  private readonly shortRun: number
+  private readonly fullest: number
 
-  constructor(readonly file: DiskFile) {
+  constructor(
+    readonly file: DiskFile,
+    /** With more pages than this, files get no more, whatever the length of the file. Only a file in memory has one. */
+    readonly limit = Infinity,
+  ) {
+    this.isInMemory = limit < Infinity
+    // No browser says beforehand how much memory it has.
+    if (this.isInMemory) this.most = MOST_SEGMENTS
+    this.shortRun = this.isInMemory ? 1 : SHORT_RUN
+    this.fullest = SEGMENT_BLOCKS - (this.isInMemory ? 1 : WORTH_FILLING)
     this.resize(Math.floor(file.getSize() / SEGMENT))
     if (this.segments === 0) this.grow()
     this.mark(0, ROOT_BLOCKS)
@@ -155,6 +174,7 @@ export class Space {
     if (use !== SegmentUse.EMPTY) return
     this.empty++
     this.whole += isWhole
+    this.file.vacate?.(segment * SEGMENT)
   }
   /** The browser gives this site so many bytes more. */
   learnMost(bytesLeft: number): void {
@@ -250,6 +270,7 @@ export class Space {
   }
   /** Have `blocks` free ones and the whole reserve, if the file may grow. 0, or the errno that kept it from growing. */
   ensure(blocks: number, more = 0): number {
+    if (this.files > this.limit) return Errno.NOSPC
     try {
       if (this.isDeviceFull && !this.hasRoom(blocks, more)) this.probe()
       while (!this.hasRoom(blocks, more)) this.grow()
@@ -401,14 +422,14 @@ export class Space {
   }
 
   private find(wanted: number, reserve: number, isForTree: boolean): Run {
-    const least = Math.min(wanted, SHORT_RUN)
+    const least = Math.min(wanted, this.shortRun)
     const here =
       this.hand < this.segments * SEGMENT_BLOCKS ? Math.floor(this.hand / SEGMENT_BLOCKS) : 0
     if (this.useOf(here) === SegmentUse.CONTENTS) {
       const next = this.runIn(here, this.hand % SEGMENT_BLOCKS, wanted, least, isForTree)
       if (next) return next
     }
-    const found = this.search(here, wanted, least, SEGMENT_BLOCKS - WORTH_FILLING, isForTree)
+    const found = this.search(here, wanted, least, this.fullest, isForTree)
     if (found) return found
     const piece =
       this.savesSegments(isForTree) && this.search(here, wanted, 1, SEGMENT_BLOCKS - 1, isForTree)
@@ -547,7 +568,7 @@ export class Space {
       writeAll(this.file, from, at)
     } catch (error) {
       // Browsers have the same error for a full device and for a broken one. What follows is right for both.
-      if (error instanceof NotWritten && isNew) this.noteRefusal(error.errno)
+      if (error instanceof NotWritten && isNew && !this.isInMemory) this.noteRefusal(error.errno)
       throw error
     }
     if (!isNew) return
@@ -563,8 +584,9 @@ export class Space {
     for (let i = block; i < block + count; i++) if (!this.written.has(i)) return false
     return true
   }
-  /** These have a place on the device now, or have had one before. All are in one segment. */
+  /** These have a place on the device now, or have had one before. All are in one segment. A file in memory gives its places back. */
   wrote(block: number, count: number): void {
+    if (this.isInMemory) return
     const segment = Math.floor(block / SEGMENT_BLOCKS)
     const wasWhole = this.written.isWhole(segment)
     for (let i = block; i < block + count; i++) this.written.add(i)

@@ -1,6 +1,7 @@
 import { DiskCheck, OrderCheck } from "./checks.ts"
 import type { CaseName } from "./cases.ts"
 import { type SuiteMutant } from "../engine.ts"
+import { Item } from "../../../store/disk/items.ts"
 import { coreFile, diskFile, tableFile } from "./sources.ts"
 
 const DISK = diskFile("disk.ts")
@@ -24,6 +25,26 @@ export const cutNameRefused: SuiteMutant = {
   replace: "  return isCut && false\n",
   caughtBy: DiskCheck.OPENS,
 }
+/**
+ * As a repair of `Known.PAGES_TO_COME` that goes too far: as soon as the contents of any file are still being brought, nobody
+ * misses a page of the last commit. About one of 4,000 seeds has such a file there at all, so only a written case shows it.
+ */
+export const noPageMissed: SuiteMutant = {
+  name: "no-page-is-missed-beside-a-file-to-come",
+  file: VOLUME,
+  find: "    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)\n",
+  replace: `    hasSource() || contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+  const hasSource = (): boolean => {
+    let isThere = false
+    index.tree.scan(0, 0, 0, (_file, kind) => {
+      isThere ||= kind === ${Item.TEXT}
+      return true
+    })
+    return isThere
+  }
+`,
+  caughtBy: OrderCheck.TELLS,
+}
 const RECORD_WRITTEN =
   "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
 /** What an owner writes again before its first commit. */
@@ -41,7 +62,7 @@ export const OWN_RECORD_STRANGE: SuiteMutant = {
 export const FREED_BLOCK_USED: SuiteMutant = {
   name: "freed-block-used-at-once",
   file: diskFile("held.ts"),
-  find: "from: isThereFrom(this.flushes + 1) })",
+  find: "from: isThereFrom(this.flushes + 1, this.apart) })",
   replace: "from: this.flushes + 1 })",
   caughtBy: OrderCheck.STATE,
 }
@@ -71,8 +92,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "block-reused-too-early",
     file: DISK,
-    find: "freed: (block: number) => void this.freed.push(block) }",
-    replace: "freed: (block: number) => this.space.release(block) }",
+    find: "        this.freed.push(block)\n",
+    replace: "        space.release(block)\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "refused-commit-frees-nothing",
   },

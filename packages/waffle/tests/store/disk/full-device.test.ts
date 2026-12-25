@@ -444,7 +444,14 @@ test.each([20, 40])(
 
 /** Blocks that programs hear are free. */
 function freeIn(store: SharedStore): number {
-  const room: Room = { kind: RoomKind.MEMORY, blocks: 0, free: 0, available: 0 }
+  const room: Room = {
+    kind: RoomKind.MEMORY,
+    blocks: 0,
+    free: 0,
+    available: 0,
+    files: 0,
+    freeFiles: 0,
+  }
   store.room(0, room)
   return room.free
 }

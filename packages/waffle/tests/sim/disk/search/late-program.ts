@@ -1,5 +1,4 @@
 import {
-  Head,
   OpenFlag,
   PAGE,
   ROOT_INO,
@@ -207,8 +206,9 @@ class LateHistory {
     return result
   }
   private save(): void {
-    this.at.disk.save(true)
-    const errno = this.at.store.w[Head.SYNC_ERRNO]!
+    const { disk } = this.at
+    disk.save(true)
+    const errno = disk.refusal
     if (errno === 0) {
       this.saved()
       return
@@ -224,8 +224,9 @@ class LateHistory {
   /** Contents go to the disk before their commit. Without a flush nothing of it is saved. */
   private putDown(): void {
     const { flushes } = this.medium
-    this.at.disk.putDown()
-    if (this.medium.flushes > flushes && this.at.store.w[Head.SYNC_ERRNO] === 0) this.saved()
+    const { disk } = this.at
+    disk.putDown()
+    if (this.medium.flushes > flushes && disk.refusal === 0) this.saved()
     else this.referee.note("room is made in memory")
   }
   private state(isLoose: boolean): Commit {

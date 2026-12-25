@@ -102,8 +102,8 @@ export class Caller implements LaneCalls, Cut {
   private readonly results: Result[] = []
   private readonly spins: number
   isCut = false
-  /** The program's signal dispatcher, once there is an instance. */
-  dispatch: (() => number) | undefined
+  /** The program's signal dispatcher, once there is an instance. Until then a signal stays where it is. */
+  dispatch = (): number => 0
 
   constructor(
     { control, window, bell }: LaneBuffers,
@@ -171,7 +171,7 @@ export class Caller implements LaneCalls, Cut {
     const { top, isCut } = this
     const kept = this.window.slice(0, top)
     const results = this.results.splice(0)
-    const flags = this.dispatch?.() ?? 0
+    const flags = this.dispatch()
     this.window.set(kept)
     this.top = top
     this.results.push(...results)
@@ -485,6 +485,8 @@ export class Caller implements LaneCalls, Cut {
     do {
       const bytes = Math.min(total - done, this.largest)
       const at = this.piece(fd, bytes)
+      // One empty piece is a `read` or `write`, and the kernel looks at more for those than for an empty list.
+      if (total === 0 && count !== 1 && !place) this.put(2, 0)
       place?.(WINDOW_START, done)
       if (!isRead) this.spread(list, done, bytes, at, false)
       const errno = this.ask(index)
