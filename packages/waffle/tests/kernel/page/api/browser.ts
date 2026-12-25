@@ -111,7 +111,11 @@ const pageCases = {
   },
   /** No runtime has the page, so the next case can have one. */
   isFree: (): boolean => runtimeAvailability().state === "free",
-  describe: (): string => JSON.stringify(place?.describe()),
+  /** Many cases have runtimes of their own, of which `place` knows nothing. What they hold says how far they came. */
+  async describe(): Promise<string> {
+    const { state } = runtimeAvailability()
+    return JSON.stringify({ tables: place?.describe(), page: state, locks: await locks() })
+  },
 }
 export type PageCases = typeof pageCases
 Object.assign(globalThis, { pageCases })

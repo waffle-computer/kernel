@@ -381,7 +381,8 @@ const cases: readonly Case[] = [
       "status 0",
     ),
     limitMs: 200_000,
-    fails: { typescript: "nobody wakes the thread that called" },
+    onlyInRust:
+      "in TypeScript nobody wakes the thread that called when the first one takes the signal before it waits, and in some runs that never happens",
   },
 ]
 export default cases

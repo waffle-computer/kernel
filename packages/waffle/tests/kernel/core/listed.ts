@@ -458,8 +458,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   reserve_memory: "the same word",
   set_memory_pages: "one word, which only the programs in the memory use",
   grow_memory: "the same word",
-  begin_starving: "a bit of the Worker's own, which is cleared when somebody buries it",
-  end_starving: "the same bit",
+  starve: "a number that is counted once too often makes everybody look once more",
   be_ready: "one word of the Worker's own",
   set_idle:
     "two words of the Worker's own, and the one that is first says nothing without the other",
@@ -474,10 +473,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
-const NOT_REACHED: Readonly<Record<string, string>> = {
-  "terminals::slave::wait_to_print":
-    "the page makes room between the look of a poll and its wish for room",
-}
+const NOT_REACHED: Readonly<Record<string, string>> = {}
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()

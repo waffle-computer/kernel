@@ -60,7 +60,8 @@ export class Sleepers {
   /** Whoever does something does not sleep, also when only its time limit was over. */
   private hasGoneOn(actor: number): void {
     this.wake((one) => one.actor === actor)
-    this.woken.delete(actor)
+    // One that was told to stop only tidies up, and looks at the lock no more.
+    if (!this.out.has(actor)) this.woken.delete(actor)
     this.dropping.delete(actor)
     this.counting.delete(actor)
   }
@@ -95,6 +96,7 @@ export class Sleepers {
   forget(actor: number): void {
     const counted = this.counting.get(actor)
     this.hasGoneOn(actor)
+    this.woken.delete(actor)
     if (counted !== undefined) this.counting.set(actor, counted)
   }
 

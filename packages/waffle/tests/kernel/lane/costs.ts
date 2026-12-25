@@ -14,6 +14,7 @@ const CALLS = {
   read1m: 100,
   pipe: 1000,
   round: 500,
+  talk: 500,
   child: 10,
 } as const
 const BATCHES = 5

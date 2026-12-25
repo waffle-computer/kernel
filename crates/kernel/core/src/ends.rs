@@ -348,13 +348,17 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     let row = slot.row();
     let home = row.home().get();
     let process = home.row();
+    // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
+    let is_over = slot == home && row.threads().is(0) && row.after().is(Job::None);
+    // If this Worker is ended before it is through, whoever buries it goes on from here, and the parent hears the same.
+    if is_over && row.exit().is(None) {
+        me.set(row.exit(), Some(status));
+    }
     terminals::end_call(me, slot);
     drop_use(me, row, row.uses());
     drop_use(me, row, row.uses_too());
     // Its process may go on with another program, and that waits for nobody.
     locks::stop_waiting(me, slot);
-    // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
-    let is_over = slot == home && row.threads().is(0) && row.after().is(Job::None);
     if is_over {
         return finish(me, home, status);
     }
