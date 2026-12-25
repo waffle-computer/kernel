@@ -553,7 +553,7 @@ test("a packed program has to be for this kernel, and its receipt has to name al
   const names = ["right", "without", "few", "many", "older", "newer"] as const
   const world = new World(Object.fromEntries(names.map((name) => [`/bin/${name}`, tell])))
   const packedAs = (more: object = {}): Uint8Array<ArrayBuffer> => {
-    const copies = ["0", "1"].map((digit) => digit.repeat(64))
+    const copies = ["0", "1"].map((digit) => ({ bytes: 1, sha256: digit.repeat(64) }))
     const fork = { copies, stackPointer: 0, started: 0, setMode: 0 }
     const first = { pages: 1, from: 0, length: 0 }
     const about = { id: "tool", first, again: true, shared: false, long: false, fork }
