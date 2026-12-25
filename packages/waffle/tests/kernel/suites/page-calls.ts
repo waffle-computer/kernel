@@ -23,6 +23,7 @@ const GUESTS = BROUGHT.concat(
   guestsApart("jsguest"),
   [
     "commands/tree.c",
+    "life/ticking-threads.c",
     "network/dials.c",
     "rooted/rival.c",
     "streams/yes.c",

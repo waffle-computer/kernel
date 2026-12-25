@@ -44,7 +44,10 @@ export class Runners {
       lose(String(error))
     }
   }
-  /** The program of this one is gone. Its realm may be changed in any way, so nobody uses it again. */
+  /**
+   * The program of this one is gone. Its realm may be changed in any way, so nobody uses it again. Its lane stops counting now, although
+   * the browser may keep the Worker for a moment longer, and in WebKit for good: these have no Web Lock that would tell.
+   */
   end(number: number): void {
     const running = this.running.get(number)
     this.running.delete(number)

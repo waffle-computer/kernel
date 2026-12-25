@@ -410,7 +410,8 @@ export class LaneHost extends Host {
     const text = new Uint8Array(lane.window).slice(WINDOW_START, WINDOW_START + length)
     const why = new TextDecoder().decode(text)
     this.own.onRefused({ program: this.nameOf(p), adapter, why })
-    p.over ??= this.notBegun(p, ENOEXEC)
+    // Whoever has killed it meanwhile hears that.
+    if (!this.calls.gone(p)) p.over = this.notBegun(p, ENOEXEC)
     this.leave(runner, LEAVE)
   }
   private nameOf({ slot }: Task): string {

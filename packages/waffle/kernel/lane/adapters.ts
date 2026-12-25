@@ -25,6 +25,15 @@ export interface NumberedAdapter {
   readonly url: string
 }
 
+/** Of anything that JavaScript of others has thrown. An object without a prototype has no text, and would throw again. */
+export function textOf(error: unknown): string {
+  try {
+    return String(error)
+  } catch {
+    return "something without a text was thrown"
+  }
+}
+
 /** Rejects when the module doesn't load, or has no such export. */
 export async function makerAt(url: string): Promise<MakeAdapter> {
   const { default: make } = (await import(url)) as { readonly default?: unknown }

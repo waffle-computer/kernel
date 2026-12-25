@@ -26,7 +26,8 @@ export type ProgramDefinition = {
       readonly script?: never
     }
   | {
-      readonly adapter?: string
+      /** A script has the one of its interpreter. */
+      readonly adapter?: never
       readonly script: { readonly interpreter: string; readonly prepare: () => Promise<void> }
       readonly source?: never
       readonly prepared?: never

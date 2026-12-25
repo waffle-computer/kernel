@@ -4,23 +4,30 @@ import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import { makeBell, makeLane } from "../../../kernel/lane/layout.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
+import { packStart } from "../../../kernel/worker/start-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { newStat } from "../core.ts"
+import { HOME, Kernel, newStat, NONE, PAGE_OWNER, Signal, startFor } from "../core.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
-import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
 const LANE_WORKER = "/lane-worker.js"
 const RUNNER = "/runner.js"
+/** Longer than between two looks of the page at its Workers. */
+const LOOK_MS = 1000
+const LONGEST_PAUSE_MS = 10_000
+const LATER_LOOKS = 5
 const BUN: PageAdapter = { name: "bun", url: "https://site.example/bun.js" }
 const BASH: PageAdapter = { name: "bash", url: "https://site.example/bash.js" }
 
 /** Each is ready at once, unless a test wants that the next one for lanes fails. */
 const workers: SiteWorker[] = []
 let failure: string | undefined
+/** From now on Workers have other Web Locks than the page. */
+let isCleared = false
 class SiteWorker extends PlayedWorker {
   readonly heard: unknown[] = []
   constructor(readonly url: string) {
@@ -28,12 +35,14 @@ class SiteWorker extends PlayedWorker {
     workers.push(this)
   }
   override postMessage(message?: object): void {
+    super.postMessage(message)
     this.heard.push(message)
-    if (!message || !("setup" in message)) return
-    const why = this.url === LANE_WORKER ? failure : undefined
-    queueMicrotask(() =>
-      why === undefined ? this.say({ ready: true }) : this.onerror!({ message: why }),
-    )
+    if (message && "setup" in message) queueMicrotask(() => this.answer())
+  }
+  private answer(): void {
+    if (this.url !== LANE_WORKER) return this.say({ ready: true })
+    if (failure !== undefined) return this.onerror!({ message: failure })
+    this.say(isCleared ? { otherLocks: true } : { ready: true })
   }
   say(data: FromLaneWorker): void {
     this.onmessage!({ data })
@@ -48,6 +57,7 @@ let system: System | undefined
 beforeEach(() => {
   workers.length = 0
   failure = undefined
+  isCleared = false
   restore = playNoPrograms()
   swapGlobalWorker(SiteWorker)
 })
@@ -59,12 +69,14 @@ async function boot() {
   const platform = declareSharedMemoryPlatform({ kind: "unbounded" })
   const ledger = new SharedMemoryLedger(platform)
   const errors: string[] = []
+  const reloads: string[] = []
   system = await System.boot({
     locks: new PlayedLocks(),
     counted: new CountedMemory(ledger.openRuntime(platform)),
     onError: (error) => void errors.push(String(error)),
+    onNeedsReload: (error) => void reloads.push(String(error)),
   })
-  return { system, errors, reserved: (): number => ledger.snapshot().reservedBytes }
+  return { system, errors, reloads, reserved: (): number => ledger.snapshot().reservedBytes }
 }
 /** A file, as `adapt` wants to know it. */
 function file(ino: number) {
@@ -108,6 +120,57 @@ test("when it can't start, whoever needs it and `onError` hear why, and the next
   failure = undefined
   await system.openLanes()
   expect(those(LANE_WORKER).length).toBe(2)
+})
+/** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it still has to. */
+function giveAndKill({ kernel, memory, at }: System): () => boolean {
+  const first = new Kernel(memory, at, HOME)
+  first.begin()
+  const start = packStart({
+    path: "/usr/bin/bun",
+    argv: ["bun"],
+    env: {},
+    cwd: "/",
+    uid: 0,
+    gid: 0,
+    descriptors: [NONE, NONE, NONE],
+  })
+  const pid = startFor(kernel, kernel.createHost(PAGE_OWNER), start)
+  const slot = first.nextJob()
+  first.giveJob(slot, LANES, first.takeJob(slot))
+  kernel.kill(pid, Signal.KILL)
+  return () => kernel.dyingIn(LANES) === pid
+}
+test("a Worker for lanes that ends no program is replaced, and only once when the site's data was cleared", async () => {
+  const { system, errors, reloads } = await boot()
+  const lanes = await system.openLanes()
+  lanes.adapt(file(1), BUN)
+  const clock = new PlayedClock()
+  /** The page looks at what it has to do. */
+  const pass = async (ms: number): Promise<void> => {
+    const { looks } = clock
+    clock.now += ms
+    system.kernel.demandWorker()
+    while (clock.looks === looks) await Bun.sleep(1)
+    await Bun.sleep(1)
+  }
+  try {
+    isCleared = true
+    expect(giveAndKill(system)()).toBe(true)
+    while (those(LANE_WORKER).length < 2) await pass(LOOK_MS)
+    for (let look = 0; look < LATER_LOOKS; look++) await pass(LONGEST_PAUSE_MS)
+    expect(those(LANE_WORKER).map(({ isEnded }) => isEnded)).toEqual([true, true])
+    expect(errors).toEqual([])
+    expect(reloads.length).toBe(1)
+  } finally {
+    clock.end()
+  }
+})
+test("a page that needs a reload starts no Worker for lanes, whoever asks for one", async () => {
+  const { system, errors, reloads } = await boot()
+  isCleared = true
+  for (let program = 0; program < 3; program++)
+    await expect(system.openLanes()).rejects.toThrow("needs a reload")
+  expect([those(LANE_WORKER).length, reloads.length, errors]).toEqual([1, 1, []])
 })
 test("a program whose adapter fails is told to `onError`, with the names of both", async () => {
   const { system, errors } = await boot()

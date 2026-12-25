@@ -216,7 +216,7 @@ const endCases: readonly PageCase[] = [
   },
   {
     name: "an adapter that can't be loaded, or is none, fails the start, and `onError` says why",
-    right: ["missing", "throwing", "number"].flatMap((name) => [
+    right: ["missing", "throwing", "number", "nameless"].flatMap((name) => [
       REFUSED,
       `${CANNOT_START}\n`,
       name,
@@ -228,15 +228,17 @@ const endCases: readonly PageCase[] = [
         missing: "/no-such-module.js",
         throwing: moduleOf("throw new Error('this one throws')"),
         number: moduleOf("export default 7"),
+        nameless: moduleOf("export default () => { throw Object.create(null) }"),
       }
       const reasons = {
         missing: /no-such-module\.js\) failed: \w+/,
         throwing: /failed: Error: this one throws$/,
         number: /failed: TypeError: its default export is no function$/,
+        nameless: /failed: something without a text was thrown$/,
       }
       return withOptions(place, { onError }, async (own) => {
         const seen: string[] = []
-        for (const name of ["missing", "throwing", "number"] as const) {
+        for (const name of ["missing", "throwing", "number", "nameless"] as const) {
           const path = `/usr/bin/${name}`
           mark(own, path, urls[name])
           seen.push(await endOf(own, path), await outOf(own, `${path} 2> /dev/null; echo $?`))
