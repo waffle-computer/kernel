@@ -30,6 +30,7 @@ import {
 } from "./plan.ts"
 import { Known, TerminalMoment, TerminalProperty } from "./properties.ts"
 import { FIRST_SIZE } from "./tables.ts"
+import { Told } from "./told.ts"
 
 const { ANSWERS, ECHO, GOES_ON, INPUT, LEFT, ROW, SCREEN, SETTINGS, STOPS } = TerminalProperty
 
@@ -55,10 +56,13 @@ class Story {
   private readonly input: Input
   private readonly output: Output
   private readonly ends: Ends
+  private readonly told = new Told()
   private readonly calls = new Map<number, Call>()
   /** What the one who has the lock has changed and may still undo: words of the row, and which processes are stopped. */
   private moves = new Map<Saw, Move>()
   private stops: Note[] = []
+  /** Since when somebody looks at what was typed. When it ends before that counts, the next one looks at the same keys. */
+  private looksSince: number | undefined
   /** What the page and the reader should have got, call by call, and what they say of the last one. */
   private readonly due = new Map<number, (readonly Run[])[]>()
   private readonly got = new Map<number, Run[]>()
@@ -83,7 +87,10 @@ class Story {
     const { actor, kind, a, b, d } = note
     const { owners } = this.parts.lock
     const { holder } = owners
+    // The rules of the lock must not take this for something that it does.
+    if (kind === N.TOLD) return this.parts.lock.leaves(note)
     this.parts.add(note)
+    this.told.add(note)
     if (owners.holder !== holder) this.changesHands(holder)
     if (kind === N.RUN) return void this.got.get(actor)?.push({ writer: a, first: b, length: d })
     this.compare(actor)
@@ -162,6 +169,7 @@ class Story {
       `${Saw[what]} by actor ${actor} at step ${step}, and ${holder} had it`,
     )
     this.moves.set(what, [this.moves.get(what)?.[0] ?? a, b])
+    if (what === Saw.RAW) this.looksSince ??= step
   }
   /** All that was changed since the last time counts from here on. */
   private whole({ actor, step }: Note): void {
@@ -183,6 +191,7 @@ class Story {
     const call = this.calls.get(change.actor)
     const { kind, a } = call?.note ?? {}
     if (change.isUndone) return this.rules.sometimes(TerminalMoment.UNDONE)
+    if (change.by(Saw.OUT) !== 0) this.told.prints(change.actor, change.from(Saw.OUT))
     const isNew = call?.isNew === true
     if (call) call.isNew = false
     this.settings(change, call?.note)
@@ -218,7 +227,8 @@ class Story {
   }
   /** The terminal has looked at what was typed. `asks` is what the shell has asked for in the same moment. */
   private looks(change: Changed, asks: Note | undefined): void {
-    const { input, output, ends, rules } = this
+    const { input, output, ends, rules, looksSince: since = change.step } = this
+    if (change.now(Saw.RAW) !== undefined) this.looksSince = undefined
     const isAsked = asks !== undefined && dropsInput(asks.b, asks.a)
     const { keys, isUnsure, isUnseen } = input.look(change, isAsked || ends.isShut)
     if (ends.isShut) output.abandon()
@@ -232,7 +242,7 @@ class Story {
     if (isAsked && asks.b === (Asks.FRESH as number) && (isUnseen || wrong !== undefined))
       rules.sometimes(Known.UNSEEN_KEYS)
     if (wrong !== undefined || !keys.includes(Key.INTERRUPT)) return
-    ends.interrupt(change.step, isUnsure && (!input.isShown || output.isAbandoned))
+    ends.interrupt(since, change.step, isUnsure && (!input.isShown || output.isAbandoned))
     input.interrupted(change)
   }
 
@@ -285,13 +295,20 @@ class Story {
     if (ends.isStopped(program)) return "it is stopped"
     if (program === plan.writers.length)
       return input.isReady ? "there is something to read" : undefined
-    return output.isStopped ? undefined : `it still has ${output.unprinted(program)} bytes`
+    return output.isStopped || this.isUntold()
+      ? undefined
+      : `it still has ${output.unprinted(program)} bytes`
+  }
+  private isUntold(): boolean {
+    if (this.told.isMissing) this.rules.sometimes(Known.UNTOLD)
+    return this.told.isMissing
   }
   /** Everybody has left the terminal, and nobody has shut it before. */
   private isComplete(): void {
     const { rules, plan, input, output } = this
     // The page looks until the last program has left. What is typed after that may show or not.
-    rules.always(SCREEN, !output.isLeft, "the page never got all that was printed")
+    const isLost = output.isLeft && !this.isUntold()
+    rules.always(SCREEN, !isLost, "the page never got all that was printed")
     rules.always(GOES_ON, input.unseen === 0, "typed keys were never looked at", `${input.unseen}`)
     const [size, mode, front] = [N.SIZE, N.MODE, N.FRONT].map((kind) => this.last.get(kind)!)
     const asked = plan.sizes.length === 0 ? FIRST_SIZE : sizeOf(plan.sizes.length - 1)

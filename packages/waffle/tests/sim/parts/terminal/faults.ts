@@ -3,7 +3,7 @@ import { Source } from "../changes.ts"
 import { PartProperty } from "../rules.ts"
 import { TerminalProperty } from "./properties.ts"
 
-const { LINE, TTY } = Source
+const { JOBS, KERNEL, LINE, TTY } = Source
 const { ANSWERS, ECHO, ENDS, GOES_ON, INPUT, LEFT, LINES, ROW, SCREEN, SETTINGS, STOPS, TURNS } =
   TerminalProperty
 
@@ -25,7 +25,7 @@ const ofOutput = [
   ),
   fault(
     "turn-kept-by-a-writer-that-is-gone",
-    PartProperty.TABLES,
+    GOES_ON,
     TTY,
     "    kernel.onAway = (slot) => this.writerLeft(slot)\n",
     "",
@@ -50,6 +50,13 @@ const ofOutput = [
     LINE,
     "    store.savepoint()\n    const shown = this.shownEnd\n",
     "    const shown = this.shownEnd\n",
+  ),
+  fault(
+    "page-told-of-output-only-when-it-has-all-before",
+    SCREEN,
+    LINE,
+    "    if (words[row + L.Shown] !== shown) Atomics",
+    "    if (words[row + L.Shown] !== shown && this.tail === words[row + L.Shown]) Atomics",
   ),
   fault(
     "printed-although-a-key-has-stopped-it",
@@ -142,6 +149,13 @@ const ofPrograms = [
     "signalGroup(this.kernel, this.get(terminal, T.Foreground), Signal.HUP)",
   ),
   fault(
+    "every-group-without-a-shell-is-hung-up",
+    ENDS,
+    JOBS,
+    "if (hasStopped(kernel, group) && isOrphaned(kernel, group, session, slot)) hangUp",
+    "if (isOrphaned(kernel, group, session, slot)) hangUp",
+  ),
+  fault(
     "writers-behind-are-always-held-back",
     ENDS,
     TTY,
@@ -167,10 +181,17 @@ const ofTheRow = [
   ),
   fault(
     "nobody-looks-for-notes-after-the-lock",
-    GOES_ON,
+    LEFT,
     TTY,
     "    kernel.mutex.onDropped = () => this.serveNotes()\n",
     "",
+  ),
+  fault(
+    "page-not-woken",
+    PartProperty.CALLED,
+    KERNEL,
+    "    if (at < PROC_BASE) return void Atomics.notify(words, at)\n",
+    "    if (at < PROC_BASE) return\n",
   ),
   fault(
     "newer-size-forgotten",

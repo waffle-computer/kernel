@@ -157,6 +157,8 @@ export enum N {
   SIZE = 20,
   MODE = 21,
   FRONT = 22,
+  /** This Worker was told to stop, and does nothing more. */
+  TOLD = 23,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {
@@ -178,4 +180,6 @@ export enum Saw {
   STOPPED = FIRST_OF_PART + 8,
   /** All that this actor has changed counts from now on, or was undone. */
   WHOLE = FIRST_OF_PART + 9,
+  /** Up to where the page may take output. */
+  SHOWN = FIRST_OF_PART + 10,
 }

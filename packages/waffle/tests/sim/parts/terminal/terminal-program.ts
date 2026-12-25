@@ -36,8 +36,9 @@ class TerminalWatch extends CallWatch {
   private isOpen = false
   override changed(address: number, old: number, now: number): void {
     super.changed(address, old, now)
-    if (address === ROW + T.Rules + L.OutTail) this.watching.note(Saw.TAIL, old, now)
-    else this.stored(address, old, now)
+    if (address === ROW + T.Rules + L.OutTail) return this.watching.note(Saw.TAIL, old, now)
+    if (address === ROW + T.Rules + L.Shown) return this.watching.note(Saw.SHOWN, old, now)
+    this.stored(address, old, now)
   }
   stored(address: number, old: number, now: number): void {
     if (address === NOTED) return this.closes(now)

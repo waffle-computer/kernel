@@ -76,7 +76,7 @@ function write(
   }
   /** One call, and how much of it went in, or an errno when nothing did. */
   const call = (bytes: Uint8Array): number => {
-    let done = 0
+    let [done, isTold] = [0, false]
     try {
       while (done < bytes.length) {
         const end = Math.min(bytes.length, done + piece - (done % piece))
@@ -87,8 +87,12 @@ function write(
         done += wrote
       }
       return done
+    } catch (error) {
+      isTold = error instanceof Condemned
+      throw error
     } finally {
-      note(N.LEAVES)
+      // One that was told to stop is out already, and the rules of the lock must not take this for something that it does.
+      if (!isTold) note(N.LEAVES)
       if (terminals.isWriting(slot, TERMINAL)) terminals.endWrite(slot, TERMINAL)
     }
   }
@@ -184,21 +188,22 @@ function lead({ plan, note }: Context<TerminalPlan>, { kernel, terminals }: Tabl
 }
 
 /** Whether the page has told this Worker to stop. It changes nothing any more then. */
-function untilTold(run: () => void): void {
+function untilTold({ note }: Context<TerminalPlan>, run: () => void): void {
   try {
     run()
   } catch (error) {
     if (!(error instanceof Condemned)) throw error
+    note(N.TOLD)
   }
 }
 export function runProgram(context: Context<TerminalPlan>, tables: Tables): void {
   const program = context.me - FIRST_PROGRAM
   const writer = context.plan.writers[program]
   const run = () => (writer ? write(context, tables, writer) : read(context, tables))
-  untilTold(() => live(context, tables.kernel, slotOf(program), run))
+  untilTold(context, () => live(context, tables.kernel, slotOf(program), run))
 }
 export function runShell(context: Context<TerminalPlan>, tables: Tables): void {
-  untilTold(() => live(context, tables.kernel, LEADER, () => lead(context, tables)))
+  untilTold(context, () => live(context, tables.kernel, LEADER, () => lead(context, tables)))
 }
 /** Another Worker, which only sends signals. */
 export function runSender({ plan, note }: Context<TerminalPlan>, { kernel }: Tables): void {

@@ -53,4 +53,9 @@ export const Known = {
    * program is not interrupted. Linux only throws away what the terminal has looked at.
    */
   UNSEEN_KEYS: "known.new-settings-drop-unseen-keys",
+  /**
+   * Whoever prints says in a second step up to where the page may take output. A Worker that ends between the two leaves output
+   * that counts and that nobody shows, until somebody prints or types again. If it has filled the ring, others wait for room.
+   */
+  UNTOLD: "known.last-output-not-shown-after-a-death",
 } as const

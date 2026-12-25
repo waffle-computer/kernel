@@ -41,29 +41,35 @@ export const CALLED = "parts.called"
 export class Calls {
   /** By the word: who has changed it last. */
   private readonly callers = new Map<number, number>()
-  private readonly gone = new Set<number>()
-  /** The page makes up for whoever is gone by calling every process and every Worker. It looks at its own words again after a while. */
-  private readonly everGone = new Set<number>()
+  /** The word that this actor has changed, until it does something else. It has woken whoever sleeps by then. */
+  private readonly open = new Map<number, number>()
+  /** Words that somebody has changed and then ended, so whoever sleeps for them was not woken. */
+  private readonly cutShort = new Map<number, number>()
   constructor(private readonly rules: Rules) {}
   add({ actor, kind, a: word, b: missed, step }: Note): void {
-    if (kind === Happened.DIED) {
-      this.gone.add(actor)
-      this.everGone.add(actor)
-    }
-    if (kind === Called.CHANGED) this.callers.set(word, actor)
+    if (kind === Happened.MISSED) return this.missed(actor, missed, step)
+    if (kind < 0 && kind !== Happened.DIED) return
+    const open = this.open.get(actor)
+    this.open.delete(actor)
+    if (kind === Happened.DIED && open !== undefined) this.cutShort.set(open, actor)
     if (kind === Called.SLEEPS) this.rules.always(CALLED, true, "")
-    if (kind !== Happened.MISSED || wordOf(missed) !== undefined) return
-    const caller = this.callers.get(missed)
-    const gone = PAGE_WORDS.has(missed) ? this.everGone : this.gone
+    if (kind !== Called.CHANGED) return
+    this.callers.set(word, actor)
+    this.open.set(actor, word)
+    this.cutShort.delete(word)
+  }
+  private missed(actor: number, word: number, step: number): void {
+    if (wordOf(word) !== undefined) return
     this.rules.always(
       CALLED,
-      caller !== undefined && gone.has(caller),
+      this.cutShort.has(word),
       "somebody sleeps on, although it was called",
-      `actor ${actor} at step ${step}, and ${caller} has called it at the word ${missed}`,
+      `actor ${actor} at step ${step}, and ${this.callers.get(word)} has called it at the word ${word}`,
     )
   }
-  /** The page has made up for whatever this actor did not come to. From then on nobody else is missed because of it. */
+  /** The page has called every process and every Worker, in case this actor did not come to it. It looks at its own words again after a while. */
   buried(actor: number): void {
-    this.gone.delete(actor)
+    for (const [word, by] of this.cutShort)
+      if (by === actor && !PAGE_WORDS.has(word)) this.cutShort.delete(word)
   }
 }

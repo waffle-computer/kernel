@@ -29,6 +29,8 @@ interface Front extends AtStep {
   readonly pid: number
 }
 interface Interrupt extends Front {
+  /** A program looks for signals without the lock, so it may hear of one while the change that sends it is still under way. */
+  readonly since: number
   /** The shell may have thrown the key away in the same moment. */
   readonly isUnsure: boolean
 }
@@ -87,8 +89,8 @@ export class Ends {
     return this.stopOf(program) !== undefined
   }
   /** The terminal has looked at the key that ends every program in front. */
-  interrupt(step: number, isUnsure: boolean): void {
-    this.interrupts.push({ pid: this.front, step, isUnsure })
+  interrupt(since: number, step: number, isUnsure: boolean): void {
+    this.interrupts.push({ pid: this.front, since, step, isUnsure })
   }
   get front(): number {
     return this.fronts.at(-1)!.pid
@@ -113,8 +115,15 @@ export class Ends {
   private of(program: number): readonly Note[] {
     return this.notes.get(program) ?? []
   }
+  /** Every program says so when it begins. One that ended before that is in the same group as others of the plan. */
   private groupOf(program: number): number | undefined {
-    return this.of(program).find(({ kind }) => kind === N.BEGINS)?.a
+    const { groups } = this.plan
+    const members = groups.flatMap((group, one) => (group === groups[program] ? [one] : []))
+    for (const one of [program].concat(members)) {
+      const begins = this.of(one).find(({ kind }) => kind === N.BEGINS)
+      if (begins) return begins.a
+    }
+    return undefined
   }
   /** Which groups were in front from this step on. */
   private frontsFrom(step: number): readonly number[] {
@@ -154,12 +163,15 @@ export class Ends {
       ({ kind, b, step: at }) =>
         at < step && (kind === N.ENDS || (kind === N.SENDS && !GOES_ON_AFTER.has(b))),
     )
-    if (isSent || this.interrupts.some(({ pid, step: at }) => pid === group && at < step))
+    if (isSent || this.interrupts.some(({ pid, since }) => pid === group && since < step))
       return true
     const goneAt = Math.min(this.shutAt, this.shellGoneAt)
     if (goneAt > step) return false
-    // Those in front are told, and those that nobody could let go on any more.
-    const wasStopped = this.stops.some((stop) => stop.program === program && stop.until > goneAt)
+    // Those in front are told, and every group with somebody whom nobody could let go on any more.
+    const { groups } = this.plan
+    const wasStopped = this.stops.some(
+      (stop) => groups[stop.program] === groups[program] && stop.until > goneAt,
+    )
     return wasStopped || this.frontsFrom(goneAt).includes(group!)
   }
   private isInterrupted(program: number): void {
