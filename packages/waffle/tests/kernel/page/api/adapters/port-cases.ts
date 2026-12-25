@@ -206,7 +206,7 @@ const startCases: readonly PageCase[] = [
         worker.addEventListener("message", steal)
         return worker
       }
-      const options = { onError: tell, onNeedsReload: tell, workers: { runner } }
+      const options = { onError: tell, workers: { runner } }
       return withOptions(place, options, async (own) => {
         await own.sh("true")
         name = await lockOfPage()
