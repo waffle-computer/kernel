@@ -1,6 +1,7 @@
 /* Programs that leave marks in memory, also behind their own end, and others that look for them. */
 #include "marks.h"
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #ifdef __linux__
@@ -41,6 +42,22 @@ static inline void look_after_children(size_t size) {
   in_child(write_behind, size);
   look(size);
 }
+/* A child that waits needs another memory than its parent. Both grow, one after the other. */
+static inline void look_apart(size_t size) {
+  int turn[2];
+  char byte = 0;
+  if (pipe(turn) < 0) _exit(4);
+  pid_t child = begin_child();
+  if (child == 0) {
+    if (read(turn[0], &byte, 1) != 1) _exit(5);
+    look(size);
+    _exit(0);
+  }
+  look(size);
+  fflush(stdout);
+  if (write(turn[1], &byte, 1) != 1) _exit(6);
+  waitpid(child, NULL, 0);
+}
 /* The kernel fills a place behind the end no more than on Linux, where nothing is there. Two bytes wait in the pipe. */
 static int ends[2];
 static char *end;
@@ -60,10 +77,11 @@ static inline void ask(void) {
 }
 static inline int behind(int count, char **words) {
   const char *how = count > 1 ? words[1] : "";
-  size_t size = 40 * MIB;
+  size_t size = (count > 2 ? strtoul(words[2], NULL, 10) : 40) * MIB;
   if (!strcmp(how, "leave")) take_and_leave(size);
   if (!strcmp(how, "write")) write_behind(size);
   if (!strcmp(how, "look")) look(size);
   if (!strcmp(how, "children")) look_after_children(size / 5);
+  if (!strcmp(how, "apart")) look_apart(size);
   return 0;
 }

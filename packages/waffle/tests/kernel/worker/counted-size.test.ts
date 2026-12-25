@@ -86,20 +86,33 @@ const asks = (first = 0): Shape => ({
     },
   ],
 })
-/** Writes behind the first end of the others. */
-const marks = (pages: number): Shape => ({
+/** Writes behind the first end of the others, and does `then`. */
+const marks = (pages: number, then: readonly number[] = []): Shape => ({
   pages,
   functions: [
     {
       export: "_start",
       code: [0, FURTHER].flatMap((further) =>
         constant(FIRST_PAGES * PAGE + further).concat(constant(1), STORE),
-      ),
+      ).concat(then),
     },
   ],
 })
 /** The second one has fewer pages than that. In the memory of the first one, its write does not trap. */
 const [LARGE, STRAY] = [marks(30), marks(FIRST_PAGES)]
+/** Goes on as `/work/asks` after that. */
+const [REQUEST, NAMES, PATH] = [64, 96, 128]
+const words = (...values: readonly number[]): Uint8Array =>
+  new Uint8Array(new Uint32Array(values).buffer)
+const BECOMES: Shape = {
+  ...marks(FIRST_PAGES, constant(REQUEST).concat(constant(12), call(0), DROP)),
+  imports: [{ module: "runtime_proc", name: "exec", params: [I32, I32], results: [I32] }],
+  data: [
+    { at: REQUEST, bytes: words(PATH, NAMES, NAMES + 8) },
+    { at: NAMES, bytes: words(PATH, 0, 0) },
+    { at: PATH, bytes: new TextEncoder().encode("/work/asks\0") },
+  ],
+}
 
 /** So many memories are made before one is handed on. */
 const SEVEN = 7
@@ -123,14 +136,18 @@ testReleased("a program in the memory of a larger one ends where it says", async
   expect(await sh(host, "/work/asks")).toMatchObject({ status: ALL_RIGHT, err: "" })
   expect(host.slots.counts).toMatchObject({ passedOn: passedOn + 1, wrong: [] })
 })
-testReleased("what a program wrote behind its end is gone when the next one begins", async () => {
-  const host = await boot({ large: LARGE, stray: STRAY, asks: asks() }, 0)
-  await sh(host, "/work/large")
-  const { passedOn } = host.slots.counts
-  expect(await sh(host, "/work/stray")).toMatchObject({ status: 0, err: "" })
-  expect(await sh(host, "/work/asks")).toMatchObject({ status: ALL_RIGHT, err: "" })
-  expect(host.slots.counts).toMatchObject({ passedOn: passedOn + 2, wrong: [] })
-})
+const NEXT: Readonly<Record<string, string>> = {
+  "the next one begins": "/work/stray; /work/asks",
+  "its process goes on as another one": "/work/becomes",
+}
+for (const [when, script] of Object.entries(NEXT))
+  testReleased(`what a program wrote behind its end is gone when ${when}`, async () => {
+    const host = await boot({ large: LARGE, stray: STRAY, becomes: BECOMES, asks: asks() }, 0)
+    await sh(host, "/work/large")
+    const { passedOn } = host.slots.counts
+    expect(await sh(host, script)).toMatchObject({ status: ALL_RIGHT, err: "" })
+    expect(host.slots.counts).toMatchObject({ passedOn: passedOn + 2, wrong: [] })
+  })
 testReleased("one that was larger in an earlier run does too", async () => {
   const host = await boot({ asks: asks() })
   for (const reused of [0, 1]) {

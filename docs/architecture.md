@@ -37,6 +37,13 @@ A program that runs JavaScript in its Worker's own realm could change whatever t
 reach. So it gets a Worker of its own, without the kernel's memory. It has two small buffers that no
 other process has, and the lane Worker reads its calls from them.
 
+## A program's memory
+
+A Worker keeps the memories of programs that have ended and uses them again, so a memory can be
+larger than its program knows. It clears what the program before has left, and the kernel takes no
+address behind the end that the program counts. A program that writes there by mistake may not trap,
+and finds its own bytes again if it grows that far.
+
 ## Which programs the kernel trusts
 
 A prepared program has the checks that let the kernel stop it, and functions that the kernel calls

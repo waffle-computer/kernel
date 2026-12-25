@@ -43,6 +43,13 @@ const cases: readonly Case[] = [
     out: lines(ZERO),
   },
   {
+    name: "a program and its child grow after two that wrote behind their end",
+    // A memory is kept only when it is not much larger than a new one.
+    script:
+      "for how in leave write; do behind $how 1 & behind $how 1; wait; done 2>/dev/null; behind apart 1",
+    out: lines(ZERO, ZERO),
+  },
+  {
     name: "a program grows after its child wrote behind its end",
     script: "behind children 2>/dev/null",
     out: lines(ZERO),
