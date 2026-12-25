@@ -1627,7 +1627,8 @@ jobs:
   kernel-core:
     name: Kernel core in Rust (${{ matrix.name }})
     needs: artifacts
-    # Each half takes about as long as the other. The first one has all that `listed.ts` asks about, so nothing goes from one to the other.
+    # The halves run side by side, because one after the other they would be the slowest job. The first one has all that `listed.ts`
+    # asks about, so nothing goes from one to the other.
     strategy:
       fail-fast: false
       matrix:
