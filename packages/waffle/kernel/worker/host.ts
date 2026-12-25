@@ -179,7 +179,7 @@ export abstract class Host implements Lifecycle {
       options.stepped ? stepped : undefined,
     )
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
-    this.programFiles = new ProgramFiles(calls)
+    this.programFiles = new ProgramFiles(this.calls)
     this.calls.proc.refresh = (slot) => {
       const p = this.tasks.get(slot)
       if (p) this.cpuTime(p, false)

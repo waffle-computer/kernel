@@ -43,8 +43,8 @@ export class ProgramFile {
   }
 
   /**
-   * All of its bytes. `BLOCK` while the disk brings them, and what is there already is kept. When
-   * somebody has written to the file since it was opened they may be parts of two programs, and so nobody gets them.
+   * All of its bytes. `BLOCK` while the disk brings them, and what is there already is kept. When somebody has written to the
+   * file since it was opened they may be parts of two programs, and so nobody gets them.
    */
   readAll(): Uint8Array | number {
     const bytes = this.read(this.facts.size)
