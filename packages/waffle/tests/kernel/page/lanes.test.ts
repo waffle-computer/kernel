@@ -39,8 +39,8 @@ import { sourceOf } from "../core/source.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
-const LANE_WORKER = "/lane-worker.js"
-const RUNNER = "/runner.js"
+const LANE_WORKER = "file:///lane-worker.js"
+const RUNNER = "file:///runner.js"
 /** Longer than between two looks of the page at its Workers. */
 const LOOK_MS = 1000
 const LONGEST_PAUSE_MS = 10_000
