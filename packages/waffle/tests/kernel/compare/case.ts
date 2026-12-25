@@ -52,6 +52,11 @@ export interface Case {
    * what is still to be done, and `ends` in `core/stopped.ts` shows that somebody does it.
    */
   readonly isInPieces?: true
+  /**
+   * The status with which the program ends in this call, for a case that is several changes. When its Worker is lost between them,
+   * everybody hears this in Rust, and in TypeScript that it was killed.
+   */
+  readonly ends?: number
   /** Only a program whose threads share its memory makes this call. */
   readonly needsThreads?: true
 }
