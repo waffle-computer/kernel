@@ -15,10 +15,12 @@ import {
   RoomKind,
   ROOT_INO,
   SharedStore,
+  SOURCE_WORDS,
   StoreErrno,
   Volumes,
 } from "../kernel/core.ts"
 import { openVolume } from "../../store/disk/volume.ts"
+import { setSource } from "./elsewhere.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { type Mounted, mounted } from "./mounted.ts"
 
@@ -149,6 +151,22 @@ test("a rename needs no room for the name that it gives back", () => {
   expect(store.unlink(ROOT_INO, "/m/2")).toBe(0)
   expect(store.symlink("x", ROOT_INO, "/m/x")).toBe(0)
   expect(move("/m/x", long("b"))).toBe(0)
+  expect(check(store)).toEqual([])
+})
+
+test("a file whose contents are elsewhere needs a slot to say where", () => {
+  const { store } = beside()
+  const handle = store.open(ROOT_INO, "/m/file", OpenFlag.READ | OpenFlag.WRITE, 0)
+  const hash = new Int32Array(SOURCE_WORDS).fill(1)
+  fill(store, link)
+  expect(setSource(store, handle, hash, PAGE)).toBe(FULL)
+  expect(store.unlink(ROOT_INO, "/m/0")).toBe(0)
+  expect(setSource(store, handle, hash, PAGE)).toBe(0)
+  expect(put(store, "/m/0")).toBe(FULL)
+  expect(check(store)).toEqual([])
+  // It gives the slot back when its contents have come.
+  expect(setSource(store, handle, undefined, 0)).toBe(0)
+  expect(put(store, "/m/0")).toBe(0)
   expect(check(store)).toEqual([])
 })
 

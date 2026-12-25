@@ -97,7 +97,7 @@ export enum Head {
    * Inodes, and slots of the names' table, that all volumes in memory have together. Theirs cannot leave the tables, so beside a
    * saved volume there is a limit on both, see `mostInMemory`.
    */
-  MEMORY_INODES = 339, MEMORY_SLOTS = 340,
+  MEMORY_INODES = 341, MEMORY_SLOTS = 342,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
