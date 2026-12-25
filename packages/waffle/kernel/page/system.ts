@@ -232,6 +232,11 @@ export class System {
   /** A program behind a lane that was killed, how often the page has seen it since, and when last. */
   private dying = { pid: NONE, looks: 0, at: 0 }
   private readonly ended = new AbortController()
+  /**
+   * Ends a Worker for files in memory that is still starting. Later than `ended`: it may have the kernel's lock, and the end of this
+   * system waits for that.
+   */
+  private readonly keeperEnd = new AbortController()
 
   private constructor(
     readonly memory: SharedArrayBuffer,
@@ -391,16 +396,16 @@ export class System {
   /** Starts the disk Worker of a page without a volume, once one is needed. Settled when that one has ended. */
   private async keepInMemory(): Promise<void> {
     const { undertaker, keeperStarts } = this
-    const { signal } = this.ended
+    const { signal } = this.keeperEnd
     let failure: unknown
     try {
-      const own = await startWhenNeeded(this.files.w, this.at, signal, {
+      const own = await startWhenNeeded(this.files.w, this.at, this.ended.signal, {
         start: () => this.startKeeper(signal),
         isPossible: () => keeperStarts.isPossible,
         wake: () => undertaker.wakeDiskWaiters(),
       })
       this.own = own
-      // The end came in the same moment, and found none to end.
+      // The end is over, and found none to end.
       if (signal.aborted) return await own.end()
       await this.whenGone(own)
       failure = errorOf(own.trouble ?? FILES_LOST)
@@ -884,6 +889,7 @@ export class System {
     } finally {
       // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
       this.isCutShort = !isWhole
+      this.keeperEnd.abort()
       this.endWorkers()
     }
     // Files that are only in memory end here, so there was nothing to save.

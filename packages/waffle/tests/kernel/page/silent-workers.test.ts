@@ -4,6 +4,7 @@ import { CORE_FILE } from "../../../kernel/core/core.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { Saving } from "../../../kernel/page/own/files/saving.ts"
+import { STORE_OWNER } from "../../../kernel/page/disk-sleep.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
@@ -265,6 +266,29 @@ test("a silent Worker for files in memory is replaced too, and never hears that 
   await system.diskLost
   expect(endedOf(disks)).toEqual([true, true])
 })
+test.each([
+  ["still starts", undefined],
+  ["is ready in the same moment", { ready: 0, lostSince: undefined }],
+])(
+  "a Worker for files in memory that %s keeps running at the end until it has given the lock back",
+  async (_, answer) => {
+    const system = await needingDisk()
+    const disk = await started(disks, 1)
+    const { end } = lives(disk)
+    while (disk.told.length < 2) await Bun.sleep(1)
+    const { w } = system.files
+    Atomics.store(w, Head.LOCK, STORE_OWNER)
+    if (answer) disk.says(answer)
+    const stopping = system.stop()
+    await Bun.sleep(QUIET_MS)
+    expect(disk.isEnded).toBe(false)
+    Atomics.store(w, Head.LOCK, 0)
+    expect(await stopping).toBe(true)
+    expect([system.isCutShort, disk.isEnded, disks.length]).toEqual([false, true, 1])
+    end()
+    await system.diskLost
+  },
+)
 const SAID = "it could not go on"
 test.each([
   ["has ended", { ready: 0, lostSince: undefined }, "The files in memory are lost"],
