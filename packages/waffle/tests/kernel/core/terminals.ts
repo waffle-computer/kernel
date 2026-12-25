@@ -23,6 +23,8 @@ export const [MASTER, SLAVE] = [0, 1] as const
 const FIRST = 0
 const READ_WRITE = 3 << FILE_ACCESS
 const OUT_RING = 32_768
+/** What the page gets of the last output at once. */
+const PIECE_BYTES = 8192
 const [ROWS, COLUMNS] = [24, 80] as const
 
 const ioctl = (h: Hand, fd: number, request: Ioctl, arg: number = ANSWER): number =>
@@ -68,6 +70,20 @@ function ofPage(h: Hand): void {
 function pageAsks(h: Hand, word: Y, value: number): void {
   Atomics.store(h.world.words, TERMINAL_BASE + FIRST * T.WORDS + word, value)
   terminalsOf(h.world.kernel).note(FIRST)
+}
+/** The caller has printed `text` on a terminal of the page, which is its first descriptor. */
+function printedForPage(h: Hand, text: string): void {
+  ofPage(h)
+  write(h, 0, putText(h, text))
+}
+/** Takes one piece of what was printed. The last one comes with the end of the terminal. */
+function takeRest({ task, world: { kernel } }: Hand): void {
+  const terminals = terminalsOf(kernel)
+  if (kernel.core) return void kernel.core.takeRest(task.slot, FIRST)
+  kernel.update(() => {
+    terminals.line(FIRST).takeOutput(new Uint8Array(OUT_RING))
+    terminals.hangUp(FIRST)
+  })
 }
 const hears = (h: Hand, signal: Signal): void =>
   void h.world.kernel.dispose(h.task.slot, signal, Disposition.Handle, false)
@@ -165,6 +181,30 @@ export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (h) => write(h, 0, 100),
     several: true,
+  },
+  "the page makes a terminal that nobody sees": {
+    call: ({ world: { kernel } }) => {
+      if (kernel.core) return kernel.core.makeTerminal(ROWS, COLUMNS, 0, true)
+      return kernel.update(() => terminalsOf(kernel).create(Master.PAGE, ROWS, COLUMNS))
+    },
+  },
+  "the page opens the side of programs": {
+    prepare: ({ world: { kernel } }) =>
+      void kernel.update(() => terminalsOf(kernel).create(Master.PAGE, ROWS, COLUMNS)),
+    call: ({ task, world: { kernel } }) => {
+      if (kernel.core) return kernel.core.openSide(task.slot, FIRST, PtyFlag.NOCTTY)
+      return kernel.update(() => terminalsOf(kernel).open(task.slot, FIRST, READ_WRITE, 0, false))
+    },
+  },
+  "the page takes the last output, and hangs up": {
+    prepare: (h) => printedForPage(h, "hello\n"),
+    call: takeRest,
+    wakes: true,
+  },
+  "the page takes a part of the last output": {
+    prepare: (h) => printedForPage(h, "x".repeat(PIECE_BYTES + 1)),
+    call: takeRest,
+    wakes: true,
   },
 }
 

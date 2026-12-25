@@ -55,6 +55,7 @@ import {
 import { answering, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
+import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
@@ -80,7 +81,7 @@ import {
   write,
 } from "./programs.ts"
 import { chooseCore } from "./version.ts"
-import { epollsOf, Watching } from "./watching.ts"
+import { Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
 const PIPE_BUF = 4096
@@ -676,7 +677,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a limit of descriptors holds for every call that opens something"(f) {
     const h = new Hand(false)
     const { slot } = h.task
-    const epolls = epollsOf(h.world.kernel)
+    const { epolls } = eventsOf(h.world)
     f.equal("the limit", setLimits(h, Resource.DESCRIPTORS, [2n, 4n]), 0)
     f.equal("the first one", epolls.create(slot, false), 0)
     f.equal("the last one", epolls.create(slot, false), 1)

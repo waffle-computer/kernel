@@ -142,14 +142,22 @@ pub fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) ->
 }
 #[inline(always)]
 fn make(locked: Locked, me: Caller, how: How) -> Result<Fd, Errno> {
-    let terminal = new_terminal(locked, Master::Program, me.process.uid().get())?;
+    let terminal = new_terminal(locked, FIRST, Master::Program, me.process.uid().get())?;
     // `unlockpt` opens it.
     locked.set(terminal.row().is_locked(), true);
     new_file(locked, me, FileKind::Master, terminal, how)
 }
-/// With the settings that every terminal begins with. The last ones are for the page.
+/// The lowest number of a terminal.
+pub const FIRST: u32 = 0;
+/// The free one with the lowest number, but none below `from`. It has the settings that every terminal begins with. The last ones are
+/// for the page.
 #[inline(always)]
-pub fn new_terminal(locked: Locked, master: Master, owner: Uid) -> Result<TerminalId, Errno> {
+pub fn new_terminal(
+    locked: Locked,
+    from: u32,
+    master: Master,
+    owner: Uid,
+) -> Result<TerminalId, Errno> {
     let is_for_page = master == Master::Page;
     let kept = if is_for_page {
         0
@@ -158,6 +166,7 @@ pub fn new_terminal(locked: Locked, master: Master, owner: Uid) -> Result<Termin
     };
     let count = TerminalId::MOST - kept;
     let new = TerminalId::first(count)
+        .filter(|terminal| terminal.index() >= from)
         .find_map(|terminal| Fresh::of(locked.quiet(), terminal))
         .ok_or(Errno::ENOSPC)?;
     let terminal = new.id();

@@ -18,6 +18,7 @@ import {
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { LocksInRust } from "../../../kernel/core/locks-in-rust.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
+import { CONSOLE_TERMINAL } from "../../../kernel/devices/number.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
@@ -236,6 +237,12 @@ class Page {
     const into = new Uint8Array(bytes)
     return new TextDecoder().decode(into.subarray(0, this.terminals.look(FIRST, into)))
   }
+  /** What there was to see at the end, in the pieces in which it came. Then the terminal is hung up. */
+  drain(): readonly string[] {
+    const pieces: Uint8Array<ArrayBuffer>[] = []
+    if (!this.terminals.drain(this.slot, FIRST, pieces, () => {})) throw new Error("not in Rust")
+    return pieces.map((piece) => new TextDecoder().decode(piece))
+  }
   flock(mode: LockMode, mayWait = false): number | undefined {
     const request = { kind: LockKind.FLOCK, mode, start: 0, end: NO_END }
     return this.locks.change(this.slot, 0, request, mayWait)
@@ -446,6 +453,15 @@ const stops: Readonly<Record<string, Stop>> = {
     prepare: before(withTerminal),
     call: onPage((page) => page.terminals.askEnd(FIRST)),
     several: true,
+  },
+  "take the rest of a terminal, and hang up": {
+    prepare: before((page) => {
+      withTerminal(page)
+      for (const bytes of [BYTES_AT_ONCE, 100]) page.write(0, bytes)
+    }),
+    call: onPage((page) => page.drain()),
+    several: true,
+    wakes: true,
   },
   flock: { prepare: before(openLocked), call: onPage((page) => page.flock(LockMode.WRITE)) },
   "flock that has to wait": {
@@ -879,6 +895,54 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(isUnseen ? "one that nobody sees" : "one for a person", got, want)
       f.isWhole(mine)
     }
+  },
+  "the number of the console is only for a terminal that nobody sees"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, PAGE_ITSELF)
+    h.world.kernel.words[G.First] = h.task.slot + 1
+    f.equal("one for a person", page.makeTerminal(), CONSOLE_TERMINAL + 1)
+    f.equal("one that nobody sees", page.makeTerminal(true), CONSOLE_TERMINAL)
+    f.equal("another one for a person", page.makeTerminal(), CONSOLE_TERMINAL + 2)
+  },
+  "the rest of a terminal comes as from TypeScript, and then it is hung up"(f) {
+    for (const bytes of [0, 1, BYTES_AT_ONCE - 1, BYTES_AT_ONCE, 2 * BYTES_AT_ONCE + 1]) {
+      const [mine, theirs] = [new Hand(false), new Hand(false)]
+      const pages = [mine, theirs].map((h) => pageOf(h.world, pageProcess(h.world)))
+      for (const page of pages) {
+        withTerminal(page)
+        for (let left = bytes; left > 0; left -= BYTES_AT_ONCE)
+          page.write(0, Math.min(left, BYTES_AT_ONCE), 0x61)
+      }
+      const pieces = pages[0]!.drain()
+      f.equal(`${bytes} bytes`, pieces.join(""), "a".repeat(bytes))
+      f.equal("the pieces", pieces.length, Math.floor(bytes / BYTES_AT_ONCE) + 1)
+      const { kernel } = pages[1]!.world
+      const terminals = terminalsOf(kernel)
+      kernel.update(() => {
+        terminals.line(FIRST).takeOutput(new Uint8Array(BYTES_AT_ONCE * 4))
+        terminals.hangUp(FIRST)
+      })
+      const [got, want] = [mine, theirs].map(({ world }) =>
+        world.words.slice(TERMINAL_BASE, TERMINAL_BASE + T.WORDS).join(),
+      )
+      f.equal(`the terminal after ${bytes} bytes`, got, want)
+      f.equal("a write afterwards", pages[0]!.write(0, 1), -Errno.IO)
+      f.equal("a read afterwards", pages[0]!.read(0), 0)
+      f.isWhole(mine)
+    }
+  },
+  "nobody prints between two pieces of the rest"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const program = pageOf(h.world, pageProcess(h.world))
+    withTerminal(page)
+    program.openTerminal()
+    page.write(0, BYTES_AT_ONCE, 0x61)
+    f.equal("the first piece", page.core.ready!.takeRest(page.slot, FIRST)?.length, BYTES_AT_ONCE)
+    f.equal("a program that prints", program.write(0, 1), BLOCK)
+    f.equal("the last piece", page.core.ready!.takeRest(page.slot, FIRST)?.length, 0)
+    f.equal("the program afterwards", program.write(0, 1), -Errno.IO)
+    f.isWhole(h)
   },
   "the page types, looks, changes the size and goes, and a program sees all of it"(f) {
     const h = new Hand(false)

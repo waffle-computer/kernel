@@ -32,7 +32,7 @@ export class Screen {
   private left = TURN_BYTES
   /** Of the one who waits for output. */
   private goOn: (() => void) | undefined
-  private isClosed = false
+  private closed = false
 
   constructor(
     private readonly screens: Screens,
@@ -41,6 +41,9 @@ export class Screen {
     private readonly endsWhenLeft: boolean,
   ) {}
 
+  get isClosed(): boolean {
+    return this.closed
+  }
   /** The next output, or nothing when there won't be any. Only one may wait at a time. */
   async read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
     if (this.left <= 0) await this.nextShare()
@@ -74,7 +77,7 @@ export class Screen {
   /** Nobody looks at it any more, and its programs are told. Another screen may have the terminal by the next call. */
   close(): void {
     if (this.isClosed) return
-    this.isClosed = true
+    this.closed = true
     this.screens.end(this)
     this.wake()
   }
@@ -84,7 +87,7 @@ export class Screen {
    */
   leave(): boolean {
     if (this.isClosed) return false
-    this.isClosed = true
+    this.closed = true
     this.screens.forsake(this)
     this.wake()
     return true

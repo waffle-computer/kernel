@@ -17,9 +17,7 @@ use ground::tables::terminals::Terminal;
 pub fn read(locked: Locked, me: Caller, file: FileId, bytes: u32, step: Step) -> Result<u32, Stop> {
     let terminal = file.row().terminal().get();
     let row = terminal.row();
-    let out_tail = row.ends().out_tail();
-    let there = row.ends().shown().load().wrapping_sub(out_tail.load());
-    if there == 0 {
+    if visible(row) == 0 {
         if step.is_later() {
             return Ok(0);
         }
@@ -29,17 +27,24 @@ pub fn read(locked: Locked, me: Caller, file: FileId, bytes: u32, step: Step) ->
         let seen = wait_if_it_may(locked, me, file, row.master_wait())?;
         return Err(Stop::NotYet(seen));
     }
-    let count = there.min(bytes).min(STAGE_BYTES);
-    let stage = me.area().stage();
-    let (first, rest) = row.output().parts(out_tail.load(), count);
-    stage.take(first);
-    stage.part(first.len(), rest.len()).take(rest);
+    let count = show_to(locked, me, row, bytes);
     keep(locked, me, file, step);
-    locked.add(out_tail, count as i32);
     // Before anybody prints into the room that this leaves.
     locked.savepoint();
     go_on(locked, terminal);
     Ok(count)
+}
+/// Puts output that nobody has seen yet onto the stage, up to `bytes` of it, and answers how much that is.
+#[inline(always)]
+pub fn show_to(locked: Locked, me: Caller, row: &Terminal, bytes: u32) -> u32 {
+    let out_tail = row.ends().out_tail();
+    let count = visible(row).min(bytes).min(STAGE_BYTES);
+    let stage = me.area().stage();
+    let (first, rest) = row.output().parts(out_tail.load(), count);
+    stage.take(first);
+    stage.part(first.len(), rest.len()).take(rest);
+    locked.add(out_tail, count as i32);
+    count
 }
 /// Whether there is something to look at, and whether there is room for keys.
 #[inline(always)]

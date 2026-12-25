@@ -100,7 +100,7 @@ import { PTMX } from "../kernel/core-ts/terminals/terminal-calls.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
 import * as wire from "../kernel/abi/wire.ts"
-import { CONSOLE } from "../kernel/devices/number.ts"
+import { CONSOLE, CONSOLE_TERMINAL } from "../kernel/devices/number.ts"
 
 /** The type that the constants have in Rust. */
 export enum RustType {
@@ -311,6 +311,7 @@ const features: readonly Numbers[] = [
   values("region", constantsOf(regions)),
   states("Device", Device),
   values("terminal_device", { PTY_MAJOR, CONSOLE }),
+  unsigned("terminal_number", { CONSOLE: CONSOLE_TERMINAL }),
   values("file_system", FileSystem),
 ]
 /** What programs say, and what they are told. */

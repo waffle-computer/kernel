@@ -271,8 +271,7 @@ pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32
         pass_on(locked, row);
         forget(locked, me.thread);
     } else if !is_mine && (count > 0 || waits) {
-        locked.set(row.writer(), Some(me.slot));
-        locked.set(me.thread.at_terminal(), AtTerminal::Writes);
+        let_nobody_print(locked, me, row);
     }
     if count > 0 {
         if count < bytes {
@@ -342,6 +341,13 @@ pub fn wait_to_print(locked: Locked, terminal: TerminalId) -> &'static WaitList 
         terminal.note(locked);
     }
     row.room_wait()
+}
+
+/// Until the caller's call is over, nobody else prints.
+#[inline(always)]
+pub fn let_nobody_print(locked: Locked, me: Caller, row: &Terminal) {
+    locked.set(row.writer(), Some(me.slot));
+    locked.set(me.thread.at_terminal(), AtTerminal::Writes);
 }
 
 // The end of a call

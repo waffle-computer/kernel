@@ -74,6 +74,7 @@ export interface KernelExports {
     unseen: number,
   ): number
   open_side(caller: number, terminal: number, flags: number): number
+  take_rest(caller: number, terminal: number): number
   forget_child(caller: number): number
   spawn_thread(caller: number, program: number, argument: number, now: number): number
   hold_threads(caller: number): number
@@ -250,6 +251,14 @@ export abstract class HostCalls {
   /** A descriptor of `slot` for the side that programs have, or a negative errno. `flags` are those of `PtyFlag`. */
   openSide(slot: number, terminal: number, flags: number): number {
     return this.ask("open_side", this.caller(slot), terminal, flags)
+  }
+  /**
+   * What was printed and not seen, as much as the stage holds. When it is less than that, the terminal is hung up in the same
+   * change, and otherwise nobody but `slot` prints until the next call. `undefined` when TypeScript has to do it.
+   */
+  takeRest(slot: number, terminal: number): Uint8Array<ArrayBuffer> | undefined {
+    const count = this.call("take_rest", this.caller(slot), terminal)
+    return count === undefined ? undefined : this.stage.slice(0, count)
   }
 
   /** Tells the Worker `gone` to stop, and ends its programs. `undefined` when TypeScript has to do it. */

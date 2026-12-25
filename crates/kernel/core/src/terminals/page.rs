@@ -1,15 +1,19 @@
 //! What the page does with a terminal that it holds. It types and looks without the lock, because it may not wait for it, and leaves
 //! a note where somebody has to go on from there. Whoever has the lock next looks after the terminal, see `notes`.
 use super::line::waiting;
-use super::master;
+use super::master::{self, show_to};
 use super::notes::asked;
-use super::open::{How, new_terminal, open_slave};
+use super::open::{FIRST, How, new_terminal, open_slave};
+use super::sessions::hang_up;
+use super::slave::{end_call, let_nobody_print};
 use crate::calls::{Caller, begin};
-use abi::layout::{Errno, Master, local_flag, output_flag, ring};
+use crate::ends::can_all_end;
+use abi::layout::{Errno, Master, local_flag, output_flag, ring, terminal_number};
 use abi::{Answer, Refusal, Small};
 use ground::ids::{Fd, TerminalId};
 use ground::lock;
 use ground::tables::area::STAGE_BYTES;
+use ground::tables::global;
 use ground::tables::processes::Uid;
 
 /// Types what the page has put onto its stage. Answers how many of these `bytes` there was room for.
@@ -97,6 +101,9 @@ impl Small for Number {
 }
 /// A terminal that the page holds, with this size in letters. Answers its number. One that is `unseen` shows output as it was written,
 /// and its input is over from the start.
+///
+/// In a booted system no other one that is seen gets the number of the console, also when that was closed. `/dev/console` would lead
+/// to it.
 #[unsafe(no_mangle)]
 pub extern "C" fn make_terminal(
     caller: u32,
@@ -107,7 +114,13 @@ pub extern "C" fn make_terminal(
 ) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let terminal = new_terminal(locked, Master::Page, Uid(owner))?;
+        let spares_console = unseen == 0 && !global::first().is(None);
+        let from = if spares_console {
+            terminal_number::CONSOLE + 1
+        } else {
+            FIRST
+        };
+        let terminal = new_terminal(locked, from, Master::Page, Uid(owner))?;
         let row = terminal.row();
         locked.set(row.rows(), rows);
         locked.set(row.columns(), columns);
@@ -129,6 +142,30 @@ pub extern "C" fn open_side(caller: u32, terminal: u32, flags: i32) -> Answer {
     lock::with(&mut outside, me.worker, |locked| {
         let terminal = TerminalId::from_number(terminal as i32).ok_or(Errno::EIO)?;
         Ok::<Fd, Refusal>(open_slave(locked, me, terminal, How::from_number(flags)?)?)
+    })
+    .into()
+}
+/// Takes what was printed and not seen, as much as the stage holds, and answers how much that is. When it is less, there was no more,
+/// and the terminal is hung up in the same change. So nothing can come after it.
+///
+/// Until then nobody else prints, or a program that goes on for ever would keep the page here.
+#[unsafe(no_mangle)]
+pub extern "C" fn take_rest(caller: u32, terminal: u32) -> Answer {
+    let terminal = TerminalId::at(terminal);
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        // Whoever hears of the hang-up may end here.
+        if !can_all_end(locked.quiet()) {
+            return Err(Refusal::NotHere);
+        }
+        let count = show_to(locked, me, terminal.row(), STAGE_BYTES);
+        if count == STAGE_BYTES {
+            let_nobody_print(locked, me, terminal.row());
+        } else {
+            end_call(locked, me.slot);
+            hang_up(locked, terminal);
+        }
+        Ok(Number(count))
     })
     .into()
 }
