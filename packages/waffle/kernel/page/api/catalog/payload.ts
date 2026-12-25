@@ -24,7 +24,7 @@ export interface PayloadParts extends Pick<
   readonly places: Places
   readonly later: Pick<Later, "files">
 }
-export interface PayloadPlan extends Omit<ProgramPlan, "program"> {
+export interface PayloadPlan extends Omit<ProgramPlan, "program" | "origin"> {
   readonly load: Load
   readonly onLoad: ((state: ProgramLoadState) => void) | undefined
 }

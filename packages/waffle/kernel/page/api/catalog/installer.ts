@@ -165,13 +165,13 @@ export class Installer {
   // Before anything changes
 
   private entryOf(
-    { program, ...plan }: ProgramPlan,
+    { program, origin, ...plan }: ProgramPlan,
     onLoad: InstallProgramsOptions["onLoad"],
   ): Entry {
     const tellOne = onLoad && ((state: Parameters<typeof onLoad>[1]) => onLoad(program, state))
-    const all = { ...plan, load: loadOf(program), onLoad: tellOne }
+    const all = { ...plan, load: loadOf(origin), onLoad: tellOne }
     const payload = new Payload(all, this.page.supplies, this.parts)
-    return { paths: plan.paths, interpreter: program.script?.interpreter, payload }
+    return { paths: plan.paths, interpreter: origin.script?.interpreter, payload }
   }
 
   /** Gives the paths of these plans to their programs. */

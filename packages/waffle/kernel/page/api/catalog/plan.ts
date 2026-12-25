@@ -14,8 +14,15 @@ import type { Owners } from "./owners.ts"
 const LATER_IN_PROGRAM = ["launch", "argv0"] as const
 const LATER_IN_OPTIONS = ["launcher", "launchInterpreter"] as const
 
+/** Where a program's bytes come from. */
+export type Origin = Pick<
+  PackageProgram,
+  "path" | "wasm" | "source" | "script" | "maxDownloadBytes"
+>
 export interface ProgramPlan {
+  /** The page's own one, for `onLoad`. All else is read in the call, because the page may change it later. */
   readonly program: PackageProgram
+  readonly origin: Origin
   /** The first one is the program's own, the others are its aliases. */
   readonly paths: readonly [string, ...string[]]
   /** What the build says that the bytes are. */
@@ -61,9 +68,19 @@ function planOf(program: PackageProgram): ProgramPlan {
   const { path, aliases = [] } = program
   return {
     program,
+    origin: originOf(program),
     paths: [path, ...aliases],
-    // The page may change its own one later. This throws a `TypeError` when it isn't plain data.
+    // This throws a `TypeError` when it isn't plain data.
     receipt: receiptOf(program),
+  }
+}
+function originOf({ path, wasm, source, script, maxDownloadBytes }: PackageProgram): Origin {
+  return {
+    path,
+    wasm: wasm instanceof URL ? new URL(wasm) : wasm,
+    source,
+    script: script && { interpreter: script.interpreter, source: script.source },
+    maxDownloadBytes,
   }
 }
 const isCanonical = (path: string): boolean =>
