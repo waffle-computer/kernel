@@ -218,11 +218,17 @@ impl List {
         last: None,
         count: 0,
     };
-    /// Nobody looks at the word that leads on in a page that is in a file, so it isn't written down.
+    /// Nobody looks at the word that leads on in a page that is in a file. But the same change may have taken the page from this very
+    /// list, for a file that ended within one that the disk Worker is at, and an undo puts it back there with what follows it.
     #[inline(always)]
-    fn add(&mut self, page: PageId, link: impl Fn(&PageRow) -> &Word<OrZero<PageId>>) {
+    fn add(
+        &mut self,
+        locked: Locked,
+        page: PageId,
+        link: impl Fn(&PageRow) -> &Word<OrZero<PageId>>,
+    ) {
         match self.last {
-            Some(last) => link(last.row()).put(Some(page)),
+            Some(last) => locked.set(link(last.row()), Some(page)),
             None => self.first = Some(page),
         }
         self.last = Some(page);
@@ -236,7 +242,7 @@ impl List {
         link: impl Fn(&PageRow) -> &Word<OrZero<PageId>>,
     ) {
         if let Some(last) = self.last {
-            link(last.row()).put(list.get());
+            locked.set(link(last.row()), list.get());
             locked.set(list, self.first);
         }
     }
@@ -253,12 +259,12 @@ impl Unused {
         let state = row.state().get();
         if state == 0 {
             locked.set(row.place(), 0);
-            self.free.add(page, PageRow::next);
+            self.free.add(locked, page, PageRow::next);
             return;
         }
         locked.set(row.state(), state | page_state::DROPPED);
         if state & page_state::DIRTY != 0 {
-            self.again.add(page, PageRow::again);
+            self.again.add(locked, page, PageRow::again);
         }
     }
     /// The same for a page that no file has got. An undo needs the word that leads on from it.
@@ -269,10 +275,10 @@ impl Unused {
         locked.set(row.again(), None);
         if row.state().get() & page_state::DIRTY != 0 {
             locked.set(row.state(), page_state::DIRTY | page_state::DROPPED);
-            self.again.add(page, PageRow::again);
+            self.again.add(locked, page, PageRow::again);
         } else {
             locked.set(row.state(), 0);
-            self.free.add(page, PageRow::next);
+            self.free.add(locked, page, PageRow::next);
         }
     }
     #[inline(always)]
