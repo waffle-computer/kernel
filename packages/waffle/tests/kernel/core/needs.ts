@@ -4,6 +4,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
+import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
@@ -698,6 +699,36 @@ const cases: Cases = {
     f.isTrue("it waited for nothing", cold.parks > 0)
     cold.gives("stat where it began", () => stat(h, "/open/one/new"), 0)
     cold.gives("stat where the program is now", () => stat(h, "/open/two/new"), Errno.NOENT)
+    f.isWhole(h)
+  },
+  // It keeps its socket then, and with one thread alone nobody keeps the directory where the path starts.
+  "a connect that has waited for room looks its path up again when the other thread is over"(f) {
+    const cold = new Cold(f)
+    const { h } = cold
+    const [HOME, DOOR] = ["/open/home", "/open/home/door"]
+    cold.gives("mkdir", () => mkdir(h, HOME), 0)
+    f.equal("the directory", open(h, HOME), 0)
+    f.equal("chdir", chdir(h, HOME), 0)
+    const server = new Talker(f, h, childOf(h, h.task))
+    const listener = server.listener(unix(DOOR))
+    const quick = SocketType.STREAM | TypeFlag.NONBLOCK
+    while (server.connect(server.socket(Domain.UNIX, quick), unix(DOOR)) === 0);
+    const goesTo = anotherThread(f, h)
+    const waits: string[] = []
+    parking.park = () => {
+      if (waits.length > 2) throw new Error("it waits for ever")
+      waits.push(cold.isAsked ? "the disk" : "room")
+      if (cold.isAsked) return cold.serve()
+      goesTo(0, true)
+      cold.near.forget()
+      f.equal("accept", server.accept(listener), 0)
+    }
+    const connects = (fd: number): number => netWith(h, "connect", fd, unix("door"))
+    f.equal("connect", withSocket(h, connects), 0)
+    parking.park = undefined
+    f.equal("what it waited for", waits.join(), "room,the disk")
+    for (const word of [P.Uses, P.UsesToo])
+      f.equal("a file that the thread still keeps", h.world.kernel.proc(h.task.slot, word), 0)
     f.isWhole(h)
   },
   "an open of a FIFO that has waited for its directory waits for the other end of that very one"(
