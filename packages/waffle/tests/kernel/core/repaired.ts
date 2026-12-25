@@ -33,8 +33,9 @@ import "./timers.ts"
 import { chooseCore } from "./version.ts"
 
 const FIRST_THREAD = 1
-/** Which of the first processes belong to somebody else than root. */
-const [OWNER, STRANGER] = [1, 3]
+/** Which of the first processes belong to somebody else than root, and the one that is number 1 where there is one. */
+const [FIRST, OWNER, STRANGER] = [0, 1, 3]
+const EVERYBODY = -1
 /** Where `waitid` writes the time of the child, in nanoseconds. */
 const TIME_IN_INFO = 24
 /** Signals that the list for programs doesn't have. */
@@ -373,6 +374,22 @@ const cases: Cases = {
     h.as(STRANGER)
     f.equal("of another user", limitsOf(h, CORE, owner.pid), -Errno.PERM)
     f.equal("a limit for another user", setLimits(h, CORE, [1n, 1n], owner.pid), -Errno.PERM)
+    f.isWhole(h)
+  },
+  "a signal to everybody is no error, unless there is nobody else"(f) {
+    const h = new Hand(false).as(OWNER)
+    const { kernel, tasks } = h.world
+    const sent = (): number => kill(h, EVERYBODY, Signal.TERM)
+    const others = tasks.filter((_, at) => at !== FIRST && at !== OWNER)
+    kernel.beFirst(tasks[FIRST]!.slot)
+    f.equal("to others, none of which it may signal", sent(), 0)
+    for (const { slot } of others) {
+      f.equal(`a signal of ${slot}`, kernel.proc(slot, P.Kill), 0)
+      kernel.end(slot, 0)
+    }
+    f.equal("to nobody", sent(), -Errno.SRCH)
+    kernel.end(childOf(h, h.task).slot, 0)
+    f.equal("to a child that has ended", sent(), 0)
     f.isWhole(h)
   },
   "a flag or a mode without a meaning is refused, and nothing changes"(f) {

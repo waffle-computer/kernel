@@ -361,13 +361,6 @@ const KILLS: Cases = {
     },
     call: child((p) => kill(p, EVERYBODY, Signal.TERM)),
   },
-  "send everybody a signal, and one may nobody": {
-    prepare: (p) => {
-      p.kernel.beFirst(p.world.tasks[STRANGER]!.slot)
-      ownedBy(p, childOf(p), 7)
-    },
-    call: child((p) => kill(p, EVERYBODY, Signal.TERM)),
-  },
   // One after the other, because a group can have more members than one change has room for.
   "send a group a signal": { isInPieces: true, prepare: group, call: sendAll(Signal.TERM) },
   "stop a group": { isInPieces: true, prepare: group, call: sendAll(Signal.STOP) },
