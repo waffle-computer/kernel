@@ -2,7 +2,7 @@
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { MOST_ROWS, PROGRAMS, type Row, siteBook } from "../../../../../kernel/page/remembered.ts"
 import { answerOf } from "../../../../../store/database.ts"
-import { SITE_SIGN } from "../../../../../store/disk/disk-watch.ts"
+import { SITE_SIGN } from "../../../../../store/disk/site-sign.ts"
 import { type PageCase, type Place, sleep } from "../case.ts"
 import { digestOf, PROGRAM, REFUSED, runIn, saved, withOptions } from "./cases.ts"
 import {
