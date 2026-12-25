@@ -3,6 +3,11 @@ import { describe, expect, test } from "bun:test"
 import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import { Disposition, Signal } from "../core.ts"
 import { makeWorld } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(Core.TYPESCRIPT)
 
 const { INT, ALRM } = Signal
 

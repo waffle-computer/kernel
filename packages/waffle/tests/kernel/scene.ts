@@ -7,7 +7,7 @@ import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { Access, HandleField, Head, type Kernel, P, Task } from "./core.ts"
 import { Core, coreNamed } from "./core/builds.ts"
 import { coreFile } from "./core/files.ts"
-import { chooseCore, memories } from "./core/version.ts"
+import { chooseCore, forgetCore, memories } from "./core/version.ts"
 import { AT_CWD, newWorker, type World } from "./world.ts"
 
 type Hosted = Pick<SuspendHost, "kernel" | "core">
@@ -18,16 +18,16 @@ const scenes = new WeakMap<Kernel, Promise<World>>()
 let isChosen = false
 
 /**
- * All small kernels of this test file get the core that `LAB_CORE` names. Without this they have the one in TypeScript, whatever
- * is named. Call it before the first test. The next file may run in the same process, and gets the usual one again.
+ * All small kernels of this test file get the core that `LAB_CORE` names, or the one in TypeScript when what the file tries is only
+ * there. Call it before the first test: with a core in Rust, no kernel is made without it. The next file may run in the same process,
+ * and has to choose too.
  */
-export async function chooseForFile(): Promise<Core> {
-  const core = coreNamed(process.env.LAB_CORE)
+export async function chooseForFile(core = coreNamed(process.env.LAB_CORE)): Promise<Core> {
   isChosen = true
   await chooseCore(core, coreFile)
-  afterAll(async () => {
+  afterAll(() => {
     isChosen = false
-    await chooseCore(undefined, coreFile)
+    forgetCore()
   })
   return core
 }
@@ -49,7 +49,7 @@ async function newScene({ kernel: { memory, at }, core }: Hosted): Promise<World
   const tasks: Task[] = []
   const scene = newWorker(memory, at, WORKER, tasks)
   // This Worker keeps its own, and the next test file may need the usual one.
-  if (!isChosen) void chooseCore(undefined, coreFile)
+  if (!isChosen) forgetCore()
   const { kernel } = scene
   const slot = kernel.createHost(WORKER)
   if (slot < 0) throw new Error(`no process: ${slot}`)

@@ -6,6 +6,11 @@ import { Jspi, jspiPlacement, parkPlacement, Restart } from "../../../kernel/abi
 import { Signal } from "../../../kernel/abi/wire.ts"
 import { Disposition } from "../core.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(Core.TYPESCRIPT)
 
 const { INT, TERM, HUP, QUIT, CHLD, ALRM, WINCH, STOP, CONT } = Signal
 const EINTR = 27

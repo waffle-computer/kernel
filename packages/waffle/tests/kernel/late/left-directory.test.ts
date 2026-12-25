@@ -13,6 +13,11 @@ import {
 } from "../core.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
 import { thread } from "../compare/case.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(Core.TYPESCRIPT)
 
 const BEFORE = "/open"
 const AFTER = "/list"

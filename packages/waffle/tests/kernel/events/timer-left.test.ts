@@ -2,6 +2,11 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { TimerClock } from "../core.ts"
 import { makeWorld, newTask, USERS } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(Core.TYPESCRIPT)
 
 const PERIOD_MS = 5
 /** Each look at the clock comes this much later than the one before, so that a moment can fall between any two. */

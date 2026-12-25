@@ -14,6 +14,9 @@ import {
 } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile()
 
 const UNFINISHED = 77
 const HOUR_MS = 3_600_000

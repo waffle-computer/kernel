@@ -27,6 +27,9 @@ import {
 } from "../core.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { broken, makeWorld, newWorker, OTHER, WORKER } from "../world.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile()
 
 const [FIRST_OWN, ROOT_FD] = [8, 3]
 const BLOCK_BYTES = 65_536
