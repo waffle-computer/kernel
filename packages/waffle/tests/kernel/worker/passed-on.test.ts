@@ -13,8 +13,16 @@ import { testReleased } from "../program-tests.ts"
 import { build, call, constant } from "./module.ts"
 
 const admission = { admitter: async () => rewriteInterruptsOwned, outside: true }
+/** A child has its parent's memory for as long as it likes. After a time the parent would get another one, and that would be counted. */
+const NO_LIMIT = {
+  sliceMs: Infinity,
+  lentSliceMs: Infinity,
+  sharedSliceMs: Infinity,
+  wakeSliceMs: Infinity,
+}
 const boot = (more: Parameters<typeof bootReleased>[0] = {}) =>
   bootReleased({
+    ...NO_LIMIT,
     checked: true,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     ...more,
