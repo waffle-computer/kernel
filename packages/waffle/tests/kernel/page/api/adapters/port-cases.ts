@@ -188,8 +188,9 @@ const startCases: readonly PageCase[] = [
         const connect = (): void => {
           const words = sharedWords()
           thief.postMessage({ name, words })
-          block(PATIENCE_MS, () => Atomics.load(words, Word.Done) === 1)
-          // The program's Worker looks for the lock before the page can take it again.
+          // In WebKit a Worker gets a lock only when the page has a turn, so there the thief comes a little later.
+          block(BUSY_MS, () => Atomics.load(words, Word.Done) === 1)
+          // Elsewhere the program's Worker looks for the lock before the page can take it again.
           queueMicrotask(() => block(SETTLE_MS))
         }
         await addScripts(own, JS, { connect })
