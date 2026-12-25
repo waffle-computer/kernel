@@ -193,6 +193,22 @@ test(
   HANG_MS,
 )
 
+test("the last save asks too whether the device has room again", () => {
+  const file = new SparseFile()
+  const { store, disk } = nextTab(file)
+  expect(put(store, "/a", 1, 1) || store.sync()).toBe(0)
+  file.room = 0
+  expect(put(store, "/last", 2, PIECE)).toBe(0)
+  for (let i = 0; i < 2; i++) {
+    disk.save(true, true)
+    expect(disk.isRefused).toBe(true)
+  }
+  file.room = Infinity
+  disk.save(true, true)
+  expect(disk.isRefused).toBe(false)
+  expect(pagesOf(afterCut(file), "/last", 2)).toBe(PIECE)
+})
+
 test(
   "a full device still takes small changes, however many",
   () => {
