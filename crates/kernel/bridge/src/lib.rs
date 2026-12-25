@@ -14,7 +14,9 @@
 mod attributes;
 mod children;
 mod descriptors;
+mod disk;
 mod fifos;
+mod folder;
 mod futexes;
 mod groups;
 mod host;
@@ -46,7 +48,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 /// What came of a call here. `None` when it is for the import that was there before.
 type Here<T> = Option<Result<T, Failure>>;
 
-/// Makes a call of the kernel, and again for as long as it cannot get the lock.
+/// Makes a call of the kernel, and again for as long as it cannot get the lock, or until the disk has brought what it needs.
 #[inline(always)]
 fn once_free(mut call: impl FnMut() -> Answer) -> Here<u32> {
     until_free(|| call().result())
@@ -58,12 +60,19 @@ fn once_free_long(mut call: impl FnMut() -> LongAnswer) -> Here<u64> {
 }
 #[inline(always)]
 fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Here<T> {
+    let mut asked = 0;
     loop {
         match call() {
             Ok(value) => return Some(Ok(value)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
             Err(RefusalOf::NotHere) => return None,
             Err(RefusalOf::Busy) => host::wait_for_lock(),
+            Err(RefusalOf::Needs) => {
+                if let Err(failure) = disk::bring(asked) {
+                    return Some(Err(failure));
+                }
+                asked += 1;
+            }
         }
     }
 }

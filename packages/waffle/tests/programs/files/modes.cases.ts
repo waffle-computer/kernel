@@ -1,4 +1,5 @@
 /** Who may do what: modes, masks and file systems that are only for reading. */
+import { Core, coreNamed } from "../../kernel/core/builds.ts"
 import { lines, type ScriptCase } from "../case.ts"
 
 const cases: readonly ScriptCase[] = [
@@ -34,7 +35,7 @@ const cases: readonly ScriptCase[] = [
       'access("dir", X_OK): EACCES',
       'access("dir", R_OK | W_OK): ok',
     ),
-    fails: { new: "access asks for no modes but for running a file" },
+    fails: { typescript: "access asks for no modes but for running a file" },
   },
   {
     name: "a folder without the right to search hides what is in it",
@@ -243,18 +244,16 @@ const cases: readonly ScriptCase[] = [
       "open none O_WRONLY: EACCES",
     ),
   },
-  // docs/permissions.md: nobody else is there, so the bits are ENOTSUP and not ignored.
   {
-    name: "bits for another user or group are refused",
+    name: "bits for another user or group are kept",
     script: "modes special-bits",
     out: lines(
-      'chmod("file", 04755): ENOTSUP',
-      'chmod("file", 02755): ENOTSUP',
-      'chmod("dir", 02755): ENOTSUP',
-      "file is 0644",
-      "dir is 0755",
+      'chmod("file", 04755): ok',
+      'chmod("file", 02755): ok',
+      'chmod("dir", 02755): ok',
+      "file is 2755",
+      "dir is 2755",
     ),
-    fails: { linux: "Linux has programs that run as somebody else", new: "chmod sets these bits" },
   },
   {
     name: "listing a folder asks for the right to read, and changing it for the right to write",
@@ -399,8 +398,17 @@ const cases: readonly ScriptCase[] = [
     script: "shared-by-threads whole",
     out: lines("40 of 40 saw both folders, wrong: 0"),
   },
-  // The scene `relative` is wrong on the new kernel, but right now and then: a relative path meets a change of the folder only
-  // between two reads that follow each other, and on two busy cores one run in ten never does. It belongs here once the
-  // folder is looked up in one step.
 ]
-export default cases
+/**
+ * In TypeScript this is wrong, but right now and then: a relative path meets a change of the folder only between two reads that
+ * follow each other, and on two busy cores one run in ten never does. So it has no note, and runs only with the core in Rust.
+ */
+const inRust: readonly ScriptCase[] = [
+  {
+    name: "a relative path is in the old folder or the new one while another thread changes it",
+    script: "shared-by-threads relative",
+    out: lines("40 of 40 saw both folders, wrong: 0"),
+  },
+]
+const isInRust = coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
+export default isInRust ? cases.concat(inRust) : cases

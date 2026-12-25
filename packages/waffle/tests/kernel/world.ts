@@ -48,6 +48,7 @@ import {
   WORKER_BASE,
   STARTED_FIELDS,
   type KernelLayout,
+  type Sizes,
   kernelLayout,
   newMemory,
   Task,
@@ -246,9 +247,18 @@ export function newWorkerWith(
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
 export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
-  const at = kernelLayout({ pages, processes })
+  const format = (memory: SharedArrayBuffer, at: KernelLayout): void =>
+    SharedStore.format(memory, at, durable)
+  return worldOn(format, { pages, processes })
+}
+/** `open` gets the tables ready for files. It may put a disk behind them. */
+export function worldOn(
+  open: (memory: SharedArrayBuffer, at: KernelLayout) => void,
+  { pages = CACHE_PAGES, processes = FEW_PROCESSES, rows }: Sizes = {},
+): World {
+  const at = kernelLayout({ pages, processes, ...(rows !== undefined && { rows }) })
   const memory = tablesFor(at)
-  SharedStore.format(memory, at, durable)
+  open(memory, at)
   const tasks: Task[] = []
   const world = newWorker(memory, at, WORKER, tasks)
   furnish(world.files)
@@ -442,6 +452,16 @@ const IDLE_INODE = [
   I.ABOVE,
   I.COOKIE,
 ]
+/** What a Worker fills in while it has taken a page for a long write, except on the list for the disk. */
+const IDLE_HELD = [
+  PageField.NEXT,
+  PageField.INODE,
+  PageField.INDEX,
+  PageField.PLACE,
+  PageField.USED,
+]
+const isOnlyHeld = (state: number): boolean =>
+  (state & PageState.HELD) !== 0 && (state & PageState.DIRTY) === 0
 const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
   (field) => field !== D.PARENT && field !== D.NEXT,
 )
@@ -465,6 +485,27 @@ export function unusedPages({ at, store }: Tables): Set<number> {
   for (let page = 1; page < store[Head.PAGE_HIGH]!; page++)
     if (wordOf(page, PageField.STATE) & PageState.DROPPED) add(page)
   return unused
+}
+/** A page says which one follows it on the list of those to take again, also when it isn't on that list any more. */
+export function clearOldLinks({ at, store }: Tables): void {
+  const linkOf = (page: number): number => at.pageTable + page * PageField.WORDS + PageField.AGAIN
+  const listed = new Set<number>()
+  for (let page = store[Head.PAGE_AGAIN]!; page !== 0; page = store[linkOf(page)]!) listed.add(page)
+  for (let page = 1; page < at.pages; page++) if (!listed.has(page)) store[linkOf(page)] = 0
+}
+/**
+ * Free rows of open files say what they were when they were in use, and only Rust takes one for a call that cuts a long file by its
+ * name. The hint says where to look for a free one, so all that counts is which one that finds.
+ */
+export function clearFreeFiles({ kernel: words }: Tables): void {
+  const isFree = (file: number): boolean =>
+    words[FILE_BASE + file * F.WORDS + F.Kind] === FileKind.Free
+  const free = upTo(MAX_FILES).filter(isFree)
+  for (const file of free)
+    for (const field of [F.Refs, F.Flags, F.Target, F.Aux, F.Mark])
+      words[FILE_BASE + file * F.WORDS + field] = 0
+  const hint = words[G.FileHint]!
+  words[G.FileHint] = free.find((file) => file >= hint) ?? free[0] ?? 0
 }
 /**
  * Free handles say what they were when they were in use, and only TypeScript takes one for a call that works on a file by its name. When
@@ -734,8 +775,9 @@ export function differences(left: Tables, right: Tables, undone = false): string
       from: at.pageTable,
       rows: at.pages,
       words: PageField.WORDS,
-      idle: [PageField.USED],
-      isFree: () => true,
+      idle: IDLE_HELD,
+      busy: [PageField.USED],
+      isFree: (table, row) => isOnlyHeld(table[row + PageField.STATE]!),
     },
     {
       name: "page",

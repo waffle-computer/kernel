@@ -10,13 +10,17 @@
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
 import { RebootCommand } from "../core/control/boot-types.ts"
-import { AREA, KEPT } from "../kernel/core/area.ts"
+import { AREA, ASKED, KEPT } from "../kernel/core/area.ts"
 import {
+  ActsAs,
   Answer,
   Caller,
   Claimed,
   JobFor,
+  OpenHas,
   OpenHow,
+  PageErrno,
+  PathHow,
   PipeEnds,
   SpawnHow,
   Step,
@@ -139,7 +143,7 @@ const states = (name: string, all: object): Numbers => ({
  * names for one number, such as those for "not supported", the first counts.
  */
 function errnos(): Readonly<Record<string, unknown>> {
-  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno].flatMap((part) =>
+  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno, PageErrno].flatMap((part) =>
     Object.entries(part).filter(([, value]) => typeof value === "number"),
   )
   const named = Object.entries(wire).filter(([name]) => /^E[A-Z\d]+$/.test(name))
@@ -286,6 +290,7 @@ const program: readonly Numbers[] = [
   states("Whence", wire.Whence),
   states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
+  unsigned("mode_bit", wire.ModeBit),
   values("signal_mode", {
     ...wire.SignalMode,
     NO_CHILD_STOP: SPACE_CHILD_STOP,
@@ -306,14 +311,18 @@ const core: readonly Numbers[] = [
   unsigned("caller", Caller),
   unsigned("step", Step),
   values("open_how", OpenHow),
+  unsigned("open_has", OpenHas),
   unsigned("spawn_how", SpawnHow),
   values("job_for", JobFor),
   unsigned("claimed", Claimed),
   unsigned("pipe_ends", PipeEnds),
   values("wait_how", WaitHow),
   values("taken_over", TakenOver),
+  states("ActsAs", ActsAs),
+  unsigned("path_how", PathHow),
   unsigned("area", AREA),
   fields("kept", KEPT),
+  fields("asked", ASKED),
 ]
 
 export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)

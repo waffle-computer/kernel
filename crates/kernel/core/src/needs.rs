@@ -1,0 +1,155 @@
+//! What somebody has to bring before a call can be made: names and pages that are only on the disk, or room. The call changes nothing
+//! then. It notes here what it needs and says [`Refusal::Needs`]. The part beside the program asks the disk Worker for it with
+//! [`ask_disk`], waits with [`is_brought`], and makes the call again from its start.
+//!
+//! The note is in the Worker's area, so it is only good until another program of this Worker runs. By then the question is in the
+//! row that the thread has for it, or the disk Worker has been told to save everything.
+use crate::calls::{Caller, begin};
+use crate::loads::{is_disk_gone, put_question, refused};
+use crate::saves::{ask_for_save, is_done, outcome};
+use crate::waits::wait_on;
+use abi::layout::{Errno, LoadState, store};
+use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
+use ground::ids::InodeId;
+use ground::lock::{self, Outside};
+use ground::tables::area::Area;
+use ground::tables::global;
+use ground::tables::store::head;
+
+/// What a call needs.
+#[derive(Clone, Copy)]
+pub enum Need {
+    /// All names of a directory.
+    Names(InodeId),
+    /// This page of a file.
+    Page(InodeId, u32),
+    /// So many free pages, or with 0 whatever rows it can get.
+    Room(u32),
+    /// The disk is full, so it has to be tried again.
+    Save,
+}
+/// Beside the numbers for `Load::first`. No row ever has it.
+const SAVE: i32 = i32::MIN;
+impl Need {
+    /// Notes it, and says so.
+    #[inline(always)]
+    pub fn note(self, area: &Area) -> Refusal {
+        let (of, first, count) = match self {
+            Need::Names(directory) => (Some(directory), store::LOAD_NAMES, 0),
+            Need::Page(inode, page) => (Some(inode), page as i32, 1),
+            Need::Room(pages) => (None, store::LOAD_ROOM, pages),
+            Need::Save => (None, SAVE, 0),
+        };
+        area.need_of().put(of);
+        area.need_first().put(first);
+        area.need_count().put(count);
+        Refusal::Needs
+    }
+}
+
+/// For what a call waits, as a number that the part beside the program keeps: one of these, or [`SAVED`] and a ticket.
+const OWN: u64 = 0;
+/// An earlier call of this row has ended before its question was answered. What the answer says is not for this one.
+const LEFT_OVER: u64 = 1;
+const SAVED: u64 = 1 << u32::BITS;
+
+/// Asks for what the last call needed. `asked` is how often this one has done so. The answer is for [`is_brought`].
+#[unsafe(no_mangle)]
+pub extern "C" fn ask_disk(caller: u32, asked: u32) -> LongAnswer {
+    ask(Caller::of(caller), asked).into()
+}
+#[inline(always)]
+fn ask(me: Caller, asked: u32) -> Result<u64, Refusal> {
+    /// Each directory of a path may have to be brought. More means that they push each other out of memory.
+    const MOST_NAMES: u32 = 4096;
+    if is_disk_gone() {
+        return Err(Errno::EIO.into());
+    }
+    let area = me.area();
+    let first = area.need_first().get();
+    let (most, errno) = if first == store::LOAD_NAMES {
+        (MOST_NAMES, Errno::ENOMEM)
+    } else {
+        (store::ROOM_TRIES as u32, Errno::ENOSPC)
+    };
+    if asked >= most {
+        return Err(errno.into());
+    }
+    if first == SAVE {
+        return ask_full_disk();
+    }
+    let row = me.slot.load();
+    if row.state().load() == Some(LoadState::Asked) {
+        return Ok(LEFT_OVER);
+    }
+    let (of, first, count) = (area.need_of().get(), first as u32, area.need_count().get());
+    // The page doesn't wait here for the answer. It goes away, and makes its call from the start again.
+    refused(row, of, first)?;
+    put_question(row, of, first, count);
+    // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
+    if is_disk_gone() {
+        return Err(Errno::EIO.into());
+    }
+    head().disk_wake().without_lock().wake();
+    Ok(OWN)
+}
+/// Nothing has changed since the disk Worker has found it full, so it need not look again. It does so by itself now and then.
+#[inline(always)]
+fn ask_full_disk() -> Result<u64, Refusal> {
+    let head = head();
+    let errno = head.full().load();
+    let is_still_full =
+        errno != 0 && !head.is_committing().load() && head.full_at().is(head.changes().get());
+    if is_still_full {
+        return Err(Errno::from_number(errno).unwrap_or(Errno::ENOSPC).into());
+    }
+    Ok(SAVED | ask_for_save() as u32 as u64)
+}
+
+/// Waits until that is there, or the disk Worker has said why it cannot be.
+#[unsafe(no_mangle)]
+pub extern "C" fn is_brought(caller: u32, what: u64) -> Reply {
+    let (me, mut outside) = begin(caller);
+    wait_for(&mut outside, me, what).into()
+}
+#[inline(always)]
+fn wait_for(outside: &mut Outside, me: Caller, what: u64) -> Result<u32, Stop> {
+    if !is_answered(me, what) {
+        let seen = lock::with(outside, me.worker, |locked| {
+            Ok::<_, Refusal>(wait_on(locked, me.slot, global::disk_wait()))
+        })?;
+        // It may have been before anybody could see who waits, and then nobody is woken.
+        if !is_answered(me, what) {
+            return Err(Stop::NotYet(seen));
+        }
+    }
+    if what & SAVED != 0 {
+        outcome()?;
+        return Ok(0);
+    }
+    let row = me.slot.load();
+    let is_mine = what == OWN && row.state().load() == Some(LoadState::Done);
+    row.state()
+        .without_lock()
+        .replace(LoadState::Done, LoadState::None);
+    match row.errno().get() {
+        number @ ..0 if is_mine => Err(why(-number).into()),
+        _ => Ok(0),
+    }
+}
+/// What a call says when the disk Worker has answered with this errno. When the rows are full of changes that the disk doesn't
+/// take, that is why there is no room in memory.
+#[inline(always)]
+pub fn why(number: i32) -> Errno {
+    let full = head().full().load();
+    let is_for_the_disk = number == Errno::ENOMEM.number() && full != 0;
+    let number = if is_for_the_disk { full } else { number };
+    Errno::from_number(number).unwrap_or(Errno::EIO)
+}
+#[inline(always)]
+fn is_answered(me: Caller, what: u64) -> bool {
+    if what & SAVED != 0 {
+        return is_done(what as u32 as i32);
+    }
+    me.slot.load().state().load() != Some(LoadState::Asked)
+}

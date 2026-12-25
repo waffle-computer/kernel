@@ -6,13 +6,16 @@ import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { AREA } from "./area.ts"
+import { answerOf, valueOf } from "./reply.ts"
 import {
   Answer,
   Caller,
   Claimed,
+  OpenHas,
   OpenHow,
   PipeEnds,
   SpawnHow,
+  Step,
   TakenOver,
 } from "./shared-numbers.ts"
 
@@ -65,6 +68,7 @@ export interface KernelExports {
   fork(caller: number, now: number): number
   spawn_child(caller: number, now: number, ...start: ChildWords): number
   end(caller: number, status: number, now: number): number
+  give_pages_back(caller: number): number
   forget_child(caller: number): number
   spawn_thread(caller: number, program: number, argument: number, now: number): number
   hold_threads(caller: number): number
@@ -140,6 +144,16 @@ export interface WithoutLock {
   allow(worker: number, birth: number): undefined
 }
 
+/** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
+type Cut = [caller: number, fd: number, size: bigint, how: number]
+/** What the module offers with an answer of two numbers, see `answerOf`. The second says whether there is more to do. */
+interface InSteps {
+  truncate(...given: Cut): bigint
+}
+
+/** Only programs wait for the disk, so none of the calls here may need it. `open` leaves that to TypeScript. */
+const needsDisk = (name: string): Error => new Error(`${name} needs something from the disk`)
+
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
   abstract readonly kernel: WebAssembly.Exports
@@ -147,7 +161,7 @@ export abstract class HostCalls {
   /** The memory with the tables. */
   protected abstract readonly words: Int32Array
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
-  protected abstract readonly stage: Uint8Array
+  abstract readonly stage: Uint8Array
   protected abstract readonly around: {
     /** Waits until the lock is free. Whoever calls it takes the lock by itself then. */
     awaitLock(): void
@@ -159,15 +173,23 @@ export abstract class HostCalls {
   caller(slot: number): number {
     return slot | (this.worker << Caller.SLOT_BITS)
   }
-  /** Makes a call again until it has got the lock. `undefined` when TypeScript has to do it, with nothing changed. */
+  /** `undefined` when TypeScript has to make the call, with nothing changed. */
   protected call<Name extends keyof KernelExports>(
     name: Name,
     ...given: Parameters<KernelExports[Name]>
   ): number | undefined {
+    const answer = this.locked(name, ...given)
+    if (answer === Answer.NEEDS) throw needsDisk(name)
+    return answer === Answer.NOT_HERE ? undefined : answer
+  }
+  /** Makes a call again until it has got the lock. */
+  private locked<Name extends keyof KernelExports>(
+    name: Name,
+    ...given: Parameters<KernelExports[Name]>
+  ): number {
     const call: (...given: number[]) => number = this.calls[name]
     for (;;) {
       const answer = call(...given)
-      if (answer === Answer.NOT_HERE) return undefined
       if (answer !== Answer.BUSY) return answer
       this.around.awaitLock()
     }
@@ -187,6 +209,8 @@ export abstract class HostCalls {
   }
   /** Whether the process goes on with another program that nobody is there to start, or `undefined` when TypeScript has to do it. */
   end(slot: number, status: number): boolean | undefined {
+    // An exception may have ended the program in the middle of a long write.
+    this.call("give_pages_back", this.caller(slot))
     const answer = this.call("end", this.caller(slot), status, sharedNow())
     return answer === undefined ? undefined : answer !== 0
   }
@@ -245,7 +269,24 @@ export abstract class HostCalls {
     // Nobody here could wait until somebody opens the other end of a FIFO.
     const whole = OpenHow.WHOLE | (follow ? OpenHow.FOLLOW : 0)
     const how = access | whole | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
-    return this.call("open_staged", this.caller(slot), flags, how, mode, this.stagePath(path))
+    const caller = this.caller(slot)
+    const opened = this.locked("open_staged", caller, flags, how, mode, this.stagePath(path))
+    // TypeScript can wait for the disk here.
+    if (opened === Answer.NOT_HERE || opened === Answer.NEEDS) return undefined
+    if (opened < 0 || (opened & OpenHas.TOO_LONG) === 0) return opened
+    const fd = opened & ~OpenHas.TOO_LONG
+    this.empty(caller, fd)
+    return fd
+  }
+  /** Goes on with a long file that `open` has begun to empty. That was allowed to, so nothing stops the other steps. */
+  private empty(caller: number, fd: number): void {
+    const steps = this.kernel as unknown as InSteps
+    for (;;) {
+      const reply = steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER)
+      const answer = answerOf(reply)
+      if (answer === Answer.BUSY) this.around.awaitLock()
+      else if (answer < 0 || valueOf(reply) === 0) return
+    }
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */
   private stagePath(path: string): number {
@@ -360,6 +401,7 @@ export abstract class HostCalls {
       const at = this.calls.wait_into(this.caller(slot), which, id, how) / WORD_BYTES
       const [answer, value, status] = [this.words[at]!, this.words[at + 1]!, this.words[at + 2]!]
       if (answer === Answer.NOT_HERE) return undefined
+      if (answer === Answer.NEEDS) throw needsDisk("wait_into")
       if (answer !== Answer.BUSY) return { answer, value, status }
       this.around.awaitLock()
     }

@@ -3383,9 +3383,8 @@ Callers receive a mode right through `path_open` when they request that bit and 
 directory's inheriting rights include it. `fd_fdstat_set_rights` can remove either bit.
 
 Both imports update the target inode's mode and `ctime`. Changes apply to the inode shared by
-hard links and open descriptors, including retained unlinked files. Regular files accept mode
-bits within `0777`, and directories accept bits within `01777`. Unsupported mode bits return
-`ENOTSUP`, errno 58. On a writable mount, only the inode owner or root can change its
+hard links and open descriptors, including retained unlinked files. Files and directories accept
+all mode bits within `07777`, as on Linux. On a writable mount, only the inode owner or root can change its
 mode, even when the inode denies writes. See [inode policy](permissions.md).
 
 `path_filestat_set_mode` accepts only `LOOKUPFLAGS_SYMLINK_FOLLOW` in bit 0. Setting it follows
@@ -3464,7 +3463,7 @@ it, including after a failed exec. A root process starts with `022`.
 operation, so no observer sees another mode and no second call needs the set-mode right:
 
 - the permission bits are `mode & 0777 & ~umask`;
-- a file never gets set-user-ID, set-group-ID or sticky bits from the request;
+- a new file takes the set-user-ID, set-group-ID and sticky bits of the request too, as on Linux;
 - a directory keeps a requested sticky bit, and gets set-group-ID only when its parent has it,
   together with the parent's group.
 
@@ -3490,9 +3489,7 @@ or disappears during the call is either opened as an existing file or replaced b
 
 `path_mkfifo` is POSIX `mkfifo`: it creates a FIFO at a relative pathname from `dirfd`, which
 must hold `RIGHT_PATH_CREATE_FILE`, with permission bits `mode & 0777 & ~umask`. Set-user-ID,
-set-group-ID and sticky bits in the request are dropped, as for a file: the filesystem keeps
-set-group-ID and sticky bits only on directories and set-user-ID on no inode, and `chmod` refuses
-them on a FIFO with `ENOTSUP`. It reports
+set-group-ID and sticky bits in the request are dropped, and `chmod` can set them later. It reports
 errors in Linux's order: a walk error, then `EEXIST` for any existing entry (a dangling symbolic
 link included, never followed), then `ENOENT` for a trailing slash, then `EROFS` for a read-only
 mount, then `EACCES` without write and search permission on the parent. `path_open` opens a
@@ -4155,6 +4152,20 @@ leaves the destination untouched. `fd_pwrite` discards the bytes and reports the
 length of the vectors, including zero for an empty write. Both calls check the same guest
 memory ranges as `fd_read` and `fd_write`. The position stays zero across duplicates and
 sibling threads.
+
+### Long writes
+
+A write to a file is one change for everybody else. Whoever reads, writes or cuts the file
+meanwhile comes before all of it or after it, as on Linux. This holds for up to a sixteenth of the
+page cache, and for at most 4 MiB. A longer write goes in steps of that size, and so does one for
+which too few pages are free:
+
+- The position of the open file is behind all of the bytes after the first step, so two programs
+  that share it never write to the same place.
+- With `O_APPEND` each step goes to the end that the file has then. The bytes of two such writes
+  can mix, a step at a time. On Linux they don't.
+- When somebody cuts the file between two steps, the bytes behind the new end are lost, and the
+  call still answers the full count. It is as if the cut had come after the write.
 
 ## Advisory file locks
 

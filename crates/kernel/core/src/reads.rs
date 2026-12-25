@@ -23,8 +23,8 @@ use ground::tables::store::{Inode, PAGE_BYTES, Place, head};
 use ground::word::Word;
 
 const TRIES: u32 = 64;
-/// See `rest`. No read has so many bytes left.
-const NO_FILE: u32 = u32::MAX;
+/// See `rest`. No call has so many bytes left.
+pub const NO_FILE: u32 = u32::MAX;
 
 /// Up to `bytes` onto the stage, and how many. `bytes` is all that the call still wants, which may be more than one step brings.
 #[unsafe(no_mangle)]
@@ -307,8 +307,8 @@ pub fn mark_used(page: PageId) {
     }
 }
 
-/// How many bytes the first step of a long read in this Worker has left to the others. They bring them with [`read_at`], from
-/// [`rest_at`] on. `NotHere` for what is no file: there the next step is a `read` too.
+/// How many bytes the first step of a long read or write in this Worker has left to the others. They move them with [`read_at`] or
+/// at that place too, from [`rest_at`] on. `NotHere` for what has no places: there the next step is as the first one.
 #[unsafe(no_mangle)]
 pub extern "C" fn rest(caller: u32) -> LongAnswer {
     let rest = match Caller::of(caller).area().rest().get() {
@@ -321,7 +321,7 @@ pub extern "C" fn rest(caller: u32) -> LongAnswer {
 pub extern "C" fn rest_at(caller: u32) -> f64 {
     Caller::of(caller).area().position().get()
 }
-/// The end of a long read that has come only up to `end`, and not to `whole`, where its first step has put the position. That goes
+/// The end of a long read or write that has come only up to `end`, and not to `whole`, where its first step has put the position. That goes
 /// back, unless somebody has moved it since.
 #[unsafe(no_mangle)]
 pub extern "C" fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how: u32) -> Answer {

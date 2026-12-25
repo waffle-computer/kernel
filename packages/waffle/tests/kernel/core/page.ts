@@ -8,6 +8,7 @@ import { isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stop
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import {
   BYTES_AT_ONCE,
   FROM_ROOT,
@@ -64,40 +65,19 @@ import {
   USERS,
   type User,
   type World,
+  worldOn,
 } from "../world.ts"
+import { NearDisk } from "../late/near-disk.ts"
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
 import { chooseCore } from "./version.ts"
 
 /** More calls of a program that the page can make. */
 interface Calls extends PageCalls {
-  readonly runtime_fs: PageCalls["runtime_fs"] & {
-    path_open_mode(
-      directory: number,
-      follow: number,
-      path: number,
-      pathBytes: number,
-      flags: number,
-      rights: bigint,
-      inheriting: bigint,
-      fdFlags: number,
-      mode: number,
-      out: number,
-    ): number
-  }
   readonly runtime_proc: { pipe2(out: number, flags: number): number }
-  readonly wasi_snapshot_preview1: {
+  readonly wasi_snapshot_preview1: PageCalls["wasi_snapshot_preview1"] & {
     fd_read(fd: number, pieces: number, count: number, out: number): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
-    fd_close(fd: number): number
-    path_rename(
-      from: number,
-      path: number,
-      pathBytes: number,
-      to: number,
-      otherPath: number,
-      otherBytes: number,
-    ): number
   }
 }
 const [RIGHT_READ, RIGHT_WRITE] = [0x2n, 0x40n]
@@ -354,6 +334,18 @@ const stops: Readonly<Record<string, Stop>> = {
     prepare: before((page) => page.open("/etc/passwd")),
     call: onPage((page) => page.close(0)),
   },
+  "write, read and cut a file": {
+    prepare: makeSlot,
+    call: onPage(({ files }) => {
+      const flags = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
+      const handle = files.open("/open/much", flags, MODE, { acts: ActsAs.Itself })!
+      files.write(handle, new Uint8Array(3 * BYTES_AT_ONCE).fill(7), 0)
+      files.read(handle, new Uint8Array(BYTES_AT_ONCE), 100)
+      files.truncate(handle, 1)
+      files.close(handle)
+    }),
+    several: true,
+  },
   rename: { prepare: makeSlot, call: onPage((page) => page.rename("/open/a", "/open/c")) },
   pipe: { prepare: makeSlot, call: onPage((page) => page.pipe()) },
   "write into a pipe": {
@@ -468,6 +460,50 @@ function goOnAfterEach(
     )
     if (several || notOld!.length === 0 || notDone!.length === 0) continue
     equal(`the change after step ${steps}`, notOld!.concat("or", notDone!).join("; "), "")
+  }
+}
+
+/** The page on a system whose files are on a disk that has forgotten all names, and what a look at one of them needs. */
+class ColdPage {
+  readonly h: Hand
+  readonly other: World
+  readonly near: NearDisk
+  /** On the way of the look: directories of which nobody knows the names. Others stay known, because a program is in them. */
+  readonly forgotten: number
+  readonly page: Page
+  private readonly state: number
+  constructor() {
+    const disks: NearDisk[] = []
+    const world = worldOn((memory, at) => void disks.push(new NearDisk(memory, at, false)))
+    this.near = disks[0]!
+    this.h = new Hand(false).with(world)
+    this.other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
+    this.page = pageOf(world, pageProcess(world))
+    const row = FIRST_PROCESS_LOAD + this.page.slot
+    this.state = Head.LOADS + row * LoadField.WORDS + LoadField.STATE
+    const { files } = world
+    files.actFor(0, 0)
+    const rows = ["/", "/home", "/home/u", "/home/u/pub"].map((path) => {
+      const stat = newStat()
+      files.stat(ROOT_INO, path, true, stat)
+      return files.at.inode + stat.row * InodeField.WORDS
+    })
+    this.near.forget()
+    // Whatever is below the first one is gone with its names.
+    const first = rows.findIndex((row) => files.w[row + InodeField.ABSENT] !== 0)
+    this.forgotten = first < 0 ? 0 : rows.length - first
+  }
+  look(): number | undefined {
+    return this.page.files.stat("/home/u/pub/deep", true, newStat())
+  }
+  get question(): number {
+    return this.h.world.files.w[this.state]!
+  }
+  /** What the disk says about it, without bringing anything. */
+  answer(errno: number): void {
+    const { w } = this.h.world.files
+    w[this.state - LoadField.STATE + LoadField.ERRNO] = errno
+    w[this.state] = LoadState.DONE
   }
 }
 
@@ -847,6 +883,46 @@ const cases: Readonly<Record<string, Case>> = {
       same(`${name}: changes under the page's lock`)
     }
     f.isWhole(h)
+  },
+  "names that are only on the disk are a reason to wait"(f) {
+    const cold = new ColdPage()
+    f.equal("the first look", cold.look(), BLOCK)
+    f.equal("the question", cold.question, LoadState.ASKED)
+    f.equal("a look before the answer", cold.look(), BLOCK)
+    let answers = 0
+    do cold.near.disk.serveLoads()
+    while (++answers < 10 && cold.look() === BLOCK)
+    f.isTrue("nearly all names are only on the disk", cold.forgotten > 2)
+    f.equal("answers", answers, cold.forgotten)
+    f.equal("a look afterwards", cold.look(), 0)
+    f.equal("the question afterwards", cold.question, LoadState.NONE)
+    f.isWhole(cold.h)
+  },
+  "names that the disk can't bring are an error, once for each question"(f) {
+    const cold = new ColdPage()
+    f.equal("the first look", cold.look(), BLOCK)
+    cold.answer(-Errno.IO)
+    f.equal("the look after the answer", cold.look(), -Errno.IO)
+    f.equal("the question afterwards", cold.question, LoadState.NONE)
+    f.equal("a new look", cold.look(), BLOCK)
+    f.equal("its question", cold.question, LoadState.ASKED)
+  },
+  "a question that somebody with the lock kept from waiting is answered too"(f) {
+    const cold = new ColdPage()
+    const { mutex } = cold.other.kernel
+    mutex.take()
+    let error: unknown
+    try {
+      cold.look()
+    } catch (thrown) {
+      error = thrown
+    }
+    mutex.drop()
+    f.equal("what it throws", (error as Error | undefined)?.constructor.name, "LockTaken")
+    f.equal("the question", cold.question, LoadState.ASKED)
+    cold.answer(-Errno.IO)
+    f.equal("the look after the answer", cold.look(), -Errno.IO)
+    f.equal("the question afterwards", cold.question, LoadState.NONE)
   },
   "two processes of the page have files of their own"(f) {
     const h = new Hand(false)

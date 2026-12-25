@@ -78,7 +78,8 @@ const list = (p: Program, room: number, cookie: number = 0, fd = 0): Answer =>
 /** A file of so many bytes that the caller can read and write. */
 function file(p: Program, bytes: number, how: { fdflags?: number } = {}): void {
   open(p, "/open/file", { ...CREATE, ...how })
-  p.write(0, bytes)
+  // Of more bytes at once the versions take the pages in another order.
+  for (let left = bytes; left > 0; left -= PAGE) p.write(0, Math.min(left, PAGE))
 }
 /** Of an entry in a list, without its name. */
 const ENTRY = 24
@@ -438,10 +439,11 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => resize(p, 1),
   },
   "cut a file by its name in several steps": {
+    // The thread keeps the file in its own row meanwhile. TypeScript has a handle for that, which belongs to the Worker. Whoever
+    // clears up after a thread or a process lets go of what it keeps, see "open that empties a file" in `core/stopped.ts`.
+    isInPieces: true,
     prepare: (p) => fillFarApart(p, "/open/file"),
     call: (p) => truncate(p, "/open/file", 1),
-    // The path could lead to another file at the next step, and only TypeScript keeps the first one open.
-    notInRust: true,
   },
   "make a file too long": { prepare: (p) => file(p, 10), call: (p) => resize(p, 2 ** 52) },
   "give a file less than nothing": { prepare: (p) => file(p, 10), call: (p) => resize(p, -1) },
@@ -532,18 +534,6 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "list a file": { prepare: (p) => open(p, "/open/a"), call: (p) => list(p, 4096) },
   "list what is not open": { call: (p) => list(p, 4096, 0, ANY_FD) },
-  "list a directory whose names are on disk": {
-    notInRust: true,
-    prepare: (p) => {
-      open(p, "/open/e")
-      const { files } = p.world
-      const row = files.at.inode + files.find(ROOT_INO, "/open/e", true) * InodeField.WORDS
-      files.w[row + InodeField.ABSENT] = 1
-      files.w[row + InodeField.COUNT] = 1
-    },
-    call: (p) => list(p, 4096),
-  },
-
   // ---- readlink ----
   "read a link": { call: (p) => readlink(p.as(OWNER), "/up") },
   "read a link that is not there into a place outside the memory": {

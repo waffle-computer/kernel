@@ -725,7 +725,6 @@ const PROCESSES: Cases = {
 const ENDS: Cases = {
   exit: { isLost: true, call: (p) => end(p) },
   "exit with open files": {
-    notInRust: true,
     isLost: true,
     prepare: (p) => {
       open(p, "/etc")

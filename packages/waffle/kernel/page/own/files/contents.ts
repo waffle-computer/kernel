@@ -4,18 +4,16 @@ import { FileSizeLimitError } from "../../types/files.ts"
 import {
   type Files,
   FileType,
-  newStat,
   OpenFlag,
   Proc,
   ROOT_INO,
   StoreErrno,
   type StoreStat,
-  Time,
 } from "../../../core.ts"
 import { above, fromStore, toStore } from "./paths.ts"
-import { isSameFile, ROOT } from "./rights.ts"
+import { ROOT } from "./rights.ts"
 import type { Saving } from "./saving.ts"
-import { failure, isErrno, must, orMissing, type Steps } from "./steps.ts"
+import { failure, type InRust, isErrno, isSame, must, orMissing, type Steps } from "./steps.ts"
 import type { Tree } from "./tree.ts"
 
 /** So much is read or written in one go, so that others get the lock in between. The store changes so much at once, or nothing. */
@@ -42,12 +40,6 @@ const IS_OTHER: ReadonlySet<number> = new Set([
   StoreErrno.LOOP,
   StoreErrno.NOENT,
 ])
-/** Whether it is the same file with the same contents. No other change of a volume has the same time. */
-const isSame = (one: StoreStat, other: StoreStat): boolean =>
-  isSameFile(one, other) &&
-  one.size === other.size &&
-  one.times[Time.CONTENTS] === other.times[Time.CONTENTS] &&
-  one.times[Time.CONTENTS + 1] === other.times[Time.CONTENTS + 1]
 const areEqual = (one: Uint8Array, other: Uint8Array): boolean =>
   one.length === other.length && one.every((byte, at) => byte === other[at])
 const joined = (parts: readonly Uint8Array[], length: number): Uint8Array<ArrayBuffer> => {
@@ -77,10 +69,10 @@ export class Contents {
   read(path: string, most = Infinity): Promise<Uint8Array<ArrayBuffer> | Elsewhere | undefined> {
     return this.whole(async () => {
       const name = toStore(path)
-      const open = (): number => this.files.open(ROOT_INO, name, OpenFlag.READ, 0)
-      const handle = await orMissing(this.steps.asOwner(name, open))
+      const { steps } = this
+      const handle = await orMissing(steps.asOwner(name, ...steps.opens(name, OpenFlag.READ)))
       if (handle === undefined) return undefined
-      return this.steps.using(handle, name, () => this.readOpen(handle, name, most))
+      return steps.using(handle, name, () => this.readOpen(handle, name, most))
     })
   }
   private async readOpen(
@@ -112,7 +104,9 @@ export class Contents {
     let at = 0
     while (at < size) {
       const part = bytes.subarray(at, at + STEP)
-      const count = await steps.step(name, () => files.read(handle, part, at))
+      const read = (): number => files.read(handle, part, at)
+      const inRust: InRust = (rust) => rust.read(handle, part, at)
+      const count = await steps.step(name, read, ROOT, inRust)
       // Somebody has cut it off meanwhile.
       if (count === 0) return bytes.slice(0, at)
       at += count
@@ -161,12 +155,13 @@ export class Contents {
       const name = toStore(path)
       if (toDisk) await this.mustKeep(name)
       const flags = OpenFlag.WRITE | OpenFlag.NOFOLLOW
-      const open = (): number => {
-        const handle = this.files.open(ROOT_INO, name, flags, 0)
-        return IS_OTHER.has(-handle) ? -StoreErrno.AGAIN : handle
-      }
-      const handle = await this.steps.asOwner(name, open)
-      await this.steps.using(handle, name, async () => {
+      const { steps } = this
+      const opening = steps.asOwner(name, ...steps.opens(name, flags))
+      const handle = await opening.catch((error: unknown) => {
+        const isOther = isErrno(error, Errno.EISDIR, Errno.ELOOP, Errno.ENOENT)
+        throw isOther ? failure(StoreErrno.AGAIN, name) : error
+      })
+      await steps.using(handle, name, async () => {
         const seen = await this.seenWith(handle, name, expected)
         if (!seen) throw failure(StoreErrno.AGAIN, name)
         if (bytes.length < seen.size) await this.shrink(handle, name, bytes, expected, seen)
@@ -186,11 +181,9 @@ export class Contents {
     old: Uint8Array,
     seen: StoreStat,
   ): Promise<void> {
-    const { files } = this
     const { length } = bytes
     if (seen.size <= STEP) {
-      const cut = (): number => files.truncate(handle, length)
-      await this.change(handle, name, cut, seen)
+      await this.cut(handle, name, length, seen)
       return this.writeRange(handle, name, bytes, 0, length)
     }
     if (length > 0) return this.replace(handle, name, bytes, seen)
@@ -201,24 +194,19 @@ export class Contents {
     name: string,
     how: HowToWrite,
   ): Promise<{ readonly handle: number; readonly isNew: boolean }> {
-    const { files } = this
+    const { steps } = this
     const { mode = NEW_FILE, exclusive = false } = how
     const flags = OpenFlag.CREAT | OpenFlag.WRITE | (exclusive ? OpenFlag.EXCL : 0)
     let isNew = false
-    const open = (): number => {
-      const handle = files.open(ROOT_INO, name, flags, mode)
-      isNew = files.created
-      return handle
-    }
+    const open = steps.opens(name, flags, mode, (made) => void (isNew = made))
     try {
-      const there = await orMissing(this.steps.asOwner(name, open))
+      const there = await orMissing(steps.asOwner(name, ...open))
       if (there !== undefined) return { handle: there, isNew }
       await this.tree.makeWay(name)
-      const handle = await this.steps.asOwner(name, open)
+      const handle = await steps.asOwner(name, ...open)
       return { handle, isNew }
     } catch (error) {
-      const isThere =
-        exclusive && isErrno(error, Errno.EISDIR) && (await this.steps.look(name, true))
+      const isThere = exclusive && isErrno(error, Errno.EISDIR) && (await steps.look(name, true))
       throw isThere ? failure(StoreErrno.EXIST, name) : error
     }
   }
@@ -230,16 +218,9 @@ export class Contents {
       if (made.uid === ROOT) await this.steps.giveAway(name, made)
       await this.writeRange(handle, name, bytes, 0, bytes.length)
     } catch (error) {
-      await this.takeBack(name, made)
+      await this.steps.takeAway(name, made)
       throw error
     }
-  }
-  private async takeBack(name: string, made: StoreStat): Promise<void> {
-    const { files, steps } = this
-    await steps.inOneHold(
-      () => steps.rights.toTake(name, made),
-      () => files.unlink(ROOT_INO, name),
-    )
   }
   /** With `seen` only when the file is still that one, and then there have to be new contents. */
   private async replace(
@@ -248,23 +229,21 @@ export class Contents {
     bytes: Uint8Array,
     seen?: StoreStat,
   ): Promise<void> {
-    const { files, steps } = this
-    const { size, aux, type } = seen ?? (await steps.statOpen(handle, name))
+    const { size, aux, type } = seen ?? (await this.steps.statOpen(handle, name))
     if (type !== FileType.FILE) throw failure(StoreErrno.NOTSUP, name)
-    const cut = (length: number): number => files.truncate(handle, length)
     const { length } = bytes
-    if (length === 0 || aux !== 0) await steps.step(name, () => cut(0))
+    if (length === 0 || aux !== 0) await this.cut(handle, name, 0)
     const old = aux === 0 ? size : 0
     if (length <= STEP || length <= old) {
       await this.writeRange(handle, name, bytes, 0, length, seen)
-      if (old > length) await steps.step(name, () => cut(length))
+      if (old > length) await this.cut(handle, name, length)
       return
     }
     // What the file grows by comes first: when that does not fit, the old contents are still there.
     try {
       await this.writeRange(handle, name, bytes, old, length, seen)
     } catch (error) {
-      if (!isErrno(error, Errno.EAGAIN)) await steps.attempt(() => cut(old))
+      if (!isErrno(error, Errno.EAGAIN)) await this.cut(handle, name, old).catch(() => {})
       throw error
     }
     await this.writeRange(handle, name, bytes, 0, old)
@@ -282,46 +261,41 @@ export class Contents {
     for (let at = from; at < to; condition = undefined) {
       const part = bytes.subarray(at, Math.min(to, at + STEP))
       const write = (): number => files.write(handle, part, at)
-      at += await this.change(handle, name, write, condition)
+      const inRust: InRust = (rust) => rust.write(handle, part, at, condition)
+      at += await this.change(handle, name, write, inRust, condition)
     }
+  }
+  private cut(handle: number, name: string, length: number, seen?: StoreStat): Promise<number> {
+    const cut = (): number => this.files.truncate(handle, length)
+    return this.change(handle, name, cut, (rust) => rust.truncate(handle, length, seen), seen)
   }
   /** A change of an open file. With `seen` only when it is still as it was then. */
   private async change(
     handle: number,
     name: string,
     work: () => number,
+    inRust: InRust,
     seen?: StoreStat,
   ): Promise<number> {
     const { steps } = this
-    if (!seen) return steps.step(name, work)
-    return must(await steps.inOneHold(() => this.isStill(handle, seen), work), name)
-  }
-  /** For `inOneHold`: `ROOT`, or an errno when an open file is no longer as it was `seen`. */
-  private isStill(handle: number, seen: StoreStat): number {
-    const now = newStat()
-    const errno = this.files.fstat(handle, now)
-    if (errno < 0) return errno
-    return isSame(seen, now) ? ROOT : -StoreErrno.AGAIN
+    if (!seen) return steps.step(name, work, ROOT, inRust)
+    return must(await steps.changeOpen({ handle, seen }, work, inRust), name)
   }
   /** Takes the name of a file away when it has these contents. */
   removeIf(path: string, expected: Uint8Array): Promise<boolean> {
     return this.whole(async () => {
       const name = toStore(path)
-      const { files, steps } = this
+      const { steps } = this
       const there = await steps.look(name, false)
       if (there?.type !== FileType.FILE) return false
       const flags = OpenFlag.READ | OpenFlag.NOFOLLOW
-      const handle = await steps.changeFile(name, () => files.open(ROOT_INO, name, flags, 0))
+      const handle = await steps.changeFile(name, ...steps.opens(name, flags))
       if (IS_OTHER.has(-handle)) return false
       if (handle < 0) throw failure(-handle, name)
       return steps.using(handle, name, async () => {
         const seen = await this.seenWith(handle, name, expected)
         if (!seen) return false
-        const look = (): number => {
-          const errno = this.isStill(handle, seen)
-          return errno < 0 ? errno : steps.rights.toTake(name, seen)
-        }
-        const errno = await steps.inOneHold(look, () => files.unlink(ROOT_INO, name))
+        const errno = await steps.takeAway(name, seen, { handle, seen })
         if (IS_OTHER.has(-errno)) return false
         if (errno < 0) throw failure(-errno, name)
         return true
@@ -343,7 +317,7 @@ export class Contents {
   private async mustKeepOpen(handle: number, name: string, isNew: boolean): Promise<void> {
     const own = await this.steps.statOpen(handle, name)
     if (this.saving.keeps(own.volume)) return
-    if (isNew) await this.takeBack(name, own)
+    if (isNew) await this.steps.takeAway(name, own)
     throw failure(StoreErrno.NOTSUP, name)
   }
   /** `ENOTSUP` when what gets this name would be lost with the page. */

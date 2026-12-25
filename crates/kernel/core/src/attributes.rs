@@ -6,8 +6,8 @@ use crate::names::unwatched;
 use crate::path::Who;
 use crate::pipes::held;
 use crate::stat::{Head64, is_terminal, read_row};
-use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device};
-use abi::{Answer, Refusal};
+use abi::layout::{Errno, FileType, file_system, may, mode_bit, set_time, terminal_device};
+use abi::{Answer, Refusal, follow};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
@@ -123,8 +123,8 @@ pub extern "C" fn chmod(
     c: v128,
     d: v128,
 ) -> Answer {
-    const FOLLOW: u32 = store::PERMISSIONS as u32 + 1;
-    let given = Given::new(directory, mode & FOLLOW != 0, bytes, Head64(a, b, c, d));
+    let follows = mode & follow::WITH_MODE as u32 != 0;
+    let given = Given::new(directory, follows, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
@@ -168,7 +168,10 @@ fn set_mode(
         return Err(Errno::EPERM.into());
     }
     let old = row.mode().get();
-    let new = old.permitting(permissions);
+    // Nobody runs a file as a group that its owner isn't in.
+    let is_member = who.uid == Uid::ROOT || row.gid().is(who.gid);
+    let refused = if is_member { 0 } else { mode_bit::SET_GROUP };
+    let new = old.permitting(permissions & !refused);
     if old.is(FileType::Dir) && (old.bits() ^ new.bits()) & SEARCH != 0 {
         edit.open_names(Names::Stay, inode, inode);
     } else {
@@ -180,7 +183,7 @@ fn set_mode(
     Ok(())
 }
 #[inline(always)]
-fn owns(who: Who, row: &Inode) -> bool {
+pub fn owns(who: Who, row: &Inode) -> bool {
     who.uid == Uid::ROOT || row.uid().is(who.uid)
 }
 
@@ -320,8 +323,8 @@ pub extern "C" fn access(
     c: v128,
     d: v128,
 ) -> Answer {
-    const FOLLOW: i32 = 8;
-    let given = Given::new(directory, wanted & FOLLOW != 0, bytes, Head64(a, b, c, d));
+    let follows = wanted & follow::WITH_RIGHTS != 0;
+    let given = Given::new(directory, follows, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
             let question = given.by(locked.quiet(), me)?;

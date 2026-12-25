@@ -8,7 +8,7 @@ use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PageId, Slot};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, Owner, PageId, Slot};
 use crate::rows::{Cut, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Hint, Named, OrZero, Word};
@@ -217,7 +217,7 @@ row! {
         place: Word<i32> = PLACE;
         /// How often it was used, for the disk Worker, which chooses the pages that leave memory.
         used: Hint<i32> = USED;
-        /// The next one that can be taken again, see `Head::page_again`.
+        /// The next one that can be taken again, see `Head::page_again`, or that the same Worker holds.
         again: Word<OrZero<PageId>> = AGAIN;
     }
 }
@@ -316,12 +316,16 @@ row! {
         is_committing: Word<bool> = COMMITTING;
         /// No other tab can take back what this one has found on the disk.
         is_marked: Word<bool> = MARKED;
-        is_full: Word<bool> = FULL;
+        /// Why the disk takes no more than what is unsaved now, as an errno, or 0. And what `changes` said when it was tried last.
+        full: Word<i32> = FULL;
+        full_at: Word<i32> = FULL_AT;
         changes: Word<i32> = CHANGES;
         /// How often the disk Worker has saved everything.
         commits: Word<i32> = COMMITS;
         /// How many pages of files in memory it still keeps although nobody needs them.
         places_lost: Word<i32> = PLACES_LOST;
+        /// The first page that each Worker has taken for a long write, see `held_pages`.
+        held: [Word<OrZero<PageId>>; Owner::MOST.next_power_of_two() as usize] = HELD;
         mounts: [Mount; store::MAX_VOLUMES as usize] = MOUNTS;
         next_file: Word<i32> = NEXT_FILE;
         next_memory_file: Word<u32> = NEXT_MEMORY_FILE;

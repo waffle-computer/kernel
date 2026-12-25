@@ -11,6 +11,7 @@ import type { Case } from "./case.ts"
 import { ATTRIBUTE_CASES } from "./attribute-cases.ts"
 import { DESCRIPTOR_CASES } from "./descriptor-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
+import { FOLDER_CASES } from "./folder-cases.ts"
 import { JOB_CASES } from "./job-cases.ts"
 import { NAME_CASES } from "./name-cases.ts"
 import { PROCESS_CASES } from "./process-cases.ts"
@@ -24,6 +25,7 @@ export const CASES: ReadonlyMap<string, Case> = new Map(
     BURIAL_CASES,
     DESCRIPTOR_CASES,
     FILE_CASES,
+    FOLDER_CASES,
     JOB_CASES,
     NAME_CASES,
     PROCESS_CASES,

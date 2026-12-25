@@ -14,6 +14,7 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import {
   FILE_ACCESS,
   LAST_PID,
@@ -78,8 +79,10 @@ import {
 import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
 import {
   access,
+  chdir,
   chmod,
   closeAtExec,
+  fchdir,
   fchmod,
   closesAtExec,
   fill,
@@ -96,7 +99,7 @@ import {
   lock,
   mkdir,
   mkfifo,
-  open,
+  openAs,
   pipe,
   read,
   readAt,
@@ -117,6 +120,7 @@ import {
   setpgid,
   setsid,
   signal,
+  stat,
   symlink,
   truncate,
   threadExit,
@@ -137,6 +141,8 @@ import { epollsOf, Watching } from "./watching.ts"
 class Stopped extends Error {}
 
 const TIMER_BYTES = 8
+/** More than goes over the stage. */
+const LONG_WRITE = 20_000
 const LONG_MS = 1e9
 /** How large a core dump may be: a limit that is only remembered. */
 const CORE = 4
@@ -211,16 +217,16 @@ const LOCKED = "/open/a"
 /** The caller and another process each have the same file open, as the first descriptor. */
 function opened(h: Hand): Task {
   const other = child(h)
-  open(h, LOCKED, Rights.BOTH)
-  going(h, () => open(h, LOCKED, Rights.BOTH), other)
+  openAs(h, LOCKED, Rights.BOTH)
+  going(h, () => openAs(h, LOCKED, Rights.BOTH), other)
   return other
 }
 /** The caller writes into a FIFO and another process reads from it, each with its first descriptor. */
 function openEnds(h: Hand): Task {
   const reader = child(h)
   // No program here goes on after a wait, so this `open` must not wait.
-  going(h, () => open(h, FIFO, Rights.READ, FdFlag.NONBLOCK), reader)
-  open(h, FIFO, Rights.WRITE)
+  going(h, () => openAs(h, FIFO, Rights.READ, FdFlag.NONBLOCK), reader)
+  openAs(h, FIFO, Rights.WRITE)
   h.world.calls.setFlags(reader, 0, 0)
   return reader
 }
@@ -245,6 +251,15 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
   const at = h.world.calls.seek(h.task, fd, place, Whence.SET)
   if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
   return fd
+}
+/** The two calls of the Rust module that a program doesn't make by itself. */
+interface Halves {
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
+  give_pages_back(caller: number): number
+}
+function inRust({ world, task }: Hand, act: (halves: Halves, caller: number) => number): void {
+  const core = world.kernel.core as RustCore | undefined
+  if (core) act(core.kernel as unknown as Halves, core.caller(task.slot))
 }
 /** Without a disk there is nothing to save, and so nothing to wait for. */
 const savesOr = (h: Hand, call: () => number): unknown => (h.durable ? waits(call) : call())
@@ -452,21 +467,21 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "open a FIFO that nobody has, and wait": {
     prepare: (h) => makeFifo(h.world),
-    call: (h) => waits(() => open(h, FIFO, Rights.READ)),
+    call: (h) => waits(() => openAs(h, FIFO, Rights.READ)),
     several: true,
   },
   "open the other end of a FIFO": {
     prepare: (h) => {
       makeFifo(h.world)
-      going(h, () => waits(() => open(h, FIFO, Rights.READ)), child(h))
+      going(h, () => waits(() => openAs(h, FIFO, Rights.READ)), child(h))
     },
-    call: (h) => open(h, FIFO, Rights.WRITE),
+    call: (h) => openAs(h, FIFO, Rights.WRITE),
     several: true,
     wakes: true,
   },
   "open both ends of a FIFO": {
     prepare: (h) => makeFifo(h.world),
-    call: (h) => open(h, FIFO, Rights.BOTH),
+    call: (h) => openAs(h, FIFO, Rights.BOTH),
     // In Rust the descriptor comes in a second change.
     several: true,
   },
@@ -477,7 +492,7 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => {
       handles(h, Signal.INT)
-      const fd = open(h, FIFO, Rights.READ)
+      const fd = openAs(h, FIFO, Rights.READ)
       if (fd !== -EINTR) throw new Error(`the open ended with ${fd}`)
     },
     several: true,
@@ -495,7 +510,7 @@ const single: Readonly<Record<string, Stop>> = {
   "close the last of a FIFO": {
     prepare: (h) => {
       makeFifo(h.world)
-      open(h, FIFO, Rights.BOTH)
+      openAs(h, FIFO, Rights.BOTH)
       write(h, 0, 5000)
     },
     call: (h) => h.world.five.close(0),
@@ -514,14 +529,14 @@ const single: Readonly<Record<string, Stop>> = {
   "write into a FIFO": {
     prepare: (h) => {
       makeFifo(h.world)
-      open(h, FIFO, Rights.BOTH)
+      openAs(h, FIFO, Rights.BOTH)
     },
     call: (h) => write(h, 0, 100),
   },
   "read from a FIFO": {
     prepare: (h) => {
       makeFifo(h.world)
-      open(h, FIFO, Rights.BOTH)
+      openAs(h, FIFO, Rights.BOTH)
       write(h, 0, 3000)
     },
     call: (h) => read(h, 0, 100),
@@ -623,7 +638,7 @@ const single: Readonly<Record<string, Stop>> = {
   "dup over the last descriptor of a file with locks": {
     prepare: (h) => {
       const other = opened(h)
-      open(h, LOCKED, Rights.READ)
+      openAs(h, LOCKED, Rights.READ)
       flock(h, 0, Flock.EXCLUSIVE)
       lock(h, 1, Command.SET, LockMode.READ, [0, 10])
       going(h, () => waits(() => flock(h, 0, Flock.EXCLUSIVE)), other)
@@ -931,6 +946,40 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => void openAt(h, "/home/u/file", 0),
     call: (h) => fillAt(h, 0, 1000, 8192),
   },
+  // First it takes pages, and then it puts them into the file.
+  "long write": {
+    prepare: (h) => void openAt(h, "/home/u/file", 100),
+    call: (h) => fill(h, 0, LONG_WRITE),
+    several: true,
+  },
+  "long write in a thread": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 5000)
+      thread(h, true)
+    },
+    call: (h) => fill(h, 0, LONG_WRITE),
+    several: true,
+  },
+  // It begins in the first page of the map, and has one page more than it needs.
+  "long write at the end of a full file": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      resize(h, 0, FIRST_MAPPED - 100)
+      h.world.five.close(0)
+      h.open("/open/a", { write: true, appends: true })
+    },
+    call: (h) => fill(h, 0, LONG_WRITE),
+    several: true,
+  },
+  // TypeScript takes no pages before it has the bytes.
+  "what an exception has left of a long write": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      inRust(h, ({ take_pages }, caller) => take_pages(caller, 0, 0, LONG_WRITE, 0))
+    },
+    call: (h) => inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller)),
+    quiet: true,
+  },
   "ftruncate to less": {
     prepare: (h) => void openAt(h, "/home/u/file", 0),
     call: (h) => resize(h, 0, 5000),
@@ -957,6 +1006,14 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => truncate(h, "/open/a", 1),
     several: true,
   },
+  "open that empties a file in several steps, in a thread": {
+    prepare: (h) => {
+      fillFarApart(h, "/open/a")
+      thread(h, true)
+    },
+    call: (h) => h.open("/open/a", { flags: Open.TRUNC, write: true }),
+    several: true,
+  },
   list: { prepare: (h) => void h.open("/open"), call: (h) => list(h, 0, 4) },
   // First it asks the disk Worker, and then its thread goes onto the list.
   "fsync that has to wait": {
@@ -967,6 +1024,19 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "sync that has to wait": {
     call: (h) => savesOr(h, () => saveAll(h)),
+    several: true,
+    quiet: true,
+  },
+  "stat that has to wait for names": {
+    prepare: (h) => {
+      const { files, at } = h.world
+      mkdir(h, "/open/cold")
+      if (!h.durable) return
+      const row = at.inode + h.look("/open/cold").ino * InodeField.WORDS
+      files.w[row + InodeField.ABSENT] = 1
+      files.w[row + InodeField.COUNT] = 1
+    },
+    call: (h) => savesOr(h, () => stat(h, "/open/cold/nothing")),
     several: true,
     quiet: true,
   },
@@ -1130,6 +1200,15 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.kernel.prepareExec(h.task.slot),
     several: true,
   },
+  chdir: { call: (h) => chdir(h, "/homel") },
+  "chdir out of a directory where a child works too": {
+    prepare: (h) => {
+      chdir(h, "/home")
+      child(h)
+    },
+    call: (h) => chdir(h, "u"),
+  },
+  fchdir: { prepare: (h) => void h.open("/home/u"), call: (h) => fchdir(h, 0) },
   "another umask": { call: (h) => umask(h, 0o077) },
   // Of these two the TypeScript core changes nothing in the tables, or not in one step.
   "set a limit": { call: (h) => setLimits(h, CORE, [1n, 2n]), quiet: true },
@@ -1409,14 +1488,14 @@ const ends: Readonly<Record<string, End>> = {
       makeFifo(h.world, "/open/other")
       const reader = openEnds(h)
       going(h, () => waits(() => read(h, 0, 100)), reader)
-      open(h, "/open/other", Rights.BOTH)
+      openAs(h, "/open/other", Rights.BOTH)
       write(h, 1, 5000)
     },
   },
   "exit while an open of a FIFO waits": {
     prepare: (h) => {
       makeFifo(h.world)
-      waits(() => open(h, FIFO, Rights.WRITE))
+      waits(() => openAs(h, FIFO, Rights.WRITE))
     },
   },
   "exit with locks": {
@@ -1424,14 +1503,14 @@ const ends: Readonly<Record<string, End>> = {
       const other = opened(h)
       flock(h, 0, Flock.EXCLUSIVE)
       for (const start of [0, 20]) lock(h, 0, Command.SET, LockMode.READ, [start, 10])
-      open(h, "/open/b", Rights.BOTH)
+      openAs(h, "/open/b", Rights.BOTH)
       lock(h, 1, Command.SET_FILE, LockMode.WRITE, [0, 0])
       waitsForAll(h, other)
     },
   },
   "exit with a lock that a child has too": {
     prepare: (h) => {
-      open(h, LOCKED, Rights.BOTH)
+      openAs(h, LOCKED, Rights.BOTH)
       flock(h, 0, Flock.EXCLUSIVE)
       lock(h, 0, Command.SET, LockMode.READ, [0, 10])
       child(h)

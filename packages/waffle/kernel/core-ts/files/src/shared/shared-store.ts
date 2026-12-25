@@ -812,6 +812,22 @@ export class SharedStore implements Store {
     this.set(Head.PAGES_LEFT, w[Head.PAGES_LEFT]! + 1)
   }
 
+  /** Pages that a Worker which is gone had taken for a long write. True while there are more. */
+  freeHeld(worker: number): boolean {
+    const first = Head.HELD + worker
+    this.begin()
+    for (let freed = 0; freed < STEP_PAGES && this.w[first] !== 0; freed++) {
+      const page = this.w[first]!
+      const r = this.at.pageTable + page * P.WORDS
+      this.set(first, this.w[r + P.AGAIN]!)
+      this.set(r + P.STATE, this.w[r + P.STATE]! & ~PageState.HELD)
+      this.freePage(page)
+    }
+    const hasMore = this.w[first] !== 0
+    this.end()
+    return hasMore
+  }
+
   // ---- A file's page map ----
 
   /** Word that holds the page number of page `index`, 0 when its map page is missing, or `COLD_MAP`. `make` adds missing ones. */

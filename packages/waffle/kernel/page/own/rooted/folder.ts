@@ -8,11 +8,15 @@
  */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
+  ActsAs,
+  type AskedPath,
   type Files,
+  type FilesInRust,
   FileType,
   newStat,
   OpenFlag,
   ROOT_INO,
+  type SaidBeside,
   StoreErrno,
   type StoreStat,
 } from "../../../core.ts"
@@ -39,6 +43,8 @@ export interface Named extends Entry {
 /** Looks at what a path led to. Answers for whom the page goes on, or an errno. */
 export type Look = (walk: Walk) => number
 export type Change = (walk: Walk) => number
+/** The same change in Rust, see `Walk.again`. */
+export type ChangeInRust = (files: FilesInRust, walk: Walk) => number | undefined
 
 export const stale = (why: string): VfsErrnoError => new VfsErrnoError(Errno.ESTALE, why)
 export const named = ({ found, directoryIno, name }: Walk): Named => ({
@@ -59,6 +65,12 @@ export function mustBeThere(walk: Walk): number {
   if (!walk.isThere) return -StoreErrno.NOENT
   return walk.hasSlash && !isDirectory(walk) ? -StoreErrno.NOTDIR : walk.user
 }
+
+const byName = (asked: AskedPath): SaidBeside => ({ acts: ActsAs.Name, ...asked })
+const makingDir =
+  (mode: number): ChangeInRust =>
+  (files, walk) =>
+    walk.again((name, asked) => files.mkdir(name, mode, byName(asked)))
 
 export class Folder {
   private state: "open" | "moved" | "closed" = "open"
@@ -92,7 +104,7 @@ export class Folder {
     const open = (): number => files.open(walk.directory, walk.step, flags, 0)
     const handle = must(await steps.inOneHold(look, open), path)
     const { row, ino, volume } = walk.found
-    const start = { row, ino, volume, links, user: walk.user }
+    const start = { row, ino, volume, links, user: walk.user, keepsName }
     return new Folder(files, steps, start, handle, keepsName ? own : undefined)
   }
   get volume(): number {
@@ -132,14 +144,21 @@ export class Folder {
     const errno = this.check()
     return errno < 0 ? errno : walk.to({ ...this.start, links }, path, end)
   }
-  /** Follows a path, looks at what is there, and changes something, all in one hold. */
-  async at(path: string, end: End, look: Look, change: Change): Promise<number> {
+  /** Follows a path, looks at what is there, and changes something, all in one hold or as `Steps.lookAndChange`. */
+  async at(
+    path: string,
+    end: End,
+    look: Look,
+    change: Change,
+    inRust?: ChangeInRust,
+  ): Promise<number> {
     const walk = new Walk(this.files)
     const first = (): number => {
       const user = this.reach(walk, path, end)
       return user < 0 ? user : look(walk)
     }
-    return must(await this.steps.inOneHold(first, () => change(walk)), path)
+    const rust = inRust && ((files: FilesInRust) => inRust(files, walk))
+    return must(await this.steps.lookAndChange(first, () => change(walk), rust), path)
   }
   /** The same with two paths, which may be in two folders. */
   private async between(
@@ -147,6 +166,12 @@ export class Folder {
     [from, to]: readonly [string, string],
     look: (from: Walk, to: Walk) => void,
     change: (from: Walk, to: Walk) => number,
+    inRust: (
+      files: FilesInRust,
+      from: string,
+      to: string,
+      beside: SaidBeside,
+    ) => number | undefined,
   ): Promise<void> {
     const [old, next] = [new Walk(this.files), new Walk(this.files)]
     const first = (): number => {
@@ -159,7 +184,13 @@ export class Folder {
       look(old, next)
       return user === ROOT ? other : user
     }
-    must(await this.steps.inOneHold(first, () => change(old, next)), from)
+    const rust = (files: FilesInRust): number | undefined =>
+      old.again((path, asked) =>
+        next.again((otherPath, other) =>
+          inRust(files, path, otherPath, { acts: ActsAs.Name, ...asked, other }),
+        ),
+      )
+    must(await this.steps.lookAndChange(first, () => change(old, next), rust), from)
   }
 
   async find(path: string, follow: boolean): Promise<Named> {
@@ -188,8 +219,9 @@ export class Folder {
   }
 
   async makeDir(path: string, mode: number): Promise<void> {
-    const make: Change = ({ directory, step }) => this.files.mkdir(directory, step, mode & ~UMASK)
-    await this.at(path, End.NAME, ({ user }) => user, make)
+    const bits = mode & ~UMASK
+    const make: Change = ({ directory, step }) => this.files.mkdir(directory, step, bits)
+    await this.at(path, End.NAME, ({ user }) => user, make, makingDir(bits))
   }
   /** With all directories that it needs. Each is one hold, and each begins at the folder again. */
   async makeDirs(path: string, mode: number): Promise<void> {
@@ -212,8 +244,11 @@ export class Folder {
       if (!isDone && (walk.goesUp || !walk.isOwnName)) return -StoreErrno.NOENT
       return walk.user
     }
-    const make = (): number => (isDone ? 0 : files.mkdir(walk.directory, walk.name, mode & ~UMASK))
-    must(await steps.inOneHold(look, make), path)
+    const bits = mode & ~UMASK
+    const make = (): number => (isDone ? 0 : files.mkdir(walk.directory, walk.name, bits))
+    const inRust = (rust: FilesInRust): number | undefined =>
+      isDone ? 0 : makingDir(bits)(rust, walk)
+    must(await steps.lookAndChange(look, make, inRust), path)
     return isDone
   }
 
@@ -222,14 +257,22 @@ export class Folder {
       if (old.hasSlash && !isDirectory(old)) throw failure(StoreErrno.NOTDIR, from)
       if (next.hasSlash) throw failure(StoreErrno.NOTDIR, to)
     }
-    await this.between(source, [from, to], look, (old, next) =>
-      this.files.link(old.directory, old.step, next.directory, next.step),
+    await this.between(
+      source,
+      [from, to],
+      look,
+      (old, next) => this.files.link(old.directory, old.step, next.directory, next.step),
+      (files, path, other, beside) => files.link(path, other, beside),
     )
   }
   async makeLink(target: string, path: string): Promise<void> {
     const look: Look = ({ hasSlash, user }) => (hasSlash ? -StoreErrno.NOTDIR : user)
-    await this.at(path, End.NAME, look, ({ directory, step }) =>
-      this.files.symlink(target, directory, step),
+    await this.at(
+      path,
+      End.NAME,
+      look,
+      ({ directory, step }) => this.files.symlink(target, directory, step),
+      (files, walk) => walk.again((name, asked) => files.symlink(target, name, byName(asked))),
     )
   }
   async rename(from: string, to: string, mustBeNew: boolean): Promise<void> {
@@ -238,8 +281,12 @@ export class Folder {
       if (wantsDirectory && !isDirectory(old)) throw failure(StoreErrno.NOTDIR, from)
       if (mustBeNew && next.isThere) throw failure(StoreErrno.EXIST, to)
     }
-    await this.between(this, [from, to], look, (old, next) =>
-      this.files.rename(old.directory, old.step, next.directory, next.step),
+    await this.between(
+      this,
+      [from, to],
+      look,
+      (old, next) => this.files.rename(old.directory, old.step, next.directory, next.step),
+      (files, path, other, beside) => files.rename(path, other, beside),
     )
   }
 
@@ -253,14 +300,26 @@ export class Folder {
       if (isDirectory(walk)) return -StoreErrno.ISDIR
       return walk.hasSlash ? -StoreErrno.NOTDIR : walk.user
     }
-    await this.at(path, End.NAME, look, ({ directory, step }) =>
-      isThere ? this.files.unlink(directory, step) : 0,
+    const take = (files: FilesInRust, walk: Walk): number | undefined =>
+      walk.again((name, asked) => files.unlink(name, byName(asked)), expected !== undefined)
+    await this.at(
+      path,
+      End.NAME,
+      look,
+      ({ directory, step }) => (isThere ? this.files.unlink(directory, step) : 0),
+      (files, walk) => (isThere ? take(files, walk) : 0),
     )
     return isThere
   }
   async removeDir(path: string): Promise<void> {
     const look: Look = ({ isThere, user }) => (isThere ? user : -StoreErrno.NOENT)
-    await this.at(path, End.NAME, look, ({ directory, step }) => this.files.rmdir(directory, step))
+    await this.at(
+      path,
+      End.NAME,
+      look,
+      ({ directory, step }) => this.files.rmdir(directory, step),
+      (files, walk) => walk.again((name, asked) => files.rmdir(name, byName(asked))),
+    )
   }
 
   /** Answers what the file is from then on. */
@@ -273,8 +332,14 @@ export class Folder {
       version = entryVersion({ ...walk.found, mode }, walk)
       return walk.owner()
     }
-    await this.at(path, End.FILE, look, ({ directory, step }) =>
-      this.files.chmod(directory, step, mode),
+    await this.at(
+      path,
+      End.FILE,
+      look,
+      ({ directory, step }) => this.files.chmod(directory, step, mode),
+      (files, walk) =>
+        // The version tells of all that the file is, so nothing else may change it meanwhile.
+        walk.again((name, asked) => files.chmod(name, mode, { acts: ActsAs.File, ...asked }), true),
     )
     return version!
   }

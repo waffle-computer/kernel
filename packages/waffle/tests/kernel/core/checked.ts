@@ -76,6 +76,8 @@ export const CALLS = [
   "fd_flock",
   "fd_lock",
   "path_mkfifo",
+  "chdir",
+  "fchdir",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

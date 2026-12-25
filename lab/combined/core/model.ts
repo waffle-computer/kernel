@@ -199,10 +199,10 @@ export class Model {
     }
     return found
   }
-  /** The links that lead from one last name to the next are counted here, and those among the directories of each path by themselves. */
+  /** The links that lead from one last name to the next are counted here. TypeScript counts those among the directories of each path by themselves. */
   private made(from: Node, path: string, flags: number, follow: boolean, mode: number, way: { readonly person: Person; links: number }): [Node | Failed, boolean] {
     if ((flags & Open.DIRECTORY) !== 0) return [-EINVAL, false]
-    const leaf = this.leaf(from, path, { person: way.person, links: 0 })
+    const leaf = this.leaf(from, path, this.isRepaired ? way : { person: way.person, links: 0 })
     if (failed(leaf)) return [leaf, false]
     const isNoName = ["", ".", ".."].includes(leaf.name)
     if (isNoName && this.isRepaired && (flags & Open.EXCL) !== 0) return [-EXIST, false]

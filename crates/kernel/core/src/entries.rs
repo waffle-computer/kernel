@@ -1,14 +1,13 @@
 //! Names in directories: a new one, and one that goes. A name is in the chain of its hash, where every lookup finds it, and in the
 //! list of its directory, in the order in which the names came. Whoever changes either has let the readers of names wait.
-use crate::inodes::{dirty, is_kept, no_room};
+use crate::inodes::{dirty, is_kept, lacks_room, no_room};
 use crate::path::{Name, Who};
 use abi::Refusal;
 use abi::layout::{Errno, FileType, dentry_flag, may, store};
 use ground::bytes::Bytes;
 use ground::edit::Edit;
-use ground::free::{Free, Unread, has_free};
+use ground::free::{Free, Listed, Unread, has_free};
 use ground::ids::{EntryId, InodeId};
-use ground::lock::Quiet;
 use ground::tables::store::{Entry, NamePiece, bucket, head};
 use ground::word::{OrZero, Word};
 
@@ -39,6 +38,10 @@ fn has_zero(name: &Bytes) -> bool {
     (0..name.len()).any(|place| name.byte(place) == 0)
 }
 
+/// Such a part of the rows stays free then for the names of a directory that is only on the disk. Without them, nothing in it can be
+/// deleted, and only that gives the disk room.
+const SPARED: u32 = 16;
+
 /// A name that a directory does not have yet, and the row for it.
 #[derive(Clone, Copy)]
 pub struct NewEntry {
@@ -50,11 +53,12 @@ impl NewEntry {
     /// Looks whether there is room for it, and for a text of `text` bytes that the same change puts into rows of this table.
     #[inline(always)]
     pub fn plan(
-        quiet: Quiet,
+        edit: Edit,
         parent: InodeId,
         name: Name<'static>,
         text: u32,
     ) -> Result<NewEntry, Refusal> {
+        let (quiet, volume) = (edit.quiet(), parent.row().volume().get());
         if parent.row().cookie().get() > store::LAST_COOKIE || is_crowded(bucket(parent, name.hash))
         {
             return Err(Errno::ENOSPC.into());
@@ -64,13 +68,19 @@ impl NewEntry {
         } else {
             0
         };
-        if !has_free::<EntryId>(quiet, 1 + long + pieces(text)) {
-            return Err(no_room());
+        // Only a move comes here while the disk takes nothing more. Its old name keeps a row until the disk has heard of it.
+        let spared = if lacks_room(volume) {
+            EntryId::count() / SPARED
+        } else {
+            0
+        };
+        if !has_free::<EntryId>(quiet, 1 + long + pieces(text) + spared) {
+            return Err(no_room(edit, volume, 0));
         }
         Ok(NewEntry {
             parent,
             name,
-            entry: Free::find(quiet).ok_or(no_room())?,
+            entry: Free::find(quiet).ok_or_else(|| no_room(edit, volume, 0))?,
         })
     }
     /// Gives the name to `child`. The readers of the directory wait already.

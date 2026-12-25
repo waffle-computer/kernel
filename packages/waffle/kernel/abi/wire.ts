@@ -154,6 +154,14 @@ export enum SetTime {
   MTIME = 4,
   MTIME_NOW = 8,
 }
+/** The bits of a mode besides who may read, write and run. */
+export enum ModeBit {
+  SET_USER = 0o4000,
+  /** What is made in a directory with this bit gets the directory's group. */
+  SET_GROUP = 0o2000,
+  /** In a directory with this bit, only who owns a file or the directory takes the file's name away. */
+  STICKY = 0o1000,
+}
 /** What a program wants for one of a file's times, for `Calls.setTimes`. */
 export function pickTime(
   flags: number,

@@ -46,9 +46,12 @@ const WITHOUT_LOCK: Reasons = {
   "reads::step_alone": "the position in a file that no other process has",
   "positions::move_position": "the same",
   "reads::mark_used": "a hint for the disk Worker",
-  "saves::ask": "words that only tell the disk Worker that somebody asks",
+  "saves::ask_for_save": "words that only tell the disk Worker that somebody asks",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
+  "needs::ask": "the same, and the word on which the disk Worker sleeps",
+  "needs::wait_for": "the question for the disk Worker, once it is answered",
+  "long_writes::move_to": "pages that no file has yet, and that only this Worker uses",
   "memories::count_memory": "only the Worker itself counts what its programs have",
   "memories::set_memory_pages":
     "only the program that has the memory says how much of it is its own",
@@ -98,6 +101,10 @@ const FILLS: Reasons = {
   "loads::put_question": "the question for the disk Worker, which is the thread's own",
   "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
   "inodes::take": "a time that nobody may get again, even if the change is undone",
+  "held_pages::add": "the row of a page that no file has, or the word in one that nobody looks at",
+  "held_pages::take_again": "which file had a page that no file has now",
+  "held_pages::give_to": "the place in a file of a page that no file names yet",
+  "held_pages::end": "the word that leads on from a page, which nobody looks at before",
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
@@ -109,6 +116,8 @@ const FILLS_BYTES: Reasons = {
   "writes::copy_in":
     "a page that no file named before, or the only one of a write, which may be cut short",
   "writes::clear_past_end": "bytes past the end of a file, which mean nothing",
+  "long_writes::move_left": "pages that no file has yet",
+  "long_writes::keep_old": "the same",
 }
 const OF_GROUND = /^(word|bytes|free|rows|undo|change|edit|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */

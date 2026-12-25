@@ -113,8 +113,12 @@ function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => vo
   const copy = (site: number, to: number, from: number, length: number): void => {
     look?.(site, to)
     step()
-    bytes.copyWithin(to, from, from + (length >>> 1))
+    const half = length >>> 1
+    // Where the two places overlap, the module would find bytes that have moved already.
+    const before = Math.abs(to - from) < length ? bytes.slice(to, to + half) : undefined
+    bytes.copyWithin(to, from, from + half)
     step()
+    if (before) bytes.set(before, to)
   }
   const fill = (site: number, to: number, value: number, length: number): void => {
     look?.(site, to)

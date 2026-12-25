@@ -358,7 +358,6 @@ export const FILE_CASES: Cases = {
   },
   // It makes room for that, so TypeScript asks it.
   "write a file when the disk is full": {
-    notInRust: true,
     prepare: (p) => {
       open(p, "/open/a", { rights: READ_WRITE })
       const { w } = p.world.files

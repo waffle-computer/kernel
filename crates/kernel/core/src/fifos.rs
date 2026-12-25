@@ -127,7 +127,7 @@ fn has_met(row: &File) -> bool {
     opens.get() != row.others().get()
 }
 
-/// The second step of an `open` that has said [`abi::HALF_OPEN`]. The answer is the descriptor.
+/// The second step of an `open` that has said `open_has::HALF`. The answer is the descriptor.
 ///
 /// Until now the thread has kept the open file, as a call that waits does, and the process has no descriptor for it. So nobody can
 /// close it, a child doesn't get it, and it closes when the thread leaves for another program. On Linux it is the same.

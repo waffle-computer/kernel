@@ -6,7 +6,7 @@ const ALIGNED = 64
 export const COUNT = PAGE_OWNER + 1
 /** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */
 const PATH_BYTES = 4096
-const LONGEST_PATH = PATH_BYTES - 1
+export const LONGEST_PATH = PATH_BYTES - 1
 const PATH_ROOM = PATH_BYTES + ALIGNED
 /** Results that go back in more than one register, and the word whose store orders loads. */
 const OUT = 0
@@ -46,8 +46,10 @@ const TEXT_END = POSITION + 8
 const HAS_WAITED = TEXT_END + 4
 /** How much text of links was read that no program has paid for yet. */
 const LINKED = HAS_WAITED + 4
+/** How many links the path of a call has led through. */
+const LINKS = LINKED + 4
 /** The texts that wait while a link behind which they go on is read, two words each. No path follows more than 40 links. */
-const TRAIL = LINKED + 4
+const TRAIL = Math.ceil((LINKS + 4) / 8) * 8
 const TRAIL_ROOM = 64
 const TRAIL_BYTES = 8
 /** The inodes whose readers wait for a change of this Worker, how many these are, and what the end of the change has to do. */
@@ -60,8 +62,54 @@ const TAKEN = AT_END + 4
 const TAKEN_SINCE = TAKEN + 4
 /** How many bytes behind its first step a long read has taken, which begin at `POSITION`. */
 const REST = TAKEN_SINCE + 4
+/**
+ * For the pages that this Worker has taken for a long write: where the bytes of the program begin in the first one, how many
+ * JavaScript has copied, and the page where it goes on. Only the kernel writes the first word, and nobody but JavaScript counts.
+ */
+const HELD_FROM = REST + 4
+const COPIED = HELD_FROM + 4
+const COPY_TO = COPIED + 4
+/** What the disk has to bring before a call can be made: a row, a first page and how many, as in a row of `LOADS`. */
+const NEED_OF = COPY_TO + 4
+const NEED_FIRST = NEED_OF + 4
+const NEED_COUNT = NEED_FIRST + 4
+/**
+ * What the page says beside a call, because a program can't say it: for whom it acts (`ActsAs`), and something about each of its
+ * paths. Nobody looks at these in the area of a Worker.
+ */
+const ACTS_AS = NEED_COUNT + 4
+/** What it says about one path, in words. */
+export const ASKED = {
+  /** The row of the directory where a path without a slash begins. Somebody has it open. */
+  FROM: 0,
+  /** Bits of `PathHow`. */
+  HOW: 1,
+  /** Which file the last name has to be, or 0. */
+  INO: 2,
+  VOLUME: 3,
+  /** The number of the directory that it has to be in, or 0. */
+  PARENT: 4,
+  /** What `Head.MOVED` was when the page saw where the directory `FROM` is. */
+  MOVED: 5,
+  /**
+   * How long that file was then, eight bytes, and when its contents had changed last. The page has read these when that isn't 0. And
+   * when anything about the file had changed last, or 0.
+   */
+  LENGTH: 6,
+  SINCE: 8,
+  CHANGED: 10,
+  /** The core answers here: the directory that a path with `IS_ROOTED` has led to. */
+  LED: 12,
+  WORDS: 14,
+} as const
+const ASKED_BYTES = ASKED.WORDS * 4
+/** One for each path that a call can have. An open file has the first one. */
+const ASKED_ROOM = 2
+const ASKED_AT = Math.ceil((ACTS_AS + 4) / 8) * 8
+/** What the core says beside its answer: whether the last `open` of this Worker has made the file. */
+const HAS_MADE = ASKED_AT + ASKED_ROOM * ASKED_BYTES
 /** The process that was woken first when this Worker last woke several at once. */
-const FIRST_WOKEN = REST + 4
+const FIRST_WOKEN = HAS_MADE + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
 const LOOK_AT = Math.ceil((FIRST_WOKEN + 4) / 8) * 8
 const LIMIT = LOOK_AT + 8
@@ -79,6 +127,7 @@ export const AREA = {
   TEXT_END,
   HAS_WAITED,
   LINKED,
+  LINKS,
   TRAIL,
   TRAIL_ROOM,
   TRAIL_BYTES,
@@ -89,6 +138,17 @@ export const AREA = {
   TAKEN,
   TAKEN_SINCE,
   REST,
+  HELD_FROM,
+  COPIED,
+  COPY_TO,
+  NEED_OF,
+  NEED_FIRST,
+  NEED_COUNT,
+  ACTS_AS,
+  ASKED: ASKED_AT,
+  ASKED_BYTES,
+  ASKED_ROOM,
+  HAS_MADE,
   FIRST_WOKEN,
   LOOK_AT,
   LIMIT,

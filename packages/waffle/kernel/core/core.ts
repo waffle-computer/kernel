@@ -6,7 +6,7 @@ import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { HostCalls } from "./host-calls.ts"
-import { addressesOf, areaOf } from "./tables.ts"
+import { addressesOf, areaOf, HeldPages } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
 /** The file that a page loads, which `scripts/build-kernel.ts` makes. */
@@ -95,8 +95,10 @@ export class RustCore extends HostCalls {
   readonly worker: number
   private readonly offered: readonly Offered[]
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
-  protected readonly stage: Uint8Array
+  readonly stage: Uint8Array
   protected readonly words: Int32Array
+  /** Where the bytes of a long write go. */
+  readonly held: HeldPages
   /** How many more calls the programs of this Worker may make before one looks at the clock. */
   private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
@@ -113,6 +115,7 @@ export class RustCore extends HostCalls {
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
+    this.held = new HeldPages(area, at)
     const host = {
       now: () => this.now(),
       moment: () => this.moment(),
@@ -160,11 +163,12 @@ export class RustCore extends HostCalls {
     this.atOnce.file_over(this.caller(slot))
   }
   /**
-   * Copies between the stage and a program's memory, for calls that move much. Nobody has the lock then. The part beside the
-   * program has looked that the bytes are in the memory, and the stage ends where it ends.
+   * Copies between the stage and a program's memory, for calls that move much, and from there into the pages that a long write
+   * has taken. Nobody has the lock then. The part beside the program has looked that the bytes are in the memory, and the stage
+   * ends where it ends.
    */
   private copies(memory: WebAssembly.Memory): Imports[string] {
-    const { stage } = this
+    const { stage, held } = this
     let program = new Uint8Array(memory.buffer)
     // A memory that has grown has another buffer. The old one is empty then, or when threads share it, shorter.
     const bytesAt = (at: number, bytes: number): Uint8Array => {
@@ -176,7 +180,12 @@ export class RustCore extends HostCalls {
       stage.set(bytesAt(from, bytes), offset)
     const empty = (offset: number, to: number, bytes: number): void =>
       bytesAt(to, bytes).set(stage.subarray(offset, offset + bytes))
-    return { fill: fill as WebAssembly.ImportValue, empty: empty as WebAssembly.ImportValue }
+    const pour = (from: number, bytes: number): void => held.add(bytesAt(from, bytes))
+    return {
+      fill: fill as WebAssembly.ImportValue,
+      empty: empty as WebAssembly.ImportValue,
+      pour: pour as WebAssembly.ImportValue,
+    }
   }
   /** What the part beside a program imports for a test. */
   protected test(_memory: WebAssembly.Memory): Imports {
