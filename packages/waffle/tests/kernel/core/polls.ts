@@ -24,6 +24,7 @@ const PIPE_BYTES = 65536
 const LITTLE = 100
 const LONG_MS = 100_000
 const SHORT_MS = 20
+const STEP_MS = 3
 const RAN_AND_RESTARTS = 1 | 2
 const NO_SUCH_FD = 40
 const HIGHEST = 0xffff_ffff
@@ -72,6 +73,17 @@ function secondThread(h: Hand): Task {
   const slot = thread(h, h.task, true)
   h.task.threaded = true
   return new Task(slot, h.task.pid, h.task.slot, h.world.kernel.proc(slot, P.Thread))
+}
+/** Time stands still here but for what `act` adds to it, so it doesn't matter how busy the computer is. */
+function holdsTime(act: (time: { at: number }) => void): void {
+  const now = performance.now.bind(performance)
+  const time = { at: now() }
+  performance.now = () => time.at
+  try {
+    act(time)
+  } finally {
+    performance.now = now
+  }
 }
 /** That this poll has to wait, and after how many milliseconds it would look again. */
 function sleeps(f: Findings, h: Hand, program: Program, wanted: number, ...asked: Asked[]): void {
@@ -248,22 +260,25 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const program = new Program(h)
     program.pipe()
-    let waits = 0
-    program.onPark = () => void waits++
-    asks(f, program, "no time at all", "2 time", toRead(0), inTime(Clock.MONOTONIC, 0))
-    f.equal("waits for that", waits, 0)
-    const now = (): number => performance.timeOrigin + performance.now()
-    for (const clock of [Clock.REALTIME, Clock.MONOTONIC])
-      for (const isMoment of [false, true]) {
-        const begin = now()
-        waits = 0
-        const ask = isMoment ? atMoment(clock, begin + SHORT_MS) : inTime(clock, SHORT_MS)
-        const what = `clock ${clock}${isMoment ? ", a moment" : ""}`
-        asks(f, program, what, "2 time", toRead(0), ask)
-        // Its nanoseconds are cut to whole ones, and then to microseconds.
-        f.isTrue(`${what}: it was over too soon`, now() - begin > SHORT_MS - 0.01)
-        f.isTrue(`${what}: it did not wait`, waits > 0)
+    holdsTime((time) => {
+      const moment = (): number => performance.timeOrigin + time.at + SHORT_MS
+      const { REALTIME, MONOTONIC } = Clock
+      for (const [what, wanted, ask] of [
+        ["no time at all", 0, () => inTime(MONOTONIC, 0)],
+        ["a while", SHORT_MS, () => inTime(MONOTONIC, SHORT_MS)],
+        ["a while on the other clock", SHORT_MS, () => inTime(REALTIME, SHORT_MS)],
+        ["a moment", SHORT_MS, () => atMoment(MONOTONIC, moment())],
+        ["a moment on the other clock", SHORT_MS, () => atMoment(REALTIME, moment())],
+      ] as const) {
+        let waits = 0
+        program.onPark = () => {
+          waits++
+          time.at += STEP_MS
+        }
+        asks(f, program, what, "2 time", toRead(0), ask())
+        f.equal(`${what}: how often it waits`, waits, Math.ceil(wanted / STEP_MS))
       }
+    })
     onWaits(program, () => writes(f, program, 1))
     const ask = [inTime(Clock.MONOTONIC, LONG_MS), toRead(0)]
     asks(f, program, "a file that is ready before", "2 in", ...ask)
