@@ -34,13 +34,11 @@ test("nothing is loaded before the first run, and then all parts at the same tim
 })
 test("what the app changes in its plan after it has registered the program makes no difference", async () => {
   const mine = library()
-  const checkpoint = { ...member("library", mine).checkpoint }
   const initializeMemory: string[] = []
   const initialize = ["construct"]
-  const libraries = [member("library", mine, { checkpoint, initializeMemory, initialize })]
+  const libraries = [member("library", mine, { initializeMemory, initialize })]
   const load = linkedSource({ core: coreMember(core()), libraries, reserve: RESERVE })
   mine.fill(0)
-  checkpoint.name = "absent"
   initializeMemory.push("absent")
   initialize.pop()
   libraries.pop()

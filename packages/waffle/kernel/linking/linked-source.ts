@@ -1,8 +1,9 @@
 /** The bytes of a program with libraries, for `registerProgram`. Nothing is loaded before somebody first runs it. */
 import type { LinkMemberSource } from "../../link/check.ts"
 
-/** Bytes, or a function that gets them. */
+/** Bytes, or a function that gets them. Nobody may change what it answers before the program is loaded. */
 type Bytes = Uint8Array | ((signal: AbortSignal) => Uint8Array | Promise<Uint8Array>)
+/** The core or a library. Its messages name it by its `id`. */
 export interface LinkedMember extends Omit<LinkMemberSource, "source"> {
   readonly source: Bytes
 }
@@ -45,7 +46,6 @@ export function linkedSource(
 const keep = (member: LinkedMember): LinkedMember => ({
   ...member,
   source: typeof member.source === "function" ? member.source : member.source.slice(),
-  checkpoint: { ...member.checkpoint },
   initializeMemory: member.initializeMemory.slice(),
   initialize: member.initialize.slice(),
 })
