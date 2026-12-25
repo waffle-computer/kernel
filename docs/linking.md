@@ -1,5 +1,8 @@
 # Link a shared-core program
 
+This page describes release 0.0.212. The kernel in this checkout has `linkedSource()` instead: see
+[Join a program with its libraries](guides/link-libraries.md).
+
 Dynamic linking (`prepareLinkPlan`, `adoptLinkPlan`, `linkedWorkerHooks` on `@waffle-os/runtime/adapter/host`) is optional. Ordinary runtime, core, process, and `preview1` worker imports do not load it. A linked process owns one command core and explicit PIC libraries. Waffle has no engine names or operation numbers.
 
 ## Prepare and execute

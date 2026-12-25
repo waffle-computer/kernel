@@ -17,6 +17,9 @@ test(
     const entries = Object.entries(metadata.exports)
     const nodeEntries = entries.filter(([, target]) => typeof target.node === "string")
     expect(nodeEntries.map(([key]) => key)).toEqual([
+      ".",
+      "./workspaces",
+      "./programs",
       "./preview",
       "./vite",
       "./tooling",
@@ -25,13 +28,8 @@ test(
       "./testing/interrupt",
       "./testing/filesystem",
     ])
-    // The kernel starts only on a page. Bundlers reach these entries through "default".
-    const pageEntries = entries.filter(
-      ([, target]) => target.node === undefined && target.default !== undefined,
-    )
-    expect(pageEntries.map(([key]) => key)).toEqual([".", "./workspaces", "./programs"])
     const browserOnly = entries
-      .filter(([, target]) => target.node === undefined && target.default === undefined)
+      .filter(([, target]) => target.node === undefined)
       .map(([key]) => key)
     expect(browserOnly).toEqual([
       "./workers/display",
@@ -71,3 +69,12 @@ test(
   },
   testCap(2),
 )
+
+test("Node gets what the program tools pack programs with", () => {
+  const script = `
+    const { loadProgramPacking } = await import("@waffle-os/runtime/tooling")
+    console.log(typeof (await loadProgramPacking()))`
+  const options = { cwd: resolve(import.meta.dir, ".."), encoding: "utf8" } as const
+  const said = execFileSync("node", ["--input-type=module", "--eval", script], options)
+  expect(said).toBe("function\n")
+})

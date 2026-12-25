@@ -63,5 +63,49 @@ static void waiter(void) {
   pthread_join(thread, NULL);
 }
 
-static const struct scene SCENES[] = {{"records", records}, {"waiter", waiter}};
-int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }
+static int from_child[2], to_child[2];
+/* The new program. It has the records of its process, and waits for none. */
+static int holds(char **argv) {
+  tell(atoi(argv[2]), 'h');
+  hear(atoi(argv[3]));
+  return 0;
+}
+static void *starts_a_program(void *arg) {
+  char numbers[2][12];
+  snprintf(numbers[0], sizeof numbers[0], "%d", from_child[1]);
+  snprintf(numbers[1], sizeof numbers[1], "%d", to_child[0]);
+  rest(AT_REST_MS);
+  execl("/tests/descriptors/lock-threads", "lock-threads", "holds", numbers[0], numbers[1], NULL);
+  give_up("exec");
+  return NULL;
+}
+static void waits_beside_exec(void) {
+  set_record(own_file, F_SETLK, F_WRLCK, 0, 10);
+  pthread_t thread;
+  pthread_create(&thread, NULL, starts_a_program, NULL);
+  set_record(own_file, F_SETLKW, F_WRLCK, 20, 10);
+  give_up("a record that B has");
+}
+/* The wait of the first thread ends with its program, so B, which it waited for, may wait for the process. */
+static void left_by_exec(void) {
+  begin_peers(64);
+  start(B, checked(fork()));
+  now(B, record(F_SETLK, F_WRLCK, 20, 10));
+  need(pipe(from_child), "pipe");
+  need(pipe(to_child), "pipe");
+  pid_t child = checked(fork());
+  if (child == 0) waits_beside_exec();
+  close(from_child[1]);
+  close(to_child[0]);
+  printf("another thread starts a program: %c\n", hear(from_child[0]));
+  later(B, record(F_SETLKW, F_WRLCK, 0, 10));
+  tell(to_child[1], 'g');
+  then(B);
+  puts(news_of(child, 0));
+}
+
+static const struct scene SCENES[] = {{"records", records}, {"waiter", waiter}, {"left-by-exec", left_by_exec}};
+int main(int argc, char **argv) {
+  if (argc == 4) return holds(argv);
+  return PLAY(SCENES, argv[1]);
+}

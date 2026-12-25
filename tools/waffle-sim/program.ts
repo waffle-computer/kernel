@@ -76,7 +76,8 @@ function hostImportPlugin(found: Set<string>): BunPlugin {
   }
 }
 
-async function bundle(entry: string, mutants: readonly Mutant[]): Promise<string> {
+/** The code of `entry` and all that it imports, as the body of one function. */
+export async function bundle(entry: string, mutants: readonly Mutant[]): Promise<string> {
   const applied = new Set<string>()
   const hostImports = new Set<string>()
   const plugins = [hostImportPlugin(hostImports)]
@@ -104,11 +105,11 @@ async function bundle(entry: string, mutants: readonly Mutant[]): Promise<string
   return output.text()
 }
 
-function programText(body: string): string {
+export function programText(body: string): string {
   return `const module = { exports: {} }; let exports = module.exports\n${body}\nreturn module.exports`
 }
 
-function parseProgram(body: string): Node {
+export function parseProgram(body: string): Node {
   const text = `function program() {\n${programText(body)}\n}`
   return parse(text, { ecmaVersion: "latest", sourceType: "module", ranges: true })
 }
@@ -126,7 +127,7 @@ function importsAtRunTime(tree: Node): boolean {
 }
 
 /** The names the program leaves free. */
-function freeNames(tree: Node): readonly string[] {
+export function freeNames(tree: Node): readonly string[] {
   // Two packages describe the same syntax tree with separate types.
   const scopes = analyze(tree as unknown as Parameters<typeof analyze>[0], {
     ecmaVersion: 2024,
@@ -136,10 +137,16 @@ function freeNames(tree: Node): readonly string[] {
   return Array.from(names).toSorted()
 }
 
-function assertClosed(tree: Node, names: readonly string[]): void {
+/** Everything that the program names has to be on the allowlist, or the host would answer. */
+export function assertClosed(tree: Node, names: readonly string[]): void {
   if (importsAtRunTime(tree)) throw new Error("The program keeps an import() of the host")
   const unlisted = names.filter((name) => !isListed(name))
   if (unlisted.length > 0) throw new UnlistedGlobalError(unlisted)
+}
+
+/** Of the code alone: the bundler heads each module with a comment naming its path from here. */
+export function fingerprintOf(body: string): string {
+  return sha256(body.replace(/^\/\/ .*$/gm, ""))
 }
 
 /**
@@ -161,8 +168,7 @@ export async function buildProgram<Exports>(
   const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
   try {
     const { boot } = (await import(url)) as Pick<Program<Exports>, "boot">
-    // The bundler heads each module with a comment naming its path from here.
-    return { boot, globals, fingerprint: sha256(body.replace(/^\/\/ .*$/gm, "")) }
+    return { boot, globals, fingerprint: fingerprintOf(body) }
   } finally {
     URL.revokeObjectURL(url)
   }

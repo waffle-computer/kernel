@@ -3,10 +3,10 @@
  * pipe in several pieces is one write, directories are listed straight into the guest, and files can be synced.
  * Five calls come from `core/`.
  */
-import { BLOCK, type Calls, GONE } from "../abi/calls.ts"
+import { BLOCK, type Calls, FdStat, GONE } from "../abi/calls.ts"
 import { follow, SLOW } from "../abi/gate.ts"
 import { GOES_ON, type GuestImport, isQuietMask, makeImports } from "../abi/imports.ts"
-import { MOST_AT_ONCE } from "../abi/results.ts"
+import { accessErrno, areEmpty, MOST_AT_ONCE } from "../abi/results.ts"
 import {
   type BlockingImport,
   blockingImport,
@@ -16,6 +16,7 @@ import {
   type SeldomWaits,
 } from "../abi/placement.ts"
 import {
+  Access,
   EFAULT,
   EINTR,
   EINVAL,
@@ -60,6 +61,8 @@ const DIRENT_BYTES = 24
 const LISTED_PER_CALL = 128
 /** Reused for writes in pieces. Nothing in it outlives the call, and nobody gets more of it than the call has put there. */
 const joined = new Uint8Array(PIPE_BUF)
+/** Reused by calls that write nothing. */
+const fdstat = new FdStat()
 
 /** `raw` is for the calls of the core only. All others see its memory as a `GuestMemory`. */
 export function makeGuestImports(
@@ -111,6 +114,9 @@ export function makeGuestImports(
     if (!guest.holds(out >>> 0, 4)) return EFAULT
     const pieces = guest.pieces(iovs >>> 0, count)
     if (!pieces) return endWrite(out, EFAULT)
+    // One empty piece goes to the kernel, which knows whom `write` has to answer more than that it may.
+    if (count !== 1 && seat.progress === 0 && areEmpty(pieces, count))
+      return endWrite(out, accessErrno(calls, seat.proc, fd, Access.WRITE, fdstat))
     if (count < 2 || seat.progress > 0) return scattered(fd, pieces, count, out)
     if (!isShort(pieces, count) || !calls.isPipe(seat.proc, fd))
       return scattered(fd, pieces, count, out)
@@ -252,7 +258,8 @@ export function makeGuestImports(
       calls.halfOpen = 0
       return SLOW
     }
-    return follow(signature, plain(signature, first, toOpen), bound(seat, second, placement))
+    const begin = plain(signature, first, toOpen)
+    return follow(signature, begin, bound(seat, second, placement), seat.broken)
   }
   const FILE_MODE = 0o600
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
@@ -300,7 +307,7 @@ export function makeGuestImports(
     "runtime_fs.path_filestat_ext": () =>
       plain(SIGNATURES.stat, five.stat as WebAssembly.ImportValue, GOES_ON),
     "runtime_proc.fd_dup": () => plain(SIGNATURES.dup, five.dup as WebAssembly.ImportValue),
-    "runtime_proc.dup": () => ((fd: number) => five.dup(fd, 0, 0)) as WebAssembly.ImportValue,
+    "runtime_proc.dup": () => plain("i", (fd: number) => five.dup(fd, 0, 0)),
     // The first fork of a program waits until the module for its children is made.
     "runtime_proc.fork_reserve": () =>
       placement.blocking(

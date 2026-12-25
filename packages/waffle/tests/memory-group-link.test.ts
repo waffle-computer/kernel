@@ -110,6 +110,13 @@ test("a core with dylink.0 is a PIE image with base-relative constant data expor
   expect(inspectProfile(pieCore(), "core", false).memory?.memorySize).toBe(16)
 })
 
+test("a PIE core may ask for the bounds of its stack, and for no other address", () => {
+  expect(inspectProfile(pieCore(true), "core", false).pie).toBe(true)
+  expect(() => inspectProfile(pieCore(true, true), "core", false)).toThrow(
+    "core GOT.mem.foreign is unsupported",
+  )
+})
+
 for (const [label, resources] of [
   ["foreign global namespace", { globals: [globalImp("foreign", "unexpected", false)] }],
   [

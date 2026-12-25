@@ -4,7 +4,7 @@ use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId};
 use crate::rows::{Field, piece, row, row_at};
-use crate::tables::processes::Pid;
+use crate::tables::processes::{Gid, Pid, Uid};
 use crate::word::{Named, OrMinusOne, OrZero, Word};
 use core::num::NonZeroU32;
 
@@ -22,6 +22,9 @@ row! {
         pipe: Word<PipeId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
+        /// Who made it. Only a pipe and a socket have this, where others have `aux` and a word of TypeScript.
+        uid: Word<Uid> = UID;
+        gid: Word<Gid> = GID;
         /// How many want to hear of it as long as it is open.
         watches: Word<u32> = WATCHES;
         mark: Word<i32> = MARK;

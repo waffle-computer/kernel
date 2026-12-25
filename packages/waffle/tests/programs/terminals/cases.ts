@@ -5,6 +5,8 @@ import { BASH, DASH, PROMPT, type TerminalCase } from "../case.ts"
 const COMPUTES_MS = 300
 const INTERRUPTED = 130
 const CTRL_C = "\x03"
+/** One alone may come at a moment when the handler can run. */
+const PRESSES = 20
 
 /**
  * Lets a line run for a while, presses Ctrl-C, and wants a prompt, the status, and a shell that still works.
@@ -54,5 +56,17 @@ const cases: readonly TerminalCase[] = [
     first: "in",
     python: true,
   }),
+  {
+    name: "Ctrl-C while the C library holds its lock",
+    async talk(terminal) {
+      await terminal.see(PROMPT)
+      await terminal.type(`fills-memory ${PRESSES}; echo status $?\n`)
+      for (let press = 0; press < PRESSES; press++) {
+        await terminal.see(`pressed ${press}\r\n`)
+        await terminal.type(CTRL_C)
+      }
+      await terminal.see(`pressed ${PRESSES}\r\nstatus 0\r\n`)
+    },
+  },
 ]
 export default cases

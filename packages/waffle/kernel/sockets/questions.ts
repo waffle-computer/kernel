@@ -60,7 +60,9 @@ async function within(
 ): Promise<Uint8Array> {
   signal?.throwIfAborted()
   const late = new AbortController()
-  const timer = setTimeout(() => late.abort(), LIMIT_MS)
+  // As `AbortSignal.timeout` says it. Any other reason means that nobody wants the answer any more.
+  const tooLate = (): void => late.abort(new DOMException("No answer in time", "TimeoutError"))
+  const timer = setTimeout(tooLate, LIMIT_MS)
   const stop = signal ? AbortSignal.any([signal, late.signal]) : late.signal
   const { promise: stopped, reject } = Promise.withResolvers<never>()
   // `resolve` can end the wait itself and then throw, before anybody waits for this.

@@ -91,7 +91,7 @@ function urlConstructor(): object {
 }
 
 /** Code from a string would run outside the allowlist. */
-function functionConstructor(): object {
+export function functionConstructor(): object {
   const refuse = notSimulated("The Function constructor")
   return new Proxy(Function, { apply: refuse, construct: refuse })
 }
@@ -126,12 +126,12 @@ class SilentRegistry {
  * `globalThis` as a program sees it: the same names, and an error for any other. Under a symbol a
  * program may keep something of its own there, such as the mark of the one runtime of a page.
  */
-function globalObject(bindings: Bindings): object {
+export function globalObject(valueOf: (name: GlobalName) => unknown): object {
   const own = Object.create(null) as Record<symbol, unknown>
   const lookUp = (name: PropertyKey): unknown => {
     if (typeof name === "symbol") return own[name]
     if (!isListed(name)) throw new UnlistedGlobalError([String(name)])
-    return bindings[name]
+    return valueOf(name)
   }
   return new Proxy(own, {
     get: (_, name) => lookUp(name),
@@ -182,7 +182,7 @@ export function globalsFor(
   const bindings = Object.fromEntries(
     names.map((name) => [name, bindingOf(name, { simulated, browser })]),
   ) as Bindings
-  bindings.globalThis = globalObject(bindings)
+  bindings.globalThis = globalObject((name) => bindings[name])
   return bindings
 }
 

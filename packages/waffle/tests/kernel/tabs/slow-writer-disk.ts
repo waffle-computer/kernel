@@ -7,34 +7,44 @@ import { MemoryFile } from "../../store/memory-file.ts"
 
 export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
 export const Owner = { DISK: 9, PAGE: 1, PROGRAM: 2 } as const
+/** What a program does during the last flush. */
+export const Late = { NOTHING: "nothing", WRITES: "writes", FREES: "frees" } as const
+export type Late = (typeof Late)[keyof typeof Late]
 export interface LastSave {
   readonly memory: SharedArrayBuffer
-  /** Whether a program writes during the last flush. */
-  readonly writesLate: boolean
+  readonly late: Late
 }
 
-export function writeFile(memory: SharedArrayBuffer, owner: number, path: string): void {
-  const store = new SharedStore(memory, layoutOf(SIZES), owner)
+const storeOf = (memory: SharedArrayBuffer, owner: number): SharedStore =>
+  new SharedStore(memory, layoutOf(SIZES), owner)
+function openNew(store: SharedStore, path: string): number {
   const handle = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   if (store.write(handle, new Uint8Array([7]), 0) !== 1) throw new Error(`${path} was not written`)
-  store.close(handle)
+  return handle
+}
+export function writeFile(memory: SharedArrayBuffer, owner: number, path: string): void {
+  const store = storeOf(memory, owner)
+  store.close(openNew(store, path))
 }
 
 class LateFile extends MemoryFile implements OpenFile {
   isLost = false
-  private hasWritten = false
+  /** An open file that has no name any more. */
+  nameless = 0
+  private wasLate = false
   constructor(private readonly save: LastSave) {
     super()
   }
   override flush(): void {
     super.flush()
-    const { memory, writesLate } = this.save
+    const { memory, late } = this.save
     const w = new Int32Array(memory)
     // A save can flush before it takes what has changed.
     const isLast = Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO && !isDirty(w)
-    if (!isLast || !writesLate || this.hasWritten) return
-    this.hasWritten = true
-    writeFile(memory, Owner.PROGRAM, "/late")
+    if (!isLast || this.wasLate) return
+    this.wasLate = true
+    if (late === Late.WRITES) writeFile(memory, Owner.PROGRAM, "/late")
+    if (late === Late.FREES) storeOf(memory, Owner.PROGRAM).close(this.nameless)
   }
   async isCurrent(): Promise<boolean> {
     return true
@@ -50,6 +60,9 @@ async function serve(save: LastSave): Promise<void> {
   const disk = openVolume(save.memory, at, Owner.DISK, file)
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
+  const program = storeOf(save.memory, Owner.PROGRAM)
+  file.nameless = openNew(program, "/gone")
+  program.unlink(ROOT_INO, "/gone")
   postMessage("mounted")
   const w = new Int32Array(save.memory)
   const giveLockBack = async (): Promise<void> => {}

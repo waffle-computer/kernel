@@ -222,6 +222,7 @@ export const WasmImportModule = Object.freeze({
   RuntimeMedia: "runtime_media",
   RuntimeNet: "runtime_net",
   RuntimeProc: "runtime_proc",
+  RuntimeShm: "runtime_shm",
   WasiPreview1: "wasi_snapshot_preview1",
 } as const)
 

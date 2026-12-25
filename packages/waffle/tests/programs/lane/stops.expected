@@ -1,0 +1,20 @@
+stopped by 19
+while it is stopped: 0
+it goes on
+stopped by 19
+ended by 9
+stopped by 19
+it goes on
+stopped by 19
+a signal ends it: 0
+ended by 15
+stopped by 19
+answers while it is stopped: 0
+it goes on
+and then
+ended by 9
+stopped by 19
+it ends while it is stopped: 0
+exit 6
+stops itself, without a handler: 20 of 20
+stops itself, with a handler: 20 of 20

@@ -155,6 +155,10 @@ is the preview's own.
   the server. Wait for the receipts: when 1 MiB waits already, the next write
   ends the connection with the error `the server does not read what it is sent`.
   Each message counts 512 bytes more than it has, also an empty one.
+  Of the closed connections to one server, 64 can still send. One more resets
+  the oldest of them, and what the server hasn't read of it is lost. So when
+  more than 64 close in the same moment, some lose their last bytes, even if
+  the server reads. A connection whose receipts have all come loses nothing.
 
 A `PreviewServer` of your own around `binding` must pass on everything, as the
 example above does: the `options` of `request` and `connect`, and the receipt of

@@ -11,9 +11,11 @@ import {
   LANE_CASES,
 } from "../../../../../lab/threads/lane/cases.ts"
 import type { ScriptCase } from "../../programs/case.ts"
+import { RANG } from "../../programs/lane/cases.ts"
 import { programsOf } from "../hosts/machine.ts"
 import { measureCosts } from "../lane/costs.ts"
 import { openFirst } from "../lane/first-open.ts"
+import { startStrangers } from "../lane/strangers.ts"
 import { endWorkers, KILLED_FROM_OUTSIDE } from "../lane/worker-ends.ts"
 import { cPrograms, findCases } from "../runner/areas.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
@@ -47,6 +49,8 @@ const COSTS = "costs"
 const ENDS = "ends"
 /** What a program opens has to come from the disk or the page. */
 const FIRST = "first"
+/** Nobody has compiled what a program starts. */
+const STRANGERS = "strangers"
 /** After each attack the kernel must still work. */
 const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "still here\n"]
 /** The image has no `chmod`, but a copy may run like what it was copied from. */
@@ -82,6 +86,28 @@ const PARTS: Readonly<Record<string, Part>> = {
     },
   },
 }
+/** JavaScript that computes makes no call which could hold it. Whoever stops it hears of that all the same. */
+const HELD: Script = [`stops jsguest -e 'os.write("up"); for (;;);'`, "stopped by 19\nended by 9\n"]
+/** The Worker that answers never runs out of calls meanwhile. */
+const HELD_BESIDE: Script = [
+  `jsguest -e 'for (;;) os.isReady(1);' & ${HELD[0]}; kill -9 $!`,
+  HELD[1],
+]
+/** A stopped program ends by a signal once it goes on, however late that is. No other program has to do with that. */
+const KEPT: Script = [
+  "ends wait epoll & one=$!; ends wait eventfd & other=$!; sleep 0.5; kill -STOP $one; kill $one; sleep 8; kill -CONT $one; wait $one; echo $?; kill $other; wait $other; echo $?",
+  "143\n143\n",
+]
+/** The call at the beginning is for the Worker that answers: from then on it sleeps for as long as nothing rings. */
+const QUIET = ["for (;;);", "return new Promise(() => {})"].map(
+  (rest) => `jsguest -e 'os.write(""); ${rest}'`,
+)
+/** On a new page the first script waits until its program is compiled, and the alarm could ring before that. */
+const COMPILED = "jsguest -e 0"
+const RUNG = QUIET.flatMap((command): Script[] => [
+  [`${COMPILED}; rings wait ${command}`, RANG.waits],
+  [`${COMPILED}; rings read ${command}`, RANG.reads],
+])
 /** The cases of `AREA`, whose programs all have a lane. */
 async function programsPart(): Promise<Part> {
   const cases = await findCases([`${AREA}/`])
@@ -95,10 +121,14 @@ async function programsPart(): Promise<Part> {
     return withPath([script, out, status])
   })
   return {
-    lanes: cPrograms(cases).map(({ name }) => name),
+    lanes: cPrograms(cases)
+      .map(({ name }) => name)
+      .concat("jsguest"),
     groups: {
       [AREA]: scripts,
       killed: [withPath(KILLED_FROM_OUTSIDE)],
+      held: [HELD, HELD_BESIDE, KEPT].map(withPath),
+      rung: RUNG.map(withPath),
       "with threads": [withPath(STARTS)],
     },
   }
@@ -115,11 +145,11 @@ const suite: Suite = {
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: Object.keys(PARTS).concat("programs", FIRST, ENDS, COSTS),
+  parts: Object.keys(PARTS).concat("programs", FIRST, STRANGERS, ENDS, COSTS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  // For `FIRST`, whose page is asked for files.
+  // For `FIRST` and `STRANGERS`, whose page is asked for files and vouches for programs.
   build: (folder) => buildSite(Site.Late, planned.site(folder, Site.Late), { isChecked: true }),
   guests: async () =>
     kernelGuests(...USUAL, "jsguest", "costs", "late").concat(
@@ -129,6 +159,7 @@ const suite: Suite = {
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
+    if (part === STRANGERS) return startStrangers(run)
     const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
     if (part === FIRST) return openFirst(run, lanes, programsOf(AREA), await lateCases())
     if (part === ENDS) return endWorkers(run, lanes, programsOf(AREA), groups[AREA]!)

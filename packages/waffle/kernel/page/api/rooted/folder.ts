@@ -1,9 +1,11 @@
 /** `RootedFilesystem`, as the page hands it out. */
+import { OpenFlag, type StoreStat } from "../../../core.ts"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import type { Folder } from "../../own/rooted/folder.ts"
 import { OpenedFile, openIn } from "../../own/rooted/opened.ts"
 import { Listing, Revision } from "../../own/rooted/reading.ts"
 import { Removal } from "../../own/rooted/removal.ts"
+import { createPending, type FillParts, fillPending } from "../../own/rooted/pending.ts"
 import type { Session } from "../../own/rooted/session.ts"
 import type { DirectoryEntry, RootedFilesystem } from "../../types/rooted.ts"
 import { notBuilt, notBuiltLater, refuse } from "../not-built.ts"
@@ -16,15 +18,21 @@ import {
   pathOf,
   readLimit,
   versionOf,
+  wrong,
 } from "./input.ts"
+import { identityOf, mustLast, pendingOrder } from "./pending-input.ts"
 import { type OpenParts, openFileOf, readerOf } from "./open-file.ts"
 import { type PublishingParts, publishingOf, reconciled } from "./publishing.ts"
 import { kindOf, pathStat, syncResult } from "./views.ts"
 
 /** What the folders of one runtime share. */
-export interface Shared extends PublishingParts, OpenParts {
+export interface Shared extends PublishingParts, OpenParts, FillParts {
+  /** See `Started`. */
+  readonly tellWatchers: () => Promise<void>
   /** Whose folder is whose. */
   readonly folders: WeakMap<RootedFilesystem, Folder>
+  /** Whether only `fillPending` can bring its contents. */
+  readonly isPending: (stat: StoreStat) => boolean
 }
 
 const isStale = (error: unknown): boolean => isVfsErrnoError(error) && error.errno === Errno.ESTALE
@@ -101,7 +109,10 @@ export function rootedFilesystem(shared: Shared, folder: Folder): RootedFilesyst
   const rooted: RootedFilesystem = {
     volume: String(volume),
     stat: (path, { follow = true } = {}) =>
-      call(async () => pathStat(await folder.find(pathOf(path), follow))),
+      call(async () => {
+        const found = await folder.find(pathOf(path), follow)
+        return { ...pathStat(found), ...(shared.isPending(found.stat) && { pending: true }) }
+      }),
     readFile: (path, { maxBytes } = {}) =>
       call(async () => readWhole(shared, folder, pathOf(path), readLimit(maxBytes))),
     mkdir: (path, { mode, recursive = false } = {}) =>
@@ -139,7 +150,11 @@ export function rootedFilesystem(shared: Shared, folder: Folder): RootedFilesyst
     sync: () =>
       call(async () => {
         folder.mustBeOpen()
-        return syncResult(volume, await session.saving.all())
+        try {
+          return syncResult(volume, await session.saving.all())
+        } finally {
+          await shared.tellWatchers()
+        }
       }),
     close: () => session.close(folder),
 
@@ -150,12 +165,28 @@ export function rootedFilesystem(shared: Shared, folder: Folder): RootedFilesyst
         const { handle } = await openIn(folder, name, order)
         const isSaved = options.sync === true && session.saving.keeps(volume)
         const file = new OpenedFile(shared, handle, name, order.flags, isSaved)
+        try {
+          if ((order.flags & OpenFlag.PATH) === 0) await file.mustHaveContents()
+        } catch (error) {
+          await file.close()
+          throw error
+        }
         return openFileOf(shared, file, volume)
       }),
     openRevision: (path) =>
       call(async () => readerOf(session, await Revision.open(shared, folder, pathOf(path)))),
-    createPending: notBuiltLater("RootedFilesystem.createPending"),
-    fillPending: notBuiltLater("RootedFilesystem.fillPending"),
+    createPending: (path, options) =>
+      call(async () => createPending(folder, pathOf(path), pendingOrder(options))),
+    fillPending: (file, given, { durability }) =>
+      call(async () => {
+        const seen = identityOf(file)
+        const stage = shared.stages.get(given)
+        if (!stage) throw wrong("Not a stage of this runtime")
+        const isDurable = mustLast(durability)
+        await stage.during(() => fillPending(shared, folder, seen, stage, isDurable))
+        // It is used up.
+        await session.close(stage)
+      }),
     replaceContent: notBuiltLater("RootedFilesystem.replaceContent"),
     ...publishingOf(shared, folder),
     reconcile: (operation) => call(() => reconciled(shared, volume, operation)),

@@ -2,10 +2,10 @@
  * When a Worker that computes takes another program from the queue, and when it leaves that one to a Worker that is only starting.
  * Real tables, and Workers that the test speaks for.
  */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
-import { HOME, Kernel, NONE, PAGE_OWNER, QUEUE_BASE, startFor } from "../core.ts"
+import { HOME, Kernel, NONE, PAGE_OWNER, startFor } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
 const WORKERS = 3
@@ -15,6 +15,8 @@ const SOON_MS = 50
 const LATE_MS = 200
 /** No Worker takes that long to start, unless something is wrong. */
 const TOO_LATE_MS = 2_000
+/** So long after a failed start the page tries again. */
+const PAUSE_MS = 250
 const USER = 1000
 const START = packStart({
   path: "/bin/any",
@@ -76,14 +78,11 @@ const queue = (count: number): number[] =>
   Array.from({ length: count }, () => startFor(system.kernel, self, START))
 /** The first Worker takes one of them. */
 const take = (): void => first.finishJob(first.nextJob())
-/** Whether the first Worker would take another program if all had waited for so long. */
+/** Whether the first Worker would take another program if all had waited for so long, however slow the computer is. */
 function shares(waitedMs: number): boolean {
-  const { words, procHigh } = first
-  const now = words.slice(QUEUE_BASE, QUEUE_BASE + procHigh)
-  for (let slot = 0; slot < procHigh; slot++)
-    words[QUEUE_BASE + slot]! += first.queueTime(slot) - waitedMs
+  const waited = spyOn(first, "queueTime").mockReturnValue(waitedMs)
   const answer = first.mayShare
-  words.set(now, QUEUE_BASE)
+  waited.mockRestore()
   return answer
 }
 const sharing = (): boolean[] => [SOON_MS, LATE_MS, TOO_LATE_MS].map(shares)
@@ -124,6 +123,26 @@ test("nobody waits for a Worker whose start has failed when others start after i
   while (system.remotes.size > 2) await Bun.sleep(1)
   take()
   await arrival(3)
+  queue(1)
+  expect(sharing()).toEqual([false, true, true])
+})
+test("nor when the pause after a failed start ends while the page looks at it", async () => {
+  queue(2)
+  first.demandWorker()
+  await arrival(2)
+  const failedAt = performance.now()
+  const clock = spyOn(performance, "now").mockReturnValue(failedAt)
+  try {
+    for (const worker of workers) worker.onerror!({ message: "" })
+    while (system.remotes.size > 2) await Bun.sleep(1)
+    take()
+    // Only the next look is still in the pause.
+    clock.mockReturnValue(failedAt + PAUSE_MS).mockReturnValueOnce(failedAt + PAUSE_MS - 1)
+    first.demandWorker()
+    await arrival(3)
+  } finally {
+    clock.mockRestore()
+  }
   queue(1)
   expect(sharing()).toEqual([false, true, true])
 })

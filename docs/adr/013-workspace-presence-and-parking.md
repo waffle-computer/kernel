@@ -335,32 +335,32 @@ A follower borrows a view of the leader's runtime instead of starting its own. P
 memory, so the view carries the leader's shared terminals and a small published state, never a
 filesystem port.
 
-- A follower attaches while the leader's runtime is ready, the leader's liveness lock shows and its
-  own page is visible. It opens the channel `waffle-view:<rev>:<id>:<viewerId>` for a fresh view id,
-  takes the viewer liveness lock `waffle-viewer-<id>-<viewerId>` exclusively, and only then posts
-  `ready` on the presence channel, naming the leader. The leader sends nothing on the view channel
-  before that `ready`.
-- The leader serves views per lease with `lease.serve(grants)`. A view that says `ready` earlier
-  waits for it. The leader requests each viewer's liveness lock; a grant means the follower's page
-  closed, and that view is revoked. A follower whose page lives but whose lock the browser
-  dropped notices and attaches a new view. Parking, loss of the workspaces and `leave()` revoke
-  every view of the lease, before its signal aborts.
-- The view messages share the presence revision: the `ready` that starts a view travels on the
-  presence channel, and the view channel's name carries the revision both pages agreed on.
-- The same protocol serves `createViewPort` views in the leader's own page, and one registry ends
-  either kind. Ending a port view also revokes the kernel's filesystem view behind it. Each copy
-  of a terminal a view is sent carries a generation, and what a viewer says names it, so a
-  message in flight for a copy the leader replaced or removed is dropped instead of breaking the
-  protocol. A message naming a copy never sent revokes the view. Output flows within a per-terminal window equal to the scrollback (64 KiB by
-  default). A view that falls behind gets one framed reset once it has drained: `ESC c` and the
-  scrollback from its first line feed. Input is bounded to 16 KiB unacknowledged per terminal.
-  The terminal's reader never waits on a view.
-- `shareTerminal` alone decides the terminal's size: attaching never resizes it, and the party
-  that typed last wins.
+- `lease.serve(grants)` says which terminals each follower may show. The leader's `here` tells whether
+  it serves any, so a leader and followers without shared terminals open no channel and load no code
+  for this.
+- A follower that is visible opens the channel `waffle-view:<volume>:<viewer>` for a fresh name,
+  takes the Web Lock of the same name, and then asks with `show` on the presence channel. The leader
+  waits in line for that lock. It gets it when the follower's page is gone, and then forgets the view
+  and its size. If the browser took the lock from a page that lives, that page hears `over` and the
+  leader's next `here`, and asks again.
+- The follower asks "what comes after byte N?", each time its reader wants more, and the leader
+  answers at once or as soon as there is more. So the leader keeps no queue for a view: a slow one asks
+  later, and a hidden one goes on where it was. The leader keeps the last 64 KiB of each shared
+  terminal, and 1 MiB once a view has shown it. A page can get 256 KiB of output in one turn, and with
+  64 KiB a second tab had to start its screen anew more than a hundred times while 20 MB were printed.
+- A view that has missed more than is kept starts anew with `ESC c` and the kept output from its first
+  line feed, or from its first escape sequence if no line ends.
+- At the end of a terminal the leader sends each view what it has not seen yet and is kept.
+- A terminal in a view has a number. When its grant changes it gets another one, and what the
+  follower still says about the old one is dropped.
+- A view has at most 16 KiB of input on its way. The leader says when the terminal has taken some.
+  A follower that hides closes its channel and gives its lock back only after the terminal has taken
+  all of it. Otherwise a paste would get a gap that nobody hears of.
+- `shareTerminal` alone decides the terminal's size: showing it never resizes it, and the page that
+  typed last wins. When that page goes, the one that typed before it wins again.
 
-`shareTerminal` loads with `@waffle-os/runtime/workspaces`. The view protocol, the registry, the
-client and the follower views load only when a page first connects or issues a view port, when a
-leader first serves, publishes or hears `ready`, or when a follower first attaches.
+`shareTerminal` is part of `@waffle-os/runtime/workspaces`. The leader's side of views loads with the
+first `serve`, and a follower's side when it first hears from a leader that serves.
 
 ## Alternatives considered
 
@@ -421,6 +421,9 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 - **Queue every start on the workspace lock.** A page waiting in line leads as soon as the page
   before it goes, even when a visible tab has already taken over, so leadership could bounce
   between tabs. Followers here wait on the liveness lock and join again instead.
+- **A window of output per view, with credit that the view gives back.** This was the version before.
+  The leader kept a count, a state and a number for each terminal of each view, and a view that was
+  hidden always started anew.
 - **Buffer each follower's output without bound, or block the reader on the slowest follower.**
   The first lets a hidden or stalled follower grow the leader's memory; the second freezes the
   leader's own screen behind it. tmux and mosh drop what a slow client cannot take and redraw;

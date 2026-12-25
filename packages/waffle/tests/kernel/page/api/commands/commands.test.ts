@@ -15,12 +15,16 @@ const KILLED = { kind: "signaled", code: 9, status: 137 }
 /** A start takes fewer turns of the page than this. */
 const TURNS = 60
 const LONG_ARGUMENT = 64 * 1024 * 1024
+/** Descriptors that every program has. */
+const STANDARD = 3
 
 const programs: Record<string, Behaviour> = {
   "/bin/true": () => Promise.resolve(0),
   "/bin/sleep": ({ sleep }) => sleep(),
 }
 interface Counted extends Made {
+  /** Somebody else with the kernel's tables. */
+  onlooker(): Kernel
   /** What is in use in the kernel's tables. */
   counts(): ReturnType<Kernel["counts"]>
 }
@@ -32,7 +36,7 @@ function make(more: Record<string, Behaviour> = {}): Counted {
     return Promise.resolve()
   })
   made.push(all)
-  return { ...all, counts: () => onlooker!.counts() }
+  return { ...all, onlooker: () => onlooker!, counts: () => onlooker!.counts() }
 }
 afterEach(async () => {
   for (const { runtime } of made.splice(0)) await runtime.dispose().catch(() => {})
@@ -193,6 +197,43 @@ test("a program that ends just before the kill keeps its own status", async () =
     stopRequested: "kill",
   })
 })
+test.each<[what: string, options: SpawnCommandOptions]>([
+  ["a kill", {}],
+  ["its deadline", { deadlineMs: 20 }],
+  ["the end of its first program, which stops it", { onLeaderExit: "stop" }],
+])(
+  "a command has its result after %s, though a program outside it keeps its output open",
+  async (_, options) => {
+    const taken = Promise.withResolvers<void>()
+    const said = Promise.withResolvers<number>()
+    const { runtime, onlooker, counts } = make({
+      "/bin/says": async (program) => {
+        await program.write(1, "said")
+        said.resolve(program.slot)
+        await taken.promise
+        return options.onLeaderExit ? 0 : program.sleep()
+      },
+      // It has the same open file, as from a descriptor that came through a socket.
+      "/bin/holds": async (program) => {
+        const kernel = onlooker()
+        const file = kernel.file(await said.promise, 1)
+        kernel.update(() => kernel.bind(program.slot, STANDARD, file, 0))
+        taken.resolve()
+        return program.sleep()
+      },
+    })
+    await runtime.run("/bin/true")
+    const before = counts()
+    const command = runtime.spawn("/bin/says", [], options)
+    const holder = runtime.spawn("/bin/holds")
+    await taken.promise
+    if (!options.deadlineMs && !options.onLeaderExit) void command.kill()
+    const { stdout } = await command.result
+    expect(new TextDecoder().decode(stdout.bytes)).toBe("said")
+    await holder.kill()
+    await untilSame(counts, before)
+  },
+)
 test("a result that nobody reads makes no noise when the runtime ends, and its input is told", async () => {
   const unhandled: unknown[] = []
   const record = (reason: unknown): void => void unhandled.push(reason)

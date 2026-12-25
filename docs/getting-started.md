@@ -73,8 +73,8 @@ For `Bun.build`, `esbuild`, or production hosting, see [Bundlers and production 
 
 ## Run on Node
 
-On Node 26, pass `nodeWorkers()` to `createRuntime` and use memory storage.
-See [Run Waffle on Node](guides/node-host.md) for setup, shutdown and Linux host directory mounts.
+On Node 26 and in Bun, call `createRuntime()` without options. Files are in memory.
+See [Run Waffle on Node or Bun](guides/node-host.md) for programs, the end of a runtime and what differs from a page.
 
 ## Next steps
 

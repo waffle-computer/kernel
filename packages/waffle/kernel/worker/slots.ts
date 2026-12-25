@@ -1,7 +1,8 @@
 /**
  * Keep the instances of programs that have ended, so that the next run needs no new one. One slot belongs to one running
- * program at a time, and only the same program gets it again. Before that it is put back to how a new instance is, when
- * its Worker has nothing else to do or at the latest when it is taken.
+ * program at a time, and only the same program gets the instance again. Before that it is put back to how a new instance
+ * is, when its Worker has nothing else to do or at the latest when it is taken. Another program may get its memory, see
+ * `takeMemory`.
  */
 import { GLOBAL_PREFIX } from "./first-memory.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf, weightOf } from "./program.ts"
@@ -15,12 +16,16 @@ export interface SlotLimits {
   /** After so long without a program that runs, a Worker keeps only so many pages, those used last. */
   readonly restMs?: number
   readonly rested?: number
+  /** While a Worker has no more memories than this, each program gets one of its own. */
+  readonly own?: number
 }
 /** The small programs of a script, and two or three shells. */
 const LIMITS: SlotLimits = { slots: 12, pages: 480, grown: 32 }
 /** A person reads what a command printed, and types the next one. `clear` and its like still find their instance. */
 const REST_MS = 10_000
 const RESTED = 64
+/** WebKit has fast places for eight memories in a page, and the tables are in one of them. */
+const OWN = 7
 
 export interface SlotCounts {
   /** New instances, runs in a kept one, and instances that were given up. */
@@ -73,15 +78,19 @@ export class Slots {
   }
   /**
    * A memory for a new instance of `program`, as empty as a new one: that of a program that has run only once, and may never
-   * come back. It may be smaller. WebKit has room for eight memories in a page, and collects garbage for each new one from
-   * the fourth on. Undefined when there is none, or when instances make their memories themselves.
+   * come back. It may be smaller. WebKit collects garbage for each new memory once its fast places are taken. A program
+   * that comes back keeps its instance from then on, so it gets a memory of its own, and none that a third one has to miss
+   * later. Undefined when there is none, or when instances make their memories themselves.
    */
-  takeMemory({ outside, first: { pages } }: Program): WebAssembly.Memory | undefined {
-    if (!outside) return undefined
+  takeMemory({ outside, runs, first: { pages } }: Program): WebAssembly.Memory | undefined {
+    const { made, passedOn, dropped } = this.counts
+    const isRoom = made - passedOn - dropped < (this.most.own ?? OWN)
+    if (!outside || runs > 1 || isRoom) return undefined
     const at = this.idle.findIndex(
       (image) =>
         image.program.runs === 1 &&
-        image.program.outside?.maximum === outside.maximum &&
+        image.program.outside !== undefined &&
+        image.program.outside.maximum === outside.maximum &&
         sizeOf(image) <= pages + this.most.grown,
     )
     if (at < 0) return undefined

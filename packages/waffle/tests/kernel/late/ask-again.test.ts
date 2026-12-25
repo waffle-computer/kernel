@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, onTestFinished, test } from "bun:test"
 import {
   Files,
   type KernelLayout,
@@ -30,6 +30,7 @@ test("a call that needs the disk begins anew, also when the answer is there at o
   const at = kernelLayout({ pages: 1024, processes: 32 })
   const memory = newMemory(at)
   const near = new NearDisk(memory, at)
+  onTestFinished(() => near.end())
   const files = new Prompt(memory, at, near)
   await files.put("/a/b/file", new Uint8Array(3))
   near.forget()

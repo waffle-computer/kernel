@@ -1,6 +1,8 @@
 /** The count of shared memory in a real browser, where Workers make it and the browser says when they are gone. */
 import { kernelLayout } from "../../../../../kernel/core.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
+import { reservedFor } from "../../../../../kernel/worker/settled.ts"
+import { MOST_PAGES } from "../../../../../kernel/worker/shared-images.ts"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -17,9 +19,9 @@ import { type PageCase, Place, sleep } from "../case.ts"
 
 const LOOKS = 500
 const LOOK_MS = 10
-const MIB = 2 ** 20
-/** Of every program with threads. */
-const THREADS_MIB = 256
+const PAGE_BYTES = 65536
+/** Of every program with threads. In WebKit there is a page more for each Worker. */
+const THREADS_BYTES = reservedFor(MOST_PAGES) * PAGE_BYTES
 const THREADS: ProcessPlan = {
   pid: 1,
   executable: "/usr/bin/counting-threads",
@@ -73,7 +75,7 @@ export const observeCases: readonly PageCase[] = [
       await runtime.filesystem.ready()
       const hasTables = countsTables(place)
       const before = reserved(place)
-      const wanted = before + THREADS_MIB * MIB
+      const wanted = before + THREADS_BYTES
       const first = [await runThreads(place), await reaches(place, wanted)]
       const again = await runtime.run("/usr/bin/counting-threads")
       const second = [again.exit?.status, await reaches(place, wanted)]
@@ -86,7 +88,7 @@ export const observeCases: readonly PageCase[] = [
     name: "a page with a limit hears what still fits",
     right: { before: "admitted", room: true, after: "refused", left: 0 },
     async got(place) {
-      const limit = (await emptySystem(place)) + THREADS_MIB * MIB
+      const limit = (await emptySystem(place)) + THREADS_BYTES
       const own = new Place({ sharedMemory: atMost(limit) })
       const { sharedMemory, filesystem } = own.runtime
       try {

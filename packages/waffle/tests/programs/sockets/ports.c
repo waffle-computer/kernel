@@ -8,6 +8,16 @@ static struct address any_six(void) {
   to.six.sin6_addr = in6addr_any;
   return to;
 }
+static struct address any_four(void) {
+  struct address to = here(0);
+  to.four.sin_addr.s_addr = htonl(INADDR_ANY);
+  return to;
+}
+static struct address in_six(const char *text, int port) {
+  struct address to = here_six(port);
+  if (inet_pton(AF_INET6, text, &to.six.sin6_addr) != 1) give_up(text);
+  return to;
+}
 static const char *binds(struct address to) {
   int fd = socket_of(to.any.sa_family, SOCK_STREAM);
   const char *text = answer(bind_to(fd, to));
@@ -76,6 +86,35 @@ static void own_port(void) {
   close(client);
   printf("then the port is free: %s\n", binds(here(port)));
 }
+/* A socket of IPv6 that names an address of IPv4 on this machine, once for each kind of call. */
+static void mapped(const char *text) {
+  int server = listening(any_four(), 4), hears = socket_of(AF_INET, SOCK_DGRAM), says = socket_of(AF_INET6, SOCK_DGRAM);
+  must(bind_to(hears, any_four()), "bind");
+  struct address to = in_six(text, port_of(name_of(server)));
+  printf("%s: connect %d, ", text, echoes(must(connected(to), "connect"), server));
+  to.six.sin6_port = htons(port_of(name_of(hears)));
+  must(sendto(says, "a", 1, 0, &to.any, to.length), "sendto");
+  printf("sendto %c, ", hear(hears));
+  must(connect_to(says, to), "connect a datagram socket");
+  tell(says, 'b');
+  printf("send %c, bind %s\n", hear(hears), binds(in_six(text, 0)));
+}
+/* Where the C library asks for names. Linux keeps all low ports for root. */
+static void name_server(int type, const char *kind) {
+  enum { NAMES = 53 };
+  struct address any = any_four(), six = any_six();
+  any.four.sin_port = six.six.sin6_port = htons(NAMES);
+  const struct address all[] = {
+      here(NAMES), any, here_six(NAMES), six, in_six("::ffff:127.0.0.1", NAMES), in_six("::ffff:0.0.0.0", NAMES),
+  };
+  printf("%s:", kind);
+  for (size_t at = 0; at < sizeof all / sizeof *all; at++) {
+    int fd = socket_of(all[at].any.sa_family, type);
+    printf(" %s", answer(bind_to(fd, all[at])));
+    close(fd);
+  }
+  printf("\n");
+}
 
 int main(int count, char **args) {
   begin();
@@ -83,5 +122,14 @@ int main(int count, char **args) {
   if (strcmp(scene, "both") == 0) both_families();
   if (strcmp(scene, "one") == 0) one_family();
   if (strcmp(scene, "own") == 0) own_port();
+  if (strcmp(scene, "mapped") == 0) {
+    mapped("::ffff:127.0.0.1");
+    mapped("::ffff:127.0.0.2");
+    mapped("::ffff:0.0.0.0");
+  }
+  if (strcmp(scene, "names") == 0) {
+    name_server(SOCK_STREAM, "TCP");
+    name_server(SOCK_DGRAM, "UDP");
+  }
   return 0;
 }

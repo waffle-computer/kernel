@@ -29,6 +29,8 @@ function start(): Runtime {
 }
 async function listen(runtime: Runtime, name = NAME): Promise<RuntimeLocalListener> {
   const network = await runtime.network()
+  // As in a real system. The service isn't root, and makes its socket there.
+  await runtime.filesystem.chmod(FOLDER, 0o777)
   const directory = await runtime.filesystem.directoryHandle(FOLDER)
   try {
     return await network.listenLocal({
@@ -161,6 +163,8 @@ test.failing(
     await listener.closeReadFileHandle(handle)
     expect(await codeOf(filesystem.readRects(request))).toBe("EBADF")
     expect(await codeOf(listener.retainReadFileHandle(sent))).toBe("EBADF")
+    const { read } = await listener.createPipe()
+    expect(await codeOf(listener.retainReadFileHandle(read))).not.toBe("ok")
     await listener.close()
   },
 )

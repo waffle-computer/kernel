@@ -262,11 +262,11 @@ test("of the addresses of this computer, those that a socket has itself come fir
   const right = [v6("::1"), v4("127.0.0.1"), v4("127.0.0.2"), v6("::ffff:127.0.0.2")]
   expect(found).toEqual(right)
 })
-test("the addresses that stand for every one of this computer lead here too, but not in the form for IPv6", async () => {
+test("the addresses that stand for every one of this computer lead here too, also in the form for IPv6", async () => {
   const { network } = await world(
     "::ffff:0.0.0.0 any.test\n2001:db8::1 any.test\n:: any.test\n0.0.0.0 any.test\n",
   )
-  const right = [v4("0.0.0.0"), v6("::"), v6("2001:db8::1"), v6("::ffff:0.0.0.0")]
+  const right = [v4("0.0.0.0"), v6("::"), v6("::ffff:0.0.0.0"), v6("2001:db8::1")]
   expect(await network.lookup("any.test")).toEqual(right)
 })
 

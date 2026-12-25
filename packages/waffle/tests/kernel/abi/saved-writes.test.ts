@@ -2,7 +2,7 @@
 import "../../../kernel/core-install.ts"
 import { expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import { narrow } from "../../../kernel/abi/gate.ts"
+import { wrapped } from "../../../kernel/abi/gate.ts"
 import { type BlockingImport, type Placement, Restart } from "../../../kernel/abi/placement.ts"
 import { Access, EINTR, FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { makeGuestImports } from "../../../kernel/calls/imports.ts"
@@ -29,7 +29,7 @@ class Scene {
     const { seat, guest, calls, files } = this.world
     const made = new Map<WebAssembly.ImportValue | undefined, BlockingImport>()
     const placement: Placement<Task> = {
-      plain: (_seat, call, signature) => narrow(signature, call),
+      plain: ({ broken }, call, signature) => wrapped(signature, call, broken),
       blocking: (_seat, spec) => {
         const placed = (): number => 0
         made.set(placed, spec)

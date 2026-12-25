@@ -107,9 +107,12 @@ export {
 export {
   DiskHold,
   DiskState,
+  END,
+  Durable,
   FIRST_VOLUME,
   FileState,
   Head,
+  InodeField,
   LOAD_NAMES,
   LOAD_ROOM,
   type Layout,
@@ -124,6 +127,7 @@ export {
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
+  SiteState,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,
@@ -165,6 +169,7 @@ export { type Around, type Beside, type CoreModules, RustCore } from "./core/cor
 export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
+export { Waiter } from "./core-ts/late/askings.ts"
 export { Proc } from "./core-ts/late/proc.ts"
 export { processors } from "./core-ts/late/processors.ts"
 export { type Question } from "./core-ts/late/questions.ts"

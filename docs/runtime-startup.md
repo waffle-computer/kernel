@@ -8,6 +8,8 @@
 
 ## What a start waits for
 
+`createRuntime()` starts the disk Worker, if files are saved, and the first Worker for programs at once. Their scripts load while the page loads the rest of the runtime. A start that has to wait for another page's workspace ends the Worker for programs, and starts one again when it goes on. If one of these scripts fails to load before the start speaks to its Worker, the start asks for it once more. If it fails later, the start rejects.
+
 A start gives up on what stays silent, and `ready()` then rejects. The limits don't count time in which the browser has stopped the page.
 
 - **The server.** If it sends nothing for 20 seconds, for none of the programs, the error is a `RuntimeFileError` with the `reason` `UNREACHABLE` and the `url` of a file that is missing. A large file on a slow line may take longer, as long as pieces of it come.
@@ -57,7 +59,7 @@ const runtime = createRuntime({
 })
 ```
 
-The runtime asks again once after a failed connection or a 5xx response, and reports only the final failure. A download may take 45 seconds in total, including that second request. A server that accepts the request and then stops sending counts as `UNREACHABLE` once they pass, and the `cause` is named `DownloadTimeout`. After a failure the runtime asks the server, not the browser's HTTP cache. Programs that fork during a download share it, and `onError` runs once for all of them, before their `fork` returns. After a file of copies, the runtime makes the copies itself with `wafflify.wasm`, so `fork` works and only takes longer. After `wafflify.wasm`, each `fork` fails with [`EIO`](host-abi.md#continuation-fork). The runtime keeps running, and the next `fork` downloads the file again, so a retry only has to run the program again. A download that no program waits for any more is dropped without a report. A program killed in the moment before the 45 seconds pass may not have been detached yet, and then the stalled download is still reported.
+The runtime asks again once after a failed connection or a 5xx response, and reports only the final failure. A file of copies that is no good gets a second try past the browser's cache, which can also ask twice. When a request fails, the runtime closes its connection, also when the server hasn't ended its answer. A download may take 45 seconds in total, including that second request. A server that accepts the request and then stops sending counts as `UNREACHABLE` once they pass, and the `cause` is named `DownloadTimeout`. After a failure the runtime asks the server, not the browser's HTTP cache. Programs that fork during a download share it, and `onError` runs once for all of them, before their `fork` returns. After a file of copies, the runtime makes the copies itself with `wafflify.wasm`, so `fork` works and only takes longer. After `wafflify.wasm`, each `fork` fails with [`EIO`](host-abi.md#continuation-fork). The runtime keeps running, and the next `fork` downloads the file again, so a retry only has to run the program again. A download that no program waits for any more is dropped without a report. A program killed in the moment before the 45 seconds pass may not have been detached yet, and then the stalled download is still reported.
 
 The 45 seconds are a timer of the page. When the page is too busy to run it, or the computer or the tab sleeps, the `fork` waits for longer. A program that waits can be killed at any time.
 

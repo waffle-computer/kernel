@@ -97,7 +97,7 @@ testReleased(
   async () => {
     const { host, run } = await start(split, { foresees: false })
     await run("(echo a); :")
-    const { companions } = host.programOf(0)
+    const { companions } = host.programs.of(0)
     const all = companions.concat(await WebAssembly.compile(split.copies[1]!))
     const reserve = host.forkReserve.bind(host)
     host.forkReserve = (p) => {
@@ -131,7 +131,7 @@ testReleased("a program that forks often gets all copies, and does not wait for 
   arrives.resolve()
   expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
   expect(asked).toEqual([0, 1])
-  expect(host.programOf(0).isWhole).toBe(true)
+  expect(host.programs.of(0).isWhole).toBe(true)
 })
 testReleased("a stack that nobody can read before the fork needs all copies", async () => {
   // Bun shows no numbers of functions, so this kernel cannot know which ones are there.
@@ -154,22 +154,22 @@ testReleased("copies made in the page are all that a program needs", async () =>
     })
     expect((await run("(echo a); x=$(echo b); echo got $x")).out).toBe("a\ngot b\n")
     expect(asked).toEqual([0, 1].slice(0, missing + 1))
-    expect(host.programOf(0).isWhole).toBe(true)
+    expect(host.programs.of(0).isWhole).toBe(true)
     expect(host.kernel.audit()).toEqual([])
   }
 })
 testReleased("a Worker with the first file takes all copies from one that made them", async () => {
   const { host, asked, run } = await start(split, { foresees: false })
   await run("(echo a); :")
-  const { module, first, again, shared, long, tables, fork } = host.programOf(0)
+  const { module, first, again, shared, long, tables, fork } = host.programs.of(0)
   const all = await WebAssembly.compile(await allCopies())
   const known = { id: 0, module: module!, first, again, shared, long, tables }
   host.learn({ ...known, fork: { ...fork!, files: 1 }, companions: [all] })
-  expect(host.programOf(0).companions).toHaveLength(2)
-  expect(host.programOf(0).isWhole).toBe(true)
+  expect(host.programs.of(0).companions).toHaveLength(2)
+  expect(host.programs.of(0).isWhole).toBe(true)
   // One that is behind has nothing for this Worker any more.
   host.learn({ ...known, fork, companions: [all, all] })
-  expect(host.programOf(0).companions).toHaveLength(2)
+  expect(host.programs.of(0).companions).toHaveLength(2)
   expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
   expect(asked).toEqual([0])
   expect(host.kernel.audit()).toEqual([])

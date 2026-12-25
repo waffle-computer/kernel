@@ -1,6 +1,15 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { Head, HOME, Kernel, kernelLayout, newMemory, ROOT_INO, SharedStore } from "../core.ts"
+import {
+  Head,
+  HOME,
+  Kernel,
+  kernelLayout,
+  newMemory,
+  PAGE,
+  ROOT_INO,
+  SharedStore,
+} from "../core.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
@@ -33,6 +42,8 @@ const QUIET_MS = 20
 /** Longer than a system waits for a lock that nobody gives back. */
 const PATIENT_MS = 15_000
 const STUCK = 99
+/** Of the files. One that has them all needs a disk Worker. */
+const PAGES = 512
 const ENDED = "the disk Worker has ended"
 
 /** A start that waits for its first program Worker, which says nothing. */
@@ -88,6 +99,39 @@ test(
   },
   PATIENT_MS,
 )
+
+/** A page without a volume that needs its disk Worker, which has not answered yet. */
+async function needingWorker(options: SystemOptions = {}): Promise<System> {
+  const booting = System.boot({ locks: new PlayedLocks(), pages: PAGES, ...options })
+  while (workers.length === 0) await Bun.sleep(1)
+  workers[0]!.onmessage!({ data: { ready: true } })
+  const system = await booting
+  system.files.putNow("/large", new Uint8Array((PAGES / 2) * PAGE))
+  while (workers.length === 1) await Bun.sleep(1)
+  return system
+}
+test("a page without a volume that is given up while its disk Worker starts makes no other one", async () => {
+  const system = await needingWorker()
+  const stopped = system.stop()
+  await Bun.sleep(QUIET_MS)
+  // It says so because the lock of the page is free.
+  workers[1]!.onmessage!({ data: { otherLocks: true } })
+  await stopped
+  await Bun.sleep(QUIET_MS)
+  expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
+})
+test("a page without a volume loses nothing when the script of its disk Worker doesn't load, and asks for it again", async () => {
+  const told: unknown[] = []
+  const system = await needingWorker({ onError: (error) => told.push(error) })
+  workers[1]!.onerror!({ message: "" })
+  await until(() => workers.length === 3)
+  expect(workers.map(({ isEnded }) => isEnded)).toEqual([false, true, false])
+  expect(told.map(String).join()).toContain("disk Worker")
+  expect(system.files.isLost).toBe(false)
+  system.files.putNow("/small", new Uint8Array(1))
+  await system.stop()
+  expect(told).toHaveLength(1)
+})
 
 const DASH = { id: "dash", path: "/usr/bin/dash", aliases: [] }
 const DASH_BYTES = 5000

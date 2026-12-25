@@ -9,9 +9,11 @@ import {
   type WriteOrder,
   writeOrder,
 } from "./files/options.ts"
+import { contentPending, isPending } from "../own/late/elsewhere.ts"
+import type { Supplies } from "../own/supplies.ts"
+import { unlessAborted } from "../own/aborts.ts"
 import { FilesState } from "./files/state.ts"
 import { entryOf, resolvedOf, statOf, syncResults } from "./files/views.ts"
-import { notBuilt } from "./not-built.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
 import type { Page, Started } from "./page.ts"
 
@@ -64,7 +66,7 @@ export function filesOf(page: Page): FilesApi {
     signal?.throwIfAborted()
     const found = await all.store.contents.read(path, maxBytes)
     signal?.throwIfAborted()
-    return found && "source" in found ? fromImage(all, found) : found
+    return found && "source" in found ? fromElsewhere(all, page.supplies, found, signal) : found
   }
   const write = async (path: string, order: WriteOrder): Promise<void> => {
     const { contents, saving } = (await running()).store
@@ -95,8 +97,9 @@ export function filesOf(page: Page): FilesApi {
     },
     listFiles: async (path = "/") => (await running()).store.tree.paths(path),
     stat: async (path, { follow = true } = {}) => {
-      const found = await (await running()).store.tree.find(path, follow)
-      return found && statOf(found)
+      const { image, store } = await running()
+      const found = await store.tree.find(path, follow)
+      return found && statOf(found, isPending({ image, supplies: page.supplies }, found.stat))
     },
     lookup: async (path) => {
       const found = await (await running()).store.tree.lookup(path)
@@ -107,8 +110,12 @@ export function filesOf(page: Page): FilesApi {
       return found && resolvedOf(found)
     },
     sync: async () => {
-      const { saving } = (await running()).store
-      return syncResults(await saving.all())
+      const { store, tellWatchers } = await running()
+      try {
+        return syncResults(await store.saving.all())
+      } finally {
+        await tellWatchers()
+      }
     },
     get onStateChange() {
       return state.observer
@@ -122,9 +129,17 @@ export function filesOf(page: Page): FilesApi {
     vfs,
   }
 }
-/** The files of the system image are not in the store until somebody writes to them. */
-function fromImage({ image }: Started, { source }: Elsewhere): Uint8Array<ArrayBuffer> {
+const NEVER = new AbortController().signal
+/** The files of the system image are not in the store until somebody writes to them, and those of a package until somebody opens them. */
+async function fromElsewhere(
+  { files, image }: Started,
+  supplies: Supplies,
+  { source }: Elsewhere,
+  signal: AbortSignal = NEVER,
+): Promise<Uint8Array<ArrayBuffer>> {
   const index = image.find(source)
-  if (index === NONE) return notBuilt("filesystem.readFile of a file that comes later")()
-  return new Uint8Array(image.bytesOf(index))
+  if (index !== NONE) return new Uint8Array(image.bytesOf(index))
+  const bring = supplies.bringOf(source)
+  if (!bring) throw contentPending(files.isDurable)
+  return new Uint8Array(await unlessAborted(bring(source, signal), signal))
 }

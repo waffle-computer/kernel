@@ -1,27 +1,23 @@
 /** A long write takes the lock again and again. Whoever waits for the lock has it in between, however long they take to come. */
 import { afterEach, expect, spyOn, test } from "bun:test"
 import {
-  Files,
+  type Files,
   Head,
-  Kernel,
+  type Kernel,
   LOCK_WAITERS,
   OpenFlag,
-  PAGE_OWNER,
   PAGE_WAITS,
   ROOT_INO,
   SharedLock,
-  SharedStore,
-  kernelLayout,
-  newMemory,
 } from "../core.ts"
 import { watchesFor } from "../../../kernel/core-install.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
-import { NO_END } from "./api/start-later.ts"
 import { type Played, Side, STEPS } from "./lock-worker.ts"
+import { pageStore } from "./page-store.ts"
 
 const HANG_MS = 20_000
 const [PAGE, WRITER, SLEEPER] = [1, 2, 3] as const
@@ -53,21 +49,6 @@ test(
   },
   HANG_MS,
 )
-/** A store without a disk, what a page has of it, and a Worker. */
-function pageStore() {
-  const at = kernelLayout({ pages: 512, processes: 64 })
-  const memory = newMemory(at)
-  SharedStore.format(memory, at, false)
-  const page = new Kernel(memory, at, PAGE_OWNER)
-  const files = new PageFiles(memory, at, NO_END)
-  page.mutex.mayPark = false
-  page.handles = files
-  const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  const worker = new Kernel(memory, at, 0)
-  const theirs = new Files(memory, at, worker.worker + 1)
-  worker.handles = theirs
-  return { page, files, words, worker, theirs }
-}
 const errnoIn = (error: unknown): unknown => (isVfsErrnoError(error) ? error.errno : error)
 const pageWaits = (words: Int32Array): boolean =>
   (Atomics.load(words, Head.TURNS) & PAGE_WAITS) !== 0

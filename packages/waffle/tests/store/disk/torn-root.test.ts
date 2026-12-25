@@ -11,10 +11,12 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
+import { APART } from "../../../store/disk/flushes.ts"
 import { firstRoot, leadsToSame, R, readRoots, Root } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { Recorder } from "../recorder.ts"
 
 /**
  * An owner writes its first root records over the newest one. A disk without room may take a part of such a write only,
@@ -165,6 +167,61 @@ test.each(COMMITS)(
   },
 )
 
+/** The file without its older root record, and with only so many bytes of the one in the second place. */
+function cutRecord(from: MemoryFile, bytes: number): MemoryFile {
+  const file = new MemoryFile(from)
+  file.write(new Uint8Array(PAGE), { at: 0 })
+  file.write(from.bytesAt(PAGE, bytes), { at: PAGE })
+  file.write(new Uint8Array(PAGE - bytes), { at: PAGE + bytes })
+  return file
+}
+
+test("a new volume opens when its very first record was cut after any byte, and one with something in it stays as it is", () => {
+  const first = new MemoryFile()
+  volume(first).disk.save()
+  expect(readRoots(first).length).toBe(1)
+  const used = new MemoryFile(first)
+  const { store } = volume(used)
+  put(store, "/a", 1)
+  expect(store.sync()).toBe(0)
+  for (let bytes = 1; bytes < ROOT_BYTES; bytes++) {
+    const file = cutRecord(first, bytes)
+    const { store } = volume(file)
+    put(store, "/b", 2)
+    expect([bytes, store.sync(), valueOf(volume(file).store, "/b")]).toEqual([bytes, 0, 2])
+    const damaged = cutRecord(used, bytes)
+    const before = damaged.bytesAt(0, damaged.getSize())
+    expect(() => volume(damaged)).toThrow()
+    expect(damaged.bytesAt(0, damaged.getSize())).toEqual(before)
+  }
+})
+
+test("the second tab of a volume can tear the newest record without harm, also when the flush with the very first one is missing", () => {
+  const file = new Recorder()
+  const { store } = volume(file)
+  put(store, "/a", 1)
+  expect(store.sync()).toBe(0)
+  const commit = file.steps.length - 2
+  file.write = (from, options) => {
+    const old = file.bytesAt(options.at, from.length)
+    const isNew = options.at < PLACES && from.some((byte, i) => byte !== old[i])
+    const taken = isNew ? from.subarray(0, ROOT_BYTES / 2) : from
+    Recorder.prototype.write.call(file, taken, options)
+    if (isNew) throw new DOMException("no more room", "QuotaExceededError")
+    return from.length
+  }
+  const second = volume(file)
+  put(second.store, "/b", 2)
+  expect(second.store.sync()).toBe(-Errno.NOSPC)
+  for (let end = commit + 1; end < file.steps.length; end++) {
+    for (let missing = Math.max(0, end - APART); missing <= end; missing++) {
+      const left = volume(file.after((step) => step <= end && step !== missing))
+      if (missing !== commit)
+        expect([end, missing, valueOf(left.store, "/a")]).toEqual([end, missing, 1])
+    }
+  }
+})
+
 test("a record that was torn is written again in its own place, however many flushes have come since", () => {
   const file = new MemoryFile()
   file.truncate(PLACES)
@@ -213,9 +270,17 @@ test("a torn record that was there already when a volume was opened ends nobody,
     disk.save()
     expect(disk.isStillMine()).toBe(true)
   }
+  const changed: number[] = []
+  file.write = (from, options) => {
+    const old = file.bytesAt(options.at, from.length)
+    if (options.at < PLACES && from.some((byte, i) => byte !== old[i])) changed.push(options.at)
+    return MemoryFile.prototype.write.call(file, from, options)
+  }
   put(store, "/c", 3)
   expect(store.sync()).toBe(0)
-  expect(readRoots(file)[1]).toEqual(whole!)
+  // The whole one stays until the new one is old enough.
+  const place = (whole![R.GENERATION]! & 1) * PAGE
+  expect(changed).toEqual([PAGE - place, place])
   opensWith(file, [1, 2, 3])
 })
 

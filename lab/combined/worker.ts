@@ -7,6 +7,7 @@ import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { arm, disarm } from "./core/checked.ts"
 import type { Mishap } from "./core/mishap.ts"
+import { brokenCall } from "./broken-call.ts"
 import { type Ahead, firstLine } from "./first-line.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
@@ -61,6 +62,7 @@ Object.assign(ops, {
   firstLine: (line: string, ahead: Ahead) => firstLine(running().host, line, ahead),
   timeline: (command: string) => timeline(running().host, command),
   abuse: () => abuse(running().host),
+  brokenCall: () => brokenCall(running().host),
   interrupt: (argv: readonly string[], restMs: number) => interrupt(running().host, argv, restMs),
   neighbour: (guest: string, runs: number) => neighbour(running().host, guest, runs),
   grow: (mib: number) => grow(running().host, mib),

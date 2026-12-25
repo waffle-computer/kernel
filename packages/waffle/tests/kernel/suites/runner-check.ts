@@ -8,6 +8,7 @@ import type { Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 
 const LIMIT_MS = 20_000
+const AT_LAST_MS = 2000
 /** What a page says of the kernel's lock, whether a case runs or not. */
 const MISUSE = `page error: ${LOCK_MISUSED}: 1 gives the lock back, and 2 has it`
 /** More than what is shown of all that a page says. */
@@ -38,6 +39,17 @@ async function runnerCheck(run: TestRun): Promise<void> {
     wrong: { work: async () => "expected 1, got 2" },
     "known to fail": { work: async () => "as always", known: "nobody knows" },
     "fails no more": { work: async () => undefined, known: "it used to" },
+    // Without a limit from outside it takes its time, and is right.
+    "only slow by now": {
+      async work(time) {
+        const waitMs = time.atMost(AT_LAST_MS)
+        await Bun.sleep(waitMs)
+        if (waitMs === AT_LAST_MS) return undefined
+        time.cut()
+        return "not yet"
+      },
+      known: "it was slow",
+    },
     "ends its process": { work: async () => process.exit(3) },
     "goes on after that": { work: async () => undefined },
     "never ends": {

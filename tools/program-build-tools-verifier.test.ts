@@ -365,24 +365,31 @@ function profileModuleBytes(options: {
   readonly uncappedMemory?: boolean
   /** Further `runtime_proc` function imports, after `cwd`. */
   readonly runtimeImports?: readonly string[]
-  readonly getcwdImport?: boolean
+  /** Function imports of `runtime_fs`, after the others. */
+  readonly filesystemImports?: readonly string[]
+  readonly hasNames?: boolean
+  /** Imports of Preview 1, before the others. */
+  readonly previewImports?: readonly string[]
 }) {
   const {
     runtimeImports = [],
     exportStart = true,
     definedNames = ["_start"],
     uncappedMemory = false,
-    getcwdImport = false,
+    filesystemImports = [],
+    hasNames = true,
+    previewImports = [],
   } = options
-  const importEntries = runtimeImports
-    .map((name) => text("runtime_proc").concat(text(name), [0, 0]))
-    .concat(getcwdImport ? [text("runtime_fs").concat(text("getcwd"), [0, 1])] : [])
+  const importEntries = previewImports
+    .map((name) => text("wasi_snapshot_preview1").concat(text(name), [0, 0]))
+    .concat(runtimeImports.map((name) => text("runtime_proc").concat(text(name), [0, 0])))
+    .concat(filesystemImports.map((name) => text("runtime_fs").concat(text(name), [0, 0])))
   const imports = integer(importEntries.length).concat(importEntries.flat())
   const base = importEntries.length
-  const nameEntries = definedNames.flatMap((name, index) =>
-    integer(base + index).concat(text(name)),
-  )
-  const names = integer(definedNames.length).concat(nameEntries)
+  const nameEntries = previewImports
+    .map((name, index) => integer(index).concat(text(`__wasi_${name}`)))
+    .concat(definedNames.map((name, index) => integer(base + index).concat(text(name))))
+  const names = integer(nameEntries.length).concat(nameEntries.flat())
   const exportsSection = exportStart
     ? section(7, [1].concat(text("_start"), [0], integer(base)))
     : []
@@ -390,37 +397,98 @@ function profileModuleBytes(options: {
   const memorySection = uncappedMemory
     ? section(5, [1, 0, 2])
     : section(5, [1, 1, 1].concat(integer(4096)))
-  const types = getcwdImport
-    ? [2, 0x60, 0, 0, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f]
-    : [1, 0x60, 0, 0]
   return new Uint8Array(
     [0, 97, 115, 109, 1, 0, 0, 0].concat(
-      section(1, types),
+      section(1, [1, 0x60, 0, 0]),
       section(2, imports),
       section(3, integer(definedNames.length).concat(definedNames.map(() => 0))),
       memorySection,
       exportsSection,
       section(10, integer(definedNames.length).concat(definedNames.flatMap(() => emptyBody))),
-      definedNames.length > 0 ? section(0, text("name").concat(section(1, names))) : [],
+      hasNames && definedNames.length > 0 ? section(0, text("name").concat(section(1, names))) : [],
     ),
   )
 }
 
-test("shared profile requires runtime_fs.getcwd whenever libc path resolvers are retained", () => {
-  fixture((path, sdk) => {
+const RESOLVER_OF_PROCESS = "00000001 <__wasilibc_resolve_paths>:\n  local.get 0\n  end\n"
+const RESOLVER_OF_LIBC = "00000001 <__wasilibc_resolve_paths>:\n  call 0\n  call 1\n  end\n"
+const SCANNER_IMPORTS = ["fd_prestat_get", "fd_fdstat_get"]
+
+test("a shared program needs the kernel's working directory when libc resolves its paths", () => {
+  fixture((path, sdk, setDisassembly) => {
+    setDisassembly(RESOLVER_OF_LIBC)
     for (const symbol of ["__wasilibc_resolve_paths", "__wasilibc_absolutize"]) {
-      writeFileSync(path, profileModuleBytes({ definedNames: ["_start", symbol] }))
+      const definedNames = ["_start", symbol, "__wasilibc_populate_preopens"]
+      const guest = { definedNames, previewImports: SCANNER_IMPORTS }
+      writeFileSync(path, profileModuleBytes(guest))
       assert.throws(
         () => verifyWasiGuest(path, { sdk, profile: "shared" }),
         /missing required import runtime_fs\.getcwd/,
       )
-      writeFileSync(
-        path,
-        profileModuleBytes({ definedNames: ["_start", symbol], getcwdImport: true }),
-      )
+      writeFileSync(path, profileModuleBytes({ ...guest, filesystemImports: ["getcwd"] }))
       verifyWasiGuest(path, { sdk, profile: "shared" })
     }
-    writeFileSync(path, profileModuleBytes({ definedNames: ["_start", "__main_void"] }))
+  })
+})
+
+test("a shared program needs the kernel's chdir and fchdir", () => {
+  fixture((path, sdk) => {
+    for (const name of ["chdir", "fchdir"]) {
+      const definedNames = ["_start", name]
+      writeFileSync(path, profileModuleBytes({ definedNames }))
+      assert.throws(
+        () => verifyWasiGuest(path, { sdk, profile: "shared" }),
+        new RegExp(`missing required import runtime_fs\\.${name}$`, "m"),
+      )
+      writeFileSync(path, profileModuleBytes({ definedNames, filesystemImports: [name] }))
+      verifyWasiGuest(path, { sdk, profile: "shared" })
+    }
+  })
+})
+
+test("a shared program that leaves its paths to the kernel needs no list of preopens", () => {
+  fixture((path, sdk, setDisassembly) => {
+    setDisassembly(RESOLVER_OF_PROCESS)
+    const definedNames = ["_start", "__wasilibc_resolve_paths"]
+    writeFileSync(path, profileModuleBytes({ definedNames, previewImports: ["path_open"] }))
+    verifyWasiGuest(path, { sdk, profile: "shared" })
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk }),
+      /filesystem imports remain but libc scanner is missing/,
+    )
+  })
+})
+
+test("a shared program can look up a preopen and leave its paths to the kernel", () => {
+  fixture((path, sdk) => {
+    // The list calls both probes, and the resolver calls nothing.
+    const script = `#!/bin/bash
+case $1 in
+  *=__wasilibc_resolve_paths) printf '%s' '${RESOLVER_OF_PROCESS}' ;;
+  *) printf '  call 0\\n  call 1\\n' ;;
+esac
+`
+    writeFileSync(resolve(sdk, "bin/llvm-objdump"), script, { mode: 0o755 })
+    const definedNames = [
+      "_start",
+      "__wasilibc_resolve_paths",
+      "__wasilibc_find_abspath",
+      "__wasilibc_populate_preopens",
+    ]
+    writeFileSync(path, profileModuleBytes({ definedNames, previewImports: SCANNER_IMPORTS }))
+    verifyWasiGuest(path, { sdk, profile: "shared" })
+  })
+})
+
+test("a shared program without names must not import path calls", () => {
+  fixture((path, sdk) => {
+    const guest = { definedNames: ["_start"], previewImports: ["path_open"] }
+    writeFileSync(path, profileModuleBytes({ ...guest, hasNames: false }))
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk, profile: "shared" }),
+      /filesystem imports remain but libc scanner is missing/,
+    )
+    writeFileSync(path, profileModuleBytes(guest))
     verifyWasiGuest(path, { sdk, profile: "shared" })
   })
 })

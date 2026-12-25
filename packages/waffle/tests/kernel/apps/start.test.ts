@@ -3,6 +3,7 @@ import { afterAll, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import type { StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
+import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import {
   HEADER_BYTES,
   I32,
@@ -63,7 +64,7 @@ function lacking(): Uint8Array {
   return new Uint8Array(whole.slice(0, afterTypes).concat(section, whole.slice(afterTypes)))
 }
 const EXEC: Import = { module: "runtime_proc", name: "exec", params: [I32, I32], results: [I32] }
-/** Goes on as `/work/lacking`: a record with the addresses of its path, its arguments and its environment. */
+/** Tries to go on as `/work/lacking`, and ends when that fails: a record with the addresses of its path, its arguments and its environment. */
 const GOES_ON = build({
   imports: [EXEC],
   functions: [{ code: constant(0).concat(constant(12), call(0), DROP), export: "_start" }],
@@ -80,7 +81,7 @@ const folder = await mkdtemp(`${SCRATCH}/kernel-apps-`)
 afterAll(() => rm(folder, { recursive: true }))
 await Bun.write(`${folder}/count.wasm`, COUNT)
 
-async function open(options: Partial<HostOptions> = {}): Promise<Page> {
+async function open(options: Parameters<typeof bootWith>[3] = {}): Promise<Page> {
   const host = await bootWith(
     [{ id: "count", path: "/usr/bin/count", aliases: [] }],
     (id) => `${folder}/${id}.wasm`,
@@ -169,6 +170,29 @@ test.each<Failing>([
   HANG_MS,
 )
 
+/** Its first start breaks off in the middle. */
+class BreaksOnce extends SuspendHost {
+  private isBroken = false
+  override exec(...given: Parameters<SuspendHost["exec"]>): number {
+    if (this.isBroken) return super.exec(...given)
+    this.isBroken = true
+    throw new TypeError("no network")
+  }
+}
+test(
+  "a start that breaks off says why, and the Worker goes on",
+  async () => {
+    const { start, ended, kernel } = await open({ Host: BreaksOnce })
+    const pid = start("/work/seven")
+    const [over, status] = await ended()
+    expect([over, startErrnoOf(status)]).toEqual([pid, Errno.IO])
+    expect(appCount(kernel, pid)).toBe(0)
+    expect(kernel.audit()).toEqual([])
+    const next = start("/work/seven")
+    expect(await ended()).toEqual([next, exited(7)])
+  },
+  HANG_MS,
+)
 test(
   "a kill while its program is compiled counts, and not why it could not begin",
   async () => {
@@ -184,13 +208,11 @@ test(
   HANG_MS,
 )
 test(
-  "what fails after the first program has begun is no failed start",
+  "an `exec` that fails is no failed start of the program that has made it",
   async () => {
     const { start, ended, kernel } = await open()
     const pid = start("/work/goes-on")
-    const [over, status] = await ended()
-    expect([over, startErrnoOf(status)]).toEqual([pid, 0])
-    expect(status).not.toBe(exited(0))
+    expect(await ended()).toEqual([pid, exited(0)])
     expect(kernel.audit()).toEqual([])
   },
   HANG_MS,

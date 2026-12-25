@@ -84,7 +84,7 @@ export const diskSuite = diskSuiteWith("disk")
 /** The same with every step of a new root record in the next commit. Few seeds live long enough for more than the first one otherwise. */
 export const promptSuite = diskSuiteWith("disk-prompt", {
   name: "steps-at-once",
-  file: diskFile("root.ts"),
+  file: diskFile("flushes.ts"),
   find: "export const APART = 4\n",
   replace: "export const APART = 1\n",
 })

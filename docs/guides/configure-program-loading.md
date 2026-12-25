@@ -18,9 +18,22 @@ await runtime.programs.ready;
 await runtime.programs.preload("rg");
 ```
 
-`createRuntime` returns synchronously. `programs.ready` waits for the configured markers, registrations, payload preparation, and preload compilation. Await it before enabling commands that require those preloads. A rejected preload leaves its program registered with an error state. Retry with `preload`. The original startup promise keeps its original result. The process service waits for initial metadata registration, not for unrelated preloads.
+`createRuntime` returns synchronously. `programs.ready` waits for the configured markers, registrations, payload preparation, and preload compilation. Await it before enabling commands that require those preloads. A rejected preload leaves its program registered with an error state. Retry with `preload`. The error's `code` is `ENOEXEC` for bytes that are no program and `ENOENT` for a script whose interpreter is missing, and its `name` is `AbortError` when the program was removed meanwhile. The original startup promise keeps its original result. The process service waits for initial metadata registration, not for unrelated preloads.
 
 `onDemand` writes markers and registers executable metadata. Lookup, including aliases and missing names, does not fetch or compile programs. The first execution prepares and compiles its program. Both paths check a prepared receipt when supplied. Unprepared bytes go through the interrupt rewriter. Preloading does not launch a process or instantiate a guest.
+
+A program registered with `registerProgram` is loaded when somebody first runs it. Set `preload: true`
+to load and compile it before that:
+
+```ts
+runtime.registerProgram("/usr/bin/tool", { source: () => fetchTool(), prepared: receipt, preload: true });
+```
+
+`registerProgram` doesn't wait for that, and neither does any command. The download begins when the system
+has started. If the page has started a command by then, it begins once the first output of that command is on
+the screen, or after two seconds without one. An earlier download can hold that output back: 12 MB took
+0.1 s of it in WebKit. Whoever runs the program earlier doesn't wait for this. `onLoad` hears how it goes.
+If it fails, the first run loads the program again.
 
 To schedule work during idle time, call `preload` from your own idle callback and handle its promise. Waffle adds no implicit idle scheduler.
 
@@ -46,7 +59,7 @@ A family installs all of its programs. A pick installs only the named programs a
 
 `preload` accepts package definitions to add and load, or names and absolute paths already installed in the collection. A bare name is the canonical path's final component. An uninstalled name rejects without fetching. Concurrent preload and execution share the existing registration's module promise. A failed attempt can be retried.
 
-The default launcher uses Waffle's preview1 worker. Set `programs.launcher` when your embedder supplies its own launcher. No worker starts during preload.
+The default launcher uses Waffle's preview1 worker. Set `programs.launcher` when your embedder supplies its own launcher. Preloading starts no process.
 
 ## Bound URL downloads and cancel loading
 
@@ -120,7 +133,7 @@ import { gitWasi } from "@waffle-os/git-wasi";
 await runtime.programs.onDemand(gitWasi);
 ```
 
-For a script package, register its interpreter and create the executable file first. Lookup checks the registration without fetching the script or loading the interpreter. Preload and execution prepare the script and resolve the interpreter. A missing interpreter makes the script unavailable.
+For a script package, register its interpreter and create the executable file first. Lookup checks the registration without fetching the script or loading the interpreter. Preload and execution prepare the script and resolve the interpreter. A missing interpreter makes the script unavailable, and its preload fails.
 
 The lower-level `registerProgram` and `installPrograms` APIs remain available for caller-driven registration and installation. They do not implicitly install base. The collection does not own registrations created outside it. Live filesystem admission still governs all execution, including symlinks, user-written shebang scripts, deleted markers, and non-runnable files.
 

@@ -34,6 +34,7 @@ function imageOf(pages: number, stackPointer: number, top: number, real = PAGES)
     dispatch: undefined,
     progress: 0,
     deadline: NO_DEADLINE,
+    isLeft: false,
     request: undefined,
   }
   return {
@@ -43,6 +44,7 @@ function imageOf(pages: number, stackPointer: number, top: number, real = PAGES)
     memory,
     size: { value: pages },
     number: NONE,
+    makeOn: (make) => make(),
     start: () => undefined,
     main: () => undefined,
     lenders: [],

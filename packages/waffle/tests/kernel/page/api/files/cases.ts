@@ -5,6 +5,8 @@ import { type PageCase, Place, sleep } from "../case.ts"
 import { count, type Counting } from "./leftovers.ts"
 
 const KIB = 1024
+/** More than the shared pages have room for. */
+const LARGE = 40 << 20
 const SETTLE_LOOKS = 100
 const LOOK_MS = 20
 const encoder = new TextEncoder()
@@ -50,6 +52,21 @@ export async function settled(counting: Counting): Promise<Counting["left"]> {
 }
 
 export const filesCases: readonly PageCase[] = [
+  {
+    name: "without storage a sync is over at once, also when a Worker keeps large files",
+    right: [["volatile"], ["volatile"], "ready"],
+    async got({ runtime }) {
+      await runtime.dispose()
+      return inOwn({}, async ({ runtime: { filesystem } }) => {
+        const kinds = async (): Promise<unknown> =>
+          Array.from(new Set((await filesystem.sync()).map(({ kind }) => kind)))
+        await filesystem.writeFile("/tmp/small", "x")
+        const before = await kinds()
+        await filesystem.writeFile("/tmp/large", new Uint8Array(LARGE))
+        return [before, await kinds(), filesystem.state.status]
+      })
+    },
+  },
   {
     // Nobody but its owner can use this one.
     name: "programs and the page see each other's files",
@@ -154,17 +171,18 @@ export const filesCases: readonly PageCase[] = [
       await runtime.dispose()
       const counting = count()
       try {
-        const own = new Place(saved())
-        const { filesystem } = own.runtime
-        await filesystem.ready()
-        const before = own.counts().files
-        const running = Array.from({ length: 8 }, (_, at) =>
-          filesystem.writeFile(`/work/${at}`, new Uint8Array(700 * KIB)),
-        )
-        filesystem.sync().catch(() => {})
-        await own.runtime.dispose()
-        await Promise.all(running)
-        return { ...(await settled(counting)), files: Math.max(0, own.counts().files - before) }
+        return await inOwn(saved(), async (own) => {
+          const { filesystem } = own.runtime
+          await filesystem.ready()
+          const before = own.counts().files
+          const running = Array.from({ length: 8 }, (_, at) =>
+            filesystem.writeFile(`/work/${at}`, new Uint8Array(700 * KIB)),
+          )
+          filesystem.sync().catch(() => {})
+          await own.runtime.dispose()
+          await Promise.all(running)
+          return { ...(await settled(counting)), files: Math.max(0, own.counts().files - before) }
+        })
       } finally {
         counting.stop()
       }

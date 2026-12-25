@@ -12,6 +12,7 @@ import {
   type GuestMemory,
   KERNEL_RELEASE,
   pickTime,
+  saysTimes,
   SetTime,
   writeByteString,
   writeU64,
@@ -91,6 +92,7 @@ export function moreImports(
     mtime: bigint,
     which: number,
   ): number {
+    if (!saysTimes(which)) return EINVAL
     const path = guest.path(ptr, len)
     if (path === undefined) return EFAULT
     const accessed = pickTime(which, SetTime.ATIME, SetTime.ATIME_NOW, atime)

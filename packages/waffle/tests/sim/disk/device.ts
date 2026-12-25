@@ -14,6 +14,8 @@ export interface CallPoint {
   readonly flush?: number
   readonly nth: number
   readonly mounting: boolean
+  /** Count from the first write for a commit on. What a new owner does before that depends on how old the volume is. */
+  readonly inCommits?: boolean
 }
 /** The call of any kind that comes after so many others, counted from the begin of the turn, with its mount. */
 interface Step {
@@ -30,6 +32,8 @@ interface Moment extends Step, RootWrite {
   readonly mounting: boolean
   readonly call: IoCall
   readonly nth: number
+  /** The same, counted from the first write for a commit on, or -1 before that. */
+  readonly nthInCommits: number
   readonly flush: number
   /** Calls since that flush, and since the turn began. */
   readonly since: number
@@ -45,6 +49,7 @@ function isAt(point: IoPoint | null, moment: Moment): boolean {
   if ("root" in point) return point.root === moment.root
   const { call, nth, flush, since, mounting } = moment
   if (point.mounting !== mounting) return false
+  if (point.inCommits) return point.call === call && point.nth === moment.nthInCommits
   if (point.flush === undefined) return point.call === call && point.nth === nth
   return call !== IoCall.READ && point.flush === flush && point.nth === since
 }
@@ -235,7 +240,13 @@ export class Device {
   steps = 0
   /** Writes of a root record since then. */
   private roots = 0
+  /** The last record that this tab wanted in each of the two places, and where only a part of one has arrived. */
+  private readonly wantedRoots = new Map<number, string>()
+  private readonly tornRoots = new Set<number>()
   private counts = new Map<IoCall, number>()
+  /** The same since the first write for a commit. */
+  private inCommits = new Map<IoCall, number>()
+  private hasCommitted = false
   private total = 0
   private flushes = 0
   private sinceFlush = 0
@@ -279,6 +290,8 @@ export class Device {
   }
   private countAnew(): void {
     this.counts = new Map()
+    this.inCommits = new Map()
+    this.hasCommitted = false
     this.hitAt = new Map()
     this.total = 0
     this.flushes = 0
@@ -390,7 +403,7 @@ export class Device {
   }
 
   private write(from: Uint8Array, at: number): number {
-    if (isRoot({ at, length: from.length })) this.medium.wantRoot(from)
+    if (isRoot({ at, length: from.length })) this.wantRoot(from, at)
     this.report.during()
     const fault = this.fateOf(IoCall.WRITE, { at, length: from.length }, () => {
       const got = from.subarray(0, this.plan.sectors * SECTOR)
@@ -412,10 +425,26 @@ export class Device {
     return length
   }
 
+  private wantRoot(record: Uint8Array, at: number): void {
+    this.medium.wantRoot(record)
+    this.wantedRoots.set(Math.floor(at / BLOCK), record.join(" "))
+  }
   private put(bytes: Uint8Array, at: number): void {
     const before = this.rootAt(at)
     this.medium.write(bytes, at)
-    if (this.rootAt(at) !== before) this.report.changedRoot()
+    const now = this.rootAt(at)
+    if (now === before) return
+    this.report.changedRoot()
+    const block = Math.floor(at / BLOCK)
+    if (now === this.wantedRoots.get(block)) this.tornRoots.delete(block)
+    else this.tornRoots.add(block)
+  }
+  /**
+   * A write of this tab has changed a root record, and not all of it has arrived. What is there now can still be a whole one:
+   * on a piece of a newer record, a piece can make the old one again.
+   */
+  get hasTornRoot(): boolean {
+    return this.tornRoots.size > 0
   }
   /** The record in the place that a write at `at` goes to, or nothing when it goes elsewhere. */
   private rootAt(at: number): string {
@@ -504,11 +533,14 @@ export class Device {
   }
 
   /** Whether a fault hits this call too. It counts calls as its point does. */
-  private lasts(fault: Fault, { call, nth, total, step, root }: Moment): boolean {
+  private lasts(fault: Fault, moment: Moment): boolean {
+    const { call, nth, total, step, root } = moment
     const first = this.hitAt.get(fault)
     if (!first) return false
     if ("step" in fault.point) return step < first.step + fault.times
     if ("root" in fault.point) return root !== NO_ROOT && root < first.root + fault.times
+    if (fault.point.inCommits)
+      return call === first.call && moment.nthInCommits < first.nthInCommits + fault.times
     if (fault.point.flush === undefined) return call === first.call && nth < first.nth + fault.times
     return call !== IoCall.READ && total < first.total + fault.times
   }
@@ -518,7 +550,12 @@ export class Device {
     this.counts.set(call, nth + 1)
     const { flushes: flush, sinceFlush: since, total, isMounting: mounting } = this
     const root = isRootWrite ? this.roots++ : NO_ROOT
-    const moment = { call, nth, flush, since, total, mounting, root, step: this.steps++ }
+    // The first flush proves the last commit. After that, all but root records is for a new one.
+    this.hasCommitted ||= call === IoCall.WRITE && !isRootWrite && flush > 0
+    const nthInCommits = this.hasCommitted ? (this.inCommits.get(call) ?? 0) : -1
+    this.inCommits.set(call, nthInCommits + 1)
+    const step = this.steps++
+    const moment = { call, nth, nthInCommits, flush, since, total, mounting, root, step }
     if (call === IoCall.READ) return moment
     this.sinceFlush += 1
     this.total += 1

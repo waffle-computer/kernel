@@ -1,6 +1,6 @@
 /** Results as programs expect them. The kernel's core uses these too. */
-import { BLOCK, type Stat } from "./calls.ts"
-import { type LentView, writeTimes, writeU64 } from "./wire.ts"
+import { BLOCK, type Calls, type FdStat, type Stat } from "./calls.ts"
+import { type Access, EBADF, type LentView, writeTimes, writeU64 } from "./wire.ts"
 
 /** After so many bytes a call asks whether the turn is over. */
 export const MOST_AT_ONCE = 1 << 20
@@ -9,6 +9,24 @@ export const MOST_AT_ONCE = 1 << 20
 export function resultOf(result: number): number {
   if (result >= 0) return 0
   return result === BLOCK ? BLOCK : -result
+}
+
+/** Whether the first `count` pieces have no bytes at all. */
+export function areEmpty(pieces: Uint32Array, count: number): boolean {
+  for (let i = 0; i < count; i++) if (pieces[i * 2 + 1] !== 0) return false
+  return true
+}
+/** Why the program may not read `fd`, or not write to it, or 0. `stat` says afterwards what it is. */
+export function accessErrno<P>(
+  calls: Calls<P>,
+  proc: P,
+  fd: number,
+  access: Access,
+  stat: FdStat,
+): number {
+  // The kernel takes the negative number of the current folder for a descriptor.
+  if (fd < 0 || calls.fdstat(proc, fd, stat) < 0) return EBADF
+  return (stat.access & access) === 0 ? EBADF : 0
 }
 
 enum StatExt {

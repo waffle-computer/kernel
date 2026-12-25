@@ -5,7 +5,8 @@ import {
   type SharedStore,
   type StoreSizes,
 } from "../../../kernel/core.ts"
-import { APART, R, readRoot } from "../../../../store/disk/root.ts"
+import { APART } from "../../../../store/disk/flushes.ts"
+import { R, readRoot } from "../../../../store/disk/root.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { isContents, Recorder, type Write } from "../../../store/recorder.ts"
@@ -61,11 +62,14 @@ export function rowsOf<T>(answers: readonly T[], length: number): readonly (read
   return rowsOf(answers, length - 1).flatMap((row) => answers.map((one) => row.concat(one)))
 }
 
-/** `/old` is 1 and was saved long ago. `/new` has been saved again and again since. */
+/**
+ * `/old` is 1 and was saved long ago. `/new` has been saved again and again since. That was by the second owner of the volume:
+ * only from then on have both root records been there for long, and the next owner waits no longer than any other.
+ */
 export function settled(): { readonly file: Recorder; readonly store: SharedStore } {
   const file = new Recorder()
+  save(storeOn(file), "/old", 1)
   const store = storeOn(file)
-  save(store, "/old", 1)
   for (let i = 0; i < SETTLED; i++) save(store, "/new", 10 + i)
   return { file, store }
 }

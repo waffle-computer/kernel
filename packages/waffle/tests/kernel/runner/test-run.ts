@@ -1,18 +1,24 @@
 /** What a suite gets: the plan, a browser when it wants one, and somebody to tell the results. */
 import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import type { BrowserRunnerLifecycle } from "../../../testing/browser-runner-lifecycle.ts"
+import { CaseTime } from "./case-time.ts"
 import { namesMisuse, type Plan, type Row, RowKind } from "./plan.ts"
 
-/** How long somebody may look for what hangs. */
-const LOOK_MS = 3000
+/** So long whatever hangs is asked how it is. */
+const ASK_MS = 2000
+/** How long somebody may look for what hangs. A debugger has half a minute. */
+const LOOK_MS = 45_000
 /** So much of what the page said during a case is shown with what was wrong. */
 const SAID_LINES = 20
 /** So much of what the browser's processes wrote is shown with a page that has crashed. Chromium's stack takes about thirty lines. */
 const LAST_WORDS = 40
 /** Playwright marks what comes from their standard error so. */
 const FROM_STDERR = "[err]"
-/** Answers what is wrong, or nothing. */
-export type Work = () => Promise<string | undefined | void>
+/** What is said by something that may hang, or why it can't say it. Nothing when it gives no answer. */
+export const answerOf = <T>(asked: Promise<T>): Promise<T | string | undefined> =>
+  Promise.race([asked.catch(String), Bun.sleep(ASK_MS).then(() => undefined)])
+/** Answers what is wrong, or nothing. One that has steps asks `time` how long each may take. */
+export type Work = (time: CaseTime) => Promise<string | undefined | void>
 interface Ended {
   readonly problem: string | undefined
   readonly isLate?: boolean
@@ -55,8 +61,9 @@ export class TestRun {
     this.said = []
     this.crashes = []
     this.place = `in "${name}"`
+    const time = new CaseTime(known === undefined ? undefined : this.plan.knownLimitMs)
     const started = performance.now()
-    const ended = this.limited(work, limitMs, describe)
+    const ended = this.limited(() => work(time), limitMs, describe)
     const { problem: answer, isLate = false } = await ended.catch(
       (error: unknown) =>
         ({
@@ -75,15 +82,16 @@ export class TestRun {
       ms,
       ...(problem && { problem: why ? problem : this.withSaid(problem) }),
       ...(why && { known: why }),
+      ...(why && problem && time.isCut && { isCut: true }),
     })
     this.place = `after "${name}"`
     if (isLate) await recover?.()
     return !problem
   }
   private async limited(
-    work: Work,
+    work: () => ReturnType<Work>,
     limitMs: number | undefined,
-    describe?: () => Promise<string>,
+    describe?: () => Promise<string | undefined>,
   ): Promise<Ended> {
     const working = work().then((problem) => ({ problem }) as Ended)
     if (limitMs === undefined) return working
@@ -142,7 +150,7 @@ export interface TestOptions {
   /** Why this kernel is known to fail it. */
   readonly known?: string | undefined
   /** Says where everything is when the time is over. */
-  readonly describe?: () => Promise<string>
+  readonly describe?: () => Promise<string | undefined>
   /** Then puts things right for the next case. */
   readonly recover?: () => Promise<unknown>
 }

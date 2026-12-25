@@ -1,6 +1,16 @@
 /** A browser for one tab, in which a test says when each thing happens. */
 import { setFileState } from "../../../store/disk/disk-hold.ts"
-import { END, FileState, Head } from "../core.ts"
+import type { StoreWords } from "../../../store/disk/unsaved.ts"
+import {
+  END,
+  FileState,
+  Head,
+  InodeField,
+  layoutOf,
+  ROOT_INO,
+  SharedStore,
+  type StoreSizes,
+} from "../core.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-worker.ts"
 import type { SystemOptions } from "../../../kernel/page/system.ts"
 import { DiskNews, type FromDisk, type ToDisk } from "../../../kernel/tabs/news.ts"
@@ -8,8 +18,8 @@ import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"
 import { Tab, type TabBrowser, type TabOptions, type TabSystem } from "../../../kernel/tabs/tab.ts"
 
 const RECORD: VolumeRecord = { file: "volume-1" }
-/** Of the store, only its first words are looked at here. */
-const WORDS = Head.LOADS
+/** Of the store, only its first words and what was changed last are looked at here. */
+const SIZES: StoreSizes = { inodes: 8, dentries: 8, handles: 8, pages: 8 }
 /** The played system looks at none of it. */
 const SETUP = {} as DiskSetup
 
@@ -48,23 +58,25 @@ export class PlayedDisk {
 }
 
 /** Nothing in it has changed. */
-function emptyStore(): Int32Array {
-  const w = new Int32Array(new SharedArrayBuffer(WORDS * Int32Array.BYTES_PER_ELEMENT))
-  for (const list of [Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES]) w[list] = END
-  return w
+function emptyStore(): StoreWords {
+  const at = layoutOf(SIZES)
+  const memory = new SharedArrayBuffer(at.bytes)
+  SharedStore.format(memory, at, true)
+  return { w: new Int32Array(memory), at }
 }
 
 export class PlayedSystem implements TabSystem {
   isCutShort = false
   isStopped = false
-  readonly files: { readonly w: Int32Array }
   private readonly end = Promise.withResolvers<void>()
   constructor(
     endsAtOnce: boolean,
-    readonly w = emptyStore(),
+    readonly files = emptyStore(),
   ) {
-    this.files = { w }
     if (endsAtOnce) this.end.resolve()
+  }
+  get w(): Int32Array {
+    return this.files.w
   }
   async call<T>(_: string, args: readonly unknown[]): Promise<T> {
     return args as T
@@ -79,7 +91,9 @@ export class PlayedSystem implements TabSystem {
   }
   /** A program changes something that is not saved yet. */
   writes(): void {
-    this.w[Head.DIRTY_PAGES] = 1
+    const { w, at } = this.files
+    w[at.inode + ROOT_INO * InodeField.WORDS + InodeField.DIRTY] = END
+    w[Head.DIRTY_INODES] = ROOT_INO
   }
   is(state: FileState): Promise<void> {
     setFileState(this.w, state)
@@ -98,8 +112,8 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
   startLimitMs: number | undefined
   /** Those that the starts were given. */
   readonly limits: SystemOptions["startLimit"][] = []
-  /** The words of a real store for the next system. */
-  store: Int32Array | undefined
+  /** A real store for the next system. */
+  store: StoreWords | undefined
   /** A start waits for this before it asks for its disk Worker, as a real one waits for the programs. */
   beforeMount: Promise<void> = Promise.resolve()
   /** And for this afterwards. */

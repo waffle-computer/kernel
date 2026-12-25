@@ -29,7 +29,6 @@ const NOTE: Parameters<typeof sectionOf>[0] = {
   shared: false,
   long: false,
   fork: undefined,
-  build: "",
 }
 const boastful = (): Uint8Array<ArrayBuffer> => {
   const [name, content] = sectionOf(NOTE)

@@ -1,0 +1,209 @@
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { type CampaignOptions, runCampaign } from "../campaign.ts"
+import { parseSeed } from "../random.ts"
+import { JobKind } from "../shard.ts"
+import { caseOf, withPlan } from "../threads/cases.ts"
+import { End } from "../threads/control.ts"
+import type { Case, Lab } from "../threads/lab.ts"
+import { openLab, ThreadRunner } from "../threads/runner.ts"
+import { Happened } from "../threads/subject.ts"
+import type { ThreadSuite } from "../threads/suite.ts"
+import { parseTrace } from "../trace.ts"
+import { runInWorker } from "../worker-process.ts"
+import type { GatePlan } from "./programs/gate.ts"
+import { forms, Place, Scene, type ScenePlan, TOUCHED } from "./programs/scenes.ts"
+import { gate } from "./suites/gate.ts"
+
+const MAIN = join(import.meta.dir, "suites", "main.ts")
+/** Finds no fault of the run itself: its process has to be stopped. */
+const STAND_STILL = "stand-still"
+const SEEDS = 300
+/** Only for a run that hangs. */
+const HANG_MS = 60_000
+const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
+
+const scenes: ThreadSuite<ScenePlan> = {
+  name: "scenes",
+  program: join(import.meta.dir, "programs", "scenes.ts"),
+  always: [],
+  sometimes: [],
+  mutants: [],
+  changes: [],
+  actors: 2,
+  length: 100,
+  limit: 100_000,
+  holdups: { seeds: 0, actors: 0, odds: [0], oddsAtRisk: [0], ms: [1] },
+  plan: () => ({ scene: Scene.EVENTS }),
+  actorsOf: () => 2,
+  smaller: () => [],
+}
+let lab: Lab<ScenePlan>
+beforeAll(async () => {
+  lab = (await openLab(scenes)).lab
+})
+afterAll(async () => {
+  lab.close()
+  await rm(out, { recursive: true, force: true })
+})
+
+/** One scene with no pauses, so that only the order of the two actors is left to the seed. */
+function play(scene: Scene, seed = 1n, place?: Place) {
+  const one: Case<ScenePlan> = { ...caseOf(scenes, seed), plan: { scene, place }, pauses: [] }
+  const { end, message, notes: all, hash } = lab.run(one, true)
+  const said = all.filter(({ kind }) => kind >= 0)
+  const notes = said.map(({ kind, a }) => [kind, a] as const)
+  const missed = all.filter(({ kind }) => kind === Happened.MISSED)
+  return { end, message, missed, hash, notes, kinds: said.map(({ kind }) => kind) }
+}
+const seeds = Array.from({ length: 20 }, (_, seed) => BigInt(seed))
+
+const additions = ({ adds }: GatePlan): number => adds.reduce((sum, count) => sum + count, 0)
+
+function campaign(options: Partial<CampaignOptions> = {}) {
+  const all = Array.from({ length: SEEDS }, (_, seed) => BigInt(seed))
+  const defaults = { main: MAIN, suite: gate as ThreadSuite, seeds: all, jobs: 1, out }
+  return runCampaign({ ...defaults, requireCoverage: true, ...options })
+}
+
+test("fresh processes and any number of shares give the same runs", async () => {
+  const [once, shared, last] = await Promise.all([
+    campaign(),
+    campaign({ jobs: 3 }),
+    campaign({ seeds: [BigInt(SEEDS - 1)], requireCoverage: false }),
+  ])
+  expect(once.problems).toEqual([])
+  expect(shared.runs).toEqual(once.runs)
+  expect(shared.hash).toBe(once.hash)
+  expect(last.runs).toEqual(once.runs.slice(-1))
+})
+
+test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name }) => name))(
+  "the planted defect %s is found, made smaller and replayed",
+  async (mutant) => {
+    const report = await campaign({ mutant, jobs: 2 })
+    expect(report.problems).toEqual([])
+    const [failure] = report.failures
+    const text = await Bun.file(failure!.minimized).text()
+    const { input } = parseTrace(text).subject
+    const { plan, asides } = input as Case<GatePlan>
+    expect(asides).toBeUndefined()
+    const found = caseOf(gate, parseSeed(failure!.seed)).plan
+    const hasLess = additions(plan) < additions(found)
+    expect(hasLess || failure!.minimizedEvents < failure!.events).toBe(true)
+    const changed = join(out, `${mutant}-changed.jsonl`)
+    await Bun.write(changed, text.replace('"what":"', '"what":"NOT_'))
+    const [same, another] = await Promise.all(
+      [failure!.minimized, changed].map((path) =>
+        runInWorker(MAIN, { kind: JobKind.REPLAY, path }),
+      ),
+    )
+    expect(same!.problem).toBeUndefined()
+    expect(another!.problem).toMatch(/^ReplayDivergence: Line \d+ was/)
+  },
+  HANG_MS,
+)
+
+test("a thread that does not give its turn back fails the campaign, and the seed is named", async () => {
+  const report = await campaign({ mutant: STAND_STILL, stallMs: 1_500 })
+  expect(report.problems[0]).toMatch(/during seed 0x[\da-f]{16}, so the process was stopped/)
+  expect(report.failures).toEqual([])
+})
+
+test("the seed decides the order, the chances and the time", () => {
+  const hashes = seeds.map((seed) => play(Scene.TERMINATE, seed).hash)
+  expect(new Set(hashes).size).toBeGreaterThan(seeds.length / 2)
+  expect(seeds.map((seed) => play(Scene.TERMINATE, seed).hash)).toEqual(hashes)
+  const [chance] = play(Scene.CHANCE).notes
+  expect(play(Scene.CHANCE).notes).toEqual([chance!])
+  expect(play(Scene.CHANCE, 2n).notes).not.toEqual([chance!])
+})
+
+test("the setup has a clock that stands still, and no chances", () => {
+  const kinds = seeds.flatMap((seed) => play(Scene.SETUP, seed).kinds)
+  expect(kinds).toHaveLength(seeds.length)
+  expect(new Set(kinds).size).toBe(1)
+})
+
+test("a time limit passes on the clock of the run", () => {
+  const { end, notes } = play(Scene.TIME_LIMIT)
+  expect(end).toBe(End.FINISHED)
+  expect(notes).toEqual([[1, 1000]])
+})
+
+test("events of one actor come in the order of their time", () => {
+  for (const seed of seeds) expect(play(Scene.EVENTS, seed).kinds).toEqual([0, 1, 2, 5])
+})
+
+test("messages of one sender keep their order", () => {
+  for (const seed of seeds)
+    expect(play(Scene.MESSAGES, seed).notes).toEqual([
+      [1, 1],
+      [1, 2],
+      [1, 3],
+    ])
+})
+
+test("a terminated actor touches nothing once it is gone", () => {
+  for (const seed of seeds)
+    expect(play(Scene.TERMINATE, seed)).toMatchObject({ end: End.FINISHED, kinds: [1] })
+})
+
+test("nobody ends or comes in at an access that is no step", () => {
+  for (const seed of seeds) expect(play(Scene.QUIET, seed)).toMatchObject({ kinds: [1] })
+})
+
+test("a page may not sleep, and its promise of a wake is kept", () => {
+  for (const seed of seeds) expect(play(Scene.PAGE, seed)).toMatchObject({ end: End.FINISHED })
+  // In some orders the word changes before the page looks at it.
+  expect(seeds.map((seed) => play(Scene.PAGE, seed).kinds)).toContainEqual([1, 1])
+})
+
+test("a sleeper that only its time limit has helped is named, unless somebody woke it", () => {
+  const silent = seeds.map((seed) => play(Scene.SILENT_CHANGE, seed))
+  const late = silent.filter(({ kinds }) => kinds[0] === 1)
+  expect(late.length).toBeGreaterThan(0)
+  for (const { missed } of late) expect(missed).toMatchObject([{ actor: 0, a: 1, b: 0 }])
+  for (const seed of seeds)
+    expect(play(Scene.TOLD_CHANGE, seed)).toMatchObject({ kinds: [0], missed: [] })
+})
+
+test("every way to name one element is a step", () => {
+  expect(play(Scene.FORMS).end).toBe(End.FINISHED)
+  const touched = Array.from(lab.accesses()).filter(({ address }) => address === TOUCHED)
+  expect(touched).toHaveLength(forms.length)
+})
+
+test("whatever would go past the scheduler is refused", () => {
+  const { kinds } = play(Scene.BULK)
+  expect(kinds).toHaveLength(19)
+  expect(kinds).not.toContain(0)
+})
+
+test.each(Object.values(Place))(
+  "an error in %s ends the run, although nobody waits for it",
+  (place) => {
+    for (const seed of seeds)
+      expect(play(Scene.LOST_ERROR, seed, place)).toMatchObject({
+        end: End.THREW,
+        message: `Error: lost in ${place}`,
+      })
+  },
+)
+
+test("nobody ends in a smaller plan that lets nobody end", async () => {
+  const runner = await ThreadRunner.open(gate)
+  try {
+    const cases = Array.from({ length: SEEDS }, (_, seed) => caseOf(gate, BigInt(seed)))
+    const mortal = cases.filter(({ deaths }) => deaths.length > 0)
+    expect(mortal.length).toBeGreaterThan(0)
+    for (const one of mortal) {
+      const smaller = withPlan(gate, one, { ...one.plan, isMortal: false })
+      expect(runner.runCase(0n, smaller).violation).toBeUndefined()
+    }
+  } finally {
+    runner.close()
+  }
+})

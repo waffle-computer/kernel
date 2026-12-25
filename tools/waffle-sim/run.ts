@@ -2,7 +2,7 @@ import { canonical } from "./canonical.ts"
 import { RecordedDecisions, SeededDecisions, type Decisions } from "./decisions.ts"
 import type { Coverage, Violation } from "./properties.ts"
 import { formatSeed, parseSeed, type Seed } from "./random.ts"
-import { inputOf, type PreparedSuite, type Suite } from "./suite.ts"
+import { inputOf, type PreparedSuite, type Suite, type SuiteMutant } from "./suite.ts"
 import { TraceWriter, type RecordedTrace, type Verdict } from "./trace.ts"
 import { World } from "./world.ts"
 
@@ -31,12 +31,29 @@ export interface RunReport {
   readonly hash: string
 }
 
+/** A suite of either kind that is built, with or without a defect. */
+export interface Runner {
+  runSeed(seed: Seed): Promise<RunReport>
+  /** The smallest case that fails in the same way as the run of `seed`. `tried` is called after each one. */
+  shrink(seed: Seed, failure: RunReport, tried: () => void, maxRuns: number): Promise<RunReport>
+  /** Rejects with `ReplayDivergence` at the first difference. */
+  replay(trace: RecordedTrace): Promise<RunReport>
+  close(): void
+}
+
+/** The defect that has this name, if one is asked for. */
+export function mutantNamed(
+  { name: suite, mutants }: Pick<Suite, "name" | "mutants">,
+  wanted: string | undefined,
+): SuiteMutant | undefined {
+  const mutant = mutants.find(({ name }) => name === wanted)
+  if (wanted === undefined || mutant) return mutant
+  const known = mutants.map(({ name }) => name).join(", ")
+  throw new Error(`Suite ${suite} has no mutant ${wanted}, only: ${known}`)
+}
+
 export async function prepareSubject(suite: Suite, mutantName?: string): Promise<Subject> {
-  const mutant = suite.mutants.find(({ name }) => name === mutantName)
-  if (mutantName !== undefined && !mutant) {
-    const known = suite.mutants.map(({ name }) => name).join(", ")
-    throw new Error(`Suite ${suite.name} has no mutant ${mutantName}, only: ${known}`)
-  }
+  const mutant = mutantNamed(suite, mutantName)
   return { suite, prepared: await suite.prepare(mutant), mutant: mutantName }
 }
 

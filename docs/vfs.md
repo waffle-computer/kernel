@@ -95,10 +95,10 @@ await mounts.unmount(cache.id)
 - **`list()`** answers at once, with an empty list until the runtime has started. It names each mount by the path that it has
   now. After the runtime has lost its workspace, it throws.
 - **Limits.** `filesystemBudget.tmpfsBytes` is what all `tmpfs` mounts may have together, and `maxBytes` what one of them may
-  have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB beside a saved
-  root. Without a saved root it is 8 MiB for now, whatever a larger budget says. A budget below 8 MiB counts for each mount
-  by itself.
-- **How many files.** Beside a saved root, all mounts in memory together may have 2,048 files, folders and links, and 4,096
+  have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB. Without a saved
+  root, the files of the root count too, see [Without storage](storage.md#without-storage). Beside a saved root, a budget
+  below 8 MiB counts for each mount by itself.
+- **How many files.** All mounts in memory together may have 2,048 files, folders and links, and 4,096
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
   their room. Deleting files makes room again. `statfs` tells how many still fit.
@@ -268,15 +268,18 @@ const serving = runtime.filesystem.servePending(async (file, signal) => {
 await root.createPending("tool", { mode: 0o755, size: BigInt(size), sha256 })
 ```
 
-Register one handler per filesystem. Route each request to the root that holds the file.
-Call `serving.dispose()` when you stop serving files, then close the root. To fill a file
-before a guest requests it, pass the result of `await root.stat("tool")` as the first
-argument of `fillPending`. Use `durability: "durable"` on diskfs to wait for the commit.
+Register one handler per filesystem. A second one fails with `EBUSY`. Route each request to the
+root that holds the file. Call `serving.dispose()` when you stop serving files, then close the
+root. A program that still waits then gets `EIO`. To fill a file before a guest requests it, pass
+the result of `await root.stat("tool")` as the first argument of `fillPending`. Use
+`durability: "durable"` to wait until the disk has the contents. For files in memory that fails
+with `ENOTSUP`.
 
 Creation fails if the name already exists. The file appears immediately in directory
 listings. Its links, mode and times work as usual. Host stat reports `pending: true`
 until the bytes arrive. Host reads fail immediately with `CONTENT_PENDING`, so the
-handler can inspect the filesystem without waiting for itself.
+handler can inspect the filesystem without waiting for itself. A file with the same bytes as
+an installed program isn't pending: Waffle gets its contents without the handler.
 
 A guest can check permissions or open a path-only descriptor without fetching the
 file. An ordinary open, an executable launch or truncation to a nonzero size waits
@@ -286,21 +289,51 @@ downloaded bytes. Opening with `O_TRUNC` or truncating to zero discards the pend
 content immediately.
 
 Filling verifies the size, digest and file identity. It preserves the inode, timestamps
-and versions, even after a rename. A late fill cannot overwrite a replacement. A failed
+and versions, even after a rename. A late fill cannot overwrite a replacement. It fails with
+`ESTALE`, as it does when the file has no name below the root any more. Wrong contents fail with
+`EIO`. After either, the stage can still be used or aborted. A failed
 download leaves the file pending for the next open. Without a handler, or if the
 handler returns without filling the file, the guest gets `EIO`. A handler can throw
-`VfsErrnoError` to report a specific failure such as `ENOSPC`.
+`VfsErrnoError` to report a specific failure such as `ENOSPC`. `ENOENT` reaches the guest as
+`EIO`, because the file is there.
 
 For a directory whose entries you don't yet know, use
 `runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
-lookup of a missing name under that prefix waits for `materialize(path, signal)`. A lookup
-through links counts too, by any of the names it goes by, such as the one a link leads to. The
-[symbolic link rules](host-abi.md#symbolic-links) list them in the order `materialize` is asked. If
-it has nothing for a name, let it return, or throw a `VfsErrnoError` with `ENOENT`: the next name is
-tried, and in the end the guest gets `ENOENT`. Any other error ends the lookup and is what the guest
-gets, so a download that fails is not tried again by another name.
+lookup of a missing name under that prefix waits for `materialize(path, signal)`. Host calls never
+start it. The next command waits until the registration has begun. If that fails, `reportError` gets
+the error and commands run all the same. Waffle tries a directory that it couldn't read again within
+a quarter of a second, and code that it couldn't load at the next registration.
+
+`materialize` is asked for one name at a time, as a directory listing would have it, and not for the
+whole path that the guest wants:
+
+- For `/lib/deep/file` it is asked for `/lib/deep` first, and for `/lib/deep/file` when that is a
+  directory. A loader that puts a whole package there at the first question isn't asked again.
+- When the prefix itself is missing, it is asked for the prefix first, even if directories above it
+  are missing too.
+- A guest that comes through a link asks for the place that the link leads to. The path is
+  spelled with the prefix, wherever that leads at the time. With `/current` leading to `/v2`, a
+  registration of `/current/lib` is asked for `/current/lib/file` also when the guest opens
+  `/v2/lib/file`.
+
+When several registrations have the place, they are asked in the order in which they were made, until
+the name is there. If one has nothing for a name, let it return, or throw a `VfsErrnoError` with
+`ENOENT`. When nobody has it, the guest gets `ENOENT`. Any other error ends the lookup and is what
+the guest gets. Concurrent lookups of a name share one call, and `signal` is aborted when the last of
+them leaves. Nobody is asked for a name that is there by then.
+
+A directory that somebody else makes below a prefix becomes lazy within a quarter of a second. So
+does the new place when a link in a prefix is changed. Directories that `materialize` makes are
+lazy when its call is over.
+
+Until then a guest that looks into such a directory gets `ENOENT` for what isn't there yet. So a
+loader that takes long should unpack elsewhere, and move the finished directory into place with the
+`rename` of a folder. Nobody sees a part of it then. Elsewhere means outside the prefixes, but in the
+same file system: `/tmp` is another one, and a move from there fails with `EXDEV`.
+
 When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
-on the returned registration. Use pending files for names you already know.
+on the returned registration. Whoever waits below that prefix looks again at once. `dispose()` ends
+the whole registration. Use pending files for names you already know.
 
 ## Watches
 
@@ -332,15 +365,11 @@ kernel ends the watch, and the handle then closes. `onEvent`, if set, receives t
 same batches. `onError` reports a watch that could not be registered, and `onClose` runs once when
 the handle closes for any reason.
 
-An isolated edit on an idle watch delivers on a microtask in the same turn, with no timer wait.
-Follow-up changes that arrive within an 8 ms burst window are batched in commit order, without
-deduplicating or dropping events, up to 256 events or 64 KiB per message. A single mutation that
-fans out across more hard links (up to 512 short names within the engine's 64 KiB projection limit)
-flushes earlier buffered events first and delivers intact in one batch. `runtime.filesystem.sync()`,
-`root.sync()`, `drain()` and storage park flush buffered watch events before replying, so listeners
-receive every event committed before the barrier. Explicit `watch.close()` and runtime or
-filesystem disposal cancel watches immediately and discard buffered events; call `sync()` or
-`drain()` before disposing if you need trailing events delivered first.
+Changes are told soon after they are made, in their order. A page that is busy hears of all of them
+when it comes to it: up to 16,384 are kept, and then `"overflow"` says that some are missing.
+`runtime.filesystem.sync()` and `root.sync()` first tell of every change that was made before the
+call, also when they fail. `watch.close()` and the end of the runtime drop what was not told
+yet. Call `sync()` before that if you need it. Filling a pending file is no change.
 
 On a [Linux host directory mount](guides/node-host.md#read-a-linux-directory), watches report
 changes committed through this Waffle runtime. If an editor or another process writes directly
@@ -465,42 +494,27 @@ disposes its runtime first or parks its hidden page (see
 
 ## Formats
 
-Diskfs writes the `waffle-diskfs-v1` format. A volume written by a newer schema fails to open with
-`VfsError` code `UNSUPPORTED_FORMAT`, leaving the data untouched. Open it with a runtime
-that understands its format.
+An OPFS volume is one file. Its first two blocks hold a root record each, and a new record goes over the
+older of the two, so one of them stays whole. The rest is segments of 1 MiB. A segment holds blocks of
+files and nodes of the tree of names, or a part of the log.
 
-This version can open earlier volumes. Its first commit sets the required feature bit
-for pending files, even on a volume with no pending files. Earlier runtimes then refuse
-the volume because they would read missing blocks as zeros. After a crash during a
-fill, reopening finds either the pending file or its complete contents.
+- **A save** writes what the files got, adds one group to the log, and flushes the file once. A group
+  counts only when all of it is there.
+- **A start** reads the tree that a root record names, and repeats the groups that came after it. If the two
+  records name different trees, it takes the older one, which has been on the disk for longer, and the newer
+  one only if a group is missing in between. The tree is written anew every few MiB of log.
+- **Blocks that were given up** wait for four more flushes before anything is written over them. Some
+  browsers don't say in which order a disk writes flushes, so a power cut can undo the last few.
+- **A checksum** covers every block, also those of files. A read of a damaged block fails with `EIO`.
 
-The OPFS volume's `meta` file holds two superblock slots, one block each, followed by a 16-byte
-open-intent token at byte 8,192, past the two 4 KiB blocks. Opening a volume only reads the token. Before an
-owner's first change to the volume, its I/O worker writes and flushes a fresh random token, once
-per open; a park of a writable volume stamps it too. A parked owner resumes only when the token it
-left is still there, so any later writer supersedes it and a reader that changed nothing does not.
-A read-only or forced read-only volume never writes the token, so its `meta` stays byte-identical.
-Older volumes whose `meta` ends after the superblocks have no token yet and gain one on their first
-change; a parked owner never matches a missing token.
+Whoever changes a volume writes a random number of its own into the record first. A hidden page that gave
+the file up goes on with it only while its own number is still there. A page that only read has changed
+nothing.
 
-The first format of a volume writes and flushes a record in the token's place before anything else: the
-8-byte marker `WAFFMKFS`, then the second half of its token. It then writes the extent, the first
-superblock and last its whole token, and flushes each before the next. No token begins like the
-marker, so `meta` holds it only while the volume has never held a change, and a mount that may create
-the volume can format it again. See
-[A first start that stops](storage.md#a-first-start-that-stops). The random half keeps the records of
-two volumes apart, also when only a part of the token lands. A parked reader and the storage check
-below rely on that.
-
-Tokens that earlier builds wrote were random in every bit. One of them begins like the marker with a
-chance of 1 in 2^64, and then only damage to both superblocks could make a start take its volume for
-an unfinished one. That chance is accepted.
-
-A mounted owner also checks its storage. Before each checkpoint, and before it opens, creates or
-removes a file in the volume directory, including each retry of a contended open, the I/O worker reads `meta` through the handle it opened it
-with and compares every byte with what it read at open and has written since, the token included. A
-`meta` that is gone or was replaced ends the runtime's ownership with reason `"storage-lost"`; see
-[Storage ownership](storage.md#storage-cleared-under-a-live-runtime).
+The record names the version of the format and the features that a reader must know. A runtime that doesn't
+know one of them fails to open the volume with `VfsError` code `UNSUPPORTED_FORMAT`, and leaves the data
+untouched. Open it with a runtime that understands its format. A volume whose first save never finished is
+begun anew. See [A first start that stops](storage.md#a-first-start-that-stops).
 
 ## Durability
 

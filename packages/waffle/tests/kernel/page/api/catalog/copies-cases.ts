@@ -8,7 +8,9 @@ import {
   WAFFLIFY_REVISION,
 } from "../../../../../core/wasi/prepared-receipt.ts"
 import { ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
-import { digestOf, PROGRAM, REFUSED, runIn, saved, withOptions } from "./cases.ts"
+import { digestOf, PROGRAM, REFUSED, runIn, saved, UNREAD, withOptions } from "./cases.ts"
+
+import { withTraps } from "./trapping-copies.ts"
 
 const PATH = "/usr/bin/shell"
 export const COPY = "/work/mine"
@@ -28,11 +30,14 @@ export async function receiptOfBuild(): Promise<PreparedReceipt> {
   const { prepared } = (await import(href)) as { readonly prepared: PreparedReceipt }
   return prepared
 }
-const bytesOfShell = async (): Promise<Uint8Array<ArrayBuffer>> =>
-  new Uint8Array(await (await fetch("/shell.wasm")).arrayBuffer())
-export const packageOf = (prepared: PreparedReceipt): ProgramPackage => ({
-  name: "shell",
-  programs: [{ path: PATH, wasm: new URL("/shell.wasm", location.href), prepared }],
+const bytesOf = async (name: string): Promise<Uint8Array<ArrayBuffer>> =>
+  new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer())
+const bytesOfShell = (): Promise<Uint8Array<ArrayBuffer>> => bytesOf("shell.wasm")
+const answerWith = (bytes: Uint8Array<ArrayBuffer>): Response =>
+  new Response(bytes, { headers: { "Content-Type": "application/wasm" } })
+export const packageOf = (prepared: PreparedReceipt, path = PATH): ProgramPackage => ({
+  name: path,
+  programs: [{ path, wasm: new URL("/shell.wasm", location.href), prepared }],
 })
 /** What this shell prints. */
 export async function print({ runtime }: Place, shell = PATH, script = SCRIPT): Promise<string> {
@@ -61,7 +66,7 @@ export async function asking<T>(
     globalThis.fetch = fetch
   }
 }
-export const nameOf = ({ pathname }: URL): string => pathname.slice(1)
+export const nameOf = ({ pathname }: URL): string => pathname.split("/").at(-1)!
 /** The files, and what the owner of the page hears. */
 export const heardIn =
   (heard: string[]) =>
@@ -155,7 +160,7 @@ export const copiesCases: readonly PageCase[] = [
     },
   },
   {
-    name: "an address of copies keeps its query, and has the build beside it",
+    name: "an address of copies keeps its query, and has the hash of the file beside it",
     right: [PRINTED, [true, true]],
     async got(place) {
       const receipt = await receiptOfBuild()
@@ -164,7 +169,7 @@ export const copiesCases: readonly PageCase[] = [
       const { got, asked } = await asking(() => print(place))
       return [
         got,
-        asked.map(({ search }) => /^\?v=1&w=2&build=[a-f0-9]{64}$/.test(search) || search),
+        asked.map(({ search }) => /^\?v=1&w=2&sha256=[a-f0-9]{64}$/.test(search) || search),
       ]
     },
   },
@@ -198,13 +203,41 @@ export const copiesCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a file with one other instruction is not run, whatever else it says, and its owner hears of it",
+    right: [PRINTED, [USUAL, USUAL, TOOL], [`${USUAL} invalid 200`]],
+    async got(place) {
+      const pkg = packageOf(await receiptOfBuild())
+      const wrong = withTraps(await bytesOf(USUAL))
+      const heard: string[] = []
+      return withOptions(place, { onError: heardIn(heard) }, async (own) => {
+        await installPrograms(own.runtime, [pkg])
+        const { got, asked } = await asking(
+          () => print(own),
+          (name) => (name === USUAL ? answerWith(wrong) : undefined),
+        )
+        return [got, asked.map(nameOf), heard]
+      })
+    },
+  },
+  {
+    name: "a second package with the same program doesn't change where the files of the first come from",
+    right: [PRINTED, PRINTED, ["/shell.fork.wasm", "/shell.fork-rest.wasm"]],
+    async got(place) {
+      const receipt = await receiptOfBuild()
+      const copies = receipt.copies!.map((address) => address.replace("/shell.", "/second/shell."))
+      const second = "/opt/second/shell"
+      await place.runtime.programs.preload(packageOf(receipt))
+      await place.runtime.programs.preload(packageOf({ ...receipt, copies }, second))
+      const { got, asked } = await asking(async () => [
+        await print(place, second),
+        await print(place),
+      ])
+      return [...got, asked.map(({ pathname }) => pathname)]
+    },
+  },
+  {
     name: "a program from another version of the build says that it has to be built again",
-    right: [
-      `Program ${PATH} ${TOO_OLD}`,
-      REFUSED,
-      REFUSED,
-      [`Error: The program shell ${TOO_OLD}`],
-    ],
+    right: [`Program ${PATH} ${TOO_OLD}`, UNREAD, REFUSED, [`Error: The program shell ${TOO_OLD}`]],
     async got(place) {
       const { bytes, receipt } = await older()
       const programs = [{ path: PATH, source: async () => bytes, prepared: receipt }]

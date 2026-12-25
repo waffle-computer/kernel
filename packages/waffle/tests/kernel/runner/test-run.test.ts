@@ -6,7 +6,7 @@ import { LOCK_MISUSED } from "../core.ts"
 import { scratchTemplate } from "../../../testing/browser-tmpdir.ts"
 import type { Plan } from "./plan.ts"
 import { readRows } from "./report.ts"
-import { TestRun } from "./test-run.ts"
+import { answerOf, TestRun } from "./test-run.ts"
 
 const root = await mkdtemp(scratchTemplate("test-run-"))
 afterAll(() => rm(root, { recursive: true, force: true }))
@@ -44,6 +44,16 @@ test("a case that is wrong for another reason names the misuse too", async () =>
   expect(isRight).toBe(false)
   const [result] = read().results
   expect(result!.problem).toStartWith(`expected 1, got 2\n${MISUSE}\n`)
+})
+
+test("a case that hangs shows what is known of it, and one who gives no answer is not waited for", async () => {
+  const { run, read } = newRun()
+  const never = new Promise<string>(() => {})
+  const describe = async (): Promise<string> => (await answerOf(never)) ?? "it says nothing"
+  await run.test("case", () => never, { limitMs: 1, describe })
+  const [result] = read().results
+  expect(result!.problem).toStartWith("it did not end in 1 ms. it says nothing")
+  expect(await answerOf(Promise.reject(new Error("gone")))).toBe("Error: gone")
 })
 
 test("a case that is known to fail doesn't hide a misuse", async () => {

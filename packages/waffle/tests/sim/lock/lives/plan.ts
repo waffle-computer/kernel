@@ -1,0 +1,72 @@
+/** Workers that take turns with a few numbers, and what the page does to them. */
+import type { Checked } from "../changes.ts"
+
+export const End = {
+  /** The page marks it first and then ends it, as it does with a Worker that may be alive and well. */
+  MARKED: "marked",
+  /** The page ends it wherever it stands. */
+  UNMARKED: "unmarked",
+  /** It ends by itself after so many of its steps, and the page only learns that it is gone. */
+  ALONE: "alone",
+  /** It does all its work. */
+  NEVER: "never",
+} as const
+export type End = (typeof End)[keyof typeof End]
+export interface Life {
+  /** How often it changes something, and how long it sleeps after each change. */
+  readonly times: number
+  readonly restMs: number
+  readonly end: End
+  /** Milliseconds after it was started. */
+  readonly afterMs: number
+  /** Only for one that ends by itself. */
+  readonly afterSteps: number
+}
+export interface DiskPlan {
+  readonly times: number
+  readonly restMs: number
+  /** It ends by itself after so many of its steps. */
+  readonly afterSteps?: number | undefined
+}
+export interface LivesPlan extends Checked {
+  /** For each number the Workers that have it, one after the other. */
+  readonly lives: readonly (readonly Life[])[]
+  readonly disk?: DiskPlan | undefined
+  /** The page gives up the whole system after so many milliseconds. */
+  readonly stopMs?: number | undefined
+}
+export const PAGE = 0
+/** The page, all lives in the order of their numbers, and the disk Worker. */
+export const actorsOf = ({ lives, disk }: LivesPlan): number =>
+  1 + lives.flat().length + Number(disk !== undefined)
+/** Numbers of Workers begin with 1. */
+export const actorOf = ({ lives }: LivesPlan, number: number, life: number): number =>
+  1 + lives.slice(0, number - 1).flat().length + life
+export const diskActor = ({ lives }: LivesPlan): number => 1 + lives.flat().length
+
+/** What the page tells a Worker that it starts. */
+export interface Letter {
+  readonly number: number
+  readonly birth: number
+}
+export enum N {
+  /** It has the lock, and `a` and `b` are the two words that change together. */
+  ENTER = 1,
+  /** Its change is whole, and nobody else can have the lock yet. */
+  DONE = 2,
+  /** A Worker heard that it was told to stop, or it began too late. */
+  STOPPED = 3,
+  REFUSED = 4,
+  /** The page is about to end actor `a`, which has the number `b`. */
+  ENDS = 5,
+  /** The number `b` of actor `a` is free again. The page has undone or finished `d` words of its last change. */
+  FREED = 6,
+  /** The page has said that the disk Worker is gone. */
+  DISK_LOST = 7,
+  /** The page is about to give up the system. */
+  GIVES_UP = 8,
+  /** It has told every Worker to stop, and still has the lock. */
+  GIVEN_UP = 9,
+  /** The page has asked the browser to end actor `a`. */
+  TERMINATED = 10,
+}

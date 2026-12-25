@@ -29,8 +29,8 @@ The page is not cross-origin isolated. Waffle requires `SharedArrayBuffer` and d
 
 In a source checkout, run `bun run prepare:package` at the root to generate
 `packages/waffle/dist/`. For a packaged install, check the resolved package
-version and its Node exports. Pass [`nodeWorkers()`](getting-started.md#run-on-node)
-instead of browser worker URLs.
+version and its Node exports. Leave out the option `workers`, which is for pages:
+[on Node](guides/node-host.md) the runtime starts its own threads.
 
 ## `A live page runtime already owns this page`
 
@@ -52,7 +52,7 @@ Inspect `exit.error`:
 | `ELOOP` | Resolve the symlink loop before retrying. |
 | `EAGAIN` | Check process and launch capacity. Reap children before retrying. |
 | `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                         |
-| `EIO`     | A URL fetch failed or the adapter launcher threw.                                                                                    |
+| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` gets the reason.                       |
 | `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                   |
 | `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage). |
 
@@ -70,7 +70,7 @@ The page needed `wafflify.wasm` for this `fork`, and the download failed. It nee
 2. For HTTP 200, the server sent another file, often the app page. Return an error for unknown addresses, and serve `.wasm` files as `application/wasm`.
 3. With no status, or with a cause named `DownloadTimeout`, check the connection and run the program again. `DownloadTimeout` means that the server stopped sending, or that the file took longer than 45 seconds.
 
-If the error names a file such as `bash.fork.wasm`, `fork` still works, but the first one takes longer. Publish that file from the same build as the program.
+If the error names a file such as `bash.fork.wasm`, `fork` still works, but the first one takes longer. Publish that file from the same build as the program. The cause says which SHA-256 the file has and which one the program expects.
 
 A `CompanionRefusedError` is not a download problem. The runtime built rewind code for the program, and the browser refused it. Trying again gives the same error. Report it as a bug, with the message and the program.
 

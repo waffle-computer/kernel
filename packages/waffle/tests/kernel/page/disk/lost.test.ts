@@ -4,10 +4,12 @@ import type { DiskSetup, FromDisk } from "../../../../kernel/page/disk-messages.
 import type { OwnerLoss } from "../../../../vfs/runtime-error.ts"
 import { System } from "../../../../kernel/page/system.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import { Head, SharedStore } from "../../core.ts"
+import { Head, PAGE, SharedStore } from "../../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "../played.ts"
 
 const HANG_MS = 30_000
+/** Of the files. One that has half of them needs a disk Worker, also without a volume. */
+const PAGES = 512
 
 class ToldWorker extends PlayedWorker {
   readonly told: unknown[] = []
@@ -68,6 +70,39 @@ test(
     expect(loss.message).toBe("the site was cleared")
     expect(isEnded).toBe(true)
     await system.diskLost
+    expect(system.files.w[Head.DISK_GONE]).toBe(1)
+    await system.stop()
+  },
+  HANG_MS,
+)
+
+test(
+  "a page without a volume hears the same of the Worker that has its files",
+  async () => {
+    const locks = new PlayedLocks()
+    const [disks, programs] = [new Maker(), new Maker()]
+    const told: unknown[] = []
+    const booting = System.boot({
+      locks,
+      pages: PAGES,
+      sources: { program: programs.make, disk: disks.make },
+      onError: (error) => told.push(error),
+    })
+    ;(await programs.made).says({ ready: true })
+    const system = await booting
+    system.files.putNow("/large", new Uint8Array((PAGES / 2) * PAGE))
+    const disk = await disks.made
+    const { life } = await setupOf(disk)
+    void locks.request(lifeLock(life), {}, () => new Promise(() => {}))
+    disk.says({ here: true })
+    disk.says({ ready: 0, lostSince: undefined })
+    // So that the page has heard it.
+    await Bun.sleep(1)
+
+    disk.says({ trouble: { code: "OWNER_LOST", message: "there is no memory left" } })
+    await system.diskLost
+    expect(disk.isEnded).toBe(true)
+    expect(told.map(String).join()).toContain("there is no memory left")
     expect(system.files.w[Head.DISK_GONE]).toBe(1)
     await system.stop()
   },

@@ -1,6 +1,5 @@
 /** How long a program from outside takes until it has run, by its size, and what somebody who types notices of it. */
 import { FOLDER } from "../foreign/attempt.ts"
-import { sized } from "../foreign/sized.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -74,6 +73,8 @@ const suite: Suite = {
   site: () => Site.New,
   guests: () => kernelGuests(...USUAL),
   async run(run: TestRun): Promise<void> {
+    // Each part of every suite loads this file, and only this one needs the programs.
+    const { sized } = await import("../foreign/sized.ts")
     const respond = (path: string): Response | undefined => {
       if (!path.startsWith(PATH)) return undefined
       const [mb, round] = path.slice(PATH.length).split("/").map(Number) as [number, number]

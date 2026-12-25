@@ -1,6 +1,8 @@
 /** Loads a program from a URL, up to a limit. */
 const MOST_BYTES = 256 * 1024 * 1024
 const FIRST_BYTES = 64 * 1024
+/** A program beside a script that Node or Bun runs. A page can't read these. */
+const FILE = "file:"
 
 /** The limit is checked now, so that a wrong one fails before anything is installed. */
 export function downloadOf(
@@ -17,7 +19,7 @@ export function downloadOf(
 /** It settles only when the response is closed, so whoever waits for it knows that nothing goes on. */
 async function download(href: string, limit: number, signal: AbortSignal): Promise<Uint8Array> {
   signal.throwIfAborted()
-  const response = await fetch(href, { signal })
+  const response = await (href.startsWith(FILE) ? fromDisk(href) : fetch(href, { signal }))
   const body = response.body?.getReader()
   let closing: Promise<void> | undefined
   const close = (): Promise<void> => (closing ??= quietly(body))
@@ -45,6 +47,10 @@ async function download(href: string, limit: number, signal: AbortSignal): Promi
     signal.removeEventListener("abort", stop)
     await closing
   }
+}
+async function fromDisk(href: string): Promise<Response> {
+  const { fetchFile } = await import("#host")
+  return fetchFile(href)
 }
 /** What goes wrong here says less than the error that led to it. */
 async function quietly(body: ReadableStreamDefaultReader<Uint8Array> | undefined): Promise<void> {

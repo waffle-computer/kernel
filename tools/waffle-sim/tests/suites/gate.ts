@@ -1,0 +1,80 @@
+import { join } from "node:path"
+import type { SuiteMutant } from "../../suite.ts"
+import { ThreadProperty } from "../../threads/runner.ts"
+import type { ThreadSuite } from "../../threads/suite.ts"
+import type { GatePlan } from "../programs/gate.ts"
+
+const PROGRAM = join(import.meta.dir, "..", "programs", "gate.ts")
+const ENTER = "if (holder === NOBODY) break"
+const ADD = "words[Word.SUM]! += 1"
+const WAKE = "if (Atomics.load(words, Word.SLEEPERS) > 0) Atomics.notify(words, Word.HOLDER, 1)"
+const THROUGH = '    if (plan.isMortal && me === plan.adds.length) post(KEEPER, "through")\n'
+
+function defect(name: string, caughtBy: string, find: string, replace: string): SuiteMutant {
+  return { name, file: PROGRAM, find, replace, caughtBy }
+}
+/** The smallest suite with something to find in each way that a run can go wrong. */
+export const gate: ThreadSuite<GatePlan> = {
+  name: "gate",
+  program: PROGRAM,
+  always: ["gate.alone", "gate.sum", ThreadProperty.NO_ERROR, ThreadProperty.PROGRESS],
+  sometimes: ["gate.slept", "gate.freed-for-another"],
+  mutants: [
+    defect(
+      "look-then-take",
+      "gate.alone",
+      "    if (Atomics.compareExchange(words, Word.HOLDER, NOBODY, me) === NOBODY) return",
+      `    if (Atomics.load(words, Word.HOLDER) === NOBODY) {
+      Atomics.store(words, Word.HOLDER, me)
+      return
+    }`,
+    ),
+    defect(
+      "add-outside",
+      "gate.sum",
+      `      ${ADD}\n      leave(words, me)`,
+      `      leave(words, me)\n      ${ADD}`,
+    ),
+    defect("wake-nobody", ThreadProperty.PROGRESS, WAKE, ""),
+    defect(
+      "look-for-ever",
+      ThreadProperty.PROGRESS,
+      ENTER,
+      `${ENTER}\n    while (holder !== me) Atomics.load(words, Word.HOLDER)`,
+    ),
+    defect(
+      "throw",
+      ThreadProperty.NO_ERROR,
+      ENTER,
+      `${ENTER}\n    if (me === 2) throw new Error("no place")`,
+    ),
+    defect(
+      "leave-a-rejection",
+      ThreadProperty.NO_ERROR,
+      THROUGH,
+      `    void Promise.reject(new Error("nobody waits for this"))\n${THROUGH}`,
+    ),
+    defect("copy", ThreadProperty.NO_ERROR, ADD, `${ADD}\n      new Int32Array(4).set(words)`),
+    // Takes the thread and never gives it back, so no check of the run itself can name it.
+    defect("stand-still", ThreadProperty.PROGRESS, ENTER, `${ENTER}\n    for (;;);`),
+  ],
+  changes: [],
+  actors: 4,
+  length: 200,
+  limit: 1_500,
+  holdups: { seeds: 0.3, actors: 0.5, odds: [0.02, 0.2], oddsAtRisk: [0], ms: [1, 50] },
+  plan: (dice) => ({
+    adds: Array.from({ length: dice.between(1, 3) }, () => dice.between(1, 4)),
+    isMortal: dice.chance(0.4),
+  }),
+  actorsOf: ({ adds }) => adds.length + 1,
+  mortals: ({ adds, isMortal }) => (isMortal ? [adds.length] : []),
+  smaller: ({ adds, isMortal }) =>
+    adds
+      .map((_, i): GatePlan => ({ adds: adds.toSpliced(i, 1), isMortal }))
+      .filter((plan) => plan.adds.length > 0)
+      .concat(isMortal ? { adds, isMortal: false } : [])
+      .concat(
+        adds.flatMap((count, i) => (count > 1 ? { adds: adds.with(i, count - 1), isMortal } : [])),
+      ),
+}

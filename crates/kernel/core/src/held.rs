@@ -30,9 +30,10 @@ impl Step {
 
 /// What `fd` stands for, or for a later step of a call what it stood for at the first.
 ///
-/// An exception or a handler that jumped away may have ended an earlier call of the thread, and then its file is still kept. The
-/// first step of several must not go on in that one. So this answers `NotHere` to it, and the bridge lets go of the file. It is
-/// for every kind of file, because the later steps look at what is kept before they know the kind.
+/// A handler may make this call while an earlier one of the thread waits. The file of that one is still kept if the other threads
+/// have ended since its first step. The first step of several must not go on in it, so this answers `NotHere` to it, and the
+/// bridge lets go of the file. It is for every kind of file, because the later steps look at what is kept before they know the
+/// kind.
 #[inline(always)]
 pub fn opened(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
     let kept = me.thread.uses().get();

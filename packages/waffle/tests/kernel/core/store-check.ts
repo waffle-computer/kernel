@@ -52,7 +52,8 @@ const WITHOUT_LOCK: Reasons = {
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {
   "undo::undo": "puts back what the list says",
-  "undo::settle": "the same for somebody who is gone",
+  "undo::settle": "the same after a call that was cut off",
+  "lock::abandon": "the word that says who is at work under the lock",
   "change::let_readers_in": "sequence words, once the change is done",
   "change::tell_disk": "the word on which the disk Worker sleeps, once the change is done",
   "change::count_change": "one change too many for the disk does no harm",

@@ -1,0 +1,91 @@
+/** What a program for several threads looks like. It is bundled with the code under test and runs in the thread of every actor. */
+import type { PropertyLedger } from "../properties.ts"
+
+/** The kinds of notes that the scheduler makes by itself. A program has others, from 0 on. */
+export enum Happened {
+  /** `actor` was ended, and touches nothing any more. */
+  DIED = -1,
+  /**
+   * Nobody could go on, and `actor` still waited for the word `b` in memory `a`, counted from 1, although it had changed. Only
+   * its time limit can help.
+   */
+  MISSED = -2,
+  /** The system took the processor away from `actor` for `a` microseconds, or it did something else, see `Context.busy`. */
+  HELD = -3,
+}
+/** Something that the scheduler, a program or a `Watch` has written down. */
+export interface Note {
+  readonly actor: number
+  /** A `Happened`, or a number of the program's own. */
+  readonly kind: number
+  readonly a: number
+  readonly b: number
+  readonly d: number
+  /** Accesses that all actors had made by then, and the time in microseconds. */
+  readonly step: number
+  readonly at: number
+}
+
+export interface Context<Plan> {
+  readonly me: number
+  readonly plan: Plan
+  readonly memories: readonly SharedArrayBuffer[]
+  note(kind: number, a?: number, b?: number, d?: number): void
+  /** Sends a message to another actor's event loop, and says what to do with those that come. */
+  post(to: number, data: unknown): void
+  receive(use: (from: number, data: unknown) => void): void
+  /** A step that touches no memory under test: others may go on here, and this actor may end. */
+  pause(): void
+  /** Its thread does something else for so long, and nothing of this program. */
+  busy(ms: number): void
+  /** This actor is a page, so `Atomics.wait` throws from now on. */
+  beMainThread(): void
+  /** `terminate()` on another actor, and when it is proven gone. */
+  terminate(actor: number): void
+  gone(actor: number): Promise<void>
+  isGone(actor: number): boolean
+  /** Another actor ends by itself after so many more accesses, and nobody is told but whoever waits for its end. */
+  doom(actor: number, steps: number): void
+  /** The code has looked at something and acts on it with its next access. A good moment to put this actor aside. */
+  atRisk(): void
+}
+/** Where a program says what it has looked at, what was wrong, and which rare states it has met. */
+export type Rules = Pick<PropertyLedger, "always" | "sometimes">
+/** What is left of a run in which everybody has finished or was ended. */
+export interface Finished<Plan> {
+  readonly plan: Plan
+  readonly memories: readonly SharedArrayBuffer[]
+  /** In the order in which it happened. */
+  readonly notes: readonly Note[]
+}
+export interface Subject<Plan> {
+  /** Sizes in bytes of the memories under test. They are empty when a run begins. */
+  readonly sizes: readonly number[]
+  /** Before anybody starts. */
+  setUp?(memories: readonly SharedArrayBuffer[], plan: Plan): void
+  act(context: Context<Plan>): void | Promise<void>
+  check(rules: Rules, finished: Finished<Plan>): void
+  /**
+   * Whether plain accesses to this word are no steps: nobody comes in between, no actor ends there, and no trace has them. For
+   * words of which the suite tests nothing, when there are so many of them that hardly any step would be one that matters.
+   */
+  isQuiet?(memory: number, address: number): boolean
+  /** Sees what an actor does to the first memory. Made anew in each actor's thread for every run. */
+  watch?(watching: Watching): Watch
+  /** What stands at an address, and what a kind of note means, for a trace that people read. */
+  nameOf?(memory: number, address: number): string
+  noteOf?(kind: number): string
+}
+/** Its calls are no steps, and nobody else has a turn meanwhile. */
+export interface Watch {
+  /** After an atomic access that changed a word. */
+  changed(address: number, old: number, now: number): void
+  /** Before this actor falls asleep until somebody wakes it for this word, or until its time limit. */
+  sleeps(address: number, limitMs: number): void
+  /** After this actor has woken these, which slept for this word. */
+  wakes(address: number, actors: readonly number[]): void
+}
+export interface Watching {
+  /** As in `Context`, for what no program can say of itself. */
+  note(kind: number, a?: number, b?: number, d?: number): void
+}

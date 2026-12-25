@@ -1,6 +1,6 @@
 /** What the page and a server hear of each other, over the way that `routeTo` gives. */
 import { heapStats } from "bun:jsc"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -543,6 +543,66 @@ test("whatever is over leaves the signal alone, so a long-lived one keeps nothin
   await until(request.isOver)
   await until(() => getEventListeners(signal, "abort").length === 0, "no listeners")
 })
+
+test("of closed connections that still send, the oldest ends when there are too many", async () => {
+  const { server, route } = await begun()
+  const [open, idle] = [new Heard(), new Heard()]
+  route.connect(open, {})
+  const quiet = route.connect(idle, {})!
+  await server.accept()
+  await server.accept()
+  await settle()
+  const all = Array.from({ length: MOST_CLOSING + 2 }, () => new Heard())
+  for (const [at, heard] of all.entries()) {
+    const line = route.connect(heard, {})!
+    // Also one that has nothing to say needs a socket until the server has it.
+    if (at % 2) void line.write(bytesOf(`<${at}>`))
+    line.close()
+  }
+  // It has sent everything, so it is no more one of them than the open one.
+  quiet.close()
+  const why = "too many closed connections still send"
+  expect(all.map(({ said }) => said)).toEqual(all.map((_, at) => (at < 2 ? [why] : [])))
+  const seen: string[] = []
+  while (seen.length < MOST_CLOSING) {
+    const peer = await server.accept()
+    const { bytes, end } = await peer.rest()
+    seen.push(`${textOf(bytes)} ${end}`)
+    peer.close()
+  }
+  const right = all.map((_, at) => (at % 2 ? `<${at}> 0` : " 0")).slice(2)
+  expect(seen.toSorted()).toEqual(right.toSorted())
+  await settle()
+  expect([server.hasNobody(), open.said, idle.said, all[2]!.said]).toEqual([true, [], [], []])
+})
+
+test("what the sink of the oldest one throws is nothing to the one that closes then", async () => {
+  const reported: unknown[] = []
+  const report = spyOn(globalThis, "reportError").mockImplementation(
+    (error) => void reported.push(error),
+  )
+  try {
+    const { server, route } = await begun()
+    const first = new Heard()
+    first.error = () => {
+      throw new Error("mine")
+    }
+    for (let at = 0; at <= MOST_CLOSING; at++)
+      route.connect(at === 0 ? first : new Heard(), {})!.close()
+    // Each of the others comes to its end.
+    for (let at = 0; at < MOST_CLOSING; at++) {
+      const peer = await server.accept()
+      expect((await peer.rest()).end).toBe(0)
+      peer.close()
+    }
+    await until(() => reported.length > 0, "the report")
+    expect(reported.map(String)).toEqual(["Error: mine"])
+  } finally {
+    report.mockRestore()
+  }
+})
+/** As in `line.ts`. */
+const MOST_CLOSING = 64
 
 test("a connection that was given up before it began reaches nobody", async () => {
   const { server, route } = await begun()

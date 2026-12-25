@@ -1,4 +1,4 @@
-import { testSeeds } from "./seed-tests.ts"
+import { testSeeds } from "../seed-tests.ts"
 import { orderSuite } from "./suite.ts"
 
 const SEEDS = 30

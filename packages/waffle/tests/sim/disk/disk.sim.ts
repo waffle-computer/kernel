@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { prepareSubject, Verdict } from "../engine.ts"
 import { caseNames, cases } from "./cases.ts"
 import { mutants } from "./mutants.ts"
-import { HANG_MS, testSeeds } from "./seed-tests.ts"
+import { HANG_MS, testSeeds } from "../seed-tests.ts"
 import { diskSuite } from "./suite.ts"
 import { runInput } from "./trace.ts"
 

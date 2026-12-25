@@ -18,6 +18,8 @@ export interface Suite {
   readonly isHidden?: boolean
   /** It is about the new kernel, and uses the programs of the new C library when somebody has them. */
   readonly usesNewLibrary?: boolean
+  /** It runs the files that the package gives to Node. They are made anew before anything else is built. */
+  readonly usesPackage?: boolean
   /** The page that it opens in browsers, unless it builds that itself. */
   site?(kernel: Kernel): Site
   /** The C programs that it needs, when only cases with one of these words are wanted. */

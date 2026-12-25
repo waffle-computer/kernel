@@ -1,6 +1,7 @@
 import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
 import type { DiskFile } from "./disk-file.ts"
+import { isThereFrom } from "./flushes.ts"
 import { SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
 
 /**
@@ -14,8 +15,6 @@ import { SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
  * Each chunk can be checked by itself, so a mount can tell a gap in the middle from the end.
  */
 const CHUNK_MAGIC = 0x4b4e_4843
-/** In a block that a mount has wiped, instead of the other magic. The number of the group that was there follows as in a chunk. */
-const WIPED_MAGIC = 0x4b4e_5057
 const Chunk = {
   SUM: 0,
   MAGIC: 1,
@@ -49,7 +48,14 @@ interface Position extends LogPlace {
   /** The segment that follows, or 0 when none is chosen yet. */
   readonly next: number
   readonly written: number
+  /**
+   * Only the chunks before a segment say where it is. From so many flushes on they are there for sure, for `segment` and
+   * for `next`.
+   */
+  readonly from: number
+  readonly nextFrom: number
 }
+const UNWRITTEN = { next: 0, written: 0, from: 0, nextFrom: 0 } as const
 /** One group with all its records. */
 export interface Group {
   readonly number: number
@@ -68,16 +74,12 @@ export interface Later {
 export type LogId = readonly [number, number]
 
 /** The position behind a chunk of so many bytes: the next full block, in the next segment when this one is full. */
-function after(
-  { segment, next, at, written }: Position,
-  bytes: number,
-  group: number,
-  sum: number,
-): Position {
+function after(place: Position, bytes: number, group: number, sum: number): Position {
+  const { next, at, nextFrom } = place
   const end = Math.ceil((at + bytes) / PAGE) * PAGE
-  const total = written + end - at
-  if (end === SEGMENT) return { segment: next, next: 0, at: 0, group, sum, written: total }
-  return { segment, next, at: end, group, sum, written: total }
+  const written = place.written + end - at
+  if (end < SEGMENT) return { ...place, at: end, group, sum, written }
+  return { segment: next, next: 0, at: 0, group, sum, written, from: nextFrom, nextFrom: 0 }
 }
 
 export class SegmentLog {
@@ -88,8 +90,6 @@ export class SegmentLog {
   readonly segments: number[]
   /** Where the last group began. */
   private before: LogPlace
-  /** The mount has found a commit that does not count, or that one was wiped just before. Nothing has gone over it yet. */
-  private hadLeftOver: boolean
 
   constructor(
     private readonly space: Space,
@@ -97,10 +97,9 @@ export class SegmentLog {
     place: LogPlace,
     found?: Reader,
   ) {
-    this.here = found?.here ?? { ...place, next: 0, written: 0 }
+    this.here = found?.here ?? { ...place, ...UNWRITTEN }
     this.segments = found?.segments ?? [place.segment]
     this.before = found?.before ?? place
-    this.hadLeftOver = found?.hasLeftOver ?? false
     for (const segment of this.segments) space.markLog(segment)
   }
 
@@ -119,6 +118,15 @@ export class SegmentLog {
   /** The number of the last group. */
   get group(): number {
     return this.here.group
+  }
+
+  /**
+   * The next group can be found after `flushes` flushes, whichever of the last ones are missing. A mount that finds none of
+   * the groups before it would not know in which segment to look, and could not tell that something is missing. Only very
+   * large groups, which go through a whole segment within a few flushes, have to wait for this.
+   */
+  isReady(flushes: number): boolean {
+    return flushes >= this.here.from
   }
 
   /** Where the next group goes. A mount that has the state as of now can go on here. */
@@ -143,19 +151,18 @@ export class SegmentLog {
     const segment = this.space.takeSegment()
     this.segments.push(segment)
     const group = Math.max(seen, highestIn(this.space.file, this.id, segment)) + NUMBERS_LEFT_OUT
-    this.here = { segment, at: 0, group, sum: 0, next: 0, written: this.here.written }
+    this.here = { segment, at: 0, group, sum: 0, ...UNWRITTEN, written: this.here.written }
     this.before = this.place
   }
 
-  /** Write one group. Either all of it is there afterwards, or the log is as before and this throws. */
-  append(parts: readonly Int32Array[]): void {
+  /** Write one group, for flush number `flush`. Either all of it is there afterwards, or the log is as before and this throws. */
+  append(parts: readonly Int32Array[], flush: number): void {
     const { here } = this
     const segments = this.segments.length
     const place = this.place
     try {
-      this.write(parts, here.group + 1)
+      this.write(parts, here.group + 1, flush)
       this.before = place
-      this.hadLeftOver = false
     } catch (error) {
       for (const segment of this.segments.splice(segments)) this.space.freeSegment(segment)
       this.here = here
@@ -163,7 +170,7 @@ export class SegmentLog {
     }
   }
 
-  private write(parts: readonly Int32Array[], group: number): void {
+  private write(parts: readonly Int32Array[], group: number, flush: number): void {
     const { words } = this
     let piece = 0
     let used = Chunk.WORDS as number
@@ -171,6 +178,7 @@ export class SegmentLog {
       for (let i = 0; i < part.length;) {
         let room = (SEGMENT - this.here.at) / 4 - used
         if (room === 0) {
+          this.chooseNext(flush)
           this.writeChunk(used, group, piece++, 0)
           used = Chunk.WORDS
           room = SEGMENT / 4 - used
@@ -181,15 +189,19 @@ export class SegmentLog {
         i += n
       }
     }
+    this.chooseNext(flush)
     this.writeChunk(used, group, piece, ChunkFlag.LAST)
   }
 
+  /** The first chunk in a segment says which one comes after it, and all others there do too. */
+  private chooseNext(flush: number): void {
+    if (this.here.next !== 0) return
+    const next = this.space.takeSegment()
+    this.segments.push(next)
+    this.here = { ...this.here, next, nextFrom: isThereFrom(flush) }
+  }
+
   private writeChunk(used: number, group: number, piece: number, flags: number): void {
-    if (this.here.next === 0) {
-      const next = this.space.takeSegment()
-      this.segments.push(next)
-      this.here = { ...this.here, next }
-    }
     const { segment, next, at, sum } = this.here
     const w = this.words
     w.set([0, CHUNK_MAGIC, this.id[0], group, piece, (used - Chunk.WORDS) * 4, flags, next, sum])
@@ -212,15 +224,11 @@ export class SegmentLog {
    * Leave nothing where the next group goes. The owner before may have written one there whose contents did not all
    * arrive, so that the mount left it out. The next one gets the same number and follows the same group. Should a crash
    * then keep its contents and lose its chunk, the old chunk would fit them and count again. No other place can hold
-   * such a group, because only one is ever on its way to the disk. If one was there, a mark stays until the next group
-   * goes over it: should this owner end before that is on the disk, the next one has to know that a power cut may have
-   * been here.
+   * such a group, because only one is ever on its way to the disk.
    */
   clearNext(): void {
-    const { segment, at, group } = this.here
-    const block = new Int32Array(PAGE_WORDS)
-    if (this.hadLeftOver) block.set([WIPED_MAGIC, this.id[0], group + 1], Chunk.MAGIC)
-    writeAll(this.space.file, new Uint8Array(block.buffer), segment * SEGMENT + at)
+    const { segment, at } = this.here
+    writeAll(this.space.file, new Uint8Array(PAGE), segment * SEGMENT + at)
   }
 
   /**
@@ -273,11 +281,13 @@ export class SegmentLog {
 export interface Told {
   /** The highest group whose flush had returned. */
   readonly saved: number
-  /** A mount has left out the groups after this one, up to number `seen`. They do not count, whatever arrives later. */
+  /**
+   * A mount has left out the groups after this one, up to number `seen`. They do not count, whatever arrives later. `saved`
+   * is never below `seen` then, so that every mount finds this gap until another log has begun.
+   */
   readonly after: number
   readonly seen: number
 }
-
 interface Piece {
   readonly body: Int32Array
   readonly isLast: boolean
@@ -288,13 +298,6 @@ export class Reader {
   /** Something is missing that was saved once: groups behind this place, or contents of the last one before it. */
   hasGap = false
   later: Later = { groups: [], segments: new Set(), seen: 0 }
-  /** A commit that does not count stands where the next one goes, or the mark of a mount that has wiped one. */
-  get hasLeftOver(): boolean {
-    const { segment, at, group } = this.here
-    if (this.chunkAt(segment, at)?.[Chunk.GROUP] === group + 1) return true
-    const [magic, volume, wiped] = this.words.subarray(at / 4 + Chunk.MAGIC)
-    return magic === WIPED_MAGIC && volume === this.id[0] && wiped === group + 1
-  }
   /** Where the last whole group began. */
   before: LogPlace
   readonly segments: number[]
@@ -310,7 +313,7 @@ export class Reader {
     private readonly told?: Told,
   ) {
     this.segments = [place.segment]
-    this.here = this.back = { ...place, next: 0, written: 0 }
+    this.here = this.back = { ...place, ...UNWRITTEN }
     this.before = place
   }
 

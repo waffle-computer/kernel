@@ -109,7 +109,7 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
       view.setInt32(at + 12, high, true)
     })
     // A signal that only this mask lets through is seen before the end of the time, also when there is none.
-    if (result === 0 && mask && calls.deliverable(seat.proc)) return BLOCK
+    if (result === 0 && mask && !seat.isLeft && calls.deliverable(seat.proc)) return BLOCK
     if (result === BLOCK) {
       seat.proc.deadline = Math.min(seat.deadline, ofShared(kernel.soonest))
       return BLOCK

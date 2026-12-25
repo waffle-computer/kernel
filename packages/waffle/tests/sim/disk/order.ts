@@ -4,7 +4,7 @@ import { OrderCheck, OrderWitness } from "./checks.ts"
 import { describeSurvivors } from "./device.ts"
 import { wrongAgainst } from "./harm.ts"
 import { Known } from "./known.ts"
-import { lackingIn, Lacks } from "./last-commit.ts"
+import { knownReasons, lackingIn, Lacks } from "./last-commit.ts"
 import { type Medium, type Pick, Survival, type Survivors } from "./medium.ts"
 import { hasOnlyTornRoot } from "./new-volume.ts"
 import { pagesOf, rootsOf, type Shown, whyNone } from "./order-report.ts"
@@ -239,7 +239,7 @@ class LooseVolume {
     return `since ${volume.lostSince}, told before ${this.heardSince}, opened ${volume.group}, saw ${traces.highest}, saved ${traces.saved}\n${this.cut}`
   }
 
-  private lacks({ volume, found }: Look): Lacks {
+  private lacks({ volume, found }: Look): ReadonlySet<Lacks> {
     return lackingIn(this.program, this.medium, volume.group, found)
   }
 
@@ -255,7 +255,9 @@ class LooseVolume {
     if (isLost && !isKnown) world.sometimes(OrderWitness.SILENT)
     // Every mount reads what the last commit has written, unless a tree has it. A root record says that it was saved.
     const isHurt =
-      shown.unread.length > 0 && traces.saved >= volume.group && this.lacks(look) === Lacks.CONTENTS
+      shown.unread.length > 0 &&
+      traces.saved >= volume.group &&
+      this.lacks(look).has(Lacks.CONTENTS)
     const isRight = (!hasToHear || match.isBack) && !(isLost && isKnown) && !isHurt
     const cause = "changes are missing, and nobody is told"
     const isExpected = this.expect(OrderCheck.TELLS, isRight, cause, () => this.whyTold(look))
@@ -280,13 +282,13 @@ class LooseVolume {
       match.index < states.confirmed
     // Only a flush that had returned makes a mount say so. A commit behind this one proves that too.
     const wasFlushed = traces.saved >= volume.group || traces.highest > volume.group
-    const isKnown = !isMissing && wasFlushed && this.lacks(look) === Lacks.PAGES_TO_COME
-    if (isKnown) world.sometimes(Known.PAGES_TO_COME)
+    const known = !isMissing && wasFlushed ? knownReasons(this.lacks(look)) : []
+    for (const reason of known) world.sometimes(reason)
     const isTime = since === heardSince || isTimeOf(since, match, isLike)
     const isRight =
       this.expect(
         TELLS,
-        isMissing || isKnown,
+        isMissing || known.length > 0,
         "the page is told of a loss, and nothing is missing",
         why,
       ) && this.expect(TELLS, isTime, "changes are missing since another time than it is told", why)

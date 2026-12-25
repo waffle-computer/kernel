@@ -9,8 +9,8 @@ import {
   type DriverFile as LoadedFile,
   DownloadTimeout,
 } from "../../interrupt/compile-driver.ts"
+import type { PreparedIdentity } from "../../core/wasi/prepared-receipt.ts"
 import { checkCompanionDriver } from "../../interrupt/wafflify.ts"
-import { RuntimeFileError, RuntimeFileFailure } from "../../core/control/runtime-file-error.ts"
 import { outOfMemory } from "../../proc/start-failure.ts"
 import { EIO, ENOMEM } from "../abi/wire.ts"
 import type {
@@ -19,7 +19,6 @@ import type {
   ForkFileReply,
   ForkFileRequest,
 } from "../worker/fork-files.ts"
-import { buildOf } from "../worker/packed.ts"
 
 /** For the whole file, and also for a second request. A connection can die without a word. */
 const LIMIT_MS = 45_000
@@ -28,7 +27,10 @@ const NO_FILE: ForkFileAnswer = { errno: EIO }
 export interface ForkFilesOptions {
   /** Where the tool is. Read only when it is needed, because a test makes a system where there is no page. */
   readonly tool: () => URL
-  /** Hears once why a file can't be used, before any `fork` fails or takes longer because of that. */
+  /**
+   * Hears once why a file can't be used, before any `fork` fails or takes longer because of that. Also hears when a Worker
+   * can't be sent any answer, because then its `fork` waits for ever.
+   */
   readonly onError: (error: unknown) => void
   readonly limitMs?: number | undefined
 }
@@ -46,9 +48,12 @@ export class ForkFiles {
     })
   }
 
-  /** Where the files of copies are that the build has made together with this program. */
+  /**
+   * Where the files of copies are that the build has made together with this program. Two packages can have the same one, each
+   * with files of its own. Then the first addresses stay, so nobody who comes later says what the page asks for.
+   */
   place(program: number, addresses: readonly string[]): void {
-    this.addresses.set(program, addresses)
+    if (!this.addresses.has(program)) this.addresses.set(program, addresses)
   }
   /** What a Worker says about its requests. */
   hear(worker: Worker, { forkFile: number, copies, isOver }: ForkFileRequest): void {
@@ -56,7 +61,7 @@ export class ForkFiles {
     const asker = { worker, number }
     const file = copies ? this.fileOf(copies) : this.tool
     if (file) file.ask(asker)
-    else tell(asker, NO_FILE)
+    else tellAll([asker], NO_FILE, this.options.onError)
   }
   /** This Worker has ended. */
   forget(worker: Worker): void {
@@ -67,15 +72,14 @@ export class ForkFiles {
     for (const file of this.copies.values()) file.leave(isGone)
   }
   /** Undefined when nobody has said where it is. */
-  private fileOf({ program, file, build }: CopiesFile): SharedFile | undefined {
+  private fileOf({ program, file, content }: CopiesFile): SharedFile | undefined {
     const addresses = this.addresses.get(program)
     if (!addresses) return undefined
     const key = `${program}/${file}`
     const known = this.copies.get(key)
     if (known) return known
     const made = new SharedFile(this.options, (signal, bypassCache) =>
-      // The address may be another one by the next try.
-      loadCopies(this.addresses.get(program)?.[file], build, signal, bypassCache),
+      loadCopies(addresses[file], content, signal, bypassCache),
     )
     this.copies.set(key, made)
     return made
@@ -83,26 +87,21 @@ export class ForkFiles {
 }
 
 /**
- * The build is in the address, so a cache keeps the files of two builds apart. It can still have a wrong answer, from a
+ * The hash is in the address, so a cache keeps the files of two builds apart. It can still have a wrong answer, from a
  * server that didn't have the right file yet. So a second try goes past the cache.
  */
 async function loadCopies(
   address: string | undefined,
-  build: string,
+  content: PreparedIdentity,
   signal: AbortSignal,
   bypassCache: boolean,
 ): Promise<LoadedFile> {
   if (address === undefined)
     throw new Error("a program has more files of copies for fork than its receipt names")
   const url = new URL(address)
-  if (/^https?:$/.test(url.protocol)) url.searchParams.set("build", build)
-  const load = async (pastCache: boolean): Promise<LoadedFile> => {
-    const file = await compileFile(url, { signal, bypassCache: pastCache })
-    if (buildOf(file.module) === build) return file
-    const { status } = file
-    const cause = new Error("it is from another build of the program")
-    throw new RuntimeFileError(url, RuntimeFileFailure.INVALID, { status, cause })
-  }
+  if (/^https?:$/.test(url.protocol)) url.searchParams.set("sha256", content.sha256)
+  const load = (pastCache: boolean): Promise<LoadedFile> =>
+    compileFile(url, { signal, bypassCache: pastCache, content })
   if (bypassCache) return load(true)
   return load(false).catch((error: unknown) => {
     if (signal.aborted || outOfMemory(error)) throw error
@@ -117,8 +116,32 @@ interface Asker {
 }
 type IsGone = (asker: Asker) => boolean
 type LoadFile = (signal: AbortSignal, bypassCache: boolean) => Promise<LoadedFile>
-const tell = ({ worker, number }: Asker, answer: ForkFileAnswer): void =>
-  worker.postMessage({ forkFile: number, answer } satisfies ForkFileReply)
+function tell({ worker, number }: Asker, answer: ForkFileAnswer): void {
+  const send = (what: ForkFileAnswer): void =>
+    worker.postMessage({ forkFile: number, answer: what } satisfies ForkFileReply)
+  try {
+    send(answer)
+  } catch {
+    // There is no memory for the module on its way.
+    send({ errno: ENOMEM })
+  }
+}
+/** One whose Worker can't be sent even that there is no memory doesn't keep the others from their answers. */
+function tellAll(
+  askers: readonly Asker[],
+  answer: ForkFileAnswer,
+  onError: (error: unknown) => void,
+): void {
+  let failure: { readonly cause: unknown } | undefined
+  for (const asker of askers) {
+    try {
+      tell(asker, answer)
+    } catch (cause) {
+      failure ??= { cause }
+    }
+  }
+  if (failure) onError(new Error("A fork can't go on, because its Worker can't be told", failure))
+}
 
 /** One request for all who wait for a file. */
 class SharedFile {
@@ -178,6 +201,6 @@ class SharedFile {
   private answer(answer: ForkFileAnswer): void {
     const all = this.waiting
     this.waiting = []
-    for (const asker of all) tell(asker, answer)
+    tellAll(all, answer, this.options.onError)
   }
 }

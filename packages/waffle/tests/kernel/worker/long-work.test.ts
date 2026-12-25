@@ -5,7 +5,7 @@ import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { bootReleased } from "../check.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { admitted } from "../../../kernel/worker/admission.ts"
+import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { Ask, SizeCall } from "../../../kernel/worker/first-memory.ts"
 import { MANY_LOCALS, MOST_LOCALS } from "../../../kernel/worker/long-code.ts"
 import {

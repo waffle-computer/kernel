@@ -1,0 +1,128 @@
+import {
+  StoreErrno as Errno,
+  Head,
+  isDirty,
+  type Layout,
+  LOAD_NAMES,
+  LOAD_ROOM,
+  LoadField,
+  LoadState,
+  type NameCache,
+  type PageCache,
+  type PageLoader,
+  ROOM_TRIES,
+} from "../../kernel/core.ts"
+import { type DiskFile, HandleLost } from "./disk-file.ts"
+
+/** What bringing something into memory needs of the disk. */
+export interface LoadSource {
+  readonly file: DiskFile
+  readonly cache: PageCache
+  readonly names: NameCache
+  /** Some of `count` pages, from the first one that is not in memory on. */
+  load(ino: number, first: number, count: number): number
+  /** Looking around in a large volume leads through most of the tree. Its nodes leave memory again here. */
+  trim(): void
+  /** Write what has changed, so that it can leave memory. */
+  putDown(): void
+  /** The disk takes nothing now, so nothing can leave memory by being written. */
+  isStuck(): boolean
+}
+
+/** Answers the programs that wait for pages or names that are only on disk. */
+export class DiskLoads {
+  /** Called after waiting programs got their answer. */
+  onAnswered: () => void = () => {}
+  private answered = 0
+  /** The request at which the file ended last. */
+  private endedAt: readonly number[] = []
+  constructor(
+    private readonly w: Int32Array,
+    private readonly at: Layout,
+    private readonly source: LoadSource,
+  ) {}
+
+  /** The same for a store in this Worker, as the tests have it. */
+  readonly loader: PageLoader = {
+    load: (ino, first, count) => this.source.load(ino, first, count),
+    names: (directory) => this.withRoom(LOAD_NAMES, () => this.bring(directory, LOAD_NAMES, 0)),
+    room: (pages) => this.withRoom(LOAD_ROOM, () => this.bring(0, LOAD_ROOM, pages), pages),
+  }
+
+  /** Answer everybody who waits. In the middle of a commit, those for whom there is no room have to wait. */
+  serve(mayCommit = true): boolean {
+    const { answered } = this
+    try {
+      for (let at = Head.LOADS; at < this.at.undo; at += LoadField.WORDS) {
+        if (Atomics.load(this.w, at + LoadField.STATE) !== LoadState.ASKED) continue
+        const errno = this.loadFor(at, mayCommit)
+        if (errno !== -Errno.NOSPC || mayCommit) this.answer(at, errno)
+      }
+    } finally {
+      if (this.answered > answered) this.onAnswered()
+    }
+    return this.answered > answered
+  }
+  private answer(at: number, errno: number): void {
+    const w = this.w
+    this.answered++
+    w[at + LoadField.ERRNO] = errno
+    Atomics.store(w, at + LoadField.STATE, LoadState.DONE)
+    Atomics.notify(w, at + LoadField.STATE)
+  }
+
+  private bring(ino: number, first: number, count: number): number {
+    const { cache, names } = this.source
+    if (first === LOAD_ROOM) return count > 0 && cache.hasRoom(count) ? 0 : -Errno.NOSPC
+    const errno = first === LOAD_NAMES ? names.bring(ino) : this.source.load(ino, first, count)
+    this.source.trim()
+    return errno
+  }
+
+  /**
+   * What is not written yet cannot leave memory. When all is like that, write it first: a read must not fail for lack of
+   * room. Programs go on meanwhile and may take what came free, so once is not always enough.
+   */
+  private withRoom(first: number, bring: () => number, count = 0): number {
+    let errno = bring()
+    for (let tries = 0; errno === -Errno.NOSPC && tries < ROOM_TRIES; tries++) {
+      const mayHelp = isDirty(this.w)
+      this.source.putDown()
+      // Whoever needs rows and no pages looks for itself.
+      if (first === LOAD_ROOM && count === 0) return 0
+      errno = bring()
+      if (!mayHelp || this.source.isStuck()) break
+    }
+    return errno === -Errno.NOSPC && first === LOAD_NAMES ? -Errno.NOMEM : errno
+  }
+
+  private loadFor(at: number, mayCommit: boolean): number {
+    const bring = (): number => this.bringFor(at)
+    return mayCommit
+      ? this.withRoom(this.w[at + LoadField.FIRST]!, bring, this.w[at + LoadField.COUNT]!)
+      : bring()
+  }
+  private bringFor(at: number): number {
+    const w = this.w
+    const [ino, first, count] = [
+      w[at + LoadField.INODE]!,
+      w[at + LoadField.FIRST]!,
+      w[at + LoadField.COUNT]!,
+    ]
+    const isAgain = [at, ino, first].every((word, i) => word === this.endedAt[i])
+    // Throws when the file has ended before, as by the commit that was to make room. That says nothing about this place.
+    this.source.file.getSize()
+    try {
+      const errno = this.bring(ino, first, count)
+      // This place can be read. If the file ends here once more, that is another story.
+      if (isAgain) this.endedAt = []
+      return errno
+    } catch (error) {
+      if (!(error instanceof HandleLost)) throw error
+      // When the same one ends it twice in a row, the disk cannot read this place, and everybody else has to go on.
+      this.endedAt = [at, ino, first]
+      if (isAgain) this.answer(at, -Errno.IO)
+      throw error
+    }
+  }
+}

@@ -92,12 +92,13 @@ class Run {
   private async browser(job: Job, done: string[]): Promise<boolean> {
     const at = join(this.folder, `part-${this.parts++}`)
     const { limitMs } = SUITES[job.suite]!
-    const { wanted } = this.command
+    const { wanted, knownLimitMs } = this.command
     const plan: Plan = {
       ...job,
       wanted,
       done,
       limitMs,
+      knownLimitMs,
       folder: this.folder,
       rows: `${at}.jsonl`,
       log: `${at}.log`,

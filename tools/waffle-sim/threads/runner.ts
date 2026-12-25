@@ -1,0 +1,148 @@
+/** Runs the seeds of a suite for several threads, and says of each what a run in a `World` says. */
+import { canonical, sha256 } from "../canonical.ts"
+import { PropertyLedger, sameFailure } from "../properties.ts"
+import { formatSeed, parseSeed, type Seed } from "../random.ts"
+import { mutantNamed, type Runner, type RunReport } from "../run.ts"
+import { type RecordedTrace, type ThreadEvent, TraceWriter, Verdict } from "../trace.ts"
+import { caseOf } from "./cases.ts"
+import { buildCode } from "./code.ts"
+import { End } from "./control.ts"
+import { type Case, Lab, type Outcome } from "./lab.ts"
+import { Op } from "./realm.ts"
+import { shortest } from "./shrink.ts"
+import { Happened } from "./subject.ts"
+import type { ThreadSuite } from "./suite.ts"
+
+/** Checks that every run makes by itself. */
+export const ThreadProperty = {
+  /** No actor threw, or left a rejection unhandled. */
+  NO_ERROR: "threads.no-error",
+  /** Everybody comes to an end, unless somebody ended them. */
+  PROGRESS: "threads.progress",
+} as const
+
+/** The checks of a run that is over. */
+function judge<Plan>(
+  { subject }: Lab<Plan>,
+  outcome: Outcome<Plan>,
+): Pick<RunReport, "violation" | "coverage"> {
+  const { end, message } = outcome
+  const rules = new PropertyLedger()
+  // Two runs seldom have the same numbers in their errors.
+  const cause = message.replaceAll(/\d+/g, "#")
+  rules.always(ThreadProperty.NO_ERROR, end !== End.THREW, cause, message)
+  if (end !== End.THREW) {
+    const why = end === End.STUCK ? "nobody can go on" : "it goes on for ever"
+    rules.always(ThreadProperty.PROGRESS, end === End.FINISHED, why, message)
+  }
+  if (end === End.FINISHED) subject.check(rules, outcome)
+  return { violation: rules.violation, coverage: rules.coverage() }
+}
+
+/** Builds the suite, with or without a defect, and starts its threads. */
+export async function openLab<Plan>(
+  suite: ThreadSuite<Plan>,
+  mutant?: string,
+): Promise<{ readonly lab: Lab<Plan>; readonly build: string }> {
+  const { program, changes, actors, globals } = suite
+  const added = globals?.names ?? []
+  const code = await buildCode(program, changes.concat(mutantNamed(suite, mutant) ?? []), added)
+  return { lab: await Lab.open<Plan>(code, actors, added), build: code.fingerprint }
+}
+
+export class ThreadRunner<Plan> implements Runner {
+  private constructor(
+    private readonly suite: ThreadSuite<Plan>,
+    private readonly mutant: string | undefined,
+    private readonly build: string,
+    /** For whoever needs more of a run than what it reports. */
+    readonly lab: Lab<Plan>,
+  ) {}
+  static async open<Plan>(suite: ThreadSuite<Plan>, mutant?: string): Promise<ThreadRunner<Plan>> {
+    const { lab, build } = await openLab(suite, mutant)
+    return new ThreadRunner(suite, mutant, build, lab)
+  }
+  close(): void {
+    this.lab.close()
+  }
+
+  async runSeed(seed: Seed): Promise<RunReport> {
+    const report = this.runCase(seed, caseOf(this.suite, seed))
+    // Whoever has started this process hears of each seed.
+    await Bun.sleep(0)
+    return report
+  }
+  /** One that somebody has made. The seed only names it. */
+  runCase(seed: Seed, one: Case<Plan>): RunReport {
+    const outcome = this.lab.run(one)
+    const report = this.report(seed, one, outcome)
+    return report.violation ? this.withEvents(seed, one, outcome.hash) : report
+  }
+  async shrink(
+    seed: Seed,
+    { violation }: RunReport,
+    tried: () => void,
+    maxRuns: number,
+  ): Promise<RunReport> {
+    const { lab, suite } = this
+    const found = caseOf(suite, seed)
+    let runs = 0
+    const smallest = await shortest(suite, found, lab.run(found), async (one) => {
+      if (runs >= maxRuns) return undefined
+      runs++
+      const outcome = lab.run(one)
+      tried()
+      await Bun.sleep(0)
+      return { outcome, isSame: sameFailure(judge(lab, outcome).violation, violation) }
+    })
+    return this.withEvents(seed, smallest, lab.run(smallest).hash)
+  }
+  async replay({ subject, lines }: RecordedTrace): Promise<RunReport> {
+    const one = subject.input as Case<Plan>
+    const outcome = this.lab.run(one, true)
+    return this.report(parseSeed(subject.seed), one, outcome, this.eventsOf(outcome), lines)
+  }
+
+  /** Runs a case once more, and this time writes down what it does. */
+  private withEvents(seed: Seed, one: Case<Plan>, hash: string): RunReport {
+    const outcome = this.lab.run(one, true)
+    if (outcome.hash !== hash) throw new Error("the same case gave another run the second time")
+    return this.report(seed, one, outcome, this.eventsOf(outcome))
+  }
+  private report(
+    seed: Seed,
+    one: Case<Plan>,
+    outcome: Outcome<Plan>,
+    events: Iterable<ThreadEvent> = [],
+    expected?: readonly string[],
+  ): RunReport {
+    const { suite, mutant, build, lab } = this
+    const { violation, coverage } = judge(lab, outcome)
+    const { steps, clock, hash: accesses } = outcome
+    const verdict = violation ? Verdict.FAILED : Verdict.PASSED
+    const subject = { suite: suite.name, seed: formatSeed(seed), mutant, input: one, build }
+    const end = { end: verdict, events: steps, at: clock, accesses, violation, coverage }
+    const trace = new TraceWriter(expected)
+    trace.begin(subject)
+    for (const event of events) trace.event(event)
+    trace.end(end)
+    // Without the events, so that it is the same whether they were written down or not. The end has a hash of them.
+    const hash = sha256(canonical([subject, end]))
+    return { verdict, violation, coverage, events: steps, lines: trace.lines, hash }
+  }
+  /** The accesses, and between them what the program and the scheduler have noted. */
+  private *eventsOf({ notes }: Outcome<Plan>): Generator<ThreadEvent> {
+    const { nameOf, noteOf } = this.lab.subject
+    const said = notes.map(({ actor, kind, step, a, b, d }) => {
+      const what = Happened[kind] ?? noteOf?.(kind) ?? `note ${kind}`
+      return { actor, step, what, value: [a, b, d] }
+    })
+    let next = 0
+    for (const { actor, op, memory, address, value, step, own } of this.lab.accesses()) {
+      for (; next < said.length && said[next]!.step < step; next++) yield said[next]!
+      const word = nameOf?.(memory, address) ?? `${memory}:${address}`
+      yield { actor, step, own, what: Op[op]!, word, value }
+    }
+    yield* said.slice(next)
+  }
+}

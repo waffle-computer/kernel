@@ -2,7 +2,7 @@
 import "../../../kernel/core-install.ts"
 import { expect, test } from "bun:test"
 import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
-import { narrow } from "../../../kernel/abi/gate.ts"
+import { wrapped } from "../../../kernel/abi/gate.ts"
 import { ENDLESS, type Placement } from "../../../kernel/abi/placement.ts"
 import { readAnyExec, readAnySpawn } from "../../../kernel/abi/today/exec-json.ts"
 import { Access, EFAULT, PATH_MAX, writeByteString } from "../../../kernel/abi/wire.ts"
@@ -29,9 +29,9 @@ const OUT = 0x18000
 type Call = (...args: (number | bigint)[]) => number
 /** Without the Wasm functions that wait. A call that waits answers `BLOCK`. */
 const direct: Placement<Task> = {
-  plain: (_seat, call, signature) => narrow(signature, call),
-  blocking: (_seat, { call, arity, signature = "i".repeat(arity) }) =>
-    narrow(signature, call as unknown as WebAssembly.ImportValue),
+  plain: ({ broken }, call, signature) => wrapped(signature, call, broken),
+  blocking: ({ broken }, { call, arity, signature = "i".repeat(arity) }) =>
+    wrapped(signature, call as unknown as WebAssembly.ImportValue, broken),
   charge() {},
   budget: new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
   pause: () => 0 as never,

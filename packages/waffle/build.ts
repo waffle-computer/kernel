@@ -16,11 +16,21 @@ const MIN_REGEX_KEYWORD_LENGTH = 2
 const MAX_REGEX_KEYWORD_LENGTH = 10
 const FRAMEWORK_ENTRY_REL = join("testing", "page-runner", "framework.ts")
 const FRAMEWORK_PAGE_REL = join("testing", "page-runner", "framework-page.ts")
-/** Node gets what these import, and no more. The kernel's Workers are not among it. */
+/** Node gets what these import, and no more. The last ones are found by address: a runtime starts them as threads. */
 const CLOSURE_ENTRIES = [
   FRAMEWORK_ENTRY_REL,
   FRAMEWORK_PAGE_REL,
   join("testing", "filesystem.ts"),
+  "index.ts",
+  "workspaces.ts",
+  join("programs", "index.ts"),
+  join("kernel", "node", "machine.ts"),
+  join("kernel", "node", "entry.ts"),
+  join("kernel", "worker", "worker.ts"),
+  join("kernel", "worker", "admission", "worker.ts"),
+  join("kernel", "page", "disk-worker.ts"),
+  // The program tools load it by path.
+  join("kernel", "worker", "pack.ts"),
 ] as const
 
 const Char = {
@@ -78,7 +88,7 @@ const REGEX_PREV_KEYWORDS = new Set([
 ])
 
 const IMPORT_META_URL_PARTS = ["import", ".", "meta", ".", "url"] as const
-/** What Node loads. The runtime itself needs a page until the new kernel runs under Node. */
+/** What Node loads, beside `CLOSURE_ENTRIES`. */
 const EMIT_DIRECTORIES = [
   "core",
   "vfs",
@@ -641,7 +651,6 @@ export async function buildNodeModules(
   ensureOutputDirectories(outdir, collected.files)
   const tasks: Promise<void>[] = []
   if (collected.hasFramework) tasks.push(buildFrameworkBootstrap(root, outdir))
-  if (collected.hasProgramTools) tasks.push(buildProgramPacker(root, outdir))
   tasks.push(emitAllModules(root, outdir, collected, transpiler))
   const failure = firstRejection(await Promise.allSettled(tasks))
   if (failure !== undefined) throw failure
@@ -655,19 +664,6 @@ export async function buildNodeModules(
       join(outdir, "tooling/program/program-transformer.json"),
     )
   }
-}
-
-/** The kernel has no build for Node. The program tools need this part of it there, as one module. */
-async function buildProgramPacker(root: string, outdir: string): Promise<void> {
-  const entry = "kernel/worker/pack"
-  const packer = await Bun.build({
-    entrypoints: [join(root, `${entry}.ts`)],
-    target: "node",
-    format: "esm",
-  })
-  if (!packer.success || !packer.outputs[0])
-    throw new AggregateError(packer.logs, "The program packer did not build")
-  await Bun.write(join(outdir, `${entry}.js`), packer.outputs[0])
 }
 
 export async function buildFrameworkBootstrap(

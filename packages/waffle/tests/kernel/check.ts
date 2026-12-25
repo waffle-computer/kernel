@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { programCopySuffixes } from "../../../../tools/program-pack.ts"
-import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
   type BellOf,
@@ -20,7 +19,8 @@ import { coreNamed, Core, modulesFor } from "./core/builds.ts"
 import { CheckedCore } from "./core/checked.ts"
 import { coreFile } from "./core/files.ts"
 import { CASES } from "./cases/shell-cases.ts"
-import type { Admit } from "../../kernel/worker/admission.ts"
+import type { Admit } from "../../kernel/worker/admission/admitted.ts"
+import { admit } from "../../kernel/worker/admission/admit.ts"
 import { type Admission, companionOf, compile } from "../../kernel/worker/compile.ts"
 import { forkInside, isPackedModule, packedOf } from "../../kernel/worker/packed.ts"
 import { sh } from "../../kernel/worker/driver.ts"
@@ -141,7 +141,7 @@ export async function bootImage(
   const files = new OwnFiles(memory, at, 1)
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
-  const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
+  const admitter = async (): Promise<Admit> => admit
   addFeatures()
   const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
     spread: Spread.NONE,

@@ -1,5 +1,5 @@
 /** The name server on port 53, asked as programs ask it, with other computers that a test plays. */
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import {
   DnsRcode,
   DnsType,
@@ -32,8 +32,9 @@ import {
   SocketType,
 } from "../core.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
-import { DNS_PORT } from "../../../kernel/sockets/names.ts"
+import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
+import { Names } from "../page/api/network/names.ts"
 
 const TABLE: Table = {
   "one.test": { A: ["11.250.1.20"] },
@@ -51,7 +52,7 @@ const fromTable: NetResolve = async (query) =>
 let outside: Outside
 let one: Kernel
 let sockets: Sockets
-beforeAll(async () => {
+beforeEach(async () => {
   const layout = kernelLayout({ pages: 64 })
   const memory = newMemory(layout)
   SharedStore.format(memory, layout, false)
@@ -59,7 +60,7 @@ beforeAll(async () => {
   sockets = addedTo(one).sockets
   outside = await Outside.start(new Kernel(memory, layout, PAGE_OWNER))
 })
-afterAll(() => outside.stop())
+afterEach(() => outside.stop())
 
 /** A program with a socket. */
 class Program {
@@ -82,6 +83,13 @@ class Program {
       message.length,
     )
   }
+  /** Asks over a socket of its type. */
+  say(message: Uint8Array): void {
+    if (this.type === SocketType.DGRAM) return this.ask(message)
+    expect(this.connect({ port: DNS_PORT })).toBe(0)
+    const framed = overStream(message)
+    expect(sockets.write(this.slot, this.file, false, framed)).toBe(framed.length)
+  }
   async hear(): Promise<Uint8Array> {
     const into = new Uint8Array(70_000)
     for (;;) {
@@ -97,6 +105,9 @@ class Program {
       if (this.type === SocketType.DGRAM) expect(from.port).toBe(DNS_PORT)
       return into.slice(0, Math.max(0, count))
     }
+  }
+  close(): void {
+    one.close(this.slot, this.fd)
   }
   end(): void {
     one.end(this.slot, 0)
@@ -241,14 +252,104 @@ test(
   LIMIT_MS,
 )
 
-test("nobody else gets the port", () => {
-  for (const type of [SocketType.DGRAM, SocketType.STREAM]) {
-    const program = new Program(0, type)
-    expect(sockets.bind(program.file, { ...newAddress(), port: DNS_PORT })).toBe(
-      -NetErrno.ADDRINUSE,
-    )
-    program.end()
+/** Other computers that hear questions about these names and answer none. */
+class Silent extends Names {
+  constructor(names: readonly string[]) {
+    super(Object.fromEntries(names.map((name) => [name, { isSilent: true }])))
   }
+  async heard(name: string): Promise<void> {
+    while (this.about(name).length === 0) await tick()
+  }
+  isOver(name: string): boolean {
+    return this.about(name).every(({ signal }) => signal.aborted)
+  }
+  /** Nobody wants the answer any more, or none came in time. */
+  why(name: string): string {
+    return (this.about(name)[0]!.signal.reason as DOMException).name
+  }
+}
+const overStream = (message: Uint8Array): Uint8Array =>
+  Uint8Array.of(message.length >> 8, message.length & 0xff, ...message)
+const LEAVES = {
+  ends: (program: Program) => program.end(),
+  "closes its socket": (program: Program) => program.close(),
+} as const
+
+const KINDS = [
+  [SocketType.DGRAM, "datagram.test", "other-datagram.test"],
+  [SocketType.STREAM, "stream.test", "other-stream.test"],
+] as const
+
+for (const [how, leave] of Object.entries(LEAVES))
+  test(
+    `a question is over when the program that asked ${how}, and another one goes on`,
+    async () => {
+      const silent = new Silent(KINDS.flatMap(([, name, other]) => [name, other]))
+      const gateway = await outside.gateway(silent.way)
+      const ask = async (type: SocketType, name: string): Promise<Program> => {
+        const program = new Program(gateway, type)
+        program.say(question(name, 1))
+        await silent.heard(name)
+        return program
+      }
+      const why = async (name: string): Promise<string> => {
+        while (!silent.isOver(name)) await tick()
+        return silent.why(name)
+      }
+      for (const [type, name, other] of KINDS) {
+        await ask(type, other)
+        leave(await ask(type, name))
+      }
+      const reasons = KINDS.map(([, name, other]) => Promise.all([name, other].map(why)))
+      expect(await Promise.all(reasons)).toEqual(KINDS.map(() => ["AbortError", "TimeoutError"]))
+    },
+    LIMIT_MS,
+  )
+
+test("a program that only ends what it says still gets the answer", async () => {
+  const [asked, go] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const gateway = await outside.gateway({
+    resolve: async (query, signal) => {
+      asked.resolve()
+      await go.promise
+      signal.throwIfAborted()
+      return fromTable(query, signal)
+    },
+  })
+  const program = new Program(gateway, SocketType.STREAM)
+  program.say(question("one.test", 3))
+  await asked.promise
+  sockets.shutdown(program.file, Shut.WRITE)
+  for (let turn = 0; turn < 20; turn++) await tick()
+  go.resolve()
+  expect(responseRcode((await program.hear()).subarray(2))).toBe(DnsRcode.NoError)
+})
+
+test("all questions are over as soon as the way out stops, and nobody asks another one", async () => {
+  const names = KINDS.map(([, name]) => name)
+  const silent = new Silent(names)
+  const gateway = await outside.gateway(silent.way)
+  for (const [type, name] of KINDS) {
+    new Program(gateway, type).say(question(name, 1))
+    await silent.heard(name)
+  }
+  const stopped = outside.stop()
+  expect(names.map((name) => silent.isOver(name))).toEqual([true, true])
+  await stopped
+  const late = await outside.endable(async ({ signal }) => signal.aborted)
+  expect(late).toBe(true)
+})
+
+test("no program gets the port, whichever address it asks for", () => {
+  const bound = [SocketType.DGRAM, SocketType.STREAM].flatMap((type) =>
+    [false, true].map((isAny) => {
+      const program = new Program(0, type)
+      const answer = sockets.bind(program.file, { ...newAddress(), port: DNS_PORT, isAny })
+      program.end()
+      return answer
+    }),
+  )
+  expect(bound).toEqual(bound.map(() => -Errno.ACCES))
   expect(one.audit()).toEqual([])
   expect(one.find(999)).toBe(NONE)
 })

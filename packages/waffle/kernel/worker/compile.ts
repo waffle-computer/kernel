@@ -8,10 +8,17 @@
  */
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../interrupt/rewind-map.ts"
-import { type Admit, admitted } from "./admission.ts"
+import { type Admit, admitted } from "./admission/admitted.ts"
 import { MAIN, type Prepared } from "./first-memory.ts"
 import { memoryOutside, NONE } from "../core.ts"
-import { isPacked, PackedError, packedIn, packedOf, versionProblem } from "./packed.ts"
+import {
+  isPacked,
+  PackedError,
+  type PackedFork,
+  packedIn,
+  packedOf,
+  versionProblem,
+} from "./packed.ts"
 import { prepare, prepareCompanion } from "./prepare/prepare.ts"
 import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
 
@@ -113,9 +120,16 @@ function unpack(id: number, module: WebAssembly.Module): Compiled {
     shared,
     long,
     tables: 0,
-    fork,
+    fork: fork && partsOf(fork),
   }
 }
+/** The copies inside a program are one module. */
+const partsOf = ({ copies, stackPointer, started, setMode }: PackedFork): ForkParts => ({
+  files: Math.max(1, copies.length),
+  stackPointer,
+  started,
+  setMode,
+})
 /** Undefined for a program that never forks. */
 export function forkPartsOf(
   module: WebAssembly.Module,

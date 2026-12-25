@@ -1,7 +1,7 @@
 /** Programs that no compiler made: what the page counts for them is what they have, also while they are read and compiled. */
 import { expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
-import { admitted } from "../../../kernel/worker/admission.ts"
+import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { type Admission, compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
@@ -274,6 +274,34 @@ testReleased(
   60_000,
 )
 testReleased(
+  "a Worker keeps only some instances of programs with threads, and the tables of the others count no more",
+  async () => {
+    const programs = Array.from({ length: 8 }, (_, mark) => `threads${mark}`)
+    const host = await withFiles(
+      LIMITS,
+      Object.fromEntries(
+        programs.map((name, mark) => [
+          name,
+          meeting(1, { table: MANY, customs: [["mark", Uint8Array.of(mark)]] }),
+        ]),
+      ),
+    )
+    const { kernel, shared, slots } = host
+    const counted: number[] = []
+    for (const name of programs) {
+      expect(await started(host, name)).toBe("0\n")
+      counted.push(kernel.memoryHeld() - slots.held)
+    }
+    const [one, all] = [counted[0]!, counted.at(-1)!]
+    expect(one).toBeGreaterThan(0)
+    expect(shared.counts.made).toBe(2 * programs.length)
+    expect(all).toBeLessThan(one * programs.length)
+    slots.makeRoom()
+    expect(kernel.memoryHeld()).toBe(0)
+  },
+  60_000,
+)
+testReleased(
   "a program that begins in the memory of another one has only its own tables",
   async () => {
     const admission = { admitter: async () => rewriteInterruptsOwned, outside: true }
@@ -283,6 +311,8 @@ testReleased(
       { first: ends({ table }), next: ends({ table, pages: 3 }), last: ends({ pages: 5 }) },
       {
         compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+        // Otherwise the first few would each get a memory of their own.
+        kept: { slots: 12, pages: 480, grown: 32, own: 0 },
       },
     )
     const { kernel, slots } = host

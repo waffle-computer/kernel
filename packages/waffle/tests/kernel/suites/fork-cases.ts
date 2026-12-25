@@ -1,8 +1,9 @@
 /**
- * What can happen to the second file with copies for `fork`: it is missing, cut off, late or from another build. When a file
+ * What can happen to the second file with copies for `fork`: it is missing, cut off, late, without an end or from another build. When a file
  * is no good, the page makes all copies itself. A `fork` fails only when the tool for that is missing too.
  */
 import { isDeepStrictEqual } from "node:util"
+import { type Endless, endlessModule, endlessPage } from "../endless.ts"
 import { FOR_SUBSTITUTION, TWO_WAYS, TWO_WAYS_THREADS } from "../packed.ts"
 import { type Answer, Files, type ForkPage, give, Needed, Program } from "./fork-page.ts"
 
@@ -351,6 +352,37 @@ const onlyOtherAsks = (id: string): ForkCase => ({
     })
   },
 })
+/** The page doesn't wait for an end that never comes, and leaves no connection open. */
+const withoutEnd = (what: string, make: (file: Response) => Promise<Endless>): ForkCase => ({
+  name: `${TWO_WAYS}: ${what} never ends`,
+  async work(forks) {
+    await beginWays(forks)
+    let open = 0
+    forks.answers.rest = async (file) => {
+      const { answer, closed } = await make(file)
+      open++
+      void closed.then(() => open--)
+      return answer
+    }
+    const { out } = await forks.sh(`${TWO_WAYS} seldom`)
+    const told = await forks.told()
+    const until = performance.now() + ENDED_MS
+    while (open > 0 && performance.now() < until) await Bun.sleep(LOOK_MS)
+    return wrongs({
+      output: [out === SELDOM, out],
+      "the page heard": [told.join() === `${TWO_WAYS}.fork-rest.wasm ${Reason.Wrong}`, told],
+      files: [forks.asked.rest === TRIES && forks.asked.tool === 1, forks.asked],
+      "connections that stay open": [open === 0, open],
+      tables: await sound(forks),
+    })
+  },
+})
+const endlessCases: readonly ForkCase[] = [
+  withoutEnd("a file that is right up to its end", async (file) =>
+    endlessModule(new Uint8Array(await file.arrayBuffer())),
+  ),
+  withoutEnd("a page in place of a file", async () => endlessPage()),
+]
 /** Programs from the program build, which had the names of the functions in one of their forks. */
 export const TWO_WAYS_CASES: readonly ForkCase[] = [TWO_WAYS, TWO_WAYS_THREADS]
   .flatMap((id) => [
@@ -359,7 +391,7 @@ export const TWO_WAYS_CASES: readonly ForkCase[] = [TWO_WAYS, TWO_WAYS_THREADS]
     mixed(id, Needed.Rest),
     unnamed(id),
   ])
-  .concat(keptCases, [
+  .concat(keptCases, endlessCases, [
     {
       name: `${TWO_WAYS_THREADS}: a fork in the second thread needs the second file for how the thread began`,
       async work(forks) {

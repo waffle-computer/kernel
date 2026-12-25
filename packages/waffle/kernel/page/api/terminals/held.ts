@@ -1,4 +1,5 @@
 /** What `openTerminal` answers. It can be used at once, and the terminal behind it is made as soon as the system runs. */
+import type { PageProcess } from "../../own/process.ts"
 import type { Size } from "../../own/terminals.ts"
 import type { Screen } from "../../../terminals/screen.ts"
 import { Typed } from "../../../terminals/typed.ts"
@@ -26,6 +27,7 @@ export class HeldTerminal {
   private isClaimed = false
   private readonly typed = new Typed()
   private screen: Screen | undefined
+  private process: PageProcess | undefined
   /** Why nobody can use it any more. */
   private over: Error | undefined
   /** As long as the output has neither ended nor been cancelled. */
@@ -103,6 +105,7 @@ export class HeldTerminal {
   private async open(): Promise<Screen | undefined> {
     try {
       const { process } = await this.page.started
+      this.process = process
       const terminals = await process.terminals()
       if (this.over) return undefined
       const { size } = this
@@ -137,7 +140,9 @@ export class HeldTerminal {
     const screen = await this.opened
     try {
       const bytes = await screen?.read()
-      if (bytes) this.output?.enqueue(bytes)
+      if (!bytes) return
+      this.output?.enqueue(bytes)
+      this.process?.hasSpoken()
     } catch (error) {
       // The stream has the error, and takes nothing more.
       this.output = undefined

@@ -33,8 +33,10 @@ export async function furnished(
     const { rootMode } = plan.mounts
     // The page's process has the root open by now, so it may be one that nobody can list.
     if (rootMode !== undefined) await unlessAborted(store.tree.chmod("/", rootMode), signal)
-    const openWatches = (): PageWatches => new PageWatches(kernel, files, watches()!)
-    return { ...machine, mounts, notices, process, store, openWatches }
+    let opened: PageWatches | undefined
+    const openWatches = (): PageWatches => (opened ??= new PageWatches(kernel, files, watches()!))
+    const tellWatchers = async (): Promise<void> => opened?.flush()
+    return { ...machine, mounts, notices, process, store, openWatches, tellWatchers }
   } catch (error) {
     notices.stop()
     throw error

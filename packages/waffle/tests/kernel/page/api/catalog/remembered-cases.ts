@@ -1,8 +1,7 @@
 /** Copies of a program on a saved volume, on later pages that have neither the program nor a receipt for it. */
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
-import { addPrograms, bookIn, MOST_ROWS, type Row } from "../../../../../kernel/page/remembered.ts"
-import { done } from "../../../../../store/disk/database.ts"
-import { SITE } from "../../../../../store/disk/disk-watch.ts"
+import { MOST_ROWS, PROGRAMS, type Row, siteBook } from "../../../../../kernel/page/remembered.ts"
+import { answerOf } from "../../../../../store/database.ts"
 import { type PageCase, type Place, sleep } from "../case.ts"
 import { digestOf, PROGRAM, REFUSED, runIn, saved, withOptions } from "./cases.ts"
 import {
@@ -24,31 +23,16 @@ const NO_RECEIPT =
 const LOOK_MS = 10
 const ONE_DAY = 1
 
-/** The site's database, as another tab has it open. */
-async function withSite<T>(use: (site: IDBDatabase) => Promise<T>): Promise<T> {
-  const opening = indexedDB.open(SITE)
-  opening.onupgradeneeded = () => addPrograms(opening.result)
-  const site = await done(opening)
-  try {
-    return await use(site)
-  } finally {
-    site.close()
-  }
-}
-const read = (site: IDBDatabase): Promise<readonly Row[]> =>
-  bookIn(Promise.resolve(site)).read() as Promise<readonly Row[]>
-const write = (site: IDBDatabase, rows: readonly Row[]): Promise<void> =>
-  bookIn(Promise.resolve(site)).write(rows)
+const { write } = siteBook
+const read = siteBook.read as () => Promise<readonly Row[]>
 /** A page writes its rows down while it goes on. */
 async function rowOfShell(): Promise<Row> {
   const { sha256 } = (await receiptOfBuild()).output
-  return withSite(async (site) => {
-    while (true) {
-      const row = (await read(site)).find((one) => one.sha256 === sha256)
-      if (row) return row
-      await sleep(LOOK_MS)
-    }
-  })
+  while (true) {
+    const row = (await read()).find((one) => one.sha256 === sha256)
+    if (row) return row
+    await sleep(LOOK_MS)
+  }
 }
 
 /** An earlier page, whose user has made a copy of the package's shell. */
@@ -100,9 +84,9 @@ export const rememberedCases: readonly PageCase[] = [
     ],
     async got(place) {
       const row = await leaveCopy(place, "other-kernel")
-      await withSite((site) => write(site, [{ ...row, tool: row.tool - 1 }]))
+      await write([{ ...row, tool: row.tool - 1 }])
       const other = await runLater(place, "other-kernel")
-      await withSite((site) => write(site, [row]))
+      await write([row])
       return [other, await runLater(place, "other-kernel")]
     },
   },
@@ -112,7 +96,7 @@ export const rememberedCases: readonly PageCase[] = [
     async got(place) {
       await leaveCopy(place, "cleared")
       await place.runtime.dispose()
-      await done(indexedDB.deleteDatabase(SITE))
+      await answerOf(indexedDB.deleteDatabase(PROGRAMS))
       return runLater(place, "cleared")
     },
   },
@@ -124,18 +108,21 @@ export const rememberedCases: readonly PageCase[] = [
       await place.runtime.dispose()
       const heard: string[] = []
       const options = { ...saved("late-database"), onError: heardIn(heard) }
-      return withSite(async (site) => {
-        // This waits until no other connection is left, and all that come later wait for it.
-        const next = done(indexedDB.open(SITE, site.version + 1))
+      const held = await answerOf(indexedDB.open(PROGRAMS))
+      // This waits until no other connection is left, and all that come later wait for it.
+      const next = answerOf(indexedDB.open(PROGRAMS, held.version + 1))
+      try {
         return withOptions(place, options, async (own) => {
           const { out } = await own.sh("echo up")
           const refused = await runIn(own, COPY)
-          site.close()
+          held.close()
           ;(await next).close()
           while ((await runIn(own, COPY)) === REFUSED) await sleep(LOOK_MS)
           return [out, refused, await print(own, COPY)]
         })
-      })
+      } finally {
+        held.close()
+      }
     },
   },
   {
@@ -150,14 +137,12 @@ export const rememberedCases: readonly PageCase[] = [
           return { ...now, sha256: hash, day: at === 0 ? 0 : ONE_DAY }
         }),
       )
-      return withSite(async (site) => {
-        await done(site.transaction("programs", "readwrite").objectStore("programs").clear())
-        await write(site, old)
-        await leaveCopy(place, "many")
-        const rows = await read(site)
-        const has = (one: string): boolean => rows.some((row) => row.sha256 === one)
-        return [rows.length, has(old[0]!.sha256), has(sha256)]
-      })
+      await answerOf(indexedDB.deleteDatabase(PROGRAMS))
+      await write(old)
+      await leaveCopy(place, "many")
+      const rows = await read()
+      const has = (one: string): boolean => rows.some((row) => row.sha256 === one)
+      return [rows.length, has(old[0]!.sha256), has(sha256)]
     },
   },
   {
@@ -172,19 +157,15 @@ export const rememberedCases: readonly PageCase[] = [
         await runIn(own, "/work/other")
         await print(own, COPY)
       })
-      return withSite(async (one) =>
-        withSite(async (other) => {
-          const before = await read(one)
-          await Promise.all([one, other, one, other].map((site) => write(site, [row])))
-          const after = await read(other)
-          const same = after.filter(({ sha256 }) => sha256 === row.sha256)
-          return [
-            same.map(({ day }) => day === row.day),
-            after.length - before.length,
-            after.some(({ sha256 }) => sha256 === hash),
-          ]
-        }),
-      )
+      const before = await read()
+      await Promise.all([1, 2, 3, 4].map(() => write([row])))
+      const after = await read()
+      const same = after.filter(({ sha256 }) => sha256 === row.sha256)
+      return [
+        same.map(({ day }) => day === row.day),
+        after.length - before.length,
+        after.some(({ sha256 }) => sha256 === hash),
+      ]
     },
   },
 ]

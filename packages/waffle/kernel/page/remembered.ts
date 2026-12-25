@@ -6,13 +6,14 @@
  * to a row, and no program reaches the browser's databases.
  */
 import { WAFFLIFY_REVISION } from "../../core/wasi/prepared-receipt.ts"
-import { done, finished } from "../../store/disk/database.ts"
+import { answerOf, finished } from "../../store/database.ts"
 import { NONE } from "../core.ts"
 import { hexOf, wordsOf } from "../late/source.ts"
 import type { ImageEntry, SystemImage } from "../late/system-image.ts"
 import { PACK_VERSION } from "../worker/packed.ts"
 
-const PROGRAMS = "programs"
+/** The database, and the only store in it. */
+export const PROGRAMS = "programs"
 /** Half of the numbers that the kernel has for programs. The others are for those that a page brings itself. */
 export const MOST_ROWS = 512
 /** Nobody waits for the database longer than this. What it says later counts from then on. */
@@ -38,20 +39,34 @@ export interface Book {
   /** Changes these rows, and lets the oldest go when there are too many. */
   write(rows: readonly Row[]): Promise<void>
 }
-/** For a database that has just been made. */
-export const addPrograms = (site: IDBDatabase): void =>
-  void site.createObjectStore(PROGRAMS, { keyPath: "sha256" satisfies keyof Row })
-export const bookIn = (site: Promise<IDBDatabase>): Book => ({
-  read: async () => done((await site).transaction(PROGRAMS).objectStore(PROGRAMS).getAll()),
-  async write(rows) {
-    const transaction = (await site).transaction(PROGRAMS, "readwrite")
-    const store = transaction.objectStore(PROGRAMS)
-    for (const row of rows) store.put(row)
-    // Another tab may have written some too.
-    for (const { sha256 } of surplus((await done(store.getAll())) as Row[])) store.delete(sha256)
-    await finished(transaction)
-  },
-})
+/**
+ * That of the site. It is open only for a moment at a time, so a browser that clears the site's data, or starts its process for
+ * storage again, takes nothing from this page but the row that it is just writing.
+ */
+export const siteBook: Book = {
+  read: () => inPrograms((it) => answerOf(it.transaction(PROGRAMS).objectStore(PROGRAMS).getAll())),
+  write: (rows) =>
+    inPrograms(async (it) => {
+      const transaction = it.transaction(PROGRAMS, "readwrite")
+      const store = transaction.objectStore(PROGRAMS)
+      for (const row of rows) store.put(row)
+      // Another tab may have written some too.
+      const all = (await answerOf(store.getAll())) as Row[]
+      for (const { sha256 } of surplus(all)) store.delete(sha256)
+      await finished(transaction)
+    }),
+}
+async function inPrograms<T>(use: (database: IDBDatabase) => Promise<T>): Promise<T> {
+  const opening = indexedDB.open(PROGRAMS)
+  opening.onupgradeneeded = () =>
+    void opening.result.createObjectStore(PROGRAMS, { keyPath: "sha256" satisfies keyof Row })
+  const database = await answerOf(opening)
+  try {
+    return await use(database)
+  } finally {
+    database.close()
+  }
+}
 /** The rows that are too many: those that no page has vouched for longest. */
 export const surplus = (rows: readonly Row[]): readonly Row[] =>
   rows.toSorted((one, other) => one.day - other.day).slice(0, Math.max(0, rows.length - MOST_ROWS))
@@ -61,8 +76,8 @@ function isRow(value: unknown): value is Row {
   const { sha256, size } = (value ?? {}) as Partial<Row>
   return typeof sha256 === "string" && SHA256_HEX.test(sha256) && Number.isSafeInteger(size)
 }
-/** After a clear of the site's data, and when the page ends. The volume with the copies is gone as well then, or somebody else's. */
-const isClosed = (error: unknown): boolean =>
+/** A clear of the site's data ends what is under way. The volume with the copies is gone as well then. */
+const isCleared = (error: unknown): boolean =>
   error instanceof DOMException && ["InvalidStateError", "AbortError"].includes(error.name)
 
 export class Remembered {
@@ -77,11 +92,12 @@ export class Remembered {
     private readonly image: Pick<SystemImage, "find" | "vouched">,
     private readonly onError: (error: unknown) => void,
     /** Of the system's end. */
-    signal: AbortSignal,
+    private readonly signal: AbortSignal,
   ) {
-    this.isRead = this.read(signal)
+    this.isRead = this.read()
   }
-  private async read(signal: AbortSignal): Promise<boolean> {
+  private async read(): Promise<boolean> {
+    const { signal } = this
     const { vouched } = this.image
     vouched.isLooking = true
     const goOn = (): void => {
@@ -112,11 +128,11 @@ export class Remembered {
   /** The page vouches for these. Nobody waits until that is written. */
   note(programs: readonly Contents[]): void {
     this.write(programs).catch((error: unknown) => {
-      if (!isClosed(error)) this.onError(error)
+      if (!isCleared(error)) this.onError(error)
     })
   }
   private async write(programs: readonly Contents[]): Promise<void> {
-    if (!(await this.isRead)) return
+    if (!(await this.isRead) || this.signal.aborted) return
     const { rows } = this
     const day = Math.floor(Date.now() / DAY_MS)
     const today = programs

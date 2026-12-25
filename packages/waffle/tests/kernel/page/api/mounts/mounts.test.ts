@@ -289,17 +289,18 @@ test("devices that don't all fit are taken back", async () => {
   const { mounts } = runtime
   const idOf = (place: string): string => mounts.list().find((each) => placeOf(each) === place)!.id
   for (const place of ["/dev/shm", "/dev"]) await mounts.unmount(idOf(place))
-  await filesystem.mkdirp("/tmp/a")
+  await filesystem.mkdirp("/run/a")
   const before = mounts.list()
+  // The names of files in `/` can leave the tables. These can't.
   let count = 0
-  while ((await errnoOf(filesystem.writeFile(`/tmp/a/${count}`, ""))) !== Errno.ENOSPC) count++
+  while ((await errnoOf(filesystem.writeFile(`/run/a/${count}`, ""))) !== Errno.ENOSPC) count++
   // Room for a few of them.
-  for (let at = 0; at < 4; at++) await filesystem.remove(`/tmp/a/${at}`)
+  for (let at = 0; at < 4; at++) await filesystem.remove(`/run/a/${at}`)
   const order = { at: "/dev", type: "devfs" } as const
   expect(await errnoOf(mounts.mount(order))).toBe(Errno.ENOSPC)
   expect(mounts.list()).toEqual(before)
   expect((await filesystem.listFiles("/dev")).length).toBe(0)
-  for (let at = 4; at < 100; at++) await filesystem.remove(`/tmp/a/${at}`)
+  for (let at = 4; at < 100; at++) await filesystem.remove(`/run/a/${at}`)
   await mounts.mount(order)
   expect(await filesystem.stat("/dev/null")).toBeDefined()
 })

@@ -254,11 +254,32 @@ The request preserves the guest's unresolved hostname or IP literal. While conne
 connector's actual remote address and port. `localAddr` reports `0.0.0.0:0` for IPv4 or
 `[::]:0` for IPv6. It never exposes the connector's physical local endpoint.
 
-Guest programs that use kernel sockets (`runtime_net`) get outbound TCP and UDP from the
-`networkEgress` record their worker launch carries, inherited by spawned, executed and forked
-processes. See [Outbound egress](host-abi.md#outbound-egress). Their DNS goes to a kernel
-forwarder at `127.0.0.1:53`, which forwards each query to the record's `resolve`; see
-[Name resolution](host-abi.md#name-resolution).
+Give a command such a record with the option `networkEgress` of `runtime.run()` and
+`runtime.spawn()`:
+
+```ts
+await runtime.run("/usr/bin/git", ["fetch"], { networkEgress: { connect, resolve } })
+```
+
+All programs that the command starts have it too, and no other command has. A program of a
+command without it gets `ENETUNREACH` for other computers. Waffle copies the record when you
+start the command. When the last program of the command has ended, its way out is closed. See
+[Outbound egress](host-abi.md#outbound-egress).
+
+What a program has sent before it closes a connection or ends still goes out. Waffle writes it to
+the `writable` of your connection in pieces of at most 64 KiB. For each one `writable` has 10 seconds
+per 16 KiB or part of it, so at most 40 seconds. After that Waffle gives the connection up: it aborts
+`writable` and the `signal` that `connect` got, and cancels `readable`. A program that keeps its
+connection open can wait for as long as it likes. `runtime.dispose()` gives up all connections at
+once.
+
+DNS goes to a kernel forwarder at `127.0.0.1:53`, which forwards each query to the record's
+`resolve`; see [Name resolution](host-abi.md#name-resolution). No program can bind that port.
+The `signal` that `resolve` gets is aborted after two seconds, when the program that asked closes its
+socket or ends, and on `runtime.dispose()`.
+
+An IPv4 address in its form for IPv6 is treated as the IPv4 one: `::ffff:127.0.0.1` is this computer,
+and your `connect` gets `192.0.2.1` for `::ffff:192.0.2.1`.
 
 ## UDP and DNS
 

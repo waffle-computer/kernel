@@ -1,4 +1,4 @@
-import { testFaults, testSeeds } from "./seed-tests.ts"
+import { testFaults, testSeeds } from "../seed-tests.ts"
 import { tornSuites } from "./suite.ts"
 
 const SEEDS = 60

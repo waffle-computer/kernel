@@ -1,0 +1,7 @@
+first: 10 from kill
+after kill: 10 from one of its own threads
+after pthread_kill: 10 from kill
+a handler: 12 from one of its own threads
+after that handler: 10 from kill
+a handler: 12 from kill
+after that handler: 10 from one of its own threads

@@ -1,6 +1,6 @@
 /** What `joinWorkspace` refuses at once. Bun has no Web Locks, so a name that is allowed gets as far as those. */
 import { expect, test } from "bun:test"
-import { joinWorkspace, shareTerminal } from "../../../../../kernel/page/api/tabs.ts"
+import { joinWorkspace } from "../../../../../kernel/page/api/tabs.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { StorageUnavailableError } from "../../../../../vfs/runtime-error.ts"
 
@@ -28,7 +28,4 @@ test("a browser without Web Locks can't share a workspace", () => {
   const error = refusal("notes")
   expect(error).toBeInstanceOf(StorageUnavailableError)
   expect(error).toMatchObject({ message: expect.stringContaining("Web Locks API is required") })
-})
-test("sharing a terminal is not built yet", () => {
-  expect(() => shareTerminal({} as never)).toThrow("shareTerminal is not built yet")
 })

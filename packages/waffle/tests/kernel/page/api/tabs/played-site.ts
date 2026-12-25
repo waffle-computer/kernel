@@ -19,9 +19,14 @@ import {
   type Message,
   REVISION,
   Say,
+  viewName,
 } from "../../../../../kernel/page/api/tabs/messages.ts"
 import { Presence } from "../../../../../kernel/page/api/tabs/presence.ts"
-import type { Surroundings } from "../../../../../kernel/page/api/tabs/surroundings.ts"
+import {
+  holdUntil,
+  type Surroundings,
+  type ViewLinks,
+} from "../../../../../kernel/page/api/tabs/surroundings.ts"
 import type {
   LeaderRuntime,
   PresenceStartup,
@@ -122,6 +127,8 @@ export class PlayedTab implements ChannelPeer {
   held: Promise<void> | undefined
   /** The browser says nothing about its locks before that. */
   slowLocks: Promise<void> | undefined
+  /** How often it has asked its leader for terminals. */
+  views = 0
   private readonly hearers = new Set<(news: VolumeNews) => void>()
 
   constructor(
@@ -134,6 +141,14 @@ export class PlayedTab implements ChannelPeer {
     this.presence = new Presence({ start: (startup) => this.start(startup) }, this.around())
     this.presence.onChange = (state) => this.states.push(state)
   }
+  private links(): ViewLinks {
+    const locks = this.locks.manager(this.name) as Locks
+    return {
+      open: (viewer, hear) => this.site.channels.open(this, viewName(VOLUME, viewer), hear),
+      hold: (viewer, signal) => holdUntil(locks, viewName(VOLUME, viewer), signal),
+      whenGone: (viewer, signal) => whenReleased(locks, viewName(VOLUME, viewer), signal),
+    }
+  }
   private around(): Surroundings {
     const { name, site, locks, view, options } = this
     const mine = locks.manager(name) as Locks
@@ -145,6 +160,7 @@ export class PlayedTab implements ChannelPeer {
         },
         whenFree: (signal) => whenReleased(mine, LOCK, signal),
       },
+      links: this.links(),
       view,
       openChannel: (hear) => site.channels.open(this, channelName(VOLUME), hear),
       runtimeAvailability: () => this.owner(),
@@ -152,6 +168,7 @@ export class PlayedTab implements ChannelPeer {
         this.hearers.add(listener)
         return () => this.hearers.delete(listener)
       },
+      newId: () => `${name}-${++this.views}`,
       id: name,
       revision: options.revision ?? REVISION,
       answerMs: options.answerMs ?? ANSWER_MS,

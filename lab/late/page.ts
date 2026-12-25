@@ -4,8 +4,11 @@ import type { Result } from "../combined/driver.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
+import { SystemImage } from "../../packages/waffle/kernel/late/system-image.ts"
 import type { Pending } from "./pending.ts"
 import { CASES, type Machine, runCase, Shelf } from "./cases.ts"
+import { sourceOf } from "./source.ts"
+import { ending } from "../../packages/waffle/tests/kernel/apps/one-file/programs.ts"
 import { lateStorm } from "./storm.ts"
 import { runVolumeCase, VOLUME_CASES } from "./volume-cases.ts"
 
@@ -69,6 +72,12 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   volumes: async (word = "") => each(VOLUME_CASES.filter(([name]) => name.includes(word)).map((one) => [one[0], () => runVolumeCase(shelf.machine, one)])),
   numbers: async () => system!.diskNumbers(),
   audit: async () => (await system!.audit()).concat(await auditStore(system!.files)),
+  /** Writes a program that ends with `status`. The page vouches for one with a `receipt`. The test doesn't send the bytes, because for 4 MiB that can take longer than the whole case may. */
+  ending: async (path: string, status: number, { size, receipt }: { size?: number; receipt?: boolean } = {}) => {
+    const bytes = ending(status, size)
+    if (receipt) new SystemImage(system!.image).vouched.add(await sourceOf(bytes), bytes.length)
+    return system!.call("put", [path, bytes, 0o755])
+  },
   storm: async (seconds: number) => lateStorm(system!, shelf, seconds),
 }
 Object.assign(globalThis, {

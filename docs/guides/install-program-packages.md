@@ -26,7 +26,7 @@ to a relative name before lookup, so the absolute path check applies too.
 Export a `ProgramPackage` created with `defineProgramPackage` from `@waffle-os/runtime/programs`. Write each `wasm` URL as `new URL("./name.wasm", import.meta.url)` so bundlers emit and rewrite the asset URL automatically:
 
 ```ts
-import { defineProgramPackage } from "@waffle-os/runtime/programs"
+import { defineProgramPackage } from "@waffle-os/runtime/programs";
 
 export const myTools = defineProgramPackage({
   name: "my-tools",
@@ -34,7 +34,7 @@ export const myTools = defineProgramPackage({
     { path: "/usr/bin/ls", aliases: ["/bin/ls"], wasm: new URL("./ls.wasm", import.meta.url) },
     { path: "/usr/bin/env", aliases: ["/bin/env"], wasm: new URL("./env.wasm", import.meta.url) },
   ],
-})
+});
 ```
 
 `path` is the canonical absolute path. Each entry in `aliases` shares the same single download. With a `prepared` receipt they share one compiled module too; without one, each name is prepared and compiled when it first starts. For `wasm` or `source` bytes, Waffle checks the supplied `prepared` receipt or instruments unprepared bytes at load time.
@@ -46,24 +46,26 @@ const pkg = defineProgramPackage({
   name: "python",
   programs: [{ path: "/usr/bin/python", argv0: python.argv0, source: python.source }],
   dispose: python.dispose,
-})
+});
 ```
+
+For a program whose libraries are files of their own, [`linkedSource`](link-libraries.md) makes the `source`.
 
 ## Install into a runtime
 
 The simplest way is passing packages directly to `createRuntime()` or `runtime.programs.onDemand()`:
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime"
-import { ripgrep } from "@waffle-os/ripgrep"
-import { sed } from "@waffle-os/sed"
+import { createRuntime } from "@waffle-os/runtime";
+import { ripgrep } from "@waffle-os/ripgrep";
+import { sed } from "@waffle-os/sed";
 
 const runtime = createRuntime({
   programs: { onDemand: [ripgrep, sed] },
-})
+});
 
-await runtime.programs.ready
-const env = { PATH: runtime.programs.path.join(":") }
+await runtime.programs.ready;
+const env = { PATH: runtime.programs.path.join(":") };
 ```
 
 The program families on npm are older than the current runtime and don't run on it. Until newer ones are published, [define a package](#describe-a-package) from a [program release](../program-release.md), as the [quickstart](../getting-started.md) does.
@@ -73,10 +75,10 @@ Install program packages built for the runtime you pin: each family's `waffleHos
 You can also install packages manually with `installPrograms` from `@waffle-os/runtime/programs`. `options` and `options.launcher` are optional; when omitted, Waffle uses its built-in `preview1` worker (including interactive terminal propagation):
 
 ```ts
-import { installPrograms } from "@waffle-os/runtime/programs"
+import { installPrograms } from "@waffle-os/runtime/programs";
 
-const installation = await installPrograms(runtime, [myTools])
-console.log(installation.executables)
+const installation = await installPrograms(runtime, [myTools]);
+console.log(installation.executables);
 ```
 
 `runtime.programs.path` reflects every directory currently holding registered executables (including runtimes registered via `registerProgram`), in first-registration order.
@@ -94,9 +96,11 @@ remembers which programs it has vouched for. That ends when your site moves to a
 
 - Two programs in one call claiming the same path throw `ProgramConflictError` before changing any files.
 - An already-registered path or a colliding non-marker file fails the call, rolls back every registration and marker created by that call, and runs package `dispose` hooks. Matching markers left on persistent storage by an earlier page load are reused cleanly.
-- A fetch, `source()`, or compile failure fails only that execution (`EIO` for failed fetch, `ENOEXEC` for invalid Wasm). Later runs retry cleanly.
+- A failed fetch or `source()`, and bytes that are cut off, aren't a program or don't match their receipt, end only that start, with `EIO`. `onLoad` gets the reason, and the next start loads the program again. Wasm that arrives whole and still can't run gives `ENOEXEC`.
 - The built-in `preview1` launcher accepts [threaded programs](../host-abi.md#threaded-program-imports). Invalid thread imports or an incompatible shared memory declaration fail admission with `ENOEXEC`. A program that uses [exec](../host-abi.md#process-image-replacement) needs enough memory for both the running and reserved images.
 
 ## Uninstall
 
 `installation.dispose()` (or `handle.remove()` on a `runtime.programs` entry) stops new launches immediately, removes unchanged owned markers atomically, waits for running processes of those programs to stop physically, runs each package's `dispose` hook once, and releases the paths.
+
+`runtime.dispose()` runs the `dispose` hooks of the packages in `runtime.programs` too, and waits for them however long they take. Give a hook that waits for something outside a time limit of its own. See [cleanup functions](../storage.md#cleanup-functions).

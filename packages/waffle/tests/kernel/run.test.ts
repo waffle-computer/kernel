@@ -83,6 +83,31 @@ test(
   HANG_MS,
 )
 
+const AT_LAST = "only slow by now"
+test(
+  "a case that is known to fail and only slow by now is cut off with --known-seconds, and named",
+  async () => {
+    const child = start(AT_LAST, "known to fail", "--known-seconds", "0.2")
+    const text = await new Response(child.stdout).text()
+    expect(text).toContain(`1 of those known to fail cut off by --known-seconds:\n    ${AT_LAST}\n`)
+    expect(await child.exited).toBe(0)
+    await expectClean()
+  },
+  HANG_MS,
+)
+test(
+  "without --known-seconds the same case is reported as right",
+  async () => {
+    const child = start(AT_LAST)
+    const text = await new Response(child.stdout).text()
+    expect(text).toContain(`RIGHT NOW  ${AT_LAST}`)
+    expect(text).not.toContain("cut off")
+    expect(await child.exited).toBe(1)
+    await expectClean()
+  },
+  HANG_MS,
+)
+
 const MISUSE = "lock misused: 1 gives the lock back, and 2 has it"
 const MISUSES = [
   { when: "in a case that is wrong anyway", wanted: ["two faults"], says: "expected 3, got 4" },

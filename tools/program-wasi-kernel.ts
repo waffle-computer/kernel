@@ -1,6 +1,6 @@
 // Where a host path is in the guest. The command runner hands a guest that imports its memory
 // (`wasm32-wasip1-threads`, and shared-memory `wasm32-wasip1` builds) to Waffle's own kernel, which
-// doesn't run outside a page yet.
+// can't mount directories of the host yet.
 import { realpathSync } from "node:fs"
 import { isAbsolute, posix, relative, resolve, sep } from "node:path"
 
@@ -44,6 +44,6 @@ export function guestPathOf(
 /** The stock Preview 1 host cannot run such a guest, so it is refused by name. */
 export function refuseKernelCommand(program: string): never {
   throw new Error(
-    `${program} imports its memory, so only Waffle's kernel can run it, and that needs a page until it runs under Node and Bun`,
+    `${program} imports its memory, so only Waffle's kernel can run it, and that can't mount directories of the host yet`,
   )
 }

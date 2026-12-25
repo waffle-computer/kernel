@@ -67,7 +67,7 @@ test.each([
 const pageEntries = [
   "index.ts",
   "kernel/page/disk-worker.ts",
-  "kernel/worker/admission-worker.ts",
+  "kernel/worker/admission/worker.ts",
   "kernel/worker/worker.ts",
 ]
 

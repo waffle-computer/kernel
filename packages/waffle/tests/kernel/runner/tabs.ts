@@ -1,17 +1,14 @@
 /** Several tabs of one browser that share a workspace, and what a case does with them. */
 import type { Page } from "playwright"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
-import { Engine, isPlaywright, type PlaywrightEngine } from "./names.ts"
-import { processesOf } from "./folder.ts"
+import { isPlaywright, type PlaywrightEngine } from "./names.ts"
 import { TestPage } from "./page.ts"
 import { Site } from "./sites.ts"
-import type { TestRun } from "./test-run.ts"
-import { describeThreads } from "./threads.ts"
+import { answerOf, type TestRun } from "./test-run.ts"
 
 const GLOBAL = "tabs"
 /** Longer than a tab gives its disk Worker to start and then its programs' Workers, 20 seconds each. */
 const HANG_MS = 60_000
-const STATE_MS = 2000
 /** So long a page that is left waits for its last commit, see `LAST_COMMIT_MS` in `tab.ts`. */
 const PATIENCE_MS = 200
 /** With a disk that takes longer than this for a save, one that has begun and the last one may take longer than that. */
@@ -22,14 +19,6 @@ const FORGET = `localStorage.removeItem("left")`
 /** A program that goes on saves many records in this time. */
 const MORE_MS = 10_000
 const LOOK_MS = 20
-
-/** The processes that run pages. */
-const PAGE_PROCESS: Readonly<Record<PlaywrightEngine, RegExp>> = {
-  [Engine.Chromium]: /--type=renderer/,
-  [Engine.Firefox]: /-contentproc.*\btab\b/,
-  [Engine.WebKit]: /WebProcess/,
-}
-const NETWORK_PROCESS = /NetworkProcess/
 
 interface Shell {
   readonly out: string
@@ -129,25 +118,19 @@ export class Tabs {
   }
   async inTime<T>(what: string, work: Promise<T>): Promise<T> {
     const done = await Promise.race([work.then((value) => ({ value })), Bun.sleep(HANG_MS)])
-    if (!done) throw new Error(`it hangs: ${what}. ${await this.states()}\n${await this.threads()}`)
+    if (!done)
+      throw new Error(`it hangs: ${what}. ${await this.states()}\n${await this.tab.threads()}`)
     return done.value
   }
   /** For a hang: what every tab says of itself. */
   private async states(): Promise<string> {
     const said = this.context
       .pages()
-      .map((page) =>
-        Promise.race([
-          page.evaluate(`globalThis.${GLOBAL}("state")`).catch(String),
-          Bun.sleep(STATE_MS).then(() => "no answer"),
-        ]),
+      .map(
+        async (page) =>
+          (await answerOf(page.evaluate(`globalThis.${GLOBAL}("state")`))) ?? "no answer",
       )
     return JSON.stringify(await Promise.all(said))
-  }
-  /** One that gives no answer either runs without end, or waits for something. */
-  private async threads(): Promise<string> {
-    const pids = (await this.pageProcesses()).concat(await this.networkProcesses())
-    return describeThreads(pids)
   }
   sh = (tab: Tab, script: string): Promise<Shell> =>
     this.inTime(script, tab.call<Shell>("sh", script))
@@ -272,12 +255,6 @@ export class Tabs {
     return this.wrong.join("\n")
   }
 
-  private async processes(name: RegExp): Promise<number[]> {
-    const pids = await processesOf(this.tab.profile)
-    const command = ["ps", "-ww", "-o", "pid=,args=", "-p", pids.join(",")]
-    const lines = (await new Response(Bun.spawn(command).stdout).text()).split("\n")
-    return lines.filter((line) => name.test(line)).map((line) => Number.parseInt(line, 10))
-  }
-  pageProcesses = (): Promise<number[]> => this.processes(PAGE_PROCESS[this.engine])
-  networkProcesses = (): Promise<number[]> => this.processes(NETWORK_PROCESS)
+  pageProcesses = (): Promise<number[]> => this.tab.pageProcesses()
+  networkProcesses = (): Promise<number[]> => this.tab.networkProcesses()
 }

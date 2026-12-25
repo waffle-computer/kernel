@@ -204,8 +204,10 @@ test("nor does a booted system that can't be stopped, and nobody waits for its e
   while (started.length === 0) await Bun.sleep(1)
   lock.keep()
   const reading = settled(system.console.output.getReader().closed)
+  // The page also asks when it looks for ended programs, but `isAskedFor` can fall between two of these looks.
+  const opening = settled(system.openTerminal().ready)
   await endsInVain(made)
-  const ends = [settled(system.result), settled(system.forceStop()), reading]
+  const ends = [settled(system.result), settled(system.forceStop()), reading, opening]
   expect(await Promise.all(ends)).not.toContain("waits")
   expect(await settled(system.result)).toContain("the lock stays taken")
 })

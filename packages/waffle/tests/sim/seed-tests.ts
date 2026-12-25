@@ -1,0 +1,79 @@
+import { expect, test } from "bun:test"
+import { isKnown } from "./disk/known.ts"
+import { type AnySuite, openRunner, type RunReport, Verdict } from "./engine.ts"
+
+/** Only for a run that hangs. */
+export const HANG_MS = 180_000
+/** A planted fault that this many seeds do not show is one that the suite does not find, unless the suite says otherwise. */
+const SEEDS_MOST = 2_000
+
+/** Threads of a suite that failed would go on beside the next one. */
+async function withRunner(
+  suite: AnySuite,
+  fault: string | undefined,
+  use: (runSeed: (seed: number) => Promise<RunReport>) => Promise<void>,
+): Promise<void> {
+  const runner = await openRunner(suite, fault)
+  try {
+    await use((seed) => runner.runSeed(BigInt(seed)))
+  } finally {
+    runner.close()
+  }
+}
+
+/** The first `count` seeds find nothing. Together they make every check and reach every rare state. */
+export function testSeeds(suite: AnySuite, count: number): void {
+  test(
+    `${count} seeds of ${suite.name} find nothing`,
+    async () => {
+      const checked = new Set<string>()
+      const reached = new Map<string, number>()
+      const hashes = new Bun.CryptoHasher("sha256")
+      await withRunner(suite, undefined, async (runSeed) => {
+        for (let seed = 0; seed < count; seed++) {
+          const { verdict, violation, coverage, hash } = await runSeed(seed)
+          const again = `bun run sim --suite ${suite.name} --seed ${seed}`
+          expect({ again, verdict, violation }).toEqual({
+            again,
+            verdict: Verdict.PASSED,
+            violation: undefined,
+          })
+          for (const name of Object.keys(coverage.always)) checked.add(name)
+          for (const name of Object.keys(coverage.sometimes))
+            reached.set(name, (reached.get(name) ?? 0) + 1)
+          hashes.update(hash)
+        }
+      })
+      // The same on every machine.
+      console.log(`${suite.name}: ${count} seeds, hash ${hashes.digest("hex")}`)
+      for (const [name, seeds] of Array.from(reached).filter(([name]) => isKnown(name)))
+        console.log(`  met ${name} with ${seeds} of them`)
+      expect(suite.always.filter((name) => !checked.has(name))).toEqual([])
+      expect(suite.sometimes.filter((name) => !reached.has(name))).toEqual([])
+    },
+    HANG_MS,
+  )
+}
+
+/** Some seed finds each of these planted faults, with the check that is meant for it. */
+export function testFaults(
+  suite: AnySuite,
+  names: readonly string[] = suite.mutants.map(({ name }) => name),
+  most = SEEDS_MOST,
+): void {
+  test.each(names)(
+    `a seed of ${suite.name} finds %s`,
+    async (name) => {
+      const { caughtBy } = suite.mutants.find((fault) => fault.name === name)!
+      const found = new Set<string>()
+      await withRunner(suite, name, async (runSeed) => {
+        for (let seed = 0; seed < most && !found.has(caughtBy); seed++) {
+          const { violation } = await runSeed(seed)
+          if (violation) found.add(violation.property)
+        }
+      })
+      expect(Array.from(found)).toContain(caughtBy)
+    },
+    HANG_MS,
+  )
+}

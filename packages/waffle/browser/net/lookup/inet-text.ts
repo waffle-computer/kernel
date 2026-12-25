@@ -5,6 +5,7 @@
 // same text, and every byte outside ASCII fails these parsers either way.
 
 import { IPV4_BYTES, IPV6_BYTES } from "../net-constants.js"
+import { isMapped } from "../own-address.js"
 
 const IPV6_WORDS = 8
 const BYTE_MAX = 0xff
@@ -179,12 +180,6 @@ export function inetPton6(text: string): Uint8Array | undefined {
   return out
 }
 
-/** True for `::ffff:0:0/96`, which `inet_ntop` prints with a dotted IPv4 tail. */
-function isMappedBytes(bytes: Uint8Array): boolean {
-  for (let i = 0; i < MAPPED_PREFIX_BYTES; i++) if (bytes[i] !== 0) return false
-  return bytes[MAPPED_PREFIX_BYTES] === BYTE_MAX && bytes[MAPPED_PREFIX_BYTES + 1] === BYTE_MAX
-}
-
 /** The `::ffff:a.b.c.d` address of an IPv4 address. */
 export function mappedIpv6(ipv4: Uint8Array): Uint8Array {
   const out = new Uint8Array(IPV6_BYTES)
@@ -204,7 +199,8 @@ function zeroSpan(text: string, from: number): number {
 export function inetNtop(bytes: Uint8Array): string {
   if (bytes.byteLength === IPV4_BYTES) return bytes.join(DOT)
   const word = (i: number) => ((bytes[i * 2]! << 8) | bytes[i * 2 + 1]!).toString(HEX)
-  const mapped = isMappedBytes(bytes)
+  // Printed with a dotted IPv4 tail.
+  const mapped = isMapped(bytes)
   const words = Array.from({ length: mapped ? MAPPED_WORDS : IPV6_WORDS }, (_, i) => word(i))
   const tail = mapped ? [bytes.subarray(IPV6_BYTES - IPV4_BYTES).join(DOT)] : []
   const text = words.concat(tail).join(":")

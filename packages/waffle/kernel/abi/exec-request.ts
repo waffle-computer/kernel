@@ -191,12 +191,22 @@ function readAction(guest: GuestMemory, record: DataView, pathAt: number): FileA
   }
 }
 
+/** What is read of a file to tell what is in it. The line that names an interpreter ends one byte before that, as on Linux. */
+export const HEAD_BYTES = 256
+/** The path of an interpreter, and the byte behind it, without which more of the path could follow. */
+const INTERPRETER = /^#![ \t]*((?![ \t\n])[^ \t\0\n]*)(?=[ \t\0\n])/
 /** The interpreter that the first line of a script names, and its one argument if it has one. */
 export function interpreterOf(head: Uint8Array): readonly string[] | undefined {
-  const line = byteString(head, 0, head.length).split("\n", 1)[0]!
-  const [, interpreter, argument] = /^#![ \t]*([^ \t]+)[ \t]*(.*?)[ \t]*$/.exec(line) ?? []
-  if (!interpreter) return undefined
-  return argument ? [interpreter, argument] : [interpreter]
+  // Linux has zero bytes behind the end of a short file, and they end the line like any others.
+  const text = byteString(head, 0, Math.min(head.length, HEAD_BYTES)).padEnd(HEAD_BYTES, "\0")
+  const [start, path] = INTERPRETER.exec(text) ?? []
+  if (start === undefined || path === undefined) return undefined
+  // Without a path it is the current folder, which can't run.
+  if (path === "") return ["."]
+  const line = text.slice(start.length, HEAD_BYTES - 1).split("\n", 1)[0]!
+  const argument = line.replace(/[ \t]+$/, "")
+  if (argument === "" || argument.startsWith("\0")) return [path]
+  return [path, argument.replace(/^[ \t]+/, "").split("\0", 1)[0]!]
 }
 /** The arguments of a script's interpreter: `names`, then the script's own without its name. */
 export function interpreterArguments(names: readonly string[], argv: StringBlock): StringBlock {

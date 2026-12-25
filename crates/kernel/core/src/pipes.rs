@@ -346,7 +346,8 @@ fn new_file(
     me.fill(new.field(File::refs), 0);
     me.fill(new.field(File::flags), FileFlags::new(0, access, false));
     me.fill(new.field(File::pipe), pipe);
-    me.fill(new.field(File::aux), 0);
+    me.fill(new.field(File::uid), caller.process.uid().get());
+    me.fill(new.field(File::gid), caller.process.gid().get());
     me.fill(new.field(File::mark), 0);
     me.set(file.row().kind(), end);
     me.fill(global::file_hint(), file.next());

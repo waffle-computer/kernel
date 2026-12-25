@@ -1,13 +1,17 @@
 /** Everything behind `runtime.network()`. The page loads it with the first call. */
-import { Outside } from "../../../sockets/outside.ts"
+import { Errno } from "../../../core.ts"
+import { FULL, Outside, SocketError } from "../../../sockets/outside.ts"
+import { KernelError } from "../../own/kernel-error.ts"
 import { ServerList } from "../../own/network/server-list.ts"
 import type { RuntimeNetwork } from "../../types/network.ts"
 import type { Page, Started } from "../page.ts"
 import { LocalListeners } from "./local.ts"
 import { lookupIn } from "./lookup.ts"
+import type { OpenGateway } from "./way-out.ts"
 
 export interface RunningNetwork {
   readonly network: RuntimeNetwork
+  readonly openGateway: OpenGateway
   end(): Promise<void>
 }
 
@@ -46,5 +50,15 @@ export async function startNetwork(
       await outside.stop()
     }
   }
-  return { network, end }
+  const openGateway: OpenGateway = async (egress) => {
+    const number = await outside.gateway(egress).catch(likeAnyStart)
+    return { number, close: () => outside.closeGateway(number) }
+  }
+  return { network, openGateway, end }
+}
+
+/** The kernel's reason why a command can't begin. Commands say in one way that a table is full, whichever it is. */
+function likeAnyStart(error: unknown): never {
+  if (!(error instanceof SocketError)) throw error
+  throw new KernelError(FULL.has(error.errno) ? Errno.AGAIN : error.errno, "no way out")
 }

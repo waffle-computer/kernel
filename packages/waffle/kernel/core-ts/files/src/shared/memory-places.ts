@@ -5,7 +5,7 @@ const CHUNK_PAGES = 256
 const CHUNK_BITS = 8
 
 interface Chunk {
-  readonly bytes: Uint8Array
+  readonly bytes: Uint8Array<ArrayBuffer>
   /** Whose page a place has: the row of the file, or 0 for a free one, and which page it is. */
   readonly rows: Int32Array
   readonly indexes: Int32Array
@@ -56,7 +56,11 @@ export class MemoryPlaces {
     chunk!.free[chunk!.left++] = within
     this.used--
     this.firstWithRoom = Math.min(this.firstWithRoom, which)
-    if (chunk!.left === CHUNK_PAGES) this.chunks[which] = undefined
+    if (chunk!.left === CHUNK_PAGES) {
+      // Now, and not when the engine finds time for it. Files would come and go faster than that, and the page grow.
+      chunk!.bytes.buffer.transfer(0)
+      this.chunks[which] = undefined
+    }
     while (this.chunks.length > 0 && this.chunks[this.chunks.length - 1] === undefined) this.chunks.pop()
   }
   /** The row of the file whose page is here, or 0. */

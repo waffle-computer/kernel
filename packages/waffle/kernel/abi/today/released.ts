@@ -3,7 +3,7 @@
  * A job is the process that leads it here, so ending one leaves what that process started. They can go once those
  * programs use `posix_spawn` and `waitid`.
  */
-import { BLOCK, type Calls, ChildEvent, SignalInfo, Stat } from "../calls.ts"
+import { AT_CWD, BLOCK, type Calls, ChildEvent, SignalInfo, Stat } from "../calls.ts"
 import type { AnyImport } from "../imports.ts"
 import { type BlockingImport, Restart, type Seat } from "../placement.ts"
 import {
@@ -25,7 +25,6 @@ const POLL_BYTES = 16
 const RESULT_BYTES = 8
 const NOWAIT = 1
 const EXEC_BITS = 0o111
-const AT_CWD = -2
 /** `runtime_proc.poll` kinds. */
 enum PollKind {
   JOB = 4,

@@ -13,14 +13,21 @@ export const PIPE_BYTES = 64 * 1024
 export class PipeEnd {
   private isBusy = false
   private isClosed = false
+  /** What is in the pipe is all that is still wanted. */
+  isLast = false
 
   constructor(
     private readonly process: PageProcess,
     private readonly fd: number,
   ) {}
-  /** What is in the pipe, once there is something. Nothing when nobody writes any more, or when this end is closed. */
+  /** What is in the pipe, once there is something. Nothing when nobody writes any more, or when this end is closed or empty at `last`. */
   read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
-    return this.use(undefined, () => this.process.take(this.fd, PIPE_BYTES))
+    return this.use(undefined, () => this.process.take(this.fd, PIPE_BYTES, () => this.isLast))
+  }
+  /** From now on `read` waits for nothing more, though somebody may still write. */
+  last(): void {
+    this.isLast = true
+    this.process.goOn()
   }
   /** How many of these bytes found room, once some did. Nothing when nobody reads any more, or when this end is closed. */
   async write(bytes: Uint8Array): Promise<number | undefined> {

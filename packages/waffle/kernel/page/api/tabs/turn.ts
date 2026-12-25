@@ -1,39 +1,7 @@
 /** One run of this page's own runtime for a workspace, from the wish to start it to its end. */
-import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
-import type {
-  JoinWorkspaceOptions,
-  JsonValue,
-  LeaderLease,
-  LeaderRuntime,
-  PresenceStartup,
-} from "../../types/tabs.ts"
-import { notBuilt } from "../not-built.ts"
-import type { Published } from "./messages.ts"
-
-const canceled = (reason: string): VfsErrnoError => new VfsErrnoError(Errno.ECANCELED, reason)
-
-/** While the page has the volume. */
-class Lease implements LeaderLease {
-  published: Published | undefined
-  readonly serve = notBuilt("lease.serve")
-  private readonly over = new AbortController()
-
-  constructor(
-    private readonly nextCount: () => number,
-    private readonly onPublished: () => void,
-  ) {}
-  get signal(): AbortSignal {
-    return this.over.signal
-  }
-  readonly publish = (state: JsonValue): void => {
-    // The app may change its own one later. What can't be sent to another tab throws here.
-    this.published = { count: this.nextCount(), state: structuredClone(state) }
-    this.onPublished()
-  }
-  end(reason: string): void {
-    this.over.abort(canceled(reason))
-  }
-}
+import type { JoinWorkspaceOptions, LeaderRuntime, PresenceStartup } from "../../types/tabs.ts"
+import { canceled, Lease } from "./lease.ts"
+import type { ViewLinks } from "./surroundings.ts"
 
 export class Turn {
   /** The app's start was called. */
@@ -54,8 +22,11 @@ export class Turn {
   private patience: ReturnType<typeof setTimeout> | undefined
   private readonly over = new AbortController()
 
-  /** `onPublished`: the app has something new for the other tabs. */
-  constructor(private readonly onPublished: () => void) {}
+  /** `onNews`: the other tabs have to hear something. */
+  constructor(
+    private readonly links: ViewLinks,
+    private readonly onNews: () => void,
+  ) {}
   /** Aborted when nobody waits for the start any more. */
   get signal(): AbortSignal {
     return this.over.signal
@@ -77,7 +48,7 @@ export class Turn {
   lead(): void {
     this.leaveLine()
     this.isGivenUp = this.hasEnded = false
-    this.lease = new Lease(() => ++this.published, this.onPublished)
+    this.lease = new Lease(this.links, () => ++this.published, this.onNews)
   }
   loseRuntime(reason: string): void {
     this.hasEnded = true

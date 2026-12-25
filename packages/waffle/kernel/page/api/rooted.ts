@@ -9,14 +9,14 @@ export type RootedApi = Pick<RuntimeFilesystem, "root" | "reconcile">
 type Code = Pick<typeof import("./rooted/start.ts"), "startRooted">
 
 export function rootedOf(
-  { ending, started }: Pick<Page, "ending" | "started">,
+  { ending, started, supplies }: Pick<Page, "ending" | "started" | "supplies">,
   download = (): Promise<Code> => import("./rooted/start.ts"),
 ): RootedApi {
   let rooted: Promise<Rooted> | undefined
   // A download that failed is asked for again.
   const load = memoizeLoad(async () => {
     const [all, { startRooted }] = await Promise.all([started, download()])
-    return startRooted(all)
+    return startRooted(all, supplies)
   })
   // After the hooks of whoever uses the runtime, which may have a folder open, and before the files are saved.
   ending.onDispose(async () => {

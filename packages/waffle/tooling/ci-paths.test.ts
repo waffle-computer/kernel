@@ -1148,7 +1148,7 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
     },
   })
   for (const [label, steps, engines] of kernelRuns) {
-    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side 2`
+    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side 2 --known-seconds 5`
     const at = steps.findIndex((step) => step.run === command)
     const step = record(steps[at])
     expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")

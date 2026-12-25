@@ -3,6 +3,10 @@ export class Use {
   private isStarted = false
   private isBooted = false
 
+  /** Whether the page has started anything. */
+  get hasBegun(): boolean {
+    return this.isStarted || this.isBooted
+  }
   /** For whatever a page starts by itself. */
   start(): void {
     if (this.isBooted) throw new Error("A booted runtime starts nothing beside its system")

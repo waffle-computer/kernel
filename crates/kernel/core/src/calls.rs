@@ -30,6 +30,13 @@ pub fn begin(caller: u32) -> (Caller, Outside) {
     (Caller::of(caller), Outside::at_the_start())
 }
 
+/// A call of this Worker was cut off, whoever made it. See [`lock::abandon`].
+#[unsafe(no_mangle)]
+pub extern "C" fn abandon(caller: u32) {
+    let (me, mut outside) = begin(caller);
+    lock::abandon(&mut outside, me.worker);
+}
+
 /// Who makes a call.
 #[derive(Clone, Copy)]
 pub struct Caller {
