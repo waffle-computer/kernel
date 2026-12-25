@@ -156,7 +156,8 @@ impl Control<'_> {
                 Ok(Some(0))
             }
             request::TIOCSCTTY => {
-                sessions::take(locked, process, self.terminal)?;
+                let may_read = self.file.row().flags().get().may_read();
+                sessions::take(locked, process, self.terminal, may_read)?;
                 Ok(Some(0))
             }
             request::TIOCNOTTY => {

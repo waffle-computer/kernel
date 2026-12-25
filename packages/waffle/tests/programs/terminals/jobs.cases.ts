@@ -209,6 +209,16 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    name: "a terminal that is opened only to write to doesn't become the one of a session",
+    script: "controlling one-way; echo status $?",
+    out: lines(
+      "O_WRONLY: /dev/tty ENXIO, TIOCSCTTY EPERM, then /dev/tty ENXIO, exited with 0",
+      "O_RDONLY: /dev/tty ok, TIOCSCTTY ok, then /dev/tty ok, exited with 0",
+      "status 0",
+    ),
+    fails: { typescript: "it does, whatever it is opened for" },
+  },
+  {
     name: "who can't take a terminal or its foreground",
     script: "controlling refused; echo status $?",
     out: lines(

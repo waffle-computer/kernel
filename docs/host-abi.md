@@ -816,8 +816,9 @@ terminal subsystem (`proc/tty/`):
   Opens the slave peer of `master_fd`, writing the new descriptor number at `out_fd` (`u32 LE`)
   and returning `0` or `-errno`. Fails with `-EIO` (`-29`) while the pair is locked (`TIOCSPTLCK`),
   `-ENOTTY` when `master_fd` is not a TTY master, `-EBADF` for a closed descriptor, or `-EINVAL`
-  for unknown `flags`, which are those of `tty_openpt`. Unless `O_NOCTTY` (bit `4`) is set, a
-  session leader without a controlling terminal acquires the pair as its controlling terminal.
+  for unknown `flags`, which are those of `tty_openpt`. Unless `O_NOCTTY` (bit `4`) or `O_WRONLY`
+  is set, a session leader without a controlling terminal acquires the pair as its controlling
+  terminal. On a descriptor that can only write, `TIOCSCTTY` returns `-EPERM` to everybody but root.
 - `runtime_proc.tty_ioctl(fd: i32, request: i32, arg_ptr: i32) -> i32`:
   Executes Linux-generic terminal ioctls on a TTY master or slave descriptor:
   `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` (60-byte musl `struct termios`),

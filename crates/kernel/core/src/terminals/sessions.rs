@@ -12,7 +12,7 @@ use abi::layout::{Errno, Master, ProcessState};
 use ground::ids::{FileId, Slot, TerminalId};
 use ground::lock::{Locked, Quiet};
 use ground::packed::Packed;
-use ground::tables::processes::{Controls, Pid, Process, Signal};
+use ground::tables::processes::{Controls, Pid, Process, Signal, Uid};
 use ground::tables::terminals::Terminal;
 
 pub const NOBODY: Pid = Pid(0);
@@ -249,9 +249,14 @@ fn session_of(quiet: Quiet, group: Pid) -> Option<Pid> {
     }
     None
 }
-/// `TIOCSCTTY`.
+/// `TIOCSCTTY`, on an open file that can read what is typed or not.
 #[inline(always)]
-pub fn take(locked: Locked, process: &Process, terminal: TerminalId) -> Result<(), Errno> {
+pub fn take(
+    locked: Locked,
+    process: &Process,
+    terminal: TerminalId,
+    may_read: bool,
+) -> Result<(), Errno> {
     if !leads(process) {
         return Err(Errno::EPERM);
     }
@@ -261,6 +266,10 @@ pub fn take(locked: Locked, process: &Process, terminal: TerminalId) -> Result<(
         None => {}
     }
     if !terminal.row().session().is(NOBODY) {
+        return Err(Errno::EPERM);
+    }
+    // As on Linux: whoever may only write to a terminal can't get the rest of it this way.
+    if !may_read && !process.uid().is(Uid::ROOT) {
         return Err(Errno::EPERM);
     }
     control(locked, process, terminal);

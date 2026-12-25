@@ -21,7 +21,7 @@ use ground::tables::terminals::{Settings, Terminal};
 pub struct How {
     flags: FileFlags,
     closes_with_exec: bool,
-    /// It may become the terminal of a session that has none.
+    /// It may become the terminal of a session that has none, if it can also be read.
     takes: bool,
 }
 impl How {
@@ -134,7 +134,8 @@ pub fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) ->
     if !row.had_slave().get() {
         locked.set(row.had_slave(), true);
     }
-    let is_wanted = how.takes && leads(me.process) && own(me.process).is_none();
+    let takes = how.takes && how.flags.may_read();
+    let is_wanted = takes && leads(me.process) && own(me.process).is_none();
     if is_wanted && row.session().is(NOBODY) {
         control(locked, me.process, terminal);
     }

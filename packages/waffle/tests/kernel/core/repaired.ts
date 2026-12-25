@@ -12,10 +12,11 @@ import {
   defaultTermios,
   Ioctl,
   Lflag,
+  PtyFlag,
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Disposition, Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
-import { stopClock, WORKER } from "../world.ts"
+import { stopClock, USERS, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
@@ -423,6 +424,22 @@ const cases: Cases = {
       f.equal(`${name}: whether the other one sleeps for ever`, seen.sleeps, false)
       f.isWhole(h)
     }
+  },
+  "a terminal that is only written to doesn't become the one of a session"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    const terminal = (): number => kernel.proc(h.task.slot, P.Terminal)
+    kernel.setsid(h.task.slot)
+    const [, slave] = program.terminal(PtyFlag.WRONLY)
+    f.equal("after it was opened", terminal(), 0)
+    kernel.setProc(h.task.slot, P.Uid, USERS[OWNER]!.uid)
+    f.equal("TIOCSCTTY", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), Errno.PERM)
+    f.equal("after that", terminal(), 0)
+    kernel.setProc(h.task.slot, P.Uid, USERS[0]!.uid)
+    f.equal("TIOCSCTTY of root", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
+    f.equal("the terminal of root's session", terminal(), 1)
+    f.isWhole(h)
   },
   "a flag or a mode without a meaning is refused, and nothing changes"(f) {
     const h = new Hand(false)
