@@ -140,8 +140,8 @@ export class Payload {
     const atHand = (): Promise<Uint8Array | undefined> => this.read(source)
     // Its files are left alone. Somebody may have changed them, and a program that runs needs what they had.
     const again = async (signal: AbortSignal): Promise<Uint8Array> => {
-      // The app may use its own for something else, also while they are hashed.
-      const bytes = (await this.plan.load(signal)).slice()
+      // The app may use its own for something else, also while they are hashed. A `slice` of a `Buffer` is no copy.
+      const bytes = new Uint8Array(await this.plan.load(signal))
       if (isSameSource(await sourceOf(bytes), source)) return bytes
       throw new Error(`Program ${this.plan.paths[0]} is another one now than when it was started`)
     }

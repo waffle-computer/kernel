@@ -91,6 +91,16 @@ test("what the page keeps when a package goes is its own, whatever the app does 
   buffer.fill(0)
   expect(await get()).toEqual(RIGHT)
 })
+test("the same when the package answers with a Buffer, as readFile does", async () => {
+  const { server, installed, removeAll, get } = await started()
+  const buffer = Buffer.from(RIGHT)
+  server.answer = async () => buffer
+  await removeAll()
+  await installed.dispose()
+  expect(server.loads).toBe(2)
+  buffer.fill(0)
+  expect(await get()).toEqual(RIGHT)
+})
 test("a package that goes while its program loads is asked for nothing afterwards", async () => {
   // The moment that matters lies somewhere between the answer of the package and the end of the load.
   for (let turns = 0; turns < 20; turns++) {
