@@ -11,6 +11,7 @@ import { type Client, Service } from "./service.ts"
 const DIALS = "/usr/bin/dials"
 const ADDRESSES = "/usr/bin/addresses"
 const CREW = "/usr/bin/crew"
+const IMAGES = "/usr/bin/images"
 const HOSTS = "/etc/hosts"
 const LOCALHOST = ["::1", "127.0.0.1"]
 /** Those that a program can reach here come first. */
@@ -173,6 +174,53 @@ export const networkCases: readonly PageCase[] = [
       const answers = [await ask(), await ask()]
       await end(listener)
       return answers
+    },
+  },
+  {
+    name: "a service hears which program of a process has connected, whoever uses the connection later",
+    right: [
+      ["A", 1, "the first program, its child, and the one after it"],
+      ["B", "none", "a child before exec"],
+      ["B", 1, "the program of that child"],
+      ["C", 1, "a spawned program"],
+      ["A", 1, "another thread"],
+      ["A", 2, "the second program"],
+      ["A", 3, "the third program"],
+    ],
+    async got(place) {
+      const listener = await listen(place)
+      const processes: number[] = []
+      const seen: Promise<unknown>[] = []
+      new Service(listener.port, (client, { pid }, image = "none") => {
+        if (!processes.includes(pid)) processes.push(pid)
+        const letter = "ABC"[processes.indexOf(pid)]
+        seen.push(client.text().then((text) => [letter, image, text]))
+      })
+      try {
+        const { exit } = await place.runtime.run(IMAGES, [PATH], { env: ENV })
+        return exit.kind === EXITED.kind && exit.code === 0 ? await Promise.all(seen) : exit
+      } finally {
+        await end(listener)
+      }
+    },
+  },
+  {
+    name: "process number 1 connects as the program that boot names",
+    right: { pid: 1, isNamed: true, text: "init" },
+    async got(place) {
+      const listener = await listen(place)
+      const met = Promise.withResolvers<{ pid: number; image: number | undefined; text: string }>()
+      new Service(listener.port, async (client, { pid }, image) =>
+        met.resolve({ pid, image, text: await client.text() }),
+      )
+      try {
+        const system = await place.runtime.boot(IMAGES, { args: [PATH, "once", "init"], env: ENV })
+        await system.result
+        const { pid, image, text } = await met.promise
+        return { pid, isNamed: image === system.initImageGeneration, text }
+      } finally {
+        await end(listener)
+      }
     },
   },
   {
