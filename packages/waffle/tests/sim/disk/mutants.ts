@@ -539,10 +539,11 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "refused-commit-tells-of-contents",
   },
   {
-    name: "mark-over-the-log",
-    file: LOG,
-    find: "    if (segment === this.here.segment) return this.here.at / PAGE\n",
-    replace: "    if (segment === this.here.segment) return 0\n",
+    // What is known of room decides nothing here, so a mistake in that alone does no harm.
+    name: "zeros-from-the-start-of-the-log",
+    file: ASIDE,
+    find: "    let from = first + this.savedIn(segment)\n    while (space.written.has(from)) from++\n    let to = from\n    while (to < Math.min(from + PIECE, first + SEGMENT_BLOCKS) && !space.written.has(to)) to++\n",
+    replace: "    const from = first\n    const to = first + SEGMENT_BLOCKS\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "old-tree-is-still-named",
   },
