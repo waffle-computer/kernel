@@ -550,6 +550,40 @@ test("whatever is over leaves the signal alone, so a long-lived one keeps nothin
   await until(() => getEventListeners(signal, "abort").length === 0, "no listeners")
 })
 
+test("of closed connections that still send, the oldest ends when there are too many", async () => {
+  const { server, route } = await begun()
+  const [open, idle] = [new Heard(), new Heard()]
+  route.connect(open, {})
+  const quiet = route.connect(idle, {})!
+  await server.accept()
+  await server.accept()
+  await settle()
+  const all = Array.from({ length: MOST_CLOSING + 2 }, () => new Heard())
+  for (const [at, heard] of all.entries()) {
+    const line = route.connect(heard, {})!
+    // Also one that has nothing to say needs a socket until the server has it.
+    if (at % 2) void line.write(bytesOf(`<${at}>`))
+    line.close()
+  }
+  // It has sent everything, so it is no more one of them than the open one.
+  quiet.close()
+  const why = "too many closed connections still send"
+  expect(all.map(({ said }) => said)).toEqual(all.map((_, at) => (at < 2 ? [why] : [])))
+  const seen: string[] = []
+  while (seen.length < MOST_CLOSING) {
+    const peer = await server.accept()
+    const { bytes, end } = await peer.rest()
+    seen.push(`${textOf(bytes)} ${end}`)
+    peer.close()
+  }
+  const right = all.map((_, at) => (at % 2 ? `<${at}> 0` : " 0")).slice(2)
+  expect(seen.toSorted()).toEqual(right.toSorted())
+  await settle()
+  expect([server.hasNobody(), open.said, idle.said, all[2]!.said]).toEqual([true, [], [], []])
+})
+/** As in `line.ts`. */
+const MOST_CLOSING = 64
+
 test("a connection that was given up before it began reaches nobody", async () => {
   const { server, route } = await begun()
   const heard = new Heard()

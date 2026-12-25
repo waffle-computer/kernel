@@ -17,6 +17,9 @@ const MOST_WAITING = 1 << 20
 /** So many bytes a message counts besides its own, because each one that waits needs objects too. */
 const MESSAGE_COST = 512
 const UNREAD = "the server does not read what it is sent"
+/** So many closed connections of one route may still send. Each has a socket, and the kernel has 1,024 for all programs. */
+const MOST_CLOSING = 64
+const TOO_MANY = "too many closed connections still send"
 const GONE = "no server listens on this port any more"
 const MESSAGES: Readonly<Record<number, string>> = {
   [NetErrno.CONNREFUSED]: GONE,
@@ -27,6 +30,20 @@ const MESSAGES: Readonly<Record<number, string>> = {
 const messageOf = (error: unknown): string =>
   error instanceof SocketError ? (MESSAGES[error.errno] ?? error.message) : String(error)
 
+/** The closed connections of one route that still send, the oldest first. One too many ends the oldest, as Linux does. */
+export class Closing {
+  private readonly lines = new Set<Line>()
+  add(line: Line): void {
+    this.lines.add(line)
+    if (this.lines.size <= MOST_CLOSING) return
+    const [oldest] = this.lines
+    oldest!.fail(TOO_MANY)
+  }
+  delete(line: Line): void {
+    this.lines.delete(line)
+  }
+}
+
 /**
  * `sink` hears at most once how it ended, by `end` or by `error`. After `close` it hears only of a write that has failed, and
  * after `cancel`, an abort and `release` nothing. As with TCP, bytes for a server that has just closed can be lost without a
@@ -36,8 +53,8 @@ export class Line {
   private state = State.Open
   private connection: Connection | undefined
   private sending: Promise<void>
-  /** What was written and has found no room yet, in bytes. */
-  private waiting = 0
+  /** What was written and has found no room yet, in bytes. The connection counts as a message until the server has it. */
+  private waiting = MESSAGE_COST
   /** The sink was told that the server says no more. */
   private isTold = false
 
@@ -46,9 +63,11 @@ export class Line {
     private readonly listener: Server,
     private readonly sink: ConnectionSink,
     private readonly signal?: AbortSignal,
+    /** Where it counts after its close. */
+    private readonly closing?: Closing,
   ) {
     const opening = this.open()
-    this.sending = opening.then(() => {})
+    this.sending = opening.then(() => void (this.waiting -= MESSAGE_COST))
     // Whoever reads hears of it.
     this.sending.catch(() => {})
     opening.then((connection) => this.receive(connection)).catch((error) => this.fail(error))
@@ -75,6 +94,8 @@ export class Line {
   close(): void {
     if (this.state !== State.Open) return
     this.state = State.Draining
+    // One that has nothing to send is gone in a moment.
+    if (this.waiting > 0) this.closing?.add(this)
     this.sending.then(
       () => this.leave(false),
       (error: unknown) => this.fail(error),
@@ -122,7 +143,7 @@ export class Line {
     const lost = await this.sending.catch((error: unknown) => error)
     if (lost instanceof SocketError && lost.errno === NetErrno.CONNRESET) throw lost
   }
-  private fail(error: unknown): void {
+  fail(error: unknown): void {
     if (this.isClosed()) return
     this.leave(true)
     if (!this.isTold) this.sink.error(messageOf(error))
@@ -134,6 +155,7 @@ export class Line {
   private leave(isLost: boolean): void {
     if (this.isClosed()) return
     this.state = State.Closed
+    this.closing?.delete(this)
     const { connection, outside, signal } = this
     signal?.removeEventListener("abort", this.cancel)
     // Nobody has to hear of it when the runtime has ended first.

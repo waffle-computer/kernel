@@ -2,6 +2,7 @@
 import { heapStats } from "bun:jsc"
 import { afterEach, expect, test } from "bun:test"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
+import { addedTo } from "../../../kernel/core-install.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import { PreviewRouter } from "../../../preview/preview.ts"
 import type {
@@ -10,7 +11,7 @@ import type {
   PreviewHostOutput,
   PreviewHostRelay,
 } from "../../../preview/preview-host.ts"
-import { Errno, Kernel, NetErrno, P } from "../core.ts"
+import { Errno, Kernel, MAX_SOCKETS, NetErrno, P, Socket, SocketState } from "../core.ts"
 import { endAll, start } from "../page/api/rooted/product.ts"
 import { type Peer, Place, Process, until } from "./place.ts"
 import { serverOf } from "./product.ts"
@@ -44,7 +45,7 @@ async function begun() {
   running.push(place)
   const program = place.process()
   const server = program.listen(PORT)
-  return { server, relay: await relayTo(routeTo(place.outside, server.listener)) }
+  return { place, server, relay: await relayTo(routeTo(place.outside, server.listener)) }
 }
 function relayTo(route: RuntimeNetworkListenerRoute): Promise<PreviewHostRelay> {
   const router = new PreviewRouter({ originForPort: () => ORIGIN })
@@ -202,3 +203,39 @@ test("over the runtime's network the end of a relay also drops what closed conne
   const { bytes, end } = await peer.rest()
   expect([end, bytes.length < 8 * CHUNK]).toEqual([RESET, true])
 })
+
+test("many closed connections to a server that doesn't read leave sockets for others", async () => {
+  const { place, server, relay } = await begun()
+  const other = place.process().listen(PORT + 1)
+  const heard: string[] = []
+  const wires: Wire[] = []
+  for (let count = 0; count < MAX_SOCKETS + 100; count++) {
+    const wire = upgrade(relay)
+    wires.push(wire)
+    wire.send(count)
+    wire.onmessage!({ type: "end" })
+    // The page gets the lock between two of them.
+    if (count % 50 === 0) await Bun.sleep(1)
+  }
+  await until(() => used(place) < USED, "a few sockets")
+  const sink = {
+    data() {},
+    end: () => void heard.push("end"),
+    error: (why: string) => void heard.push(why),
+  }
+  routeTo(place.outside, other.listener).connect(sink, {})
+  await (await other.accept()).send(new Uint8Array(1))
+  expect(heard).toEqual([])
+  // The youngest still send all, once the server reads.
+  expect(server.hasNobody()).toBe(false)
+  expect(wires.at(-1)!.said).toEqual(["accepted", "end"])
+}, 60_000)
+/** Both ends of those that are closed and still send, and what the servers have. */
+const USED = 200
+function used(place: Place): number {
+  const { sockets } = addedTo(place.page)
+  let count = 0
+  for (let at = 0; at < MAX_SOCKETS; at++)
+    if (sockets.get(at, Socket.State) !== SocketState.FREE) count++
+  return count
+}
