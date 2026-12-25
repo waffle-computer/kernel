@@ -5,7 +5,7 @@ use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, once_free, once_free_long, registers, with_path};
 use abi::layout::kernel::NONE;
 use abi::layout::{Whence, access, step};
-use abi::open_how;
+use abi::{MORE, open_how};
 
 mod kernel {
     use abi::{LongAnswer, Reply};
@@ -54,8 +54,6 @@ pub extern "C" fn fd_tell(fd: i32, out: u32) -> Done {
     }
 }
 
-/// What a step answers that has cut only a part.
-const MORE: u32 = 1;
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_filestat_set_size")]
 pub extern "C" fn fd_filestat_set_size(fd: i32, size: i64) -> Done {
     const CALL: Call = Call::SetSizeOpen;

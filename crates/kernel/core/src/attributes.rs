@@ -6,8 +6,8 @@ use crate::names::unwatched;
 use crate::path::Who;
 use crate::pipes::held;
 use crate::stat::{Head64, read_row};
-use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device};
-use abi::{Answer, Refusal};
+use abi::layout::{Errno, FileType, file_system, may, set_time, terminal_device};
+use abi::{Answer, Refusal, follow};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
@@ -109,8 +109,8 @@ pub extern "C" fn chmod(
     c: v128,
     d: v128,
 ) -> Answer {
-    const FOLLOW: u32 = store::PERMISSIONS as u32 + 1;
-    let given = Given::new(directory, mode & FOLLOW != 0, bytes, Head64(a, b, c, d));
+    let follows = mode & follow::WITH_MODE as u32 != 0;
+    let given = Given::new(directory, follows, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
@@ -306,8 +306,8 @@ pub extern "C" fn access(
     c: v128,
     d: v128,
 ) -> Answer {
-    const FOLLOW: i32 = 8;
-    let given = Given::new(directory, wanted & FOLLOW != 0, bytes, Head64(a, b, c, d));
+    let follows = wanted & follow::WITH_RIGHTS != 0;
+    let given = Given::new(directory, follows, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
             let question = given.by(locked.quiet(), me)?;

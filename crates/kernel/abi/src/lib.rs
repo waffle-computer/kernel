@@ -389,6 +389,16 @@ impl Small for Opened {
         self.fd | too_long
     }
 }
+/// The bit of a call's number that says to follow a link at the end of the path. It is above whatever else the number says.
+pub mod follow {
+    use crate::layout::{may, store};
+    /// Of `chmod`, above the permissions.
+    pub const WITH_MODE: i32 = store::PERMISSIONS + 1;
+    /// Of `access`, above what somebody wants to do with the file.
+    pub const WITH_RIGHTS: i32 = (may::READ | may::WRITE | may::SEARCH) + 1;
+}
+/// What the kernel answers to one step of a call when there is more to do.
+pub const MORE: u32 = true as u32;
 /// How the kernel's `open` is asked, in one number: the access, these bits, and the flags of the descriptor above them.
 pub mod open_how {
     pub const ACCESS: i32 = 3;
