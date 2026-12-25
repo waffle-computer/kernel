@@ -17,6 +17,7 @@ import {
   AT_CWD,
   broken,
   clock,
+  copyInto,
   copyOf,
   differences,
   LONG,
@@ -294,10 +295,12 @@ export function tryAll(
   const judge = newWorker(memory, at, OTHER, tasks)
   let left = Infinity
   // A Worker that is ended leaves the tables as they are. One that throws may still tidy up, so what it left is kept.
-  const relics: Tables[] = []
+  const relic = copyOf(before)
+  let isLeft = false
   const step = (): void => {
     if (left-- > 0) return
-    if (relics.length === 0) relics.push(copyOf(live))
+    if (!isLeft) copyInto(relic, live)
+    isLeft = true
     throw new Stopped()
   }
   /** False when the call was over before step `at`. */
@@ -307,15 +310,13 @@ export function tryAll(
     const doomed = newWorker(memory, at, worker, tasks, step)
     view(witness)
     left = steps
-    relics.length = 0
+    isLeft = false
     try {
       call(hand.with(doomed))
       return false
     } catch (error) {
-      const [left] = relics
-      if (!(error instanceof Stopped) || !left) throw error
-      live.kernel.set(left.kernel)
-      live.store.set(left.store)
+      if (!(error instanceof Stopped) || !isLeft) throw error
+      copyInto(live, relic)
       return true
     }
   }
