@@ -75,15 +75,17 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
     }
 }
 
-/// A call with paths has found that it has to wait for the disk, and has changed nothing yet. The thread keeps the directories where
-/// its two paths start, or the one, from now until `let_go`: it finds them at `start::KEPT` and `start::KEPT_TOO` when it is made
-/// again. Meanwhile another thread may go to another directory, or put another file at a descriptor. Without other threads nothing
-/// is kept, and the answer is 0.
+/// A call with paths has found that it has to wait for the disk, and has changed nothing yet. The thread keeps the
+/// directories where its two paths start, or the one, from now until `let_go`: it finds them at `start::KEPT` and
+/// `start::KEPT_TOO` when it is made again. Meanwhile another thread may go to another directory, or put another file at a
+/// descriptor. Without other threads it keeps no more than it does already. The answer is 0 when that is nothing.
 #[unsafe(no_mangle)]
 pub extern "C" fn keep_starts(caller: u32, from: i32, to: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     if !me.has_threads() {
-        return Answer::DONE;
+        // The other thread may have ended since this one began to wait, and may have gone elsewhere before.
+        let has_kept = !(me.thread.uses().is(None) && me.thread.uses_too().is(None));
+        return Ok::<_, Refusal>(has_kept).into();
     }
     lock::with(&mut outside, me.worker, |locked| {
         for (word, start) in [(me.thread.uses(), from), (me.thread.uses_too(), to)] {
