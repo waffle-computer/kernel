@@ -43,8 +43,8 @@ export const epollFaults = [
     "news_of(me, thread, now, watch)?.is_any()",
     "false",
   ),
-  fault("news-without-a-call", PROGRESS, WATCHES, "    wake_waiters(me, epoll.wait());\n", ""),
-  // What a write calls, and not a change of the epoll.
+  // A write has a call of its own here. So the last byte wakes the parent after all, and by then there is other news than the change.
+  fault("news-without-a-call", TELLS, WATCHES, "    wake_waiters(me, epoll.wait());\n", ""),
   fault("write-without-a-call", PROGRESS, WAITS, "    wake_waiters(me, epoll.wait());\n", ""),
   fault(
     "new-events-without-a-note",
