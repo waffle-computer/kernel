@@ -206,8 +206,12 @@ export class RustCore extends HostCalls {
   protected measure(slot: number): void {
     this.onMeasure?.(slot)
   }
-  /** What the processes of this Worker want from the page. The host has one that tells the page, which this uses then. */
-  questions: Questions
+  /** What the processes of this Worker want from the page. */
+  private questions: Questions
+  /** The host has one that also tells the page. This uses it from now on. */
+  askThrough(questions: Questions): void {
+    this.questions = questions
+  }
   /** 1 when the process has to wait for the answer. */
   protected request(slot: number, ino: number, what: number, hash: number, name: string): number {
     return this.questions.request(slot, ino, what, hash, name) ? 1 : 0

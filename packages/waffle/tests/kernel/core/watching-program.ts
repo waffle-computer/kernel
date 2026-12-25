@@ -1,7 +1,7 @@
 /** A program that watches files with `inotify`. */
 import { Event, EVENT_BYTES } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { EventProgram } from "./eventful-program.ts"
-import { BUFFER, FS, PATH } from "./program.ts"
+import { BUFFER, FS } from "./program.ts"
 
 const UNTOUCHED = 0x7e
 

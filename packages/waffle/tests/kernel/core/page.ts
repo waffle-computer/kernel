@@ -43,6 +43,7 @@ import {
   InotifyState,
 } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
+import { Questions } from "../../../kernel/core-ts/late/questions.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
@@ -1802,17 +1803,20 @@ const cases: Readonly<Record<string, Case>> = {
     const page = pageOf(h.world, pageProcess(h.world))
     files.makeDirs(BROUGHT)
     files.awaitNames(BROUGHT)
-    const { questions } = page.world.kernel.core as RustCore
-    const request = questions.request.bind(questions)
+    const { request } = Questions.prototype
     let asked = 0
-    questions.request = (...question) => {
+    Questions.prototype.request = function (this: Questions, ...question) {
       if (++asked > FEW_QUESTIONS) throw new Error("the call asks without end")
-      return request(...question)
+      return request.apply(this, question)
     }
-    const name = `${BROUGHT}/new`
-    f.equal("a look", page.files.stat(name, true, newStat()), -Errno.NOENT)
-    f.isTrue("a new file", page.open(name, Open.CREAT, true) >= 0)
-    f.equal("a look at what is there", page.files.stat(name, true, newStat()), 0)
+    try {
+      const name = `${BROUGHT}/new`
+      f.equal("a look", page.files.stat(name, true, newStat()), -Errno.NOENT)
+      f.isTrue("a new file", page.open(name, Open.CREAT, true) >= 0)
+      f.equal("a look at what is there", page.files.stat(name, true, newStat()), 0)
+    } finally {
+      Questions.prototype.request = request
+    }
     f.equal("questions", asked, 2)
     f.isWhole(h)
   },

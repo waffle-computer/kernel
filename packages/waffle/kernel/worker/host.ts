@@ -195,7 +195,7 @@ export abstract class Host implements Lifecycle {
     }
     this.calls.proc.refresh = measure
     if (this.core) this.core.onMeasure = measure
-    if (this.core) this.core.questions = files.questions
+    this.core?.askThrough(files.questions)
   }
 
   abstract tick(p: Task): number
