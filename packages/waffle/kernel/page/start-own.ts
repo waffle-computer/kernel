@@ -2,6 +2,7 @@
 import { lifeLock } from "../../store/disk/disk-watch.ts"
 import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { EraseSetup, MemorySetup, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import type { MakeWorker } from "./first-workers.ts"
 import { excuse } from "./needs-reload.ts"
 import { type DiskHooks, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
 import { sourcesOf, type WorkerSources } from "./sources.ts"
@@ -9,6 +10,7 @@ import { type StartLimit, withSecond } from "./start-limit.ts"
 
 export interface DiskStart extends Pick<DiskHooks, "onGoAhead"> {
   readonly sources?: Partial<WorkerSources> | undefined
+  readonly makeWorker?: MakeWorker | undefined
   readonly startLimit?: StartLimit
   readonly tellStage?: TellStage
   readonly onError?: (error: unknown) => void
@@ -40,9 +42,18 @@ async function tryStart(
   const whenGone = (over: AbortSignal): Promise<void> =>
     whenReleased(locks ?? navigator.locks, lifeLock(setup.life), over)
   try {
-    const { sources, signal, onGoAhead } = options
+    const { sources, makeWorker, signal, onGoAhead } = options
     const { disk: source } = sourcesOf(sources)
-    const hooks = { source, tellStage, onError, signal, startLimit, whenGone, onGoAhead }
+    const hooks = {
+      source,
+      makeWorker,
+      tellStage,
+      onError,
+      signal,
+      startLimit,
+      whenGone,
+      onGoAhead,
+    }
     return await OwnDisk.start(setup, hooks)
   } catch (error) {
     if (error !== OTHER_LOCKS) throw error

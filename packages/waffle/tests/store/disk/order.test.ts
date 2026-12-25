@@ -17,7 +17,8 @@ import {
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
 import { rescueLater } from "../../../store/disk/rescue.ts"
-import { APART, leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
+import { leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted } from "../mounted.ts"
@@ -380,8 +381,14 @@ test("when only the record that tells of a gap has arrived, the next mount does 
   const first = volume(third)
   expect([first.disk.loss?.place.group, first.disk.loss?.seen]).toEqual([5, 6])
   save(first.store, "/x", 10)
-  // The first flush has the last commit once more, the second one the mark of the new owner with the note.
-  const left = third.after((step, write) => step === 1 && isRoot(write))
+  // Some flushes have the last commit and the last record once more, and the next one the mark of the new owner with the note.
+  const isNote = (write: Write): boolean =>
+    isRoot(write) && new Int32Array(write.bytes.buffer)[R.LOST_SEEN] !== 0
+  const noted = third.steps.findIndex((writes) => writes.some(isNote))
+  // As many of them are missing as can be. The first one brought only what was there before.
+  const left = third.after(
+    (step, write) => step < noted - APART || (step === noted && isNote(write)),
+  )
   expect(readRoot(left)![R.LOST_SEEN]).toBe(6)
   // Not the last one that is left: that would hide the gap.
   expect(readRoot(left)![R.LOG_SAVED]).toBe(6)
@@ -433,6 +440,26 @@ test.each(["saves nothing", "asks for a sync"])(
   },
 )
 
+test("a gap that only the newest root record tells of is still one when the first new record is cut in half", () => {
+  const file = secondGap()
+  const { store, disk } = volume(file)
+  expect(disk.volume.hasGap).toBe(true)
+  let isCut = false
+  file.write = (bytes, options) => {
+    const old = file.bytesAt(options.at, bytes.length)
+    const isNew = isRoot({ at: options.at, bytes }) && bytes.some((byte, i) => byte !== old[i])
+    if (isCut || !isNew) return Recorder.prototype.write.call(file, bytes, options)
+    isCut = true
+    Recorder.prototype.write.call(file, bytes.subarray(0, bytes.length / 2), options)
+    throw new HandleLost("the tab has ended")
+  }
+  put(store, "/c", 5)
+  store.sync()
+  file.write = Recorder.prototype.write
+  expect(isCut).toBe(true)
+  expect(volume(file).disk.volume.hasGap).toBe(true)
+})
+
 test("after a second gap, a commit that never finished does not count, although a tab that ended early was there before it", () => {
   const file = secondGap()
   const first = volume(file)
@@ -454,29 +481,37 @@ test("after a second gap, a commit that never finished does not count, although 
   expect(look(volume(after).store, "/a")).toBe(1)
 })
 
-test("a new volume opens after a power cut, also when its first tab ended before its first flush", () => {
-  const file = new Recorder()
-  file.flush = () => {
-    throw new HandleLost("the tab has ended")
-  }
-  volume(file).disk.commit()
-  file.flush = Recorder.prototype.flush
-  expect(readRoots(file)).toHaveLength(1)
-  const { store, disk } = volume(file)
-  disk.checkpointAt = 0
-  // Each save goes on with the tree on disk, so that the root record leads there as soon as it may.
-  for (let i = 1; disk.checkpoints < 2; i++) {
-    save(store, `/f${i}`, i)
-    while (disk.step());
-  }
-  // In each flush the power goes. Of it only the root record is there, and the flushes before it can be missing.
-  for (let last = 0; last < file.steps.length - 1; last++) {
-    const after = file.after(
-      (step, write) => step < last - APART || (step === last && isRoot(write)),
-    )
-    allRight(volume(after))
-  }
-})
+test.each([1, 2, 3, 4, 5, 6])(
+  "a new volume opens after a power cut, also when its first tab ended in its flush %i",
+  (ended) => {
+    const file = new Recorder()
+    let flushes = 0
+    file.flush = () => {
+      if (++flushes === ended) throw new HandleLost("the tab has ended")
+      Recorder.prototype.flush.call(file)
+    }
+    const first = volume(file)
+    for (let i = 1; flushes < ended; i++) {
+      put(first.store, `/a${i}`, i)
+      first.store.sync()
+    }
+    file.flush = Recorder.prototype.flush
+    const { store, disk } = volume(file)
+    disk.checkpointAt = 0
+    // Each save goes on with the tree on disk, so that the root record leads there as soon as it may.
+    for (let i = 1; disk.checkpoints < 2; i++) {
+      save(store, `/f${i}`, i)
+      while (disk.step());
+    }
+    // In each flush the power goes. Of it only the root record is there, and the flushes before it can be missing.
+    for (let last = 0; last < file.steps.length - 1; last++) {
+      const after = file.after(
+        (step, write) => step < last - APART || (step === last && isRoot(write)),
+      )
+      allRight(volume(after))
+    }
+  },
+)
 
 test("commits behind a gap are found also when the segment before them has nothing but the way there", () => {
   const file = new Recorder()
@@ -513,6 +548,54 @@ function writeUntilTaken(file: Recorder, store: SharedStore, block: number): voi
     save(store, `/c${i % 8}`, 9)
   }
 }
+
+/**
+ * Each run of flushes from number `first` on that can be missing when the power goes during flush `end`. What goes with
+ * that one can be there already, while all of the last few that had returned are missing.
+ */
+function* runsOfMissing(
+  first: number,
+  steps: number,
+): Generator<{ end: number; from: number; to: number }> {
+  for (let end = first; end < steps; end++) {
+    for (let from = Math.max(first, end - APART); from <= end; from++)
+      for (let to = from; to <= end; to++) yield { end, from, to }
+  }
+}
+/** A commit with so many KiB of log. What a link says is in there. */
+function saveLinks(store: SharedStore, name: string, kib: number): void {
+  for (let i = 0; i < kib / 4; i++)
+    expect(store.symlink("x".repeat(4000), ROOT_INO, `/${name}-${i}`)).toBe(0)
+  expect(store.sync()).toBe(0)
+}
+
+// They start somewhere in one segment, and only the one after the next has its name from nothing but them.
+test.each([[[2300]], [[1100, 1100]], [[750, 750, 750]]])(
+  "commits that go through a whole segment of the log and are missing do not hide those after them: %j KiB",
+  (sizes) => {
+    const file = new Recorder()
+    const large: Sizes = { inodes: 1024, dentries: 65_536, handles: 8, pages: 256 }
+    const { store, disk } = mounted(file, large)
+    for (let i = 0; i <= APART; i++) save(store, `/before${i}`, 1)
+    const first = file.steps.length - 1
+    for (const [i, kib] of sizes.entries()) saveLinks(store, `links${i}`, kib)
+    for (let i = 0; i < APART; i++) save(store, `/after${i}`, 1)
+    expect(disk.checkpoints).toBe(0)
+    const commits = file.steps.flatMap((writes, step) => (writes.some(isLog) ? step : []))
+    let count = 0
+    for (const { end, from, to } of runsOfMissing(first, file.steps.length - 1)) {
+      const isMissing = (step: number): boolean => step >= from && step <= to
+      if (!commits.some(isMissing) || !commits.some((step) => step > to && step <= end)) continue
+      const { disk } = mounted(
+        file.after((step) => step <= end && !isMissing(step)),
+        large,
+      )
+      expect([end, from, to, disk.loss !== undefined]).toEqual([end, from, to, true])
+      count++
+    }
+    expect(count).toBeGreaterThan(APART)
+  },
+)
 
 test("a block that the missing commit gave up and a later one took is an error for the old file, never wrong bytes", () => {
   const file = new Recorder()

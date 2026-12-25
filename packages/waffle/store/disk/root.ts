@@ -1,11 +1,14 @@
 import { checksum, PAGE } from "../../kernel/core.ts"
 import { Damaged, Trouble, VolumeError } from "./damage.ts"
 import type { DiskFile } from "./disk-file.ts"
+import { APART, isRecordThereFrom, isThereFrom } from "./flushes.ts"
 import { hasGroupAbove } from "./segment-log.ts"
 import { SEGMENT, writeAll } from "./space.ts"
 
 /** "WaffleFS" as it stands in the file. */
 const MAGIC = [0x6666_6157, 0x5346_656c] as const
+/** What the first one, two or three bytes of a word are, as the file has them. */
+const BEGINNINGS = [0xff, 0xffff, 0xff_ffff] as const
 const VERSION = 3
 /** The same in every version. */
 const SUM_SEED = 1
@@ -142,8 +145,16 @@ export function hasRemains(file: DiskFile): boolean {
 function isBlank(file: DiskFile, segment: number, words = new Int32Array(SEGMENT / 4)): boolean {
   file.read(new Uint8Array(words.buffer), { at: segment * SEGMENT })
   const record = words.subarray(PAGE / 4, PAGE / 4 + ROOT_WORDS)
-  if (segment === 0 && words[PAGE / 4] === MAGIC[0]) record.fill(0)
+  if (segment === 0 && isBegun(record)) record.fill(0)
   return words.every((word) => word === 0)
+}
+
+/** Part of a record of ours, perhaps no more than the first letters of its name: a browser can stop after any byte. */
+function isBegun(record: Int32Array): boolean {
+  const [name] = MAGIC
+  if (record[0] === name) return true
+  const isCut = BEGINNINGS.some((bits) => record[0] === (name & bits))
+  return isCut && record.subarray(1).every((word) => word === 0)
 }
 
 /** Do two records lead to the same tree and the same place in the log? */
@@ -152,13 +163,6 @@ export function leadsToSame(a: Int32Array, b: Int32Array): boolean {
     if (i !== R.LOG_SAVED && a[i] !== b[i]) return false
   return true
 }
-
-/**
- * So many commits lie between a new tree and what makes the old one useless. Safari and Firefox on Apple's systems do
- * not say in which order flushes reach the disk. As long as only the last few of them can be out of order, one of the
- * two trees is whole.
- */
-export const APART = 4
 
 /** Nothing can be opened from this place: it is blank or torn, or what its record leads to is not whole. */
 const NEVER = Infinity
@@ -197,15 +201,17 @@ export class Root {
   ) {
     this.record = newest?.slice()
     this.there = wordsOf(file)
-    // The next flush can be the first one that has the newest record. If that one goes missing, the older one counts. Without
-    // one, as when the first tab of a volume ended before its first flush, it takes one flush more.
-    const isThere = older ? APART : APART + 1
+    // The next flush can be the first one that has the newest record. The file doesn't say what that one went over: nothing, or
+    // a record whose tree is missing. So nobody counts on that. A first save without a gap never waits for this number, because its
+    // own record goes over the newest one at once.
+    const isThere = isThereFrom(1)
     // When this goes on with the older one, commits soon take the blocks of the tree that the newest one leads to.
     if (newest)
       this.safeFrom[placeOf(newest[R.GENERATION]!)] = leadsToSame(newest, words) ? isThere : NEVER
     else this.left = 2
     // The very first record of a volume can be as young as the second one. Any other was left alone when a newer one came.
-    if (older) this.safeFrom[placeOf(older[R.GENERATION]!)] = older[R.GENERATION] === 1 ? APART : 0
+    if (older)
+      this.safeFrom[placeOf(older[R.GENERATION]!)] = older[R.GENERATION] === 1 ? isThereFrom(0) : 0
   }
 
   /** Written, and no flush has returned since. */
@@ -215,9 +221,13 @@ export class Root {
   get isBlank(): boolean {
     return this.record === undefined
   }
-  /** The newest record leads to what this goes by, and what it went over does not come back any more. */
+  /** The newest record has been on the disk for long enough, and what it went over does not come back any more. */
   get isNewestSafe(): boolean {
-    return this.isSafe(this.place)
+    return !this.isWritten && this.isSafe(this.place)
+  }
+  /** It leads to what this goes by, so once it is old enough it can be left as the only one. */
+  get isNewestInUse(): boolean {
+    return this.safeFrom[this.place] !== NEVER
   }
   /** A record that leads to something new can be written, and the other one is good enough if that does not arrive. */
   get isReady(): boolean {
@@ -290,8 +300,8 @@ export class Root {
     if (this.isWritten) {
       this.isWritten = false
       this.left--
-      // If this does not arrive, what was there before still counts. Where nothing was, it takes one flush more.
-      this.safeFrom[place] = this.flushes + (this.safeFrom[place] === NEVER ? APART : APART - 1)
+      const wentOverNothing = this.safeFrom[place] === NEVER
+      this.safeFrom[place] = (wentOverNothing ? isThereFrom : isRecordThereFrom)(this.flushes)
     }
     if (this.left > 0 || !this.isSafe(place)) return
     for (const then of this.settled.splice(0)) then()

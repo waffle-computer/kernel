@@ -10,7 +10,7 @@ import { ClosureKind, extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { forkPartsOf } from "./compile.ts"
 import { COPY_NAME } from "./fork-stack.ts"
 import { FORK_SECTION, sectionOf } from "./packed.ts"
-import { inPieces, prepareCompanion } from "./prepare.ts"
+import { inPieces, prepareCompanion } from "./prepare/prepare.ts"
 import { undone, UNDO_SECTION, undoOf } from "./undo.ts"
 import { Cursor, HEADER_BYTES, joined, name as named, Section, sections, u32 } from "./wasm-code.ts"
 
@@ -66,7 +66,9 @@ export function pack(program: Bytes, copy: CopyMaker, options: PackOptions): Pac
   const copies = made.map((module) => withNames(prepareCompanion(module)))
   const whole = isInside ? withSection(bytes, FORK_SECTION, copies[0]!) : withUndo(program, pieces)
   const { stackPointer, started, setMode } = parts
-  const fork = { stackPointer, started, setMode, copies: isInside ? [] : copies.map(hash) }
+  const files = isInside ? [] : copies
+  const known = files.map((file) => ({ bytes: file.length, sha256: hash(file) }))
+  const fork = { stackPointer, started, setMode, copies: known }
   return { bytes: withAbout(whole, { ...about, fork }), copies, isInside }
 }
 /** A function that can be on the stack when the program forks. */
