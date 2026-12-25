@@ -16,6 +16,7 @@ export const FixedSearch = {
   PAGE_WITHOUT_TIME: "page without time",
   YOUNG_FIRST_RECORD: "young first record",
   TORN_MARK: "torn mark",
+  DISMISSED_LOSS: "dismissed loss",
 } as const
 export type FixedSearch = (typeof FixedSearch)[keyof typeof FixedSearch]
 export interface FixedInput {

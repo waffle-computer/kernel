@@ -400,6 +400,17 @@ export const fixedMutants: readonly FixedMutant[] = [
     foundIn: FixedSearch.YOUNG_FIRST_RECORD,
   },
   {
+    // A person knows of a loss, so the record changes. It went over the only one that is there for sure, or over the older one
+    // while the tree of the newest could still be missing.
+    name: "changed-record-does-not-wait-for-the-mark",
+    file: DISK,
+    find: "    if (this.isOurs || this.hasTakenOver) this.root.write(this.savedGroup)\n",
+    replace: "    this.root.write(this.savedGroup)\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.YOUNG_FIRST_RECORD,
+    alsoIn: [FixedSearch.DISMISSED_LOSS],
+  },
+  {
     // The first tab ended before its first flush, and the first flush of the next one can be the first that has the only record.
     name: "only-record-counts-as-old-one-flush-early",
     file: ROOT,

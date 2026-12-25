@@ -401,9 +401,12 @@ export class SharedDisk {
     }
     return true
   }
-  /** The root record goes along, if only as it was: with nothing to write, a system may do nothing at all. */
+  /**
+   * The root record goes along, if only as it was: with nothing to write, a system may do nothing at all. A change of it waits
+   * for our mark. Before that, the newest record can be the only one that is there for sure.
+   */
   private flushAgain(): boolean {
-    this.root.write(this.savedGroup)
+    if (this.isOurs || this.hasTakenOver) this.root.write(this.savedGroup)
     if (!this.root.isOnItsWay) this.root.repeat()
     return this.flush()
   }

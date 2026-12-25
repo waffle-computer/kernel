@@ -12,6 +12,7 @@ import { MemoryFile } from "../../../store/memory-file.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../../../store/recorder.ts"
 import { pageWithoutTime } from "./busy-page.ts"
 import { FixedCheck } from "./checks.ts"
+import { dismissedLoss } from "./dismissed-loss.ts"
 import { type FixedInput, FixedSearch } from "./fixed-input.ts"
 import {
   changeDuringSync,
@@ -351,6 +352,7 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
   },
   [FixedSearch.YOUNG_FIRST_RECORD]: { checks: [FixedCheck.SAVED], run: youngFirstRecord },
   [FixedSearch.TORN_MARK]: { checks: [FixedCheck.SAVED], run: tornMark },
+  [FixedSearch.DISMISSED_LOSS]: { checks: [FixedCheck.SAVED], run: dismissedLoss },
   [FixedSearch.CHANGE_DURING_SYNC]: {
     checks: [FixedCheck.SAVED, FixedCheck.ROOM],
     run: changeDuringSync,

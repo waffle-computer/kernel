@@ -84,8 +84,19 @@ export function replayed(whole: Recorder, steps: readonly (readonly Write[])[]):
   }
   return file
 }
+/** What a tab leaves that is gone after none of its writes, after the first one, and so on. */
+export function endings(whole: Recorder): Recorder[] {
+  const all = whole.steps.flatMap((writes, step) => writes.map((write) => ({ step, write })))
+  return Array.from({ length: all.length + 1 }, (_, count) => {
+    const left = all.slice(0, count)
+    const steps = Array.from({ length: (left.at(-1)?.step ?? 0) + 1 }, (_, step) =>
+      left.filter((one) => one.step === step).map(({ write }) => write),
+    )
+    return replayed(whole, steps)
+  })
+}
 
-function afterGap(gap: Gap): MemoryFile {
+export function afterGap(gap: Gap): MemoryFile {
   const { file, store } = settled()
   const from = lastStep(file)
   save(store, "/new", 20)
