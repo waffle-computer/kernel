@@ -142,7 +142,7 @@ export async function runtimeSize(root = PACKAGE_ROOT) {
     bundle(resolve(root, "kernel/worker/worker.ts")),
     bundle(resolve(root, "kernel/lane/worker.ts")),
     bundle(resolve(root, "kernel/page/disk-worker.ts")),
-    bundle(resolve(root, "kernel/worker/admission-worker.ts")),
+    bundle(resolve(root, "kernel/worker/admission/worker.ts")),
     bundle(resolve(root, "workspaces.ts"), true),
     bundle(resolve(root, "preview/index.ts"), true),
     bundle(resolve(root, "browser/media/worker-entry.ts"), true),

@@ -1,14 +1,14 @@
 /// <reference lib="webworker" />
 /** Does what `admitted` does for a large program, which can take half a second. Others would wait for it in a Worker that runs programs. */
-import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
-import { admitted } from "./admission.ts"
-import type { FromAdmission, ToAdmission } from "./messages.ts"
+import { admitted } from "./admitted.ts"
+import { admit } from "./admit.ts"
+import type { FromAdmission, ToAdmission } from "../messages.ts"
 
 export type { FromAdmission, ToAdmission }
 
 onmessage = ({ data: { source, checked } }: MessageEvent<ToAdmission>) => {
   try {
-    const prepared = admitted(source, rewriteInterruptsOwned, checked)
+    const prepared = admitted(source, admit, checked)
     postMessage(
       { prepared } satisfies FromAdmission,
       [prepared.bytes, prepared.first.bytes].map(({ buffer }) => buffer as ArrayBuffer),
