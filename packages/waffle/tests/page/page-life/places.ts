@@ -71,7 +71,7 @@ async function answerFor({ plan }: TestRun, path: string): Promise<Response> {
   return new Response("", { status: 404 })
 }
 
-/** Runs in the page. An app that names every Worker that it can name, and uses each file of the package. */
+/** Runs in the page. An app that names the folder of the runtime's files, and uses each of them. */
 async function useAll(bytes: number): Promise<readonly unknown[]> {
   const { life } = globalThis as unknown as InPage
   const at = (name: string): URL => new URL(name, document.baseURI)
@@ -93,12 +93,7 @@ async function useAll(bytes: number): Promise<readonly unknown[]> {
   const preparedReceipts = receipts.filter(({ output }) => output.sha256 === sha256)
   if (preparedReceipts.length === 0) throw new Error("nobody has prepared forks.c")
   const runtime = life!.createRuntime({
-    workers: {
-      program: at("worker.js"),
-      disk: at("disk-worker.js"),
-      lanes: at("lane-worker.js"),
-      runner: at("runner.js"),
-    },
+    files: "./",
     filesystem: { storage: "opfs", name: "app" },
     preparedReceipts,
   })
@@ -160,8 +155,6 @@ const PLACES = [
   {
     name: "an app below a path asks for nothing outside of it",
     work: belowPath,
-    known:
-      "the list of programs, the programs, wafflify.wasm and the Worker that checks large programs always come from the site's root",
   },
   {
     name: "a page without cross-origin isolation is told so, and stays free",
@@ -187,11 +180,7 @@ async function pagePlaces(run: TestRun): Promise<void> {
     work: () => tab.evaluate(runInPage, name),
   }))
   // The others leave this page.
-  const elsewhere = PLACES.map(({ name, known, work }) => ({
-    name,
-    known,
-    work: () => work(run, tab),
-  }))
+  const elsewhere = PLACES.map(({ name, work }) => ({ name, work: () => work(run, tab) }))
   for (const { name, work, known } of run.choose(inPage.concat(elsewhere)))
     await run.test(name, work, { limitMs: LIMIT_MS, known })
 }
