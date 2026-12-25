@@ -127,8 +127,8 @@ async function crowd(page: KernelPage): Promise<string | undefined> {
 }
 /** Short commands beside many programs that never stop. Those write a line whenever they have come a bit further. */
 const MANY = 16
-const [LOOPS, COMMANDS_EACH] = [4, 25]
-const MOST_LINES = 400
+const [LOOPS, COMMANDS_EACH] = [4, 100]
+const MOST_LINES = 300
 const SHORT = `for n in $(seq ${MANY}); do (
 i=0; while :; do i=$((i+1)); [ $((i%1000)) -ne 0 ] || echo >>on; done) & crowd="$crowd $!"; done
 /usr/bin/echo >o; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; from=$(wc -l <on)
