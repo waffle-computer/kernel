@@ -1,6 +1,6 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
-import { fileState, isAway, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
+import { fileState, isAway, isClosed, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
@@ -180,8 +180,7 @@ export const isAllSaved = (store: StoreWords): boolean => hadLastSave(store.w) &
 const isOpen = (w: Int32Array): boolean =>
   fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
 /** The disk Worker says that it closes the file only once its last save is done. */
-const hadLastSave = (w: Int32Array): boolean =>
-  fileState(w) === FileState.CLOSED || fileState(w) === FileState.CLOSING
+const hadLastSave = (w: Int32Array): boolean => isClosed(w) || fileState(w) === FileState.CLOSING
 
 async function fileChange(w: Int32Array, limitMs: number): Promise<void> {
   const waiting = waitOnPage(w, Head.FILE_STATE, fileState(w), limitMs)

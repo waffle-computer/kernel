@@ -16,6 +16,7 @@ const TIMER_MS = 50
 /** What a changed disk Worker looks for in what it has to write. */
 export const MARK = "please go wrong here"
 export const TICKS = "/tmp/ticks"
+const SLOW_MS = 300
 export const encoder = new TextEncoder()
 export const volumeLock = (volume: string): string => `volume:${volume}`
 
@@ -148,6 +149,16 @@ export const hangingDisk = (Made = Worker): Worker =>
     }`,
     Made,
   )
+/** Needs this long to write the marked text, and says when it begins. */
+export const slowDisk = (): Worker =>
+  changedDisk(`
+    prototype.write = function (from, options) {
+      if (isMarked(from)) {
+        new BroadcastChannel(${JSON.stringify(MARK)}).postMessage("hangs")
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${SLOW_MS})
+      }
+      return write.call(this, from, options)
+    }`)
 /** Settled as soon as the next one hangs. */
 export function whenDiskHangs(): Promise<void> {
   const channel = new BroadcastChannel(MARK)
@@ -170,6 +181,12 @@ export const fullDisk = (): Worker =>
 /** Nobody has the volume, so the page has given it away. */
 export const isVolumeFree = async (name: string): Promise<boolean> =>
   !(await heldLocks()).includes(volumeLock(name))
+
+/** Somebody waits for the volume. */
+export async function isInLine(name: string): Promise<boolean> {
+  const { pending = [] } = await navigator.locks.query()
+  return pending.some((lock) => lock.name === volumeLock(name))
+}
 
 /** Somebody who looks at the page, played by the test. */
 export class Eyes implements PageView {

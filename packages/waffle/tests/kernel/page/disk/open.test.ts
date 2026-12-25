@@ -4,6 +4,7 @@ import {
   HandoffStorage,
   lookFirst,
   openOwn,
+  takeAgain,
   takeVolume,
   type VolumeLock,
 } from "../../../../kernel/page/disk-open.ts"
@@ -16,8 +17,10 @@ import {
   SiteCleared,
   type SiteStorage,
 } from "../../../../store/disk/disk-file.ts"
+import { MountOver } from "../../../../store/disk/disk-loop.ts"
 import { type Sign, type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
+import { FileState } from "../../core.ts"
 
 const NEVER = 60_000
 const SOON = 5
@@ -94,6 +97,48 @@ test("a volume that became free while the page stood still is not refused", asyn
   }
   const patience = { onBusy: "error", reloadGraceMs: SOON } as const
   expect(await takeVolume(lock, patience, () => {})).toBe(giveBack)
+})
+
+test.each([
+  { onBusy: "wait", reloadGraceMs: 0 },
+  { onBusy: "error", reloadGraceMs: NEVER },
+] as const)("%p ends when it is given up, and that is no refusal", async (patience) => {
+  const over = new AbortController()
+  const lock = lockThatIsTaken()
+  const taking = codeOf(takeVolume(lock, patience, () => {}, over.signal))
+  await Bun.sleep(SOON)
+  over.abort("given up")
+  expect(await taking).toBe("given up")
+})
+test("that is so also when it waits once more, because the volume was free as its time ran out", async () => {
+  const over = new AbortController()
+  const [first, second] = [lockThatIsTaken(), lockThatIsTaken()]
+  const again = Promise.withResolvers<void>()
+  let asked = 0
+  const lock: VolumeLock = {
+    take: (signal) => {
+      if (asked++ === 0) return first.take(signal)
+      again.resolve()
+      return second.take(signal)
+    },
+    isTaken: () => Promise.resolve(false),
+    answered: first.answered,
+  }
+  const patience = { onBusy: "error", reloadGraceMs: SOON } as const
+  const taking = codeOf(takeVolume(lock, patience, () => {}, over.signal))
+  await again.promise
+  over.abort("given up")
+  expect(await taking).toBe("given up")
+})
+test("whoever wants a volume back does not get it from another owner, unless that one goes at once", async () => {
+  const { signal } = new AbortController()
+  const lock = lockThatIsTaken()
+  const taking = takeAgain("v", signal, lock)
+  lock.release()
+  expect(await taking).toBe(giveBack)
+  const refused = await reasonOf(takeAgain("v", signal, lockThatIsTaken()))
+  expect(refused).toBeInstanceOf(MountOver)
+  expect((refused as MountOver).state).toBe(FileState.CHANGED)
 })
 
 class Named extends Error {

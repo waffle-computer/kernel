@@ -7,15 +7,8 @@ export interface LineUp extends VolumeRecord {
   /** A random text. The disk Worker holds the Web Lock of that name as long as it lives. */
   readonly life: string
 }
-/**
- * `withdraw` leaves the line and `back` gets in again, both only while this Worker has a system and has given its file up. What
- * else the page wants goes through the store, because this Worker sleeps and reads no messages.
- */
-export type ToDisk =
-  | { readonly lineUp: LineUp }
-  | { readonly mount: DiskSetup }
-  | { readonly withdraw: true }
-  | { readonly back: true }
+/** Once it has a system, what the page wants goes through the store, because this Worker sleeps then and reads no messages. */
+export type ToDisk = { readonly lineUp: LineUp } | { readonly mount: DiskSetup }
 export const DiskNews = {
   /** It holds the lock of its life, so from now on the page hears when it ends. */
   HERE: "here",

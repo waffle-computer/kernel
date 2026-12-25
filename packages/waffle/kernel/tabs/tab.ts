@@ -235,7 +235,8 @@ export class Tab<S extends TabSystem = System> {
       const now = fileState(w)
       if (now === seen || this.system !== system) continue
       seen = now
-      if (now === FileState.CLOSING) continue
+      // On its way out, or back.
+      if (now === FileState.CLOSING || now === FileState.RETURNING) continue
       if (now === FileState.CLOSED) this.isAway()
       else if (now === FileState.OPEN) this.resume()
       else if (now === FileState.CHANGED) void this.startOver()
@@ -464,7 +465,6 @@ export class Tab<S extends TabSystem = System> {
   private leaveLine(): void {
     // It may have the lock already and be opening the file. Then it gives both back.
     letGo(this.system!.files.w)
-    this.disk!.tell({ withdraw: true })
     this.become(TabState.AWAY)
   }
   private isAway(): void {
@@ -474,9 +474,7 @@ export class Tab<S extends TabSystem = System> {
   private comeBack(): void {
     if (!this.disk) return this.getInLine()
     this.become(TabState.RETURNING)
-    // One of them reaches it: it sleeps, or it has left the line and reads messages.
     takeBack(this.system!.files.w)
-    this.disk.tell({ back: true })
   }
 
   /**

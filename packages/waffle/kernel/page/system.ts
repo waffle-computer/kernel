@@ -75,6 +75,8 @@ const PATIENT: Patience = { onBusy: Busy.Wait, reloadGraceMs: 0, handoffTimeoutM
 export interface SystemOptions extends Sizes {
   /** Gets the modules of the core in Rust, which then answers the calls that programs make most. Without it TypeScript does. */
   readonly core?: BytesOf
+  /** Names the Web Locks that say whether its page and its Workers live. No other system may have it. */
+  readonly name?: string
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
@@ -297,7 +299,8 @@ export class System {
       options,
     )
     const memory = core ? wordsOf(core) : (counted?.makeTables(at) ?? newMemory(at))
-    const pageLock = new KeptLock(options.locks ?? navigator.locks, `page-${Math.random()}`)
+    const { name = `page-${Math.random()}` } = options
+    const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
     try {
       counted?.add(image.bytes.byteLength + (image.vouched?.byteLength ?? 0))
