@@ -41,6 +41,7 @@ import {
   CLEAR,
   GROW,
   PAGES,
+  type InPieces,
   type Prepared,
   RESET,
   SIZE,
@@ -55,6 +56,7 @@ import {
   FUNCREF,
   I32,
   i32,
+  joined,
   Kind,
   name,
   Op,
@@ -94,6 +96,10 @@ function ownMemory(module: Module): { readonly code: Part; readonly initial: num
  * what a check needs to see every global. `strict` is for a program that nobody vouches for.
  */
 export function prepare(source: Uint8Array, checked = false, strict = false): Prepared {
+  const { pieces, ...about } = inPieces(source, checked, strict)
+  return { bytes: joined(pieces), ...about }
+}
+export function inPieces(source: Uint8Array, checked = false, strict = false): InPieces {
   const module = new Module(source)
   const imported = importedMemory(module)
   if (imported) return prepareShared(module, imported, checked, strict)
@@ -151,7 +157,7 @@ export function prepare(source: Uint8Array, checked = false, strict = false): Pr
   const first = firstMemory(module, initial)
   const again = !functions.lasting && first !== undefined
   return {
-    bytes: module.bytes,
+    pieces: module.pieces,
     first: first ?? { pages: initial, from: 0, bytes: new Uint8Array(0), length: 0 },
     again,
     shared: false,
@@ -189,5 +195,5 @@ export function prepareCompanion(source: Uint8Array): Uint8Array<ArrayBuffer> {
   const functions = rewriteCode(module, code, { replace })
   if (functions.lasting) fail("a companion that changes a table")
   replaceCode(module, functions, [resetBody(changeable(module), [Op.I32_CONST, 0])])
-  return module.bytes
+  return joined(module.pieces)
 }

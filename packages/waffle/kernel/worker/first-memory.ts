@@ -67,3 +67,7 @@ export interface Prepared {
   /** What its tables take in each instance at most, in pages. Only counted for a program that nobody vouches for. */
   readonly tables: number
 }
+/** The same before it is put together, see `Module.pieces`. */
+export interface InPieces extends Omit<Prepared, "bytes"> {
+  readonly pieces: readonly Uint8Array[]
+}

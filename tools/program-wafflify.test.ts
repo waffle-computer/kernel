@@ -156,7 +156,7 @@ test("staging prepares the stripped program and publishes its receipt module", (
     )
     assert.deepEqual(
       readdirSync(dirname(output)).toSorted(),
-      stagedProgramFiles("program", { prepare: wafflifyPreparation }).toSorted(),
+      stagedProgramFiles("program", { prepare: wafflifyPreparation }, 0).toSorted(),
     )
     assert.equal(
       readFileSync(output.replace(/\.wasm$/, "-prepared.ts"), "utf8"),
@@ -272,7 +272,11 @@ test("a prepared program's symbols bind through the receipt's function map", () 
     const sidecar = readFileSync(output.replace(/\.wasm$/, "-symbols.json"))
     assert.deepEqual(
       readdirSync(dirname(output)).toSorted(),
-      stagedProgramFiles("program", { prepare: wafflifyPreparation, emitSymbols: true }).toSorted(),
+      stagedProgramFiles(
+        "program",
+        { prepare: wafflifyPreparation, emitSymbols: true },
+        0,
+      ).toSorted(),
     )
     validateProgramDerivation(receipt, bytes, undefined, sidecar, wafflifyPreparation)
     const parsed = JSON.parse(sidecar.toString())
@@ -315,7 +319,7 @@ test("Wasm and CLI staging publish interchangeable programs, symbols and receipt
     validateProgramDerivation(receipt, readFileSync(path), undefined, sidecar, wafflifyPreparation)
     validateProgramDerivation(native.receipt, native.bytes, undefined, sidecar, prepare)
     assert.deepEqual(receipt, native.receipt)
-    for (const file of stagedProgramFiles("program", { prepare, emitSymbols: true }))
+    for (const file of stagedProgramFiles("program", { prepare, emitSymbols: true }, 0))
       assert.deepEqual(
         readFileSync(resolve(target, file)),
         readFileSync(resolve(dirname(native.output), file)),

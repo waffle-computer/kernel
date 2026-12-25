@@ -31,17 +31,18 @@ export class Vouched {
   ) {
     this.words = new Int32Array(buffer)
   }
-  /** Only the page does this, and before it puts the bytes into a file. False when no number is left. */
-  add(source: Int32Array, size: number): boolean {
+  /** Only the page does this, and before it puts the bytes into a file. Answers the program's number, or `NONE` when none is left. */
+  add(source: Int32Array, size: number): number {
     const { words, count } = this
-    if (this.find(source, size) !== NONE) return true
-    if (this.first + count === FOREIGN) return false
+    const known = this.find(source, size)
+    if (known !== NONE) return known
+    if (this.first + count === FOREIGN) return NONE
     const at = rowAt(count)
     words[at + SIZE] = size
     words.set(source, at + SOURCE)
     // Whoever sees the new count sees the row.
     Atomics.store(words, COUNT, count + 1)
-    return true
+    return this.first + count
   }
   /** How many there are. It only grows, so a Worker need not look for a stranger again before it has. */
   get count(): number {

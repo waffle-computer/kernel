@@ -19,7 +19,7 @@ import {
 import {
   CLEAR,
   GROW,
-  type Prepared,
+  type InPieces,
   RESET,
   SIZE,
   SIZE_CALLS,
@@ -57,7 +57,7 @@ export function prepareShared(
   imported: Imported,
   checked: boolean,
   strict: boolean,
-): Prepared {
+): InPieces {
   const { source } = module
   const code = module.part(Section.CODE)
   if (!code || module.part(Section.MEMORY)) fail("it needs one memory")
@@ -122,7 +122,7 @@ export function prepareShared(
   // Without an answer there may be some, and where they are is known only when an instance is made.
   const { length } = firstMemory(module, pages) ?? { length: 1 }
   return {
-    bytes: module.bytes,
+    pieces: module.pieces,
     first: { pages, from: 0, bytes: new Uint8Array(0), length },
     // Bytes that the engine itself puts into the memory would be missing in the next run.
     again: !functions.lasting && length === 0,

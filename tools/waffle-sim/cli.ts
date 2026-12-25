@@ -2,8 +2,8 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { runCampaign, type CampaignReport } from "./campaign.ts"
 import { parseSeed, type Seed } from "./random.ts"
+import type { AnySuite } from "./runner.ts"
 import { JobKind, runWorker, suiteNamed, WORKER_ARGUMENT, type Job, type Usage } from "./shard.ts"
-import type { Suite } from "./suite.ts"
 import { parseTrace } from "./trace.ts"
 import { endOnSignals, runInWorker } from "./worker-process.ts"
 
@@ -22,9 +22,9 @@ const DEFAULT_OUT = join(import.meta.dir, "failures")
 const BYTES_PER_MIB = 1024 * 1024
 
 export interface CliOptions {
-  readonly suites: readonly Suite[]
+  readonly suites: readonly AnySuite[]
   /** Suites that run only when `--suite` asks for them. */
-  readonly byName?: readonly Suite[]
+  readonly byName?: readonly AnySuite[]
   /** The file that was started, so that workers can start it again. */
   readonly main: string
 }
@@ -94,7 +94,8 @@ function lastLine(lines: readonly string[]): { readonly end: string } {
   return { end: violation ? `${end} ${violation.property}: ${violation.cause}` : end }
 }
 
-const allSuites = ({ suites, byName = [] }: CliOptions): readonly Suite[] => suites.concat(byName)
+const allSuites = ({ suites, byName = [] }: CliOptions): readonly AnySuite[] =>
+  suites.concat(byName)
 
 async function runCommand(options: CliOptions, args: readonly string[]): Promise<boolean> {
   const { suites, main } = options

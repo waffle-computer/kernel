@@ -89,7 +89,8 @@ export class Module {
   replace(id: Section, pieces: readonly Uint8Array[]): void {
     this.changed.set(id, pieces)
   }
-  get bytes(): Uint8Array<ArrayBuffer> {
+  /** What makes the changed module, in order. The parts that stay as they were are views of the source. */
+  get pieces(): readonly Uint8Array[] {
     const { source, changed } = this
     const chunks: Uint8Array[] = [source.subarray(0, HEADER_BYTES)]
     const add = (id: Section, pieces: readonly Uint8Array[]): void => {
@@ -111,7 +112,7 @@ export class Module {
       }
       add(id, (id === Section.CUSTOM ? undefined : changed.get(id)) ?? [source.subarray(from, end)])
     }
-    return join(chunks)
+    return chunks
   }
 }
 function skipImport(cursor: Cursor, kind: Kind): void {
@@ -163,15 +164,6 @@ export function limits(cursor: Cursor): {
   const flags = cursor.byte()
   const initial = cursor.u32()
   return { flags, initial, most: flags & HAS_MAXIMUM ? cursor.u32() : undefined }
-}
-function join(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0))
-  let at = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, at)
-    at += chunk.length
-  }
-  return bytes
 }
 /** A global that a program can change. */
 export interface Changeable {
