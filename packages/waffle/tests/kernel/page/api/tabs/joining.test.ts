@@ -1,6 +1,8 @@
 /** Which of several tabs runs a workspace, and what the others know of it. */
 import { afterEach, expect, test } from "bun:test"
-import { LOCK, PlayedSite, quiet, until } from "./played-site.ts"
+import { channelName, Say } from "../../../../../kernel/page/api/tabs/messages.ts"
+import { RuntimeStartupStage as Stage } from "../../../../../vfs/shared/startup-stage.ts"
+import { LOCK, PlayedSite, type PlayedTab, quiet, until } from "./played-site.ts"
 
 const sites: PlayedSite[] = []
 function site(): PlayedSite {
@@ -220,6 +222,81 @@ test("a word from a leader that has gone meanwhile makes nobody follow it", asyn
   all.channels.release(b)
   await quiet()
   expect([b.role, b.starts]).toEqual(["joining", 0])
+})
+/** `a` has led, and its page is busy: it has not heard yet that its disk Worker was ended, and somebody asks who leads. */
+async function afterBusyLeader(all: PlayedSite): Promise<Record<"a" | "b" | "c", PlayedTab>> {
+  const a = all.open("a")
+  await a.leads()
+  const [b, c] = [all.open("b"), all.open("c", { isHidden: true })]
+  await Promise.all([b.follows(a), c.follows(a)])
+  all.channels.hold(a)
+  a.endDisk()
+  await b.leads()
+  await c.follows(b)
+  return { a, b, c }
+}
+test("nobody goes back to the last leader when its busy page answers an old question", async () => {
+  const all = site()
+  const { a, b, c } = await afterBusyLeader(all)
+  b.presence.lease!.publish("from b")
+  const d = all.open("d", { isHidden: true })
+  await Promise.all([c, d].map((tab) => until(() => tab.presence.view?.state === "from b", "b")))
+  const { answers } = a
+  all.channels.release(a)
+  await until(() => a.answers > answers, "the late answer")
+  await quiet()
+  expect([c, d].map(({ story }) => story.at(-1))).toEqual(["follower", "follower"])
+  expect([c, d].map(({ presence }) => presence.state.leaderId)).toEqual(["b", "b"])
+  expect([c, d].map(({ presence }) => presence.view!.state)).toEqual(["from b", "from b"])
+})
+test("a late word of the last leader does not hide that of the next one", async () => {
+  const all = site()
+  const { a, b, c } = await afterBusyLeader(all)
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const d = all.open("d", { isHidden: true, answerMs: 1e6 })
+  d.slowLocks = promise
+  await until(() => b.answers > 1, "the word of the next one")
+  const { answers } = a
+  all.channels.release(a)
+  await until(() => a.answers > answers, "the late answer")
+  await quiet()
+  resolve()
+  await d.follows(b)
+  await quiet()
+  expect([d.story, c.presence.state.leaderId]).toEqual([["follower"], "b"])
+})
+test("an old word makes nobody take its own runtime's lock for that of the leader", async () => {
+  const all = site()
+  const a = all.open("a")
+  await a.leads()
+  const b = all.open("b")
+  await b.follows(a)
+  all.channels.hold(b)
+  a.presence.lease!.publish("the last word")
+  a.close()
+  // Its page hears that its disk Worker has the volume only after the old word.
+  b.app = (startup) =>
+    b.startOne({
+      ...startup,
+      onStartupStage: (stage) => {
+        if (stage === Stage.LockAcquired) all.channels.release(b)
+        setTimeout(() => startup.onStartupStage(stage), 5)
+      },
+    })
+  await b.leads()
+  await quiet()
+  expect([b.role, b.starts]).toEqual(["leader", 1])
+})
+test("a tab believes a leader that can't say which runtime it has, as long as somebody has the lock", async () => {
+  const all = site()
+  const a = all.open("a")
+  await a.leads()
+  const old = all.channels.open(a, channelName("shared"), () => {})
+  const b = all.open("b")
+  await b.follows(a)
+  old.post({ kind: Say.Here, rev: 1, leaderId: "older" })
+  await until(() => b.presence.state.leaderId === "older", "the older one")
+  expect(b.presence.state).toEqual({ role: "follower", leaderId: "older", wait: "other-version" })
 })
 test("what the leader publishes is there for those who come later, and each change is told once", async () => {
   const all = site()

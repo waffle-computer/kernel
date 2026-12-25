@@ -51,11 +51,12 @@ export async function startSystem(
 async function boot(
   given: Surroundings & Pick<SystemOptions, "supplier">,
   onError: (error: unknown) => void,
-  { plan, ownership, tellStage, memory, signal, lastCalls }: Life,
+  { name, plan, ownership, tellStage, memory, signal, lastCalls }: Life,
 ): Promise<System> {
   try {
     return await System.boot({
       ...given,
+      name,
       volume: plan.volume,
       ...placesOf(plan),
       patience: patienceIn(plan),

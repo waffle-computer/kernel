@@ -2,6 +2,7 @@
 import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { joinWorkspace } from "../../../../../kernel/page/api/tabs.ts"
+import { channelName, REVISION, Say } from "../../../../../kernel/page/api/tabs/messages.ts"
 import { Presence } from "../../../../../kernel/page/api/tabs/presence.ts"
 import { surroundingsOf } from "../../../../../kernel/page/api/tabs/surroundings.ts"
 import type {
@@ -133,6 +134,22 @@ const inPage = {
   async begin(script: string): Promise<void> {
     const running = await live()
     void sh(running, script).catch(() => {})
+  },
+  /** What the leader answers when a tab asks. */
+  whoLeads(volume: string): Promise<JsonValue> {
+    const { promise, resolve } = Promise.withResolvers<JsonValue>()
+    const channel = new BroadcastChannel(channelName(volume))
+    channel.onmessage = ({ data }) => {
+      if (data.kind === Say.Here) resolve(data)
+    }
+    channel.postMessage({ kind: Say.Probe, rev: REVISION })
+    return promise.finally(() => channel.close())
+  },
+  /** Every tab of the volume hears this, also this one. */
+  tellAll(volume: string, message: JsonValue): void {
+    const channel = new BroadcastChannel(channelName(volume))
+    channel.postMessage(message)
+    channel.close()
   },
   publish: (state: JsonValue): void => joined().lease!.publish(state),
   leave: (): Promise<string | undefined> => codeOf(joined().leave()),

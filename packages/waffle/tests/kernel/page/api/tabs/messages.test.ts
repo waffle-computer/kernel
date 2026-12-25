@@ -13,6 +13,14 @@ test("a question and an answer of the same version", () => {
   const all = { ...HERE, published, isServing: true }
   expect(readMessage(all, MINE)).toEqual(all)
 })
+test.each([MINE, 2])("a leader of version %i says which runtime it has", (rev) => {
+  const lifeIn = (life: unknown): unknown => {
+    const message = readMessage({ ...HERE, rev, life }, MINE)
+    return message?.kind === Say.Here && message.life
+  }
+  expect(lifeIn("page-1")).toBe("page-1")
+  expect([lifeIn(7), lifeIn("")]).toEqual([undefined, undefined])
+})
 test("a view asks its leader for terminals, in the same version", () => {
   expect(readMessage(SHOW, MINE)).toEqual(SHOW)
 })

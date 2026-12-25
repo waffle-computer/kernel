@@ -192,6 +192,7 @@ test.each<{ moment: string; plan: (tab: Tab, show: () => void) => void }>([
 test("a tab that is hidden once more before it has its volume back leaves the line for it", async () => {
   const tab = new Tab()
   const seen: unknown[] = []
+  const seeLine = (): unknown => seen.push(tab.locks.queued(LOCK))
   await tab.live(
     (function* () {
       tab.eyes.see(Sight.Hidden)
@@ -199,7 +200,7 @@ test("a tab that is hidden once more before it has its volume back leaves the li
       const giveBack = tab.takenByAnother()
       void tab.locks.whenQueued(LOCK).then(() => {
         seen.push([tab.state, tab.locks.queued(LOCK)])
-        whenSaying(FileState.CLOSED, "before", () => seen.push(tab.locks.queued(LOCK)))
+        whenSaying(FileState.CLOSED, "before", seeLine)
         tab.eyes.see(Sight.Hidden)
       })
       tab.eyes.see(Sight.Visible)
@@ -234,16 +235,17 @@ test("a page that is left hears at once that its disk Worker has left the line, 
   const page = Promise.withResolvers<void>()
   tab.pageHasTime = page.promise
   let isBusy = true
+  const goOn = (): void => {
+    isBusy = false
+    page.resolve()
+  }
   const course = (function* () {
     tab.eyes.see(Sight.Hidden)
     yield
     tab.takenByAnother()
     void tab.locks.whenQueued(LOCK).then(() => {
       tab.eyes.see(Sight.Hidden)
-      whenSaying(FileState.CLOSED, "after", () => {
-        isBusy = false
-        page.resolve()
-      })
+      whenSaying(FileState.CLOSED, "after", goOn)
     })
     tab.eyes.see(Sight.Visible)
     yield
