@@ -174,6 +174,23 @@ export class Program {
   }
 }
 
+/** A new pipe that `program` reads `from`. `tell` writes a byte into it, by `waker`, and the numbers go to `out`. */
+function pipeWith(
+  waker: Program,
+  program: Program,
+  out: number,
+): { readonly from: number; readonly tell: () => void } {
+  program.once(program.call("pipe2", out, 0))
+  const [from, into] = [program.word(out), program.word(out + 4)]
+  const wakes = callerOf(waker.memory, {
+    calls: [waker.call("fd_write", into, waker.piece(1), 1, waker.room(4))],
+  })
+  const tell = (): void => {
+    if (wakes(1) !== 0) throw new Error("nobody is woken")
+  }
+  return { from, tell }
+}
+
 const STAT_BYTES = 96
 /** What a program's dispatcher answers after a handler. */
 const RAN = 1
@@ -230,14 +247,8 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
   const file = opened("/open/file")
   const fileOfThreads = opened("/open/file", 0, READ, threaded)
   const written = opened("/open/written", Open.CREAT, READ_WRITE)
-  program.once(program.call("pipe2", out, 0))
-  const [from, into] = [program.word(out), program.word(out + 4)]
-  const wakes = callerOf(waker.memory, {
-    calls: [waker.call("fd_write", into, waker.piece(1), 1, waker.room(4))],
-  })
-  wake = () => {
-    if (wakes(1) !== 0) throw new Error("nobody is woken")
-  }
+  const { from, tell } = pipeWith(waker, program, out)
+  wake = tell
 
   const mask = program.room(8)
   new DataView(program.memory.buffer).setBigUint64(mask, 1n << BigInt(Signal.URG - 1), true)
@@ -433,14 +444,8 @@ function eventCostsOf(calls: CombinedCalls): Costs {
   const program = new Program(calls, task, () => wake())
   const waker = new Program(calls, task, () => {})
   const out = program.room(8)
-  program.once(program.call("pipe2", out, 0))
-  const [from, into] = [program.word(out), program.word(out + 4)]
-  const wakes = callerOf(waker.memory, {
-    calls: [waker.call("fd_write", into, waker.piece(1), 1, waker.room(4))],
-  })
-  wake = () => {
-    if (wakes(1) !== 0) throw new Error("nobody is woken")
-  }
+  const { from, tell } = pipeWith(waker, program, out)
+  wake = tell
   const read = program.call("fd_read", from, program.piece(1), 1, out)
   return { memory: program.memory, costs: eventCosts(program, { fd: from, read }) }
 }
