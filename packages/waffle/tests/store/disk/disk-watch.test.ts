@@ -115,6 +115,15 @@ test("while a clear keeps the page from its database, the disk Worker is woken u
   page.abort()
 })
 
+test("once the page has its database, the disk Worker isn't woken up as if that had taken long", async () => {
+  const page = new AbortController()
+  const w = tables()
+  await watchSite(w, page.signal, new PlayedDatabases())
+  await Bun.sleep(600)
+  expect(doubts(w)).toBe(1)
+  page.abort()
+})
+
 test("a page that ends while it looks for its database stops looking", async () => {
   const databases = new PlayedDatabases()
   const page = new AbortController()
