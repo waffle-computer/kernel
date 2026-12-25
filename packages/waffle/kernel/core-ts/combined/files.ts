@@ -11,7 +11,7 @@ import {
 } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
-import { UNKNOWN, Who } from "../files/src/shared/lookup.ts"
+import { May, UNKNOWN, Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, isUnfinished, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Askings, Waiter } from "../late/askings.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
@@ -20,12 +20,13 @@ import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, USER } from "./kernel/layout.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "./kernel/memory.ts"
 
-/** Who may execute a file, in its mode. */
-enum Exec {
-  OWNER = 0o100,
-  GROUP = 0o010,
-  OTHERS = 0o001,
-  ANYBODY = OWNER | GROUP | OTHERS,
+/** Set in a mode when anybody may start the file. */
+const STARTABLE = 0o111
+/** Where a mode has the rights of each class. */
+enum Rights {
+  OWNER = 6,
+  GROUP = 3,
+  OTHERS = 0,
 }
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
@@ -229,7 +230,7 @@ export class Files extends SharedStore implements Handles {
   }
   private lastPatient: Promise<void> = Promise.resolve()
   /** How often anybody here has asked for pages or names. */
-  private asked = 0
+  protected asked = 0
 
   // ---- Waiting for the page ----
 
@@ -486,15 +487,18 @@ export class Files extends SharedStore implements Handles {
   typeOf(ino: number): number {
     return this.typeAt(ino)
   }
+  /** Whether the program in the file that `stat` describes may be started. That takes no right to read it. */
+  mayRun(stat: Stat): boolean {
+    return stat.type === FileType.FILE && stat.row < COMPUTED && this.mayUse(stat, May.SEARCH)
+  }
   /**
-   * Whether the program in the file that `stat` describes may be started. That takes no right to read it. Root may do it when
-   * anybody may. It is asked of the look itself: the row can be another file's by now.
+   * Whether the caller has all the rights in `wanted` to what has this mode and owner. Root has them, but can only start a
+   * program that anybody may start. It is asked of the look itself: the row can be another file's by now.
    */
-  mayRun({ type, row, mode, uid, gid }: Stat): boolean {
-    if (type !== FileType.FILE || row >= COMPUTED || (mode & Exec.ANYBODY) === 0) return false
-    if (this.uid === 0) return true
-    if (uid === this.uid) return (mode & Exec.OWNER) !== 0
-    return (mode & (gid === this.paths.who[Who.GID] ? Exec.GROUP : Exec.OTHERS)) !== 0
+  mayUse({ type, mode, uid, gid }: Pick<Stat, "type" | "mode" | "uid" | "gid">, wanted: number): boolean {
+    if (this.uid === 0) return !(wanted & May.SEARCH) || type === FileType.DIR || (mode & STARTABLE) !== 0
+    const others = gid === this.paths.who[Who.GID] ? Rights.GROUP : Rights.OTHERS
+    return ((mode >> (uid === this.uid ? Rights.OWNER : others)) & wanted) === wanted
   }
   /**
    * A change of other tables that looks up a path. It is made again when names of the way had to come from the disk. When

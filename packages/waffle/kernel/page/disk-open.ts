@@ -46,15 +46,16 @@ export const lockOf = (name: string): VolumeLock => ({
   answered: () => isTaken(navigator.locks, `asked-${crypto.randomUUID()}`),
 })
 
-/** Waits for the volume as long as `patience` says. */
+/** Waits for the volume as long as `patience` says, or until nobody wants it any more. */
 export async function takeVolume(
   lock: VolumeLock,
   patience: Omit<Patience, "handoffTimeoutMs">,
   tellStage: TellStage,
+  unwanted?: AbortSignal,
 ): Promise<GiveBack> {
   const { onBusy, reloadGraceMs } = patience
   const late = new AbortController()
-  const taking = lock.take(late.signal)
+  const taking = lock.take(unwanted ? AbortSignal.any([late.signal, unwanted]) : late.signal)
   // It counts once it is waited for.
   taking.catch(() => {})
   const isFree = await Promise.race([taking.then(() => true), lock.answered().then(() => false)])
@@ -70,7 +71,7 @@ export async function takeVolume(
     clearTimeout(timer)
   }
   // The time is also over when the browser had stopped this page for a while.
-  if (!(await lock.isTaken())) return takeVolume(lock, patience, tellStage)
+  if (!(await lock.isTaken())) return takeVolume(lock, patience, tellStage, unwanted)
   throw new DiskRefusal({
     code: Code.WorkspaceBusy,
     message: "Workspace is open in another owner",
@@ -81,12 +82,17 @@ export async function takeVolume(
  * Who has the volume now may keep it for as long as a person looks at it. This page's programs would stand still all that time,
  * so the volume is lost for them.
  */
-export async function takeAgain(name: string): Promise<GiveBack> {
+export async function takeAgain(
+  name: string,
+  unwanted: AbortSignal,
+  lock = lockOf(name),
+): Promise<GiveBack> {
   try {
     return await takeVolume(
-      lockOf(name),
+      lock,
       { onBusy: Busy.Error, reloadGraceMs: RETURN_MS },
       () => {},
+      unwanted,
     )
   } catch (error) {
     if (!(error instanceof DiskRefusal)) throw error
@@ -121,21 +127,22 @@ export class HandoffStorage implements SiteStorage {
   estimate(): ReturnType<SiteStorage["estimate"]> {
     return this.storage.estimate()
   }
-  /** From now on a file that stays taken is an error like any other. */
+  /** From now on `VolumeFile` itself goes on trying, as long as the file is wanted. */
   started(): void {
     this.isStarting = false
   }
   /** `isNew`: this Worker has just made the file, so nobody else can have it open. */
   async open(entry: Entry, file: string, isNew: boolean): Promise<DiskFile> {
+    if (!this.isStarting) return entry.createSyncAccessHandle()
     const end = performance.now() + (isNew ? Math.min(RESTART_MS, this.limitMs) : this.limitMs)
     for (;;) {
       try {
         return await entry.createSyncAccessHandle()
       } catch (error) {
-        if (isDenied(error)) return this.giveUp(error, new DiskRefusal(notAllowed(error, file)))
+        if (isDenied(error)) return this.giveUp(new DiskRefusal(notAllowed(error, file)))
         if (!HELD.includes(nameOf(error))) throw error
         if (performance.now() >= end)
-          return this.giveUp(error, isNew ? restartNeeded(error, file) : stillHeld(error, file))
+          return this.giveUp(isNew ? restartNeeded(error, file) : stillHeld(error, file))
         if (!isNew) this.tellOnce(error, file)
       }
       await new Promise((resolve) => setTimeout(resolve, HANDOFF_LOOK_MS))
@@ -146,8 +153,7 @@ export class HandoffStorage implements SiteStorage {
     this.isTold = true
     this.tellStage(Stage.StorageHandoff, detailOf(error, file))
   }
-  private giveUp(error: unknown, refusal: DiskRefusal): Promise<never> {
-    if (!this.isStarting) throw error
+  private giveUp(refusal: DiskRefusal): Promise<never> {
     this.refuse(refusal)
     return new Promise(() => {})
   }

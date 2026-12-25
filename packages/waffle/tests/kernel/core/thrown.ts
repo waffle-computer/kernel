@@ -9,23 +9,15 @@ import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import {
-  Disposition,
-  Master,
-  OpenFlag,
-  P,
-  ProcState,
-  ROOT_INO,
-  Signal,
-  type Task,
-  THREAD_OVER,
-} from "../core.ts"
-import { AT_CWD, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { Disposition, Master, P, ProcState, Signal, type Task, THREAD_OVER } from "../core.ts"
+import { AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
-import { BUFFER, Program } from "./program.ts"
+import { type Case, type Findings, runCases } from "./findings.ts"
+import { BUFFER, isLeft, JUMP, Program } from "./program.ts"
+import { childOf, thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
+import { Watching } from "./watching.ts"
 
 /** More than one step of the module. */
 const LONG = 16384
@@ -72,18 +64,6 @@ const countOf = (program: Program, byte: number): number =>
     .subarray(BUFFER, BUFFER + LONG)
     .reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
-/** What `siglongjmp` throws. */
-const JUMP = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
-/** Whether `act` ended with that. */
-function isLeft(act: () => void): boolean {
-  try {
-    act()
-    return false
-  } catch (error) {
-    if (error !== JUMP) throw error
-    return true
-  }
-}
 /** Runs `handler` for each signal that comes. */
 function handles(
   { task: { slot }, world: { kernel } }: Hand,
@@ -113,15 +93,22 @@ function fileOf(h: Hand, program: Program, byte: number): number {
   program.seekTo(fd, 0)
   return fd
 }
-/** Fills the pipe 1 but for `ROOM`, and begins a write of `LONG` bytes to it. When that waits, everything is read and a signal comes. */
+/**
+ * Fills the pipe 1 but for `ROOM`, and begins a write of `LONG` bytes to it. When that waits, a signal comes. Everything is read only
+ * when its handler runs, because a write that finds room again goes on before any handler.
+ */
 function interrupt(h: Hand, writer: Program, reader: Program, begins = (): void => {}): void {
   writer.list([BUFFER, PIPE_BYTES - ROOM])
   writer.write(1)
   writer.list([BUFFER, LONG])
-  writer.onPark = () => {
+  writer.onPark = () => void h.world.kernel.kill(h.task.pid, Signal.INT)
+  const { seat } = writer.place
+  const { dispatch } = seat
+  seat.dispatch = () => {
+    seat.dispatch = dispatch
     reader.list([BUFFER, PIPE_BYTES])
     reader.read(0)
-    h.world.kernel.kill(h.task.pid, Signal.INT)
+    return dispatch!()
   }
   begins()
   writer.write(1)
@@ -168,12 +155,8 @@ function waitsAlone(
   f.isWhole(h)
   return { h, reader }
 }
-function startsProgram(f: Findings, { task: { slot }, world: { calls, files } }: Hand): void {
-  calls.actFor(slot)
-  const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
-  f.equal("the program is kept", calls.keepProgram(slot, opened), 0)
-  files.close(opened)
-}
+const startsProgram = (f: Findings, { task: { slot }, world }: Hand): void =>
+  f.equal("the program is kept", keepProgram(world, slot), 0)
 /** What a write of `LONG` new bytes to `fd` says, and how many of them come out of `from`. */
 function writesOn(
   f: Findings,
@@ -198,7 +181,7 @@ function writesOn(
 /** In which call a program breaks down, and how. Only Rust copies in such a way that `cutCopy` ends it. */
 interface Broken {
   readonly needsRust: boolean
-  readonly call: (h: Hand, program: Program, file: number) => void
+  readonly call: (h: Hand, program: Program, epoll: number) => void
 }
 const BROKEN: Readonly<Record<string, Broken>> = {
   "a long read": {
@@ -217,13 +200,14 @@ const BROKEN: Readonly<Record<string, Broken>> = {
   },
   "a seek": {
     needsRust: false,
-    call: ({ world: { files } }, program, file) => {
-      const { seek } = files
-      files.seek = () => {
-        files.seek = seek
+    // For an epoll Rust asks TypeScript.
+    call: ({ world: { calls } }, program, epoll) => {
+      const { seek } = calls
+      calls.seek = () => {
+        calls.seek = seek
         throw new RangeError("Maximum call stack size exceeded.")
       }
-      program.seekTo(file, 1)
+      program.seekTo(epoll, 1)
     },
   },
 }
@@ -234,6 +218,7 @@ function breakDown(f: Findings, call: Broken["call"]): void {
   const [doomed, next] = [new Program(h), new Program(h)]
   next.pipe()
   const file = fileOf(h, next, OWN)
+  const epoll = new Watching(h).create()
   const victim: Task = childOf(h, h.task, WORKER)
   const other = thread(h, victim, true)
   victim.threaded = true
@@ -243,7 +228,7 @@ function breakDown(f: Findings, call: Broken["call"]): void {
   doomed.list([BUFFER, LONG])
   f.isTrue(
     "it broke down",
-    isThrown(() => call(h, doomed, file)),
+    isThrown(() => call(h, doomed, epoll)),
   )
   ;(kernel.core as RustCore | undefined)?.abandon()
   kernel.abandon()
@@ -259,7 +244,7 @@ function breakDown(f: Findings, call: Broken["call"]): void {
   f.isWhole(h)
 }
 
-/** Calls that change the files, and so many of their changes before which each is cut off. */
+/** Calls that change the files. Each is cut off before every one of its steps. */
 const CUT: Readonly<Record<string, (h: Hand) => unknown>> = {
   "makes a directory": ({ task, world: { calls } }) =>
     calls.mkdir(task, AT_CWD, "/open/more", 0o755),
@@ -267,7 +252,8 @@ const CUT: Readonly<Record<string, (h: Hand) => unknown>> = {
   "moves a directory": ({ task, world: { calls } }) =>
     calls.rename(task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
 }
-const STEPS = 40
+/** Each of them has more steps than this. */
+const FEWEST_STEPS = 40
 const LEADER = 2
 const CTRL_C = 3
 /** A process with a file and a terminal. Its first thread has ended and its other one hasn't begun, so a signal ends it at once. */
@@ -312,7 +298,7 @@ function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): 
   return true
 }
 
-/** Only then does a call in Rust wait while it keeps its file. Otherwise it leaves the wait to TypeScript. */
+/** Its call keeps the file when it begins, and has no other thread any more when it waits. */
 const ALONE = "the other thread ends in the middle of a long write"
 
 const cases: Readonly<Record<string, Case>> = {
@@ -326,8 +312,9 @@ const cases: Readonly<Record<string, Case>> = {
     Object.entries(CUT).map(([name, call]): [string, Case] => [
       `a call that ${name} is cut off, and somebody has typed Ctrl-C meanwhile`,
       (f) => {
-        for (let step = 0; step < STEPS && f.wrong.length === 0; step++)
-          f.isTrue(`step ${step}: it is cut off`, cutWhileTyping(f, call, step))
+        let step = 0
+        while (f.wrong.length === 0 && cutWhileTyping(f, call, step)) step++
+        if (f.wrong.length === 0) f.isTrue(`it is over after ${step} steps`, step > FEWEST_STEPS)
       },
     ]),
   ),
@@ -423,6 +410,9 @@ const cases: Readonly<Record<string, Case>> = {
     jumpOut(f, h, program, reader)
     f.equal("the rename", program.rename(from, "a", to, "moved"), 0)
     f.equal("the file in its new place", h.stat("/open/d/moved"), 0)
+    // The rename has the lock from its look at the directories to its end, so it keeps nothing and lets go of nothing.
+    program.list([BUFFER, 5])
+    f.equal("the short write", program.write(1), 0)
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
   },
@@ -494,6 +484,7 @@ const cases: Readonly<Record<string, Case>> = {
     jumpOut(f, h, writer, reader)
     writer.list([BUFFER, 5])
     f.equal("the write of 5 bytes", `${writer.write(fd)}, ${writer.moved} bytes`, "0, 5 bytes")
+    f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
   },
 }

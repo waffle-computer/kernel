@@ -1,0 +1,269 @@
+/** Calls that ask about descriptors and change them, and `umask`. */
+import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
+import { DupFlag, FD_PREOPEN, LockKind, P, PROC_BASE } from "../core.ts"
+import {
+  as,
+  type Cases,
+  childOf,
+  close,
+  CREATE,
+  CWD,
+  dup2,
+  open,
+  pipe,
+  READ_WRITE,
+  thread,
+  unlink,
+  lockAll,
+} from "./case.ts"
+import type { Answer, Program } from "./program.ts"
+
+const NOBODY_HAS = 9
+const FAR = 0xffff_fff8
+/** What `fd_cloexec` does. */
+const [STAYS, CLOSES, ASK] = [0, 1, 2] as const
+const cloexec = (p: Program, fd: number, mode: number): Answer => p.call("fd_cloexec", fd, mode)
+const flagsOf = (p: Program, fd: number): Answer => p.call("fd_fdstat_get", fd)
+const setFlags = (p: Program, fd: number, flags: number): Answer =>
+  p.call("fd_fdstat_set_flags", fd, flags)
+const closing = (p: Program, path = "/etc"): Answer => open(p, path, { flags: Open.CLOEXEC })
+/** As the host opens the root for a program. */
+function openRoot(p: Program): void {
+  open(p, "/")
+  p.world.words[PROC_BASE + p.task.home * P.WORDS + P.Fds]! |= FD_PREOPEN
+}
+
+const AT_EXEC: Cases = {
+  "ask of one that closes at exec": { prepare: closing, call: (p) => cloexec(p, 0, ASK) },
+  "ask of one that stays open at exec": {
+    prepare: (p) => open(p, "/etc"),
+    call: (p) => cloexec(p, 0, ASK),
+  },
+  "ask of one that is not open": {
+    call: (p) => [cloexec(p, NOBODY_HAS, ASK), cloexec(p, -1, ASK)].join(),
+  },
+  "close one at exec": {
+    prepare: (p) => [open(p, "/etc"), dup2(p, 0, 1)],
+    call: (p) => [cloexec(p, 1, CLOSES), cloexec(p, 0, ASK), cloexec(p, 1, ASK)].join(),
+  },
+  "keep one open at exec": {
+    prepare: closing,
+    call: (p) => [cloexec(p, 0, STAYS), cloexec(p, 0, ASK)].join(),
+  },
+  "close one at exec that is not open": {
+    call: (p) => [cloexec(p, NOBODY_HAS, CLOSES), cloexec(p, 5000, STAYS)].join(),
+  },
+  "close the root of the host at exec": {
+    prepare: openRoot,
+    call: (p) => [cloexec(p, 0, CLOSES), cloexec(p, 0, ASK)].join(),
+  },
+}
+
+const FLAGS: Cases = {
+  "flags of a file": {
+    prepare: (p) => open(p, "/home/u/file", { rights: READ_WRITE, fdflags: FdFlag.APPEND }),
+    call: (p) => flagsOf(p, 0),
+  },
+  "flags of a file that is only read": {
+    prepare: (p) => open(p, "/etc/passwd"),
+    call: (p) => flagsOf(p, 0),
+  },
+  "flags of a file in a program with threads": {
+    needsThreads: true,
+    prepare: (p) => [open(p, "/etc/passwd"), thread(p)],
+    call: (p) => flagsOf(p, 0),
+  },
+  "flags of a directory": { prepare: (p) => open(p, "/etc"), call: (p) => flagsOf(p, 0) },
+  "flags of the current directory": { call: (p) => flagsOf(p, CWD) },
+  "flags of a link that is only a name": {
+    prepare: (p) => open(p, "/l1", { flags: Open.PATH, follow: 0 }),
+    call: (p) => flagsOf(p, 0),
+  },
+  "flags of both ends of a pipe": {
+    prepare: (p) => [pipe(p), setFlags(p, 1, FdFlag.NONBLOCK)],
+    call: (p) => [flagsOf(p, 0), flagsOf(p, 1)].join(),
+  },
+  "flags of one that is not open": { call: (p) => flagsOf(p, NOBODY_HAS) },
+  "flags with a wrong pointer": {
+    notInRust: true,
+    prepare: (p) => open(p, "/etc"),
+    call: (p) => p.call("fd_fdstat_get", 0, { at: FAR }),
+  },
+  // Each writes a single byte, because a stop could leave a part of several.
+  "write at the end from now on": {
+    prepare: (p) => [open(p, "/home/u/file", { rights: READ_WRITE }), dup2(p, 0, 1)],
+    call: (p) => [setFlags(p, 0, FdFlag.APPEND), p.write(1, 1)].join(),
+  },
+  "write where the position is from now on": {
+    prepare: (p) => open(p, "/home/u/file", { rights: READ_WRITE, fdflags: FdFlag.APPEND }),
+    call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), p.write(0, 1)].join(),
+  },
+  "a pipe that never waits": {
+    prepare: (p) => pipe(p),
+    call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), p.read(0, 10)].join(),
+  },
+  "a file that saves each write still does with other flags": {
+    prepare: (p) => open(p, "/home/u/file", { rights: READ_WRITE, fdflags: FdFlag.SYNC }),
+    call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), flagsOf(p, 0)].join(),
+  },
+  "flags that there are not": { prepare: (p) => pipe(p), call: (p) => setFlags(p, 0, 0xfa) },
+  "set flags of one that is not open": { call: (p) => setFlags(p, NOBODY_HAS, FdFlag.APPEND) },
+}
+
+const RENUMBER: Cases = {
+  "move one to the number of another": {
+    isInPieces: true,
+    prepare: (p) => [closing(p), open(p, "/open/a")],
+    call: (p) => p.call("fd_renumber", 0, 1),
+  },
+  "move one to another of the same file": {
+    isInPieces: true,
+    prepare: (p) => [open(p, "/etc"), dup2(p, 0, 1)],
+    call: (p) => p.call("fd_renumber", 0, 1),
+  },
+  "move one to where the last of an unlinked file is": {
+    isInPieces: true,
+    prepare: (p) => {
+      open(p, "/etc")
+      open(p, "/open/new", CREATE)
+      unlink(p, "/open/new")
+    },
+    call: (p) => p.call("fd_renumber", 0, 1),
+  },
+  "move one to its own number": {
+    prepare: (p) => closing(p),
+    call: (p) => p.call("fd_renumber", 0, 0),
+  },
+  "move one to a number that is not open": {
+    prepare: (p) => open(p, "/etc"),
+    call: (p) => [p.call("fd_renumber", 0, NOBODY_HAS), p.call("fd_renumber", 0, 5000)].join(),
+  },
+  "move one that is not open": {
+    prepare: (p) => [open(p, "/etc"), open(p, "/open/a"), close(p, 0)],
+    call: (p) => [p.call("fd_renumber", 0, 1), p.call("fd_renumber", 0, 0)].join(),
+  },
+}
+
+/** A child waits for what comes out of the pipe, and nobody but the caller can write into it. */
+function awaited(p: Program): void {
+  pipe(p)
+  as(p, childOf(p), () => {
+    close(p, 1)
+    p.read(0, 100)
+  })
+}
+const copy = (p: Program, fd: number, from: number, flags = 0): Answer =>
+  p.call("fd_dup", fd, from, flags)
+/** Another process has a lock on another file. Whoever lets go of a file has to ask whether it was locked. */
+function somebodyLocks(p: Program): void {
+  const child = childOf(p)
+  as(p, child, () => open(p, "/open/b"))
+  lockAll(p, child.slot, 0, LockKind.FLOCK)
+}
+const ENDS: Cases = {
+  // One is the last end of a pipe, which has to tell the other end.
+  "let go of the two files of a call": {
+    prepare: (p) => {
+      awaited(p)
+      open(p, "/etc")
+      for (const fd of [1, 2]) p.kernel.useFile(p.task.slot, fd)
+      for (const fd of [1, 2]) close(p, fd)
+    },
+    call: (p) => p.kernel.releaseFiles(p.task.slot),
+  },
+  "close the end of a pipe that somebody waits for": {
+    isInPieces: true,
+    prepare: awaited,
+    call: (p) => close(p, 1),
+  },
+  "copy a file onto the end of a pipe that somebody waits for": {
+    isInPieces: true,
+    prepare: (p) => [awaited(p), open(p, "/etc")],
+    call: (p) => dup2(p, 2, 1),
+  },
+  "copy a file onto the end of a pipe, for this program only": {
+    isInPieces: true,
+    prepare: (p) => [pipe(p), open(p, "/etc")],
+    call: (p) => copy(p, 2, 1, DupFlag.EXACT | DupFlag.CLOEXEC),
+  },
+  "copy one end of a pipe onto the other": {
+    isInPieces: true,
+    prepare: (p) => [pipe(p), p.write(1, 5000)],
+    call: (p) => dup2(p, 1, 0),
+  },
+  "move a file to the last end of a pipe": {
+    isInPieces: true,
+    prepare: (p) => [awaited(p), open(p, "/etc")],
+    call: (p) => p.call("fd_renumber", 2, 1),
+  },
+  "begin a program that a pipe is closed for": {
+    isInPieces: true,
+    prepare: (p) => [awaited(p), cloexec(p, 1, CLOSES)],
+    call: (p) => p.kernel.prepareExec(p.task.slot),
+  },
+  "close a file while somebody has a lock": {
+    isInPieces: true,
+    prepare: (p) => [somebodyLocks(p), open(p, "/open/a")],
+    call: (p) => close(p, 0),
+  },
+  "copy a file onto another while somebody has a lock": {
+    isInPieces: true,
+    prepare: (p) => [somebodyLocks(p), open(p, "/open/a"), open(p, "/etc")],
+    call: (p) => dup2(p, 0, 1),
+  },
+  // The thread keeps the file for its call, and Rust has read it when it finds that it can't let go of it.
+  "read a file in a thread while somebody has a lock": {
+    needsThreads: true,
+    isInPieces: true,
+    prepare: (p) => {
+      open(p, "/open/long", CREATE)
+      p.write(0, 20_000)
+      close(p, 0)
+      somebodyLocks(p)
+      open(p, "/open/long")
+      thread(p)
+    },
+    call: (p) => p.read(0, 20_000),
+  },
+}
+const COPIES: Cases = {
+  "copy one that is not open": {
+    call: (p) => [copy(p, NOBODY_HAS, 0), copy(p, -1, 0), dup2(p, NOBODY_HAS, 1)].join(),
+  },
+  "copy one to where no number is": {
+    prepare: (p) => open(p, "/etc"),
+    call: (p) => [copy(p, 0, -1), copy(p, 0, 5000), dup2(p, 0, -1), dup2(p, 0, 5000)].join(),
+  },
+  "copy one onto itself": { prepare: (p) => open(p, "/etc"), call: (p) => dup2(p, 0, 0) },
+  "copy one when no number is free": {
+    prepare: (p) => {
+      open(p, "/etc")
+      p.kernel.setProc(p.task.slot, P.FileLimit, 1)
+    },
+    call: (p) => copy(p, 0, 0),
+  },
+}
+
+const UMASK: Cases = {
+  "another umask": {
+    call: (p) => [p.call("umask", 0o027), open(p, "/open/fresh", CREATE)].join(),
+  },
+  "a umask with other bits": { call: (p) => [p.call("umask", 0o7777), p.call("umask", 0)].join() },
+  "the umask of a thread": {
+    prepare: (p) => as(p, p.task, () => thread(p)),
+    call: (p) => p.call("umask", 0o077),
+  },
+  "a umask with a wrong pointer": {
+    notInRust: true,
+    call: (p) => p.call("umask", 0o077, { at: FAR + 6 }),
+  },
+}
+
+export const DESCRIPTOR_CASES: Cases = {
+  ...AT_EXEC,
+  ...FLAGS,
+  ...RENUMBER,
+  ...ENDS,
+  ...COPIES,
+  ...UMASK,
+}

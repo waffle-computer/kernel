@@ -17,5 +17,8 @@ export function leaveVolume(w: Int32Array, limitMs = LAST_SAVE_MS): void {
   letGo(w)
   const limit = performance.now() + limitMs
   // A page's own thread may not wait in any other way.
-  while (fileState(w) === FileState.OPEN && performance.now() < limit);
+  while (mayKeepVolume(w) && performance.now() < limit);
 }
+/** The disk Worker has not saved yet, or is still in line for the volume. A browser that stops it then may give it the lock later. */
+const mayKeepVolume = (w: Int32Array): boolean =>
+  fileState(w) === FileState.OPEN || fileState(w) === FileState.RETURNING

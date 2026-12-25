@@ -1,5 +1,5 @@
 import { FileType, ROOT_INO } from "../../../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, FIRST_VOLUME, isStaying, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, MountField, MountState, NAME_LENGTH, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, FIRST_VOLUME, isStaying, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, MountField, MountState, NAME_LENGTH, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import type { SharedDisk } from "./disk.ts"
 import { mountRow, volumeIn, volumesOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/mounts.ts"
 import { slotOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/page-cache.ts"
@@ -202,11 +202,15 @@ function inspect(store: SharedStore): string[] {
     if (counted !== (used.get(volume) ?? 0)) say(`volume ${volume} counts ${counted} pages, has ${used.get(volume) ?? 0}`)
   }
   for (const ino of dirtyInodes) if (volumeIn(w, at, ino) !== FIRST_VOLUME) say(`inode ${ino} of volume ${volumeIn(w, at, ino)} waits for the disk`)
+  const held = heldPages(w, at, say)
   let waiting = 0
   for (let page = 1; page < w[Head.PAGE_HIGH]!; page++) {
+    const isMarked = !freePages.has(page) && (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.HELD) !== 0
+    if (isMarked !== held.has(page)) say(`page ${page} is ${isMarked ? "marked, and nobody has taken it" : "taken, and not marked"}`)
+    if (held.has(page) && (pagesSeen.has(page) || freePages.has(page))) say(`page ${page} is taken for a write and ${freePages.has(page) ? "free" : "in a file"}`)
     const dropped = (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0 && !freePages.has(page)
     if (dropped) waiting++
-    if (!pagesSeen.has(page) && !freePages.has(page) && !dropped) say(`page ${page} lost`)
+    if (!pagesSeen.has(page) && !freePages.has(page) && !dropped && !held.has(page)) say(`page ${page} lost`)
   }
   let again = 0
   for (let page = w[Head.PAGE_AGAIN]!; page !== 0 && again <= at.pages; page = w[at.pageTable + page * P.WORDS + P.AGAIN]!, again++) {
@@ -214,10 +218,24 @@ function inspect(store: SharedStore): string[] {
   }
   const unused = Array.from(dirtyPages).filter((page) => (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0).length
   if (again !== unused) say(`${again} pages to take again, want ${unused}`)
-  const left = at.pages - 1 - pagesSeen.size - waiting
+  const left = at.pages - 1 - pagesSeen.size - waiting - held.size
   if (w[Head.PAGES_LEFT] !== left) say(`${w[Head.PAGES_LEFT]} pages left, want ${left}`)
   if (w[Head.DIRTY_PAGE_COUNT] !== dirtyPages.size) say(`${w[Head.DIRTY_PAGE_COUNT]} dirty pages, list has ${dirtyPages.size}`)
   return bad
+}
+
+/** The pages that Workers have taken for long writes. Each may be in one list, once. */
+function heldPages(w: Int32Array, at: Layout, say: (what: string) => void): ReadonlySet<number> {
+  const held = new Set<number>()
+  for (let first: number = Head.HELD; first < Head.LOADS; first++)
+    for (let page = w[first]!; page !== 0; page = w[at.pageTable + page * P.WORDS + P.AGAIN]!) {
+      if (held.has(page)) {
+        say(`page ${page} is taken twice`)
+        break
+      }
+      held.add(page)
+    }
+  return held
 }
 
 /** The inodes of all volumes in memory, and the slots that their names, links and sources take. */

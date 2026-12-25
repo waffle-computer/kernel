@@ -30,6 +30,16 @@ export const LOCK_MISUSED = "lock misused"
 /** Somebody has changed the tables without the lock, or a page has kept it. Only test builds look for it. */
 export class LockMisused extends Error {}
 
+/** Nothing when somebody else has the lock. */
+export function unlessTaken<T>(call: () => T): { readonly answer: T } | undefined {
+  try {
+    return { answer: call() }
+  } catch (error) {
+    if (error instanceof LockTaken) return undefined
+    throw error
+  }
+}
+
 /** Work under the lock. It is over when it returns, so it can't be a promise: the lock would be given back before the work is done. */
 export type UnderLock<T> = () => Settled<T>
 export type Settled<T> = T extends PromiseLike<unknown> ? never : T
@@ -131,6 +141,11 @@ export class SharedLock {
     return lost !== 0
   }
 
+  /** This Worker was told to stop, or is thought to be gone and has gone on. The page ends its programs, and tidies up after it. */
+  get isRetired(): boolean {
+    return Atomics.load(this.words, Head.RETIRED + this.owner) !== this.alive
+  }
+
   /** The number of the Worker that has it, or 0. Only a hint, except for `held`: the lock can be somebody else's a moment later. */
   get holder(): number {
     return Atomics.load(this.words, Head.LOCK) & LOCK_NUMBER
@@ -203,6 +218,8 @@ export class SharedLock {
     }
     this.spins++
     if (!this.mayPark) {
+      // From a Worker that was told to stop and has won the lock once more, the page can take it too.
+      if (this.tryAsWaiter()) return
       this.noteWaiter()
       throw new LockTaken(`the lock is with ${this.holder}`)
     }
@@ -278,6 +295,20 @@ export class SharedLock {
     // After an earlier change that threw, this Worker is at work already.
     this.noteWork(this.owner)
     return change()
+  }
+  /**
+   * The same for a call that takes the lock by itself, as each in Rust does. When somebody else has it, the call has changed
+   * nothing, and is made again. So it is one change, or the caller knows how far it got.
+   */
+  async whenFree<T>(call: UnderLock<T>, limitMs = Infinity, isPointless = (): boolean => false): Promise<T | undefined> {
+    const begin = performance.now()
+    const look = (): { readonly answer: T | undefined } | undefined => {
+      const done = unlessTaken(call)
+      if (done) return done
+      return performance.now() - begin > limitMs || isPointless() ? { answer: undefined } : undefined
+    }
+    const done = look() ?? (await this.again(look))
+    return done.answer
   }
   /** A page has found the lock taken, also when it looked first, at `begin`. This ends when it should look again. */
   nextLook(begin: number): Promise<void> {
