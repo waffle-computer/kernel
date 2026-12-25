@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { OpenFlag, PAGE, ROOT_INO, type StoreSizes as Sizes } from "../../kernel/core.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
+import { mounted } from "../in-typescript.ts"
 
 /**
  * A tree gives back only the log before its own place. When the log grew by more than a segment while that tree was on its

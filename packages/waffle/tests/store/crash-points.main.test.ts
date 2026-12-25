@@ -3,13 +3,14 @@
  * or mixes what was written since the last flush.
  */
 import { expect, test } from "bun:test"
-import { newStat, OpenFlag, PAGE, ROOT_INO, StoreErrno as Errno } from "../kernel/core.ts"
+import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../kernel/core.ts"
 import { Trouble, VolumeError } from "../../store/disk/damage.ts"
-import { put, SIZES, valueOf } from "./disk-day.ts"
 import { MemoryFile, SECTOR } from "./memory-file.ts"
-import { type Mounted, mounted } from "./mounted.ts"
+import { type Mounted, mounted, type Sizes } from "./mounted.ts"
+import { put, valueOf } from "./one-value.ts"
 import type { Programs } from "./programs.ts"
 
+const SIZES: Sizes = { inodes: 256, pages: 256 }
 const PAGES = 3
 /** What is given up may stay for some more saves, because a power cut can take the last few back. It is free after this many. */
 const SAVES_MOST = 8
@@ -40,8 +41,7 @@ function crashesOf(file: MemoryFile, work: () => void): MemoryFile[] {
   file.flush = flush
   return found
 }
-const isThere = (store: Programs, path: string): boolean =>
-  store.stat(ROOT_INO, path, true, newStat()) === 0
+const isThere = (store: Programs, path: string): boolean => store.stat(path, true, newStat()) === 0
 const fresh = (): Mounted & { readonly file: MemoryFile } => {
   const file = new MemoryFile()
   return { file, ...mounted(file, SIZES) }
@@ -53,7 +53,7 @@ test("a crash while a file takes the name of another leaves the old one or the n
   expect(store.sync()).toBe(0)
   const crashes = crashesOf(file, () => {
     put(store, "/new", 2, PAGES)
-    expect(store.rename(ROOT_INO, "/new", ROOT_INO, "/name")).toBe(0)
+    expect(store.rename("/new", "/name")).toBe(0)
     expect(store.sync()).toBe(0)
   })
   const seen = crashes.map((crash) => {
@@ -73,10 +73,10 @@ test("a file that was deleted while a program had it open costs no room after a 
   const before = disk.space.contents
   for (let round = 0; round < 20; round++) {
     put(store, `/gone${round}`, 2, PAGES)
-    expect(store.open(ROOT_INO, `/gone${round}`, OpenFlag.READ, 0)).toBeGreaterThan(0)
+    expect(store.open(`/gone${round}`, OpenFlag.READ, 0)).toBeGreaterThan(0)
   }
   expect(store.sync()).toBe(0)
-  for (let round = 0; round < 20; round++) expect(store.unlink(ROOT_INO, `/gone${round}`)).toBe(0)
+  for (let round = 0; round < 20; round++) expect(store.unlink(`/gone${round}`)).toBe(0)
   expect(store.sync()).toBe(0)
   // They are open, so their contents still are there.
   expect(disk.space.contents).toBeGreaterThanOrEqual(before + 20 * PAGES)

@@ -1,51 +1,266 @@
-import type { Layout, PageLoader, StoreStat } from "../kernel/core.ts"
-
 /**
- * What the programs of these tests do with files, and who answers when they need the disk. Handles are above 0 and errors below.
- * The disk is in the same thread, so whoever waits for it lets it work.
+ * What the programs of these tests do with files: a process of a small kernel, with the calls that libc makes. The disk's side is in the
+ * same thread, so whoever waits for it lets it work. Handles are above 0 and errors below, and paths begin at the root.
  */
-export interface Programs {
+import { FdFlag, Open, SetTime } from "../../kernel/abi/wire.ts"
+import { Making, type Order } from "../../kernel/core/making.ts"
+import type { SharedDisk } from "../../store/disk/disk.ts"
+import { putNs, TIME_NOW } from "../../store/time.ts"
+import { AT_CWD, Callers, type Seen } from "../kernel/callers.ts"
+import { type InWorld, Program } from "../kernel/compare/program.ts"
+import {
+  Access,
+  F,
+  FIRST_PROCESS_LOAD,
+  HandleField,
+  Head,
+  type KernelLayout,
+  LOAD_NAMES,
+  LOAD_ROOM,
+  LoadField,
+  LoadState,
+  OpenFlag,
+  P,
+  type PageLoader,
+  StoreErrno,
+  type StoreStat,
+  Task,
+  Time,
+} from "../kernel/core.ts"
+import { WORKER, type World } from "../kernel/world.ts"
+
+/** The program's memory. One call moves so much at most, as long as the first pages have the rest that it needs. */
+const MEMORY_PAGES = 70
+const MOST_BYTES = (MEMORY_PAGES - 1) * 65536
+/** What the store's flags are for libc. */
+const HOW = [
+  [OpenFlag.CREAT, Open.CREAT],
+  [OpenFlag.DIRECTORY, Open.DIRECTORY],
+  [OpenFlag.EXCL, Open.EXCL],
+  [OpenFlag.TRUNC, Open.TRUNC],
+  [OpenFlag.PATH, Open.PATH],
+] as const
+const ACCESS = [
+  [OpenFlag.READ, Access.Read],
+  [OpenFlag.WRITE, Access.Write],
+] as const
+const translated = (flags: number, table: readonly (readonly [number, number])[]): number =>
+  table.reduce((all, [from, to]) => ((flags & from) === 0 ? all : all | to), 0)
+
+function whichTime(time: bigint | undefined, given: SetTime, now: SetTime): number {
+  if (time === undefined) return 0
+  return time === TIME_NOW ? now : given
+}
+/** Answers a program as the disk Worker does it. */
+type Side = Pick<SharedDisk, "commit" | "loader">
+
+export class Programs {
   /** The tables that all of them share. */
   readonly memory: SharedArrayBuffer
-  readonly at: Layout
+  readonly at: KernelLayout
   /** The words of the store in them. */
   readonly w: Int32Array
+  /** Runs when one of them waits for a save, also for the room that it makes. */
+  onSync: () => number
+  /** Brings what one of them needs from the disk. */
+  loader: PageLoader | undefined
+  private readonly program: Program<InWorld>
+  private readonly by: Callers
+  private readonly task: Task
+  /** `world` has no process yet. Without a `disk` nobody answers when they wait. */
+  constructor(
+    private readonly world: World,
+    disk?: Side,
+    worker = WORKER,
+  ) {
+    const { kernel } = world
+    this.at = kernel.at
+    this.memory = kernel.memory
+    this.w = world.store
+    this.onSync = disk ? () => disk.commit() : () => 0
+    this.loader = disk?.loader
+    const slot = kernel.createHost(worker)
+    // It stands for a program, which gets no more than one.
+    kernel.setProc(slot, P.IsPage, 0)
+    this.task = new Task(slot, kernel.proc(slot, P.Pid))
+    // Somebody else may call while this one waits, so each has its own.
+    const memory = new WebAssembly.Memory({ initial: MEMORY_PAGES, maximum: MEMORY_PAGES })
+    this.program = new Program<InWorld>(world, false, memory, () => this.waits())
+    this.by = new Callers(world, this.program)
+    this.by.umask(this.task, 0)
+    // This is what `sync` takes, and no other file gets the number 0.
+    this.open("/", OpenFlag.READ | OpenFlag.DIRECTORY, 0)
+  }
 
-  open(dir: number, path: string, flags: number, mode: number): number
-  close(handle: number): number
-  read(handle: number, into: Uint8Array, position: number): number
-  write(handle: number, from: Uint8Array, position: number): number
-  truncate(handle: number, size: number): number
-  size(handle: number): number
+  private waits(): void {
+    const { w } = this
+    const load = Head.LOADS + (FIRST_PROCESS_LOAD + this.task.slot) * LoadField.WORDS
+    if (Atomics.load(w, load + LoadField.STATE) === LoadState.ASKED) {
+      const [row, first] = [w[load + LoadField.INODE]!, w[load + LoadField.FIRST]!]
+      w[load + LoadField.ERRNO] = this.bring(row, first, w[load + LoadField.COUNT]!)
+      Atomics.store(w, load + LoadField.STATE, LoadState.DONE)
+      return
+    }
+    const want = Atomics.load(w, Head.SYNC_WANT)
+    if (want === Atomics.load(w, Head.SYNC_DONE)) throw new Error("nobody can end this wait")
+    const errno = this.onSync()
+    if (Atomics.load(w, Head.SYNC_DONE) - want >= 0) return
+    Atomics.store(w, Head.SYNC_ERRNO, 0 - errno)
+    Atomics.store(w, Head.SYNC_DONE, want)
+  }
+  /** 0, or a negative errno. */
+  private bring(row: number, first: number, count: number): number {
+    const { loader } = this
+    if (first === LOAD_ROOM) return loader?.room ? loader.room(count) : this.onSync()
+    if (!loader) return -StoreErrno.IO
+    return first === LOAD_NAMES ? loader.names(row) : loader.load(row, first, count)
+  }
+
+  open(path: string, flags: number, mode: number): number {
+    const isFollowed = (flags & OpenFlag.NOFOLLOW) === 0
+    const intent = (flags & OpenFlag.WRITE) === 0 ? 0 : Open.WRITE_INTENT
+    const how = translated(flags, HOW) | intent
+    const more = (flags & OpenFlag.APPEND) === 0 ? 0 : FdFlag.APPEND
+    const access = translated(flags, ACCESS)
+    return this.by.open(this.task, AT_CWD, path, isFollowed, how, access, more, mode)
+  }
+  close(handle: number): number {
+    return this.by.close(this.task, handle)
+  }
+  /** As libc goes on after a call that has moved only a part. */
+  private moves(
+    name: "fd_pread" | "fd_pwrite",
+    handle: number,
+    length: number,
+    position: number,
+    piece: (from: number, count: number) => Uint8Array,
+    moved: (from: number) => void,
+  ): number {
+    for (let done = 0; ;) {
+      const bytes = piece(done, Math.min(MOST_BYTES, length - done))
+      const list = this.program.pieceOf(bytes)
+      const errno = this.by.call(this.task, name, handle, list, position + done)
+      if (errno < 0) return done || errno
+      const count = this.program.word()
+      moved(done)
+      done += count
+      if (done === length || count < bytes.length) return done
+    }
+  }
+  read(handle: number, into: Uint8Array, position: number): number {
+    const room = (_: number, count: number): Uint8Array => new Uint8Array(count)
+    const take = (from: number): void => into.set(this.program.moved(), from)
+    return this.moves("fd_pread", handle, into.length, position, room, take)
+  }
+  write(handle: number, from: Uint8Array, position: number): number {
+    const piece = (at: number, count: number): Uint8Array => from.subarray(at, at + count)
+    return this.moves("fd_pwrite", handle, from.length, position, piece, () => {})
+  }
+  truncate(handle: number, size: number): number {
+    return this.by.truncate(this.task, handle, size)
+  }
+  size(handle: number): number {
+    const seen = this.by.fstat(this.task, handle)
+    return typeof seen === "number" ? seen : seen.size
+  }
   /** The file's row in the tables. */
-  inoOf(handle: number): number
-  fstat(handle: number, out: StoreStat): number
-  utimes(handle: number, atime: bigint | undefined, mtime: bigint | undefined): number
+  inoOf(handle: number): number {
+    const { kernel } = this.world
+    const opened = kernel.fileWord(kernel.file(this.task.slot, handle), F.Target)
+    return this.w[this.at.handle + opened * HandleField.WORDS + HandleField.INODE]!
+  }
+  fstat(handle: number, out: StoreStat): number {
+    return this.fill(out, this.by.fstat(this.task, handle))
+  }
+  utimes(handle: number, atime: bigint | undefined, mtime: bigint | undefined): number {
+    const which =
+      whichTime(atime, SetTime.ATIME, SetTime.ATIME_NOW) |
+      whichTime(mtime, SetTime.MTIME, SetTime.MTIME_NOW)
+    const given = [handle, atime ?? 0n, mtime ?? 0n, which] as const
+    return this.by.call(this.task, "fd_filestat_set_times", ...given)
+  }
   /** Goes on behind `cookie`. `sink` says whether it wants more. */
   readdir(
     handle: number,
     cookie: number,
     sink: (name: string, ino: number, type: number, cookie: number) => boolean,
-  ): number
+  ): number {
+    const found = this.by.list(this.task, handle, cookie)
+    if (typeof found === "number") return found
+    found.every((entry) => sink(entry.name, entry.ino, entry.type, entry.cookie))
+    return 0
+  }
 
-  stat(dir: number, path: string, follow: boolean, out: StoreStat): number
-  readlink(dir: number, path: string): string | number
-  mkdir(dir: number, path: string, mode: number): number
-  rmdir(dir: number, path: string): number
-  unlink(dir: number, path: string): number
-  link(fromDir: number, from: string, toDir: number, to: string): number
-  symlink(target: string, dir: number, path: string): number
-  rename(fromDir: number, from: string, toDir: number, to: string): number
-  chmod(dir: number, path: string, mode: number): number
-  chown(dir: number, path: string, uid: number, gid: number): number
+  /** What only the tables say of a file stays as it is in `out`, except for its row. */
+  private fill(out: StoreStat, seen: Seen | number): number {
+    if (typeof seen === "number") return seen
+    const { ino, type, nlink, size, mode, uid, gid } = seen
+    Object.assign(out, { ino, type, nlink, size, mode, uid, gid, row: this.world.rowOf(seen) })
+    for (const [i, at] of [Time.ACCESSED, Time.MODIFIED, Time.CHANGED].entries())
+      putNs(out.times, at, seen.times[i]!)
+    return 0
+  }
+  /** `from` is a directory that is open, for a path that begins without a slash. */
+  stat(path: string, follow: boolean, out: StoreStat, from = AT_CWD): number {
+    return this.fill(out, this.by.stat(this.task, from, path, follow))
+  }
+  readlink(path: string): string | number {
+    return this.by.readlink(this.task, AT_CWD, path)
+  }
+  mkdir(path: string, mode: number, from = AT_CWD): number {
+    return this.by.mkdir(this.task, from, path, mode)
+  }
+  rmdir(path: string): number {
+    return this.by.rmdir(this.task, AT_CWD, path)
+  }
+  unlink(path: string): number {
+    return this.by.unlink(this.task, AT_CWD, path)
+  }
+  link(path: string, name: string): number {
+    return this.by.link(this.task, AT_CWD, path, false, AT_CWD, name)
+  }
+  symlink(target: string, path: string): number {
+    return this.by.symlink(this.task, target, AT_CWD, path)
+  }
+  rename(path: string, name: string, to = AT_CWD): number {
+    return this.by.rename(this.task, AT_CWD, path, to, name)
+  }
+  chmod(path: string, mode: number): number {
+    return this.by.chmod(this.task, AT_CWD, path, mode)
+  }
+  /**
+   * What the page makes when a system begins. Answers 0, or the errno of the first one that isn't made. A list can't wait for the disk
+   * here, so the names that it needs come before.
+   */
+  make(...orders: readonly Order[]): number {
+    for (const { path } of orders) this.by.stat(this.task, AT_CWD, path, false)
+    for (const order of orders) {
+      const errno = this.world.tryMaking(order)
+      if (errno !== 0) return errno
+    }
+    return 0
+  }
+  /** No program can do this yet, but the page. */
+  chown(path: string, uid: number, gid: number): number {
+    return this.make({ kind: Making.ATTRIBUTES, path, owner: { uid, gid } })
+  }
 
-  sync(): number
+  sync(): number {
+    return this.by.call(this.task, "fd_sync", 0)
+  }
   /** The disk has to save all that was done until now. What it gives is for `waitSync`. */
-  askSync(): number
-  waitSync(ticket: number): number
-
-  /** Runs when one of them waits for a save, also for the room that it makes. */
-  onSync: () => number
-  /** Brings what one of them needs from the disk. */
-  loader: PageLoader | undefined
+  askSync(): number {
+    const { w } = this
+    const ticket = Atomics.add(w, Head.SYNC_WANT, 1) + 1
+    Atomics.store(w, Head.DISK_IDLE, 0)
+    Atomics.add(w, Head.DISK_WAKE, 1)
+    Atomics.notify(w, Head.DISK_WAKE)
+    return ticket
+  }
+  waitSync(ticket: number): number {
+    const { w } = this
+    const isOver = w[Head.DISK_GONE] !== 0 || w[Head.SYNC_DONE]! - ticket >= 0
+    if (!isOver) throw new Error("nobody can end this wait")
+    return 0 - w[Head.SYNC_ERRNO]!
+  }
 }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { checksum, PAGE, OpenFlag, ROOT_INO } from "../../kernel/core.ts"
+import { checksum, PAGE, OpenFlag } from "../../kernel/core.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { NODE_WORDS } from "../../../store/disk/node.ts"
@@ -92,26 +92,24 @@ test("the last nodes of a file are read too when it ends before 64 KiB are full"
 })
 
 test("a walk through a large volume that was just opened reads its names in few pieces", () => {
-  const sizes = { inodes: 16384, dentries: 32768, handles: 32, pages: 256 }
+  const sizes = { inodes: 16384, pages: 256 }
   const file = new CountedFile()
   const first = mounted(file, sizes)
   first.disk.checkpointAt = 1
   for (let d = 0; d < 100; d++) {
-    expect(first.store.mkdir(ROOT_INO, `/d${d}`, 0o755)).toBe(0)
+    expect(first.store.mkdir(`/d${d}`, 0o755)).toBe(0)
     for (let i = 0; i < 100; i++)
-      first.store.close(
-        first.store.open(ROOT_INO, `/d${d}/f${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644),
-      )
+      first.store.close(first.store.open(`/d${d}/f${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644))
   }
   expect(first.store.sync()).toBe(0)
-  expect(first.store.mkdir(ROOT_INO, "/last", 0o755)).toBe(0)
+  expect(first.store.mkdir("/last", 0o755)).toBe(0)
   expect(first.store.sync()).toBe(0)
 
   file.reads = []
   const second = mounted(file, sizes)
   let seen = 0
   for (let d = 0; d < 100; d++) {
-    const h = second.store.open(ROOT_INO, `/d${d}`, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
+    const h = second.store.open(`/d${d}`, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
     expect(second.store.readdir(h, 2, () => ++seen > 0)).toBe(0)
     second.store.close(h)
   }

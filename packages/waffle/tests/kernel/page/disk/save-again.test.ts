@@ -4,7 +4,7 @@ import { Park } from "../../../../kernel/page/api/life/options.ts"
 import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
 import { doubtFile } from "../../../../store/disk/disk-hold.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../../../store/disk/unsaved.ts"
-import { put } from "../../../store/one-value.ts"
+import { put } from "../../../store/in-typescript.ts"
 import { FileState, Head, layoutOf, PAGE, PAGE_OWNER, SharedStore } from "../../core.ts"
 import { QuietWorker, startMounted } from "./quiet-worker.ts"
 import {

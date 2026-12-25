@@ -1,6 +1,7 @@
 /** What a program can and cannot do on a disk that has no room, as `docs/storage.md` says. */
 import { expect, test } from "bun:test"
 import { newStat, OpenFlag, PAGE, ROOT_INO, StoreErrno as Errno } from "../kernel/core.ts"
+import type { SharedStore } from "../kernel/core.ts"
 import {
   afterPowerCut,
   type Day,
@@ -11,7 +12,6 @@ import {
   synced,
   valueOf,
 } from "./disk-day.ts"
-import type { Programs } from "./programs.ts"
 
 /** 5 ns and 7 ns since 1970, two words each. */
 const GIVEN_TIMES = [5, 0, 7, 0]
@@ -25,7 +25,7 @@ function* fullDisk(day: Day): Generator<number, void> {
   expect(yield* synced(day)).toBe(-Errno.NOSPC)
 }
 /** The disk Worker looks again before a call is refused. */
-const withOpen = (store: Programs, path: string, work: (handle: number) => void): void => {
+const withOpen = (store: SharedStore, path: string, work: (handle: number) => void): void => {
   const handle = store.open(ROOT_INO, path, OpenFlag.WRITE | OpenFlag.READ, 0)
   expect(handle).toBeGreaterThan(0)
   work(handle)

@@ -4,7 +4,7 @@ import { fileState, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import type { StoreWords } from "../../../../store/disk/unsaved.ts"
 import { Losses } from "../../../../kernel/tabs/unsaved.ts"
 import { LoopFile, liveDay, put, SIZES, synced, valueOf } from "../../../store/disk-day.ts"
-import { mounted } from "../../../store/mounted.ts"
+import { mounted } from "../../../store/in-typescript.ts"
 import { FileState, Head, layoutOf, ROOT_INO, StoreErrno } from "../../core.ts"
 import { mountedDisk } from "./quiet-worker.ts"
 

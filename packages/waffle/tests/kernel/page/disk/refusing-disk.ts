@@ -16,8 +16,7 @@ import { HandleLost } from "../../../../store/disk/disk-file.ts"
 import { MountOver, type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
-import { mounted } from "../../../store/mounted.ts"
-import { put } from "../../../store/one-value.ts"
+import { mounted, put } from "../../../store/in-typescript.ts"
 
 export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
 const DISK = 9
