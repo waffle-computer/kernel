@@ -10,7 +10,7 @@ import { searchOf } from "../../lock/scripted.ts"
 import { Seen } from "../../lock/watch.ts"
 import { everyEndOf } from "../every-end.ts"
 import { type FastPlan, pageOf, VICTIM } from "./plan.ts"
-import { HEARD, UNDONE } from "./rules.ts"
+import { BY_ITSELF, HEARD, UNDONE } from "./rules.ts"
 import { fastCalls } from "./suite.ts"
 
 const plan: FastPlan = { isChecked: false, workers: 2, times: 2, after: 0 }
@@ -76,13 +76,13 @@ class TakenOver extends LockOrders<FastPlan> {
 }
 
 export const fastSearches = {
-  "taken-over-in-a-fast-call": searchOf(fastCalls, [FROM_STOPPED, HEARD], (runner) =>
+  "taken-over-in-a-fast-call": searchOf(fastCalls, [FROM_STOPPED, HEARD, BY_ITSELF], (runner) =>
     new TakenOver(runner, fastCalls, plan, VICTIM).all(),
   ),
   "every-end-of-a-fast-call": everyEndOf(fastCalls, {
     plans: [{ ...plan, times: 1 }],
     mortal: VICTIM,
     first: VICTIM,
-    reaches: [UNDONE],
+    reaches: [UNDONE, BY_ITSELF],
   }),
 }

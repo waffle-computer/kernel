@@ -61,10 +61,16 @@ function hold({ plan, memories: [memory], note }: Context<MaskPlan>): void {
     if (quickMask(slot, FIRST, view, MEMORY_BYTES, how, SET_AT, 0) === 0) return
     mask(slot, view, MEMORY_BYTES, how, SET_AT, 0)
   }
-  const handle = (): boolean => {
+  const claim = (): boolean => {
     const signal = kernel.deliverable(slot) ? kernel.claimSignal(slot) : 0
     if (signal !== 0) note(N.HANDLES, signal)
     return signal !== 0
+  }
+  const handle = (): boolean => {
+    if (!claim()) return false
+    // It looks again after the handler, as a program does. The signal was sent once, so it must be gone.
+    claim()
+    return true
   }
   for (let round = 0; round < plan.rounds; round++) {
     change(MaskChange.Block)

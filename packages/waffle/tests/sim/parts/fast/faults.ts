@@ -2,6 +2,7 @@ import { fault } from "../../lock/changes.ts"
 import { LockProperty } from "../../lock/properties.ts"
 import { Source } from "../changes.ts"
 import { TABLES } from "../rules.ts"
+import { FastProperty } from "./rules.ts"
 
 const { FAST } = Source
 const { ALONE, WOKEN } = LockProperty
@@ -28,6 +29,14 @@ export const faults = [
     FAST,
     "    if ((Atomics.exchange(words, HEAD + Head.LOCK, 0) & LOCK_WAITERS) !== 0) Atomics.notify(words, HEAD + Head.LOCK, 1)\n",
     "    Atomics.exchange(words, HEAD + Head.LOCK, 0)\n",
+  ),
+  // The other end of the pipe, with its count kept right.
+  fault(
+    "copy-names-the-other-end",
+    FastProperty.ANSWERS,
+    FAST,
+    "    const word = file | (flags & DupFlag.CLOEXEC ? FD_CLOEXEC : 0)\n    const refs = FILES + (file - 1) * F.WORDS + F.Refs\n",
+    "    const other = w[fds + (fd ^ 1)]! & FD_FILE\n    const word = other | (flags & DupFlag.CLOEXEC ? FD_CLOEXEC : 0)\n    const refs = FILES + (other - 1) * F.WORDS + F.Refs\n",
   ),
   fault(
     "counts-one-more-before-it-is-noted",

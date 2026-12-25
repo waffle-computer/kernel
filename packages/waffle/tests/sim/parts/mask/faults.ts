@@ -22,6 +22,13 @@ export const faults = [
     "    this.set(row + P.Blocked, next & ~UNCATCHABLE)\n",
   ),
   fault(
+    "signal-stays-after-its-handler",
+    ARRIVES,
+    KERNEL,
+    "    this.set(from, words[from]! & ~bitOf(signal))\n    return signal\n",
+    "    return signal\n",
+  ),
+  fault(
     "let-in-without-a-look-for-signals",
     ARRIVES,
     FAST,
