@@ -141,14 +141,13 @@ fn ask_to_write(
         return Err(Errno::EBADF.into());
     }
     let kind = row.kind().get();
-    let behind = Behind::of(kind);
     if !spot.is_position() {
-        behind.stored_or(Errno::ESPIPE)?;
+        Behind::of(kind).stored_or(Errno::ESPIPE)?;
     }
     if is_list {
         return Ok(0);
     }
-    match behind {
+    match Behind::of(kind) {
         Behind::Store if kind == Some(FileKind::Device) => Ok(write_device(row, 0)?),
         Behind::Store if kind == Some(FileKind::Computed) => {
             // The name of a process is empty then.
