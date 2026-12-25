@@ -5,7 +5,7 @@ import { NOBODY } from "../owners.ts"
 import { LockProperty } from "../properties.ts"
 import { LockRules } from "../rules.ts"
 import { MICROSECONDS, Seen } from "../watch.ts"
-import { diskActor, LAST_LOCK_MS, type LivesPlan, N, ownerOf, PAGE } from "./plan.ts"
+import { diskActor, LAST_LOCK_MS, type LivesPlan, N, numberOf, PAGE } from "./plan.ts"
 
 export const LivesProperty = {
   /** Only a Worker that the page ends is told to stop, and only that one stops. If it asks, it does nothing more. */
@@ -54,7 +54,7 @@ export interface Left {
   readonly noted: number
   /** `Head.NAMES`. */
   readonly names: number
-  /** Whose calls have left handles open that they had made only for themselves, by `ownerOf`. */
+  /** The Workers whose calls have left handles open that they had made only for themselves. */
   kept(): readonly number[]
   audit(): readonly string[]
 }
@@ -317,13 +317,13 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
     marks,
   )
   // The next broken call of the same Worker would close it, or the page once the Worker is gone.
-  const careless = new Set(Array.from(untidy, (actor) => ownerOf(plan, actor)))
-  const open = kept().filter((owner) => !careless.has(owner))
+  const careless = new Set(Array.from(untidy, (actor) => numberOf(plan, actor)))
+  const open = kept().filter((worker) => !careless.has(worker))
   rules.always(
     LivesProperty.CLEARED,
     open.length === 0,
     "a call broke down, and the handle that it had for itself is still open",
-    `of ${open.join(" and ")} in the lock`,
+    `of Worker ${open.join(" and ")}`,
   )
   const [wrong] = audit()
   rules.always(LivesProperty.TABLES, wrong === undefined, "the tables do not fit together", wrong)
