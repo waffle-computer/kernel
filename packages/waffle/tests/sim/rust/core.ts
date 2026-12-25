@@ -40,15 +40,20 @@ const isLeft = (answer: unknown): boolean =>
   typeof answer === "bigint"
     ? FOR_TYPESCRIPT.has(answerOf(answer)) || FOR_TYPESCRIPT.has(Number(answer))
     : FOR_TYPESCRIPT.has(answer)
-/** What the module offers. Every way to it goes through these. */
-const watched = (offered: WebAssembly.Exports): WebAssembly.Exports =>
+/**
+ * What the module offers. Every way to it goes through these. When the page ends a program, its Worker may still run for a while, and
+ * has no open files any more. In the system the call in TypeScript then says that it has to stop, and here `heed` does.
+ */
+const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Exports =>
   Object.fromEntries(
     Object.entries(offered).map(([name, value]) => {
       if (typeof value !== "function" || MAY_ANSWER_SO.has(name)) return [name, value]
       const call: Call = value as Call
       const watchedCall: Call = (...given) => {
         const answer = call(...given)
-        return isLeft(answer) ? leave(name) : answer
+        if (!isLeft(answer)) return answer
+        heed()
+        return leave(name)
       }
       return [name, watchedCall]
     }),
@@ -57,7 +62,7 @@ class OnlyRust extends RustCore {
   declare readonly kernel: WebAssembly.Exports
   constructor(modules: CoreModules, kernel: Kernel, sim: Imports) {
     super(modules, kernel, sim)
-    this.kernel = watched(this.kernel)
+    this.kernel = watched(this.kernel, () => kernel.heed())
   }
   /** Its answer is in the tables, and not what the module gives back. */
   override wait(...given: Parameters<RustCore["wait"]>): Waited {
