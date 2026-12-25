@@ -2,17 +2,21 @@
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
+import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
+import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
+import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
+  DISK_OWNER,
   Files,
+  Head,
   isDirty,
   Kernel,
   type KernelLayout,
   kernelLayout,
   newMemory,
   PAGE_OWNER,
-  SharedStore,
   StoreErrno,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
@@ -59,6 +63,23 @@ async function toolImage(tool: Uint8Array<ArrayBuffer> | undefined): Promise<Sys
   const row: ProgramRow = { id: "tool", path: "/bin/tool", aliases: [] }
   return new SystemImage(await loadImage([row], () => Promise.resolve(tool)))
 }
+/** What a page without a volume has: its files may take `pages`, and a Worker, played here, keeps what has no room. */
+function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number): void {
+  formatInMemory(memory, at, pages)
+  const disk = openInMemory(memory, at, DISK_OWNER + 1, new FileInMemory(), pages)
+  const kernel = new Kernel(memory, at, DISK_OWNER)
+  disk.onAnswered = () => kernel.wakeDiskWaiters()
+  disk.lock.onDropped = kernel.mutex.onDropped
+  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  const turn = (): void => {
+    disk.serveLoads()
+    const isAsked = Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)
+    if (isAsked || w[Head.DIRTY_PAGE_COUNT]! > pages >> 2) disk.commit()
+    while (disk.step());
+    setTimeout(turn, 1).unref()
+  }
+  turn()
+}
 export async function fileRuntime({
   disk = Disk.NONE,
   file,
@@ -68,7 +89,7 @@ export async function fileRuntime({
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
   const memory = newMemory(at)
-  if (disk === Disk.NONE) SharedStore.format(memory, at, false)
+  if (disk === Disk.NONE) keepInMemory(memory, at, pages)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, resolve } = startLater(options)
@@ -85,7 +106,7 @@ export async function fileRuntime({
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
-    stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
+    stop: () => (disk === Disk.NONE ? Promise.resolve(true) : saved(files)),
   })
   return {
     runtime,
