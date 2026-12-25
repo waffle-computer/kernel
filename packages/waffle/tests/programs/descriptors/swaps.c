@@ -58,7 +58,7 @@ static void race_with(const char *name, void (*call)(int), int rounds, void (*af
   int met = 0;
   do met += meets(call, rounds, after, end);
   while (met < MEETINGS && clock_ms() < end);
-  say_if_untested(name, met);
+  say_if_untested(name, met, MEETINGS);
   printf("%s: wrong %d%s%s\n", name, wrong, wrong ? ", first " : "", wrong ? error_name(first_error) : "");
   fflush(stdout);
 }
@@ -269,7 +269,7 @@ static void writers(void) {
       last = each;
     }
   } while (met < MEETINGS && clock_ms() < end);
-  say_if_untested("writes of two threads", met);
+  say_if_untested("writes of two threads", met, MEETINGS);
   printf("lost bytes %d, torn %d\n", lost, torn);
   end_helper();
 }
@@ -325,7 +325,7 @@ static void own_numbers(void) {
   long long end = clock_ms() + MEETING_MS;
   do met += opens_beside(end);
   while (met < MEETINGS && !mistakes_here && !mistakes_there && clock_ms() < end);
-  say_if_untested("opens of two threads", met);
+  say_if_untested("opens of two threads", met, MEETINGS);
   printf("mistakes: %d and %d\n", mistakes_here, mistakes_there);
   printf("no descriptor is left over: %d\n", count_open() == before);
   end_helper();

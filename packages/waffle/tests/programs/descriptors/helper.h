@@ -119,8 +119,8 @@ static int is_meeting(int done_there) { return done_there > 0 && done_there <= F
  * No machine has to run two threads at once, so a case doesn't fail when they never met. The runner prints this line and
  * doesn't compare it.
  */
-static void say_if_untested(const char *what, int met) {
-  if (met < MEETINGS) fprintf(stderr, "not tested: %s, the threads met %d times\n", what, met);
+static void say_if_untested(const char *what, int met, int needed) {
+  if (met < needed) fprintf(stderr, "not tested: %s, the threads met %d times\n", what, met);
 }
 /* For what needs another thread, and is right wherever that runs. In another Worker it sees more, so that is tried first. */
 static void begin_helper(void) {
