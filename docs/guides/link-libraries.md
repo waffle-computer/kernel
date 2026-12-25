@@ -162,6 +162,7 @@ pipe. It doesn't have to call anything for that. A part that looks for signals b
 | Message                                                                     | What to do                                                    |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `link adder: unresolved required function env.strtol`                       | Export the function from the core.                            |
+| `link adder: GOT.func.strtol requires a core or same-side function export`  | The same. The library takes the address of the function.      |
 | `link adder: env.__stack_pointer requires a core mutable i32 global export` | Link the core with `--export=__stack_pointer`.                |
 | `link adder: passive data requires declared memory stages`                  | Name the function that copies the data in `initializeMemory`. |
 | `link core: this core runs only in a memory group`                          | Link the core without `-pie`.                                 |
