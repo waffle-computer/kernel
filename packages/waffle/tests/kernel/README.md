@@ -136,7 +136,7 @@ When the TypeScript core goes, `compare/`, `hosts/compare.ts`, `suites/compare.t
 
 ## In CI
 
-- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and three parts run at a time. Chromium and Firefox have a job each, WebKit and Bun share a third.
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is about half an hour of work. Chromium and Firefox have a job each, where three parts run at a time. WebKit and Bun share a third job, where two parts already keep all processors busy.
 - **Not in CI yet:** `night`, which is `late`, `takeover`, `contract`, `core-scripts`, `compare` and `forks`, and `change` with `--times 3`.
 - **When something of the core changes:** `contract`, `core-scripts` and `compare` in Bun, as many parts at a time as there are processors, and the unit tests with real programs on the Rust core. In Bun a part keeps one processor busy, and no result depends on how fast it is.
 - **What no test comes to:** in Bun, `core-scripts` and the parts of `contract` that stop or count look at each store of the Rust core. With `LAB_REACHED` they write down which lines they came to, and `core/listed.ts` then names the lines that change the tables and that nobody came to.

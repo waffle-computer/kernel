@@ -1344,7 +1344,8 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 3 --known-seconds 5
+        # Two parts keep all four processors busy here. A third only makes each of them slower.
+        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --known-seconds 5
       - uses: ./.github/actions/ubuntu-main-archive
         if: needs.artifacts.outputs.browser == 'true'
       # They also run on Linux, in a system of their own that an ordinary user makes. Ubuntu forbids that by default.
