@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { readFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { inspectDefaultLauncherAbi } from "../../packages/waffle/core/preview1-abi.ts"
+import type { Runtime } from "../../packages/waffle/index.ts"
 import { commandBytes } from "./std.ts"
 import { privateLibrary, type Library } from "./library.ts"
 import { withCommand } from "./command.ts"
@@ -9,11 +10,12 @@ import { withCommand } from "./command.ts"
 type Probe = Parameters<typeof commandBytes>[0] & { sdk: Library }
 
 async function expectGuestFailure(bytes: Uint8Array<ArrayBuffer>, diagnostic: RegExp) {
-  await withCommand("/bin/abi", bytes, async (runtime) => {
+  const exercise = async (runtime: Runtime): Promise<void> => {
     const result = await runtime.run("/bin/abi", [], { cwd: "/work", deadlineMs: 60_000 })
     assert.notEqual(result.exit?.code, 0)
     assert.match(new TextDecoder().decode(result.stderr.bytes), diagnostic)
-  })
+  }
+  await withCommand("/bin/abi", bytes, exercise, "posix_fallocate")
 }
 
 async function alterBinding(

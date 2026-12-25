@@ -240,29 +240,28 @@ async function otherGoes({ run, tab }: Bench): Promise<void> {
 /** The browser may take seconds to say that a site's storage is broken. The start itself must not wait for anybody then. */
 const AFTER_CLEAR = { ...SAVED, workspaceOwnership: { handoffTimeoutMs: 10 * MINUTE_MS } }
 const clear = (path: string): Promise<void> => fetch(path).then(() => {})
-/** Chromium before 161 can lose the storage of a site when somebody still uses it during a clear. */
-const storageMayBreak =
-  (clearIt: (tab: TestPage) => Promise<unknown>) =>
-  async ({ run, tab }: Bench): Promise<string | undefined> => {
-    await clearIt(tab)
-    await tab.reload()
-    const first = await tab.evaluate(begin, AFTER_CLEAR)
-    await tab.evaluate(end, undefined)
-    const isBroken = first !== undefined && (await tab.evaluate(trouble, undefined)) !== undefined
-    if (!isBroken) return unlike(first, undefined)
-    run.note(`${run.version} lost the site's storage in a clear`)
-    await tab.evaluate(clear, `/${CLEAR}`)
-    await tab.reload()
-    const second = await tab.evaluate(begin, AFTER_CLEAR)
-    await tab.evaluate(end, undefined)
-    return unlike([first, second], [RESTART, undefined])
-  }
-const clearWithOldFolder = (tab: TestPage): Promise<unknown> =>
-  tab.evaluate(clearWithLateFile, `/${CLEAR}`)
-async function clearWhileOpen(tab: TestPage): Promise<void> {
+async function startAgain(tab: TestPage): Promise<string | undefined> {
+  await tab.reload()
+  const failure = await tab.evaluate(begin, AFTER_CLEAR)
+  await tab.evaluate(end, undefined)
+  return failure
+}
+/** Chromium before 161 can lose the storage of a site when somebody uses an old folder after a clear. */
+async function clearWithOldFolder({ run, tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(clearWithLateFile, `/${CLEAR}`)
+  const first = await startAgain(tab)
+  const isBroken = first !== undefined && (await tab.evaluate(trouble, undefined)) !== undefined
+  if (!isBroken) return unlike(first, undefined)
+  run.note(`${run.version} lost the site's storage in a clear`)
+  await tab.evaluate(clear, `/${CLEAR}`)
+  return unlike([first, await startAgain(tab)], [RESTART, undefined])
+}
+/** The page itself must not be the reason for that. */
+async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
   await tab.evaluate(say, "echo old >/work/file; sync")
   await tab.evaluate(clear, `/${CLEAR}`)
+  return unlike(await startAgain(tab), undefined)
 }
 /** Chromium before 161 deletes what the other page has saved, and that one hears of it. Nobody has to wait for its volume then. */
 async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefined> {
@@ -300,11 +299,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
     {
       name: "a start after a clear in which somebody used an old folder",
-      work: storageMayBreak(clearWithOldFolder),
+      work: clearWithOldFolder,
     },
     {
       name: "a start after a clear while the volume was open",
-      work: storageMayBreak(clearWhileOpen),
+      work: clearWhileOpen,
     },
     {
       name: "a page from before a clear uses its old folder beside a new one",
