@@ -133,13 +133,22 @@ const isIn = (address: number, base: number, words: number): boolean =>
 /** The first pipe is the only one. */
 const TAIL = KernelRows.PIPE_BASE + KernelRows.I.Tail
 class EpollWatch extends CallWatch {
+  /**
+   * A row that is no watch yet is filled in without a note, because nobody relies on it. So these words count only while the row
+   * belongs to an epoll, or when that changes.
+   */
+  private isOfWatch(address: number): boolean {
+    if (!isIn(address, WATCH_BASE, MAX_WATCHES * Watch.WORDS)) return false
+    const owner = address - ((address - WATCH_BASE) % Watch.WORDS) + Watch.Epoll
+    return address === owner || this.watching.peek(owner) !== 0
+  }
   /** Also from whoever undoes a change, with an atomic store for each word. */
   override stored(address: number, old: number, now: number): void {
     super.stored(address, old, now)
     const isAboutNews =
       address === TAIL ||
       isIn(address, EPOLL_BASE, MAX_EPOLLS * Epoll.WORDS) ||
-      isIn(address, WATCH_BASE, MAX_WATCHES * Watch.WORDS)
+      this.isOfWatch(address)
     if (isAboutNews) this.watching.note(Saw.WORD, address)
   }
 }
