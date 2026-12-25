@@ -30,7 +30,8 @@ export class PipesInRust {
   write(fd: number, from: Uint8Array): number | undefined {
     const { bytes, data } = this.core
     return inPieces(from.length, (at, asked) => {
-      bytes.set(from.subarray(at, at + asked), data)
+      // The page can have sent the buffer away. Then nothing is left of it, and `subarray` would throw.
+      if (asked > 0) bytes.set(from.subarray(at, at + asked), data)
       return this.move((calls) => calls.wasi_snapshot_preview1.fd_write, fd, asked)
     })
   }

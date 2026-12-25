@@ -16,6 +16,7 @@ import {
   type KernelLayout,
   kernelLayout,
   PAGE_OWNER,
+  type PageCore,
   SharedStore,
   StoreErrno,
 } from "../../../core.ts"
@@ -52,6 +53,8 @@ export interface FileRuntime {
   readonly files: PageFiles
   /** As a program has them. */
   readonly others: Files
+  /** Nothing when all of it is in TypeScript. */
+  readonly core: PageCore | undefined
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -98,6 +101,7 @@ export async function fileRuntime({
     filesystem: runtime.filesystem,
     files,
     others,
+    core,
     image,
     memory,
     at,
