@@ -166,8 +166,12 @@ function madeIn(
   place.seat.proc = h.task
   place.beside?.enter(h.task.slot)
   const call = place.imports[module]![name] as unknown as (...args: readonly Arg[]) => number
+  return withCause(place, () => call(...args))
+}
+/** What breaks off a call in Rust reaches its caller as a trap. */
+function withCause(place: Place, call: () => number): number {
   try {
-    return call(...args)
+    return call()
   } catch (error) {
     throw causeOf(place.seat, error)
   }
@@ -176,10 +180,11 @@ function madeIn(
 export const waitAt = (h: Hand, address: number, timeout = FOR_EVER): number =>
   madeIn(threadsPlaceOf(h.world), h, PROC, WAIT, address, 0, timeout, 0)
 export function wakeAt(h: Hand, address: number, count: number): number {
-  const { seat, beside, wake } = threadsPlaceOf(h.world)
+  const place = threadsPlaceOf(h.world)
+  const { seat, beside, wake } = place
   seat.proc = h.task
   beside?.enter(h.task.slot)
-  return (beside?.wake ?? wake)(address, count, 0)
+  return withCause(place, () => (beside?.wake ?? wake)(address, count, 0))
 }
 function put(h: Hand, lengths: readonly number[]): void {
   const {

@@ -297,7 +297,11 @@ function callWith(
 
 /** The calls of a host, with a core that needs the disk for each of them. */
 class Needy extends HostCalls {
-  readonly kernel = { create_host: () => Answer.NEEDS, wait_into: () => 0 }
+  readonly kernel = {
+    create_host: () => Answer.NEEDS,
+    wait_into: () => 0,
+    abandon: () => undefined,
+  }
   readonly worker = WORKER
   protected readonly words = Int32Array.of(Answer.NEEDS, 0, 0)
   readonly stage = new Uint8Array(0)
