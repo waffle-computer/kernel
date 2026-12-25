@@ -357,10 +357,11 @@ handles takes tens of milliseconds each in Firefox, so a workspace with many ope
 slowly there.
 
 A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
-that another owner never waits for room. What could not be saved stays in the page's memory, and is saved
-when the page has its storage back. It is lost when another owner has written to the workspace by then,
-or when the page ends first. `dispose()` and `presence.leave()` say so. A page that is simply closed or
-loaded again can't, and nothing tells the next page yet.
+that another owner never waits for room. What could not be saved stays in the page's memory, and so does
+what a program changes once the park's last save has begun. It is saved when the page has its storage
+back. It is lost when another owner has written to the workspace by then, or when the page ends first.
+`dispose()` and `presence.leave()` say so. A page that is simply closed or loaded again can't, and
+nothing tells the next page yet.
 
 A page that becomes visible while the park still saves keeps its storage. One that hides again before
 it has its storage back stops asking for it, so another tab can have it.
