@@ -153,9 +153,9 @@ volume's file only if that open fails `CORRUPT_DISK`:
 | Another OPFS root than before it took the lock                    | Fails `OWNER_LOST`, and needs a page reload |
 | No volume of that name                                            | Resolves                                    |
 
-Only the first row deletes anything. A start needs the home folder, `/tmp`, `/work` and the folders
-that your programs go into. Damage elsewhere, such as in `/etc` or in one file's contents, doesn't stop a
-start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
+Only the first row deletes anything. A start needs the home folder, `/work` and the folders
+that your programs go into. Damage elsewhere, such as in `/etc`, in `/tmp` or in one file's contents, doesn't
+stop a start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
 start, and rejects when it can't. A page without Workers, Web Locks or OPFS gets `ENOTSUP`.
 
 The call starts a disk Worker for as long as it takes. If your app passes `files` or `workers.disk`
@@ -175,15 +175,14 @@ used without a runtime ends those waits too. From then on `filesystem.shutdownTi
 10,000 ms) limits how long the page may see no answer and no finished storage call while any request
 waits on the kernel. Each answer restarts that time. So does each finished storage call the page
 sees, such as opening, writing, flushing or closing a file, whether it succeeded or failed, so a
-slow disk can take longer in all. The page looks for finished calls ten times per limit, and the
-time restarts when it sees one, not when the call finished. So a stuck kernel can be stopped
-somewhat later than the limit, and later still if the page itself was paused. Waits on guest code,
-such as an open filesystem section, never count. A kernel the page hears nothing from for that long,
-or one that cannot be sent that first request, is stopped, which releases its workspace locks, and
-`dispose()` rejects saying writes it had not synced may be lost. A single storage call that takes
-longer than the limit can cause that too: the page cannot tell a slow call from a stuck one. Raise
-the limit for such a disk. It takes a number of milliseconds from 0 to 2,147,483,647, the longest
-delay a timer honors; anything else, `null` included, fails `EINVAL`.
+slow disk can take longer in all. The page hears of finished calls at most every 100 ms, and allows for
+that. So a stuck kernel can be stopped somewhat later than the limit, and later still if the page itself
+was paused. Waits on guest code, such as an open filesystem section, never count. A kernel the page
+hears nothing from for that long, or one that cannot be sent that first request, is stopped, which
+releases its workspace locks, and `dispose()` rejects saying writes it had not synced may be lost. A
+single storage call that takes longer than the limit can cause that too: the page cannot tell a slow
+call from a stuck one. Raise the limit for such a disk. It takes a number of milliseconds from 0 to
+2,147,483,647, the longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
 Storage calls that disposal does not wait for must not hide a stuck volume for ever. So once disposal
 begins, the filesystem of every runtime view is revoked, and a volume whose background save failed
@@ -280,8 +279,9 @@ wrote is lost then. It stays in memory, and the runtime tries again:
   every 30 seconds. So the data is also saved when room comes from elsewhere.
 - What programs change meanwhile stays in the memory of the tab, and grows with each change until the disk
   takes a save.
-- `dispose()` tries once more and then reports what it could not save. That is gone, as it is when the
-  tab closes first.
+- `dispose()` goes on trying for `filesystem.shutdownTimeoutMs`, or until the page is hidden or left and gives
+  the volume to others. It also stops as soon as it hears that the site's data was cleared. Then it reports
+  that it could not save everything. What is left is gone, as it is when the tab closes first.
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there

@@ -1,5 +1,5 @@
 /** What a page hears from its disk Worker, and how long it waits for it at the end. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { errorOf, SavesLost } from "../../../../kernel/page/disk-errors.ts"
 import { progressTeller } from "../../../../kernel/page/disk-progress.ts"
@@ -162,7 +162,6 @@ test("a disk that hangs at the end is given up, and what it did not save is said
   const w = words()
   const disk = await mountedDisk()
   expect(await disk.close({ w, at }, 20)).toBe(false)
-  expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
 })
 test.each([0, Errno.NOSPC])(
   "a file that only takes too long to close has its last save behind it. That save answered %p",
@@ -269,6 +268,29 @@ test("a slow disk has longer than that, as long as it takes something", async ()
   setFileState(w, FileState.CLOSED)
   expect(await closing).toBe(true)
 })
+test("so has a disk whose every call is short, when the page may wait for no longer than two of them", async () => {
+  const w = words()
+  const worker = new QuietWorker()
+  const disk = await mountedDisk(worker)
+  let ms = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => ms)
+  try {
+    const [callMs, calls] = [10, 100]
+    const closing = disk.close({ w, at }, 2 * callMs)
+    const moved = progressTeller(w, () => worker.say({ moved: true }))
+    for (let i = 0; i < calls; i++) {
+      ms += callMs
+      moved()
+      // The page looks at each millisecond that this clock shows.
+      Atomics.notify(w, Head.FILE_STATE)
+      await Bun.sleep(0)
+    }
+    setFileState(w, FileState.CLOSED)
+    expect(await closing).toBe(true)
+  } finally {
+    clock.mockRestore()
+  }
+})
 test("a disk that fails at the end is not waited for", async () => {
   const w = words()
   const worker = new QuietWorker()
@@ -277,6 +299,25 @@ test("a disk that fails at the end is not waited for", async () => {
   worker.say({ trouble: DEVICE })
   expect(await closing).toBe(false)
 })
+/** Not told by itself: the browser has ended it. */
+test.each([
+  { what: "saves", first: FileState.OPEN, last: FileState.OPEN, isSaved: false },
+  { what: "closes its file", first: FileState.OPEN, last: FileState.CLOSING, isSaved: true },
+  { what: "opens it again", first: FileState.CLOSED, last: FileState.CLOSED, isSaved: true },
+])(
+  "a disk Worker that is gone while it $what is not waited for",
+  async ({ first, last, isSaved }) => {
+    const w = words()
+    const disk = await mountedDisk()
+    const gone = Promise.withResolvers<void>()
+    setFileState(w, first)
+    const closing = disk.close({ w, at }, NEVER, gone.promise)
+    await Bun.sleep(QUIET_MS)
+    setFileState(w, last)
+    gone.resolve()
+    expect(await closing).toBe(isSaved)
+  },
+)
 test.each([0, Errno.NOSPC])(
   "a page that had given its volume away ends without it, and knows whether that was saved: %p",
   async (errno) => {

@@ -104,6 +104,15 @@ export const FREED_BLOCK_USED: SuiteMutant = {
   replace: "from: this.flushes + 1 })",
   caughtBy: OrderCheck.STATE,
 }
+/** The names of its files are gone, and no mount knows of them any more. */
+export const FOLDER_FIRST: DiskDefect = {
+  name: "folder-goes-before-its-files",
+  file: diskFile("sweep.ts"),
+  find: "      putInode(out, file, withoutName(inode))\n",
+  replace: "      out.push(Record.DROP, file)\n",
+  caughtBy: DiskCheck.STATE,
+  foundIn: "an-old-folder-is-freed-between-power-cuts",
+}
 const GAP_NOT_TOLD: SuiteMutant = {
   name: "gap-not-told",
   file: diskFile("segment-log.ts"),
@@ -133,8 +142,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "block-reused-too-early",
     file: DISK,
-    find: "        this.freed.push(block)\n",
-    replace: "        space.release(block)\n",
+    find: "      this.freed.push(block)\n",
+    replace: "      this.space.release(block)\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "refused-commit-frees-nothing",
   },
@@ -155,6 +164,7 @@ export const mutants: readonly DiskDefect[] = [
     caughtBy: DiskCheck.STATE,
     foundIn: "tree-takes-a-block-just-freed",
   },
+  FOLDER_FIRST,
   {
     name: "failed-flush-counts-as-done",
     file: DISK,

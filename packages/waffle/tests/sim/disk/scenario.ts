@@ -1,10 +1,11 @@
 import { History } from "./history.ts"
 import { audit } from "./audit.ts"
-import { DiskWitness } from "./checks.ts"
+import { DiskCheck, DiskWitness } from "./checks.ts"
 import { harmEach } from "./harm.ts"
 import type { Engine, FaultKind } from "./device.ts"
 import { Medium, Survival, type Survivors } from "./medium.ts"
 import { Model, OpKind, type Op } from "./model.ts"
+import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
 import { End, Tab, type Session, type Turn, type VolumeProgram } from "./tab.ts"
 
@@ -35,6 +36,8 @@ export interface DiskInput {
   readonly loose: number
   /** What the tabs do, one after the other. */
   readonly turns: readonly Turn[]
+  /** Files in a folder that every mount begins without. They are there from the start. */
+  readonly old: number
 }
 
 const PLAIN_OP: Op = {
@@ -80,6 +83,8 @@ export function turn(ops: Turn["ops"], part: Partial<Turn> = {}): Turn {
 export const BLOCK = 4096
 const BLOCKS_AT_ONCE = 16
 
+/** The folder that every mount empties. */
+const OLD = "/old"
 /** The file that makes a volume crowded. */
 export const FILLED = "/filled"
 function filling({ filled: blocks, names }: DiskInput): readonly Turn[] {
@@ -153,6 +158,7 @@ async function take(
   unsaved: readonly Op[],
 ): Promise<void> {
   const { world, medium, past } = session
+  program.emptyOld(session.old)
   const shown = audit(world, program, medium, session)
   if (shown === undefined) return
   world.note(`shows state ${shown}, fsync covers ${past.confirmed}, latest was ${past.latest}`)
@@ -173,6 +179,27 @@ async function take(
   await open.tab.open(again.concat(turn.ops.flat()))
 }
 
+async function fillOld(worker: TabWorker, session: Session): Promise<void> {
+  const { medium, pages, clock, old } = session
+  await worker.call("fill", async (program) => {
+    const file = plainFile(medium)
+    program.fillOld({ file, pages, checkpointAt: Infinity, clock }, old)
+  })
+  worker.end()
+}
+/** However often it was cut off, in the end nothing is left of it. */
+async function freeOld(worker: TabWorker, session: Session): Promise<void> {
+  const { world, medium, pages, clock, old } = session
+  await worker.call("free", async (program) => {
+    program.emptyOld(old)
+    const file = plainFile(medium.copy())
+    const problems = program.mount({ file, pages, checkpointAt: Infinity, clock }).freeOld()
+    const which = problems.join(", ")
+    world.always(DiskCheck.STATE, which === "", "an old folder does not go as a whole", which)
+  })
+  worker.end()
+}
+
 export async function runScenario(
   world: World,
   start: (name: string) => TabWorker,
@@ -180,6 +207,8 @@ export async function runScenario(
 ): Promise<void> {
   const { pages, engine } = input
   const model = new Model()
+  // Whatever happens to its contents, all that a program sees of it is an empty folder.
+  if (input.old > 0) model.madeDirectory(OLD)
   const past = new History(model.picture(), model)
   const session: Session = {
     world,
@@ -191,7 +220,9 @@ export async function runScenario(
     past,
     changes: 0,
     roots: 0,
+    old: input.old,
   }
+  if (input.old > 0) await fillOld(start("old files"), session)
   const tabs = new Map<number, OpenTab>()
   let unsaved: readonly Op[] = []
   for (const turn of filling(input).concat(chosen(input), closing(input))) {
@@ -208,6 +239,7 @@ export async function runScenario(
       tabs.delete(number)
     }
   }
+  if (input.old > 0) await freeOld(start("end of the old files"), session)
   if (input.harms === 0) return
   const worker = start("harm")
   await worker.call("harm", async (program) => {
