@@ -1,6 +1,6 @@
 /**
  * The kernel's lock and its undo log, with the page's own way to end Workers. Numbers are given away again and again, somebody
- * ends at any step, and the disk Worker wants the lock too. There are no programs: Workers only change two words together.
+ * ends or breaks down at any step, and the disk Worker wants the lock too. There are no programs: Workers only change two words together.
  */
 import { watchesFor } from "../../../../kernel/core-install.ts"
 import { addFeatures } from "../../../../kernel/features.ts"
@@ -14,18 +14,36 @@ import {
   Files,
   Head,
   Kernel,
+  MAX_WORKERS,
   PAGE_OWNER,
+  W,
   WORD_BYTES,
+  WORKER_BASE,
 } from "../../../kernel/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { LockWatch, Seen } from "../watch.ts"
-import { actorOf, diskActor, End, type Letter, type Life, type LivesPlan, N, PAGE } from "./plan.ts"
+import {
+  actorOf,
+  type Cut,
+  diskActor,
+  End,
+  type Letter,
+  type Life,
+  type LivesPlan,
+  N,
+  PAGE,
+} from "./plan.ts"
 import { check } from "./rules.ts"
 
 /** Words of the last block of memory, which nobody asks for here. They only change together. */
 const FIRST = (AT.blockBytes + (AT.blocks - 1) * BLOCK_BYTES) / WORD_BYTES
 const SECOND = FIRST + 1
+/** What a Worker does, by its own row. It says itself that it has begun, and the page that it is gone. */
+const isState = (address: number): boolean => {
+  const word = address - WORKER_BASE
+  return word >= 0 && word < MAX_WORKERS * W.WORDS && word % W.WORDS === (W.State as number)
+}
 /** No Worker has it. */
 const NO_BIRTH = 0
 /** For one that should have ended by itself long ago, and was done before. */
@@ -53,6 +71,34 @@ function change(kernel: Kernel, { note, atRisk }: Context<LivesPlan>): void {
   }
   kernel.commit()
 }
+class Halfway extends Error {}
+/** What `Host.conclude` does after a call that broke down. False when that has broken down too. */
+function tidied(kernel: Kernel, { note, wasCutOff }: Context<LivesPlan>): boolean {
+  try {
+    kernel.abandon()
+  } catch (error) {
+    if (wasCutOff(error)) return false
+    throw error
+  }
+  note(N.TIDIED)
+  return true
+}
+/** A change that is cut off somewhere. */
+function cutChange(kernel: Kernel, cut: Cut, context: Context<LivesPlan>): void {
+  const { cutOff, wasCutOff } = context
+  cutOff(cut.steps)
+  try {
+    change(kernel, context)
+  } catch (error) {
+    if (!wasCutOff(error)) throw error
+    kernel.chaos = undefined
+    if (cut.again !== undefined) cutOff(cut.again)
+    // The next change finds the lock still taken by this very Worker, and repairs what it has left.
+    if (!tidied(kernel, context)) change(kernel, context)
+  } finally {
+    cutOff(Infinity)
+  }
+}
 async function work(context: Context<LivesPlan>): Promise<void> {
   const { me, plan, note, receive, atRisk, memories } = context
   const { number, birth } = await new Promise<Letter>((resolve) =>
@@ -66,7 +112,8 @@ async function work(context: Context<LivesPlan>): Promise<void> {
   kernel.begin()
   try {
     for (let i = 0; i < life.times; i++) {
-      change(kernel, context)
+      if (life.cut?.change === i) cutChange(kernel, life.cut, context)
+      else change(kernel, context)
       rest(life.restMs)
     }
   } catch (error) {
@@ -109,10 +156,11 @@ class Page {
     this.undertaker = new Undertaker(this.kernel, files)
   }
   async run(): Promise<void> {
-    const { lives, disk, stopMs } = this.context.plan
+    const { lives, disk, stopMs, throwsMs } = this.context.plan
     const tasks = lives.map((own, i) => this.useNumber(i + 1, own))
     if (disk?.afterSteps !== undefined) tasks.push(this.loseDisk(disk.afterSteps))
     if (stopMs !== undefined) tasks.push(this.giveUp(stopMs))
+    if (throwsMs !== undefined) tasks.push(this.throwHalfway(throwsMs))
     await Promise.all(tasks)
   }
   private async useNumber(number: number, lives: readonly Life[]): Promise<void> {
@@ -163,6 +211,26 @@ class Page {
     await this.undertaker.loseDisk(DISK_OWNER)
     note(N.DISK_LOST, disk)
   }
+  /** What it throws comes out at the call, with nothing changed and the lock given back. */
+  private async throwHalfway(afterMs: number): Promise<void> {
+    const { note } = this.context
+    const { kernel, undertaker } = this
+    const { words } = kernel
+    await delay(afterMs)
+    if (undertaker.isOver) return
+    const half = (): never => {
+      note(N.ENTER, words[FIRST], words[SECOND])
+      kernel.set(FIRST, words[FIRST]! + 1)
+      note(N.THROWS)
+      throw new Halfway()
+    }
+    try {
+      await kernel.whenTaken(half, Infinity, () => undertaker.isOver)
+    } catch (error) {
+      if (!(error instanceof Halfway)) throw error
+      note(N.TIDIED)
+    }
+  }
   /** As `System.stop` does it. The change takes the lock by itself. */
   private async giveUp(afterMs: number): Promise<void> {
     const { plan, note, terminate, isGone } = this.context
@@ -190,8 +258,9 @@ export const subject: Subject<LivesPlan> = {
     return new Page(context).run()
   },
   watch: (watching) => new LockWatch(watching),
-  // To undo what one Worker has done, the page reads all tables of the kernel. Nobody else uses them here.
-  isQuiet: (_memory, address) => address < AT.base && address !== FIRST && address !== SECOND,
+  // To undo what one Worker has done, the page reads all tables of the kernel. Nobody else uses the other words here.
+  isQuiet: (_memory, address) =>
+    address < AT.base && address !== FIRST && address !== SECOND && !isState(address),
   check(rules, { plan, memories: [memory], notes }) {
     const kernel = new Kernel(memory!, AT, PAGE_OWNER)
     const w = storeWords(memory!)
