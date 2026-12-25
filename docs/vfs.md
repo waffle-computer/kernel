@@ -44,7 +44,6 @@ Without the option `mounts`, a runtime starts with these file systems beside its
 
 | Path       | Type     | What it has                                   |
 | ---------- | -------- | --------------------------------------------- |
-| `/tmp`     | `tmpfs`  | Mode `01777`                                  |
 | `/run`     | `tmpfs`  | Mode `0755`. It belongs to the programs' user |
 | `/proc`    | `procfs` | Processes and the system                      |
 | `/dev`     | `devfs`  | Devices                                       |
@@ -54,9 +53,9 @@ A `tmpfs` is only in memory, also when the root is saved. `filesystem.move()` fr
 directory fails with `EXDEV`, as between any two mounts. If a saved file has the name of one of these
 directories, the runtime starts without that mount, and `onError` hears of it.
 
-A volume from an older version can have saved files in `/tmp` and `/run`. From the first start with this
-version on, the mounts hide them. They aren't deleted, and they still take room on the disk. To reach
-them, unmount the directory, or start with a `mounts` list that leaves it out.
+`/tmp` is an ordinary directory of the root, so it is saved with it, and a file can be renamed from there into any other
+directory of the root. A page can mount a `tmpfs` at `/tmp`. What is in it is then gone with the runtime, and the limits
+below count for it.
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.

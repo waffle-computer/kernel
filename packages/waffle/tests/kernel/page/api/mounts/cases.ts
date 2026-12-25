@@ -1,4 +1,5 @@
 /** File systems beside the root in a real browser, with real programs in them and a real disk below. */
+import type { MountSpec } from "../../../../../kernel/page/types/mounts.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import type { PageCase } from "../case.ts"
 import { errnoOf, inOwn, saved } from "../files/cases.ts"
@@ -7,19 +8,22 @@ import { until, withRuntime } from "../life/tools.ts"
 
 const MIB = 1024 * 1024
 const decoder = new TextDecoder()
+/** What `many` says, and then what a saved file has. */
+const FULL = [
+  "2048 files at the most: No space left on device\nas many as were free, then 0\n",
+  "saved\n",
+]
 
 export const mountCases: readonly PageCase[] = [
   {
     name: "programs write where they always may, and move files from there",
-    right: ["x\ny\nz\n", ["app"], [0o1777, 0o755, 0o1777]],
+    right: ["x\ny\nz\n", ["app"], [0o755, 0o1777]],
     async got(place) {
       const { filesystem } = place.runtime
       const { out } = await place.sh(
         "echo x > /tmp/a && echo y > /dev/shm/b && mkdir /run/app && echo z > /run/app/c && mv /tmp/a /dev/shm/b /run/app/c /work && cat /work/a /work/b /work/c",
       )
-      const stats = await Promise.all(
-        ["/tmp", "/run", "/dev/shm"].map((path) => filesystem.stat(path)),
-      )
+      const stats = await Promise.all(["/run", "/dev/shm"].map((path) => filesystem.stat(path)))
       const inRun = await filesystem.lookup("/run")
       const names = inRun?.kind === "dir" ? Array.from(inRun.children.keys()) : []
       return [out, names, stats.map((stat) => stat?.mode)]
@@ -71,13 +75,13 @@ export const mountCases: readonly PageCase[] = [
       await runtime.dispose()
       const options = saved()
       await inOwn(options, async ({ runtime: { filesystem } }) => {
-        await filesystem.writeFile("/tmp/file", "x")
+        await filesystem.writeFile("/run/file", "x")
         await filesystem.writeFileDurable("/work/file", "kept")
       })
       return inOwn(options, async ({ runtime: { filesystem, mounts } }) => {
         const kept = await filesystem.readText("/work/file")
         const [root] = mounts.list()
-        const lost = (await filesystem.readText("/tmp/file")) ?? "none"
+        const lost = (await filesystem.readText("/run/file")) ?? "none"
         return [`${decoder.decode(root!.at)} ${root!.type}`, kept, lost]
       })
     },
@@ -114,27 +118,34 @@ export const mountCases: readonly PageCase[] = [
         const write = (path: string, mib: number): Promise<unknown> =>
           errnoOf(filesystem.writeFile(path, new Uint8Array(mib * MIB).fill(1)))
         return [
-          await write("/tmp/most", 7),
+          await write("/run/most", 7),
           await write("/dev/shm/much", 5),
           await write("/dev/shm/rest", 4),
-          await write("/tmp/more", 1),
+          await write("/run/more", 1),
           await write("/work/on-disk", 16),
         ]
       })
     },
   },
   {
-    name: "a program can fill /tmp with files, and the saved ones keep their room",
-    right: [
-      "2048 files at the most: No space left on device\nas many as were free, then 0\n",
-      "saved\n",
-    ],
+    name: "a program can fill /run or a mounted /tmp with files, and the saved ones keep their room",
+    right: FULL.concat(FULL),
     async got({ runtime }) {
       await runtime.dispose()
-      return inOwn(saved(), async ({ runtime: own }) => {
-        const said = await sh(own, "many /tmp")
-        return [said, await sh(own, "mkdir /work/new; echo saved > /work/new/file; cat /work/new/file")]
-      })
+      const fill = (dir: string, options: RuntimeOptions): Promise<string[]> =>
+        inOwn(options, async ({ runtime: own }) => {
+          const said = await sh(own, `many ${dir}`)
+          return [
+            said,
+            await sh(own, "mkdir /work/new; echo saved > /work/new/file; cat /work/new/file"),
+          ]
+        })
+      const inRun = await fill("/run", saved())
+      const mounts: MountSpec[] = [
+        { at: "/", type: "diskfs" },
+        { at: "/tmp", type: "tmpfs", rootMode: 0o1777 },
+      ]
+      return inRun.concat(await fill("/tmp", { ...saved(), mounts }))
     },
   },
   {
