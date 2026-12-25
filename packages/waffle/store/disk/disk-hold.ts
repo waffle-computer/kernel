@@ -41,8 +41,13 @@ export function setFileState(w: Int32Array, state: FileState): void {
   Atomics.notify(w, Head.FILE_STATE)
 }
 export const fileState = (w: Int32Array): FileState => Atomics.load(w, Head.FILE_STATE) as FileState
-export const isLetGo = (w: Int32Array): boolean =>
-  Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO
+export const isLetGo = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_HOLD) !== DiskHold.KEEP
+/** The last save begins, and has everything that was changed before the page has let go. */
+export const hearLetGo = (w: Int32Array): void =>
+  void Atomics.compareExchange(w, Head.DISK_HOLD, DiskHold.LET_GO, DiskHold.HEARD)
+/** The page has not let go once more since then, and hasn't asked for the file back. */
+export const isHeard = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD
 /** Its last save is done, and nobody can use the file. It may be on its way back. */
 export const isClosed = (w: Int32Array): boolean =>
   fileState(w) === FileState.CLOSED || fileState(w) === FileState.RETURNING

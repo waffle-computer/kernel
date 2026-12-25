@@ -1,11 +1,15 @@
 /** How a page gives its volume to others when somebody leaves it, or comes back, before it is done with the last step. */
 import { Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import { joinWorkspace } from "../../../../../kernel/page/api/tabs.ts"
 import type { RuntimeStartupStage } from "../../../../../vfs/shared/startup-stage.ts"
+import type { Runtime } from "../../../../../runtime.ts"
 import type { PageCase } from "../case.ts"
-import { ownVolume, sh, volumeLock } from "./in-page.ts"
+import { codeOf, ownVolume, sh, volumeLock } from "./in-page.ts"
 import {
   encoder,
   Eyes,
+  fullDisk,
   inVolume,
   isInLine,
   isVolumeFree,
@@ -102,6 +106,33 @@ export const leftCases: readonly PageCase[] = [
         eyes,
       )
       return said.concat(await until(() => hasOther))
+    },
+  },
+  {
+    name: "a tab that leaves its workspace while the disk is full says that not all files are saved",
+    right: ["OWNER_LOST", "ended", true],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-left-full"
+      const ready = Promise.withResolvers<Runtime>()
+      const presence = joinWorkspace(volume, {
+        async start({ signal, onStartupStage }) {
+          const runtime = createRuntime(
+            inVolume(volume, {
+              workers: { disk: fullDisk },
+              workspaceOwnership: { onBusy: "wait", signal },
+              onStartupStage,
+            }),
+          )
+          await runtime.filesystem.ready()
+          ready.resolve(runtime)
+          return runtime
+        },
+      })
+      const runtime = await ready.promise
+      await runtime.filesystem.writeFile("/work/new", encoder.encode(MARK))
+      const why = await codeOf(presence.leave())
+      return [why, presence.state.role, await until(() => isVolumeFree(volume))]
     },
   },
 ]

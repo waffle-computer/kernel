@@ -1500,7 +1500,7 @@ test("a volume that was let go is taken back, with what programs did meanwhile",
     expect(w[Head.SYNC_DONE]! - ticket).toBeLessThan(0)
     expect(w[load + LoadField.STATE]).toBe(LoadState.ASKED)
     // These words come right after the requests, and are none.
-    expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
+    expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.HEARD)
     takeBack(w)
     while (w[Head.SYNC_DONE]! - ticket < 0) yield
     expect(w[load + LoadField.STATE]).toBe(LoadState.DONE)

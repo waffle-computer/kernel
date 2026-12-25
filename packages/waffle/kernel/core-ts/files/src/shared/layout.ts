@@ -176,7 +176,12 @@ export enum LossState {
   SEEN = 2,
 }
 /** What a disk Worker is asked to do with the volume's file. */
-export enum DiskHold { KEEP = 0, LET_GO = 1 }
+export enum DiskHold {
+  KEEP = 0,
+  LET_GO = 1,
+  /** The disk Worker has begun its last save since. */
+  HEARD = 2,
+}
 export enum FileState {
   OPEN = 0,
   /** Closed for another tab. Programs live on, and whoever needs the disk waits. */

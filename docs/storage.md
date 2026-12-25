@@ -301,6 +301,12 @@ In Firefox before 163, a site can't open its files for writing any more once its
 whole device was full ([bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609)). The files are
 still there, and Firefox 163 opens them again.
 
+## When a page is closed before everything is saved
+
+A page that is closed or loaded again saves what has changed, and waits up to a quarter of a second for
+it. When the disk needs longer, the last changes can be lost, and nobody is told yet. To be sure that
+something is saved, wait for `runtime.filesystem.sync()`.
+
 ## Without storage
 
 With `storage: "memory"`, all files of a runtime are in the page's memory and end with it.
@@ -357,9 +363,11 @@ handles takes tens of milliseconds each in Firefox, so a workspace with many ope
 slowly there.
 
 A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
-that another owner never waits for room. What could not be saved stays in the page's memory, and is saved
-when the page has its storage back. It is lost when another owner has written to the workspace by then,
-or when the page ends first. The next page in the same tab is told of that.
+that another owner never waits for room. What could not be saved stays in the page's memory, and so does
+what a program changes once the park's last save has begun. It is saved when the page has its storage
+back. It is lost when another owner has written to the workspace by then, or when the page ends first.
+`dispose()` and `presence.leave()` say so. A page that is simply closed or loaded again can't, and
+nothing tells the next page yet.
 
 A page that becomes visible while the park still saves keeps its storage. One that hides again before
 it has its storage back stops asking for it, so another tab can have it.
@@ -489,7 +497,8 @@ Only a start that the page gives up because it hid or was left joins again, and 
 Calling `joinWorkspace` in a browser without Web Locks throws a `StorageUnavailableError`.
 
 `await presence.leave()` disposes this page's runtime, if it started one, waits for any start still
-under way, and then lets a follower take over.
+under way, and then lets a follower take over. If that runtime could not save every file, `leave()` rejects
+with `OWNER_LOST`, as `runtime.dispose()` does. The page has left the workspace even then.
 
 ### Mirror the leader's terminals
 
