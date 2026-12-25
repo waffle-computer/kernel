@@ -1,6 +1,7 @@
 /** Installed programs in a real browser: real Workers fetch, prepare and start them. */
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type {
+  PackageProgram,
   ProgramInstallation,
   ProgramPackage,
 } from "../../../../../kernel/page/types/programs.ts"
@@ -24,8 +25,12 @@ const MANY = 12
 const LARGE_BYTES = 100 * 1024 * 1024
 const encoder = new TextEncoder()
 
+const TOOL_PATHS: Pick<PackageProgram, "path" | "aliases"> = {
+  path: "/usr/bin/tool",
+  aliases: ["/opt/tools/other"],
+}
 /** A package whose program the page loads, and how often it did. */
-function toolPackage(first = isRight) {
+function toolPackage(first = isRight, paths = TOOL_PATHS) {
   const seen = { loads: 0, releases: 0 }
   const source = async (): Promise<Uint8Array> => {
     const isFirst = seen.loads++ === 0
@@ -34,7 +39,7 @@ function toolPackage(first = isRight) {
   }
   const pkg: ProgramPackage = {
     name: "tool",
-    programs: [{ path: "/usr/bin/tool", aliases: ["/opt/tools/other"], source }],
+    programs: [{ ...paths, source }],
     dispose: async () => void seen.releases++,
   }
   return { pkg, seen }
@@ -440,27 +445,28 @@ const loadedCases: readonly PageCase[] = [
   {
     name: "a page is closed that has not run a program: the next one reads it, or hears without its package that the bytes are missing",
     right: [
-      [undefined, "/usr/bin/tool\n"],
+      [undefined, "/opt/tools/tool\n"],
       ["CONTENT_PENDING", true],
       [true, 1],
     ],
     async got(place) {
-      const { pkg, seen } = toolPackage()
+      // Beside the system's own programs a start removes those that it doesn't know.
+      const { pkg, seen } = toolPackage(isRight, { path: "/opt/tools/tool" })
       const options = saved("catalog-unread")
       const isWhole = await compareTool()
       // The end of a runtime would take the program away.
       const other = await openBeside()
       const begun = await other.life.begin({ ...options, programs: { onDemand: [pkg] } })
-      const found = await other.life.sh("ls /usr/bin/tool && sync")
+      const found = await other.life.sh("ls /opt/tools/tool && sync")
       other.close()
       const without = await withOptions(place, options, async ({ runtime: { filesystem } }) => {
-        const read = filesystem.readFile("/usr/bin/tool")
+        const read = filesystem.readFile("/opt/tools/tool")
         const code = await read.then(String, (error: { readonly code?: unknown }) => error.code)
-        return [code, (await filesystem.stat("/usr/bin/tool"))?.pending]
+        return [code, (await filesystem.stat("/opt/tools/tool"))?.pending]
       })
       const next = await withOptions(place, options, async ({ runtime }) => {
         await runtime.programs.onDemand(pkg)
-        return [await isWhole(await runtime.filesystem.readFile("/usr/bin/tool")), seen.loads]
+        return [await isWhole(await runtime.filesystem.readFile("/opt/tools/tool")), seen.loads]
       })
       return [[begun, found], without, next]
     },
