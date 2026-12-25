@@ -466,6 +466,8 @@ export class Terminals implements FileType {
       this.kernel.savepoint()
       Atomics.compareExchange(this.kernel.words, row + Y.AskedSize, size, 0)
     }
+    // A Worker may have ended after its output counted and before that could be read, see `Line.save`.
+    this.line(terminal).save()
     this.goOn(terminal)
     if (Atomics.load(this.kernel.words, row + Y.AskedEnd) && this.get(terminal, Y.Master) !== Master.NOBODY) this.hangUp(terminal)
   }
