@@ -119,7 +119,6 @@ const cases: readonly ScriptCase[] = [
       "lstat of-target: file",
       "a second name of the file: 1",
     ),
-    fails: { typescript: "linkat follows no link when it is asked to" },
   },
   {
     name: "only the real /dev and /proc have devices and descriptors",
