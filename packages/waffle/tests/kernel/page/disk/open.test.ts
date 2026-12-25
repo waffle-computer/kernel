@@ -3,6 +3,7 @@ import { expect, test } from "bun:test"
 import {
   HandoffStorage,
   openOwn,
+  takeAgain,
   takeVolume,
   type VolumeLock,
 } from "../../../../kernel/page/disk-open.ts"
@@ -10,7 +11,9 @@ import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal } from "../../../../kernel/page/disk-trouble.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import type { DiskFile, Directory, SiteStorage } from "../../../../store/disk/disk-file.ts"
+import { MountOver } from "../../../../store/disk/disk-loop.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
+import { FileState } from "../../core.ts"
 
 const NEVER = 60_000
 const SOON = 5
@@ -87,6 +90,48 @@ test("a volume that became free while the page stood still is not refused", asyn
   }
   const patience = { onBusy: "error", reloadGraceMs: SOON } as const
   expect(await takeVolume(lock, patience, () => {})).toBe(giveBack)
+})
+
+test.each([
+  { onBusy: "wait", reloadGraceMs: 0 },
+  { onBusy: "error", reloadGraceMs: NEVER },
+] as const)("%p ends when it is given up, and that is no refusal", async (patience) => {
+  const over = new AbortController()
+  const lock = lockThatIsTaken()
+  const taking = codeOf(takeVolume(lock, patience, () => {}, over.signal))
+  await Bun.sleep(SOON)
+  over.abort("given up")
+  expect(await taking).toBe("given up")
+})
+test("that is so also when it waits once more, because the volume was free as its time ran out", async () => {
+  const over = new AbortController()
+  const [first, second] = [lockThatIsTaken(), lockThatIsTaken()]
+  const again = Promise.withResolvers<void>()
+  let asked = 0
+  const lock: VolumeLock = {
+    take: (signal) => {
+      if (asked++ === 0) return first.take(signal)
+      again.resolve()
+      return second.take(signal)
+    },
+    isTaken: () => Promise.resolve(false),
+    answered: first.answered,
+  }
+  const patience = { onBusy: "error", reloadGraceMs: SOON } as const
+  const taking = codeOf(takeVolume(lock, patience, () => {}, over.signal))
+  await again.promise
+  over.abort("given up")
+  expect(await taking).toBe("given up")
+})
+test("whoever wants a volume back does not get it from another owner, unless that one goes at once", async () => {
+  const { signal } = new AbortController()
+  const lock = lockThatIsTaken()
+  const taking = takeAgain("v", signal, lock)
+  lock.release()
+  expect(await taking).toBe(giveBack)
+  const refused = await reasonOf(takeAgain("v", signal, lockThatIsTaken()))
+  expect(refused).toBeInstanceOf(MountOver)
+  expect((refused as MountOver).state).toBe(FileState.CHANGED)
 })
 
 class Named extends Error {
@@ -175,6 +220,22 @@ test("once the volume is open, a file that is taken is an error like any other",
   storage.started()
   const entry = await (await storage.getDirectory()).getFileHandle("one")
   expect((await reasonOf(entry.createSyncAccessHandle())) as Error).toMatchObject({ name: HELD })
+})
+test("whoever gives a file up while its last owner still has it is not kept waiting, and doesn't open it later", async () => {
+  const site = siteWithFile([])
+  const opened = await openIn(site, NEVER, () => {})
+  const file = new ToldFile(opened.file, () => {})
+  file.close()
+  site.refusals.push(...Array.from({ length: 1000 }, () => HELD))
+  const over = new AbortController()
+  const opening = reasonOf(file.reopen(over.signal))
+  await Bun.sleep(SOON)
+  over.abort("given up")
+  expect(await opening).toBe("given up")
+  site.refusals.length = 0
+  await Bun.sleep(SOON)
+  expect(site.opened).toBe(1)
+  expect(await file.reopen()).toBe(true)
 })
 test("a browser without this storage, and one that lost track of it, are told apart", async () => {
   expect(await codeOf(openIn(noRoot(new Named("SecurityError")), 0, () => {}))).toBe(

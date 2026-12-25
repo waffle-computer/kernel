@@ -110,9 +110,10 @@ page ends, so there is no second lock for the leader, and presence no longer end
 browser refuses one. These rules replace those below about the liveness lock, the mark in
 `localStorage`, the messages `intact`, `lost` and `ending`, and the wait `"old-page"`:
 
-- `here` tells a page whom it follows. It counts only while the workspace lock is taken in that page's
-  eyes, so a late message, or one from a page whose locks a clear split off, starts nothing and stops
-  nothing.
+- `here` tells a page whom it follows. It names the leader's runtime, and `navigator.locks.query()` says
+  whether that one's disk Worker has the workspace lock. So a late message from the last leader, or one
+  from a page whose locks a clear split off, starts nothing, stops nothing and brings no follower back.
+  Only the leader that a page follows already is believed without that look.
 - A follower waits in line for the workspace lock, and joins again once it has it. It lets the lock go
   first, so it only learns that the leader is gone. It waits only while it is visible: a browser can
   freeze a hidden page and still grant it the lock, and then nobody else could have the workspace.
