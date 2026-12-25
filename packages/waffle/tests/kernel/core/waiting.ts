@@ -38,7 +38,7 @@ import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { kill, setpgid, signal, threadKill } from "./programs.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
 import { Timing } from "./timers.ts"
@@ -755,6 +755,24 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("signals that wait", program.pending(), 0n)
     f.isWhole(h)
     isInRust(f, h, "signal_pending")
+  },
+  "what waits for a process stays with it when TypeScript begins its next program"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    const { kernel } = world
+    const { core } = kernel
+    kernel.changeMask(task.slot, MaskChange.Block, 1 << Signal.INT)
+    kill(h, task.pid, Signal.INT)
+    const second = thread(h, task, true)
+    kernel.replace(second, START, NEXT)
+    // As in the page while it has the lock.
+    kernel.pageCore = { ready: undefined }
+    kernel.core = undefined
+    for (const slot of [second, task.slot]) kernel.end(slot, kernel.exitOf(slot))
+    kernel.core = core
+    f.equal("what waits for the thread", kernel.proc(task.slot, P.Pending), 0)
+    f.equal("what waits for the process", kernel.proc(task.slot, P.Shared), 1 << Signal.INT)
+    f.isWhole(h)
   },
   // Elsewhere it would have interrupted the program before the call. The wait would hold it back as long as it lasts.
   "a signal that has come is handled before a wait that holds it back"(f) {
