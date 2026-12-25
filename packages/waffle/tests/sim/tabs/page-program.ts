@@ -109,6 +109,8 @@ async function startMachine(
   let isLost = false
   const stop = async (own: OwnDisk): Promise<boolean> => {
     ended.abort()
+    // Its programs have ended.
+    words = undefined
     const isKept = await own.close(w, plan.shutdownTimeoutMs)
     const isFree = own.end()
     pageLock.release()

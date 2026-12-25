@@ -91,8 +91,11 @@ async function run(world: World, programs: Programs, input: TabsInput): Promise<
     await site.pause(step.waitMs)
   }
   world.note("calm")
-  site.calmDown()
-  await site.pause(CALM_MS)
+  // Twice, because a save asks for the file only when the last answer is a second old.
+  for (let half = 0; half < 2; half++) {
+    site.calmDown()
+    await site.pause(CALM_MS / 2)
+  }
   await site.end()
   site.stopLooking()
 }

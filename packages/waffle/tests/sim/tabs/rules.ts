@@ -25,33 +25,55 @@ const CLEARED_MS = 3000
  */
 const SETTLE_MS = 8000
 
+/** The volume goes at most this long after a page was hidden: one save can be under way, and the last one comes after it. */
+const LAST_SAVE_MS = 1000
+
 /** Of the site, as far as the rules need it. */
 export interface Tabs {
   readonly tabs: readonly Tab[]
   readonly browser: { readonly isBroken: boolean }
+  /** A tab was opening the volume when the site's data went. */
+  readonly wasClearedOpening: boolean
+  /** In ms. */
+  readonly now: number
   /** The tab whose page has led under this id. */
   tabOf(id: string | undefined): Tab | undefined
 }
 
-const BROWSERS_ERROR = /^volume shared: (NotFound|Unknown|NoModificationAllowed)Error/
+const RESTART = /Restart the browser/
+const BROWSERS_ERROR = /^(volume shared: )?(NotFound|Unknown|NoModificationAllowed)Error: /
 
-type Reasons = readonly (readonly [says: RegExp, isTrue: (tab: Tab) => boolean])[]
+/** `hasRival`: another tab has the volume, or had it just now. */
+interface Facts {
+  readonly hasRival: boolean
+  /** A start that was under way when the site's data went has broken Chromium's files for every tab. */
+  readonly isBroken: boolean
+}
+type IsTrue = (tab: Tab, facts: Facts) => boolean
+type Reasons = readonly (readonly [says: RegExp, isTrue: IsTrue])[]
+/** Whoever reads this knows what to do. */
+const CLEARED = /cleared.*([Rr]eload|loaded again)/
+const CRASHED = /has failed|has ended/
 const waitFor = ({ isReady }: Tab): Wait | undefined => (isReady ? undefined : Wait.Leader)
 /** Its runtime is from before a clear of the site's data. */
 const isOld = ({ runtimeClears }: Tab): boolean => runtimeClears > 0
 const isHarmed = (tab: Tab): boolean => tab.clears > 0 || tab.hasCrashed
 const LEFT = [/left the workspace/, (tab: Tab) => tab.hasLeft || isHarmed(tab)] as const
+const ENDED = [
+  /no longer holds/,
+  (tab: Tab, { isBroken }: Facts) => isHarmed(tab) || tab.wasHidden || isBroken,
+] as const
 const REASONS: Readonly<Record<Over, Reasons>> = {
   [Over.Lease]: [
     LEFT,
     [/parked its storage/, (tab) => tab.page.window.isAway],
-    [/no longer holds/, (tab) => isHarmed(tab) || tab.wasHidden],
+    ENDED,
   ],
   [Over.Start]: [
     LEFT,
     [/hid before/, (tab) => tab.page.window.isAway],
-    [/Another page leads/, () => true],
-    [/no longer holds/, (tab) => isHarmed(tab) || tab.wasHidden],
+    [/Another page leads/, (_tab, { hasRival }) => hasRival],
+    ENDED,
   ],
 }
 
@@ -79,7 +101,14 @@ export class Rules {
   }
   over(tab: Tab, what: Over, reason: unknown): void {
     const { message = "" } = (reason ?? {}) as Partial<Error>
-    const isTold = REASONS[what].some(([says, isTrue]) => says.test(message) && isTrue(tab))
+    const { tabs, now } = this.site
+    const hasRival = tabs.some(
+      (other) => other !== tab && (other.hasVolume || now - other.heldAt <= LAG_MS),
+    )
+    const isTold = REASONS[what].some(
+      ([says, isTrue]) =>
+        says.test(message) && isTrue(tab, { hasRival, isBroken: this.isBroken }),
+    )
     this.check(Rule.TELLS_WHY, isTold, `a ${what} ends with "${message}"`, tab)
   }
   ended(tab: Tab): void {
@@ -87,13 +116,26 @@ export class Rules {
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
     if (tab.clearedOpening && BROWSERS_ERROR.test(error.message))
       return this.reach(Known.CLEARED_WHILE_OPENING)
-    if (this.site.browser.isBroken && /Restart the browser/.test(error.message)) return
-    const isTold = (tab.clears > 0 && /cleared/.test(error.message)) || tab.hasCrashed
+    if (this.isBroken && RESTART.test(error.message)) return
+    const isTold =
+      (tab.clears > 0 && CLEARED.test(error.message)) ||
+      (tab.hasCrashed && CRASHED.test(error.message))
     this.check(Rule.TELLS_WHY, isTold, `a presence ends with "${error.message}"`, tab)
   }
   /** Nobody else would hear that something was not saved. */
   reports(tab: Tab, error: unknown): void {
-    this.check(Rule.SAVES_ALL, isHarmed(tab), `a page reports: ${String(error)}`, tab)
+    const isTrue = tab.runtimeClears > 0 || tab.hasCrashed
+    this.check(Rule.SAVES_ALL, isTrue, `a page reports: ${String(error)}`, tab)
+  }
+  /** A tab has left. It had made `changes` before, and had the volume then. */
+  saves(tab: Tab, changes: number): void {
+    const isExcused = tab.runtimeClears > 0 || tab.hasCrashed || tab.isClosed
+    const isSaved = isExcused || tab.savedChanges >= changes
+    this.check(Rule.SAVES_ALL, isSaved, "a tab has left, and not all of its changes are saved", tab)
+  }
+  private get isBroken(): boolean {
+    const { browser, wasClearedOpening } = this.site
+    return browser.isBroken && wasClearedOpening
   }
   private check(rule: Rule, holds: boolean, cause: string, tab?: Tab): void {
     this.world.always(rule, holds, cause, holds ? "" : this.describe(tab))
@@ -107,7 +149,12 @@ export class Rules {
 
   look(): void {
     const open = this.site.tabs.filter(({ isOpen }) => isOpen)
-    for (const tab of open) this.lookAt(tab)
+    for (const tab of open) {
+      if (tab.hasVolume) tab.heldAt = this.site.now
+      const hasJustLost = !tab.hasVolume && this.site.now - tab.heldAt <= LOOK_MS
+      tab.lostUnaware ||= hasJustLost && !tab.isRunning
+      this.lookAt(tab)
+    }
     const holders = open.filter(({ holder }) => holder)
     if (holders.some(isOld) && !holders.every(isOld)) this.reach(Witness.OLD_AND_NEW)
   }
@@ -119,9 +166,8 @@ export class Rules {
     if (tab.state.role === Role.Follower) this.lookAtFollower(tab)
   }
   private lookAtStopped(tab: Tab): void {
-    const hasVolume = tab.holder !== undefined && !tab.holder.isEnding
     const givesUp = tab.kind.parks || tab.isKept
-    const isWrong = givesUp && hasVolume && !tab.stoppedSaving
+    const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving
     if (isWrong && tab.stoppedInLine) return this.reach(Known.STOPPED_IN_LINE)
     if (isWrong && tab.isKept && tab.leftStarting && !tab.kind.parks)
       return this.reach(Known.KEPT_WHILE_STARTING)
@@ -133,10 +179,10 @@ export class Rules {
     const staysOld = tab.leads && isOld(tab) && !isUnheard
     this.within(Rule.OLD_ENDS, tab, staysOld, CLEARED_MS, "a page leads after a clear")
     const hasNone = tab.leads && !isOld(tab) && !tab.holder
-    if (!hasNone && !tab.leads) tab.hurriedBack = false
+    if (!hasNone) tab.hasHurried = this.site.now - tab.hurriedAt <= LAST_SAVE_MS
     const lasted = this.count(Rule.LEADS_WITH_VOLUME, tab, hasNone)
-    if (tab.hurriedBack && lasted > LAG_MS) this.reach(Known.TWO_LEAD)
-    const limit = tab.hurriedBack ? 2 * RETURN_MS + LAG_MS : LAG_MS
+    if (tab.hasHurried && lasted > LAG_MS) this.reach(Known.TWO_LEAD)
+    const limit = tab.hasHurried ? 2 * RETURN_MS + LAG_MS : LAG_MS
     this.check(
       Rule.LEADS_WITH_VOLUME,
       lasted <= limit,
@@ -146,16 +192,21 @@ export class Rules {
   }
   private lookAtWaiting(tab: Tab): void {
     const { state, isInLine, isSeen } = tab
-    const isSilent = state.role === Role.Starting && isInLine
-    const isLong = isSilent && state.wait === undefined
-    const cause = "a tab waits in line and does not say for whom"
-    this.within(Rule.SAYS_SILENT, tab, isLong, SILENCE_MS + LAG_MS, cause)
-    if (isSilent && state.wait === Wait.SuspendedLeader)
+    const holder = this.holderFor(tab)
+    const isWaiting = isSeen && holder !== undefined && holder !== tab
+    const isTold = state.role === Role.Follower || state.wait === Wait.SuspendedLeader
+    const cause = "a seen tab waits for one that says nothing, and does not say so"
+    this.within(Rule.SAYS_SILENT, tab, isWaiting && !isTold, SILENCE_MS + 2 * LAG_MS, cause)
+    if (isWaiting && !holder.isRunning && state.wait === Wait.SuspendedLeader)
       this.reach(Witness.WAITED_FOR_STOPPED)
     const hidden = "a tab that nobody looks at waits for the volume"
     this.within(Rule.HIDDEN_LEAVES_LINE, tab, !isSeen && isInLine, RETURN_MS + LAG_MS, hidden)
     if (isSeen && this.isHeldForLong(tab)) return
-    const isSettled = !isSeen || (tab.leads && tab.holder !== undefined) || this.leaderOf(tab) !== undefined
+    const isSettled =
+      !isSeen ||
+      (tab.leads && tab.holder !== undefined) ||
+      this.leaderOf(tab) !== undefined ||
+      this.followsLast(tab)
     this.within(Rule.SETTLES, tab, !isSettled, SETTLE_MS, `a seen tab stays ${state.role}`)
   }
   /** In the eyes of `tab`: after a clear, Chromium has other locks for new pages. */
@@ -178,7 +229,17 @@ export class Rules {
     const isTrue = leader && (this.holderFor(tab) === leader || leader.clearedUnheard)
     return isTrue ? leader : undefined
   }
+  /** Of its last leader the tab has heard something that was not true any more, and another tab leads. */
+  private followsLast(tab: Tab): boolean {
+    if (tab.state.role !== Role.Follower) return false
+    const last = this.site.tabOf(tab.state.leaderId)
+    const next = this.holderFor(tab)
+    return last?.lostUnaware === true && next !== undefined && next !== last && next.isOpen
+  }
   private lookAtFollower(tab: Tab): void {
+    const isLate = this.followsLast(tab)
+    if (this.count(Known.FOLLOWS_THE_LAST, tab, isLate) > LAG_MS)
+      this.reach(Known.FOLLOWS_THE_LAST)
     const leader = this.leaderOf(tab)
     const isOther = leader?.kind.isNewer !== tab.kind.isNewer
     if (!leader?.isRunning || !leader.leads) return
@@ -197,7 +258,7 @@ export class Rules {
     this.reached.add(state)
     this.world.sometimes(state)
   }
-  private count(rule: Rule, tab: Tab, isWrong: boolean): number {
+  private count(rule: Rule | Known, tab: Tab, isWrong: boolean): number {
     const key = `${rule} ${tab.name}`
     const lasted = isWrong ? (this.wrong.get(key) ?? 0) + LOOK_MS : 0
     this.wrong.set(key, lasted)

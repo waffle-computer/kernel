@@ -16,4 +16,8 @@ export function change(w: Int32Array): void {
   Atomics.add(w, Head.DISK_WAKE, 1)
   Atomics.notify(w, Head.DISK_WAKE)
 }
-export const saved = (w: Int32Array): void => void Atomics.store(w, Head.DIRTY_INODES, END)
+/** Answers how many changes there have been. */
+export function saved(w: Int32Array): number {
+  Atomics.store(w, Head.DIRTY_INODES, END)
+  return Atomics.load(w, Head.CHANGES)
+}

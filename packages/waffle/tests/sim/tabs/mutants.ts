@@ -63,6 +63,14 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SETTLES,
   },
   {
+    // Beside one that has heard an old word.
+    name: "follower-keeps-its-first-leader",
+    file: PRESENCE,
+    find: "    if (this.current.role === Role.Follower) return this.follow(here)\n",
+    replace: "    if (this.current.role === Role.Follower) return\n",
+    caughtBy: Rule.SETTLES,
+  },
+  {
     name: "says-nothing-of-a-silent-leader",
     file: TURN,
     find: "    this.patience = setTimeout(onSilence, ms)\n",
@@ -114,6 +122,22 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
+    // Beside a tab that is left while its runtime starts.
+    name: "left-page-keeps-the-volume",
+    file: PARKING,
+    find: "    leaveVolume(this.w)\n",
+    replace: "    if (this.isOver) leaveVolume(this.w)\n",
+    caughtBy: Rule.STOPS_WITHOUT,
+  },
+  {
+    // Beside a disk Worker that waits to have its volume again.
+    name: "stopped-follower-gets-the-volume",
+    file: PRESENCE,
+    find: "    this.place?.abort()\n",
+    replace: "",
+    caughtBy: Rule.STOPS_WITHOUT,
+  },
+  {
     name: "lease-ends-for-another-reason",
     file: PRESENCE,
     find: "    turn.park(PARKED)\n",
@@ -126,6 +150,29 @@ export const mutants: readonly SuiteMutant[] = [
     find: "    if (loss.reason !== OwnerLossReason.Superseded) return void this.end(errorOf(loss))\n",
     replace: "    if (loss.reason !== OwnerLossReason.Superseded) return void this.end()\n",
     caughtBy: Rule.TELLS_WHY,
+  },
+  {
+    // Beside what is excused of a clear that comes while the volume is opened.
+    name: "does-not-say-that-a-clear-needs-a-new-page",
+    file: PRESENCE,
+    find: "    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, CLEARED)\n",
+    replace: "    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, message)\n",
+    caughtBy: Rule.TELLS_WHY,
+  },
+  {
+    // Beside a page that doesn't hear of a clear: its next save has to.
+    name: "saves-without-asking-for-the-file",
+    file: DISK_LOOP,
+    find: "    if (!(await file.isCurrent()) && !file.isLost)\n",
+    replace: "    if (file.isLost && !(await file.isCurrent()))\n",
+    caughtBy: Rule.OLD_ENDS,
+  },
+  {
+    name: "ends-without-its-last-save",
+    file: pageFile("own-disk.ts"),
+    find: "    letGo(w)\n    await this.whileIn(w, isOpen, limitMs)\n    const isSavedNow = isAllSaved(w)\n",
+    replace: "    const isSavedNow = true\n",
+    caughtBy: Rule.SAVES_ALL,
   },
   {
     name: "listens-after-it-has-left",

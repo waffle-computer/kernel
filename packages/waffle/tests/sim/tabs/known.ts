@@ -33,5 +33,11 @@ export const Known = {
    * because only a save asks for it again. In Chromium another tab can lead beside it, with the site's new files.
    */
   CLEARED_UNHEARD: "known.a-page-does-not-hear-of-a-clear",
+  /**
+   * The disk Worker of a leader is ended while its page is stopped or busy, and another tab leads. When the page goes on, it first
+   * answers a question from meanwhile, that it leads, and only then hears of its loss. The tabs that follow believe it. They show
+   * nothing of the new leader until that one says something again.
+   */
+  FOLLOWS_THE_LAST: "known.a-follower-takes-the-last-leader-for-the-next",
 } as const
 export type Known = (typeof Known)[keyof typeof Known]

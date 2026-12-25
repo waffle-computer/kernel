@@ -15,8 +15,8 @@ import { Head } from "../../../kernel/core.ts"
 import { saved } from "./light-tables.ts"
 import type { DiskSetup } from "./protocol.ts"
 
-/** Its own number, and that of the record before it. */
-const RECORD_WORDS = 2
+/** Its own number, that of the record before it, and how many changes it has. */
+const RECORD_WORDS = 3
 const NOTHING = 0
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -29,7 +29,7 @@ class OneRecord {
   constructor(
     private readonly w: Int32Array,
     private readonly file: DiskFile,
-    private readonly workMs: () => number,
+    private readonly device: DiskSetup,
   ) {
     this.last = this.read()
   }
@@ -43,9 +43,10 @@ class OneRecord {
   }
   async save(): Promise<void> {
     if (Atomics.load(this.w, Head.DIRTY_INODES) === -1) return
-    saved(this.w)
-    await pause(this.workMs())
-    const record = Int32Array.of(newNumber(), this.last)
+    const record = Int32Array.of(newNumber(), this.last, saved(this.w))
+    this.device.saving(true)
+    await pause(this.device.workMs())
+    this.device.saving(false)
     this.file.write(new Uint8Array(record.buffer), { at: 0 })
     this.file.flush()
     this.last = record[0]!
@@ -68,12 +69,12 @@ class OneRecord {
   learnRoom(): void {}
 }
 
-export function serve(port: MessagePort, { workMs }: DiskSetup): void {
+export function serve(port: MessagePort, device: DiskSetup): void {
   const going = Promise.withResolvers<void>()
   const post = (message: FromDisk): void => port.postMessage(message)
   port.onmessage = ({ data }: MessageEvent<OwnDiskSetup | GoAhead>) => {
     if ("goAhead" in data) going.resolve()
-    else void work(data, { post, workMs, going: going.promise })
+    else void work(data, { ...device, post, going: going.promise })
   }
 }
 interface Around extends DiskSetup {
@@ -81,7 +82,7 @@ interface Around extends DiskSetup {
   readonly going: Promise<void>
 }
 /** As `disk-worker.ts` does it. */
-async function work(setup: OwnDiskSetup, { post, workMs, going }: Around): Promise<void> {
+async function work(setup: OwnDiskSetup, { post, going, ...device }: Around): Promise<void> {
   const { memory, at, name, life, pageLock, patience } = setup
   const tellStage: TellStage = (stage, detail) => post({ stage, detail })
   const w = new Int32Array(memory)
@@ -91,8 +92,8 @@ async function work(setup: OwnDiskSetup, { post, workMs, going }: Around): Promi
     post({ here: true })
     let { file, giveBack } = await openOwn(name, patience, tellStage)
     await going
-    await pause(workMs())
-    const disk = await mount(file, () => new OneRecord(w, file, workMs))
+    await pause(device.workMs())
+    const disk = await mount(file, () => new OneRecord(w, file, device))
     post({ ready: 0, lostSince: undefined })
     await runDisk({
       w,

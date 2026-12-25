@@ -21,6 +21,7 @@ for (let seed = BigInt(from); seed < BigInt(to); seed++) {
     if (notes) console.log(`${(at ?? 0) / 1000} ${on} ${typeof detail === "string" ? detail : ""} ${notes.map((note) => JSON.stringify(note)).join(" ")}`)
   }
   console.log(report.violation?.detail)
+  if (/escape|Restart|never|deadline/.test(what)) console.log(report.lines.slice(-90).join("\n"))
 }
 console.log(Object.fromEntries(reached))
 for (const [what, seeds] of failures) console.log(seeds.length, what, seeds.slice(0, 8).join(" "))

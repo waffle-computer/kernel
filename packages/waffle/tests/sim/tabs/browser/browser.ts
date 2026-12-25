@@ -94,6 +94,10 @@ export class Browser {
     if (!actor.alive) return
     actor.post({ kind: "browser", queue: `browser:${client}`, delay: actor.transit(), run })
   }
+  /** Nobody waits for what the browser does to another client. */
+  private later(kind: string, { actor }: Client, delay: number, run: () => void): void {
+    this.world.perform({ kind, queue: `world:${kind} ${actor.name}`, delay, run })
+  }
   private clientOf(actor: Actor): Client {
     const client = { actor, files: new OpfsClient(actor.name), locks: this.origin.locks }
     this.clients.set(actor.name, client)
@@ -192,19 +196,20 @@ export class Browser {
   endWorker(worker: Worker): void {
     if (worker.isEnding) return
     worker.isEnding = true
-    this.world.schedule("worker ends", this.pause("stop", STOP_MS), () => this.killWorker(worker))
+    this.later("worker ends", worker, this.pause("stop", STOP_MS), () => this.killWorker(worker))
   }
   /** The browser ends it at once, as when it needs its memory. */
   killWorker(worker: Worker): void {
     worker.isEnding = true
     this.drop(worker)
   }
-  private drop({ actor, files, locks }: Client): void {
+  private drop(client: Client): void {
+    const { actor, files, locks } = client
     if (!actor.alive) return
     this.world.kill(actor)
     locks.exit(actor.name)
     for (const { free } of files.stop())
-      this.world.schedule(OriginTaskKind.Unlock, this.pause("unlock", UNLOCK_MS), free)
+      this.later(OriginTaskKind.Unlock, client, this.pause("unlock", UNLOCK_MS), free)
   }
   killPage(page: Page): void {
     if (!page.actor.alive) return
@@ -217,14 +222,12 @@ export class Browser {
   async letStand(page: Page): Promise<void> {
     const { standing } = page
     if (!standing) return
-    while (standing.mustWait() && this.world.now < standing.until) await this.wait(STAND_LOOK_MS)
+    while (standing.mustWait() && this.world.now < standing.until) await this.wait(page)
     page.standing = undefined
     if (!page.isStopped && !page.isBusy) this.world.thaw(page.actor)
   }
-  private wait(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-      this.world.schedule("stands", ms * TICKS_PER_MS, resolve)
-    })
+  private wait(page: Page): Promise<void> {
+    return new Promise((resolve) => this.later("stands", page, STAND_LOOK_MS * TICKS_PER_MS, resolve))
   }
   stop(page: Page): void {
     if (page.isStopped || !page.actor.alive) return

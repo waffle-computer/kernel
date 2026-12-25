@@ -10,7 +10,7 @@ import {
 import { Browser, type Engine, type Page, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
 import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
-import { Over, type PageSetup } from "./protocol.ts"
+import { type DiskSetup, Over, type PageSetup } from "./protocol.ts"
 import { LOOK_MS, Rules } from "./rules.ts"
 import { type PageProgram, Tab, type TabKind } from "./tab.ts"
 
@@ -41,8 +41,11 @@ export class Site {
   /** Who has written the last record in the workspace's file. */
   private writer: Tab | undefined
   private lastState = 0
+  private pauses = 0
   private isLooking = true
   private isCalm = false
+  /** A tab was opening the volume when the site's data went. */
+  wasClearedOpening = false
 
   constructor(
     private readonly world: World,
@@ -63,10 +66,16 @@ export class Site {
   }
   pause(ms: number): Promise<void> {
     return new Promise((resolve) => {
-      this.world.schedule("pause", ms * TICKS_PER_MS, resolve)
+      this.world.perform({
+        kind: "pause",
+        // One of its own, or a short pause would wait for a longer one before it.
+        queue: `world:pause ${++this.pauses}`,
+        delay: ms * TICKS_PER_MS,
+        run: resolve,
+      })
     })
   }
-  private get now(): number {
+  get now(): number {
     return this.world.now / TICKS_PER_MS
   }
   private one(name: string, values: readonly number[]): number {
@@ -86,12 +95,13 @@ export class Site {
   private wrote(client: string, bytes: Uint8Array, before: Uint8Array): void {
     const wordsOf = ({ buffer, byteOffset, byteLength }: Uint8Array): Int32Array =>
       new Int32Array(buffer.slice(byteOffset, byteOffset + byteLength))
-    const [, builds = 0] = wordsOf(bytes)
+    const [, builds = 0, changes = 0] = wordsOf(bytes)
     const [last = 0] = wordsOf(before)
     const tab = this.tabs.find(({ page }) =>
       page.workers.some(({ actor }) => actor.name === client),
     )!
     this.rules.writes(tab, client, builds, last)
+    tab.savedChanges = changes
     if (this.writer && this.writer !== tab) this.world.sometimes(Witness.HANDED_OVER)
     this.writer = tab
   }
@@ -102,6 +112,7 @@ export class Site {
     this.world.note({ tab: tab.name, role, wait, leaderId })
     tab.state = state
     if (role === Role.Leader || role === Role.Parked) tab.id = leaderId
+    if (tab.hasVolume) tab.heldAt = this.now
     if (before === Role.Parked && role === Role.Leader) {
       this.world.sometimes(Witness.CAME_BACK)
       // Its programs go on where they were.
@@ -148,8 +159,15 @@ export class Site {
     const { world, browser, programs } = this
     const worker = browser.startWorker(tab.page, `${tab.kind.name}-disk`, programs.disk)
     const [near, far] = world.channels.connect(tab.page.actor, worker.actor)
-    const workMs = (): number => this.one("work", WORK_MS)
-    this.run(worker.actor, "serve", (program) => program.serve(far as unknown as MessagePort, { workMs }))
+    const device: DiskSetup = {
+      workMs: () => this.one("work", WORK_MS),
+      saving: (isSaving) => void (tab.isSaving = isSaving),
+    }
+    tab.isSaving = false
+    tab.savedChanges = 0
+    void this.run(worker.actor, "serve", (program) =>
+      program.serve(far as unknown as MessagePort, device),
+    )
     return Object.assign(near, {
       terminate: () => {
         // Nobody hears any more what the Worker has said.
@@ -207,9 +225,9 @@ export class Site {
     this.browser.goOn(page)
     if (tab.isSeen) return
     tab.isSeen = true
+    tab.timesShown++
     await this.runPage(tab, "show", () => {
-      // Whoever reads this word before the page does sees what the page is about to see.
-      tab.hurriedBack = tab.isSavingLast
+      if (tab.kind.parks && page.window.isAway && tab.hasVolume) tab.hurriedAt = this.now
       page.window.see(false)
       if (tab.isKept) page.window.restore()
       tab.isKept = false
@@ -219,13 +237,17 @@ export class Site {
   async suspend(tab: Tab): Promise<void> {
     // A page that is busy hears of it later.
     await (tab.isSeen ? this.hide(tab) : tab.hiding)
+    await this.stopLater(tab)
+  }
+  private async stopLater(tab: Tab): Promise<void> {
+    const { timesShown } = tab
     await this.pause(this.one("stop", STOP_MS))
-    if (!tab.isSeen) this.stop(tab)
+    if (!tab.isSeen && tab.timesShown === timesShown) this.stop(tab)
   }
   private stop(tab: Tab): void {
     if (this.isCalm || !tab.isOpen || tab.page.isStopped || tab.isLeaving) return
-    tab.stoppedSaving = tab.isSavingLast
-    tab.stoppedInLine = tab.isInLine
+    tab.stoppedSaving = tab.isSaving
+    tab.stoppedInLine = tab.words !== undefined && tab.isDiskInLine
     if (tab.stoppedSaving) this.world.sometimes(Witness.LEFT_TOO_SOON)
     this.browser.stop(tab.page)
   }
@@ -245,8 +267,7 @@ export class Site {
     if (!tab.isSeen || !tab.isRunning) return
     tab.isKept = true
     await this.leavePage(tab, true)
-    await this.pause(this.one("stop", STOP_MS))
-    if (!tab.isSeen) this.stop(tab)
+    await this.stopLater(tab)
   }
   async close(tab: Tab): Promise<void> {
     if (tab.isRunning) await this.leavePage(tab, false)
@@ -278,6 +299,7 @@ export class Site {
     this.browser.clear(() => {
       this.world.note("the files are gone")
       for (const tab of this.open) tab.isCleared(heard.has(tab))
+      this.wasClearedOpening ||= this.open.some(({ clearedOpening }) => clearedOpening)
     })
   }
   publish(tab: Tab): void {
@@ -297,16 +319,22 @@ export class Site {
   async leave(tab: Tab): Promise<void> {
     if (tab.hasLeft || !tab.isRunning) return
     tab.hasLeft = tab.isLeaving = true
-    const leaving = this.runPage(tab, "leave", (program) => program.leave())
+    let changes = 0
+    const leaving = this.runPage(tab, "leave", (program) => {
+      if (tab.leads && tab.hasVolume) changes = tab.changes
+      return program.leave()
+    })
     await this.world.within(`${tab.kind.name} leaves`, LEAVE_MS, leaving)
+    this.rules.saves(tab, changes)
     tab.isLeaving = false
   }
-  /** Goes on with everything that was stopped. */
+  /** Everything that was stopped goes on, and somebody changes a file in every tab. */
   calmDown(): void {
     this.isCalm = true
     for (const tab of this.open) {
       this.browser.setBusy(tab.page, false)
       this.browser.goOn(tab.page)
+      this.write(tab)
     }
   }
   /** Each tab leaves, and then has nothing left. */

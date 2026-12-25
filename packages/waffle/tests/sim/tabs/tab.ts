@@ -1,6 +1,5 @@
 /** One tab: what the suite did to it, what its browser knows of it, and what the page says. */
 import { Head } from "../../../kernel/core.ts"
-import { DiskHold, FileState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { PresenceRole as Role, type PresenceState } from "../../../kernel/page/types/tabs.ts"
 import type { FakeLocks } from "../engine.ts"
 import type { Page, Worker } from "./browser/browser.ts"
@@ -19,6 +18,9 @@ export interface TabKind {
 const LOCK = `volume:${WORKSPACE}`
 export const holderIn = (locks: FakeLocks): string | undefined => locks.holder(LOCK)
 
+const isQueued = ({ actor, locks }: Pick<Worker, "actor" | "locks">): boolean =>
+  locks.queued(LOCK).includes(actor.name)
+
 export class Tab {
   /** What the page says. */
   state: PresenceState = { role: Role.Joining }
@@ -36,6 +38,7 @@ export class Tab {
   // What was done to it
 
   isSeen: boolean
+  timesShown = 0
   isClosed = false
   /** The browser keeps its page for the way back. */
   isKept = false
@@ -55,9 +58,22 @@ export class Tab {
   wasHidden = false
   /** Settled when its page has heard that it is hidden. */
   hiding: Promise<void> = Promise.resolve()
-  /** It was seen again during its last save. See `Known.TWO_LEAD`. */
-  hurriedBack = false
-  /** When the browser stopped it, its last save was not done, or it waited for the volume. See `Known.STOPPED_IN_LINE`. */
+  /** Its disk Worker is at work on a save. */
+  isSaving = false
+  /** So many of its changes are in the workspace's file. */
+  savedChanges = 0
+  /** When it was last seen again although its disk Worker still had the volume, in ms. See `Known.TWO_LEAD`. */
+  hurriedAt = -Infinity
+  /** It has lost the volume just after that. */
+  hasHurried = false
+  /** It lost the volume while its page could do nothing. See `Known.FOLLOWS_THE_LAST`. */
+  lostUnaware = false
+  /** When it last had the volume, in ms. */
+  heldAt = -Infinity
+  /**
+   * When the browser stopped it, its disk Worker was at work on a save, or was waiting to have the volume again. See
+   * `Known.STOPPED_IN_LINE`.
+   */
   stoppedSaving = false
   stoppedInLine = false
   /** It was left while its runtime was starting. See `Known.KEPT_WHILE_STARTING`. */
@@ -105,21 +121,22 @@ export class Tab {
   get holder(): Worker | undefined {
     return this.page.workers.find(({ actor, locks }) => holderIn(locks) === actor.name)
   }
+  /** Whether the browser's lock is with the page itself, or with a disk Worker that nobody has ended. */
+  get hasVolume(): boolean {
+    const { actor, locks } = this.page
+    return holderIn(locks) === actor.name || this.holder?.isEnding === false
+  }
   /** Whether the page or one of its Workers waits for the volume. */
   get isInLine(): boolean {
-    const workers = this.page.workers.filter(({ isEnding }) => !isEnding)
-    return [this.page, ...workers].some(({ actor, locks }) =>
-      locks.queued(LOCK).includes(actor.name),
-    )
+    return isQueued(this.page) || this.isDiskInLine
   }
-  private word(at: Head): number | undefined {
-    return this.words && Atomics.load(this.words, at)
+  /** Whether a disk Worker does. */
+  get isDiskInLine(): boolean {
+    return this.page.workers.some((worker) => !worker.isEnding && isQueued(worker))
   }
-  /** Its disk Worker does the last save before it gives the file up. */
-  get isSavingLast(): boolean {
-    return (
-      this.word(Head.DISK_HOLD) === DiskHold.LET_GO && this.word(Head.FILE_STATE) === FileState.OPEN
-    )
+  /** So many changes its programs have made. */
+  get changes(): number {
+    return this.words ? Atomics.load(this.words, Head.CHANGES) : 0
   }
 
   describe(): string {

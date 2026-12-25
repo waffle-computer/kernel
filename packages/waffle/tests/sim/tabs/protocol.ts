@@ -46,4 +46,6 @@ export interface PageSetup {
 export interface DiskSetup {
   /** So long the device takes for the next piece of work. */
   workMs(): number
+  /** Whether it is at work on a save. */
+  saving(isSaving: boolean): void
 }
