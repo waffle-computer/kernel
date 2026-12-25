@@ -93,7 +93,7 @@ async function loadCopies(
   bypassCache: boolean,
 ): Promise<LoadedFile> {
   if (address === undefined)
-    throw new RangeError("a program has more files of copies for fork than its receipt names")
+    throw new Error("a program has more files of copies for fork than its receipt names")
   const url = new URL(address)
   if (/^https?:$/.test(url.protocol)) url.searchParams.set("build", build)
   const load = async (pastCache: boolean): Promise<LoadedFile> => {

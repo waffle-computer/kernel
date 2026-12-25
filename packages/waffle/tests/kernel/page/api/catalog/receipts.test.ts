@@ -67,8 +67,10 @@ test("an address of copies has to be absolute", async () => {
     expect(() => start([{ ...receipt, copies }]), String(copies)).toThrow(
       "copies must be an array of absolute addresses",
     )
-  for (const address of ["blob:https://a.example/1", "file:///a.wasm", "data:application/wasm,"])
+  for (const address of ["blob:https://a.example/1", "file:///a.wasm", "data:application/wasm,"]) {
     expect(await numbersIn(start([{ ...receipt, copies: [address] }]))).toEqual([0, NONE])
+    await endWorlds()
+  }
 })
 test("a change of the array or of a receipt after the call means nothing", async () => {
   const receipt = structuredClone(await receiptFor(FIRST))

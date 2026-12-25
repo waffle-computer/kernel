@@ -432,7 +432,8 @@ test("a packed program has to be for this kernel, and its receipt has to name al
     await installPrograms(world.runtime, [pkg], { onLoad })
   }
   const ends = await Promise.all(names.map((name) => world.exit(`/bin/${name}`)))
-  expect(ends.map((end) => end && "code" in end)).toEqual([true, true, false, false, false, false])
+  const failed = names.filter((_, at) => ends[at]?.kind === "start-failed")
+  expect(failed).toEqual(["few", "many", "older", "newer"])
   const counted = "comes with 2 files of copies for fork, and its receipt has"
   const other = "was prepared for another version of this runtime"
   expect(heard).toEqual({

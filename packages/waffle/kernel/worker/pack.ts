@@ -12,15 +12,7 @@ import { COPY_NAME } from "./fork-stack.ts"
 import { BUILD_SECTION, FORK_SECTION, sectionOf } from "./packed.ts"
 import { inPieces, prepareCompanion } from "./prepare.ts"
 import { undone, UNDO_SECTION, undoOf } from "./undo.ts"
-import {
-  Cursor,
-  HEADER_BYTES,
-  joined,
-  name as named,
-  Section,
-  sections,
-  u32,
-} from "./wasm-code.ts"
+import { Cursor, HEADER_BYTES, joined, name as named, Section, sections, u32 } from "./wasm-code.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 /** The part of Wafflify that writes copies: those of these functions or, with `others`, those of all others. */

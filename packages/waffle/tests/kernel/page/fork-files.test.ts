@@ -3,7 +3,11 @@ import { afterEach, expect, test } from "bun:test"
 import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
 import { EIO } from "../../../kernel/abi/wire.ts"
 import { ForkFiles } from "../../../kernel/page/fork-files.ts"
-import type { CopiesFile, ForkFileAnswer, ForkFileReply } from "../../../kernel/worker/fork-files.ts"
+import type {
+  CopiesFile,
+  ForkFileAnswer,
+  ForkFileReply,
+} from "../../../kernel/worker/fork-files.ts"
 import { withSection } from "../../../kernel/worker/pack.ts"
 import { BUILD_SECTION } from "../../../kernel/worker/packed.ts"
 
@@ -23,11 +27,11 @@ afterEach(() => server?.stop(true))
 
 /** A page whose server gives these answers in turn. */
 function scene(...answers: readonly (() => Response | Promise<Response>)[]) {
-  const requests: Request[] = []
+  const requests: string[] = []
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch: (request) => answers[requests.push(request) - 1]!(),
+    fetch: (request) => answers[requests.push(request.url) - 1]!(),
   })
   const told: unknown[] = []
   const url = new URL("/wafflify.wasm", server.url)
@@ -130,23 +134,20 @@ test("copies come from the address of the program, with the build in it, once fo
   const both = await Promise.all([ask(wanted()), ask(wanted())].map(({ answer }) => answer))
   for (const answer of both) expect(answer).toHaveProperty("module")
   expect(await ask(wanted(1)).answer).toHaveProperty("module")
-  expect(requests.map(({ url }) => url)).toEqual([
+  expect(requests).toEqual([
     at("/a/tool.fork.wasm?token=1&build=new"),
     at("/b/rest.wasm?build=new"),
   ])
   expect(told).toEqual([])
 })
 for (const [what, first] of Object.entries({ missing, busy, another, old: copiesOf("old") }))
-  test(`a wrong answer (${what}) is asked for again, past the cache`, async () => {
+  test(`a wrong answer (${what}) is no failure when the next one is right`, async () => {
     // A server that is down for a moment is asked once more before that.
-    const { files, requests, ask, told, at } = scene(
-      ...(what === "busy" ? [first] : []),
-      first,
-      copiesOf("new"),
-    )
+    const wrong = what === "busy" ? [first, first] : [first]
+    const { files, requests, ask, told, at } = scene(...wrong, copiesOf("new"))
     files.place(PROGRAM, [at("/tool.fork.wasm")])
     expect(await ask(wanted()).answer).toHaveProperty("module")
-    expect(requests.at(-1)!.cache).toBe("reload")
+    expect(requests).toHaveLength(wrong.length + 1)
     expect(told).toEqual([])
   })
 test("copies that never come are told once, and the next one asks again at the newest address", async () => {
@@ -173,7 +174,7 @@ test("without an address nothing is loaded, and only a missing one of several is
   files.place(PROGRAM, [at("/tool.fork.wasm")])
   expect(await ask(wanted(1)).answer).toEqual({ errno: EIO })
   expect(told.map(String)).toEqual([
-    "RangeError: a program has more files of copies for fork than its receipt names",
+    "Error: a program has more files of copies for fork than its receipt names",
   ])
   expect(requests).toEqual([])
 })

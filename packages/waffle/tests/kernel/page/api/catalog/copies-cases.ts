@@ -165,7 +165,7 @@ export const copiesCases: readonly PageCase[] = [
     name: "the page makes the copies when nobody says where they are, and nobody has to hear of that",
     right: [PRINTED, PRINTED, [TOOL], []],
     async got(place) {
-      const { copies: _, ...receipt } = await receiptOfBuild()
+      const receipt = { ...(await receiptOfBuild()), copies: undefined }
       const heard: string[] = []
       return withOptions(place, { onError: heardIn(heard) }, async (own) => {
         await installPrograms(own.runtime, [packageOf(receipt)])

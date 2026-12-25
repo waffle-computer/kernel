@@ -107,35 +107,48 @@ function markedAs(bytes: Bytes, what: "version" | "tool", number: number): Bytes
   const text = Buffer.from(bytes).toString("latin1")
   const at = text.lastIndexOf(from!)
   if (at < 0 || from!.length !== to!.length) throw new Error("the mark is not there")
-  return new Uint8Array(Buffer.from(text.slice(0, at) + to + text.slice(at + from!.length), "latin1"))
+  return new Uint8Array(
+    Buffer.from(text.slice(0, at) + to + text.slice(at + from!.length), "latin1"),
+  )
 }
 const admission = { admitter: async () => (source: Bytes) => source }
 
-testReleased("a program for another kernel is refused, and the reason says what to do", async () => {
-  const { bytes } = await packed("dash", await released("dash"))
-  expect(versionProblem(packedIn(bytes))).toBeUndefined()
-  expect(filesBeside(bytes)).toBe(0)
-  for (const [what, number] of [
-    ["version", PACK_VERSION + 1],
-    ["tool", WAFFLIFY_REVISION - 1],
-  ] as const) {
-    const other = markedAs(bytes, what, number)
-    const refused = await compile(NUMBER, other, admission).then(String, (error: unknown) => error)
-    expect(refused).toBeInstanceOf(OtherVersion)
-    expect((refused as Error).message).toMatch(/^The program dash was prepared for another version/)
-    expect((refused as Error).message).toContain("Build it again")
-    expect(() => compileNow(NUMBER, other, undefined)).toThrow(OtherVersion)
-  }
-})
-testReleased("what a program says about itself means nothing when nobody vouches for it", async () => {
-  const { bytes } = await packed("dash", await released("dash"))
-  const other = markedAs(bytes, "version", PACK_VERSION + 1)
-  for (const source of [bytes, other]) {
-    const refused = await compile(NONE, source, admission).then(String, (error: unknown) => error)
-    expect(refused).toBeInstanceOf(WebAssembly.CompileError)
-    expect(refused).not.toBeInstanceOf(OtherVersion)
-  }
-})
+testReleased(
+  "a program for another kernel is refused, and the reason says what to do",
+  async () => {
+    const { bytes } = await packed("dash", await released("dash"))
+    expect(versionProblem(packedIn(bytes))).toBeUndefined()
+    expect(filesBeside(bytes)).toBe(0)
+    for (const [what, number] of [
+      ["version", PACK_VERSION + 1],
+      ["tool", WAFFLIFY_REVISION - 1],
+    ] as const) {
+      const other = markedAs(bytes, what, number)
+      const refused = await compile(NUMBER, other, admission).then(
+        String,
+        (error: unknown) => error,
+      )
+      expect(refused).toBeInstanceOf(OtherVersion)
+      expect((refused as Error).message).toMatch(
+        /^The program dash was prepared for another version/,
+      )
+      expect((refused as Error).message).toContain("Build it again")
+      expect(() => compileNow(NUMBER, other, undefined)).toThrow(OtherVersion)
+    }
+  },
+)
+testReleased(
+  "what a program says about itself means nothing when nobody vouches for it",
+  async () => {
+    const { bytes } = await packed("dash", await released("dash"))
+    const other = markedAs(bytes, "version", PACK_VERSION + 1)
+    for (const source of [bytes, other]) {
+      const refused = await compile(NONE, source, admission).then(String, (error: unknown) => error)
+      expect(refused).toBeInstanceOf(WebAssembly.CompileError)
+      expect(refused).not.toBeInstanceOf(OtherVersion)
+    }
+  },
+)
 test("the copies inside a program are no file beside it", () => {
   const fork = { files: 1, stackPointer: 0, started: 0, setMode: 0 }
   const about = JSON.stringify({ fork })

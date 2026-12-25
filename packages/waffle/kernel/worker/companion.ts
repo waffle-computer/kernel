@@ -33,10 +33,7 @@ async function fromBuild(
   }
 }
 /** All of them, whatever files the build has. That takes a while, and happens once in a page. */
-async function made(
-  { module, bytes }: Forking,
-  signal: AbortSignal,
-): Promise<WebAssembly.Module> {
+async function made({ module, bytes }: Forking, signal: AbortSignal): Promise<WebAssembly.Module> {
   const synthesize = await forkTool(signal)
   const source = bytes()
   return WebAssembly.compile(

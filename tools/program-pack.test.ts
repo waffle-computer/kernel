@@ -91,17 +91,11 @@ test("another list gives another program, so a page never takes files of both", 
   assert.notEqual(seldom!.output.sha256, often!.output.sha256)
 })
 
-/** What a package's index imports. Each call reads the file again. */
-async function generated() {
-  const { href } = pathToFileURL(resolve(directory, "dist/program-prepared.ts"))
-  const { prepared } = (await import(`${href}?${++imports}`)) as { prepared: unknown }
-  return readPreparedReceipt(prepared)
-}
-let imports = 0
-
 test("the generated module says where the files of copies are", async () => {
   const { output } = staged(forking, { ...apart, usualForks: ["often"] })
-  const prepared = await generated()
+  const module = resolve(directory, "dist/program-prepared.ts")
+  const generated = (await import(pathToFileURL(module).href)) as { prepared: unknown }
+  const prepared = readPreparedReceipt(generated.prepared)
   assert.deepEqual({ ...prepared.output }, output)
   assert.deepEqual(
     prepared.copies,
@@ -110,7 +104,7 @@ test("the generated module says where the files of copies are", async () => {
     ),
   )
   staged(forking, {})
-  assert.equal((await generated()).copies, undefined)
+  assert.doesNotMatch(readFileSync(module, "utf8"), /copies/)
 })
 
 test("staging removes the files that an earlier program had more", () => {
