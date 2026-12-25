@@ -62,6 +62,30 @@ pub struct Seen {
     second: Own<i32>,
     times: Own<i32>,
 }
+/// Adds one to both words. The first one says something else in between, so it is written down twice, and only what it said before
+/// that may come back.
+#[inline(always)]
+fn add_one_to_both(locked: Locked, pair: &Pair, first: i32, second: i32) {
+    locked.set(&pair.first, first.wrapping_sub(1));
+    locked.set(&pair.first, first.wrapping_add(1));
+    locked.set(&pair.second, second.wrapping_add(1));
+}
+/// The same change as [`change_pair`], and then it is refused, so nothing may be left of it.
+///
+/// # Safety
+///
+/// The caller must ensure that a `Pair` begins at this address in the tables, and that nothing else uses its words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn refuse_pair(worker: u32, pair: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    // SAFETY: by the contract of this function it is there, and any bits are a value of its words.
+    let pair = unsafe { &*(pair as *const Pair) };
+    lock::with(&mut outside, worker, move |locked| -> Result<(), Refusal> {
+        add_one_to_both(locked, pair, pair.first.get(), pair.second.get());
+        Err(Errno::EINVAL.into())
+    })
+    .into()
+}
 /// Adds one to both words of a pair, as one change. A simulator ends its caller at any step, or lets others go on there.
 ///
 /// # Safety
@@ -78,8 +102,7 @@ pub unsafe extern "C" fn change_pair(worker: u32, pair: u32, seen: u32) -> Answe
         seen.first.put(first);
         seen.second.put(second);
         seen.times.put(seen.times.get().wrapping_add(1));
-        locked.set(&pair.first, first.wrapping_add(1));
-        locked.set(&pair.second, second.wrapping_add(1));
+        add_one_to_both(locked, pair, first, second);
         Ok(())
     })
     .into()

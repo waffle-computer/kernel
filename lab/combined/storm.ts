@@ -4,7 +4,7 @@ import type { Burial } from "./burial.ts"
 import { Mishap, stuckAt } from "./core/mishap.ts"
 import type { Result } from "./driver.ts"
 import type { Script } from "./file-cases.ts"
-import { Doing, HOME } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { Doing, HOME, P, ProcState, W, WORKER_BASE } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import type { System } from "./page.ts"
 
 export interface StormPlan {
@@ -29,6 +29,20 @@ async function isStuck(system: System, number: number, steps: number): Promise<b
     await sleep(1)
   }
   return false
+}
+/** In one line. Reads without the lock, so a process that just begins or ends may look odd. */
+function stateOf({ kernel, remotes }: System): string {
+  const { words } = kernel
+  const workers = Array.from(remotes.keys(), (number) => {
+    const row = WORKER_BASE + number * W.WORDS
+    return `${number} ${Doing[words[row + W.Doing]!]} with ${words[row + W.Active]} active`
+  })
+  const processes: string[] = []
+  for (let slot = 0; slot < kernel.procHigh; slot++) {
+    const state = kernel.proc(slot, P.State)
+    if (state !== ProcState.Free) processes.push(`${kernel.proc(slot, P.Pid)} ${ProcState[state]} in ${kernel.proc(slot, P.Worker)}`)
+  }
+  return `lock ${kernel.mutex.holder}; Workers ${workers.join(", ")}; processes ${processes.join(", ")}`
 }
 const COPIES = 40
 const HANG_MS = 15_000
@@ -69,7 +83,11 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
     const marked = inside === 0 && Math.random() < mark
     counts.kills++
     counts.marked += Number(marked)
+    // If the page stands still from here on, nobody can ask it any more. The test shows the last of these lines.
+    console.log(`kill ${counts.kills}, Worker ${number}${marked ? " after it was told" : ""}: ${stateOf(system)}`)
+    const began = performance.now()
     note(await system.kill(number, marked))
+    console.log(`kill ${counts.kills} took ${(performance.now() - began).toFixed(1)} ms`)
     for (const wrong of await system.kernel.auditLive()) failures.push(`after kill ${counts.kills}: ${wrong}`)
     // The page may have started one for somebody who needed it.
     if (!system.remotes.has(number)) await system.start(number)

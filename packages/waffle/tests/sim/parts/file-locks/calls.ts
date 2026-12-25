@@ -42,8 +42,6 @@ class InRust implements LockCalls {
     private readonly kind: LockKind,
   ) {
     this.program = new ProgramInRust(kernel, slot)
-    // For whatever the core in Rust leaves to the other one.
-    new Locks(kernel)
   }
   change({ file, mode, from, to }: Request, mayWait: boolean): number {
     const { program, kind } = this

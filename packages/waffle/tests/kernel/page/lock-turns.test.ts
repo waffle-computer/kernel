@@ -3,7 +3,6 @@ import { afterEach, expect, spyOn, test } from "bun:test"
 import {
   type Files,
   Head,
-  type Kernel,
   LOCK_WAITERS,
   OpenFlag,
   PAGE_WAITS,
@@ -11,13 +10,11 @@ import {
   SharedLock,
 } from "../core.ts"
 import { watchesFor } from "../../../kernel/core-install.ts"
-import type { PageFiles } from "../../../kernel/page/page-files.ts"
-import { PageWatches } from "../../../kernel/page/page-watch.ts"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { type Played, Side, STEPS } from "./lock-worker.ts"
-import { pageStore } from "./page-store.ts"
+import { type PageStore, pageStore } from "./page-store.ts"
 
 const HANG_MS = 20_000
 const [PAGE, WRITER, SLEEPER] = [1, 2, 3] as const
@@ -49,6 +46,15 @@ test(
   },
   HANG_MS,
 )
+/** Once the page fails to take its file events, with whichever core. The answer ends that. */
+function failToTake({ tables, inRust }: PageStore): () => void {
+  const fail = (): never => {
+    throw new Error("the tables' own")
+  }
+  const take = inRust ? spyOn(inRust, "take") : spyOn(tables, "takeFor")
+  take.mockImplementationOnce(fail)
+  return () => take.mockRestore()
+}
 const errnoIn = (error: unknown): unknown => (isVfsErrnoError(error) ? error.errno : error)
 const pageWaits = (words: Int32Array): boolean =>
   (Atomics.load(words, Head.TURNS) & PAGE_WAITS) !== 0
@@ -118,25 +124,25 @@ test("a page whose file call throws doesn't wait for the lock any more", async (
   expect(pageWaits(words)).toBe(false)
 })
 type Stop = () => Promise<void>
-test.each<[what: string, listen: (page: Kernel, files: PageFiles) => Promise<Stop>]>([
+test.each<[what: string, listen: (store: PageStore) => Promise<Stop>]>([
   [
     "connections",
-    async (page) => {
+    async ({ page }) => {
       const outside = await Outside.start(page)
       return () => outside.stop()
     },
   ],
   [
     "files that it watches",
-    async (page, files) => {
-      const watches = new PageWatches(page, files, watchesFor(page, files))
+    async ({ watches }) => {
       const leave = await watches.watch("/", { onBatch: () => {} })
       return () => leave().then(() => watches.stop())
     },
   ],
 ])("a page that looks for news of its %s asks for the lock when it is taken", async (_, listen) => {
-  const { page, files, words, worker } = pageStore()
-  const stop = await listen(page, files)
+  const store = pageStore()
+  const { words, worker } = store
+  const stop = await listen(store)
   worker.lock()
   while (!pageWaits(words)) await Bun.sleep(1)
   worker.commit()
@@ -144,12 +150,11 @@ test.each<[what: string, listen: (page: Kernel, files: PageFiles) => Promise<Sto
   await stop()
 })
 test("a page that failed to take its file events asks for the lock again when it is taken the next time", async () => {
-  const { page, files, words, worker, theirs } = pageStore()
+  const store = pageStore()
+  const { words, worker, theirs, watches } = store
   watchesFor(worker, theirs)
   const thrown = Promise.withResolvers<unknown>()
   const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
-  const tables = watchesFor(page, files)
-  const watches = new PageWatches(page, files, tables)
   const heard: (string | null)[] = []
   const onBatch = ({ events }: WatchBatch): void => {
     heard.push(...events.map(({ name }) => name))
@@ -163,12 +168,10 @@ test("a page that failed to take its file events asks for the lock again when it
     expect(heard).not.toContain(name)
   }
   await change("one")
-  const take = spyOn(tables, "takeFor").mockImplementationOnce(() => {
-    throw new Error("the tables' own")
-  })
+  const takeAgain = failToTake(store)
   worker.commit()
   expect(String(await thrown.promise)).toContain("the tables' own")
-  take.mockRestore()
+  takeAgain()
   report.mockRestore()
   await change("two")
   worker.commit()
@@ -177,28 +180,24 @@ test("a page that failed to take its file events asks for the lock again when it
   watches.stop()
 })
 test("file events that can't be taken while the lock is free are reported, and the next look has them", async () => {
-  const { page, files, worker, theirs } = pageStore()
+  const store = pageStore()
+  const { worker, theirs, watches } = store
   watchesFor(worker, theirs)
   const thrown = Promise.withResolvers<unknown>()
   const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
-  const tables = watchesFor(page, files)
-  const watches = new PageWatches(page, files, tables)
   const heard = Promise.withResolvers<WatchBatch>()
   const leave = await watches.watch("/", { onBatch: heard.resolve })
-  const take = spyOn(tables, "takeFor").mockImplementationOnce(() => {
-    throw new Error("the tables' own")
-  })
+  const takeAgain = failToTake(store)
   expect(theirs.open(ROOT_INO, "/one", OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
   expect(String(await thrown.promise)).toContain("the tables' own")
   expect((await heard.promise).events.map(({ name }) => name)).toContain("one")
-  take.mockRestore()
+  takeAgain()
   report.mockRestore()
   await leave()
   watches.stop()
 })
 test("a watch that is still being opened when all are stopped looks out for nothing", async () => {
-  const { page, files, words, worker } = pageStore()
-  const watches = new PageWatches(page, files, watchesFor(page, files))
+  const { words, worker, watches } = pageStore()
   worker.lock()
   const opening = watches.watch("/", { onBatch: () => {} }).catch(errnoIn)
   while (!pageWaits(words)) await Bun.sleep(1)
@@ -207,13 +206,12 @@ test("a watch that is still being opened when all are stopped looks out for noth
   expect(await opening).toBe(Errno.ECANCELED)
 })
 test("a watcher that throws while the lock is free keeps nothing from the others, nor from itself later", async () => {
-  const { page, files, worker, theirs } = pageStore()
+  const { worker, theirs, watches } = pageStore()
   watchesFor(worker, theirs)
   const errors: string[] = []
   const report = spyOn(globalThis, "reportError").mockImplementation((error) => {
     errors.push(String(error))
   })
-  const watches = new PageWatches(page, files, watchesFor(page, files))
   const heard: string[] = []
   const hears = (who: string, throws: boolean) => ({
     onBatch: ({ events }: WatchBatch): void => {

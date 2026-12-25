@@ -39,18 +39,23 @@ export enum N {
   STOPPED = 3,
   /** Nothing is left of the first Worker. The page has undone `a` words of its last call. */
   BURIED = 4,
-  /** The page has told every Worker to stop, and still has the lock. */
+  /** The page has told every Worker to stop, and given the lock back. */
   GIVEN_UP = 5,
 }
 /** What the simulator saw. */
 export enum Saw {
   /**
-   * `actor` has noted `a` changes at once. Only the calls that take the lock by themselves do that. The kernel's general way notes
-   * one change after the other.
+   * `actor` has noted `a` changes at once, before it makes the first of them. Only the calls that take the lock by themselves do
+   * that. The kernel's general way notes one change after the other.
    */
   AT_ONCE = FIRST_OF_PART,
   /** The copy of the process in row `a` names the open file `b` from now on. */
   NAMES = FIRST_OF_PART + 1,
+}
+/** So many words does each of the two calls change when it takes the lock by itself. That tells them apart. */
+export enum ByItself {
+  CLOSE = 2,
+  COPY = 3,
 }
 /** The descriptor that each program copies, and the one that the copy gets. */
 export const [PIPE, COPY] = [0, 5] as const

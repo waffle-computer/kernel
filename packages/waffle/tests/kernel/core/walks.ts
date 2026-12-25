@@ -34,7 +34,7 @@ import {
   toldOf,
   unlink,
 } from "./programs.ts"
-import { Dice } from "./together.ts"
+import { Dice } from "./dice.ts"
 
 const [ROOT, OWNER, STRANGER] = [0, 1, 3] as const
 /** The mode of what the program makes. The others leave the one that everybody has. */

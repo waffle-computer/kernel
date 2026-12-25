@@ -2,31 +2,31 @@
 //! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write is in
 //! `long_writes`, unless there are too few pages for it.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
-use crate::files::find;
+use crate::files::find_node;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::stop_of;
-use crate::names::unwatched;
 use crate::needs::Need;
+use crate::notices::{tell_found, tell_open};
 use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
 };
-use crate::pipes;
 use crate::rights::expect_open;
 use crate::stat::Head64;
+use crate::{events, pipes, proc, sockets, terminals};
 use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
 use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit, edit_hot};
 use ground::host;
-use ground::ids::{FileId, InodeId, PageId};
+use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::processes::Process;
-use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
+use ground::tables::store::{Handle, PAGE_BYTES, Place};
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
 /// that the program has so many in all. They go to `place`, as `pwrite` wants it, or where the position of the open file is when
@@ -34,7 +34,26 @@ use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, Spot(place), bytes, Step(how)).into()
+    let (step, spot) = (Step(how), Spot(place));
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    // Not a `match`: when it has many arms, the compiler takes each for rare, and what a change needs then goes over a stack.
+    let kind = file.row().kind().get();
+    let is_whole = !step.is_later() && bytes <= STAGE_BYTES;
+    if kind == Some(FileKind::Regular) && is_whole {
+        return write_file(&mut outside, me, fd, spot, bytes, step).into();
+    }
+    // Its place counts for nothing: a program can only write the name of a process, and that is always the whole name.
+    if kind == Some(FileKind::Computed) {
+        return proc::write(caller, fd, bytes.min(STAGE_BYTES), step);
+    }
+    let is_terminal = kind == Some(FileKind::Tty) || kind == Some(FileKind::Master);
+    if is_terminal && spot.is_position() {
+        return terminals::write(caller, fd, bytes, step);
+    }
+    write_elsewhere(&mut outside, me, file, fd, spot, bytes, step).into()
 }
 /// Where a write goes. It stays one number until somebody needs to know: with an `Option` from the start, the compiler makes two
 /// copies of all that follows, and what the change under the lock needs goes over a stack.
@@ -56,27 +75,48 @@ impl Spot {
         }
     }
 }
+/// What is no file of the store.
 #[inline(always)]
-fn write_from_stage(
+fn write_elsewhere(
     outside: &mut Outside,
     me: Caller,
+    file: FileId,
     fd: i32,
     spot: Spot,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    let is_whole = !step.is_later() && bytes <= STAGE_BYTES;
-    match row.kind().get() {
-        Some(FileKind::Regular) if is_whole => write_file(outside, me, fd, spot, bytes, step),
-        Some(FileKind::Device) if is_whole => Ok(write_device(row, bytes)?),
-        Some(FileKind::Regular | FileKind::Device) => Err(Refusal::NotHere.into()),
-        _ if spot.is_position() => pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step),
-        Some(FileKind::PipeWrite | FileKind::Terminal) if row.flags().get().may_write() => {
-            Err(Errno::ESPIPE.into())
+    let row = file.row();
+    let kind = row.kind().get();
+    if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
+        let is_whole = !step.is_later() && bytes <= STAGE_BYTES;
+        if kind == Some(FileKind::Device) && is_whole {
+            return Ok(write_device(row, bytes)?);
         }
-        _ => Err(Refusal::NotHere.into()),
+        return Err(Refusal::NotHere.into());
     }
+    if !spot.is_position() {
+        return Err(without_places(row).into());
+    }
+    let staged = bytes.min(STAGE_BYTES);
+    match Behind::of(kind) {
+        Behind::Event => events::write(outside, me.number(), fd, staged, step).unpack(),
+        // This one has to know all that is left: a datagram goes as a whole, and what nobody reads any more is lost at once.
+        Behind::Socket => sockets::write(outside, me.number(), fd, bytes, step).unpack(),
+        Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Process => {
+            Err(Errno::EINVAL.into())
+        }
+        _ => pipes::write(outside, me, fd, staged, step),
+    }
+}
+/// What `pwrite` hears of something that has no positions.
+#[inline(always)]
+fn without_places(row: &File) -> Refusal {
+    if !row.flags().get().may_write() {
+        return Refusal::NotHere;
+    }
+    let is_stored = Behind::of(row.kind().get()).stored_or(Errno::ESPIPE);
+    is_stored.err().unwrap_or(Refusal::NotHere)
 }
 /// Bytes for a device are gone.
 #[inline(always)]
@@ -111,7 +151,7 @@ fn write_file(
 /// A file of the store that a descriptor can write.
 pub struct Target {
     file: &'static File,
-    pub handle: &'static Handle,
+    pub handle: HandleId,
     pub inode: InodeId,
 }
 impl Target {
@@ -125,16 +165,15 @@ impl Target {
 #[inline(always)]
 pub fn target_of(me: Caller, fd: i32, step: Step) -> Result<Target, Refusal> {
     let row = opened(me, fd, step)?.row();
-    // Whoever watches files wants to hear of this.
-    let is_usual = row.kind().is(FileKind::Regular)
-        && row.flags().get().may_write()
-        && head().watched().get() & told::WRITTEN == 0;
+    let is_usual = row.kind().is(FileKind::Regular) && row.flags().get().may_write();
     if !is_usual {
         return Err(Refusal::NotHere);
     }
-    let handle = row.handle().get().ok_or(Refusal::NotHere)?.row();
-    let inode = handle.inode().get().ok_or(Refusal::NotHere)?;
-    if inode.is_computed() || !inode.row().mode().get().is(FileType::File) {
+    let handle = row.handle().get().ok_or(Refusal::NotHere)?;
+    let Some(Node::Stored(inode)) = handle.row().node().get() else {
+        return Err(Refusal::NotHere);
+    };
+    if !inode.row().mode().get().is(FileType::File) {
         return Err(Refusal::NotHere);
     }
     expect_open(me, inode)?;
@@ -149,13 +188,13 @@ pub fn target_of(me: Caller, fd: i32, step: Step) -> Result<Target, Refusal> {
 fn write_from(
     edit: Edit,
     me: Caller,
-    handle: &Handle,
+    opened: HandleId,
     inode: InodeId,
     spot: Spot,
     from: &Bytes,
     ms: f64,
 ) -> Result<u32, Halt> {
-    let row = inode.row();
+    let (row, handle) = (inode.row(), opened.row());
     let volume = row.volume().get();
     if lacks_room(volume) {
         return Err(no_room(edit, volume, 0).into());
@@ -186,6 +225,7 @@ fn write_from(
     let size = if end > size { end } else { size };
     let times = Times::take(edit.quiet(), ms);
     touch_file(edit, inode, size, times, Some(me.process));
+    tell_open(*edit, told::WRITTEN, inode, opened);
     Ok(count)
 }
 /// How many of `bytes` bytes a file has place for from `start` on.
@@ -334,10 +374,19 @@ fn resize_open(
         }
         let file = opened(me, fd, step)?;
         can_resize(file.row())?;
-        let inode = target_of(me, fd, step)?.inode;
-        let left = resize(edit, me.process, inode, size_of_file(size)?, ms)?;
+        let size = size_of_file(size)?;
+        // As on Linux, where it is allowed and changes nothing.
+        if file.row().kind().is(FileKind::Computed) {
+            return Ok(false);
+        }
+        let Target { handle, inode, .. } = target_of(me, fd, step)?;
+        let is_more_left = resize(edit, me.process, inode, size, ms)?;
         keep(*edit, me, file, step);
-        Ok(left)
+        // Once for the whole call.
+        if !is_more_left {
+            tell_open(*edit, told::WRITTEN, inode, handle);
+        }
+        Ok(is_more_left)
     });
     match resized {
         Ok(is_more_left) => Ok(is_more_left as u32),
@@ -349,22 +398,27 @@ fn resize_open(
 #[inline(always)]
 fn cut_on(edit: Edit, me: Caller, file: FileId, size: f64, ms: f64) -> Result<bool, Halt> {
     let handle = file.row().handle().get().ok_or(Refusal::NotHere)?;
-    let inode = handle.row().inode().get().ok_or(Refusal::NotHere)?;
+    let Some(Node::Stored(inode)) = handle.row().node().get() else {
+        return Err(Refusal::NotHere.into());
+    };
     let row = inode.row();
-    if !row.aux().is(0) || row.size().get() <= size {
-        return Ok(false);
+    let has_more = row.aux().is(0) && row.size().get() > size;
+    let is_more_left = has_more && resize(edit, me.process, inode, size, ms)?;
+    if !is_more_left {
+        tell_open(*edit, told::WRITTEN, inode, handle);
     }
-    resize(edit, me.process, inode, size, ms)
+    Ok(is_more_left)
 }
 /// Whether a program may change the size of what it has open.
 #[inline(always)]
 fn can_resize(row: &File) -> Result<(), Refusal> {
     let kind = row.kind();
-    match Behind::of(kind.get()) {
-        Behind::Store if kind.is(FileKind::Regular) && row.flags().get().may_write() => Ok(()),
-        Behind::Store if !kind.is(FileKind::Computed) => Err(Errno::EINVAL.into()),
-        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => Err(Errno::EINVAL.into()),
-        Behind::Store | Behind::Elsewhere => Err(Refusal::NotHere),
+    Behind::of(kind.get()).stored_or(Errno::EINVAL)?;
+    let has_size = kind.is(FileKind::Regular) || kind.is(FileKind::Computed);
+    if has_size && row.flags().get().may_write() {
+        Ok(())
+    } else {
+        Err(Errno::EINVAL.into())
     }
 }
 /// `truncate`. The answer is 1 when it takes several steps. Then it has changed nothing yet, because the path could lead to another
@@ -380,14 +434,26 @@ pub extern "C" fn truncate_at(
     c: v128,
     d: v128,
 ) -> Answer {
+    // Whether there is such a file counts only after this.
+    if size < 0 {
+        return Refusal::from(Errno::EINVAL).into();
+    }
     let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             is_size(size)?;
-            unwatched()?;
             let question = given.by(edit.quiet(), me)?;
-            let inode = find(edit.quiet(), question)?;
+            let inode = match find_node(edit.quiet(), question)? {
+                Node::Stored(inode) => inode,
+                // It leads to a pipe, or to something else without a size.
+                Node::Computed(link) if proc::is_link(link) => return Err(Errno::EINVAL.into()),
+                Node::Computed(file) => {
+                    proc::may_open(edit.quiet(), question.who.uid, file, open_flag::WRITE)?;
+                    size_of_file(size)?;
+                    return Ok(false);
+                }
+            };
             let row = inode.row();
             let mode = row.mode().get();
             if mode.is(FileType::Dir) {
@@ -409,7 +475,9 @@ pub extern "C" fn truncate_at(
                 Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
                 // Nobody changes a file while this has the lock.
                 Halt::Torn => Refusal::NotHere,
-            })
+            })?;
+            tell_found(*edit, told::WRITTEN, inode, question);
+            Ok(false)
         })
     })
 }

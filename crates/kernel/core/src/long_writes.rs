@@ -11,13 +11,14 @@ use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::stop_of;
+use crate::notices::tell_open;
 use crate::pages::{
     Halt, Spared, after_a_save, count_pages, has_own_room, is_memory_spent, kept_pages, lose_place,
     made_run, page_index, page_offset, pages_left,
 };
 use crate::reads::NO_FILE;
 use crate::writes::{Spot, Target, clear_past_end, fitting, target_of};
-use abi::layout::{Errno, FileKind, open_flag, page_state, store};
+use abi::layout::{Errno, FileKind, open_flag, page_state, store, told};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
@@ -25,7 +26,7 @@ use ground::held_pages::{
     HeldPage, Unused, Wanted, first_held, has_held, hold, hold_none, my_first,
 };
 use ground::host;
-use ground::ids::{InodeId, Owner, PageId};
+use ground::ids::{HandleId, InodeId, Owner, PageId};
 use ground::lock::{Ending, Outside};
 use ground::packed::Packed;
 use ground::tables::area::Area;
@@ -61,7 +62,7 @@ fn take(
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
         }
-        let start = start_of(handle, inode, spot);
+        let start = start_of(handle.row(), inode, spot);
         let from = page_offset(start, page_index(start));
         let most = most_pages() * PAGE_BYTES;
         // The next step begins with a page then.
@@ -69,7 +70,7 @@ fn take(
         // Others may move the place before the pages go into the file. Bytes are only moved towards the start, each time by less
         // than a page, so there is one page in front for each time.
         let is_shared = me.has_threads() || !file.row().refs().is(1);
-        let can_move = is_appending(handle) || spot.is_position() && is_shared;
+        let can_move = is_appending(handle.row()) || spot.is_position() && is_shared;
         let spare = if can_move { MOVES } else { 0 };
         let count = (from + bytes).div_ceil(PAGE_BYTES) + spare;
         let wanted = Wanted {
@@ -247,11 +248,11 @@ impl Write {
         self,
         edit: Edit,
         me: Caller,
-        handle: &Handle,
+        opened: HandleId,
         inode: InodeId,
         first: HeldPage,
     ) -> Result<Written, Stopped> {
-        let (row, area) = (inode.row(), me.area());
+        let (row, handle, area) = (inode.row(), opened.row(), me.area());
         let volume = row.volume().get();
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0).into());
@@ -317,6 +318,7 @@ impl Write {
         let size = if end > size { end } else { size };
         let times = Times::take(edit.quiet(), self.ms);
         touch_file(edit, inode, size, times, Some(me.process));
+        tell_open(*edit, told::WRITTEN, inode, opened);
         Ok(Written::All(count))
     }
     /// How many bytes the later steps have, which go to the places behind this one. The position is behind all of them at once, so

@@ -5,7 +5,7 @@ import { fileLocksInRust, partSearchesInRust, pipeInRust } from "./suites.ts"
 /** As for the core in TypeScript. */
 const SEEDS = 500
 const suites = [pipeInRust, fileLocksInRust]
-/** The same faults need the same lists there. */
+/** The first three need the same lists there. The last fault is only planted here. */
 const ONLY_IN_ORDERS = {
   "moved-to-a-block-only-up-to-the-end-of-the-ring": "a-pipe-that-grows-in-rust",
   "wait-remembered-after-it-is-over": "every-turn-of-two-file-locks-in-rust",

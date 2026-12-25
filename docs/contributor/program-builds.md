@@ -70,18 +70,20 @@ node "$waffle/tooling/program/wasi-command.mjs" [--dir GUEST=HOST]... [--cwd GUE
   [--env NAME=VALUE]... -- PROGRAM.wasm [ARG]...
 ```
 
-The runner picks its host from the program's imports:
+The runner picks its host by the program's memory:
 
-- A program that defines its memory runs on a stock Preview 1 host over `node:wasi`. It may take
-  several `--dir` grants, including `/`, plus `--argv0`, `--clock-realtime-ns` and
-  `--require-clock-read`. This host needs Node 26. Bun's `node:wasi` does not return the guest's
-  exit status, so under Bun the runner refuses these programs with `StockHostUnavailableError`
-  and status 126.
-- A program that imports its memory (`wasm32-wasip1-threads`, or a shared-memory `wasm32-wasip1`
+- A program with a memory of its own runs on a stock Preview 1 host over `node:wasi`. It defines that
+  memory, or it is packed and gets one from the runner. It may take several `--dir` grants, including
+  `/`, plus `--argv0`, `--clock-realtime-ns` and `--require-clock-read`. This host needs Node 26.
+  Bun's `node:wasi` does not return the guest's exit status, so under Bun the runner refuses these
+  programs with `StockHostUnavailableError` and status 126.
+- A program that imports a shared memory (`wasm32-wasip1-threads`, or a shared-memory `wasm32-wasip1`
   build) runs on Waffle's kernel through `createRuntime`, with threads. The kernel takes one Linux
   host directory, so pass exactly one `--dir` below `/`, and that directory must contain
   `PROGRAM.wasm`. Its guest path becomes argv[0]. The stock-only options above are refused.
   This path also runs under Bun (`bun wasi-command.mjs …`).
+
+It refuses a program that isn't packed and imports a memory that nobody shares, as the kernel does.
 
 Both hosts share the rest of the contract:
 
@@ -200,6 +202,20 @@ The end of a file shows both numbers, `version` and `tool`:
 ```sh
 tail -c 600 dist/app.wasm | strings
 ```
+
+A packed program doesn't define its memory. It imports it as `env.memory`, with the size and the maximum that the program
+had before, and the kernel makes one for each instance. `runWasiCommand` in the package's `wasi-command.mjs` does the same.
+If a test makes an instance of a packed file itself, it can get the memory from there:
+
+```js
+const memory = memoryForProgram(bytes)
+const instance = new WebAssembly.Instance(module, {
+  ...imports,
+  ...(memory && { env: { memory } }),
+})
+```
+
+The memory is `undefined` for a program that isn't packed and for one with threads.
 
 For a new list, stage the program with `WAFFLE_NAMED_PROGRAMS_DIR` set. Then run this in `packages/waffle`, which starts
 ordinary commands in a shell or in `git` and prints the names as JSON:

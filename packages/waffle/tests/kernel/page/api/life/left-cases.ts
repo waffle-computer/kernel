@@ -13,8 +13,10 @@ import {
   inVolume,
   isInLine,
   isVolumeFree,
+  lateDisk,
   leftBy,
   MARK,
+  printed,
   slowDisk,
   until,
   whenDiskHangs,
@@ -78,6 +80,38 @@ export const leftCases: readonly PageCase[] = [
         undefined,
         eyes,
       )
+    },
+  },
+  {
+    name: "a page that ends just after it has left the line for its volume leaves it free for the next start",
+    right: [true, MARK],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-left-line"
+      const eyes = new Eyes()
+      const disk = new BroadcastChannel(MARK)
+      const says = (): Promise<unknown> =>
+        new Promise((resolve) => disk.addEventListener("message", resolve, { once: true }))
+      await withRuntime(
+        inVolume(volume, { workers: { disk: lateDisk } }),
+        async ({ filesystem }) => {
+          await filesystem.writeFile("/work/file", encoder.encode(MARK))
+          eyes.see(Sight.Hidden)
+          await until(() => isVolumeFree(volume))
+          const opening = says()
+          eyes.see(Sight.Visible)
+          await opening
+          eyes.see(Sight.Hidden)
+          const busy = says()
+          disk.postMessage("hidden")
+          await busy
+        },
+        undefined,
+        eyes,
+      )
+      const isFree = await isVolumeFree(volume)
+      disk.close()
+      return [isFree, await printed(volume, "cat /work/file")]
     },
   },
   {

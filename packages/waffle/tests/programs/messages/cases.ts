@@ -4,7 +4,7 @@ import { lines, type ScriptCase } from "../case.ts"
 const NO_FILES = { new: "files in messages aren't there yet" }
 const NO_DATAGRAMS = { new: "Unix datagrams aren't there yet" }
 const ONE_FAMILY = {
-  new: "both families share their ports, and nobody knows which one a caller used",
+  typescript: "both families share their ports, and nobody knows which one a caller used",
 }
 
 const cases: readonly ScriptCase[] = [
@@ -385,7 +385,7 @@ const cases: readonly ScriptCase[] = [
       "a name that came later: later",
       "a pair: no name, no name",
     ),
-    fails: { new: "the name of a client isn't kept yet" },
+    fails: { typescript: "the name of a client isn't kept yet" },
   },
   {
     name: "whose connection it is",

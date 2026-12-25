@@ -67,8 +67,6 @@ export class Starting {
     const { kernel, page, request, bytes } = this
     if (!kernel.core || bytes <= 0) return undefined
     const [uid, gid, terminal, gateway, ...descriptors] = new Int32Array(request.slice(0, START_BYTES).buffer) as unknown as StartWords
-    // The terminals are here still.
-    if (terminal !== NONE) return undefined
     if (!this.reserve()) return bytes > kernel.at.blocks * BLOCK_BYTES ? -Errno.NOMEM : -Errno.AGAIN
     const pid = kernel.core?.startFor(page, this.block, bytes, { uid, gid, terminal, gateway, descriptors, isFirst: this.startFirst !== undefined })
     if (pid === undefined || pid < 0) {
@@ -126,6 +124,9 @@ export function startLocked(kernel: Kernel, page: number, request: Uint8Array): 
   const app = freeApp(kernel)
   const slot = kernel.freeSlot(true)
   if (app === NONE || slot === NONE || kernel.isAtLimit) return -Errno.AGAIN
+  const terminal = head[Start.Terminal]!
+  const refused = terminal === NONE ? 0 : (kernel.refusesTerminal?.(terminal) ?? -Errno.NOTTY)
+  if (refused !== 0) return refused
   const block = kernel.allocate(count, slot + 1, true)
   if (block === NONE) return -Errno.AGAIN
   kernel.data(block, bytes).set(request.subarray(START_BYTES))
@@ -133,12 +134,7 @@ export function startLocked(kernel: Kernel, page: number, request: Uint8Array): 
   const pid = kernel.claim(slot, page, 0, ProcState.Running)
   furnish(kernel, page, slot, head)
   open(kernel, app, page, slot, pid)
-  const terminal = head[Start.Terminal]!
-  const refused = terminal === NONE ? 0 : (kernel.giveTerminal?.(slot, terminal) ?? -Errno.NOTTY)
-  if (refused !== 0) {
-    kernel.undoAll()
-    return refused
-  }
+  if (terminal !== NONE) kernel.giveTerminal?.(slot, terminal)
   kernel.commands.born(NONE, slot)
   kernel.setJob(slot, { kind: Job.Begin, module: NONE, block, value: 0, bytes, arena: 0, from: 0 })
   kernel.place(slot)

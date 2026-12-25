@@ -37,7 +37,7 @@ import {
   truncate,
   unlink,
 } from "./programs.ts"
-import { Dice } from "./together.ts"
+import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
 
 const [TAKER, LATE] = [OTHER + 1, OTHER + 2]

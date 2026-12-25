@@ -1,7 +1,7 @@
 /** The page's files in a real browser: with real programs beside them, on a real disk, and what is left at the end. */
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { VfsErrnoError } from "../../../../../vfs/errno.ts"
-import { type PageCase, Place, sleep } from "../case.ts"
+import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { count, type Counting } from "./leftovers.ts"
 
 const KIB = 1024
@@ -52,6 +52,16 @@ export async function settled(counting: Counting): Promise<Counting["left"]> {
 }
 
 export const filesCases: readonly PageCase[] = [
+  {
+    name: "a command finds a script that the page began to write just before, as its first call",
+    right: ["here\n", 0],
+    async got({ runtime }) {
+      const writing = runtime.filesystem.writeFile("/tmp/first", "echo here\n")
+      const { stdout, exit } = await runtime.run(DASH, ["/tmp/first"], { env: ENV })
+      await writing
+      return [textOf(stdout.bytes), exit?.status]
+    },
+  },
   {
     name: "without storage a sync is over at once, also when a Worker keeps large files",
     right: [["volatile"], ["volatile"], "ready"],
@@ -155,6 +165,7 @@ export const filesCases: readonly PageCase[] = [
   {
     name: "a file that does not fit leaves the old one as it was",
     right: [28, true, "none"],
+    isLarge: true,
     async got({ runtime: { filesystem } }) {
       const old = random(300 * KIB)
       await filesystem.writeFile("/work/file", old)

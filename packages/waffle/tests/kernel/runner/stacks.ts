@@ -1,12 +1,16 @@
 /** Where the threads of a process are in their code, as a debugger says it. */
-import { readFile } from "node:fs/promises"
-import { basename } from "node:path"
+import { mkdtemp, open, readFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
 
 /** It first reads the browser's libraries. */
-const LIMIT_MS = 30_000
+const LIMIT_S = 30
+/** Whoever doesn't end when asked to is ended after that. */
+const GRACE_S = 2
 /** The first thread of a browser's process runs its page, or its network. */
 const FRAMES_OF_FIRST = 40
-const FRAMES_OF_OTHERS = 8
+/** The first eight or so are only about waiting itself, and the next ones say for what. */
+const FRAMES_OF_OTHERS = 16
 
 /** What a debugger is asked for. The process goes on running afterwards. */
 const GDB = [
@@ -34,6 +38,12 @@ const DEBUGGERS: Readonly<Record<string, readonly string[]>> = {
 /** Linux mostly lets only root look into a process that one has not started oneself. In CI everybody may be root. */
 const AS_ROOT = process.env.CI ? ["sudo", "-n"] : []
 const REFUSED = /attach|permitted/i
+/**
+ * Ends a debugger that hangs, and so the process goes on that it had stopped. It has the debugger's rights, so it can also end one that
+ * is root and doesn't want to, and it does so when whoever asked is gone. Macs don't have it.
+ */
+const limitTo = (limitS: number): string[] =>
+  Bun.which("timeout") ? ["timeout", `--kill-after=${GRACE_S}`, String(limitS)] : []
 
 /** Of both debuggers. */
 const THREAD = /^\W*thread #?(\d+).*?(?:"([^"]*)"|name = '([^']*)')/i
@@ -109,17 +119,41 @@ export async function placesOf(pid: number, answer: Promise<string>): Promise<st
   return shorten(said, mappedIn(await mapOf(pid)))
 }
 
-/** Never throws: whoever asks has something else to say, too. */
-export async function stacksOf(pid: number): Promise<string> {
+/** What asks a debugger where the threads of `pid` are, if there is one here. */
+export function debuggerFor(pid: number): readonly string[] | undefined {
   const chosen = Object.entries(DEBUGGERS).find(([name]) => Bun.which(name))
-  if (!chosen) return `no stacks of ${pid}: there is no debugger here`
-  const command = AS_ROOT.concat(chosen[0], "-p", String(pid), chosen[1])
-  const child = Bun.spawn(command, { stdin: "ignore", stderr: "pipe", timeout: LIMIT_MS })
-  const said = new Response(child.stdout).text()
-  const wrong = new Response(child.stderr).text()
+  return chosen && [chosen[0], "-p", String(pid)].concat(chosen[1])
+}
+/** What a command has said when it ends. What it leaves behind may hold its output open for longer, and is not waited for. */
+async function saidBy(command: string[], limitS: number): Promise<string> {
+  const folder = await mkdtemp(join(tmpdir(), "debugger-"))
+  const path = join(folder, "said")
+  const output = await open(path, "w")
+  try {
+    const { fd } = output
+    const timeout = (limitS + 2 * GRACE_S) * 1000
+    const all = { stdin: "ignore", stdout: fd, stderr: fd, timeout, killSignal: "SIGKILL" } as const
+    await Bun.spawn(command, all).exited
+    return await readFile(path, "utf8")
+  } finally {
+    await output.close()
+    await rm(folder, { recursive: true })
+  }
+}
+/** Never waits for long: whoever asks has something else to say, too. */
+export async function stacksOf(
+  pid: number,
+  command = debuggerFor(pid),
+  limitS = LIMIT_S,
+): Promise<string> {
+  // It would be stopped while it waits for the debugger, and that for good if the debugger hangs.
+  if (pid === process.pid) return `no stacks of ${pid}: it is the one that asks`
+  if (!command) return `no stacks of ${pid}: there is no debugger here`
+  const began = performance.now()
+  const said = saidBy(AS_ROOT.concat(limitTo(limitS), command), limitS)
   const stacks = await placesOf(pid, said)
   if (stacks.length > 0) return [`stacks of ${pid}`].concat(stacks).join("\n")
-  const lines = ((await said) + (await wrong)).split("\n")
-  const why = lines.find((line) => REFUSED.test(line))
-  return `no stacks of ${pid}: ${why ?? `${chosen[0]} says nothing`}`
+  const why = (await said).split("\n").find((line) => REFUSED.test(line))
+  const isLate = performance.now() - began >= limitS * 1000
+  return `no stacks of ${pid}: ${why ?? `${command[0]} says nothing${isLate ? ` in ${limitS} s` : ""}`}`
 }

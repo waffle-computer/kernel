@@ -16,7 +16,7 @@ use crate::rights::{expect, is_only_roots, is_planted, is_roots};
 use crate::stat::{Head64, Question};
 use abi::layout::{ActsAs, Errno, FileType, path_how, store};
 use abi::{Refusal, Small};
-use ground::ids::InodeId;
+use ground::ids::{InodeId, Node};
 use ground::packed::Packed;
 use ground::tables::area::{Area, Asked, Side};
 use ground::tables::store::head;
@@ -54,8 +54,7 @@ impl Rule for Rooted {
     }
     #[inline(always)]
     fn enter(self, child: InodeId) -> Result<(), Errno> {
-        let is_outside =
-            child.is_computed() || !child.row().volume().is(self.top.row().volume().get());
+        let is_outside = !child.row().volume().is(self.top.row().volume().get());
         if is_outside && self.how.has(path_how::ONE_VOLUME) {
             Err(Errno::EXDEV)
         } else {
@@ -66,10 +65,6 @@ impl Rule for Rooted {
     fn behind(self, who: Who, from: InodeId, link: InodeId) -> Result<Who, Errno> {
         if self.how.has(path_how::LINKS_NONE) {
             return Err(Errno::ELOOP);
-        }
-        // What the kernel makes up in `/proc` leads to where a process is, whatever the text says.
-        if link.is_computed() {
-            return Err(Errno::EACCES);
         }
         if is_roots(link) && self.is_only_roots_down_to(from) {
             Ok(who)
@@ -133,16 +128,16 @@ pub fn rooted(
         area.aside().take(path.part(0, bytes));
     }
     Ok(Question {
-        area,
         who: if by_programs {
             Who::PROGRAMS
         } else {
             Who::ROOT
         },
-        start: asked.led().get().ok_or(Refusal::NotHere)?,
+        start: Node::Stored(asked.led().get().ok_or(Refusal::NotHere)?),
         bytes,
         follow: false,
         path: Head64::at(path).cut(bytes),
+        ..question
     })
 }
 #[inline(never)]
@@ -177,10 +172,9 @@ impl Path {
     fn end(self, own: u32) -> Result<End, Refusal> {
         let Path { area, asked } = self;
         let how = How(asked.how().get());
-        let top = asked.from().get().ok_or(Refusal::NotHere)?;
-        if top.is_computed() {
+        let Some(Node::Stored(top)) = asked.from().get() else {
             return Err(Refusal::NotHere);
-        }
+        };
         if how.has(path_how::KEEPS_NAME) && !head().moved().is(asked.moved().get()) {
             return Err(Errno::EAGAIN.into());
         }
@@ -198,15 +192,18 @@ impl Path {
             let mut parent = start;
             if from > 1 {
                 let mut walk = Walk::new(area, who, rule);
-                let led = walk.follow(start, from - 1, true);
+                let led = walk.follow_stored(Node::Stored(start), from - 1, true);
                 parent = led.map_err(|miss| match miss {
                     Miss::Refused(refusal) => refusal,
-                    // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.
-                    Miss::Torn => Refusal::NotHere,
+                    // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds. And no page works
+                    // in `/proc` this way.
+                    Miss::Torn | Miss::UnderLock => Refusal::NotHere,
                 })?;
                 who = walk.who;
             }
-            let directory = searched(parent, who)?;
+            let Node::Stored(directory) = searched(parent, who)? else {
+                return Err(Refusal::NotHere);
+            };
             let name = path.part(from, end - from);
             let itself = |directory| End {
                 directory,

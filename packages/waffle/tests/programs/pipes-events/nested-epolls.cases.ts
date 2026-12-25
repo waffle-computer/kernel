@@ -30,5 +30,17 @@ const cases: readonly Case[] = [
       "the first again: exited with 0, and only that: 1 1",
     ),
   },
+  {
+    name: "an epoll that very many others watch",
+    script: "nested-epolls too-many",
+    out: lines(
+      "in the end: EINVAL, but not for a few: 1",
+      "in another epoll: EINVAL",
+      "one is changed: taken",
+      "they tell: 16, then 0",
+      "one goes: taken, and another one comes: taken",
+    ),
+    fails: { typescript: "only the core in Rust has such a limit" },
+  },
 ]
 export default cases

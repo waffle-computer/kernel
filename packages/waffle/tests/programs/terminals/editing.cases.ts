@@ -172,7 +172,6 @@ const cases: readonly Case[] = [
       'with ECHOKE: "Z\\n"; echo "ab^A\\x08 \\x08\\x08 \\x08\\x08 \\x08\\x08 \\x08Z\\r\\n"',
       "status 0",
     ),
-    fails: { new: "ECHOKE does nothing, so a killed line stays on the screen" },
   },
   {
     name: "the redraw key shows the line again",
@@ -275,7 +274,6 @@ const cases: readonly Case[] = [
       'with a return as interrupt: "Z\\n"; echo "^MZ\\r\\n"; SIGINT 1',
       "status 0",
     ),
-    fails: { new: "signal keys are looked for after a return has become a new line" },
   },
   {
     name: "a quote ends when the terminal has no lines any more",

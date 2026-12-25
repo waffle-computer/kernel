@@ -3,7 +3,7 @@ import { IS_RETIRED, NONE } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { PartRules } from "../rules.ts"
-import { COPY, type FastPlan, N, pageOf, PIPE, rowOfWorker, Saw, VICTIM } from "./plan.ts"
+import { ByItself, COPY, type FastPlan, N, pageOf, PIPE, rowOfWorker, Saw, VICTIM } from "./plan.ts"
 
 export const FastProperty = {
   /** Every call does what it says, unless the page has ended the one that makes it. */
@@ -17,8 +17,8 @@ export const FastProperty = {
 export const HEARD = "fast.heard"
 /** The page undid a call that was half done. Only a list of orders has to come to it. */
 export const UNDONE = "fast.undone"
-/** A call took the lock by itself. Without that, all of them went the kernel's general way, and nothing here was tested. */
-export const BY_ITSELF = "fast.by-itself"
+/** Each of the two calls took the lock by itself. One that always goes the kernel's general way is not tested here. */
+export const BY_ITSELF = { COPY: "fast.copy-by-itself", CLOSE: "fast.close-by-itself" } as const
 
 export interface Process {
   readonly isRunning: boolean
@@ -56,7 +56,8 @@ class Story {
     if (kind === N.GIVEN_UP) this.isGivenUp = true
     if (kind === N.BURIED) this.parts.buried(VICTIM)
     if (kind === N.BURIED && a > 0) this.rules.sometimes(UNDONE)
-    if (kind === Saw.AT_ONCE) this.rules.sometimes(BY_ITSELF)
+    if (kind === Saw.AT_ONCE && a === ByItself.COPY) this.rules.sometimes(BY_ITSELF.COPY)
+    if (kind === Saw.AT_ONCE && a === ByItself.CLOSE) this.rules.sometimes(BY_ITSELF.CLOSE)
     if (kind === Saw.NAMES) this.copies.set(a, b)
     if (kind === N.COPIED || kind === N.CLOSED) this.answers(note)
     if (kind === N.STOPPED) this.stops(note)

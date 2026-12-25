@@ -1,7 +1,7 @@
 //! `exec`: a process goes on with another program. JavaScript finds the file and compiles it. With one thread the process begins
 //! the program at once, and with more once all of them have left the one before.
 use crate::calls::{Caller, begin};
-use crate::ends::{can_anybody_end, can_drop, dismiss, drop_from, end_process, put_descriptor};
+use crate::ends::{can_drop, dismiss, drop_from, end_process, put_descriptor};
 use crate::jobs::{Request, can_leave_file, place, place_in, set_job};
 use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
@@ -34,8 +34,7 @@ fn can_begin(quiet: Quiet, process: &Process) -> bool {
     let mut closing = (0..process.fd_high().get())
         .filter_map(|fd| process.fds().at(fd).get())
         .filter(|descriptor| descriptor.closes_with_exec());
-    can_anybody_end()
-        && can_drop(quiet, process.closing().get())
+    can_drop(quiet, process.closing().get())
         && closing.all(|descriptor| can_drop(quiet, Some(descriptor.file())))
 }
 /// Each step leaves whole tables and is over with its savepoint, so that the list of what to undo stays short.
@@ -131,7 +130,7 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     if row.after().is(Job::None) {
         return end_process(me, home, row.exit().get().unwrap_or(Status::NONE));
     }
-    free_memory(me, row);
+    free_memory(me, home);
     count_as_first(me, row);
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);

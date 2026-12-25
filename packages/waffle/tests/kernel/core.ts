@@ -1,5 +1,7 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
+export { RustCore } from "../../kernel/core/core.ts"
+export { PageInRust } from "../../kernel/core/page-in-rust.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { ringAlarm } from "../../kernel/core-ts/combined/kernel/alarms.ts"
 export { LibcOpen } from "../../kernel/core-ts/combined/calls.ts"
@@ -87,6 +89,7 @@ export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
 export { Epolls } from "../../kernel/core-ts/terminals/kernel/epoll.ts"
+export { Flow, L as LineWord, RINGS } from "../../kernel/core-ts/terminals/kernel/line.ts"
 export {
   LockKind,
   LockMode,
@@ -94,8 +97,24 @@ export {
   Locks,
   NO_END,
 } from "../../kernel/core-ts/terminals/kernel/locks.ts"
-export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
+export { type Address, SocketState } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
-export { Terminals, Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
-export { Ioctl } from "../../kernel/core-ts/terminals/kernel/termios.ts"
+export {
+  PTY_MAJOR,
+  Terminals,
+  Y as TerminalRow,
+} from "../../kernel/core-ts/terminals/kernel/tty.ts"
+export {
+  Cc,
+  CC_BYTE,
+  FlowCall,
+  Flush,
+  Iflag,
+  Ioctl,
+  Lflag,
+  Oflag,
+  PtyFlag,
+  TermiosWord,
+} from "../../kernel/core-ts/terminals/kernel/termios.ts"
+export { MAX_SOCKETS, SOCKET_BASE } from "../../kernel/core-ts/terminals/kernel/rows.ts"

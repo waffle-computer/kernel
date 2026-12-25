@@ -1,10 +1,9 @@
 //! What an `open` still has to do when it has opened something: on a FIFO it waits until somebody has opened the other end, and
 //! `O_TRUNC` takes a long file away in several steps.
-use crate::or_negative;
-use crate::positions;
 use crate::turns::caller;
 use crate::waits::{Handled, Tries};
-use abi::layout::step;
+use crate::{again, or_negative, positions};
+use abi::layout::{Errno, step};
 use abi::{Answer, Failure, Opened, RefusalOf};
 
 mod kernel {
@@ -22,6 +21,8 @@ mod kernel {
 pub fn whole(opened: u32) -> Option<Result<u32, Failure>> {
     let closes_with_exec = match Opened::from_small(opened) {
         Opened::At(fd) => return Some(Ok(fd)),
+        // Opened twice, others would see an end of the FIFO that is there and goes away again, and the program one descriptor more.
+        _ if again::hands_on(opened) => return Some(Err(Errno::EINTR.into())),
         Opened::TooLong(fd) => {
             positions::empty(fd as i32);
             return Some(Ok(fd));
@@ -31,7 +32,9 @@ pub fn whole(opened: u32) -> Option<Result<u32, Failure>> {
     match finish(closes_with_exec as u32).result() {
         Ok(fd) => Some(Ok(fd)),
         Err(RefusalOf::Errno(failure)) => Some(Err(failure)),
-        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::Needs) => None,
+        Err(RefusalOf::NotHere) => None,
+        // `finish` waits for all of these itself.
+        Err(RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => None,
     }
 }
 /// The thread keeps the open file, so it lets go of that when this ends without a descriptor. `NotHere` when a handler already has.

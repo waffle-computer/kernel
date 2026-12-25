@@ -1,17 +1,15 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { testCap } from "../subprocess-caps.ts"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { writeResult } from "../../testing/page-runner/result-file.js"
 import { swiftShaderArgs } from "../gpu-browser-qualification.js"
-import { expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
+import { expect, jest, spyOn, test } from "bun:test"
 import type { BrowserContext } from "playwright"
 import { BrowserRunnerLifecycle, engines } from "../../testing/browser-runner-lifecycle.js"
 import { PlaywrightDriver } from "../../testing/page-runner/playwright-driver.js"
 import { LocalBrowserDriver } from "../../testing/page-runner/local-browser-driver.js"
 import { fakePlaywrightPage } from "./fake-playwright-page.js"
-import { SUBPROCESS_TEST_MS } from "../subprocess-caps.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 test("browser temporary roots are siblings of host scratch under a CI supervisor", async () => {
   const root = "/home/runner/work/_temp/wb-123456"
@@ -49,7 +47,7 @@ test("a started driver's browser has read its cookies, which its first request w
   const driver = new PlaywrightDriver("chromium", `${root}/host`)
   try {
     let started = false
-    const starting = driver.start(AbortSignal.timeout(SUBPROCESS_TEST_MS)).then(() => {
+    const starting = driver.start(AbortSignal.timeout(testCap())).then(() => {
       started = true
     })
     await Promise.race([asked.promise, starting])
@@ -347,7 +345,6 @@ setInterval(() => {}, 1000);
       await rm(root, { recursive: true, force: true })
     }
   },
-  30_000,
 )
 
 for (const outcome of ["fulfill", "reject"] as const) {

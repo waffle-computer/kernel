@@ -86,7 +86,7 @@ export enum N {
   DISK_LOST = 7,
   /** The page is about to give up the system. */
   GIVES_UP = 8,
-  /** It has told every Worker to stop, and still has the lock. */
+  /** It has told every Worker to stop, and given the lock back. */
   GIVEN_UP = 9,
   /** The page has asked the browser to end actor `a`. */
   TERMINATED = 10,

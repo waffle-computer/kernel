@@ -29,7 +29,7 @@ bun run size
 ```
 
 - `bun run quality` runs lint, format check, three TypeScript configurations, the landing site's type check, unused-code detection, duplicate detection and the probes that prove each gate fails when it should. [Quality gates](quality.md) lists what each one covers.
-- `bun run test` runs the unit tests and gives each test 30 s, unless it sets its own limit, before it counts as hung. CI uses the same limit. To run one file, pass its path: `bun test packages/waffle/tests/runtime-size.test.ts`.
+- `bun run test` runs the unit tests and gives each test 30 s, unless it sets its own limit, before it counts as hung. CI uses the same limit. To run one file, pass its path: `bun test packages/waffle/tests/runtime-size.test.ts`. The limit is the same then, because both `bunfig.toml` load `packages/waffle/scripts/hang-cap.ts`.
 - `bun run size` measures what a page loads of the runtime. Bun builds minified browser ESM, and JavaScript is measured with gzip level 9.
 - `bun run size:gpu` measures the gzip sizes of the display owner, split display service (static dependency closure without lazy WebGPU replay), GPU guest, and full display/GPU service bundles. CI combines the four measurements in the core job summary and compares each result with the pull request merge base.
 - `bun run --cwd packages/waffle format` rewrites files that `bun run format:check` rejects. The formatter covers every page in `docs/`, so run it after editing Markdown.
@@ -122,8 +122,8 @@ those, `orders.ts` beside each suite writes the orders down. In `lock/turns/` so
 the middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more
 after it was told to stop, while another one waits. That list is short, and `test:sim` goes through it to the
 end. In two more lists that Worker still tidies up or frees files, and the page or another Worker goes on in
-the middle of that. All lists but the short one take minutes. `test:sim` uses two of them to find a planted
-fault, and `sim:long` goes through all of them to the end.
+the middle of that. All lists but the short one take minutes. `test:sim` uses three of them to find planted
+faults, and `sim:long` goes through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
@@ -193,8 +193,10 @@ unnoticed. These are known, and there may be more:
 The suites of the lock, of pipes and of file locks are there once more, with the same plans and the same rules:
 `lock-lives-in-rust`, `lock-turns-in-rust`, `pipe-in-rust` and `file-locks-in-rust`. There the Workers make
 their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it
-does not have the lock itself. The lists of orders are there too, with `-in-rust` behind their names. All of
-them need the compiler from `rust-toolchain.toml`, so they run by name only:
+does not have the lock itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
+that take it again and again step aside after each change, and that is TypeScript, as is all that the page
+does there. The lists of orders are there too, with `-in-rust` behind their names. All of them need the
+compiler from `rust-toolchain.toml`, so they run by name only:
 
 ```sh
 bun run sim --suite lock-lives-in-rust --seed 0x40
@@ -209,18 +211,32 @@ and makes the copy in two halves, so that others may find it half done. The plan
 `tests/sim/rust/`, in `planted.ts` and the files that it imports. One build has all of them, and is told with
 its start which one counts.
 
+In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because
+both keep the same rules. Here that fails the run, whichever call it is, so these suites can't pass by
+looking at the other core. `tests/sim/rust/core.ts` lists the calls for which the same number means something
+else.
+
 A run that finds nothing says less there than the words "the core passes" would:
 
 - A copy or a fill has one place where others come in between, however long it is.
-- In the suites of the lock the only change of a Worker is one of two words, made by a function that is there
-  for tests. Besides that the page tells Workers to stop, clears away what they leave, and gives up the system.
+- In the suites of the lock the only change of a Worker is one of two words, and in `lock-lives-in-rust` the
+  same change before it, which is refused. Functions that are there for tests make them. Besides that the page
+  tells Workers to stop, clears away what they leave, and gives up the system. How the undo log keeps readers
+  of files out isn't tested.
+- A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
 - Of all that programs can ask for, the other two suites have only `read` and `write` at a pipe, file locks,
   `close` and the end of a process. They also take blocks and give them back, and the page clears away one
   program. The rest of the kernel has no suite on this core. `epoll` can't have one yet, because it is still
   TypeScript.
+- At a pipe nobody stops reading while somebody still writes, no program ends in the middle of a call, and all
+  calls may wait. All file locks of a run are of one kind, and three programs hardly ever wait for each other
+  in a circle. Each program has one thread.
+- The page can copy a long piece of a pipe from the ring itself, without the lock, and asks afterwards whether
+  it was still there. No suite has a page that reads.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
-  does for a pipe and a file lock what that part does: it moves the bytes, waits, and makes a call again. A
-  fault in the real part would not show.
+  does for a pipe and a file lock what that part does: it moves the bytes, waits, and makes a call again. It
+  has no signals and no time limits, moves all bytes from one place, and gives the range of a lock from the
+  start of the file. A fault in the real part would not show.
 - Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
   makes with the lock in hand, waiting for the lock, and writers that step aside.
 

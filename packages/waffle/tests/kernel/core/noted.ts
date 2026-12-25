@@ -108,6 +108,8 @@ export function noted(): PartResult {
     }
     kernel.words[G.Notes] = 1
     call(h)
+    // Rust looks after most notes itself. It takes the lock for that, so it must have been free.
+    if (served.length === 0 && kernel.words[G.Notes] === 0) continue
     if (served.join() !== "free")
       bad.push(
         `${name}: the note was served ${served.length} times, and the lock was ${served.join() || "-"}`,

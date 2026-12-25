@@ -1,6 +1,7 @@
 import { type Directory, type DiskFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
 import { DiskWitness } from "./checks.ts"
 import { AfterFailure, type Medium, type Pick, SECTOR, type Survivors } from "./medium.ts"
+import type { TurnNote } from "./trace.ts"
 import { ROOT_BYTES } from "./whole-roots.ts"
 
 /** What the storage code asks of its file. */
@@ -222,6 +223,9 @@ function touches({ at, length }: Range, block: number): boolean {
 
 const simulated = (name: string): DOMException => new DOMException("simulated", name)
 
+const pointsOf = ({ stop, hideAt, faults }: DevicePlan): Set<IoPoint | null> =>
+  new Set([stop, hideAt].filter((point) => point !== null).concat(faults.map(({ point }) => point)))
+
 /** The site's storage with the volume's file in it, as one life of the disk Worker finds it. */
 export class Device {
   /** Nothing that happens now has an effect. */
@@ -243,6 +247,8 @@ export class Device {
   /** The last record that this tab wanted in each of the two places, and where only a part of one has arrived. */
   private readonly wantedRoots = new Map<number, string>()
   private readonly tornRoots = new Set<number>()
+  /** Where something is planned for this turn that has not happened. */
+  private missing: Set<IoPoint | null>
   private counts = new Map<IoCall, number>()
   /** The same since the first write for a commit. */
   private inCommits = new Map<IoCall, number>()
@@ -271,11 +277,14 @@ export class Device {
     private plan: DevicePlan,
     private readonly report: DeviceReport,
     private readonly pick: Pick,
-  ) {}
+  ) {
+    this.missing = pointsOf(plan)
+  }
 
   /** The tab comes back, and has to open its file first. */
   begin(plan: DevicePlan): void {
     this.plan = plan
+    this.missing = pointsOf(plan)
     this.hasReturned = true
     this.isMounting = true
     this.steps = 0
@@ -296,6 +305,11 @@ export class Device {
     this.total = 0
     this.flushes = 0
     this.sinceFlush = 0
+  }
+  /** What a test wants to know when the turn is over. */
+  get turnNote(): Omit<TurnNote, "pauses"> {
+    const { steps, roots, missing } = this
+    return { steps, writes: this.counts.get(IoCall.WRITE) ?? 0, roots, missed: missing.size }
   }
   slept(): void {
     this.openedAwake = 0
@@ -505,15 +519,21 @@ export class Device {
     const moment = this.count(call, isRoot(range) && call === IoCall.WRITE)
     const { stop, hideAt, faults } = this.plan
     if (isAt(stop, moment)) {
+      this.missing.delete(stop)
       stopping()
       this.report.note(`stopped at ${call} ${moment.nth}`)
       if (this.isMounting) this.report.sometimes(DiskWitness.STOPPED_MOUNTING)
       this.isOver = true
       throw new Stopped()
     }
-    if (isAt(hideAt, moment)) this.report.hidden()
+    if (isAt(hideAt, moment)) {
+      this.missing.delete(hideAt)
+      this.report.hidden()
+    }
     for (const fault of faults) {
-      if (!this.hitAt.has(fault) && isAt(fault.point, moment)) this.hitAt.set(fault, moment)
+      if (this.hitAt.has(fault) || !isAt(fault.point, moment)) continue
+      this.missing.delete(fault.point)
+      this.hitAt.set(fault, moment)
     }
     this.fault = faults.find(
       (fault) => this.lasts(fault, moment) && (fault.block === null || touches(range, fault.block)),
