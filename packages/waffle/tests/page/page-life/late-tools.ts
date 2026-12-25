@@ -2,7 +2,7 @@
 import { Signal } from "../../../proc/types.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { type ErrnoCode, VfsErrnoError } from "../../../vfs/errno.ts"
-import { ENV, sleep, textOf } from "../../kernel/page/api/case.ts"
+import { ENV, type PageCase, sleep, textOf } from "../../kernel/page/api/case.ts"
 
 export const LATE = "/late"
 export const TOOL = `${LATE}/tool`
@@ -15,6 +15,11 @@ const LOOK_MS = 5
 /** Time for something that should not happen, such as another download or the end of this one. */
 export const SETTLE_MS = 300
 const LIMIT_MS = 15_000
+
+export interface LateCase extends PageCase {
+  /** What is wrong in the kernel, for a case that it fails. */
+  readonly known?: string
+}
 
 export async function until(what: string | (() => string), isTrue: () => boolean): Promise<void> {
   const end = performance.now() + LIMIT_MS
