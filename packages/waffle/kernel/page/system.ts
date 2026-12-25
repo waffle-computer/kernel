@@ -886,6 +886,8 @@ export class System {
       this.isCutShort = !isWhole
       this.endWorkers()
     }
+    // Files that are only in memory end here, so there was nothing to save.
+    if (!this.options.volume) return true
     return isWhole && (await this.closeVolume())
   }
   private endWorkers(): void {
@@ -900,8 +902,7 @@ export class System {
   /** The disk Worker saves, closes the file and gives its lock back, or whoever owns it had it do so before. */
   private async closeVolume(): Promise<boolean> {
     const { files, own } = this
-    const { volume, saveLimitMs = SAVE_LIMIT_MS } = this.options
-    if (!volume) return true
+    const { saveLimitMs = SAVE_LIMIT_MS } = this.options
     if (!own) return isAllSaved(files)
     await this.finishReaping()
     return own.close(files, saveLimitMs)
