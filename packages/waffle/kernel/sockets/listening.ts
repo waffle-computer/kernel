@@ -26,11 +26,12 @@ function listeningAt(sockets: Sockets, socket: number): Listening | undefined {
   const isListening = (): boolean =>
     (sockets.get(socket, Socket.State) as SocketState) === SocketState.LISTENING
   if (!isListening()) return undefined
+  // First, so that all that is read between the two looks at it belongs to this one.
+  const number = sockets.get(socket, Socket.Inode)
   const domain: Domain = sockets.get(socket, Socket.Domain)
   const port = sockets.get(socket, Socket.Port)
   // One of the family Unix has a file and no port, and neither has one for connections to other computers.
   if (domain === Domain.UNIX || port === 0) return undefined
-  const number = sockets.get(socket, Socket.Inode)
   const family = domain === Domain.INET6 ? IpFamily.V6 : IpFamily.V4
   const isAny = (sockets.get(socket, Socket.Options) & Option.ANY) !== 0
   // Its row can have gone to another socket meanwhile.

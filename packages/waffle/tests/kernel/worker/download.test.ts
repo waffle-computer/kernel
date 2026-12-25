@@ -29,10 +29,7 @@ const SEVEN = build({
   imports: [EXIT],
   functions: [{ code: constant(7).concat(call(0)), export: "_start" }],
 })
-const noForks = (): never => {
-  throw new Error("this program does not fork")
-}
-const { bytes } = await packed("seven", SEVEN, { all: noForks, parts: noForks })
+const { bytes } = await packed("seven", SEVEN)
 const PROGRAMS: readonly PackedProgram[] = [
   { id: "seven", path: "/usr/bin/seven", aliases: [], size: bytes.length, source: buildOf(bytes) },
 ]

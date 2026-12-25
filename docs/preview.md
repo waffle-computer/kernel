@@ -100,7 +100,7 @@ lookup without a global registry.
 the job it belongs to. The kernel derives it from who holds the listening
 socket, as `ss -p` does on Linux. A server that forks for each connection stays
 the owner. When it ends and children keep the socket, the oldest of them is the
-owner. A listener that the page itself opened has the owner `manual`.
+owner. The snapshot lists only servers of programs, and not the page's own name server.
 
 A route leads to one listener and never to a port of the computer. When that
 listener closes, or another one gets the connections for its port,
