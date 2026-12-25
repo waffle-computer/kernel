@@ -1,13 +1,14 @@
 //! What the links of `/proc` say, and the path of any file there.
 use super::names::{above, may_look, name_of, node_of, open_as};
 use super::{About, Subject, shapes};
-use crate::calls::{Caller, begin};
+use crate::calls::{Caller, begin, can_be_path};
 use crate::commands::copy_path;
-use crate::path::{count_links_anew, walk_all};
+use crate::path::{Goal, Who, count_links_anew, walk_all};
 use crate::whole_path::{Called, TextBytes, leads_to, say_entry, say_path as say_stored};
 use abi::layout::{Device, Errno, FileKind, FileType, ProcEntry};
 use abi::{Numbered, Refusal};
-use ground::ids::{EntryId, FileId, InodeId, Node, ProcId, Slot};
+use ground::bytes::Bytes;
+use ground::ids::{EntryId, FileId, InodeId, Node, Owner, ProcId, Slot};
 use ground::lock::{self, Ending, Quiet};
 use ground::packed::Packed;
 use ground::say;
@@ -94,7 +95,7 @@ fn say_link(
     // As on Linux: when the process is gone, nobody can tell any more who may look.
     let home = subject
         .home(quiet)
-        .filter(|&home| may_look(me.process.uid().get(), home))
+        .filter(|&home| may_look(Who::of(me.process), home))
         .ok_or(Errno::EACCES)?;
     if !subject.is_left(home) {
         return Err(Errno::ENOENT.into());
@@ -106,7 +107,8 @@ fn say_link(
         }
         About::Entry(ProcEntry::Cwd) => {
             let directory = home.row().cwd().get().and_then(node_of);
-            Ok(say_stored(quiet, text, directory.ok_or(Errno::ENOENT)?)?)
+            let directory = directory.ok_or(Errno::ENOENT)?;
+            say_file(quiet, text, directory, OpenedBy::UNKNOWN, called)
         }
         About::Entry(ProcEntry::Exe) => say_exe(quiet, me, text, home, called),
         About::Entry(_) => Err(Errno::EINVAL.into()),
@@ -175,20 +177,51 @@ fn say_exe(
     if bytes == 0 {
         return Err(Errno::ENOENT.into());
     }
-    let looks = me.thread.home().get();
-    let start = Node::ROOT;
-    // Neither those on the way to this link count, nor those of an earlier try.
-    count_links_anew(area);
-    let found = walk_all(quiet, area, looks, Uid::ROOT, Gid::ROOT, start, bytes, true);
-    match found.unpack() {
+    match follow(quiet, me.worker, me.thread.home().get(), bytes).unpack() {
         Ok(goal) => say_file(quiet, text, goal.node(), goal.name, called),
         Err(Refusal::Errno(_)) => {
             text.copy(path.part(0, bytes));
-            say!(text, " (deleted)");
+            // `say_program` may have found a file without a name.
+            if !says_gone(path.part(0, bytes)) {
+                say!(text, " (deleted)");
+            }
             Ok(())
         }
         Err(elsewhere) => Err(elsewhere.into()),
     }
+}
+/// Where a path from the root leads that is in the first place of the Worker's area. `looks` is the process that asks.
+#[inline(never)]
+fn follow(quiet: Quiet, worker: Owner, looks: Slot, bytes: u32) -> Packed<Result<Goal, Refusal>> {
+    let (area, start) = (worker.area(), Node::ROOT);
+    // Neither the links on the way to this one count, nor those of an earlier try.
+    count_links_anew(area);
+    walk_all(quiet, area, looks, Uid::ROOT, Gid::ROOT, start, bytes, true)
+}
+/// Whether a path ends as that of a file does whose name is gone.
+#[inline(always)]
+fn says_gone(path: &Bytes) -> bool {
+    const END: u64 = u64::from_le_bytes(*b"deleted)");
+    let bytes = path.len();
+    bytes >= u64::BITS / u8::BITS && path.long(bytes - u64::BITS / u8::BITS) == END
+}
+/// Puts the path of the program that `process` begins on the stage, and answers how long it is. The process has given another path,
+/// which is where `follow` takes it from. Nothing when that leads nowhere, or not from here.
+#[inline(always)]
+pub fn say_program(quiet: Quiet, worker: Owner, process: Slot, bytes: u32) -> Option<u32> {
+    can_be_path(bytes).ok()?;
+    let goal = follow(quiet, worker, process, bytes).unpack().ok()?;
+    let text = Text::begin(worker);
+    let said = match say_file(quiet, text, goal.node(), goal.name, None) {
+        // Names can't change now, so this holds.
+        Err(Unsaid::Unnamed(file)) => {
+            let called = Some(Called::look(file));
+            say_file(quiet, text, goal.node(), goal.name, called)
+        }
+        said => said,
+    };
+    said.ok()?;
+    TextBytes::of(text).ok().map(|TextBytes(bytes)| bytes)
 }
 /// What stands for a file without a name. Pipes and sockets say the number that `fstat` tells.
 #[inline(never)]

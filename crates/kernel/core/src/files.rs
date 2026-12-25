@@ -30,6 +30,7 @@ use ground::tables::global;
 use ground::tables::processes::Process;
 use ground::tables::store::{Handle, HandleOwner, Inode, OpenedBy, head};
 use ground::undo::{Marked, Notes};
+use ground::word::Named;
 
 /// What a program asks for.
 #[derive(Clone, Copy)]
@@ -392,6 +393,13 @@ fn opened_itself(found: Goal, follow: bool) -> Result<Goal, Refusal> {
         Node::Computed(file) if follow && proc::is_link(file) => Err(Refusal::NotHere),
         _ => Ok(found),
     }
+}
+/// What every handle leads to, also those of the page and of the Workers.
+#[inline(always)]
+pub fn open_nodes(_: Quiet) -> impl Iterator<Item = Node> {
+    (1..head().handle_high().get() as i32)
+        .filter_map(HandleId::from_word)
+        .filter_map(|handle| handle.row().node().get())
 }
 /// What a new handle says, but for its file.
 #[inline(always)]

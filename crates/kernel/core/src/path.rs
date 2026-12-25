@@ -331,9 +331,8 @@ impl<'held, R: Rule> Walk<'held, R> {
         let mut place = 0;
         loop {
             let (path, end) = self.reading(bytes)?;
-            // A link that somebody else changes meanwhile may have become shorter.
             if place >= end {
-                return Err(Miss::Torn);
+                return Err(self.ends_early());
             }
             if place == 0 && path.byte(0) == SLASH {
                 at = Node::Stored(self.rule.top(self.text.is_some())?);
@@ -363,6 +362,15 @@ impl<'held, R: Rule> Walk<'held, R> {
                 None if self.waiting == 0 => return Ok(found),
                 None => self.go_back(),
             };
+        }
+    }
+    /// Why a text has no more, though it had when the walk began with it. A link that somebody else changes meanwhile may have become
+    /// shorter. A process that has another program by now, or none, no longer has the one that this was about.
+    #[inline(always)]
+    fn ends_early(&self) -> Miss {
+        match self.text {
+            Some(Node::Computed(_)) => Errno::ENOENT.into(),
+            Some(Node::Stored(_)) | None => Miss::Torn,
         }
     }
     /// Whether a link is the last name of the whole path.
@@ -482,7 +490,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             }
             Node::Computed(link) => {
                 let Looks { quiet, process } = self.looks.ok_or(Miss::UnderLock)?;
-                let lead = proc::lead(quiet, self.area, self.who.uid, process, link);
+                let lead = proc::lead(quiet, self.area, self.who, process, link);
                 if let Lead::To(node) = lead.unpack()? {
                     self.name = proc::opened_by(quiet, link);
                     return Ok((node, rest));
