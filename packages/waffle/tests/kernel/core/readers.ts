@@ -29,7 +29,6 @@ import {
   OTHER,
   restore,
   stopClock,
-  type Tables,
   tablesOf,
   WORKER,
   type World,
