@@ -29,7 +29,7 @@ import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { buildPauses, watchLanes } from "../../../scripts/build-kernel.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { MaskChange, Signal } from "../core.ts"
+import { Errno, MaskChange, Signal } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { Command } from "./added.ts"
 import { coreFile } from "./files.ts"
@@ -78,6 +78,7 @@ const PAIRS: readonly Kind[] = [Kind.Input, Kind.Output, Kind.Partial]
 /** Those that have a list of pieces. */
 const MOVES = ["fd_read", "fd_write", "fd_pread", "fd_pwrite"].map((name) => `${WASI}.${name}`)
 const WRITES = ["fd_write", "fd_pwrite"].map((name) => `${WASI}.${name}`)
+const LIST_NAMES = `${WASI}.fd_readdir`
 /** How a call goes that has two pieces. */
 interface Way {
   readonly first: number
@@ -88,13 +89,14 @@ interface Way {
   readonly isWhole?: boolean
 }
 const SHORT_WAY: Way = { first: BYTES, second: BYTES }
+const EMPTY_FIRST: Way = { first: 0, second: BYTES }
 /** A first piece that is empty, or as long as one step: then the module looks at the second one in another place. */
 const LONG_WAYS: readonly Way[] = [
   { first: LONG_PIECE, second: BYTES },
   { first: AREA.STAGE_BYTES, second: BYTES },
   { first: 0, second: AREA.STAGE_BYTES + BYTES },
 ]
-const WAYS: readonly Way[] = [SHORT_WAY, { first: 0, second: BYTES }].concat(
+const WAYS: readonly Way[] = [SHORT_WAY, EMPTY_FIRST].concat(
   LONG_WAYS,
   LONG_WAYS.map((way) => ({ ...way, hasPages: true })),
   { first: LONG_PIECE, second: BYTES, hasPages: true, isWhole: true },
@@ -102,6 +104,8 @@ const WAYS: readonly Way[] = [SHORT_WAY, { first: 0, second: BYTES }].concat(
 /** As in `crates/kernel/abi/src/lib.rs`. */
 const TO_SAVE = 1 << 31
 const NOT_HERE = BigInt(Answer.NOT_HERE) << 32n
+/** Where a list begins that has some names, and whose next step needs more than the disk can bring. */
+const [SOME_NAMES, NO_MORE] = [1001n, 1002n]
 
 const around = (place: number): number[] => [place - 1, place, place + 1]
 /** So that something of so many bytes ends just before `end`, at it, and at each of its own bytes behind it. */
@@ -232,17 +236,24 @@ class Room {
   }
   /**
    * The kernel's, but a call that may have several steps gets only a part of each one out, as into a pipe that is nearly full or a
-   * file on a full disk. Without the limit a list may have gigabytes, and all of those go at once.
+   * file on a full disk. Without the limit a list may have gigabytes, and all of those go at once. The names of a directory come in
+   * several steps too, and the disk has none for the second one when the list begins at `SOME_NAMES`.
    */
   private writes(): Imports[string] {
     type Made = (...args: Args) => bigint
-    const { write, rest } = this.core.kernel as unknown as {
+    const { list, write, rest } = this.core.kernel as unknown as {
+      readonly list: Made
       readonly write: Made
       readonly rest: Made
     }
     const some = (bytes: number): number =>
       this.way.isWhole || bytes > LONG_BYTES ? bytes : Math.min(bytes, SHORT)
     const calls = {
+      list: (caller: number, fd: number, from: bigint, room: number) => {
+        if (from === SOME_NAMES) return (NO_MORE << 32n) | BigInt(BYTES)
+        return from === NO_MORE ? BigInt(Answer.NEEDS) : list(caller, fd, from, room)
+      },
+      ask_disk: () => BigInt(-Errno.IO),
       write: (caller: number, fd: number, at: number, bytes: number, how: number) =>
         how & Step.MORE ? BigInt(some(bytes)) : write(caller, fd, at, bytes, how),
       take_pages: (_caller: number, _fd: number, _at: number, bytes: number) =>
@@ -546,10 +557,20 @@ class Room {
   /** The second try of a call that has moved all of its first piece and half of the second one. Its list may lead anywhere by now. */
   private goneOn(call: string, right: Right): void {
     this.apart.value = 1
-    this.behind = BYTES + BYTES / 2
+    this.behind = this.way.first + this.way.second / 2
     this.pieces(call, right)
     this.behind = 0
     this.apart.value = 0
+  }
+  /** A list whose second step the disk can't bring. The program gets the names of the first one, and how many bytes they have. */
+  private cutShort(call: string, { args }: Right): string {
+    const out = args.length - 1
+    this.now = `${call}: argument ${out} when the list is cut short`
+    this.view.setUint32(OUT, 0, true)
+    for (const at of addressesFor(BYTES_OF_COUNT).concat(OUT))
+      this.make(call, args.with(out - 1, SOME_NAMES).with(out, at))
+    if (this.view.getUint32(OUT, true) !== BYTES) this.errors.push(`${call} loses its first names`)
+    return this.now
   }
   sweep(): Seen {
     const calls = Object.keys(this.exports).filter((name) =>
@@ -569,9 +590,12 @@ class Room {
         for (const address of this.pieces(call, right)) addresses.add(address)
       }
     }
-    this.way = SHORT_WAY
-    for (const call of MOVES) this.goneOn(call, this.rights[call]!)
+    for (const way of [EMPTY_FIRST, SHORT_WAY]) {
+      this.way = way
+      for (const call of MOVES) this.goneOn(call, this.rights[call]!)
+    }
     for (const call of WRITES) addresses.add(this.saved(call, this.rights[call]!))
+    addresses.add(this.cutShort(LIST_NAMES, this.rights[LIST_NAMES]!))
     const { bytes, sites, strays, errors, reached } = this
     const isAround = (_: number, at: number): boolean => at < START || at >= START + WINDOW_BYTES
     if (strays.size === 0 && bytes.some((byte, at) => isAround(byte, at) && byte !== AROUND))

@@ -32,7 +32,6 @@ import { FIRST_VOLUME, LoadState } from "../../../kernel/core-ts/files/src/share
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import type { Task } from "../core.ts"
 import {
   Disposition,
   Errno,
@@ -44,6 +43,7 @@ import {
   NONE,
   P,
   Signal as KernelSignal,
+  type Task,
   THREAD_OVER,
   W,
   WaitResult,
