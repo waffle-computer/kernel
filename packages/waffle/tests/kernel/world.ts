@@ -312,7 +312,7 @@ export function runsFile(world: World, slot: number): void {
   kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
   kernel.setProc(slot, P.Uses, 0)
 }
-/** The mask as a program gets it: the quick way first. */
+/** The mask as a program gets it: the quick way first. When it fails, a signal that has come before stays for the end of the call. */
 export function maskIn(
   { five, calls, seat, kernel }: World,
   how: number,
@@ -321,7 +321,7 @@ export function maskIn(
 ): number {
   const first = five.quickMask(how, set, old)
   if (first === SLOW) return five.mask(how, set, old)
-  if (calls.gone(seat.proc) || kernel.deliverable(seat.proc.slot))
+  if (first === 0 && (calls.gone(seat.proc) || kernel.deliverable(seat.proc.slot)))
     throw new Error("the quick answer was not all there was to do")
   return first
 }
