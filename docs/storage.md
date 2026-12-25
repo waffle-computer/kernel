@@ -298,6 +298,10 @@ page is hidden. No save waits for all of it, and a volume that is only read writ
 much as the runtime usually keeps in memory of its files, so a deletion can be saved also when all of that
 has changed and waits.
 
+What an earlier page left in `/tmp` makes room on a full device too, already for the first save of a page.
+Only a write shows whether the device has room. So while such files are left, and fewer blocks are known to
+be there than that save needs, it writes zeros to the missing ones before anything else.
+
 When the tab closes before all of it is written, the next one goes on after its own first save. Until it
 is complete, and also when the quota or the device has no room for it, the volume works without it: on a
 full device a deletion may then be saved only once there is room again.
