@@ -133,6 +133,14 @@ test("nobody waits any more when a handler has asked, has its answer, and jumps 
   expect(waits(OUTER)).toBe(false)
 })
 
+test("a call that gave up waits no more, also when the process asks something else by then", () => {
+  const { questions, ask, waits } = scene()
+  ask(OUTER)
+  questions.withdraw(SLOT)
+  ask(INNER)
+  expect([waits(OUTER), waits(INNER)]).toEqual([false, true])
+})
+
 test("a question that is still on its way ends no other", () => {
   const { questions, ask, waits } = scene()
   ask(OUTER)

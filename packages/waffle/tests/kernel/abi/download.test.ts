@@ -98,6 +98,19 @@ for (const [way, make] of Object.entries(WAYS)) {
     expect(calls.deliverable({})).toBe(true)
   })
 
+  test(`${way}: a signal that the program leaves where it is ends nothing, since its handler may restart calls`, async () => {
+    const { calls, comes } = kernelWith([[asks(RESTARTS)]])
+    const { placement, run } = make(calls, comes)
+    const seat = newSeat<Nobody>({})
+    let looks = 0
+    seat.dispatch = () => {
+      looks++
+      return 0
+    }
+    expect(await run(placement.blocking(seat, download()))).toBe(DONE)
+    expect(looks).toBeGreaterThan(0)
+  })
+
   for (const [what, error, steps] of [
     ["jumps out", new RangeError("a jump"), ["aside", "back", "over"]],
     ["leaves", LEAVE, ["aside"]],
