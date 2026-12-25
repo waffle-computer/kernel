@@ -738,7 +738,7 @@ export abstract class HostCalls {
     return this.withoutLock("grow_memory", memory, from, to) !== 0
   }
   /** How often that has been asked. */
-  starve(isExhausted: boolean): number {
+  starve(isExhausted: boolean): number | undefined {
     return this.withoutLock("starve", this.caller(0), Number(isExhausted))
   }
   releaseMemory(slot: number): true {
