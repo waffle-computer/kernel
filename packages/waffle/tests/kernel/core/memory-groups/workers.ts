@@ -148,6 +148,10 @@ export class Workers {
         ring: nothing,
         notes: nothing,
         spend: nothing,
+        measure: nothing,
+        ask: nothing,
+        asked_over: nothing,
+        of_wall: () => 0,
       },
       sim: { ...transparent(tables, step), pause },
     })

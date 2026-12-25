@@ -255,6 +255,8 @@ fn stop(me: Locked, home: Slot, signal: Signal) {
     if signal != Signal::STOP && is_orphaned(me.quiet(), Group::of(row), None) {
         return;
     }
+    // As on Linux, a call that sleeps is over with this. When its program goes on, handlers come first, and then the call again.
+    me.set(row.stops(), row.stops().get().wrapping_add(1));
     me.set(row.stopped(), Some(signal));
     me.add(global::stopped(), 1);
     for thread in threads_of(me.quiet(), home) {

@@ -1,7 +1,6 @@
 /** Calls on files, names and descriptors. */
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import {
-  Change,
   COLD_MAP,
   DiskState,
   DupFlag,
@@ -18,6 +17,7 @@ import {
   ROOT_INO,
   STAT_BYTES,
 } from "../core.ts"
+import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {
   allSaved,
@@ -30,6 +30,7 @@ import {
   GROUP,
   MEMORY,
   mountMemory,
+  observe,
   open,
   OWNER,
   pipe,
@@ -77,19 +78,6 @@ function writtenInMemory(p: Program): void {
   mountMemory(p)
   open(p, `${MEMORY}/file`, { ...CREATE, mode: 0o666 })
   p.world.calls.seek(p.task, 0, FIRST_MAPPED - 100, Whence.SET)
-}
-
-/** Does it while somebody hears of changes to files. Answers how often. */
-function told(p: Program, act: () => void): number {
-  let times = 0
-  p.world.files.witness = {
-    tell: () => {},
-    tellOpen: () => void times++,
-    tellGone: () => {},
-    spread: () => {},
-  }
-  act()
-  return times
 }
 
 export const FILE_CASES: Cases = {
@@ -204,14 +192,6 @@ export const FILE_CASES: Cases = {
     call: (p) => close(p, 0),
   },
   "close the last": { prepare: (p) => open(p, "/open/a"), call: (p) => close(p, 0) },
-  "close the last while somebody watches": {
-    notInRust: true,
-    prepare: (p) => {
-      open(p, "/open/a")
-      p.world.files.w[Head.WATCHED] = Change.WRITTEN
-    },
-    call: (p) => close(p, 0),
-  },
   "close the last of an unlinked file": {
     notInRust: true,
     prepare: (p) => {
@@ -220,22 +200,30 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => close(p, 0),
   },
-  "close the last while somebody watches files": {
-    notInRust: true,
+  "open a file that somebody watches": {
+    prepare: (p) => observe(p, "/open"),
+    call: (p) => open(telling(p), "/open/a"),
+  },
+  "make a file where somebody watches": {
+    prepare: (p) => observe(p, "/open"),
+    call: (p) => open(telling(p), "/open/more", CREATE),
+  },
+  "close the last of a file that somebody watches": {
+    isInPieces: true,
     prepare: (p) => {
       open(p, "/open/a")
-      p.world.files.w[Head.WATCHED] = Change.CLOSED_READER
+      observe(p, "/open")
     },
-    call: (p) => told(p, () => close(p, 0)),
+    call: (p) => close(telling(p), 0),
   },
-  "copy a file onto the last of another while somebody watches files": {
-    notInRust: true,
+  "copy a file onto the last of another that somebody watches": {
+    isInPieces: true,
     prepare: (p) => {
       open(p, "/open/a")
       open(p, "/etc")
-      p.world.files.w[Head.WATCHED] = Change.CLOSED_READER
+      observe(p, "/open")
     },
-    call: (p) => told(p, () => dup2(p, 1, 0)),
+    call: (p) => dup2(telling(p), 1, 0),
   },
   "close the end of a pipe": {
     isInPieces: true,
@@ -422,12 +410,11 @@ export const FILE_CASES: Cases = {
     call: (p) => p.write(0, 100),
   },
   "write a file that somebody watches": {
-    notInRust: true,
     prepare: (p) => {
       open(p, "/open/a", { rights: READ_WRITE })
-      p.world.files.w[Head.WATCHED] = Change.WRITTEN
+      observe(p, "/open/a")
     },
-    call: (p) => told(p, () => p.write(0, 100)),
+    call: (p) => telling(p).write(0, 5000),
   },
   "write a file that is only read": {
     notInRust: true,

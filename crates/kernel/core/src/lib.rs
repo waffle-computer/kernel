@@ -9,9 +9,11 @@
 
 mod alarms;
 mod apps;
+mod asks;
 mod attributes;
 mod burial;
 mod calls;
+mod commands;
 mod create;
 mod descriptors;
 mod ends;
@@ -40,13 +42,18 @@ mod long_writes;
 mod masks;
 mod memories;
 mod memory_groups;
+mod mounts;
 mod names;
 mod needs;
+mod notices;
+mod objects;
 mod pages;
 mod path;
 mod pipes;
 mod polls;
 mod positions;
+mod proc;
+mod process_files;
 mod processes;
 mod programs;
 mod reads;
@@ -65,6 +72,7 @@ mod threads;
 mod timers;
 mod waits;
 mod watches;
+mod whole_path;
 mod workers;
 mod writes;
 

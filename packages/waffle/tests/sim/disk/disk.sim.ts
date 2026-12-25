@@ -17,7 +17,7 @@ for (const name of caseNames) {
       const report = await runInput(code, cases[name])
       expect(report.violation).toBeUndefined()
       expect(report.verdict).toBe(Verdict.PASSED)
-      // A stop or a fault that no longer comes would leave a case that tries nothing.
+      // A stop or a fault that no longer comes would leave a case that tries nothing. Whether it changes anything, this can't say.
       expect(turnsOf(report).filter(({ missed }) => missed > 0)).toEqual([])
     },
     HANG_MS,
@@ -26,14 +26,15 @@ for (const name of caseNames) {
 
 testSeeds(diskSuite, SEEDS)
 
-for (const { name, foundIn, caughtBy } of mutants) {
-  test(
-    `${foundIn} finds ${name}`,
-    async () => {
-      const broken = await prepareSubject(diskSuite, name)
-      const { violation } = await runInput(broken, cases[foundIn])
-      expect(violation?.property).toBe(caughtBy)
-    },
-    HANG_MS,
-  )
-}
+const plantedIn = mutants.flatMap(({ name, foundIn, alsoIn = [], caughtBy }) =>
+  [foundIn].concat(alsoIn).map((found) => [found, name, caughtBy] as const),
+)
+test.each(plantedIn)(
+  "%s finds %s",
+  async (found, name, caughtBy) => {
+    const broken = await prepareSubject(diskSuite, name)
+    const { violation } = await runInput(broken, cases[found])
+    expect(violation?.property).toBe(caughtBy)
+  },
+  HANG_MS,
+)

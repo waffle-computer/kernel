@@ -132,7 +132,9 @@ fn told(call: Call, came: Answer, make: impl FnOnce() -> i32) -> Done {
     match came.result() {
         Ok(_) => finish(call, 0, wire::SUCCESS),
         Err(RefusalOf::Errno(failure)) => finish(call, 0, failure.number()),
-        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::Needs) => elsewhere(call, 0, 0, make),
+        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => {
+            elsewhere(call, 0, 0, make)
+        }
     }
 }
 #[inline(always)]

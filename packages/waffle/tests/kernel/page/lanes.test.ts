@@ -10,7 +10,7 @@ import type {
   RunnerSetup,
   ToLaneWorker,
 } from "../../../kernel/lane/messages.ts"
-import { CORE_FILE, LANES_FILE } from "../../../kernel/core/core.ts"
+import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
@@ -35,6 +35,7 @@ import {
 } from "../core.ts"
 import { buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
+import { sourceOf } from "../core/source.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
@@ -56,6 +57,8 @@ let failure: string | undefined
 let isCleared = false
 /** From now on Workers for lanes don't say that they are ready. */
 let isSlow = false
+/** From now on no Worker says anything by itself. */
+let isMute = false
 class SiteWorker extends PlayedWorker {
   readonly heard: unknown[] = []
   /** Ends one for a program. A script that computes can go on until then, although the page has ended it. */
@@ -70,6 +73,7 @@ class SiteWorker extends PlayedWorker {
     if (message && "setup" in message) queueMicrotask(() => this.answer())
   }
   private answer(): void {
+    if (isMute) return
     if (this.url !== LANE_WORKER) return this.say({ ready: true })
     if (isSlow) return
     if (failure !== undefined) return this.onerror!({ message: failure })
@@ -97,7 +101,7 @@ let system: System | undefined
 beforeEach(() => {
   workers.length = 0
   failure = undefined
-  isCleared = isSlow = false
+  isCleared = isSlow = isMute = false
   restore = playNoPrograms()
   swapGlobalWorker(SiteWorker)
 })
@@ -180,11 +184,11 @@ test.skipIf(!isInRust())(
     let isThere = false
     const bytesOf = buildOf(Core.RUST, coreFile)
     const { system, errors } = await boot({
-      async core(file) {
+      core: sourceOf(async (file) => {
         asked.push(file)
         if (file === LANES_FILE && !isThere) throw new Error("the server has it not")
         return bytesOf(file)
-      },
+      }),
     })
     expect(asked).toEqual([CORE_FILE])
     await expect(system.openLanes()).rejects.toThrow("the server has it not")
@@ -567,6 +571,34 @@ test("a Worker with other Web Locks than the page gets no program, and the page 
   expect(reloads).toEqual([expect.stringContaining("needs a reload")])
   expect(errors).toEqual([])
 })
+test("a page hears once that it needs a reload, although a Worker of the system finds it out as well", async () => {
+  const { system, reloads } = await connecting()
+  want(0)
+  const ofProgram = lastOf(RUNNER)
+  isMute = true
+  const asking = new Kernel(system.memory, system.at, HOME)
+  asking.needsSpare = true
+  asking.demandWorker()
+  while (workers.at(-1) === ofProgram) await Bun.sleep(1)
+  for (const worker of [ofProgram, workers.at(-1)!]) worker.say({ otherLocks: true })
+  await settle()
+  expect(workers.slice(-2).map(({ isEnded }) => isEnded)).toEqual([true, true])
+  expect(reloads.length).toBe(1)
+})
+test("a Worker that is ended before it says anything leaves no clock behind", async () => {
+  await connecting()
+  const [clocks, stops] = [spyOn(globalThis, "setInterval"), spyOn(globalThis, "clearInterval")]
+  want(0)
+  lastOf(LANE_WORKER).say({ spent: 0 })
+  await settle()
+  const made = clocks.mock.results.map(({ value }) => value as unknown)
+  const stopped = new Set(stops.mock.calls.map(([clock]) => clock as unknown))
+  clocks.mockRestore()
+  stops.mockRestore()
+  expect(made.length).toBeGreaterThan(0)
+  // `toEqual` takes any two clocks for the same.
+  expect(made.filter((clock) => !stopped.has(clock)).length).toBe(0)
+})
 test("a program starts although the page had lost its lock for a moment", async () => {
   const { programs, locks, give, reloads } = await connecting()
   want(0)
@@ -618,13 +650,15 @@ test("a program that ends its own Worker is over, and `ended` says so", async ()
   expect(programs[0]!.ended.aborted).toBe(true)
 })
 test("a program that is over before its turn is never connected, and neither is one in its place", async () => {
-  const { system, programs, begin, spend } = await connecting()
+  const { system, locks, programs, begin, spend } = await connecting()
   const { die } = await begin(0)
   await spend(0)
   const waits = await begin(1)
   await system.kill(LANES)
   await system.start(LANES)
   want(1)
+  // It could take a program at once, but this one isn't for it.
+  await lastOf(RUNNER).live(locks)
   await die()
   expect([programs.length, answerTo(waits), answerTo(lastOf(RUNNER))]).toEqual([
     1,

@@ -1,5 +1,6 @@
 /** What a page does for a test that stands outside of it, see `../../../suites/page-life.ts`, or in another page. */
 import { pageView } from "../../../../../kernel/page/api/life/parking.ts"
+import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
@@ -16,6 +17,11 @@ export async function sh(runtime: Runtime, script: string): Promise<string> {
 }
 const errnoName = (errno: ErrnoCode): string =>
   Object.entries(Errno).find(([, value]) => value === errno)![0]
+/** The name of an error, the reason for it if it has one, and its message. */
+function partsOf(error: Error & { readonly reason?: string }): readonly string[] {
+  const { name, reason, message } = error
+  return [name, String(reason), message]
+}
 /** Nothing, or why it failed. */
 export async function codeOf(work: Promise<unknown>): Promise<string | undefined> {
   try {
@@ -60,6 +66,30 @@ export async function openBeside(): Promise<Beside> {
   const { life, Worker } = frame.contentWindow as unknown as Omit<Beside, "close">
   return { life, Worker, close: () => frame.remove() }
 }
+/** Each kind of call that starts a program, opens a folder or installs something. All find what `written` has written, or say what is missing. */
+const FINDERS: Readonly<Record<string, (runtime: Runtime) => Promise<unknown>>> = {
+  command: (runtime) => sh(runtime, "cat /tmp/a/b/file"),
+  terminal: async (runtime) => {
+    const terminal = runtime.openTerminal({ cols: 80, rows: 24 })
+    const { exit } = await runtime.run(DASH, ["-c", "test -e /tmp/a/b/file"], {
+      env: ENV,
+      terminal,
+    })
+    return exit?.status
+  },
+  root: async ({ filesystem }) => {
+    const folder = await filesystem.root("/tmp/a/b")
+    await folder.close()
+  },
+  handle: async ({ filesystem }) => (await filesystem.directoryHandle("/tmp/a/b")).release(),
+  install: (runtime) => {
+    const program = {
+      path: "/tmp/a/b/file",
+      source: () => Promise.reject(new Error("never asked")),
+    }
+    return installPrograms(runtime, [{ name: "taken", programs: [program] }])
+  },
+}
 const CONNECTED = "/usr/bin/connected"
 /** So long after a clear, new Workers have other Web Locks in Chromium. */
 const CLEARED_MS = 1000
@@ -91,6 +121,39 @@ const inPage = {
     return codeOf(runtime.filesystem.ready())
   },
   sh: (script: string): Promise<string> => sh(live(), script),
+  /** What a call of this kind says when the page has written something just before, and hasn't waited for that. */
+  async found(kind: string): Promise<unknown> {
+    const { filesystem } = live()
+    const writing = [
+      filesystem.writeFile("/tmp/large", new Uint8Array(1 << 20)),
+      filesystem.writeFile("/tmp/a/b/file", "just written"),
+    ]
+    const found = await FINDERS[kind]!(live()).then(
+      (answer) => answer ?? "found",
+      (error: Error) => error.message,
+    )
+    await Promise.all(writing)
+    return found
+  },
+  /** Nothing, or what is wrong. */
+  write: (path: string): Promise<readonly string[] | undefined> =>
+    live()
+      .filesystem.writeFile(path, "text")
+      .then(() => undefined, partsOf),
+  /** How a program with an adapter ends, and what goes wrong while it is loaded. */
+  async adapted(name: string) {
+    const module = new Blob(["export default () => ({ imports: {} })"], { type: "text/javascript" })
+    const path = `/usr/bin/${name}`
+    const wrong: (readonly string[])[] = []
+    live().registerAdapter(name, URL.createObjectURL(module))
+    live().registerProgram(path, {
+      adapter: name,
+      source: async () => new Uint8Array(await (await fetch("/programs/echo.wasm")).arrayBuffer()),
+      onLoad: (state) => state.kind === "error" && wrong.push(partsOf(state.error as Error)),
+    })
+    const { exit } = await live().run(path)
+    return { end: `${exit?.kind} ${exit?.code}`, wrong }
+  },
   /** Kills it once it has a process, whether a Worker has that yet or not. */
   async killed(script: string): Promise<unknown> {
     const command = live().spawn(DASH, ["-c", script], { env: ENV })

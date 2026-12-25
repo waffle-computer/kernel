@@ -153,9 +153,9 @@ volume's file only if that open fails `CORRUPT_DISK`:
 | Another OPFS root than before it took the lock                    | Fails `OWNER_LOST`, and needs a page reload |
 | No volume of that name                                            | Resolves                                    |
 
-Only the first row deletes anything. A start needs the home folder, `/tmp`, `/work` and the folders
-that your programs go into. Damage elsewhere, such as in `/etc` or in one file's contents, doesn't stop a
-start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
+Only the first row deletes anything. A start needs the home folder, `/work` and the folders
+that your programs go into. Damage elsewhere, such as in `/etc`, in `/tmp` or in one file's contents, doesn't
+stop a start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
 start, and rejects when it can't. A page without Workers, Web Locks or OPFS gets `ENOTSUP`.
 
 The call starts a disk Worker for as long as it takes. If your app passes `workers.disk` to
@@ -197,8 +197,9 @@ and releases the workspace lock only once the Worker's exit is proven. Firefox c
 the handles a moment later, so the next owner's opens and removals wait for them within the handoff
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
-`dispose()` rejects when it could not save the workspace. To learn of a failure sooner, call `sync()`
-on a root or file, or `filesystem.sync()`.
+`dispose()` rejects when it could not save the workspace, and the message names it. To learn of a
+failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. Once the workspace is lost,
+`dispose()` resolves, although changes that weren't saved are gone: the loss has told the page of that.
 
 ### Start another runtime on the same page
 
@@ -383,6 +384,9 @@ an `OwnerLoss` with one of these reasons:
 | `"superseded"`   | Another owner holds the lock, removed the workspace, or wrote it while this page was parked.                              |
 | `"storage-lost"` | The volume's storage is gone or was replaced, such as after the site's data was cleared.                                  |
 | `"fault"`        | The kernel Worker failed, a storage I/O Worker failed after startup, or a volume could not let go of its storage cleanly. |
+
+Programs go on. They can read what is still in memory, and whatever needs the storage fails with `EIO`.
+Name lookups with `runtime.network()` go on too.
 
 Storage lost while the runtime is still starting is reported the same way: `ownershipLost` is `true`
 and `onOwnershipLost` has run with `"storage-lost"` before `ready()` rejects with the same error. A

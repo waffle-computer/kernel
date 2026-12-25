@@ -3,9 +3,7 @@
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
 use crate::calls::begin;
-use crate::ends::{
-    can_anybody_end, can_drop, can_leave, close_orphan, give_up_blocks, hand_over, leave, let_go,
-};
+use crate::ends::{can_drop, can_leave, close_orphan, give_up_blocks, hand_over, leave, let_go};
 use crate::jobs::running_in;
 use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
@@ -159,7 +157,7 @@ fn can_end_programs(quiet: Quiet, gone: WorkerId) -> bool {
 /// What `let_go` and `close_orphan` close.
 fn can_release(quiet: Quiet, gone: WorkerId) -> bool {
     held_by(gone).all(|slot| can_leave(quiet, slot))
-        && orphans().all(|file| can_anybody_end() && can_drop(quiet, Some(file)))
+        && orphans().all(|file| can_drop(quiet, Some(file)))
 }
 
 // What happens to the programs of the Worker, and to what it had

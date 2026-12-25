@@ -93,6 +93,8 @@ function checkImports(file: string): void {
     if (isBuiltin(specifier)) continue
     if (
       specifier.startsWith(".") ||
+      // One of the package's own `imports`.
+      specifier.startsWith("#") ||
       specifier === manifest.name ||
       specifier.startsWith(`${manifest.name}/`)
     ) {

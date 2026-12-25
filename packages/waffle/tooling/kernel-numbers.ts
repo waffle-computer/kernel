@@ -11,7 +11,7 @@
  */
 import { DNS_PORT } from "../browser/net/net-constants.ts"
 import { RebootCommand } from "../core/control/boot-types.ts"
-import { AREA, ASKED, KEPT, PROGRAM } from "../kernel/core/area.ts"
+import { AREA, ASKED, KEPT, PROGRAM, WANTED_NAME } from "../kernel/core/area.ts"
 import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
 import * as groups from "../kernel/core/memory-groups.ts"
 import { WINDOW_BYTES } from "../kernel/lane/layout.ts"
@@ -75,8 +75,17 @@ import {
   ROOT_INO,
 } from "../kernel/core-ts/files/src/store.ts"
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
+import { Entry as ProcEntry, ENTRIES } from "../kernel/core-ts/late/proc.ts"
 import { Kind } from "../kernel/core-ts/terminals/kernel/kinds.ts"
+import {
+  EVENT_BYTES,
+  Flag,
+  TIMER_BYTES,
+  TimerClockName,
+  TimerFlag,
+} from "../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../kernel/core-ts/terminals/kernel/epoll.ts"
+import { SIGNAL_RECORD, SignalRecord } from "../kernel/core-ts/terminals/kernel/events.ts"
 import { Flow, L as Line, RINGS } from "../kernel/core-ts/terminals/kernel/line.ts"
 import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
 import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
@@ -109,8 +118,19 @@ import {
   Y as TerminalMore,
 } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { PTMX } from "../kernel/core-ts/terminals/terminal-calls.ts"
-import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
-import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
+import {
+  ALL_CHANGES,
+  Bit as WatchBit,
+  BlockHead,
+  Event as Notice,
+  EVENTS_TAG,
+  InotifyState,
+  LONGEST_PATH,
+  MOST_BLOCKS,
+  NAME_UNIT,
+  ROWS_TAG,
+} from "../kernel/core-ts/terminals/kernel/watches.ts"
+import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/poll-wire.ts"
 import * as socketWire from "../kernel/abi/socket-wire.ts"
 import * as wire from "../kernel/abi/wire.ts"
 import { CONSOLE, CONSOLE_TERMINAL } from "../kernel/devices/number.ts"
@@ -204,6 +224,11 @@ function subscriptions(): Readonly<Record<string, unknown>> {
   const { CLOCK, FD_READ, FD_WRITE, FD_STATE, FD_RDHUP } = Sub
   return { CLOCK, FD_READ, FD_WRITE, FD_STATE, FD_RDHUP }
 }
+/** What a file of `/proc` is about. `Self` is a word of Rust. */
+function entriesOfProc(): Readonly<Record<string, unknown>> {
+  const { SELF, ...others } = ProcEntry
+  return { ...others, OWN: SELF }
+}
 /** The whole numbers of a file. Its enums have modules of their own, and shares of a size stay with whoever chooses the sizes. */
 const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
   Object.fromEntries(Object.entries(file).filter(([, value]) => Number.isInteger(value)))
@@ -221,6 +246,8 @@ const processes: readonly Numbers[] = [
   fields("worker", kernel.W),
   fields("memory", kernel.M),
   fields("command", Command),
+  states("ProcEntry", entriesOfProc()),
+  values("proc_file", { ENTRIES }),
   states("Job", kernel.Job),
   states("ProcessState", kernel.ProcState),
   states("WorkerState", kernel.WorkerState),
@@ -263,6 +290,7 @@ const files: readonly Numbers[] = [
   fields("handle", store.HandleField),
   fields("page", store.PageField),
   fields("load", store.LoadField),
+  fields("ask", store.AskField),
   fields("mount", store.MountField),
   states("LoadState", store.LoadState),
   states("MountState", store.MountState),
@@ -325,7 +353,12 @@ const features: readonly Numbers[] = [
   fields("inotify", rows.Inotify),
   fields("file_watch", rows.FileWatch),
   fields("watching", rows.Watching),
+  fields("notice", Notice),
+  fields("notice_block", BlockHead),
+  values("watch_bit", { ...WatchBit, CHANGES: ALL_CHANGES }),
+  values("notices", { NAME_UNIT, MOST_BLOCKS, LONGEST_PATH, EVENTS_TAG, ROWS_TAG }),
   fields("app", rows.App),
+  fields("process_file", rows.ProcessFile),
   states("SocketState", SocketState),
   states("SocketType", SocketType),
   states("Domain", Domain),
@@ -334,6 +367,7 @@ const features: readonly Numbers[] = [
   states("LockKind", LockKind),
   states("LockMode", LockMode),
   states("InotifyState", InotifyState),
+  states("Life", rows.Life),
   values("feature", constantsOf(rows)),
   values("region", constantsOf(regions)),
   states("Device", Device),
@@ -370,6 +404,11 @@ const program: readonly Numbers[] = [
     RDHUP_MARK,
     HANGUP,
   }),
+  values("object_flag", Flag),
+  values("timer_flag", TimerFlag),
+  states("TimerClockName", TimerClockName),
+  unsigned("signal_record", { ...SignalRecord, BYTES: SIGNAL_RECORD }),
+  unsigned("record", { EVENT_BYTES, TIMER_BYTES }),
   values("socket_flag", socketWire.TypeFlag),
   values("message", socketWire.Message),
   states("Protocol", socketWire.Protocol),
@@ -406,6 +445,7 @@ const core: readonly Numbers[] = [
   unsigned("area", AREA),
   unsigned("lane", { WINDOW_BYTES }),
   fields("kept", KEPT),
+  fields("wanted", WANTED_NAME),
   fields("asked", ASKED),
   fields("program", PROGRAM),
 ]

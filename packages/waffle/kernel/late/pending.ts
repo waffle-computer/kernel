@@ -6,6 +6,7 @@ import {
   type Files,
   type Kernel,
   type Question,
+  type QuestionsInRust,
 } from "../core.ts"
 import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
@@ -78,8 +79,11 @@ export class Pending {
     private readonly files: Files,
     private readonly supplier: Supplier,
     private readonly fill: Fill,
+    /** The same tables through the core in Rust, in a system that has it. */
+    inRust?: QuestionsInRust | undefined,
   ) {
-    this.waiting = new Waiting(kernel, files.questions)
+    const { questions } = files
+    this.waiting = new Waiting(kernel, inRust ? inRust.beside(questions) : questions)
   }
 
   /** A process waits for something. All that want the same share one download. */

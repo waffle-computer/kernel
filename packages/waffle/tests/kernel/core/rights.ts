@@ -29,7 +29,7 @@ import { type Cases, type Findings, runCases } from "./findings.ts"
 import { OwnPage } from "./own-page.ts"
 import { mkdir } from "./programs.ts"
 import { grow, pathBy, TOP } from "./grown-tree.ts"
-import { Dice } from "./together.ts"
+import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
 
 /** `access` changes nothing, so it only says whether the page is root. */

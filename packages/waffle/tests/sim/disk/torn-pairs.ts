@@ -1,18 +1,21 @@
 import { parseArgs } from "node:util"
 import { APART } from "../../../store/disk/flushes.ts"
-import { prepareSubject } from "../engine.ts"
-import { refusedAndTorn, tornTwice, type TornVisit } from "./cases.ts"
+import { prepareSubject, type RunReport, Verdict } from "../engine.ts"
+import { refusedAndTorn, type RefusedAndTorn, tornTwice, type TornVisit } from "./cases.ts"
 import { chosenDefects } from "./defects.ts"
 import { FaultKind } from "./device.ts"
-import type { DiskInput } from "./scenario.ts"
 import { diskSuite, diskSuiteWith } from "./suite.ts"
 import { runInput, showTrace, turnsOf, type TurnNote } from "./trace.ts"
 
 /**
  * Two visits of the same tab or of two, each with a torn root record, in every combination. Or with `--refused` two
  * visits of one tab where some writes are refused, and from some root record on all of them are torn:
- * `bun torn-pairs.ts [--refused] [--with DEFECT,…] [--part I/N] [--seconds S] [--all] [--show NUMBER]`. It ends at the
- * first one that is wrong, or with `--all` at the end. When the time is over, what has run is spread evenly over all of them.
+ * `bun torn-pairs.ts [--refused] [--with DEFECT,…] [--part I/N] [--seconds S] [--all] [--show PLAN]`. It ends at the
+ * first one that is wrong, or with `--all` at the end.
+ *
+ * After trouble a visit writes more root records than without. So nothing here says how many there are: each beginning is
+ * tried with the next trouble one record later, until that record never comes. When the time is over, the beginnings that
+ * have run are spread evenly over all of them.
  */
 const { values } = parseArgs({
   options: {
@@ -29,7 +32,13 @@ const LENGTHS = [20, 41, 64] as const
 const FOREVER = 1_000
 /** With one save the newest record is not safe yet, and after the others both are. */
 const FIRST_SAVES = [1, APART + 1] as const
-const KINDS = [FaultKind.TORN, FaultKind.TORN_ENDED] as const
+/** How the first visit's record is torn, and how the second one's. */
+const FIRST_TEARS = LENGTHS.flatMap((bytes) => [1, 2].map((times) => ({ bytes, times }))).flatMap(
+  (tear) => [FaultKind.TORN, FaultKind.TORN_ENDED].map((kind) => ({ ...tear, kind })),
+)
+const SECOND_TEARS = LENGTHS.flatMap((bytes) =>
+  [1, FOREVER].map((times) => ({ bytes, times, kind: FaultKind.TORN })),
+)
 
 const range = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 type Visit = Pick<TornVisit, "tab" | "saves">
@@ -38,20 +47,6 @@ const shapes = FIRST_SAVES.flatMap((firstSaves) => [0, 1].map((tab) => ({ firstS
   .flatMap((shape) => [1, 2, 3].map((saves) => ({ ...shape, one: { tab: shape.tab, saves } })))
   .flatMap((shape) => [shape.tab, shape.tab + 1].map((next) => ({ ...shape, next })))
   .flatMap((shape) => [1, 2].map((saves) => ({ ...shape, two: { tab: shape.next, saves } })))
-const healthy = await prepareSubject(diskSuite)
-const turnsIn = async (input: DiskInput): Promise<readonly TurnNote[]> =>
-  turnsOf(await runInput(healthy, input))
-/** How a visit's root records can be torn, when it writes so many of them. */
-const tears = (
-  visit: Visit,
-  roots: number,
-  times: readonly number[],
-  kinds: readonly FaultKind[],
-): readonly TornVisit[] =>
-  range(roots)
-    .flatMap((root) => LENGTHS.map((bytes) => ({ ...visit, root, bytes })))
-    .flatMap((torn) => times.map((times) => ({ ...torn, times })))
-    .flatMap((torn) => kinds.map((kind) => ({ ...torn, kind })))
 const whole = (visit: Visit): TornVisit => ({
   ...visit,
   root: FOREVER,
@@ -59,73 +54,134 @@ const whole = (visit: Visit): TornVisit => ({
   bytes: 0,
   kind: FaultKind.TORN,
 })
-/** All pairs of one shape. A run without any harm says how many root records each of the two visits writes. */
-async function pairsOf({
-  firstSaves,
-  one,
-  two,
-}: (typeof shapes)[number]): Promise<readonly (() => DiskInput)[]> {
-  const [, first, second] = await turnsIn(tornTwice(firstSaves, [whole(one), whole(two)]))
-  const others = tears(two, second!.roots, [1, FOREVER], [FaultKind.TORN])
-  return tears(one, first!.roots, [1, 2], KINDS).flatMap((torn) =>
-    others.map((other) => () => tornTwice(firstSaves, [torn, other])),
-  )
+
+interface Pair {
+  readonly firstSaves: number
+  readonly visits: readonly TornVisit[]
+}
+type Plan = Pair | RefusedAndTorn
+const inputOf = (plan: Plan) =>
+  "visits" in plan ? tornTwice(plan.firstSaves, plan.visits) : refusedAndTorn(plan)
+
+/** The turns of a run. Before the two visits, the first tab saves. */
+type Turns = readonly TurnNote[]
+const [FIRST, SECOND] = [1, 2] as const
+/** Without a note the run has ended before that visit did, and that is a finding. */
+const hasCome = (turns: Turns, visit: number, root: number): boolean =>
+  (turns[visit]?.roots ?? 0) > root
+
+/** All that begins with the same trouble. Each plan depends on how the one before it went. */
+type Plans = Generator<Plan, void, Turns>
+function* pairsAfter(firstSaves: number, torn: TornVisit, two: Visit): Plans {
+  for (let root = 0; ; root++)
+    for (const tear of SECOND_TEARS) {
+      const turns = yield { firstSaves, visits: [torn, { ...two, ...tear, root }] }
+      if (!hasCome(turns, SECOND, root)) return
+    }
+}
+function* refusalsAfter(refused: RefusedAndTorn): Plans {
+  for (let root = 0; ; root++)
+    for (let again = 0; ; again++) {
+      const turns = yield { ...refused, root, again }
+      if (!hasCome(turns, FIRST, root)) return
+      if (!hasCome(turns, SECOND, again)) break
+    }
 }
 
-/** The same for the visits where writes are refused. */
-async function refusalsOf(saves: number, hasTrees: boolean): Promise<readonly (() => DiskInput)[]> {
-  const undisturbed = { saves, hasTrees, nth: FOREVER, times: 0, root: FOREVER, again: FOREVER }
-  const [, visit, back] = await turnsIn(refusedAndTorn(undisturbed))
-  return range(visit!.writes)
-    .flatMap((nth) => [1, 4].map((times) => ({ ...undisturbed, nth, times })))
-    .flatMap((one) => range(visit!.roots).map((root) => ({ ...one, root })))
-    .flatMap((one) => range(back!.roots).map((again) => () => refusedAndTorn({ ...one, again })))
+/** Until its first trouble, a visit writes the same as without any. */
+const healthy = await prepareSubject(diskSuite)
+const turnsIn = async (plan: Plan): Promise<Turns> =>
+  turnsOf(await runInput(healthy, inputOf(plan)))
+async function pairsOf({ firstSaves, one, two }: (typeof shapes)[number]): Promise<Plans[]> {
+  const turns = await turnsIn({ firstSaves, visits: [whole(one), whole(two)] })
+  return range(turns[FIRST]!.roots)
+    .flatMap((root) => FIRST_TEARS.map((tear) => ({ ...one, ...tear, root })))
+    .map((torn) => pairsAfter(firstSaves, torn, two))
 }
-async function chosen(): Promise<readonly (() => DiskInput)[]> {
+async function refusalsOf(saves: number, hasTrees: boolean): Promise<Plans[]> {
+  const undisturbed = { saves, hasTrees, nth: FOREVER, times: 0, root: FOREVER, again: FOREVER }
+  const turns = await turnsIn(undisturbed)
+  return range(turns[FIRST]!.writes)
+    .flatMap((nth) => [1, 4].map((times) => ({ ...undisturbed, nth, times })))
+    .map(refusalsAfter)
+}
+async function beginnings(): Promise<readonly Plans[]> {
   const parts = values.refused
     ? [1, 2, 3, 5].flatMap((saves) => [false, true].map((hasTrees) => refusalsOf(saves, hasTrees)))
     : shapes.map(pairsOf)
   return (await Promise.all(parts)).flat()
 }
-const inputs = await chosen()
-
-/** Has no factor in common with the number of pairs, so steps of this length reach each of them once. */
-const STRIDE = 10_007
 
 const code = values.with ?? "as it is"
 const subject = await prepareSubject(diskSuiteWith(code, ...chosenDefects(values.with)))
-const run = (number: number) => runInput(subject, inputs[number]!())
+const run = (plan: Plan) => runInput(subject, inputOf(plan))
+
+/** What has run, and which plans went wrong in the same way. */
+class Findings {
+  private readonly plans = new Map<string, Plan[]>()
+  private runs = 0
+  /** So many of them had a trouble that never came. */
+  private unused = 0
+  private readonly end = performance.now() + Number(values.seconds) * 1000
+
+  get isOver(): boolean {
+    return performance.now() > this.end || (this.plans.size > 0 && !values.all)
+  }
+  get isGood(): boolean {
+    return this.runs > 0 && this.plans.size === 0
+  }
+
+  /** Go through all of one beginning. */
+  async follow(plans: Plans): Promise<void> {
+    let turns: Turns = []
+    while (!this.isOver) {
+      const { done, value } = plans.next(turns)
+      if (done) return
+      turns = this.add(value, await run(value))
+    }
+  }
+  private add(plan: Plan, report: RunReport): Turns {
+    const { verdict, violation } = report
+    const turns = turnsOf(report)
+    this.runs += 1
+    if (turns.some(({ missed }) => missed > 0)) this.unused += 1
+    if (verdict === Verdict.PASSED) return turns
+    const what = violation
+      ? `${violation.property}: ${violation.cause}: ${violation.detail.split("\n")[0]}`
+      : verdict
+    this.plans.set(what, (this.plans.get(what) ?? []).concat(plan))
+    return turns
+  }
+
+  print(): void {
+    const mode = values.refused ? "--refused " : ""
+    for (const [what, [first, ...others]] of this.plans) {
+      console.log(`  ${others.length + 1} times: ${what}`)
+      console.log(
+        `    line by line: bun ${import.meta.path} ${mode}--show '${JSON.stringify(first)}'`,
+      )
+    }
+    console.log(`  ${code}: ${this.runs} runs, in ${this.unused} of them something never came`)
+  }
+}
+
+/** Has no factor in common with the number of beginnings, so steps of this length reach each of them once. */
+const STRIDE = 10_007
 
 /** True when it has looked, and nothing was wrong. */
 async function all(): Promise<boolean> {
   const [part = 0, parts = 1] = values.part.split("/").map(Number)
-  const found = new Map<string, number[]>()
-  let runs = 0
-  const end = performance.now() + Number(values.seconds) * 1000
-  for (let nth = part; nth < inputs.length && performance.now() < end; nth += parts) {
-    const i = (nth * STRIDE) % inputs.length
-    const { verdict, violation } = await run(i)
-    runs += 1
-    if (verdict === "passed") continue
-    const what = violation
-      ? `${violation.property}: ${violation.cause}: ${violation.detail.split("\n")[0]}`
-      : verdict
-    found.set(what, (found.get(what) ?? []).concat(i))
-    if (!values.all) break
-  }
-  const mode = values.refused ? "--refused " : ""
-  for (const [what, numbers] of found) {
-    console.log(`  ${numbers.length} times: ${what}, first ${numbers.slice(0, 5).join(" ")}`)
-    console.log(`    line by line: bun ${import.meta.path} ${mode}--show ${numbers[0]}`)
-  }
-  console.log(`  ${code}: ${runs} of ${inputs.length} runs`)
-  return runs > 0 && found.size === 0
+  const begun = await beginnings()
+  const findings = new Findings()
+  let nth = part
+  for (; nth < begun.length && !findings.isOver; nth += parts)
+    await findings.follow(begun[(nth * STRIDE) % begun.length]!)
+  findings.print()
+  return findings.isGood
 }
 
-async function show(number: number): Promise<void> {
-  console.log(JSON.stringify(inputs[number]!()))
-  showTrace(await run(number))
-}
-
-if (values.show) await show(Number(values.show))
-else if (!(await all())) process.exitCode = 1
+if (values.show) {
+  const plan = JSON.parse(values.show) as Plan
+  console.log(JSON.stringify(inputOf(plan)))
+  showTrace(await run(plan))
+} else if (!(await all())) process.exitCode = 1

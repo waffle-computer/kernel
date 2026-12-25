@@ -18,8 +18,9 @@ import {
   SharedStore,
 } from "../core.ts"
 import type { Tables } from "../world.ts"
+import type { Dice } from "./dice.ts"
 import { FILES } from "./together-files.ts"
-import type { Dice, Neighbour, Side, Step, Subject } from "./together.ts"
+import type { Neighbour, Side, Step, Subject } from "./together.ts"
 
 /** So many pages the volumes in memory may have for themselves. */
 const PLACES = 64
