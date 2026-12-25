@@ -287,6 +287,7 @@ const program: readonly Numbers[] = [
   states("Whence", wire.Whence),
   states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
+  unsigned("mode_bit", wire.ModeBit),
   values("signal_mode", {
     ...wire.SignalMode,
     NO_CHILD_STOP: SPACE_CHILD_STOP,

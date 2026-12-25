@@ -44,13 +44,9 @@ impl Leaf {
         let end = without_slashes(path, bytes);
         let from = last_name(path, end);
         let parent = parent_of(area, who.uid, who.gid, start, from).unpack()?;
-        let name = path.part(from, end - from);
-        if name.len() > LONGEST_NAME {
-            return Err(Errno::ENAMETOOLONG.into());
-        }
         Ok(Leaf {
             parent,
-            last: Last::of(name),
+            last: Last::of(path.part(from, end - from)),
             has_slash: end < bytes,
         })
     }
@@ -83,6 +79,9 @@ pub fn child_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<Ino
 }
 #[inline(always)]
 fn entry_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
+    if name.text.len() > LONGEST_NAME {
+        return Err(Errno::ENAMETOOLONG.into());
+    }
     // Nobody changes anything now, so a chain without an end means that the tables are wrong. TypeScript says what it finds.
     let entry = name.find(parent).map_err(|_| Refusal::NotHere)?;
     if entry.is_some() {

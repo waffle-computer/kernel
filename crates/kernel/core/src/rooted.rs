@@ -9,9 +9,7 @@
 //! the same file, unchanged, in the same directory, or nothing there as before. Otherwise it changes nothing and says `EAGAIN`, and
 //! the page looks once more.
 use crate::leaf::{Last, child_with, last_name, searched, without_slashes};
-use crate::path::{
-    LONGEST_NAME, Miss, Rule, SLASH, Walk, Who, above, count_link, lay_out_link, size_of_link,
-};
+use crate::path::{Miss, Rule, SLASH, Walk, Who, above, count_link, lay_out_link, size_of_link};
 use crate::rights::{expect, is_only_roots, is_planted, is_roots};
 use crate::stat::{Head64, Question};
 use abi::layout::{ActsAs, Errno, FileType, may, path_how, store};
@@ -208,9 +206,6 @@ impl Path {
             }
             let directory = searched(parent, who)?;
             let name = path.part(from, end - from);
-            if name.len() > LONGEST_NAME {
-                return Err(Errno::ENAMETOOLONG.into());
-            }
             let itself = |directory| End {
                 directory,
                 found: Some(directory),

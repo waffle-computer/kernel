@@ -1,6 +1,7 @@
 /** Directories and names: making, listing, removing and moving them. */
 import { Errno } from "../../../../vfs/errno.ts"
 import { BLOCK } from "../../../abi/calls.ts"
+import { ModeBit } from "../../../abi/wire.ts"
 import {
   type Files,
   FileType,
@@ -21,7 +22,6 @@ const NEW_DIRECTORY = 0o755
 const TOP = "/"
 /** Somebody who fills a directory all the time cannot keep the page busy forever. */
 const TRIES = 5
-const Special = { ID_BITS: 0o6000, STICKY: 0o1000 } as const
 
 interface Listed {
   readonly name: string
@@ -211,8 +211,9 @@ export class Tree {
     return this.steps.admit(async () => {
       const { files, steps } = this
       const name = toStore(path)
-      if ((mode & Special.ID_BITS) !== 0) throw failure(StoreErrno.NOTSUP, name)
-      const isSticky = (mode & Special.STICKY) !== 0
+      if ((mode & (ModeBit.SET_USER | ModeBit.SET_GROUP)) !== 0)
+        throw failure(StoreErrno.NOTSUP, name)
+      const isSticky = (mode & ModeBit.STICKY) !== 0
       const there = isSticky ? await steps.look(name, true) : undefined
       if (there && there.type !== FileType.DIR) throw failure(StoreErrno.NOTSUP, name)
       const change = (): number => files.chmod(ROOT_INO, name, mode)

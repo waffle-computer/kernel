@@ -1,7 +1,8 @@
 //! Changes of names: `mkdir`, `symlink`, `link`, `rename`, `unlink` and `rmdir`. Each is one change under the lock, so nobody sees a
 //! file with two names during a `rename`, or with none.
+use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, with_paths};
-use crate::create::{Maker, NewFile, put_link_text};
+use crate::create::{Maker, NewFile, put_link_text, runs_as_group};
 use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
 use crate::files::{find, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
@@ -9,7 +10,7 @@ use crate::leaf::{Last, Leaf, entry_of};
 use crate::path::{Name, Who, count_links_anew};
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
-use abi::layout::{Errno, FileType, may, store};
+use abi::layout::{Errno, FileType, may, mode_bit, store};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
@@ -311,15 +312,12 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
 /// this as `protected_hardlinks`, and all large distributions turn it on.
 #[inline(always)]
 fn may_name_again(who: Who, inode: InodeId) -> bool {
-    const SET_USER: u32 = 0o4000;
-    const SET_GROUP_AND_RUN: u32 = 0o2010;
     let row = inode.row();
     let mode = row.mode().get();
     if who.uid == Uid::ROOT || row.uid().is(who.uid) {
         return true;
     }
-    let runs_as_owner =
-        mode.bits() & SET_USER != 0 || mode.bits() & SET_GROUP_AND_RUN == SET_GROUP_AND_RUN;
+    let runs_as_owner = mode.bits() & mode_bit::SET_USER != 0 || runs_as_group(mode.bits());
     mode.is(FileType::File) && !runs_as_owner && who.may(row, mode, may::READ | may::WRITE)
 }
 
@@ -341,10 +339,14 @@ fn move_name(
         first.lay_out();
         let source = Leaf::of(quiet, first)?;
         let entry = match source.last {
-            Last::Name(name) => entry_of(edit, source.parent, name)?.ok_or(Errno::ENOENT),
+            Last::Name(name) => match entry_of(edit, source.parent, name) {
+                Ok(entry) => entry.ok_or(Errno::ENOENT),
+                Err(Refusal::Errno(errno)) => Err(errno),
+                Err(elsewhere) => return Err(elsewhere),
+            },
             Last::Nothing | Last::Here | Last::Above => Err(Errno::EBUSY),
         };
-        // As in `add_name`. Whether the first name is there comes after both directories.
+        // As in `add_name`. What is wrong with the first name comes after both directories.
         let second = other.by(quiet, me)?;
         other.lay_out(second);
         let target = Leaf::of(quiet, second)?;
@@ -357,35 +359,45 @@ fn move_name(
         };
         let entry = entry?;
         let inode = child_of(entry)?;
-        if (source.has_slash || target.has_slash) && !is_directory(inode) {
-            return Err(Errno::ENOTDIR.into());
-        }
-        if !is_same_volume(from, inode) {
-            return Err(Errno::EBUSY.into());
-        }
         if to.row().links().is(0) {
             return Err(Errno::ENOENT.into());
-        }
-        if is_directory(inode) && is_within(to, inode) {
-            return Err(Errno::EINVAL.into());
         }
         let over = match entry_of(edit, to, name)? {
             Some(there) => Some((there, child_of(there)?)),
             None => None,
         };
-        if let Some((_, old)) = over {
-            if old == inode {
-                return Ok(false);
-            }
-            may_replace(to, old, is_directory(inode))?;
+        if (source.has_slash || target.has_slash) && !is_directory(inode) {
+            return Err(Errno::ENOTDIR.into());
         }
-        if !first
-            .who
-            .may(from.row(), from.row().mode().get(), MAY_CHANGE)
-        {
+        if is_directory(inode) && is_within(to, inode) {
+            return Err(Errno::EINVAL.into());
+        }
+        let who = first.who;
+        // What Linux asks, in its order.
+        match over {
+            Some((_, old)) if old == inode => return Ok(false),
+            Some((_, old)) if is_directory(old) && is_within(from, old) => {
+                return Err(Errno::ENOTEMPTY.into());
+            }
+            _ => may_take(who, from, inode)?,
+        }
+        match over {
+            Some((_, old)) => {
+                may_take(who, to, old)?;
+                has_type(old, is_directory(inode))?;
+            }
+            None => may_add(who, to, name)?,
+        }
+        // A directory changes itself when it gets another one above it.
+        let gets_parent = is_directory(inode) && from != to;
+        if gets_parent && !who.may(inode.row(), inode.row().mode().get(), may::WRITE) {
             return Err(Errno::EACCES.into());
         }
-        may_add(first.who, to, name)?;
+        has_no_volume(from, inode)?;
+        if let Some((_, old)) = over {
+            has_no_volume(to, old)?;
+            is_empty(old)?;
+        }
         let new = NewEntry::plan(edit, to, name, 0)?;
 
         edit.open_names(Names::Move, from, to);
@@ -399,7 +411,7 @@ fn move_name(
         let times = Times::take(quiet, ms);
         edit.set(inode.row().changed(), times.latest);
         dirty_inode(edit, inode);
-        if is_directory(inode) && from != to {
+        if gets_parent {
             edit.set(inode.row().parent(), Some(to));
             edit.add(from.row().links(), -1);
             edit.add(to.row().links(), 1);
@@ -429,17 +441,47 @@ fn is_within(directory: InodeId, other: InodeId) -> bool {
     }
     true
 }
-/// Whether something else, which may be a directory, can take the place of `old` in `parent`.
+/// An errno when a call wants a directory and this is none, or the other way round.
 #[inline(always)]
-fn may_replace(parent: InodeId, old: InodeId, by_directory: bool) -> Result<(), Errno> {
-    if !is_same_volume(parent, old) {
-        return Err(Errno::EBUSY);
-    }
-    match (is_directory(old), by_directory) {
+fn has_type(inode: InodeId, wants_directory: bool) -> Result<(), Errno> {
+    match (is_directory(inode), wants_directory) {
         (true, false) => Err(Errno::EISDIR),
         (false, true) => Err(Errno::ENOTDIR),
-        (true, true) if !old.row().count().is(0) => Err(Errno::ENOTEMPTY),
         _ => Ok(()),
+    }
+}
+/// `EBUSY` when another volume has its place at the name in `parent` that leads to this one.
+#[inline(always)]
+fn has_no_volume(parent: InodeId, inode: InodeId) -> Result<(), Errno> {
+    if is_same_volume(parent, inode) {
+        Ok(())
+    } else {
+        Err(Errno::EBUSY)
+    }
+}
+/// `ENOTEMPTY` for a directory with names in it.
+#[inline(always)]
+fn is_empty(inode: InodeId) -> Result<(), Errno> {
+    if is_directory(inode) && !inode.row().count().is(0) {
+        Err(Errno::ENOTEMPTY)
+    } else {
+        Ok(())
+    }
+}
+/// Whether `who` may take the name of `inode` out of `directory`. In one with the sticky bit, such as `/tmp`, everybody can make files,
+/// and only who owns the file or the directory takes names away.
+#[inline(always)]
+fn may_take(who: Who, directory: InodeId, inode: InodeId) -> Result<(), Errno> {
+    let row = directory.row();
+    let mode = row.mode().get();
+    if !who.may(row, mode, MAY_CHANGE) {
+        return Err(Errno::EACCES);
+    }
+    let is_free = mode.bits() & mode_bit::STICKY == 0;
+    if is_free || owns(who, inode.row()) || owns(who, row) {
+        Ok(())
+    } else {
+        Err(Errno::EPERM)
     }
 }
 
@@ -478,11 +520,10 @@ fn remove_name(
             };
             return Err(errno.into());
         }
-        let row = parent.row();
-        if !question.who.may(row, row.mode().get(), MAY_CHANGE) {
-            return Err(Errno::EACCES.into());
-        }
-        may_remove(parent, inode, wants_directory)?;
+        may_take(question.who, parent, inode)?;
+        has_type(inode, wants_directory)?;
+        has_no_volume(parent, inode)?;
+        is_empty(inode)?;
 
         edit.open_names(Names::Move, parent, inode);
         take_away(edit, entry);
@@ -491,22 +532,6 @@ fn remove_name(
         touch_directory(edit, parent, times);
         Ok(is_gone && reap_step(edit, ms))
     })
-}
-#[inline(always)]
-fn may_remove(parent: InodeId, inode: InodeId, wants_directory: bool) -> Result<(), Errno> {
-    match (is_directory(inode), wants_directory) {
-        (true, false) => return Err(Errno::EISDIR),
-        (false, true) => return Err(Errno::ENOTDIR),
-        _ => {}
-    }
-    // Another volume has its place there.
-    if !is_same_volume(parent, inode) {
-        return Err(Errno::EBUSY);
-    }
-    if wants_directory && !inode.row().count().is(0) {
-        return Err(Errno::ENOTEMPTY);
-    }
-    Ok(())
 }
 /// `parent` has lost a name of this one. Answers whether nothing names or holds it any more.
 #[inline(always)]

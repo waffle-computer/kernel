@@ -6,7 +6,7 @@ use crate::names::unwatched;
 use crate::path::Who;
 use crate::pipes::held;
 use crate::stat::{Head64, read_row};
-use abi::layout::{Errno, FileType, file_system, may, set_time, terminal_device};
+use abi::layout::{Errno, FileType, file_system, may, mode_bit, set_time, terminal_device};
 use abi::{Answer, Refusal, follow};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
@@ -154,7 +154,10 @@ fn set_mode(
         return Err(Errno::EPERM.into());
     }
     let old = row.mode().get();
-    let new = old.permitting(permissions);
+    // Nobody runs a file as a group that its owner isn't in.
+    let is_member = who.uid == Uid::ROOT || row.gid().is(who.gid);
+    let refused = if is_member { 0 } else { mode_bit::SET_GROUP };
+    let new = old.permitting(permissions & !refused);
     if old.is(FileType::Dir) && (old.bits() ^ new.bits()) & SEARCH != 0 {
         edit.open_names(Names::Stay, inode, inode);
     } else {
@@ -166,7 +169,7 @@ fn set_mode(
     Ok(())
 }
 #[inline(always)]
-fn owns(who: Who, row: &Inode) -> bool {
+pub fn owns(who: Who, row: &Inode) -> bool {
     who.uid == Uid::ROOT || row.uid().is(who.uid)
 }
 

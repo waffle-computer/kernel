@@ -321,6 +321,7 @@ fn resize_open(
 ) -> Result<u32, Stop> {
     let ms = host::now(outside);
     let resized = edit(outside, me.worker, |edit| {
+        is_size(size)?;
         if step.is_later() {
             return cut_on(edit, opened(me, fd, step)?, size_of_file(size)?, ms);
         }
@@ -380,6 +381,7 @@ pub extern "C" fn truncate_at(
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
+            is_size(size)?;
             unwatched()?;
             let question = given.by(edit.quiet(), me)?;
             let inode = find(edit.quiet(), question)?;
@@ -408,12 +410,14 @@ pub extern "C" fn truncate_at(
         })
     })
 }
-/// The size that a program asks for, if a file can have it.
+/// No file has such a size, whatever a call says of the file. Linux tells that first.
+#[inline(always)]
+fn is_size(size: i64) -> Result<(), Errno> {
+    if size < 0 { Err(Errno::EINVAL) } else { Ok(()) }
+}
+/// The size that a program asks for, if a file can be so long.
 #[inline(always)]
 fn size_of_file(size: i64) -> Result<f64, Errno> {
-    if size < 0 {
-        return Err(Errno::EINVAL);
-    }
     let size = size as f64;
     if size > LARGEST {
         return Err(Errno::EFBIG);

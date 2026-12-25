@@ -4,11 +4,12 @@ use crate::inodes::{Times, dirty_inode, lacks_room, no_room, touch_directory};
 use crate::path::{Name, Who};
 use crate::rights::owner_of_new;
 use abi::Refusal;
-use abi::layout::{Errno, FileType, store};
+use abi::layout::{Errno, FileType, mode_bit, store};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names};
 use ground::free::{Free, Fresh};
 use ground::ids::InodeId;
+use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::{Inode, Mode, head};
 use ground::word::Word;
 
@@ -92,6 +93,7 @@ impl NewFile {
         let times = Times::take(edit.quiet(), maker.ms);
         let owner = owner_of_new(edit.worker(), maker.who);
         let (row, directory) = (inode.id.row(), parent.row());
+        let (gid, permissions) = handed_down(directory, owner, maker);
         edit.open_names(Names::Come, inode.id, parent);
 
         // Of a free row, only the words that say it is free, or lead to the next one.
@@ -104,10 +106,10 @@ impl NewFile {
         marked.put(next_file, number.next);
         taking.take(marked);
         let new = inode.fresh();
-        marked.put(mode, Mode::new(maker.kind, maker.permissions));
+        marked.put(mode, Mode::new(maker.kind, permissions));
         marked.put(dirty, 0);
         marked.fill(new.field(Inode::uid), owner.uid);
-        marked.fill(new.field(Inode::gid), owner.gid);
+        marked.fill(new.field(Inode::gid), gid);
         // A directory is also named by the `.` in it.
         marked.fill(new.field(Inode::links), if is_directory { 2 } else { 1 });
         marked.fill(new.field(Inode::size), 0.0);
@@ -138,6 +140,36 @@ impl NewFile {
         touch_directory(edit, parent, times);
         new
     }
+}
+/// The group of a new file, and its permissions. A directory with the set-group bit gives its group to everything in it, and the bit to
+/// the directories.
+#[inline(always)]
+fn handed_down(directory: &Inode, owner: Who, maker: Maker) -> (Gid, u32) {
+    let Maker {
+        kind,
+        who,
+        permissions,
+        ..
+    } = maker;
+    if directory.mode().get().bits() & mode_bit::SET_GROUP == 0 {
+        return (owner.gid, permissions);
+    }
+    let gid = directory.gid().get();
+    if kind == FileType::Dir {
+        return (gid, permissions | mode_bit::SET_GROUP);
+    }
+    // Nobody makes a program that runs as a group that they aren't in.
+    let is_member = who.uid == Uid::ROOT || gid == who.gid;
+    if runs_as_group(permissions) && !is_member {
+        return (gid, permissions & !mode_bit::SET_GROUP);
+    }
+    (gid, permissions)
+}
+/// Whether these permissions make whoever runs the file one of its group.
+#[inline(always)]
+pub fn runs_as_group(permissions: u32) -> bool {
+    const SET_AND_RUN: u32 = mode_bit::SET_GROUP | 0o010;
+    permissions & SET_AND_RUN == SET_AND_RUN
 }
 /// Gives a new link its text.
 #[inline(always)]

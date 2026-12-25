@@ -44,6 +44,7 @@ import {
   stat,
   symlink,
   truncate,
+  umask,
   unlink,
   write,
   writeAt,
@@ -51,7 +52,9 @@ import {
 import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
-const [ROOT, OWNER, STRANGER] = [0, 1, 3] as const
+/** The third has the group of the second. */
+const [ROOT, OWNER, MEMBER, STRANGER] = [0, 1, 2, 3] as const
+const five = ({ world }: Hand): Hand["world"]["five"] => world.five
 /** What `access` can ask for. */
 const [READS, WRITES, RUNS] = [4, 2, 1] as const
 const NOTHING_OPEN = 40
@@ -293,6 +296,146 @@ const cases: Cases = {
     h.as(STRANGER)
     f.equal("the directory is asked last", link(h, "/etc/passwd", "/etc/other"), PERM)
     f.equal("and it says no", link(h, "/open/a", "/etc/other"), ACCES)
+    f.isWhole(h)
+  },
+  "in a directory with the sticky bit, only who owns a file or the directory takes its name away"(
+    f,
+  ) {
+    const { PERM } = Errno
+    const calls = {
+      unlink: (h: Hand, name: string) => unlink(h, `/open/tmp/${name}`),
+      "rename away": (h: Hand, name: string) => rename(h, `/open/tmp/${name}`, "/open/away"),
+      "rename within": (h: Hand, name: string) => rename(h, `/open/tmp/${name}`, "/open/tmp/else"),
+      "rename onto it": (h: Hand, name: string) => {
+        symlink(h, "text", "/open/own")
+        return rename(h, "/open/own", `/open/tmp/${name}`)
+      },
+    } as const
+    for (const [what, call] of Object.entries(calls))
+      for (const [user, directoryOf, want] of [
+        [MEMBER, ROOT, PERM],
+        [STRANGER, ROOT, PERM],
+        [OWNER, ROOT, 0],
+        [ROOT, STRANGER, 0],
+        [STRANGER, STRANGER, 0],
+      ] as const) {
+        const h = new Hand(false)
+        h.as(directoryOf)
+        f.equal("mkdir", mkdir(h, "/open/tmp"), 0)
+        h.chmod("/open/tmp", 0o1777)
+        h.as(OWNER)
+        f.equal("symlink", symlink(h, "text", "/open/tmp/theirs"), 0)
+        f.equal("mkdir", mkdir(h, "/open/tmp/folder"), 0)
+        const said = `${what} by ${user} in the directory of ${directoryOf}`
+        f.equal(said, call(h.as(user), "theirs"), want)
+        if (what === "unlink")
+          f.equal(`rmdir by ${user}`, rmdir(h.as(user), "/open/tmp/folder"), want)
+        f.isWhole(h)
+      }
+    const h = new Hand(false)
+    h.chmod("/open/d", 0o1755)
+    h.as(STRANGER)
+    f.equal("no right to the directory", unlink(h, "/open/d/none"), Errno.NOENT)
+    symlink(h.as(ROOT), "text", "/open/d/there")
+    f.equal("that is told first", unlink(h.as(STRANGER), "/open/d/there"), Errno.ACCES)
+  },
+  "a directory with the set-group bit gives its group to what is made in it"(f) {
+    const h = new Hand(false)
+    const TEAM = 100
+    const [ALL, SET_GROUP] = [0o777, 0o2000]
+    f.equal("mkdir", mkdir(h.as(OWNER), "/open/team"), 0)
+    h.chmod("/open/team", SET_GROUP | ALL)
+    h.as(STRANGER)
+    f.equal("mask", umask(h, 0), 0)
+    f.equal("mkdir", mkdir(h, "/open/team/folder"), 0)
+    f.equal("symlink", symlink(h, "text", "/open/team/link"), 0)
+    five(h).close(h.open("/open/team/folder/file", { flags: Open.CREAT, write: true }))
+    const runs = { flags: Open.CREAT, write: true, mode: SET_GROUP | ALL }
+    five(h).close(h.open("/open/team/tool", runs))
+    five(h).close(h.open("/open/team/lock", { ...runs, mode: SET_GROUP | 0o666 }))
+    five(h).close(h.open("/open/tool", runs))
+    const theirs = { gid: 200, uid: 1002 }
+    for (const [path, gid, mode] of [
+      ["/open/team/folder", TEAM, SET_GROUP | ALL],
+      ["/open/team/link", TEAM, ALL],
+      ["/open/team/folder/file", TEAM, 0o666],
+      // Who isn't in the group makes no program that runs as it.
+      ["/open/team/tool", TEAM, ALL],
+      ["/open/team/lock", TEAM, SET_GROUP | 0o666],
+      ["/open/tool", theirs.gid, SET_GROUP | ALL],
+    ] as const) {
+      const seen = h.look(path, { nofollow: true })
+      f.equal(`the group of ${path}`, seen.gid, gid)
+      f.equal(`the owner of ${path}`, seen.uid, theirs.uid)
+      f.equal(`the mode of ${path}`, seen.mode & 0o7777, mode)
+    }
+    f.equal("chmod by who isn't in it", chmod(h, "/open/team/folder", SET_GROUP | ALL), 0)
+    f.equal("takes the bit away", h.look("/open/team/folder").mode & 0o7777, ALL)
+    f.equal("chmod by who is", chmod(h, "/open/tool", SET_GROUP | 0o755), 0)
+    f.equal("keeps it", h.look("/open/tool").mode & 0o7777, SET_GROUP | 0o755)
+    h.as(MEMBER)
+    five(h).close(h.open("/open/team/ours", runs))
+    f.equal("who is in it makes one", h.look("/open/team/ours").mode & 0o7777, SET_GROUP | 0o755)
+    f.isWhole(h)
+  },
+  "a directory gets another one above it only from who may write to it"(f) {
+    const h = new Hand(false)
+    h.as(OWNER)
+    f.equal("mkdir", mkdir(h, "/open/theirs"), 0)
+    h.as(STRANGER)
+    f.equal("another name", rename(h, "/open/theirs", "/open/still"), 0)
+    f.equal("another directory", rename(h, "/open/still", "/open/d/still"), Errno.ACCES)
+    h.chmod("/open/still", 0o777)
+    f.equal("one that all can write to", rename(h, "/open/still", "/open/d/still"), 0)
+    h.chmod("/open/d/still", 0o500)
+    f.equal("root", rename(h.as(ROOT), "/open/d/still", "/open/still"), 0)
+    f.equal(
+      "its own, without the right",
+      rename(h.as(OWNER), "/open/still", "/open/d/s"),
+      Errno.ACCES,
+    )
+    f.isWhole(h)
+  },
+  "of several things that are wrong, rename tells what Linux tells"(f) {
+    const h = new Hand(false)
+    const { ACCES, INVAL, ISDIR, NAMETOOLONG, NOENT, NOTDIR, NOTEMPTY, BUSY } = Errno
+    const LONG = "n".repeat(256)
+    h.chmod("/open/d", 0o755)
+    for (const path of [
+      "/open/d/in",
+      "/open/d/in/deep",
+      "/open/full",
+      "/open/full/in",
+      "/open/none",
+    ])
+      f.equal(`mkdir ${path}`, mkdir(h, path), 0)
+    symlink(h, "text", "/open/d/link")
+    h.as(STRANGER)
+    for (const [from, to, want] of [
+      // The directory says no before anybody asks what the files are.
+      ["/open/a", "/open/d/in", ACCES],
+      ["/open/full", "/open/d/link", ACCES],
+      ["/open/full", "/open/d/in", ACCES],
+      ["/open/d/in", "/open/a", ACCES],
+      ["/open/a", "/open/full", ISDIR],
+      ["/open/full", "/open/a", NOTDIR],
+      ["/open/a", "/open/a/", NOTDIR],
+      // Each is somewhere in the other one.
+      ["/open/d", "/open/d/in/new", INVAL],
+      ["/open/d/in", "/open/d", NOTEMPTY],
+      ["/open/d/link", "/open/d", NOTEMPTY],
+      ["/open/nothing", `/open/${LONG}`, NOENT],
+      ["/open/a", `/open/${LONG}`, NAMETOOLONG],
+      [`/open/${LONG}`, "/open/a/x", NOTDIR],
+      ["/open/.", `/open/${LONG}`, BUSY],
+    ] as const)
+      f.equal(`rename ${from.slice(0, 20)} to ${to.slice(0, 20)}`, rename(h, from, to), want)
+    h.as(ROOT)
+    f.equal("a full one", rename(h, "/open/none", "/open/full"), NOTEMPTY)
+    f.equal("an empty one", rename(h, "/open/full", "/open/none"), 0)
+    f.equal("mkdir", mkdir(h, `/open/${LONG}`), NAMETOOLONG)
+    f.equal("a size below 0", truncate(h, "/open/nothing", -1), INVAL)
+    f.equal("of nothing that is open", resize(h, NOTHING_OPEN, -1), INVAL)
     f.isWhole(h)
   },
   "a second name is one of the link, or with a flag one of the file"(f) {
