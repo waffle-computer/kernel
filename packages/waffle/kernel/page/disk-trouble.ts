@@ -59,6 +59,9 @@ export const restartNeeded = (error: unknown, file: string): DiskRefusal =>
       "The browser has lost track of the site's files. Restart the browser if this happens again",
     detail: detailOf(error, file),
   })
-/** Why a file did not open, for a person who can do something about it. */
-export const explained = (error: unknown, file: string): DiskRefusal =>
-  nameOf(error) === RESTART ? restartNeeded(error, file) : new DiskRefusal(troubleOf(error, file))
+/** Why a file did not open, for a person who can do something about it. A clear stays what it is: nobody has to open the file again. */
+export function explained(error: unknown, file: string): DiskRefusal | SiteCleared {
+  if (error instanceof SiteCleared) return error
+  if (nameOf(error) === RESTART) return restartNeeded(error, file)
+  return new DiskRefusal(troubleOf(error, file))
+}
