@@ -77,6 +77,7 @@ export {
   exited,
   signaled,
   wasSignaled,
+  TIME_UNITS,
 } from "./core-ts/combined/kernel/layout.ts"
 export {
   type KernelLayout,

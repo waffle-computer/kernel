@@ -25,6 +25,7 @@ import { type CombinedCalls, type Room, RoomKind, WaitResult, type Task } from "
 /** The program stops with a trap, as the engine's own instruction would. */
 const TRAP = -1
 const STATFS_BYTES = 88
+const U64_BYTES = 8
 const FOLLOW = 1
 /** `struct statfs`. */
 enum Statfs {
@@ -172,6 +173,11 @@ export function threadImports(
     ),
     "runtime_proc.thread_kill": () => placement.blocking(seat, signalling),
     "runtime_proc.setsid": plain(() => calls.setsid(seat.proc)),
+    "runtime_proc.children_cpu_time": plain((out: number) => {
+      if (!guest.holds(out >>> 0, U64_BYTES)) return EFAULT
+      writeNs(guest.view, out >>> 0, calls.childrenTime(seat.proc))
+      return 0
+    }),
     "wasi_snapshot_preview1.clock_time_get": plain(clock, "iIi"),
     "runtime_fs.path_statfs": plain(statfs, "iiiiii", GOES_ON),
     "runtime_fs.fd_statfs": plain(fstatfs),

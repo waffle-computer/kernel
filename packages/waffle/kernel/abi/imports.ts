@@ -603,7 +603,7 @@ export function makeImports<P>(
     view.setInt32(out + 8, child.status, true)
     view.setInt32(out + 12, 0, true)
     view.setInt32(out + 16, child.pid ? Signal.CHLD : 0, true)
-    if (extended) writeU64(view, out + 24, 0)
+    if (extended) writeNs(view, out + 24, child.time)
     return 0
   }
   /** Read the request when the call is first made. Later calls find it on the seat. */

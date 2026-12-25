@@ -97,6 +97,7 @@ const NET: Readonly<Record<string, string>> = {
 }
 const PROC: Readonly<Record<string, string>> = {
   __waffle_fatal: "",
+  children_cpu_time: "*8",
   claim_signal: "*24",
   clock_nanosleep: "i i *16 *16",
   dup: "i",

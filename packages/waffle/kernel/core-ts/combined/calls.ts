@@ -23,7 +23,7 @@ import { ringAlarm } from "./kernel/alarms.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { INIT_PID, parentPid } from "./kernel/first.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
-import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
+import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS, TIME_UNITS } from "./kernel/layout.ts"
 import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"
@@ -147,7 +147,7 @@ const toTables = (signal: number): number => (signal === LIBC_CANCEL ? Sig.CANCE
 const fromTables = (signal: number): number => (signal === (Sig.CANCEL as number) ? LIBC_CANCEL : signal)
 
 export class CombinedCalls implements Calls<Task>, Beside {
-  private readonly out = new Int32Array(2)
+  private readonly out = new Int32Array(3)
   private readonly found = newStat()
   private readonly stated = new Stat()
   /** Calls and data that may still pass before the next look at the clock. */
@@ -915,6 +915,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     out.pid = this.out[0]!
     out.code = out.pid === 0 ? 0 : codeOf(status)
     out.status = out.pid === 0 ? 0 : valueOf(status)
+    out.time = this.out[2]! / TIME_UNITS
     return 0
   }
   sleep(p: Task, deadlineMs: number): number {
@@ -1024,6 +1025,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
   /** Milliseconds that this thread has computed, or with `all` its whole process. */
   cpuTime(p: Task, all: boolean): number {
     return this.lifecycle.cpuTime(p, all)
+  }
+  /** Milliseconds that the children have computed that this process has waited for. */
+  childrenTime(p: Task): number {
+    return this.kernel.proc(p.home, P.CpuChildren) / TIME_UNITS
   }
 
   // Signals
