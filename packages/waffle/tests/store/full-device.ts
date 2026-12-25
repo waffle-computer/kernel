@@ -79,11 +79,14 @@ export function pagesOf(store: SharedStore, path: string, value: number): number
 /** Pages in a file of half a MiB. */
 export const PIECE = 128
 export const OLD = 16
-/** What the disk Worker does while nobody waits. */
+/** What the disk Worker does in one moment in which nobody waits. */
+export function setSomeAside(disk: SharedDisk): void {
+  if (disk.needsRoomAside) disk.growForAside()
+  else disk.setAside()
+}
+/** What it does while nobody waits. */
 export function setAside(disk: SharedDisk): void {
-  while (disk.lacksAside)
-    if (disk.needsRoomAside) disk.growForAside()
-    else disk.setAside()
+  while (disk.lacksAside) setSomeAside(disk)
 }
 /** 8 MiB in files of half a MiB, all saved. */
 export function fillOld({ store, disk }: Mounted): void {

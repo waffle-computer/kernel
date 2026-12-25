@@ -21,6 +21,7 @@ import {
   PIECE,
   put,
   setAside,
+  setSomeAside,
   SIZES,
   SparseFile,
   without,
@@ -342,6 +343,23 @@ test.each([3, 8, 14])(
     file.room = mib * SEGMENT_BLOCKS
     setAside(disk)
     expect(store.unlink(ROOT_INO, `/new${fillUp(store)}`)).toBe(0)
+    deleteOld(store, 8)
+    expect(store.sync()).toBe(0)
+    expect(oldIn(afterCut(file))).toEqual(without(8))
+  },
+  HANG_MS,
+)
+test(
+  "the first MiB that are set aside are enough to delete files when others fill the device after that",
+  () => {
+    const file = new SparseFile()
+    const { store, disk } = nextTab(file)
+    fillOld({ store, disk })
+    // The log's own room, and a bit more.
+    for (let size = 0; size < (RESERVE + 1) * SEGMENT;)
+      size += zerosWritten(file, () => setSomeAside(disk))
+    expect(disk.lacksAside).toBe(true)
+    file.room = 0
     deleteOld(store, 8)
     expect(store.sync()).toBe(0)
     expect(oldIn(afterCut(file))).toEqual(without(8))
