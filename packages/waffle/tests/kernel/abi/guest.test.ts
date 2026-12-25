@@ -93,6 +93,14 @@ test("a list of pieces is copied before anybody uses it, from any address", () =
   expect(guest.pieces(0, 1024)).toBeDefined()
   expect(guest.pieces(SIZE - 8, 1024)).toBeUndefined()
 })
+test("a list of no pieces and an empty piece may be anywhere", () => {
+  const { guest, own } = memory()
+  new DataView(own.buffer).setUint32(0, 0xfffffff0, true)
+  expect(guest.pieces(0xfffffff0, 0)).toBeDefined()
+  const [at, length] = guest.pieces(0, 1)!
+  expect([at, length]).toEqual([0, 0])
+  expect(guest.holds(at!, length!)).toBe(true)
+})
 test("a list of pointers ends with a null pointer, or it is refused", () => {
   const { guest, own } = memory()
   const words = new Uint32Array(own.buffer)
