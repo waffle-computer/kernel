@@ -96,12 +96,12 @@ export enum Head {
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /**
-   * A word per Worker that runs programs: the first of the pages that it has taken for a long write and that no file has yet, or 0.
-   * The others follow by `PageField.AGAIN`.
+   * A word per Worker and one for the page itself: the first of the pages that it has taken for a long write and that no file has
+   * yet, or 0. The others follow by `PageField.AGAIN`.
    */
   HELD = 480,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
-  LOADS = 544,
+  LOADS = 608,
 }
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }

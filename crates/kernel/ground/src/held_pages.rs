@@ -1,8 +1,8 @@
 //! Pages that a Worker has taken for a long write. The program's bytes go into them without the lock, and a later change puts them
 //! into the file. Until then no file has them, so only a [`HeldPage`] leads there, and that is no [`PageId`] yet.
 //!
-//! They follow each other by the word `again`, from a word per Worker in the head. A Worker that ends in between leaves them
-//! there, and whoever buries it gives them back.
+//! They follow each other by the word `again`, from a word in the head for each Worker and for the page itself. A Worker that ends in
+//! between leaves them there, and whoever buries it gives them back.
 use crate::bytes::Bytes;
 use crate::ids::{InodeId, Owner, PageId};
 use crate::layout::page_state;
@@ -61,10 +61,10 @@ impl HeldPage {
     }
 }
 
-/// Where the pages of a Worker begin. The page has none, because it writes little at once.
+/// Where the pages of a Worker or of the page itself begin.
 #[inline(always)]
 fn first_of(worker: Owner) -> &'static Word<OrZero<PageId>> {
-    head().held().at(worker.as_worker().index())
+    head().held().at(worker.index())
 }
 /// Whether this Worker has any. No other one changes that.
 #[inline(always)]
