@@ -213,7 +213,7 @@ const FOR_JAVASCRIPT: u32 = 2048;
 
 /// Bytes of the program onto the stage.
 #[inline(never)]
-fn put(mut offset: u32, mut from: Span) {
+pub fn put(mut offset: u32, mut from: Span) {
     if from.bytes >= FOR_JAVASCRIPT {
         return stage::fill(from.at, offset, from.bytes);
     }
@@ -236,7 +236,7 @@ fn put(mut offset: u32, mut from: Span) {
 }
 /// Bytes from the stage into the program.
 #[inline(never)]
-fn take(mut offset: u32, mut to: Span) {
+pub fn take(mut offset: u32, mut to: Span) {
     if to.bytes >= FOR_JAVASCRIPT {
         return stage::empty(offset, to.at, to.bytes);
     }

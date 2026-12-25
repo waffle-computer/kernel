@@ -19,6 +19,7 @@ import {
   Caller,
   Claimed,
   JobFor,
+  NEEDS_MORE,
   OpenHas,
   OpenHow,
   PageErrno,
@@ -74,7 +75,7 @@ import {
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
 import { Kind } from "../kernel/core-ts/terminals/kernel/kinds.ts"
 import { Ctl, EpollBit } from "../kernel/core-ts/terminals/kernel/epoll.ts"
-import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
+import { Flow, L as Line, RINGS } from "../kernel/core-ts/terminals/kernel/line.ts"
 import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
 import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
 import {
@@ -85,13 +86,32 @@ import {
   SocketState,
   SocketType,
 } from "../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termios.ts"
-import { Master, PTY_MAJOR, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
+import {
+  Cc,
+  CC_BYTE,
+  defaultTermios,
+  DISABLED,
+  FlowCall,
+  Flush,
+  Iflag,
+  Ioctl,
+  Lflag,
+  Oflag,
+  PtyFlag,
+  TermiosWord,
+} from "../kernel/core-ts/terminals/kernel/termios.ts"
+import {
+  Master,
+  PTY_MAJOR,
+  TtyCall,
+  Y as TerminalMore,
+} from "../kernel/core-ts/terminals/kernel/tty.ts"
+import { PTMX } from "../kernel/core-ts/terminals/terminal-calls.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
 import * as socketWire from "../kernel/abi/socket-wire.ts"
 import * as wire from "../kernel/abi/wire.ts"
-import { CONSOLE } from "../kernel/devices/number.ts"
+import { CONSOLE, CONSOLE_TERMINAL } from "../kernel/devices/number.ts"
 
 /** The type that the constants have in Rust. */
 export enum RustType {
@@ -186,6 +206,8 @@ function subscriptions(): Readonly<Record<string, unknown>> {
 const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
   Object.fromEntries(Object.entries(file).filter(([, value]) => Number.isInteger(value)))
 
+const newTermios = Array.from(defaultTermios(), (word, index) => [`WORD_${index}`, word] as const)
+
 const processes: readonly Numbers[] = [
   fields("global", kernel.G),
   fields("proc", kernel.P),
@@ -266,6 +288,18 @@ const features: readonly Numbers[] = [
   fields("terminal_line", Line, [["STATE_WORDS", "RawHead"]]),
   fields("termios", TermiosWord),
   values("control_character", Cc),
+  values("input_flag", Iflag),
+  values("output_flag", Oflag),
+  values("local_flag", Lflag),
+  // The words of the settings that a terminal begins with.
+  values("new_termios", Object.fromEntries(newTermios)),
+  unsigned("terminal_call", TtyCall),
+  states("Flush", Flush),
+  states("FlowCall", FlowCall),
+  states("Flow", Flow),
+  unsigned("ring", RINGS),
+  values("pty_flag", PtyFlag),
+  values("pty", { PTMX, PTY_MAJOR, CC_BYTE, DISABLED }),
   unsigned("ioctl", Ioctl),
   states("Master", Master),
   fields("event", rows.Event),
@@ -298,6 +332,7 @@ const features: readonly Numbers[] = [
   values("region", constantsOf(regions)),
   states("Device", Device),
   values("terminal_device", { PTY_MAJOR, CONSOLE }),
+  unsigned("terminal_number", { CONSOLE: CONSOLE_TERMINAL }),
   values("file_system", FileSystem),
 ]
 /** What programs say, and what they are told. */
@@ -349,6 +384,7 @@ const core: readonly Numbers[] = [
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
+  unsigned("moved", { NEEDS_MORE }),
   values("open_how", OpenHow),
   unsigned("open_has", OpenHas),
   unsigned("spawn_how", SpawnHow),

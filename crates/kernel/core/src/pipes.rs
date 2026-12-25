@@ -341,7 +341,7 @@ fn free_run(_: Quiet, count: u32, is_for_page: bool) -> Option<BlockId> {
     })?;
     Some(BlockId::at(last.index() + 1 - count))
 }
-fn free(me: Locked, block: BlockId) {
+pub fn free(me: Locked, block: BlockId) {
     me.set(block.owner(), None);
     me.add(global::blocks(), -1);
 }

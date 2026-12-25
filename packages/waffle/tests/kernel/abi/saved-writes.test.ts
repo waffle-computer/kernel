@@ -3,7 +3,12 @@ import "../../../kernel/core-install.ts"
 import { expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
-import { type BlockingImport, type Placement, Restart } from "../../../kernel/abi/placement.ts"
+import {
+  type BlockingImport,
+  endLeft,
+  type Placement,
+  Restart,
+} from "../../../kernel/abi/placement.ts"
 import { Access, EINTR, FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { makeGuestImports } from "../../../kernel/calls/imports.ts"
 import { Head, StoreErrno, type Task } from "../core.ts"
@@ -214,8 +219,7 @@ both("a write that was cut off leaves nothing to the next call", (make) => {
   const { write } = scene
   const { calls, seat } = scene.world
   expect(call(write, scene.open(NAME, FdFlag.SYNC))).toBe(BLOCK)
-  for (const note of seat.notes) note.forget()
-  seat.progress = 0
+  endLeft(seat)
   expect(call(write, calls.pipe(seat.proc, 0) >> 16)).toBe(0)
   expect(scene.told()).toBe(LENGTH)
 })

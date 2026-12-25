@@ -5,7 +5,7 @@ use crate::abi::stored::Stored;
 use crate::at;
 use crate::ids::{
     EntryId, EpollId, EventId, FifoId, FileId, HandleId, InodeId, MemoryId, PageId, PipeId,
-    SignalFileId, Slot, SocketId, TimerId, WatchId,
+    SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId,
 };
 use crate::lock::{Locked, Quiet};
 use crate::tables::events::{Epoll, Event, SignalFile, Timer};
@@ -14,6 +14,7 @@ use crate::tables::files::{File, Pipe};
 use crate::tables::processes::{Memory, Process};
 use crate::tables::sockets::Socket;
 use crate::tables::store::{Entry, Handle, Inode, PageRow, head};
+use crate::tables::terminals::Terminal;
 use crate::undo::{Marked, Noted, Notes};
 use crate::word::{Named, OrZero, Unnoted, Word, sealed};
 
@@ -41,6 +42,7 @@ tables! {
     Slot: Process;
     FileId: File;
     PipeId: Pipe;
+    TerminalId: Terminal;
     FifoId: Fifo;
     SocketId: Socket;
     MemoryId: Memory;
@@ -84,7 +86,7 @@ macro_rules! used {
         }
     )+};
 }
-used! { PipeId EventId TimerId SignalFileId EpollId }
+used! { PipeId TerminalId EventId TimerId SignalFileId EpollId }
 impl HasState for SocketId {
     #[inline(always)]
     fn is_free(self) -> bool {

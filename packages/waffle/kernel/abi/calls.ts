@@ -129,6 +129,8 @@ export interface Calls<P> {
   tick(p: P): number
   /** The calls it made have used up its turn, and it gives way after this one. */
   spent(p: P): boolean
+  /** Its process is stopped. A kernel that stops nobody leaves this out. */
+  isStopped?(p: P): boolean
   /** The C library puts signals off for now, and one has come. A call that would wait ends for it. `restarts`: the library may make that call again. */
   cutShort?(p: P, restarts: boolean): boolean
   /** A handler is about to run. What this answers is called when it is over, and says whether its signal asked the program to end. */

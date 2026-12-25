@@ -86,6 +86,7 @@ import {
   WORKER,
 } from "../world.ts"
 import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
+import { eventsOf } from "./eventful.ts"
 import { toRead, toWrite } from "./polling.ts"
 import {
   access,
@@ -144,8 +145,8 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
+import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
-import { eventsOf } from "./eventful.ts"
 import {
   SOCKET_ENDS,
   SOCKET_STOPS,
@@ -1131,6 +1132,7 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => wait(h, WaitOption.STOPPED),
   },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
+  ...TERMINAL_STOPS,
   kill: { prepare: aChild, call: (h) => kill(h, LAST.pid, Signal.INT), wakes: true },
   "kill with SIGCHLD": {
     prepare: (h) => {
@@ -1425,6 +1427,8 @@ interface End {
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
+  /** What somebody else still has to get done after each stop, and what is wrong with it. */
+  afterwards?(h: Hand): readonly string[]
 }
 const STATUS = 5 << 8
 /** Of a child that has `signal` still to take, in a group of its own. */
@@ -1756,6 +1760,7 @@ const ends: Readonly<Record<string, End>> = {
       goesOn(h, h.task)
     },
   },
+  ...TERMINAL_ENDS,
 }
 
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
@@ -1768,7 +1773,9 @@ export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
-  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+  for (let slot = 0; slot < at.processes; slot++)
+    for (const word of [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall])
+      words[PROC_BASE + slot * P.WORDS + word] = 0
   for (let worker = 0; worker < MAX_WORKERS; worker++)
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0
@@ -1777,6 +1784,7 @@ function comparable(live: Tables): Tables {
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of [
     G.OverWake,
+    G.ScreenWake,
     G.Demand,
     G.Deaths,
     G.LocksRecovered,
@@ -1791,7 +1799,7 @@ function comparable(live: Tables): Tables {
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
 async function tryEnd(
   name: string,
-  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS }: End,
+  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, afterwards }: End,
   fate: Fate,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
@@ -1870,6 +1878,7 @@ async function tryEnd(
     if (notOld.length > 0 && notDone.length > 0)
       for (const text of notOld.concat("or", notDone)) say(text)
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
+    for (const text of afterwards?.(hand.with(judge)) ?? []) say(text)
   }
   return {
     steps,
@@ -1909,8 +1918,13 @@ const SPAWNS_FIRST = [
 ]
 /** TypeScript opens a file for a call that names it, in a change of its own. */
 const OPENS_FIRST = ["utimensat", "truncate"]
+/** It takes the output for the page, and then hangs up or lets somebody else print. */
+const TAKES_OUTPUT_FIRST = [
+  "the page takes the last output, and hangs up",
+  "the page takes a part of the last output",
+]
 const IN_TWO_CHANGES = new Set(
-  KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST),
+  KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST, TAKES_OUTPUT_FIRST),
 )
 /** TypeScript stores where a list goes on in no step. */
 const IN_NO_STEP = new Set(["list"])

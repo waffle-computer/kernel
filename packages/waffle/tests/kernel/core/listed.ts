@@ -92,6 +92,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read of a timer that has to wait",
     "read of a socket",
     "read of a socket in a thread that has to wait",
+    "read a line",
+    "look at output, and let somebody print",
   ],
   write: [
     "write a little",
@@ -99,6 +101,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write of several steps in a thread",
     "write in a thread that has to wait",
     "write that an epoll of an epoll hears of",
+    "type an interrupt after half a line",
+    "print a line",
     "write over several pages of a file",
     "pwrite",
     "write to a socket",
@@ -108,6 +112,16 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "poll that has to wait for each kind of file",
     "poll of a timer that is due",
     "poll of an epoll that watches a signal",
+  ],
+  open_master: ["make a terminal"],
+  open_peer: ["open the other side of a terminal"],
+  set_terminal: ["set a terminal, and throw its input away", "give the terminal of a session up"],
+  look_after: ["do what the page asks of a terminal"],
+  make_terminal: ["the page makes a terminal that nobody sees"],
+  open_side: ["the page opens the side of programs"],
+  take_rest: [
+    "the page takes the last output, and hangs up",
+    "the page takes a part of the last output",
   ],
   lock: [
     "flock",
@@ -249,7 +263,11 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   keep_program: ["keep the open file of a program"],
   forget_program: ["close the open file of a program"],
   signal_group: ["the page signals a group"],
-  start_for: ["start a program of the page", "start process number 1 for the page"],
+  start_for: [
+    "start a program of the page",
+    "start a program of the page with a terminal",
+    "start process number 1 for the page",
+  ],
   end_app: ["signal an app"],
   has_begun: ["a program of the page has begun"],
   be_first: ["be the first process"],
@@ -295,6 +313,11 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   closes_with_exec: "it only reads",
   fdstat: "it only reads",
   thread_id: "it only reads",
+  has_left: "it only reads",
+  type_keys: "one word that only the page changes, when the bytes are there",
+  look_at_terminal: "one word, which moves behind the bytes that the page has by then",
+  ask_size: "one word, for whoever has the lock next",
+  ask_end: "the same",
   dismiss_all: "it only tells all Workers to stop, and nobody uses the tables after that",
   count_memory: "one word of the Worker's own, which is cleared when somebody buries it",
   reserve_memory: "the same word",
@@ -316,7 +339,10 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
-const NOT_REACHED: Readonly<Record<string, string>> = {}
+const NOT_REACHED: Readonly<Record<string, string>> = {
+  "terminals::slave::wait_to_print":
+    "the page makes room between the look of a poll and its wish for room",
+}
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()

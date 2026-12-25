@@ -15,6 +15,7 @@ use crate::needs::Need;
 use crate::pages::{Halt, page_index, page_offset, place_of};
 use crate::pipes;
 use crate::sockets;
+use crate::terminals;
 use crate::timers;
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
@@ -33,30 +34,45 @@ pub const NO_FILE: u32 = u32::MAX;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_to_stage(&mut outside, caller, me, fd, bytes, Step(how)).into()
+    let step = Step(how);
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    // `read_file` says something else when it has taken more than its first step brings.
+    if bytes > STAGE_BYTES {
+        me.area().rest().put(NO_FILE);
+    }
+    // Not a `match`, for the same reason as in `write`.
+    let kind = file.row().kind().get();
+    if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
+        return read_stored(&mut outside, me, file, fd, bytes, step).into();
+    }
+    if kind == Some(FileKind::Timer) {
+        return timers::read(&mut outside, caller, fd, bytes, step)
+            .unpack()
+            .into();
+    }
+    if kind == Some(FileKind::Tty) || kind == Some(FileKind::Master) {
+        return terminals::read(caller, fd, bytes, step);
+    }
+    if kind == Some(FileKind::Socket) {
+        return sockets::read(&mut outside, caller, fd, bytes, step, 0)
+            .unpack()
+            .into();
+    }
+    pipes::read(&mut outside, me, fd, bytes, step).into()
 }
 #[inline(always)]
-fn read_to_stage(
+fn read_stored(
     outside: &mut Outside,
-    caller: u32,
     me: Caller,
+    file: FileId,
     fd: i32,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let file = opened(me, fd, step)?;
     let row = file.row();
-    if bytes > STAGE_BYTES {
-        me.area().rest().put(NO_FILE);
-    }
-    match row.kind().get() {
-        Some(FileKind::Regular | FileKind::Device) => {}
-        Some(FileKind::Timer) => return timers::read(outside, caller, fd, bytes, step).unpack(),
-        Some(FileKind::Socket) => {
-            return sockets::read(outside, caller, fd, bytes, step, 0).unpack();
-        }
-        _ => return pipes::read(outside, me, fd, bytes, step),
-    }
     // Whoever watches files wants to hear of reads.
     let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
     if !is_usual {
@@ -71,7 +87,34 @@ fn read_to_stage(
 #[unsafe(no_mangle)]
 pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_at_place(&mut outside, me, fd, position, bytes, Step(how)).into()
+    let step = Step(how);
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    let row = file.row();
+    let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
+    if !is_usual {
+        return Err::<u32, Refusal>(Refusal::NotHere).into();
+    }
+    if !row.kind().is(FileKind::Regular) {
+        return read_no_file(caller, file, bytes);
+    }
+    read_at_place(&mut outside, me, fd, position, bytes, step).into()
+}
+/// `pread` on everything else that is open. It is a function of its own, because `read_at` would need a stack with it.
+#[inline(never)]
+fn read_no_file(caller: u32, file: FileId, bytes: u32) -> Reply {
+    let row = file.row();
+    match row.kind().get() {
+        Some(FileKind::Device) => read_device(Caller::of(caller), row.aux().get(), bytes),
+        Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
+        Some(FileKind::PipeRead | FileKind::Terminal | FileKind::Tty | FileKind::Master) => {
+            Err(Errno::ESPIPE.into())
+        }
+        _ => Err(Refusal::NotHere),
+    }
+    .into()
 }
 #[inline(always)]
 fn read_at_place(
@@ -82,18 +125,6 @@ fn read_at_place(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
-    if !is_usual {
-        return Err(Refusal::NotHere.into());
-    }
-    match row.kind().get() {
-        Some(FileKind::Regular) => {}
-        Some(FileKind::Device) => return Ok(read_device(me, row.aux().get(), bytes)?),
-        Some(FileKind::Directory) => return Err(Errno::EISDIR.into()),
-        Some(FileKind::PipeRead | FileKind::Terminal) => return Err(Errno::ESPIPE.into()),
-        _ => return Err(Refusal::NotHere.into()),
-    }
     for _ in 0..TRIES {
         let copied = if me.is_alone() {
             Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)

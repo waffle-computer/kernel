@@ -61,6 +61,8 @@ export const Shown = {
   FIRST_BYTES: 2,
   REST: 3,
 } as const
+/** A bit beside the count of a step that has read some bytes, when the call still waits for more of them. */
+export const NEEDS_MORE = 1 << 30
 
 /** How `open` takes a path. The lowest bits are those of its access, and from `FD_FLAGS_SHIFT` on are the flags of the descriptor. */
 export const OpenHow = {

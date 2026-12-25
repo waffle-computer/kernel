@@ -176,8 +176,8 @@ impl Poll {
             let question = if let Some(want) = want {
                 Question::of_file(about, want, kind as u8)
             } else {
-                let Some(Clock::Realtime | Clock::Monotonic) = Clock::from_number(about as i32)
-                else {
+                // The time that somebody has used is for TypeScript.
+                let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(about as i32)? else {
                     return None;
                 };
                 timed += 1;
@@ -240,18 +240,12 @@ fn due(asked: Span, since: f64) -> f64 {
     const US_PER_MS: f64 = 1e3;
     let ms = (asked.long::<24>() / NS_PER_US) as f64 / US_PER_MS;
     if asked.half::<40>() & IS_MOMENT == 0 {
-        return since + ms;
+        since + ms
+    } else {
+        // Only these two came past `ask`.
+        let clock = Clock::from_number(asked.word::<16>() as i32).unwrap_or(Clock::Monotonic);
+        moment_of(clock, ms)
     }
-    // `ask` has looked that it is one of these two.
-    let is_wall = asked.word::<16>() == Clock::Realtime as u32;
-    moment_of(
-        if is_wall {
-            Clock::Realtime
-        } else {
-            Clock::Monotonic
-        },
-        ms,
-    )
 }
 /// What is ready, as the C library reads it from an answer.
 #[inline(always)]

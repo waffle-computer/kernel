@@ -36,6 +36,7 @@ mod signals;
 mod sleeps;
 mod sockets;
 mod streams;
+mod terminals;
 mod threads;
 mod turns;
 mod waits;

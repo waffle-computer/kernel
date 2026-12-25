@@ -12,10 +12,11 @@ use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
 };
-use crate::pipes;
+use crate::pipes::{self, End};
 use crate::rights::expect_open;
 use crate::sockets;
 use crate::stat::Head64;
+use crate::terminals;
 use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
 use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use core::arch::wasm32::v128;
@@ -35,7 +36,39 @@ use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, caller, me, fd, Spot(place), bytes, Step(how)).into()
+    let (step, spot) = (Step(how), Spot(place));
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    // Not a `match`: of many arms the compiler takes each for a rare one, and leaves the change of a file out of this function.
+    let kind = file.row().kind().get();
+    if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
+        return write_stored(&mut outside, me, file, fd, spot, bytes, step).into();
+    }
+    if !spot.is_position() {
+        return Err::<u32, Refusal>(place_refused(file.row())).into();
+    }
+    if kind == Some(FileKind::Tty) || kind == Some(FileKind::Master) {
+        return terminals::write(caller, fd, bytes, step);
+    }
+    if kind == Some(FileKind::Socket) {
+        return sockets::write(&mut outside, caller, fd, bytes, step)
+            .unpack()
+            .into();
+    }
+    pipes::write(&mut outside, me, fd, bytes.min(STAGE_BYTES), step).into()
+}
+/// `pwrite` on something without places.
+fn place_refused(row: &File) -> Refusal {
+    match Behind::of(row.kind().get()) {
+        Behind::Pipe(End::Write) | Behind::Terminal | Behind::Tty | Behind::Master
+            if row.flags().get().may_write() =>
+        {
+            Errno::ESPIPE.into()
+        }
+        _ => Refusal::NotHere,
+    }
 }
 /// Where a write goes. It stays one number until somebody needs to know: with an `Option` from the start, the compiler makes two
 /// copies of all that follows, and what the change under the lock needs goes over a stack.
@@ -58,45 +91,23 @@ impl Spot {
     }
 }
 #[inline(always)]
-fn write_from_stage(
+fn write_stored(
     outside: &mut Outside,
-    caller: u32,
     me: Caller,
+    file: FileId,
     fd: i32,
     spot: Spot,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    let kind = row.kind().get();
-    // As one `match`, this makes the compiler want a stack for the writing of files.
-    if kind != Some(FileKind::Regular) && kind != Some(FileKind::Device) {
-        if !spot.is_position() {
-            return Err(has_no_places(row).into());
-        }
-        return if kind == Some(FileKind::Socket) {
-            sockets::write(outside, caller, fd, bytes, step).unpack()
-        } else {
-            pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step)
-        };
-    }
+    let row = file.row();
     if step.is_later() || bytes > STAGE_BYTES {
         return Err(Refusal::NotHere.into());
     }
-    if kind == Some(FileKind::Device) {
+    if row.kind().is(FileKind::Device) {
         return Ok(write_device(row, bytes)?);
     }
     write_file(outside, me, fd, spot, bytes, step)
-}
-/// What `pwrite` says of something that isn't in the store.
-#[inline(always)]
-fn has_no_places(row: &File) -> Refusal {
-    match row.kind().get() {
-        Some(FileKind::PipeWrite | FileKind::Terminal) if row.flags().get().may_write() => {
-            Errno::ESPIPE.into()
-        }
-        _ => Refusal::NotHere,
-    }
 }
 /// Bytes for a device are gone.
 #[inline(always)]
@@ -383,7 +394,9 @@ fn can_resize(row: &File) -> Result<(), Refusal> {
     match Behind::of(kind.get()) {
         Behind::Store if kind.is(FileKind::Regular) && row.flags().get().may_write() => Ok(()),
         Behind::Store if !kind.is(FileKind::Computed) => Err(Errno::EINVAL.into()),
-        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => Err(Errno::EINVAL.into()),
+        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal | Behind::Tty | Behind::Master => {
+            Err(Errno::EINVAL.into())
+        }
         Behind::Store
         | Behind::Event
         | Behind::Timer

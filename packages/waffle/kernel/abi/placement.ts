@@ -271,6 +271,12 @@ function isCut<P>(
   if (restart === Restart.DOWNLOAD) return !dispatch && calls.isAskedToEnd?.(proc) === true
   return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
 }
+/**
+ * Whether handlers run before a call that waits now looks again. As on Linux, it usually looks first, and gets what it was woken
+ * for. If the program is stopped before the call sleeps, as by a read from the background, the handlers that are due come first
+ * once it goes on. A stop that finds the call asleep changes nothing here: it looks first, where on Linux each stop ends the wait.
+ */
+const endsWait = <P>(calls: Calls<P>, proc: P): boolean => calls.isStopped?.(proc) === true
 /** Whether a signal changes nothing for a call that waits and isn't cut: nobody takes it, and the call goes on for every one. */
 const isFutile = <P>({ dispatch }: Seat<P>, { restart }: SeldomWaits): boolean =>
   !dispatch && (restart === Restart.NOINTR || restart === Restart.DOWNLOAD)
@@ -326,6 +332,16 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   async function rest(p: P): Promise<void> {
     await wait(p)
     if (calls.gone(p)) throw LEAVE
+  }
+  /**
+   * Sleeps, unless a signal is due that this call doesn't ignore. Answers whether the call looks again now. If not, handlers run
+   * first.
+   */
+  async function looksAgain(p: P, ignoresSignals: boolean): Promise<boolean> {
+    if (!ignoresSignals && calls.deliverable(p)) return false
+    const runsFirst = endsWait(calls, p)
+    await rest(p)
+    return !runsFirst || !calls.deliverable(p)
   }
   /**
    * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can leave the
@@ -399,10 +415,8 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (seat.isLeft || !calls.deliverable(seat.proc)) {
-          await rest(seat.proc)
+        if (await looksAgain(seat.proc, seat.isLeft)) {
           seat.isLeft = false
-          // A call that was woken looks again before any handler runs, as on Linux. So it gets what it was woken for.
           result = spec.call(a, b, c, d, e)
           continue
         }
@@ -448,11 +462,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (isFutile(seat, waits) || !calls.deliverable(proc)) {
-      await rest(proc)
-      // As above, it looks again first.
-      return BLOCK
-    }
+    if (await looksAgain(proc, isFutile(seat, waits))) return BLOCK
     try {
       return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
     } catch (error) {
@@ -603,6 +613,13 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     calls.spent(p)
     if (calls.gone(p)) throw LEAVE
   }
+  /** As above. */
+  function looksAgain(p: P, ignoresSignals: boolean): boolean {
+    if (!ignoresSignals && calls.deliverable(p)) return false
+    const runsFirst = endsWait(calls, p)
+    sleep(p)
+    return !runsFirst || !calls.deliverable(p)
+  }
   function handlers(seat: Seat<P>): number {
     const bringBack = putAside(seat)
     let first = 0
@@ -671,8 +688,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (seat.isLeft || !calls.deliverable(seat.proc)) {
-          sleep(seat.proc)
+        if (looksAgain(seat.proc, seat.isLeft)) {
           seat.isLeft = false
           result = spec.call(a, b, c, d, e)
           continue
@@ -699,10 +715,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (isFutile(seat, waits) || !calls.deliverable(proc)) {
-      sleep(proc)
-      return BLOCK
-    }
+    if (looksAgain(proc, isFutile(seat, waits))) return BLOCK
     try {
       return repeats(waits.restart, handlers(seat)) ? BLOCK : endSeldom(seat, waits)
     } catch (error) {

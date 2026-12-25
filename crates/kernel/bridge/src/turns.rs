@@ -245,6 +245,8 @@ pub enum Call {
     ReceiveMessage = 86,
     GoTo = 87,
     GoToOpen = 88,
+    Terminal = 89,
+    OpenTerminal = 90,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

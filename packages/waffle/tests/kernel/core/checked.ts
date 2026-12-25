@@ -97,6 +97,8 @@ export const CALLS = [
   "recvmsg",
   "chdir",
   "fchdir",
+  "tty_ioctl",
+  "tty_openpt",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

@@ -59,6 +59,7 @@ mod signals;
 mod sockets;
 mod spawns;
 mod stat;
+mod terminals;
 mod threads;
 mod timers;
 mod waits;

@@ -49,6 +49,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["repaired", Core.RUST],
   // Here each case has to fail, which shows that it sees its fault.
   ["repaired", Core.TYPESCRIPT],
+  ["terminal-waits", Core.CHECKED],
+  ["terminal-waits", Core.RUST],
   ["times", Core.RUST],
   ["readers", Core.CHECKED],
   ["mid-look", Core.LOADS],

@@ -286,7 +286,9 @@ fn link_at(me: Caller, fd: i32) -> Result<InodeId, Refusal> {
     let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
     match Behind::of(file.kind().get()) {
         Behind::Store => {}
-        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::ENOENT.into()),
+        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal | Behind::Tty | Behind::Master => {
+            return Err(Errno::ENOENT.into());
+        }
         Behind::Event
         | Behind::Timer
         | Behind::Signals

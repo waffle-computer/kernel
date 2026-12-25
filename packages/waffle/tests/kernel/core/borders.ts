@@ -63,6 +63,7 @@ import {
 import { answering, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
+import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
@@ -88,7 +89,6 @@ import {
   write,
 } from "./programs.ts"
 import { chooseCore } from "./version.ts"
-import { eventsOf } from "./eventful.ts"
 import { Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536

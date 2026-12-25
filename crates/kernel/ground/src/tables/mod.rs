@@ -9,3 +9,4 @@ pub mod locks;
 pub mod processes;
 pub mod sockets;
 pub mod store;
+pub mod terminals;

@@ -9,7 +9,7 @@
 use crate::calls::{Behind, Caller};
 use crate::pipes::{self, End};
 use crate::waits::look_again_at;
-use crate::{epoll, events, signal_files, sockets, timers};
+use crate::{epoll, events, signal_files, sockets, terminals, timers};
 use abi::layout::Errno;
 use abi::questions::{Ready, Want};
 use abi::times::Moment;
@@ -160,8 +160,24 @@ fn readiness_of(
             writes.only_if(has_room).and(is_broken)
         }
         Behind::Terminal => {
-            let input = row.terminal().get().row().input().get();
+            let input = row.terminal().get().row().input_pipe().get();
             reads.only_if(pipes::has_bytes(input)).and(writes)
+        }
+        Behind::Tty => {
+            let terminal = row.terminal().get().row();
+            if terminals::is_hung_up(terminal) {
+                reads.and(writes).and(Ready::HANGUP).and(Ready::ERROR)
+            } else {
+                let can_read = reads.only_if(terminals::can_read(terminal));
+                can_read.and(writes.only_if(terminals::can_print(terminal)))
+            }
+        }
+        Behind::Master => {
+            let terminal = row.terminal().get().row();
+            let can_read = reads.only_if(terminals::has_output(terminal));
+            let can_write = writes.only_if(terminals::takes_keys(terminal));
+            let is_over = Ready::HANGUP.only_if(terminals::is_left(terminal));
+            can_read.and(can_write).and(is_over)
         }
         Behind::Event => {
             let event = row.event().get().row();
@@ -195,9 +211,17 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want) -> Result<Lists, Unsai
         Behind::Pipe(End::Read) => only(row.pipe().get().row().read_wait()),
         Behind::Pipe(End::Write) => only(pipes::wait_for_room(locked, row.pipe().get())),
         Behind::Terminal => {
-            let input = row.terminal().get().row().input().get();
+            let input = row.terminal().get().row().input_pipe().get();
             only(input.row().read_wait())
         }
+        Behind::Tty => {
+            let terminal = row.terminal().get();
+            let to_print = want
+                .writes()
+                .then(|| terminals::wait_to_print(locked, terminal));
+            [Some(terminal.row().read_wait()), to_print]
+        }
+        Behind::Master => only(row.terminal().get().row().master_wait()),
         Behind::Event => {
             let event = row.event().get().row();
             [

@@ -63,8 +63,11 @@ globals! {
     queued: Word<u32> = QUEUED;
     /// How many processes are stopped.
     stopped: Word<u32> = STOPPED;
-    /// The page has left something to do.
-    notes: Word<bool> = NOTES;
+    /// Terminals that whoever has the lock next looks after, a bit each.
+    notes: Word<u32> = NOTES;
+    /// Terminals with something to draw that the page has not looked at yet, and the word that wakes it.
+    screens: Word<u32> = SCREENS;
+    screen_wake: Word<i32> = SCREEN_WAKE;
     /// How many locks there are on files.
     locks: Word<u32> = LOCKS;
     /// All rows from here on are free.

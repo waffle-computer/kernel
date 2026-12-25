@@ -80,8 +80,8 @@ row! {
         limit: Own<Milliseconds> = LIMIT;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
-        wakes_system: Own<bool> = WAKES_SYSTEM;
-        wakes_listeners: Own<bool> = WAKES_LISTENERS;
+        /// Who else has to be, in the bits of `lock::beside`.
+        wakes_beside: Own<u32> = WAKES_BESIDE;
         has_wakes: Own<bool> = ANY_WAKES;
         /// The process that was woken first when several were woken at once the last time.
         first_woken: Own<u32> = FIRST_WOKEN;

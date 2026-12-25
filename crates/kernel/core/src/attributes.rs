@@ -74,7 +74,9 @@ fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
             let device = terminal_device::PTY_MAJOR + row.terminal().get().index() as i32;
             out.device().put(device as u32);
         }
-        Behind::Event
+        Behind::Tty
+        | Behind::Master
+        | Behind::Event
         | Behind::Timer
         | Behind::Signals
         | Behind::Epoll
@@ -154,7 +156,9 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
         match Behind::of(file.kind().get()) {
             Behind::Store => {}
             Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::ESPIPE.into()),
-            Behind::Event
+            Behind::Tty
+            | Behind::Master
+            | Behind::Event
             | Behind::Timer
             | Behind::Signals
             | Behind::Epoll
@@ -276,7 +280,9 @@ pub extern "C" fn set_times(
         match Behind::of(file.kind().get()) {
             Behind::Store => {}
             Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::EBADF.into()),
-            Behind::Event
+            Behind::Tty
+            | Behind::Master
+            | Behind::Event
             | Behind::Timer
             | Behind::Signals
             | Behind::Epoll

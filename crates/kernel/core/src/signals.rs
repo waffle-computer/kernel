@@ -2,6 +2,7 @@
 //! to stopped groups that nobody looks after any more. Everything here runs with the lock held.
 use crate::ends::{dismiss, finish_when_left};
 use crate::groups::{Group, is_orphaned};
+use crate::terminals::end_call;
 use abi::layout::{ChildNews, Job, Over, ProcessState};
 use ground::ids::Slot;
 use ground::lock::{Locked, Quiet};
@@ -86,14 +87,20 @@ fn send_to_next(me: Locked, home: Slot, signal: Signal) {
     }
 }
 /// Going on takes back what would stop a process, and the other way round. Going on works even if the signal is blocked.
+#[inline(always)]
 fn replaces(me: Locked, home: Slot, signal: Signal) {
-    if STOPS.has(signal) {
-        forget(me, home, SignalSet::of(Signal::CONT));
+    if STOPS.has(signal) || signal == Signal::CONT {
+        take_back(me, home, signal);
     }
-    if signal == Signal::CONT {
-        forget(me, home, STOPS);
-        resume(me, home);
+}
+// Not inlined, because every signal comes by here and few of them are these.
+#[inline(never)]
+fn take_back(me: Locked, home: Slot, signal: Signal) {
+    if signal != Signal::CONT {
+        return forget(me, home, SignalSet::of(Signal::CONT));
     }
+    forget(me, home, STOPS);
+    resume(me, home);
 }
 /// These signals don't wait any more, neither for the process nor for one of its threads.
 pub fn forget(me: Locked, home: Slot, signals: SignalSet) {
@@ -231,8 +238,7 @@ fn is_spared(home: Slot) -> bool {
 
 // Stopping and going on
 
-/// The default action of a stop signal. A thread that runs stops at its next check, and one that waits stays where it is. No
-/// terminal waits for it, see `can_leave`.
+/// The default action of a stop signal. A thread that runs stops at its next check, and one that waits stays where it is.
 fn stop(me: Locked, home: Slot, signal: Signal) {
     let row = home.row();
     if !row.stopped().is(None) {
@@ -251,6 +257,9 @@ fn stop(me: Locked, home: Slot, signal: Signal) {
     }
     me.set(row.stopped(), Some(signal));
     me.add(global::stopped(), 1);
+    for thread in threads_of(me.quiet(), home) {
+        end_call(me, thread);
+    }
     me.set(row.news(), ChildNews::Stopping);
     // Without the lock, a thread says that it runs and then looks for a stop, or that it doesn't and then whether somebody wants
     // to know. One of us sees the other.

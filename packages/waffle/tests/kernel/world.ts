@@ -852,9 +852,13 @@ export function differences(left: Tables, right: Tables, undone = false): string
   }
   return bad
 }
+/** What else a test file wants to have looked at in every world. */
+export const audits: ((world: World) => readonly string[])[] = []
 /** `own` are the handles that a Worker has for itself. */
-export function broken({ kernel, files }: World, own: readonly number[] = []): string[] {
-  return kernel.audit().concat(auditFiles(kernel, files, own), check(files))
+export function broken(world: World, own: readonly number[] = []): string[] {
+  const { kernel, files } = world
+  const more = audits.flatMap((audit) => audit(world))
+  return kernel.audit().concat(auditFiles(kernel, files, own), check(files), more)
 }
 /**
  * As on a page without storage: the disk Worker keeps everything itself, a few pages already, and all files together may get so

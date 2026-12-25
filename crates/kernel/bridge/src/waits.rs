@@ -107,10 +107,11 @@ impl Tries {
         self
     }
     /// The call has moved so many bytes by now and goes on, and they are its answer when a handler has run. A read also ends with
-    /// them where it would wait. A write waits until everything is out. When it is the turn of others they run first.
+    /// them where it would wait. A write waits until everything is out. What the call has begun with them is over with it. When it
+    /// is the turn of others they run first.
     #[inline(always)]
     pub fn has_done_a_part(&mut self, bytes: u32) {
-        self.state |= state::ENDS;
+        self.state |= state::ENDS | state::FILE;
         self.goes_on(bytes);
     }
     /// The same for a call that nothing ends before it is through.

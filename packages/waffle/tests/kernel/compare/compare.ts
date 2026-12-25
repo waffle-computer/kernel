@@ -8,7 +8,6 @@ import {
   copyOf,
   differences,
   nextDifference,
-  restore,
   type Tables,
 } from "../world.ts"
 import type { Case } from "./case.ts"
@@ -99,22 +98,33 @@ async function endAt(side: Side, step: number, relic: Tables): Promise<boolean> 
  * go on.
  */
 async function stopEverywhere(side: Side, look: (step: number) => boolean): Promise<number> {
-  const [before, relic] = [copyOf(side.live), copyOf(side.live)]
+  const [putBack, relic] = [side.keep(), copyOf(side.live)]
   await side.mend()
   if (!look(NOT_BEGUN)) return 0
   for (let step = 0; ; step++) {
-    restore(side.live, before)
+    putBack()
     const isOver = !(await endAt(side, step, relic))
     await side.mend()
     if (!look(step) || isOver) return step
   }
 }
-function leftBy({ live }: Side): Tables {
-  const tables = comparable(live)
-  clearListHints(tables)
-  return tables
+/** What a stop has left, once somebody else has looked after it. */
+interface Left {
+  readonly tables: Tables
+  readonly onTerminals: Int32Array
 }
-const isSame = (a: Tables, b: Tables): boolean => differences(a, b, true).length === 0
+function leftBy(side: Side): Left {
+  const tables = comparable(side.live)
+  clearListHints(tables)
+  return { tables, onTerminals: side.onTerminals() }
+}
+function differencesAfter(a: Left, b: Left): string[] {
+  const inTerminals = firstDifference(a.onTerminals, b.onTerminals)
+  return differences(a.tables, b.tables, true).concat(
+    inTerminals ? [`what is in the terminals ${inTerminals}`] : [],
+  )
+}
+const isSame = (a: Left, b: Left): boolean => differencesAfter(a, b).length === 0
 function brokenAt(side: Side, step: number): string[] {
   return side.broken().map((text) => `${side.version.name} stopped at step ${step}: ${text}`)
 }
@@ -127,7 +137,7 @@ async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case):
   const [one, two] = sides
   const [name, other] = sides.map(({ version }) => version.name)
   const bad: string[] = []
-  const known: Tables[] = []
+  const known: Left[] = []
   const steps = await stopEverywhere(one, (step) => {
     bad.push(...brokenAt(one, step))
     const left = leftBy(one)
@@ -139,7 +149,7 @@ async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case):
     bad.push(...brokenAt(two, step))
     const left = leftBy(two)
     if (isInPieces || known.some((state) => isSame(left, state))) return bad.length === 0
-    const all = known.map((state) => differences(left, state, true))
+    const all = known.map((state) => differencesAfter(left, state))
     const nearest = all.reduce((least, some) => (some.length < least.length ? some : least))
     bad.push(`${other} stopped at step ${step} leaves what ${name} never does`)
     bad.push(...nearest.slice(0, MOST_TOLD))

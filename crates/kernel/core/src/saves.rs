@@ -38,7 +38,9 @@ fn is_open_for_disk(me: Caller, fd: i32) -> Result<bool, Refusal> {
     let file = me.file(fd)?;
     match Behind::of(file.kind().get()) {
         Behind::Store => {}
-        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::EINVAL.into()),
+        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal | Behind::Tty | Behind::Master => {
+            return Err(Errno::EINVAL.into());
+        }
         Behind::Event
         | Behind::Timer
         | Behind::Signals
