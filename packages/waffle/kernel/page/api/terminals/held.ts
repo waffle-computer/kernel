@@ -1,4 +1,5 @@
 /** What `openTerminal` answers. It can be used at once, and the terminal behind it is made as soon as the system runs. */
+import { outletOf, type Outlet } from "../../../../core/control/outlet.ts"
 import type { PageProcess } from "../../own/process.ts"
 import type { Size } from "../../own/terminals.ts"
 import type { Screen } from "../../../terminals/screen.ts"
@@ -9,6 +10,8 @@ import { checked } from "./size.ts"
 
 const Over = { CLOSED: "Terminal is closed", DISPOSED: "Runtime is disposed" } as const
 type Output = ReadableStreamDefaultController<Uint8Array>
+/** Nothing is taken from the kernel before somebody wants it. */
+const AHEAD = 0
 
 /** The terminals behind the objects that pages have. */
 const held = new WeakMap<object, HeldTerminal>()
@@ -26,6 +29,7 @@ export class HeldTerminal {
   readonly opened: Promise<Screen | undefined>
   private isClaimed = false
   private readonly typed = new Typed()
+  private readonly outlet: Outlet
   private screen: Screen | undefined
   private process: PageProcess | undefined
   /** Why nobody can use it any more. */
@@ -43,17 +47,16 @@ export class HeldTerminal {
   ) {
     if (!keeper) page.ending.signal.addEventListener("abort", this.dispose)
     this.opened = this.open()
-    const output = new ReadableStream<Uint8Array>(
+    this.outlet = outletOf(
       {
         start: (controller) => void (this.output = controller),
         pull: () => (this.pulled = this.pull()),
         cancel: () => void (this.output = undefined),
       },
-      // Nothing is taken from the kernel before somebody wants it.
-      { highWaterMark: 0 },
+      AHEAD,
     )
     this.handle = Object.freeze<RuntimeTerminal>({
-      output,
+      output: this.outlet.output,
       write: (bytes) => this.write(bytes),
       writable: () => this.writable(),
       resize: (cols, rows) => this.resize(checked(cols, rows)),
@@ -173,6 +176,7 @@ export class HeldTerminal {
     this.over = over
     this.page.ending.signal.removeEventListener("abort", this.dispose)
     this.typed.end()
+    this.outlet.letGo()
     this.screen?.close()
     this.keeper?.isOver(this)
     return true
