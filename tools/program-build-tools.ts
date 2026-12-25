@@ -1562,6 +1562,7 @@ function verifyProfile(
   bytes: Uint8Array,
   module: WebAssembly.Module,
   names: Map<string, number>,
+  disassemble: Disassemble,
   mode?: ProfileVerification,
 ) {
   const imports = WebAssembly.Module.imports(module)
@@ -1579,14 +1580,26 @@ function verifyProfile(
   if (mode === VerificationMode.None) return verifyNoLibcProfileImports(path, module)
   if (routes.length) verifyRouteType(path, bytes)
   if (mode !== VerificationMode.Shared) return
-  const resolver =
-    names.has("__wasilibc_resolve_paths") ||
-    names.has("__wasilibc_absolutize") ||
-    names.has("chdir") ||
-    names.has("fchdir")
-  // libc leaves paths to the kernel when this hook is linked. Without it they resolve in libc.
-  if (resolver)
-    verifyRequiredImports(path, imports, [`${WasmImportModule.RuntimeFs}.${GETCWD_IMPORT}`])
+  verifyRequiredImports(path, imports, kernelPathImports(names, disassemble))
+}
+
+/**
+ * What a program with these functions of libc imports when it is linked with `waffle-process.o`.
+ * Without that object its `chdir` and its paths would stay inside libc.
+ */
+function kernelPathImports(names: Map<string, number>, disassemble: Disassemble): string[] {
+  const required = ["chdir", "fchdir"].filter((name) => names.has(name))
+  if (names.has("__wasilibc_absolutize") || resolvesPathsInLibc(names, disassemble))
+    required.push(GETCWD_IMPORT)
+  return required.map((name) => `${WasmImportModule.RuntimeFs}.${name}`)
+}
+
+/** The version that `waffle-process.o` brings calls nothing. The other one searches the preopens. */
+function resolvesPathsInLibc(names: Map<string, number>, disassemble: Disassemble): boolean {
+  const resolver = "__wasilibc_resolve_paths"
+  if (!names.has(resolver)) return false
+  const code = disassemble(resolver)
+  return !code.includes(`<${resolver}>:`) || /\scall(_indirect)?\s/.test(code)
 }
 
 /** The one `runtime_proc` import `__waffle_abort` needs: RAISE, then ABORT. */
@@ -1649,8 +1662,11 @@ export function verifyWasiGuest(path: string, options: WasiGuestVerification = {
       (entry) => entry.module === WasmImportModule.WasiPreview1 && entry.name === "fd_prestat_get",
     )
   if (hasScanner) verifyPatchedScanner(path, disassemble, names)
-  else verifyMissingScanner(path, module, names, options.filesystemAdapter)
-  verifyProfile(path, bytes, module, names, options.profile)
+  // With the shared profile the kernel resolves paths, so a program needs no scanner for them.
+  // Without names nothing shows that it has the profile.
+  else if (options.profile !== VerificationMode.Shared || names.size === 0)
+    verifyMissingScanner(path, module, names, options.filesystemAdapter)
+  verifyProfile(path, bytes, module, names, disassemble, options.profile)
   verifyRequiredImports(path, imports, options.requiredImports)
   // A Waffle command link resolves abort's SIGABRT hook whenever abort is linked.
   const commandAbort = options.profile === VerificationMode.Shared && names.has("abort")

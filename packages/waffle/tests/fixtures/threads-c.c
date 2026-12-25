@@ -28,8 +28,9 @@ static _Atomic uintptr_t stack_addresses[2];
 static _Atomic uintptr_t tls_addresses[2];
 
 #ifdef __wasi__
-// fchdir itself rejects negative fds before calling the linked profile's hook.
-extern __wasi_errno_t __waffle_fchdir_hook(__wasi_fd_t fd);
+// fchdir itself rejects negative fds before it asks the kernel.
+__attribute__((import_module("runtime_fs"), import_name("fchdir"))) extern uint32_t
+kernel_fchdir(uint32_t fd);
 
 static const int root_fd = 3;
 static char child_mode[] = "inherited";
@@ -63,7 +64,7 @@ static __wasi_fdstat_t check_operands(void) {
   assert(__wasi_fd_fdstat_set_rights(AT_FDCWD, 0, 0) == __WASI_ERRNO_BADF);
   assert(close(AT_FDCWD) == -1 && errno == EBADF);
   assert(fchdir(AT_FDCWD) == -1 && errno == EBADF);
-  assert(__waffle_fchdir_hook(AT_FDCWD) == __WASI_ERRNO_BADF);
+  assert(kernel_fchdir(AT_FDCWD) == __WASI_ERRNO_BADF);
   assert(openat(-1, "read", O_RDONLY) == -1 && errno == EBADF);
   return root;
 }
