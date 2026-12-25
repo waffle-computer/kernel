@@ -1,6 +1,5 @@
 import { fault } from "../../lock/changes.ts"
 import { Source } from "../changes.ts"
-import { PartProperty } from "../rules.ts"
 import { KeptProperty } from "./rules.ts"
 
 const { KERNEL } = Source
@@ -23,7 +22,7 @@ export const faults = [
   ),
   fault(
     "thread-leaves-with-the-file-of-its-call",
-    PartProperty.TABLES,
+    LEFT,
     KERNEL,
     "    const process = rowOf(home)\n    this.releaseLocked(row)\n",
     "    const process = rowOf(home)\n",
