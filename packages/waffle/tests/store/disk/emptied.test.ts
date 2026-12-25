@@ -4,6 +4,7 @@ import {
   check,
   checkDisk,
   FileType,
+  Head,
   layoutOf,
   newStat,
   OpenFlag,
@@ -15,6 +16,7 @@ import {
   USER,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
+import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { nsAt } from "../../../store/time.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
@@ -28,6 +30,8 @@ const EMPTIED = { name: "tmp", mode: MODE, owner: USER }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE
 
 interface System {
+  /** The words that all of them see. */
+  readonly head: Int32Array
   readonly store: SharedStore
   readonly disk: SharedDisk
 }
@@ -40,7 +44,7 @@ function mount(file: MemoryFile, emptied: typeof EMPTIED | undefined): System {
   const store = new SharedStore(memory, AT, PROGRAMS)
   store.onSync = () => disk.commit()
   store.loader = disk.loader
-  return { store, disk }
+  return { head: new Int32Array(memory, AT.base * Int32Array.BYTES_PER_ELEMENT), store, disk }
 }
 /** Everything that nobody waits for, with a commit after each step. */
 function rest({ store, disk }: System): void {
@@ -321,7 +325,11 @@ test("a start with an unfinished folder can be rescued too", () => {
   const file = new WatchedFile(used())
   const middle: MemoryFile[] = []
   file.onFlush = () => void middle.push(file.crashed(() => true))
-  rest(open(file))
+  const system = open(file)
+  // The first one has all of the old folder.
+  put(system.store, "/home/new")
+  expect(system.store.sync()).toBe(0)
+  rest(system)
   for (const after of middle) {
     const memory = new SharedArrayBuffer(AT.bytes)
     const { disk } = rescueVolume(memory, AT, DISK, after)
@@ -335,7 +343,8 @@ test("a start with an unfinished folder can be rescued too", () => {
 const MANY = 1500
 function many(): MemoryFile {
   const file = new MemoryFile()
-  const { store, disk } = openAsIs(file)
+  const system = openAsIs(file)
+  const { store, disk } = system
   disk.checkpointAt = 1
   expect(store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0)
   put(store, "/mine")
@@ -345,7 +354,16 @@ function many(): MemoryFile {
     put(store, `${folder}/${i}`, i % 2)
     if (i % 50 === 0) expect(store.sync()).toBe(0)
   }
-  rest({ store, disk })
+  rest(system)
+  // The older one of the two root records follows some commits later. Until then a mount goes by the log.
+  disk.checkpointAt = Infinity
+  for (let i = 0; i < FLUSHES; i++) {
+    expect(store.chmod(ROOT_INO, "/mine", 0o600 + i)).toBe(0)
+    rest(system)
+  }
+  const [newest, older] = readRoots(file)
+  expect(newest![R.TREE]).not.toBe(0)
+  expect(leadsToSame(newest!, older!)).toBe(true)
   return new MemoryFile(file)
 }
 test("old files don't come into the tables, and programs go on between the steps", () => {
@@ -359,6 +377,29 @@ test("old files don't come into the tables, and programs go on between the steps
   expect(steps).toBeGreaterThan(MANY / 256)
   expect(disk.names.brought).toBeLessThan(3)
   expect(namesIn(store, "/tmp").length).toBe(steps)
+  rest(system)
+  isRight(system)
+})
+
+/** Each name takes many words, because the file has one more elsewhere. */
+const LINKS = 9000
+test("a very large deletion goes into the log in parts, also when nobody saves", () => {
+  const file = new MemoryFile()
+  const before = openAsIs(file)
+  expect(before.store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0)
+  put(before.store, "/mine")
+  for (let i = 0; i < LINKS; i++) {
+    const folder = `/tmp/${Math.floor(i / 100)}`
+    if (i % 100 === 0) expect(before.store.mkdir(ROOT_INO, folder, 0o755)).toBe(0)
+    expect(before.store.link(ROOT_INO, "/mine", ROOT_INO, `${folder}/${i}`)).toBe(0)
+    if (i % 50 === 0) expect(before.store.sync()).toBe(0)
+  }
+  rest(before)
+  const system = open(file)
+  const { disk, store } = system
+  while (disk.step());
+  expect(disk.commits).toBeGreaterThan(0)
+  expect(statOf(store, "/mine")).toMatchObject({ nlink: 1 })
   rest(system)
   isRight(system)
 })
@@ -389,7 +430,20 @@ test("on a full device the old files make room for whoever waits", () => {
 
   // Nobody has made a step yet.
   const system = open(file)
+  const { head, disk } = system
+  let refused = 0
+  let wasFull = 0
+  const { flush } = MemoryFile.prototype
+  file.flush = () => {
+    flush.call(file)
+    if (head[Head.FULL] !== StoreErrno.NOSPC || disk.index.orphans().length === 0) return
+    wasFull++
+    // Then a call that needs room fails at once. Otherwise it asks.
+    if (head[Head.FULL_AT] === head[Head.CHANGES]) refused++
+  }
   expect(writeLarge(system.store, "/large", pages)).toBe(0)
+  expect(wasFull).toBeGreaterThan(0)
+  expect(refused).toBe(0)
   rest(system)
   isRight(system)
 })
