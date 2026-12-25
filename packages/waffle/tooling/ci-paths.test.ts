@@ -1814,13 +1814,13 @@ test("a change of the kernel's core or of what its tests need starts the job tha
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
       Array.from(
-        new Bun.Glob("packages/waffle/tests/kernel/{worker,apps}/*.test.ts").scanSync(
+        new Bun.Glob("packages/waffle/tests/kernel/{core/*,worker/*.test,apps/*.test}.ts").scanSync(
           repositoryRoot,
         ),
       ),
     ),
   )
-  expect(commands).toContain("bun tests/kernel/run.ts contract,compare bun")
+  expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")
   const crates = [
     "core/src/lib.rs",
     "abi/src/layout.rs",

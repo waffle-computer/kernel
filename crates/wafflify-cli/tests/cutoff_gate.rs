@@ -106,6 +106,10 @@ fn instrumentation_that_crosses_the_cutoff_fails_process_unless_allowed() {
     assert!(!succeeded, "instrumentation's breach must fail process");
     assert!(stderr.contains("1 bodies over"), "{stderr}");
     assert!(stderr.contains("--allow-over-cutoff"), "{stderr}");
+    assert!(
+        stderr.contains("--one-caller-inline-max-function-size"),
+        "it must name what keeps bodies small: {stderr}"
+    );
     assert!(!refused.exists(), "process must not write a refused module");
 
     let allowed = directory.join("allowed.wasm");
