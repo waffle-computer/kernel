@@ -157,9 +157,9 @@ runtime.registerAdapter("scripts", new URL("/scripts.js", location.href), {
 realm and can take it. So a page has to expect this:
 
 - **Any message can come, at any time.** Check each one. What `connect` gets comes from the kernel. A process
-  ID in a message can be a lie.
+  ID in a message can be a lie. Sending a message on can throw, for example when it holds a `ReadableStream`.
 - **A program can send without end.** Nothing limits or counts what waits for the page. Count what comes,
-  and when it is too much, call `program.kill()`. The page then hears nothing more, while the `kill()` of a
+  and when it is too much, call `program.kill()`. It ends the program at once, while the `kill()` of a
   command waits behind all that the program has sent.
 - **One large message holds up the page** while the browser unpacks it.
 - **In WebKit, and so in Safari, `program.kill()` can come too late.** When a program sent in an endless
@@ -180,7 +180,8 @@ realm and can take it. So a page has to expect this:
 
 Who closes the port:
 
-- `program.kill()` and `runtime.dispose()` close the page's end. What is still on its way is dropped.
+- `program.kill()` and `runtime.dispose()` close the page's end, and `port.onmessage` hears nothing more. In
+  Firefox a listener from `port.addEventListener` still hears some of what was on its way.
 - However else a program ends, its port stays open, because what it sent last can still arrive. Close it when
   `ended` comes, as above. Firefox and WebKit otherwise keep the port of each program that ever ran.
 - In Firefox messages can arrive after `ended`, and a port that is closed then loses them. When the last
