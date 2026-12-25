@@ -411,11 +411,14 @@ export abstract class HostCalls {
     const answer = this.freeing("end", this.caller(slot), status, sharedNow())
     return answer === undefined ? undefined : answer !== 0
   }
-  /** Looks after the terminals that somebody left a note about. It doesn't wait for the lock, and answers `BUSY` instead. */
+  /**
+   * Looks after the terminals that somebody left a note about. It answers `BUSY` when somebody else has the lock, who does all of
+   * this after giving it back.
+   */
   protected lookAfterTerminals(): number {
     const answer = this.whole(() => this.calls.look_after(this.caller(0)))
-    // Keys can end a program.
-    this.reap()
+    // Keys can end a program, and with it the last use of a file.
+    if (answer !== Answer.BUSY) this.reap()
     return answer
   }
 

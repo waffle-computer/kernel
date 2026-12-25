@@ -8,11 +8,13 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import { freeSlot } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import { DentryField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { bucketOf } from "../../../kernel/core-ts/files/src/shared/name-hash.ts"
+import { RustCore } from "../../../kernel/core/core.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { Head, Job, NONE, P, Signal, THREAD_OVER } from "../core.ts"
+import { G, Head, Job, NONE, P, Signal, THREAD_OVER } from "../core.ts"
 import { GONE, OTHER, runsFile } from "../world.ts"
 import { Flock } from "./added.ts"
 import type { Case } from "./findings.ts"
+import { BUFFER, Program } from "./program.ts"
 import {
   chdir,
   close,
@@ -21,16 +23,18 @@ import {
   link,
   makeFarApart,
   mkdir,
+  mkfifo,
   openAs,
   Rights,
   rmdir,
   waits,
 } from "./programs.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, secondThread, thread } from "./relatives.ts"
 import { as } from "./stopped-sockets.ts"
 
 const FILE = "/open/a"
 const PLACE = "/open/place"
+const FIFO = "/open/fifo"
 
 /** The next descriptor is the last use of a file that nothing names. */
 export function hasDeleted(h: Hand, path = FILE, flags = 0): void {
@@ -199,6 +203,54 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
       f.equal("the other one gets the lock", lock(), 0)
       f.equal("and is the last to close it", close(h, 0), 0)
     })
+    f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
+    f.isWhole(h)
+  },
+  "a thread waits at a deleted FIFO that another one closes, and the end of its read frees it"(f) {
+    const h = new Hand(false)
+    const { kernel, files } = h.world
+    const writer = childOf(h, h.task, OTHER)
+    const reader = new Program(h)
+    const other = secondThread(h)
+    mkfifo(h, FIFO)
+    as(h, writer, () => f.equal("open of the writer", openAs(h, FIFO, Rights.BOTH), 0))
+    f.equal("open of the reader", h.open(FIFO), 0)
+    h.unlink(FIFO)
+    let waited = 0
+    reader.onPark = () => {
+      waited++
+      f.equal("the close of the other thread", kernel.core?.close(other.slot, 0), 0)
+      as(h, writer, () => f.equal("the close of the writer", close(h, 0), 0))
+    }
+    reader.list([BUFFER, 5])
+    f.equal("the read", reader.read(0), 0)
+    f.equal("its count", reader.moved, 0)
+    f.equal("times that it waited", waited, 1)
+    f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
+    f.isWhole(h)
+  },
+  "who finds the lock taken leaves the terminals and the files that are closed to whoever has it"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const { kernel, files } = h.world
+    const { core } = kernel
+    if (!(core instanceof RustCore)) throw new Error("this needs the core in Rust")
+    const { close: closeOnly } = core.kernel
+    if (typeof closeOnly !== "function") throw new Error("the module has no close")
+    hasDeleted(h)
+    closeOnly(core.caller(h.task.slot), 0)
+    f.isTrue("a file waits to be freed", files.w[Head.DYING] !== 0)
+    const { mutex } = h.other.kernel
+    mutex.take()
+    kernel.words[G.Notes] = 1
+    kernel.awaitLock = () => {
+      throw new Error("it waits for the lock")
+    }
+    core.lookAfter()
+    f.isTrue("the file waits for whoever has the lock", files.w[Head.DYING] !== 0)
+    mutex.drop()
+    f.equal("notes that are left", kernel.words[G.Notes], 0)
     f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
     f.isWhole(h)
   },
