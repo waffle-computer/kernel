@@ -18,12 +18,11 @@ import { type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted } from "../../../store/mounted.ts"
-import { put } from "../../../store/one-value.ts"
 
-export const SIZES: StoreSizes = { inodes: 256, dentries: 512, handles: 16, pages: 64 }
+export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
 const DISK = 9
-/** As many as one call takes when memory has room for 64. */
-const FILE_PAGES = 12
+/** Pages for each save while the volume is filled. */
+const PIECE = 16
 /** When a program deletes a file. A disk that refuses takes that too, unlike a new file. */
 export const Moment = {
   /** The disk refuses the last save. */
@@ -151,14 +150,19 @@ class RefusingFile extends MemoryFile implements OpenFile {
   }
 }
 
-/** With files that are saved, until there is less room than a store promises to its programs. */
+/** With a file that is saved, until there is less room than a store promises to its programs. */
 function fill(disk: SharedDisk, file: MemoryFile, store: SharedStore): void {
   file.limit = file.getSize()
-  for (let i = 0; disk.space.free > SIZES.pages; i++) {
-    const wrote = put(store, `/old${i}`, 1, FILE_PAGES)
-    if (wrote !== FILE_PAGES * PAGE || disk.commit() !== 0)
+  const old = store.open(ROOT_INO, "/old", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  const bytes = new Uint8Array(PIECE * PAGE).fill(1)
+  // A write takes as much as memory has room for just then.
+  for (let at = 0; disk.space.free > SIZES.pages;) {
+    const wrote = store.write(old, bytes, at)
+    if (wrote <= 0 || disk.commit() !== 0)
       throw new Error(`the volume was full before that: ${wrote}`)
+    at += wrote
   }
+  store.close(old)
 }
 async function serve({ memory, writes, rest, isTight, late }: RefusingDisk): Promise<void> {
   const at = layoutOf(SIZES)
