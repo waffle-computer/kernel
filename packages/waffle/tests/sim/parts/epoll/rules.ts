@@ -27,8 +27,7 @@ export const KEPT = "epoll.kept"
 interface Found {
   /** What the epoll tells then, see `hearings`. */
   readonly later: readonly (readonly number[])[]
-  /** What does not fit together in its tables, and what is left there after its end. */
-  readonly wrong: readonly string[]
+  /** What is left of it in the tables after its end. */
   readonly left: { readonly epolls: number; readonly watches: number }
 }
 const textOf = (all: readonly (readonly number[])[]): string =>
@@ -110,7 +109,7 @@ export function check(
   notes: readonly Note[],
   plan: EpollPlan,
   memory: SharedArrayBuffer,
-  { later, wrong, left: { epolls, watches } }: Found,
+  { later, left: { epolls, watches } }: Found,
 ): void {
   const story = new Story(rules)
   for (const note of notes) story.add(note)
@@ -133,5 +132,5 @@ export function check(
     `${epolls} epolls and ${watches} watches`,
   )
   story.end(fits.map(({ when }) => when))
-  story.parts.end(memory, wrong)
+  story.parts.end(memory)
 }

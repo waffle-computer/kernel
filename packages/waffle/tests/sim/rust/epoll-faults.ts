@@ -74,5 +74,5 @@ export const epollFaults = [
     "    readiness(me, thread, now, file, Want::READ).unpack()?;\n    leave_lists(me, watch);\n",
     "    readiness(me, thread, now, file, Want::READ).unpack()?;\n",
   ),
-  fault("told-and-still-the-last", TELLS, WATCHES, "    me.set(to_after, before);\n", ""),
+  fault("told-and-still-the-last", TABLES, WATCHES, "    me.set(to_after, before);\n", ""),
 ]
