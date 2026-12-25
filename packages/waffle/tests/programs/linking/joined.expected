@@ -1,0 +1,17 @@
+plugins: 2, there before the program's own constructor: 2
+first: 10
+second: 4
+core_count: 10
+after first_add: 15
+a call that fails in a library: -1, errno EBADF
+a function has one address: yes
+the library's own function has one too: yes
+called through it: 42 -21 63
+text 0: zero
+text 1: one
+text 2: two
+zeros: 0, aligned: yes
+sorted by a library's function: 1 2 3
+3145728 bytes from a library, the last ones: xx!
+through the program's output: a line of the library
+wide and small numbers: 1099511627875 2.50 11
