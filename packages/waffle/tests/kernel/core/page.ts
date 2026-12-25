@@ -80,7 +80,6 @@ import {
   T,
   Task,
   TERMINAL_BASE,
-  THREAD_OVER,
 } from "../core.ts"
 import {
   answering,
@@ -108,7 +107,7 @@ import { PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS } from "./page-sockets.ts"
 import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
 import { asText } from "./proc-scene.ts"
 import { mkdir, rename as renames, unlink, wait, write as writes } from "./programs.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf } from "./relatives.ts"
 import { chooseCore, memories } from "./version.ts"
 import { terminalsOf } from "./with-terminals.ts"
 

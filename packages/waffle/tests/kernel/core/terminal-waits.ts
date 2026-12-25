@@ -535,7 +535,7 @@ const cases: Readonly<Record<string, Case>> = {
   "settings that wait for output reach their own terminal while a key could end a program"(f) {
     for (const request of [Ioctl.TCSETSW, Ioctl.TCSETSF]) {
       const h = new Hand(false)
-      const { kernel, calls } = h.world
+      const { calls } = h.world
       const [one, two, writer, typist] = [0, 1, 2, 3].map(() => new Program(h)) as Four
       const [master, slave] = one.terminal(PtyFlag.NOCTTY)
       const [otherMaster, other] = one.terminal(PtyFlag.NOCTTY)
