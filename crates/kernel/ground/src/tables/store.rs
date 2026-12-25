@@ -1,8 +1,8 @@
 //! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
 //! a number which is cut to them stays inside the memory.
 use crate::abi::layout::{
-    DiskState, Durable, FileType, LoadState, SiteState, ask, dentry, handle, head, inode, load,
-    mount, name_hash, overflow, page, store,
+    DiskState, Durable, FileType, LoadState, ask, dentry, handle, head, inode, load, mount,
+    name_hash, overflow, page, store,
 };
 use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
@@ -349,8 +349,10 @@ row! {
         /// How many pages the disk Worker has room for, and how many of them it had free after it saved last.
         disk_pages: Word<i32> = DISK_BLOCKS;
         disk_free: Word<i32> = DISK_FREE;
-        /// Whether the site's data was cleared.
-        site: Word<SiteState> = SITE;
+        /// How often something has happened after which the volume's file may not be the site's any more, and how many of these times the
+        /// disk Worker has looked into. The page counts the first without the lock.
+        file_doubts: Word<i32> = FILE_DOUBTS;
+        doubts_settled: Word<i32> = DOUBTS_SETTLED;
         /// Why the disk takes no more than what is unsaved now, as an errno, or 0. And what `changes` said when it was tried last.
         full: Word<i32> = FULL;
         full_at: Word<i32> = FULL_AT;
