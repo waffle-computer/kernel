@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-Say in `/proc/self/fd/N` and `/proc/self/exe` the name that a file was opened by, as Linux does, when the file has several. Tools that look for packages beside a program find them again when a package manager has linked the program from its cache. `linkat` follows a link when it is asked to.
+`linkat` follows a link when it is asked to, so a program can give the file behind `/proc/self/fd/N` another name. The kernel's core in Rust notes by which name a file was opened, and `/proc/self/fd/N` then says that one when the file has several, as on Linux. Pages still run the core in TypeScript, which says any of them.

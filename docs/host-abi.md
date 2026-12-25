@@ -470,9 +470,9 @@ Some limits follow from running in a browser:
 `fd_filestat_set_times` and `path_filestat_set_times` follow `utimensat(2)`. Each time is set
 independently: `ATIM` or `MTIM` takes the given value, `ATIM_NOW` or `MTIM_NOW` takes the
 filesystem clock, and neither leaves that time unchanged. A time with its `NOW` flag, or an
-unknown flag bit, is `EINVAL` (28). With no time selected the call changes nothing. Any change
-also sets ctime to the current time. The inode owner or root can set times on a file
-without write permission. A read-only mount still blocks the change.
+unknown flag bit, is `EINVAL` (28). With no time selected the call succeeds without looking at
+the file, as on Linux. Any change also sets ctime to the current time. The inode owner or root
+can set times on a file without write permission. A read-only mount still blocks the change.
 
 Filestat records report atime, mtime and ctime separately, with the full unsigned 64-bit
 nanosecond value a guest set, including across reloads of OPFS workspaces. The
@@ -845,7 +845,8 @@ and publish readiness and wake notifications in the root's shared `TtyTable`.
 The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5,mode=620`):
 
 - Opening `/dev/pts/N` checks the slave's mode first (`-EACCES`), then fails with `EIO` (29)
-  while the pair is locked, as `TIOCGPTPEER` does.
+  while the pair is locked, as `TIOCGPTPEER` does. After the master's last close the name is gone:
+  opening it fails with `ENOENT` (44), locked or not, also while a program still has the slave open.
 - `/dev/pts` lists `ptmx` and the index of every pair from allocation until its master's last
   close, locked pairs included. Entries come in name byte order (`0`, `1`, `10`, `2`, …, `ptmx`).
 - `/dev/pts/ptmx` is a clone node of `/dev/ptmx` (`5:2`) owned by root, group root, mode `0000`.
@@ -1153,24 +1154,11 @@ if the guest later closes or renumbers the `/` preopen.
 - A lookup that follows more than 40 links returns `ELOOP` (32); 40 is allowed.
 - `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
   more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
-- A file that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is looked up by
-  every name its pathname goes by. When `path_open` (with `O_PATH` too), `path_filestat_get`,
-  `runtime_fs.path_probe`, `runtime_fs.path_access`, `runtime_fs.path_statfs`, `exec`, `exec_access`
-  or a spawn finds a name missing, it asks the loader for these, in this order, until the lookup
-  finds something. Only then does it report the file missing or create it.
-  1. The pathname the guest passed. With `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, say
-     that is `/lib/libz.so`.
-  2. The name the last final link gives, with links to directories left as they are written:
-     `/lib/libz.so.1`.
-  3. The place without any link: `/usr/lib/libz.so.1`.
-  4. The pathname after each link followed, in that order: the link's target in place of the link,
-     then the names that were left. Here that adds `/usr/lib/libz.so`.
-
-  The loader is asked only for names below a registered prefix, and for each once per lookup. If it
-  fails for one, the lookup ends there with that error. `ENOENT` is not a failure: the loader has
-  nothing for that name, and the next one is tried. A loaded link adds the names it leads to. `.`
-  and `..` are taken out of a name as text. A guest confined to a directory never makes the loader
-  run for a name outside it.
+- A name that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is asked for where
+  the lookup has come to. Any lookup that misses a name in a lazy directory waits for the loader and
+  then looks again. Only then does it report the file missing or create it. Links have been
+  followed by then, so the loader hears of the place that they lead to, one name after another.
+  [Files awaiting content](vfs.md#files-awaiting-content) says which paths it is asked for.
 
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
@@ -1450,9 +1438,8 @@ example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail be
 The same goes for a repeating `SIGALRM`.
 
 Before a handler runs, the runtime rolls the `exec` back, so a handler may change descriptors, leave
-by `longjmp`, exit, or call `exec` itself. The `exec` then reads its request again. Each `exec` call
-holds on to its own download, so one that a handler calls never ends the download of the call it
-interrupted. If both want the same file, they wait for one download, which stops only when both have let
+by `longjmp`, exit, or call `exec` itself. Each `exec` call holds on to its own download, so one
+that a handler calls never ends the download of the call it interrupted. If both want the same file, they wait for one download, which stops only when both have let
 go. The call lets go of it when it returns, when a handler jumps out of it or exits, and when another
 program replaces the process. When signals keep coming, each one lets the `exec` run longer before its handler, up to a second, so a fast timer cannot
 keep the `exec` from going ahead. In the main thread the four signals above never wait. Another thread sees only its lowest pending
@@ -3388,9 +3375,8 @@ Callers receive a mode right through `path_open` when they request that bit and 
 directory's inheriting rights include it. `fd_fdstat_set_rights` can remove either bit.
 
 Both imports update the target inode's mode and `ctime`. Changes apply to the inode shared by
-hard links and open descriptors, including retained unlinked files. Regular files accept mode
-bits within `0777`, and directories accept bits within `01777`. Unsupported mode bits return
-`ENOTSUP`, errno 58. On a writable mount, only the inode owner or root can change its
+hard links and open descriptors, including retained unlinked files. Files and directories accept
+all mode bits within `07777`, as on Linux. On a writable mount, only the inode owner or root can change its
 mode, even when the inode denies writes. See [inode policy](permissions.md).
 
 `path_filestat_set_mode` accepts only `LOOKUPFLAGS_SYMLINK_FOLLOW` in bit 0. Setting it follows
@@ -3469,7 +3455,7 @@ it, including after a failed exec. A root process starts with `022`.
 operation, so no observer sees another mode and no second call needs the set-mode right:
 
 - the permission bits are `mode & 0777 & ~umask`;
-- a file never gets set-user-ID, set-group-ID or sticky bits from the request;
+- a new file takes the set-user-ID, set-group-ID and sticky bits of the request too, as on Linux;
 - a directory keeps a requested sticky bit, and gets set-group-ID only when its parent has it,
   together with the parent's group.
 
@@ -3495,9 +3481,7 @@ or disappears during the call is either opened as an existing file or replaced b
 
 `path_mkfifo` is POSIX `mkfifo`: it creates a FIFO at a relative pathname from `dirfd`, which
 must hold `RIGHT_PATH_CREATE_FILE`, with permission bits `mode & 0777 & ~umask`. Set-user-ID,
-set-group-ID and sticky bits in the request are dropped, as for a file: the filesystem keeps
-set-group-ID and sticky bits only on directories and set-user-ID on no inode, and `chmod` refuses
-them on a FIFO with `ENOTSUP`. It reports
+set-group-ID and sticky bits in the request are dropped, and `chmod` can set them later. It reports
 errors in Linux's order: a walk error, then `EEXIST` for any existing entry (a dangling symbolic
 link included, never followed), then `ENOENT` for a trailing slash, then `EROFS` for a read-only
 mount, then `EACCES` without write and search permission on the parent. `path_open` opens a
@@ -4161,6 +4145,20 @@ leaves the destination untouched. `fd_pwrite` discards the bytes and reports the
 length of the vectors, including zero for an empty write. Both calls check the same guest
 memory ranges as `fd_read` and `fd_write`. The position stays zero across duplicates and
 sibling threads.
+
+### Long writes
+
+A write to a file is one change for everybody else. Whoever reads, writes or cuts the file
+meanwhile comes before all of it or after it, as on Linux. This holds for up to a sixteenth of the
+page cache, and for at most 4 MiB. A longer write goes in steps of that size, and so does one for
+which too few pages are free:
+
+- The position of the open file is behind all of the bytes after the first step, so two programs
+  that share it never write to the same place.
+- With `O_APPEND` each step goes to the end that the file has then. The bytes of two such writes
+  can mix, a step at a time. On Linux they don't.
+- When somebody cuts the file between two steps, the bytes behind the new end are lost, and the
+  call still answers the full count. It is as if the cut had come after the write.
 
 ## Advisory file locks
 

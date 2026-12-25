@@ -8,7 +8,6 @@ import {
   stayBit,
   stayWord,
   type SharedStore,
-  DentryField,
   StoreErrno as Errno,
   FileType,
   newStat,
@@ -93,36 +92,6 @@ test("a program sees every file of a volume that has twenty times as many as fit
     expect(disk.names.evicted).toBeGreaterThan(200)
     expect(store.w[Head.INODE_HIGH]).toBeLessThanOrEqual(FEW.inodes)
   }
-})
-
-test("a file is opened by the name that was asked for, also when that came from the disk", () => {
-  const file = new MemoryFile()
-  const first = mounted(file, FEW)
-  for (const d of ["a", "b", "c"]) expect(first.store.mkdir(ROOT_INO, `/${d}`, 0o755)).toBe(0)
-  put(first.store, "/a/one", 1)
-  expect(first.store.link(ROOT_INO, "/a/one", ROOT_INO, `/b/${LONG}`)).toBe(0)
-  expect(first.store.sync()).toBe(0)
-  const { store, disk } = mounted(file, FEW)
-  const directory = (path: string): number => {
-    const stat = newStat()
-    expect(store.stat(ROOT_INO, path, true, stat)).toBe(0)
-    return stat.row
-  }
-  const parentOf = (handle: number): number => {
-    const entry = store.entryOfOpen(handle)
-    expect(store.isNameOf(entry, store.inoOf(handle))).toBe(true)
-    return store.w[store.at.dentry + entry * DentryField.WORDS + DentryField.PARENT]!
-  }
-  const two = store.open(ROOT_INO, `/b/${LONG}`, OpenFlag.READ, 0)
-  const one = store.open(ROOT_INO, "/a/one", OpenFlag.READ, 0)
-  // Enough to push out every directory that nobody uses.
-  for (let i = 0; i < 240; i++) put(store, `/c/${i}`, 0)
-  expect(store.sync()).toBe(0)
-  expect(parentOf(two)).toBe(directory("/b"))
-  expect(parentOf(one)).toBe(directory("/a"))
-  store.close(one)
-  store.close(two)
-  isSound(store, disk)
 })
 
 test("a file with names in two directories is one file, whichever of them is in memory", () => {

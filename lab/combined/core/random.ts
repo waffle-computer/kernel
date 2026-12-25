@@ -7,7 +7,7 @@ import { P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layou
 import { Match } from "./compare.ts"
 import { FOLLOW, MASK_BYTES, STAT_BYTES, StatHas } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { Model, type Node, type Process } from "./model.ts"
-import { AT_CWD, broken, clock, type Furnished, furnish, LONG, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
+import { answering, AT_CWD, broken, clock, type Furnished, furnish, LONG, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
 
 const PATH_AT = 1024
 const OUT_AT = 24_576
@@ -90,7 +90,10 @@ function openStep(dice: Dice): Step {
     put: (memory) => write(memory, at, path),
     run: ({ five }) => five.open(dir, follow, at, path.length, oflags, rights, fdflags, mode, out),
     want({ model, process, memory }) {
-      if (isOutside(at, path.length) || isOutside(out, Int32Array.BYTES_PER_ELEMENT)) return EFAULT
+      if (isOutside(out, Int32Array.BYTES_PER_ELEMENT)) return EFAULT
+      // Linux looks at the flags before it looks for the path.
+      if (model.refusesFlags(oflags)) return EINVAL
+      if (isOutside(at, path.length)) return EFAULT
       const fd = model.open(process, dir, path, follow, oflags, rights, fdflags, mode)
       if (fd < 0) return -fd
       memory.setInt32(out, fd, true)
@@ -119,7 +122,8 @@ function statStep(dice: Dice): Step {
     },
   }
 }
-const BLOCK = 512
+/** A file takes whole pages, and `stat` counts 512 bytes. */
+const blocksOf = (size: number): number => Math.ceil(size / 4096) * 8
 /** What a program sees as the device of a file: the volume that it is on. The first one is on disk, if there is a disk. */
 const FIRST_VOLUME = FileSystem.FILES
 /** The record that `stat` leaves, field by field as the C library declares it. */
@@ -127,7 +131,7 @@ function record(memory: DataView, out: number, node: Node, ino: number): void {
   const long = (at: number, value: number | bigint): void => memory.setBigUint64(out + at, BigInt(value), true)
   const word = (at: number, value: number): void => memory.setUint32(out + at, value, true)
   const rdev = node.type === FileType.CHAR ? node.rdev : 0
-  for (const [at, value] of [[0, FIRST_VOLUME], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, Math.ceil(node.size / BLOCK)]] as const) long(at, value)
+  for (const [at, value] of [[0, FIRST_VOLUME], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, blocksOf(node.size)]] as const) long(at, value)
   for (const [at, value] of [[40, node.atime], [48, node.mtime], [56, node.ctime]] as const) long(at, value)
   for (const [at, value] of [[64, StatHas.MODE | StatHas.OWNER | StatHas.BLOCKS | (rdev === 0 ? 0 : StatHas.RDEV)], [68, node.mode], [72, node.uid], [76, node.gid], [88, rdev], [92, 0]] as const) word(at, value)
 }
@@ -226,7 +230,7 @@ function run(seed: number, steps: number, every: number, from: number): RandomRe
   const dice = new Dice(seed)
   const world = makeWorld(seed % 2 === 1, CACHE_PAGES)
   const { guest, tasks } = world
-  const model = new Model(() => clock.now)
+  const model = new Model(() => clock.now, answering.isRepaired)
   furnish(model)
   const processes = USERS.map((user) => model.newProcess(user))
   const wanted: Wanted = { model, match: new Match(model), memory: new DataView(new ArrayBuffer(GUEST_BYTES)), process: processes[0]! }

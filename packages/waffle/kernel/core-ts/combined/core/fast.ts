@@ -14,20 +14,20 @@
  * `home` is the row of a process, which has its descriptors, its directory and its user. `slot` is the one of a thread,
  * which has its signal mask and the open file that its call uses. For a process with one thread they are the same.
  */
+import { AT_CWD } from "../../abi/calls.ts"
 import { SLOW } from "../../abi/gate.ts"
 import { Access, accessOf, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
-import { COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../files/src/shared/layout.ts"
+import { blocksOf, COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../files/src/shared/layout.ts"
 import { NAMELESS, TEXT_LIMIT, UNKNOWN, Who } from "../../files/src/shared/lookup.ts"
 import { Change, OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
 import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { OPEN_FILE } from "../../late/open-file.ts"
 import { type Kernel, MaskChange } from "../kernel/kernel.ts"
-import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../kernel/layout.ts"
+import { descriptorsIn, Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../kernel/layout.ts"
 import { Device, FileSystem } from "../devices.ts"
 import type { Files } from "../files.ts"
 import { DupFlag, FOLLOW, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
 
-const AT_CWD = -2
 const SLASH = 47
 /** The contents of the file in `Beside.wanted` have to come first, from the page or from the system image. Never an errno. */
 export const NOT_THERE = -0x20001
@@ -42,7 +42,6 @@ const HANDLE_FLAGS = Open.CREAT | Open.DIRECTORY | Open.EXCL | Open.TRUNC | Open
 const PATH_FLAGS = Open.PATH | Open.DIRECTORY | Open.CLOEXEC
 /** Entries of the log for a new description. */
 const OPENING = 6
-const FILE_BLOCK = 512
 const TWO_32 = 0x1_0000_0000
 /** Signals 9 and 19 cannot be blocked. The tables have each signal at the bit of its number. */
 const NEVER_BLOCKED = (1 << Signal.KILL) | (1 << Signal.STOP)
@@ -163,7 +162,8 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   }
   /**
    * The directory where a path starts, or -errno. What follows is done for the process of the thread `slot`. `held` is the
-   * row plus one of the open file that `dirfd` was when its call looked it up, see `CombinedCalls.fileOf`, or 0.
+   * row plus one of the open file that `dirfd` was when its call looked it up, see `CombinedCalls.fileOf`, or 0. The same
+   * goes for the working directory, see `keepCwd`.
    */
   function base(slot: number, dirfd: number, first: number, held: number): number {
     const home = w[PROCS + slot * P.WORDS + P.Home]!
@@ -172,7 +172,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     who[Who.UID] = w[row + P.Uid]!
     who[Who.GID] = w[row + P.Gid]!
     if (first === SLASH) return ROOT_INO
-    const file = dirfd === AT_CWD ? w[row + P.Cwd]! : held || openFile(row, dirfd)
+    const file = held || (dirfd === AT_CWD ? w[row + P.Cwd]! : openFile(row, dirfd))
     if (file === 0) return -Errno.BADF
     const at = FILES + (file - 1) * F.WORDS
     if (!isStored(w[at + F.Kind]!)) return -ENOTDIR
@@ -238,7 +238,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     } else {
       ino = files.opened(view, limit, dir, at, length, flags, mode & ~w[row + P.Umask]!)
       if (ino < 0) return refused(home, files.abort(ino), access, fdBits)
-      if (files.isHalfEmptied) return openLong(home, ino, flags, fileFlags, fdBits)
+      if (files.isHalfEmptied) return openLong(home, view, limit, dir, at, length, ino, flags, fileFlags, fdBits)
       if (ino >= COMPUTED) return openComputed(home, fd, file, ino, flags, fileFlags, fdBits)
       isNew = files.created
     }
@@ -260,10 +260,10 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
       }
       const node = beside.nodes[type]
       if (node !== undefined) {
-        const own = files.newHandle(ino, flags, file + 1, files.entryFound(ino))
+        const own = files.newHandle(ino, flags, file + 1)
         const errno = node.attach(home, fd, file, ino, own, fileFlags, fdBits)
         if (errno !== 0) return files.abort(errno)
-        files.tellOpened(own, isNew)
+        files.tellOpened(own, isNew, view, limit, dir, at, length)
         files.end()
         beside.halfOpen = fd + 1
         return fd
@@ -274,26 +274,25 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     noteOpening(noted, row, fd, file, handle, r + I.OPENS)
     mark(noted + OPENING)
     fillOpening(row, fd, fdBits, file, kind, fileFlags, kind === FileKind.Device ? aux : program + 1, handle, flags, ino, r + I.OPENS)
-    files.tellOpened(handle, isNew)
+    files.tellOpened(handle, isNew, view, limit, dir, at, length)
     if (noted === 0 && !files.hears(OF_OPEN_FILES)) end()
     else files.end()
     return fd
   }
   /**
    * A long file, which is emptied in several steps. Inside the change of the first one. A handle keeps the file meanwhile, and the
-   * descriptor is for that one and has its name, whatever the path means by then. The tables can have become full in between.
+   * descriptor is for that one, whatever its name means by then. The tables can have become full in between.
    */
-  function openLong(home: number, ino: number, flags: number, fileFlags: number, fdBits: number): number {
-    const kept = files.keep(ino, files.entryFound(ino))
-    if (kept === 0) return files.abort(-Errno.NFILE)
+  function openLong(home: number, view: DataView, limit: number, dir: number, at: number, length: number, ino: number, flags: number, fileFlags: number, fdBits: number): number {
+    if (files.keep(ino) === 0) return files.abort(-Errno.NFILE)
     files.emptyRest(ino)
     const row = PROCS + home * P.WORDS
     const fd = freeFd(row)
     const file = freeFile(row)
-    const handle = fd < 0 || file < 0 ? 0 : files.newHandle(ino, flags, file + 1, files.entryOfOpen(kept))
+    const handle = fd < 0 || file < 0 ? 0 : files.newHandle(ino, flags, file + 1)
     if (handle !== 0) {
       kernel.openAs(home, fd, file, FileKind.Regular, handle, 0, fileFlags, fdBits)
-      files.tellOpened(handle, false)
+      files.tellOpened(handle, false, view, limit, dir, at, length)
     }
     files.endKeeping()
     if (fd < 0) return -Errno.MFILE
@@ -347,7 +346,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[h + H.FLAGS] = flags
     w[h + H.OWNER] = file + 1
     w[h + H.FLOCK] = 0
-    w[h + H.DIR_AT] = kind === FileKind.Directory ? 0 : who[Who.ENTRY]!
+    w[h + H.DIR_AT] = 0
     w[h + H.POSITION] = 0
     w[h + H.POSITION + 1] = 0
     w[h + H.INODE] = ino
@@ -363,7 +362,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[G.FileHint] = (file + 1) % MAX_FILES
   }
   function freeFd(row: number): number {
-    const limit = Math.min(MAX_FDS, w[row + P.FileLimit]! || MAX_FDS)
+    const limit = descriptorsIn(w[row + P.FileLimit]!)
     for (let fd = 0; fd < limit; fd++) if (w[row + P.Fds + fd] === 0) return fd
     return -1
   }
@@ -387,7 +386,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     const row = PROCS + home * P.WORDS
     const fds = row + P.Fds
     const file = fd >= 0 && fd < MAX_FDS ? w[fds + fd]! & FD_FILE : 0
-    const limit = Math.min(MAX_FDS, w[row + P.FileLimit]! || MAX_FDS)
+    const limit = descriptorsIn(w[row + P.FileLimit]!)
     if (file === 0 || target < 0 || target >= limit) return dupThere(home, fd, target, flags)
     const exact = (flags & DupFlag.EXACT) !== 0
     let to = target
@@ -562,7 +561,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     const size = f[(r + I.SIZE) >> 1]!
     const isFifo = type === FileType.FIFO
     const rdev = type === FileType.CHAR ? w[r + I.AUX]! : 0
-    const blocks = Math.ceil(size / FILE_BLOCK)
+    const blocks = blocksOf(size)
     records[record + Record.INO] = 0
     records[record] = FileSystem.FILES + w[r + I.VOLUME]!
     records[record + 1] = 0

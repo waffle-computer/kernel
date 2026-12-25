@@ -1,20 +1,27 @@
 //! What one Worker has to itself in the shared memory: paths and bytes on their way in, results and bytes on their way out, and
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
-use crate::abi::layout::{Errno, area, kept, kernel};
+use crate::abi::layout::{ActsAs, Errno, area, asked, kept, kernel, program};
 use crate::abi::stored::Stored;
+use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{InodeId, WorkerId};
+use crate::ids::{EntryId, HandleId, InodeId, Owner, PageId};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrZero, Own};
 
 pub const LONGEST_PATH: u32 = area::LONGEST_PATH;
+/// So many bytes there are for each of the two paths, with what may be read and written behind them.
+pub const PATH_ROOM: u32 = area::PATH_ROOM;
+/// So many texts can wait.
+pub const TRAIL: u32 = area::TRAIL_ROOM;
+/// One change lets the readers of so many inodes wait at most.
+pub const MOST_OPENED: u32 = area::OPENED_ROOM;
 /// So many bytes go in or out in one step.
 pub const STAGE_BYTES: u32 = area::STAGE_BYTES;
-const _: () = assert!(STAGE_BYTES.is_power_of_two() && area::COUNT == WorkerId::MOST);
+const _: () = assert!(STAGE_BYTES.is_power_of_two() && area::COUNT == Owner::MOST);
 // A whole step of the registers may begin at the last byte of the stage. What it writes over then is nobody's.
 const _: () = assert!(area::STAGE + STAGE_BYTES + REGISTERS <= area::KEPT);
 
@@ -23,25 +30,68 @@ row! {
         /// Results that do not fit into one register, for the function in front of the call to load and return.
         out: Found = OUT;
         reply: [Own<i32>; 4] = OUT;
+        /// Behind the words of a reply: how long a child has run, in hundredths of a millisecond.
+        child_time: Own<u64> = CHILD_TIME;
+        pair: [Own<u64>; 2] = OUT;
+        times: [Own<Milliseconds>; 2] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
-        /// Where the last step of a `read` left the position of its file. A read that waits takes it along, because others read
-        /// meanwhile.
+        /// Where the rest begins that the first step of a long `read` leaves to the others, and how many bytes that has. It is
+        /// `NO_FILE` for what has no places.
         position: Own<f64> = POSITION;
+        rest: Own<u32> = REST;
+        /// Where the bytes of a long write begin in the first of its pages, how many JavaScript has copied there, and the page
+        /// where it goes on.
+        held_from: Own<u32> = HELD_FROM;
+        copied: Own<u32> = COPIED;
+        copy_to: Own<OrZero<PageId>> = COPY_TO;
+        /// What the disk Worker has to bring before the last call can be made, see `needs` in the core.
+        need_of: Own<OrZero<InodeId>> = NEED_OF;
+        need_first: Own<i32> = NEED_FIRST;
+        need_count: Own<u32> = NEED_COUNT;
+        /// How often a call of the page has asked for that, and the ticket of the save that it waits for, see `ask_disk` in the core.
+        asked_before: Own<u32> = ASKED_BEFORE;
+        asked_save: Own<i32> = ASKED_SAVE;
+        /// For whom the page acts in its next call, and what it says about the paths, see `rights` in the core.
+        acts_as: Own<ActsAs> = ACTS_AS;
+        asked: [Asked; area::ASKED_ROOM as usize] = ASKED;
+        /// Whether the last `open` has made the file. The page wants to know.
+        has_made: Own<bool> = HAS_MADE;
+        /// What a start has asked about the file of a program.
+        program: Program = STAGE;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
+        /// How much text of links this Worker has read that no program has paid for yet.
+        linked: Own<u32> = LINKED;
+        /// How many links the path of a call has led through so far, however often a walk begins for it.
+        links: Own<u32> = LINKS;
+        /// The texts that a walk goes on with later, the last one first.
+        trail: [Waiting; TRAIL as usize] = TRAIL;
+        /// The inodes whose readers wait for the change that this Worker makes, and how many, see `edit`.
+        opened: [Own<OrZero<InodeId>>; MOST_OPENED as usize] = OPENED;
+        opened_count: Own<u32> = OPENED_COUNT;
+        /// What the end of that change has to do, as bits.
+        at_end: Own<u32> = AT_END;
+        /// How many pages this Worker has taken since the disk Worker has saved everything for the time that is said here.
+        taken: Own<u32> = TAKEN;
+        taken_since: Own<i32> = TAKEN_SINCE;
+        /// What comes with the answers `LOOK_AT` and `LIMITED`.
+        look_at: Own<Moment> = LOOK_AT;
+        limit: Own<Milliseconds> = LIMIT;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         wakes_system: Own<bool> = WAKES_SYSTEM;
         has_wakes: Own<bool> = ANY_WAKES;
+        /// The process that was woken first when several were woken at once the last time.
+        first_woken: Own<u32> = FIRST_WOKEN;
         /// A call has found the lock taken. Its turn counts when it has given the lock back.
         has_waited: Own<bool> = HAS_WAITED;
     }
 }
-impl WorkerId {
+impl Owner {
     #[inline(always)]
     pub fn area(self) -> &'static Area {
-        // SAFETY: a page tells where it has put `COUNT` of these, and the number of a Worker is below that.
+        // SAFETY: a page tells where it has put `COUNT` of these, and the number of an owner is below that.
         unsafe { row_at(at::areas(), self.index()) }
     }
 }
@@ -70,18 +120,10 @@ impl Area {
         };
         piece(self, first, area::PATH_ROOM)
     }
-    /// Keeps `bytes` bytes of a path apart as a name, because a walk uses both paths.
+    /// Room for the second text of a call, where no walk writes.
     #[inline(always)]
-    pub fn keep_name(&self, side: Side, from: u32, bytes: u32) -> &Bytes {
-        let name = piece(self, area::NAME, area::PATHS - area::NAME).part(0, bytes);
-        name.take_quietly(self.path(side).part(from, bytes));
-        name
-    }
-    /// Copies `bytes` bytes of the other path to `to` in the one of `side`.
-    #[inline(always)]
-    pub fn take_rest(&self, side: Side, to: u32, from: u32, bytes: u32) {
-        let rest = self.path(side.other()).part(from, bytes);
-        self.path(side).part(to, bytes).take_quietly(rest);
+    pub fn aside(&self) -> &Bytes {
+        piece(self, area::ASIDE, area::PATH_ROOM)
     }
     /// A path that this Worker remembers. The number is cut to how many there are.
     #[inline(always)]
@@ -97,19 +139,78 @@ impl Area {
         }
     }
 }
-/// Two paths can be worked on: a link is put together with what is left of the path in the one that is free.
+/// There is room for two paths: the one of a call, and what a link on its way says.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     First,
     Second,
 }
-impl Side {
+
+row! {
+    /// What the page says about a path of its call, or about the open file.
+    Asked at asked, area::ASKED_BYTES, aligned 8 {
+        /// The directory where it begins, when it has no slash.
+        from: Own<OrZero<InodeId>> = FROM;
+        /// Bits of `path_how`.
+        how: Own<u32> = HOW;
+        /// The file that has to have the last name, and the directory that it has to be in, or 0.
+        file: Own<i32> = INO;
+        volume: Own<i32> = VOLUME;
+        parent: Own<i32> = PARENT;
+        /// What `Head::moved` was when the page saw where `from` is.
+        moved: Own<i32> = MOVED;
+        /// What that file was then, or 0 where it may be different by now.
+        size: Own<f64> = LENGTH;
+        since: Own<i64> = SINCE;
+        changed: Own<i64> = CHANGED;
+        /// The directory that the last name of a rooted path is in.
+        led: Own<OrZero<InodeId>> = LED;
+    }
+}
+
+row! {
+    /// What a start learns about the file of a program.
+    Program at program, program::WORDS, aligned 8 {
+        /// When its contents changed last.
+        contents: Own<i64> = CONTENTS;
+        size: Own<f64> = LENGTH;
+        volume: Own<i32> = VOLUME;
+        file: Own<i32> = INO;
+        inode: Own<OrZero<InodeId>> = ROW;
+        /// Nothing before the call has opened it.
+        handle: Own<OrZero<HandleId>> = HANDLE;
+        /// Whether its contents are in the system image or with the page.
+        is_elsewhere: Own<bool> = IS_ELSEWHERE;
+    }
+}
+impl Program {
+    /// What stands for the contents while they are elsewhere.
     #[inline(always)]
-    pub fn other(self) -> Side {
-        match self {
-            Side::First => Side::Second,
-            Side::Second => Side::First,
+    pub fn source(&self) -> &Bytes {
+        piece(self, program::SOURCE, program::WORDS - program::SOURCE)
+    }
+}
+impl From<Result<&'static Program, Refusal>> for Loaded {
+    #[inline(always)]
+    fn from(result: Result<&'static Program, Refusal>) -> Loaded {
+        match result {
+            Ok(program) => Loaded(core::ptr::from_ref(program) as i32),
+            Err(refusal) => Loaded(Answer::from(refusal).number()),
         }
+    }
+}
+
+mod waiting {
+    pub const TEXT: u32 = 0;
+    pub const PLACE: u32 = 4;
+}
+row! {
+    /// A text that goes on behind a link, which is read first.
+    Waiting at waiting, area::TRAIL_BYTES, aligned 4 {
+        /// The link whose text it is, or nothing for the path itself.
+        text: Own<OrZero<InodeId>> = TEXT;
+        /// Where it goes on.
+        place: Own<u32> = PLACE;
     }
 }
 
@@ -128,6 +229,8 @@ row! {
         /// The sequence word of the inode when `found` was read.
         seq: Own<i32> = SEQ;
         found: Found = FOUND;
+        /// The name that the path ended with. See `Goal` in the core.
+        name: Own<OrZero<EntryId>> = NAME;
     }
 }
 impl Kept {
@@ -192,8 +295,7 @@ row! {
         changed: Own<i64> = CHANGED;
     }
 }
-const _: () =
-    assert!(found::BYTES <= area::FENCE && kept::FOUND + found::BYTES <= area::KEPT_BYTES);
+const _: () = assert!(found::BYTES <= area::FENCE && kept::FOUND + found::BYTES <= kept::NAME);
 /// Something that a function in front of a call loads from the Worker's area and returns in registers, see `lib.rs` of the core. A
 /// negative one is an answer instead.
 #[derive(Clone, Copy)]
@@ -210,6 +312,15 @@ impl From<&'static [Own<i32>; 4]> for Loaded {
     #[inline(always)]
     fn from(reply: &'static [Own<i32>; 4]) -> Loaded {
         Loaded(reply.as_ptr() as i32)
+    }
+}
+impl<T: Stored, const N: usize> From<Result<&'static [Own<T>; N], Refusal>> for Loaded {
+    #[inline(always)]
+    fn from(result: Result<&'static [Own<T>; N], Refusal>) -> Loaded {
+        match result {
+            Ok(words) => Loaded(words.as_ptr() as i32),
+            Err(refusal) => Loaded(Answer::from(refusal).number()),
+        }
     }
 }
 impl From<Result<&'static Found, Refusal>> for Loaded {

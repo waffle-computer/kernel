@@ -6,6 +6,7 @@
  * time that the same program, or another thread of it, runs there.
  */
 import { type Kernel, NONE } from "../core.ts"
+import type { MemoryBudget } from "./memory-budget.ts"
 import { type Image, PAGE, type Program, type SharedMemory } from "./program.ts"
 import { onSharedMemory, reservedFor } from "./settled.ts"
 
@@ -32,8 +33,16 @@ export class SharedImages {
   constructor(
     private readonly kernel: Kernel,
     private readonly maximum: number,
+    private readonly budget: Pick<MemoryBudget, "share" | "madeOnShared" | "count">,
     private readonly share: (known: KnownMemory) => void,
   ) {}
+
+  /** What all of them take, in pages, also those that no program has now. */
+  get held(): number {
+    let pages = 0
+    for (const { memory } of this.memories.values()) pages += pagesIn(memory)
+    return pages
+  }
 
   /** Another Worker, or the page, has made this memory. */
   learn({ number, memory }: KnownMemory): void {
@@ -43,7 +52,7 @@ export class SharedImages {
   private add(number: number, memory: WebAssembly.Memory): SharedMemory {
     const { kernel } = this
     let had = 0
-    const reserve = (pages: number): void => void (had = grow(memory, pages))
+    const reserve = (pages: number): void => void (had = this.grow(memory, pages))
     const known: SharedMemory = {
       number,
       memory,
@@ -74,11 +83,14 @@ export class SharedImages {
     const { kernel } = this
     const own = kernel.memoryOf(home)
     if (own !== NONE) return this.get(own)
-    const free = kernel.takeMemory(home, (number) =>
-      this.idle.some((image) => image.number === number && image.program === program),
-    )
+    const preferred = this.idle
+      .filter((image) => image.program === program)
+      .reduce((all, image) => all | (1 << image.number), 0)
+    const free = kernel.takeMemory(home, preferred)
     if (free !== NONE) return this.get(free)
-    const memory = makeMemory(program.first.pages, this.maximum)
+    const { pages } = program.first
+    if (pages > this.maximum) throw new Error(`a shared memory of ${pages} pages`)
+    const memory = this.budget.share(pages, pages, () => makeMemory(pages, this.maximum))
     const number = kernel.addMemory(home, this.maximum)
     if (number === NONE) throw new Error("too many programs with threads")
     this.counts.memories++
@@ -97,26 +109,44 @@ export class SharedImages {
     this.counts.reused++
     return image
   }
+  make(program: Program, { makeOn }: SharedMemory, make: () => Image): Image {
+    this.counts.made++
+    return this.budget.madeOnShared(program, () => makeOn(make))
+  }
   give(image: Image): void {
-    if (image.spoiled || !image.program.again) return
+    if (image.spoiled || !image.program.again) return this.drop(image)
     this.idle.push(image)
-    if (this.idle.length > KEPT_IMAGES) this.idle.shift()
+    if (this.idle.length > KEPT_IMAGES) this.drop(this.idle.shift()!)
+  }
+  /** Nobody runs in it any more. */
+  drop({ program: { tables } }: Image): void {
+    if (tables > 0) this.budget.count(-tables)
+  }
+  /** Another Worker can't get a memory. Answers how many instances are gone. */
+  makeRoom(): number {
+    const gone = this.idle.splice(0)
+    for (const image of gone) this.drop(image)
+    return gone.length
+  }
+  /**
+   * Makes room for `pages`, and answers how many there were. Only those that it adds are sure to be zero. Throws a
+   * `RangeError` when the engine has none, or the programs may have no more.
+   */
+  grow(memory: WebAssembly.Memory, pages: number): number {
+    if (pagesIn(memory) >= pages) return pagesIn(memory)
+    // Another Worker may have done it, and this one has not been told yet.
+    memory.grow(0)
+    const had = pagesIn(memory)
+    if (had < pages) this.budget.share(pages - had, pages, () => enlarge(memory, pages))
+    return had
   }
 }
 
-/** Makes room for `pages`, and answers how many there were. Only those that it adds are sure to be zero. Throws a `RangeError` when the engine has none. */
-export function grow(memory: WebAssembly.Memory, pages: number): number {
-  let had = pagesIn(memory)
-  if (had >= pages) return had
-  // Another Worker may have done it, and this one has not been told yet.
-  memory.grow(0)
-  had = pagesIn(memory)
-  if (had >= pages) return had
+function enlarge(memory: WebAssembly.Memory, pages: number): void {
   try {
-    memory.grow(pages - had)
+    memory.grow(pages - pagesIn(memory))
   } catch (error) {
     if (pagesIn(memory) < pages) throw error
   }
-  return had
 }
 const pagesIn = ({ buffer }: WebAssembly.Memory): number => buffer.byteLength / PAGE

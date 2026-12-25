@@ -27,6 +27,13 @@ export const DISK_OWNER = MAX_WORKERS + 1
 export const OWNER_WORDS = (DISK_OWNER >>> 5) + 1
 /** As many as Linux allows a process at first. */
 export const MAX_FDS = 1024
+/** What a process can have limits of, by the numbers of `setrlimit`, and the words for each. */
+export const LIMITS = 16
+const LIMIT_WORDS = 4
+/** Beside a limit of descriptors, so that it can be 0. */
+export const LIMIT_IS_SET = 1 << 16
+/** How many descriptors a process may have, by its word `FileLimit` or `FileLimitHard`. */
+export const descriptorsIn = (limit: number): number => limit === 0 ? MAX_FDS : Math.min(MAX_FDS, limit & ~LIMIT_IS_SET)
 export const MAX_FILES = 4096
 export const MAX_TERMINALS = 32
 /** Programs of the system image. All others are read from their files. */
@@ -147,7 +154,7 @@ export enum P {
   Cwd = 26,
   /** Its terminal, plus one. */
   Terminal = 27,
-  /** Soft and hard limit of descriptors. Zero stands for `MAX_FDS`. */
+  /** Soft and hard limit of descriptors, with `LIMIT_IS_SET` beside them. Zero stands for `MAX_FDS`. */
   FileLimit = 28,
   FileLimitHard = 29,
   /** For whom it opens, looks up and makes files. */
@@ -198,7 +205,10 @@ export enum P {
   NewsSignal = 55,
   /** It does not want SIGCHLD when a child stops. */
   NoChildStop = 56,
-  /** It has called `exec`, so its parent can't move it to another group any more. */
+  /**
+   * How many programs it has begun: 1 for the first one, and one more for each `exec`. A child of `fork` has 0 until it calls `exec`.
+   * Until then its parent can move it to another group. The page calls this number the generation of its image.
+   */
   Executed = 57,
   /** From this descriptor on, all are free and their words are 0, also in a row that nobody has. */
   FdHigh = 58,
@@ -210,7 +220,10 @@ export enum P {
   AfterIn = 61,
   /** The second open file of a call that uses two, as `rename` does with its directories. */
   UsesToo = 62,
-  /** The open file from which it starts its next program, as a row number plus one, until that is read. No descriptor leads to it. */
+  /**
+   * The open file from which it starts its next program, as a row number plus one, until that is read. A program with threads
+   * keeps it, for those that start in other Workers. No descriptor leads to it.
+   */
   Program = 63,
   /** The Worker in which it ran, plus one, while that one was told to stop and may still write here. Until then nobody gets this row, see `condemn`. */
   HeldBy = 64,
@@ -227,14 +240,30 @@ export enum P {
   /** When it rings, on the clock that all Workers share, and how long after that it rings again, or 0. Both are doubles. */
   AlarmAt = 70,
   AlarmEvery = 72,
+  /** An open file, as a row number plus one, that no descriptor of this process has any more and that is still to be closed, see `put_descriptor` in `ends.rs`. */
+  Closing = 77,
+  /** The signal that a thread has taken for its process until the handler begins, or 0. When it leaves before, the next program gets it. */
+  Taken = 80,
+  /** Which of its limits the process has set, a bit each. The others are as every process begins with them. */
+  Limits = 81,
+  /** How long the thread had run that called `exec`, until its program goes on as the first thread. */
+  ExecCpu = 82,
+  /** What the words of the four times above have no room for, a byte each in the order of `LongTime`, see `long-times.ts`. */
+  LongTimes = 85,
+  /** For a thread that is about to start: which contents of the file `Program` its process runs, as their `Time.CONTENTS`, in two words. */
+  Version = 86,
   /**
-   * Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's
-   * cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between `AlarmEvery` and
-   * this is room for more fields.
+   * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
+   * processor's cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between
+   * `Version` and this is room for more fields. Word 88 is reserved for a thread that has a memory of its own, not that of its process.
    */
   Fds = 96,
-  WORDS = Fds + MAX_FDS,
+  /** Soft and hard, 64 bits each, for what `Limits` has a bit of. Of the others they mean nothing. That of descriptors is above. */
+  LimitPairs = Fds + MAX_FDS,
+  WORDS = LimitPairs + LIMITS * LIMIT_WORDS,
 }
+/** What a process may not give to new files, until it says otherwise. */
+export const FIRST_UMASK = 0o22
 /** The number of a process's first thread. */
 export const MAIN_THREAD = 1
 /** In `P.Kill`, above all signals: the thread has to go, because its process ends or runs another program. */

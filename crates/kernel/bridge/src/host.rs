@@ -1,40 +1,64 @@
 //! What only JavaScript can do for a call. The errnos are 0 when there is none.
+use crate::waits::Handled;
+use abi::times::Moment;
 use abi::{Failure, Seen};
 
 // SAFETY: JavaScript offers functions with these types. They take numbers, and look at every address themselves.
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
     #[link_name = "wait"]
-    safe fn wait_until_changed(seen: Seen) -> i32;
-    #[link_name = "wait_for_rest"]
-    safe fn wait_until_rest(seen: Seen) -> i32;
-    #[link_name = "wait_for_child"]
-    safe fn wait_until_child(seen: Seen) -> i32;
+    safe fn wait_and_restart(seen: Seen, until: f64, is_for_child: bool) -> i32;
+    #[link_name = "wait_once"]
+    safe fn wait_and_end(seen: Seen, until: f64, is_for_child: bool) -> i32;
+    #[link_name = "wait_on"]
+    safe fn wait_and_go_on(seen: Seen, until: f64, is_for_child: bool) -> i32;
+    #[link_name = "called"]
+    safe fn run_due_handlers() -> i32;
+    /// The clock of all time limits, in milliseconds.
+    pub safe fn now() -> f64;
+    /// A moment of the clock that all Workers share, on the clock of `now`.
+    pub safe fn of_shared(moment: Moment) -> f64;
+    /// Milliseconds since 1970 on the clock of `now`, as far as anybody can know it today: the computer's clock can be set.
+    pub safe fn of_wall(moment: f64) -> f64;
+    /// Whether the caller can sleep. The page cannot: there, a wait and `wait_for_lock` end the call at once.
+    pub safe fn may_sleep() -> bool;
     /// Wait until the lock was free once, and repair what an earlier call left. It does not return to a Worker that was told
     /// to stop.
     pub safe fn wait_for_lock();
+    /// So many bytes are moved. Look at the clock when the budget is used up, and let others run when it is their turn. It does
+    /// not return to a program that has ended.
+    pub safe fn pause(bytes: u32) -> i32;
     /// The kernel's module cannot let go of the open file that this call kept.
     pub safe fn let_go();
+    /// The program has taken this signal, and runs its handler next.
+    pub safe fn handles(signal: i32);
     #[link_name = "broken_pipe"]
     safe fn tell_broken_pipe() -> i32;
     /// The `read` or `write` with `fd` that is made next has moved so many bytes already. It goes on in the open file that this
     /// call kept.
     pub safe fn progress(bytes: u32, fd: i32);
 }
-/// Wait until the caller's wake word is no longer `seen`, and run the signal handlers that are due. Then the call is made again, or
-/// it ends with an errno. This does not return to a program that has ended.
+/// Wait until the caller's wake word is no longer `seen` or the clock says `until`, and run the signal handlers that are due. Then
+/// the call is made again, or it ends with an errno. This does not return to a program that has ended.
 #[inline(always)]
-pub fn wait(seen: Seen) -> Result<(), Failure> {
-    Failure::from_wait(wait_until_changed(seen))
+pub fn wait(seen: Seen, until: f64, is_for_child: bool, handled: Handled) -> Result<(), Failure> {
+    Failure::from_wait(errno_of_wait(seen, until, is_for_child, handled))
 }
-/// The same for a call that has done a part. It ends with that part when a handler has run, as on Linux.
-#[inline(always)]
-pub fn wait_for_rest(seen: Seen) -> Result<(), Failure> {
-    Failure::from_wait(wait_until_rest(seen))
+/// Not inlined, because every call that can wait has this. A `Result` would need a stack here.
+#[inline(never)]
+fn errno_of_wait(seen: Seen, until: f64, is_for_child: bool, handled: Handled) -> i32 {
+    match handled {
+        Handled::Restarts => wait_and_restart(seen, until, is_for_child),
+        Handled::Ends => wait_and_end(seen, until, is_for_child),
+        Handled::GoesOn => wait_and_go_on(seen, until, is_for_child),
+    }
 }
+/// Runs the signal handlers that are due. A program that is stopped goes on after this when it is continued, and one that has ended
+/// does not. Only `returns` in `turns.rs` calls it, at the end of every call.
 #[inline(always)]
-pub fn wait_for_child(seen: Seen) -> Result<(), Failure> {
-    Failure::from_wait(wait_until_child(seen))
+pub fn run_handlers() {
+    // It never waits for anything that a handler could cut short, so there is no errno.
+    run_due_handlers();
 }
 /// Nobody can read what the caller writes. The errno, once its handler has run.
 #[inline(always)]

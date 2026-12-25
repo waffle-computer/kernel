@@ -27,25 +27,25 @@ kernel that replaces it. [Kernel architecture](architecture.md) describes the ne
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
 `mounts.bind is not built yet`.
 
-| Works now                                                                                                                                    | Not built yet                                                                               |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()`                                                     | Folders of the computer as mounts in Node and Bun                                           |
-| Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                               |
-| `run()` and commands with input, output and error streams                                                                                    |                                                                                             |
-| `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                             |
-| `boot()` with its console, further terminals, `result` and `forceStop()`                                                                     | The option `graphics` of `boot()`                                                           |
-| Whole files by path: every `filesystem` call except those on the right                                                                       | `mounts.bind()`, `noexec`, `maxBytes` of the root, and `detach` of a mount in use           |
-| `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
-| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory and memory groups in a program: these imports answer `ENOSYS`                 |
-| Programs of a core and libraries, with [`linkedSource()`](guides/link-libraries.md)                                                          |                                                                                             |
-| Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for several tabs          |                                                                                             |
-| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `generation` of a local listener                               |
-| `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                             |
-| `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           |                                                                                             |
-| Option `networkEgress` of a command: its programs reach other computers over TCP and find their names                                        | Datagrams to other computers                                                                |
-|                                                                                                                                              | Windows, graphics and sound                                                                 |
-| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
-| `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told    |
+| Works now                                                                                                                                    | Not built yet                                                                            |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()`                                                     | Folders of the computer as mounts in Node and Bun                                        |
+| Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                            |
+| `run()` and commands with input, output and error streams                                                                                    |                                                                                          |
+| `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                          |
+| `boot()` with its console, further terminals, `result` and `forceStop()`                                                                     | The option `graphics` of `boot()`                                                        |
+| Whole files by path: every `filesystem` call except those on the right                                                                       | `mounts.bind()`, `noexec`, `maxBytes` of the root, and `detach` of a mount in use        |
+| `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks, replaced files and files that wait for their contents          | `replaceContent` and `watch` of a rooted folder                                          |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory and memory groups in a program: these imports answer `ENOSYS`              |
+| Programs of a core and libraries, with [`linkedSource()`](guides/link-libraries.md)                                                          |                                                                                          |
+| Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for several tabs          |                                                                                          |
+| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `graphicsEligible` of a local listener                      |
+| `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                          |
+| `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           |                                                                                          |
+| Option `networkEgress` of a command: its programs reach other computers over TCP and find their names                                        | Datagrams to other computers                                                             |
+|                                                                                                                                              | Windows, graphics and sound                                                              |
+| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                   |
+| `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
 
@@ -90,23 +90,6 @@ The site of the test suite `package` in
 
 `/etc/hosts`, `/etc/resolv.conf` and `/etc/services` are ordinary files that belong to root, with mode `0644`.
 A start adds those that are missing and leaves the others as they are, so a saved volume keeps its own.
-
-### Names of open files
-
-`readlink` of `/proc/PID/fd/N` answers the name that the file was opened by, as on Linux. The release
-answers the file's first remaining name. When the name or a folder above it is moved, the link says the
-new path. A later name of the same file changes nothing.
-
-These differ from Linux:
-
-- When the name that the file was opened by has been removed or replaced, the link says `/ (deleted)`.
-  Linux puts the old path before ` (deleted)`. Both say so also when the file has other names.
-- `/proc/PID/exe` looks up the path that the program was started from. After that file was moved it says
-  the old path with ` (deleted)`, where Linux says the new one. After another file took its place it says
-  the path without ` (deleted)`.
-- A folder that a program watches hears of changes through a file that is open. After the file's name in
-  that folder is gone, Linux still tells the folder about it under the old name, unless the watch has
-  `IN_EXCL_UNLINK`. Waffle tells the folder of another name of the file, if there is one.
 
 ## What the release supports
 

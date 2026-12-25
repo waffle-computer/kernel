@@ -9,7 +9,7 @@ import {
 } from "./layout.ts"
 import { isDirty, isSaved, leftInMemory, type Room, roomOf } from "./disk-state.ts"
 import { SharedLock, type UnderLock } from "./lock.ts"
-import { Last, type Lookup, makeLookup, May, NAME_REMOVED, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
+import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
 import { type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
 import { sleep } from "./sleep.ts"
 import { settle, undoAll } from "./undo.ts"
@@ -340,12 +340,14 @@ export class SharedStore implements Store {
     }
     return 0
   }
-  /** `handle` is new. `isNew`: so is the file. */
-  tellOpened(handle: number, isNew: boolean): void {
+  /** `handle` is new and comes from this path. `isNew`: so is the file. */
+  tellOpened(handle: number, isNew: boolean, view: DataView, limit: number, dir: number, at: number, length: number): void {
     if (!this.hears(OF_OPEN_FILES)) return
     const h = this.at.handle + handle * H.WORDS
     const ino = this.w[h + H.INODE]!
     if (ino >= COMPUTED) return
+    // Until it is closed, this finds the name again. Without it, as for a file that was open before, all names are searched.
+    if (this.w[this.inode(ino) + I.MODE]! >>> 16 !== FileType.DIR) this.set(h + H.DIR_AT, this.entryFor(ino, this.paths.parent(view, limit, dir, at, length)))
     const flags = this.w[h + H.FLAGS]!
     if (isNoted(flags)) this.tellOpen(Change.OPENED, ino, handle)
     if ((flags & OpenFlag.TRUNC) !== 0 && !isNew) this.tellOpen(Change.WRITTEN, ino, handle)
@@ -844,6 +846,24 @@ export class SharedStore implements Store {
     this.set(Head.PAGES_LEFT, w[Head.PAGES_LEFT]! + 1)
   }
 
+  /** Pages that a Worker which is gone had taken for a long write. True while there are more. */
+  freeHeld(worker: number): boolean {
+    const first = Head.HELD + worker
+    this.begin()
+    for (let freed = 0; freed < STEP_PAGES && this.w[first] !== 0; freed++) {
+      const page = this.w[first]!
+      const r = this.at.pageTable + page * P.WORDS
+      this.set(first, this.w[r + P.AGAIN]!)
+      this.set(r + P.STATE, this.w[r + P.STATE]! & ~PageState.HELD)
+      // A write that was taken back may have left the name of its file, which never counted this page.
+      this.set(r + P.INODE, 0)
+      this.freePage(page)
+    }
+    const hasMore = this.w[first] !== 0
+    this.end()
+    return hasMore
+  }
+
   // ---- A file's page map ----
 
   /** Word that holds the page number of page `index`, 0 when its map page is missing, or `COLD_MAP`. `make` adds missing ones. */
@@ -886,16 +906,16 @@ export class SharedStore implements Store {
     const length = paths.put(path)
     const ino = length < 0 ? length : this.opened(paths.text, TEXT_LIMIT, dir, 0, length, flags, mode)
     if (ino < 0) return this.abort(ino)
-    const handle = this.newHandle(ino, flags, this.owner, this.entryFound(ino))
+    const handle = this.newHandle(ino, flags, this.owner)
     if (handle === 0) return this.abort(-Errno.NFILE)
     if (this.isHalfEmptied) this.emptyRest(ino)
-    this.tellOpened(handle, this.created)
+    this.tellOpened(handle, this.created, paths.text, TEXT_LIMIT, dir, 0, paths.put(path))
     this.end()
     return handle
   }
   /** `opened` has only made the file shorter. Whoever called it has to do the rest, see `emptyRest`. */
   isHalfEmptied = false
-  /** The inode that a path opens, made or emptied as asked, or -errno. Inside a change. `entryFound` has its name then. */
+  /** The inode that a path opens, made or emptied as asked, or -errno. Inside a change. */
   opened(view: DataView, limit: number, dir: number, at: number, length: number, flags: number, mode: number): number {
     this.created = false
     this.isHalfEmptied = false
@@ -921,8 +941,8 @@ export class SharedStore implements Store {
   /** The handle from `keep`, until the change that ends it is made. */
   private kept = 0
   /** A handle that keeps a file for the rest of a call, until `endKeeping`. Nobody hears of it. 0 when the table is full. Inside a change. */
-  keep(ino: number, entry = 0): number {
-    this.kept = this.newHandle(ino, OpenFlag.PATH | OpenFlag.QUIET, this.owner, entry)
+  keep(ino: number): number {
+    this.kept = this.newHandle(ino, OpenFlag.PATH | OpenFlag.QUIET, this.owner)
     return this.kept
   }
   /** Ends the last change of the call that has the handle from `keep`, which goes with it. */
@@ -951,16 +971,8 @@ export class SharedStore implements Store {
   refusal(ino: number, flags: number): number {
     return ino >= COMPUTED ? this.computed!.mayOpen(ino, flags) : this.paths.refusal(ino, flags)
   }
-  /** What a handle of `ino` notes as its name, right after `ino` was looked up or made. */
-  entryFound(ino: number): number {
-    return this.isDirectory(ino) ? 0 : this.paths.who[Who.ENTRY]!
-  }
-  /** The same of a handle that is open. */
-  entryOfOpen(handle: number): number {
-    return this.w[this.at.handle + handle * H.WORDS + H.DIR_AT]!
-  }
-  /** An open file description for `owner`, or 0 when the table is full. `entry` is from `entryFound`. Inside a change. */
-  newHandle(ino: number, flags: number, owner: number, entry = 0): number {
+  /** An open file description for `owner`, or 0 when the table is full. Inside a change. */
+  newHandle(ino: number, flags: number, owner: number): number {
     const handle = this.take(Head.HANDLE_FREE, Head.HANDLE_HIGH, this.at.handle, H.WORDS, this.at.handles, H.NEXT)
     if (handle === 0) return 0
     const { w } = this
@@ -969,7 +981,7 @@ export class SharedStore implements Store {
     w[h + H.FLAGS] = flags
     w[h + H.OWNER] = owner
     w[h + H.FLOCK] = 0
-    w[h + H.DIR_AT] = entry
+    w[h + H.DIR_AT] = 0
     w[h + H.POSITION] = 0
     w[h + H.POSITION + 1] = 0
     if (ino >= COMPUTED) return handle
@@ -1003,10 +1015,7 @@ export class SharedStore implements Store {
       const ino = this.childOf(d)
       const type = this.typeAt(ino)
       if (type === FileType.DIR) return -Errno.ISDIR
-      if (type !== FileType.LINK || (flags & OpenFlag.NOFOLLOW) !== 0) {
-        paths.who[Who.ENTRY] = d
-        return ino
-      }
+      if (type !== FileType.LINK || (flags & OpenFlag.NOFOLLOW) !== 0) return ino
       length = paths.readLink(ino)
       if (length === 0) return -Errno.NOENT
       linked += length
@@ -1044,7 +1053,6 @@ export class SharedStore implements Store {
     }
     this.touch(parent)
     this.tell(Change.CREATED, ino, d)
-    this.paths.who[Who.ENTRY] = d
     return ino
   }
 
@@ -1294,6 +1302,11 @@ export class SharedStore implements Store {
   }
   async reapLater(): Promise<void> {
     while (this.mayReap) await this.lock.whenTaken(() => this.reapLocked())
+  }
+  /** The same once a Worker is lost. It may have removed the last name or handle of a file and not got to the file itself. */
+  async reapLeft(): Promise<void> {
+    if (load(this.w, Head.DYING) !== 0) this.mayReap = true
+    await this.reapLater()
   }
   /** One step of it by a caller that has the lock already, and gives it back. */
   private reapLocked(): void {
@@ -1890,30 +1903,11 @@ export class SharedStore implements Store {
     this.openNames()
     this.openMoved()
     this.tell(Change.DELETED, ino, d)
-    this.passName(ino, d, NAME_REMOVED)
     this.detach(d)
     this.takeTime()
     this.unlinked(parent, ino)
     this.touch(parent)
     return this.endAndDrop(ino)
-  }
-
-  /**
-   * Whoever has `ino` open by the name `from` has it by `to` from now on, or by none with `NAME_REMOVED`. So its name is still
-   * known when it has several. The undo has room for all handles that there can be.
-   */
-  private passName(ino: number, from: number, to: number): void {
-    const { w, at } = this
-    if (w[this.inode(ino) + I.OPENS] === 0 || this.isDirectory(ino)) return
-    const end = at.handle + w[Head.HANDLE_HIGH]! * H.WORDS
-    for (let h = at.handle + H.WORDS; h < end; h += H.WORDS) if (w[h + H.INODE] === ino && w[h + H.DIR_AT] === from) this.set(h + H.DIR_AT, to)
-  }
-  /** Whether `ino` has this name. */
-  isNameOf(entry: number, ino: number): boolean {
-    const { w, at } = this
-    if (entry <= 0 || entry >= at.dentries) return false
-    const r = at.dentry + entry * D.WORDS
-    return w[r + D.CHILD] === ino && w[r + D.PARENT] !== 0 && (w[r + D.LENGTH]! & DentryFlag.GONE) === 0
   }
 
   /** A name leads into another volume only where that one is mounted. */
@@ -1984,12 +1978,8 @@ export class SharedStore implements Store {
     // No other move has this number before four thousand million others.
     const pair = w[Head.MOVED]!
     this.tell(Change.MOVED_FROM, ino, d, pair)
-    this.passName(ino, d, renamed)
     this.detach(d)
-    if (over !== 0) {
-      this.passName(old, over, NAME_REMOVED)
-      this.detach(over)
-    }
+    if (over !== 0) this.detach(over)
     this.tell(Change.MOVED_TO, ino, renamed, pair)
     this.takeTime()
     const r = this.inode(ino)

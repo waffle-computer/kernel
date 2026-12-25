@@ -304,7 +304,7 @@ const failures: readonly Case[] = [
     name: "a program with shared memory runs without preparation",
     script: `nodes program shared ${SHARED}; try ./shared`,
     out: lines(...refused(OK)),
-    fails: { linux: NO_WASM, new: "it is refused with ENOEXEC" },
+    fails: { linux: NO_WASM },
   },
   {
     name: "a trap ends the program with status 1, and what it wrote stays",
@@ -585,7 +585,7 @@ const starts: readonly Case[] = [
     ),
     limitMs: HANG_MS,
     fails: {
-      new: "a spawn doesn't wait for the other side, and then the other side waits for ever",
+      typescript: "a spawn doesn't wait for the other side, and then the other side waits for ever",
     },
   })),
   ...[25, 340].map((count) =>

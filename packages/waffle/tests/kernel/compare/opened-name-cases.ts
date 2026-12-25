@@ -5,6 +5,7 @@ import { type Cases, CREATE, CWD, open, READ_WRITE, stat, unlink } from "./case.
 import type { Answer, Program } from "./program.ts"
 
 const [FIRST, SECOND, MOVED, REPLACED] = ["/open/a", "/open/d/two", "/open/e/three", "/open/b"]
+const ROOM_FOR_ALL = 1024
 const rename = (p: Program, from: string, to: string): Answer =>
   p.call("path_rename", CWD, from, CWD, to)
 const link = (p: Program, from: string, to: string): Answer =>
@@ -40,27 +41,31 @@ export const OPENED_NAME_CASES: Cases = {
     call: (p) => open(p, "two", { dir: 0 }),
   },
   "rename a file that is open by two names": {
-    notInRust: true,
     prepare: opened,
     call: (p) => rename(p, SECOND, MOVED),
   },
+  // The word of a directory is about its listing.
+  "rename a file that is open by two names where a listing stands": {
+    prepare: (p) => {
+      opened(p)
+      const directory = open(p, "/open/d", { flags: Open.DIRECTORY })
+      p.call("fd_readdir", directory, ROOM_FOR_ALL, 0)
+    },
+    call: (p) => rename(p, SECOND, MOVED),
+  },
   "rename a file that is open by two names onto another": {
-    notInRust: true,
     prepare: opened,
     call: (p) => rename(p, SECOND, REPLACED),
   },
   "rename onto a name by which a file is open": {
-    notInRust: true,
     prepare: opened,
     call: (p) => rename(p, REPLACED, SECOND),
   },
   "remove a name by which a file is open": {
-    notInRust: true,
     prepare: opened,
     call: (p) => unlink(p, SECOND),
   },
   "give a file another name after the one it was opened by is gone": {
-    notInRust: true,
     prepare: (p) => {
       opened(p)
       unlink(p, SECOND)

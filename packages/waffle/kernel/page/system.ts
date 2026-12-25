@@ -5,12 +5,14 @@ import {
   type BellOf,
   Kernel,
   DISK_OWNER,
+  FilesInRust,
   G,
   HOME,
   LANES,
   NO_BIRTH,
   NONE,
   PAGE_OWNER,
+  PageCore,
   type KernelLayout,
   kernelLayout,
   type BytesOf,
@@ -24,8 +26,14 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
-import { Runners } from "../lane/runners.ts"
-import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
+import { Runners } from "./runners.ts"
+import {
+  type FromLaneWorker,
+  isRunnerNews,
+  type RunnerLost,
+  type RunnerNews,
+  type ToLaneWorker,
+} from "../lane/messages.ts"
 import { reservedFor } from "../worker/settled.ts"
 import { type KnownMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
@@ -33,6 +41,7 @@ import { type Burial, Undertaker } from "./burial.ts"
 import { ForkFiles } from "./fork-files.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import { sourcesOf, type WorkerSources } from "./sources.ts"
+import { CompiledFiles } from "./compiled-files.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import {
   Busy,
@@ -53,12 +62,12 @@ import { fetchBytes, type Load, loading } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
 import { excuse, NeedsReload } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
-import { WorkerStarts } from "./worker-starts.ts"
+import { WorkerStarts } from "../worker-starts.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
-import type { Compiled } from "../worker/program.ts"
+import type { Compiled, CompiledFile } from "../worker/program.ts"
 import type { ForkFileRequest } from "../worker/fork-files.ts"
 import { reasonOf } from "../worker/script-error.ts"
 import { type ImageData, installImage, loadImage, SystemImage } from "../late/system-image.ts"
@@ -194,6 +203,8 @@ const copiesOf = ({ companions = [], fork }: Compiled): number =>
 
 export class System {
   readonly kernel: Kernel
+  /** The page's calls in Rust, for all its parts. Nothing in a system whose core is in TypeScript. */
+  readonly core: PageCore | undefined
   readonly files: PageFiles
   readonly remotes = new Map<number, Remote>()
   /** Settled when the disk Worker is gone, however it ended. */
@@ -217,8 +228,9 @@ export class System {
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
+  private readonly compiledFiles = new CompiledFiles()
   private readonly memories: KnownMemory[] = []
-  /** The Web Locks of all Workers that may still be there. */
+  /** The Web Locks of all Workers with the tables that may still be there. */
   private readonly lockNames = new Set<string>()
   readonly runners: Runners | undefined
   readonly forkFiles: ForkFiles
@@ -246,18 +258,19 @@ export class System {
     readonly bell: BellOf | undefined,
   ) {
     addFeatures()
+    const { host: { core } = {}, onError = console.error } = options
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     const { runner } = sourcesOf(options.sources)
-    const make = (): Worker => createModuleWorker(runner)
-    if (bell) this.runners = new Runners(bell, make, options.runners ?? 1, options.laneSpins)
     this.forkFiles = new ForkFiles({
       tool: () => options.forkTool ?? new URL("/wafflify.wasm", location.href),
-      onError: options.onError ?? console.error,
+      onError,
       limitMs: options.forkFileMs,
     })
     const { saveLimitMs = SAVE_LIMIT_MS } = options
     const { lastCalls = new LastCalls(saveLimitMs, this.ended.signal) } = options
-    this.files = new PageFiles(memory, at, lastCalls)
+    this.core = core && new PageCore(this.kernel, core, onError)
+    this.kernel.pageCore = this.core
+    this.files = new PageFiles(memory, at, lastCalls, this.core && new FilesInRust(this.core))
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
     this.kernel.mutex.mayPark = false
@@ -271,6 +284,17 @@ export class System {
     )
     this.locks = options.locks ?? navigator.locks
     this.lockNames.add(lifeLock(pageLock.name))
+    if (bell)
+      this.runners = new Runners(bell, {
+        make: () => createModuleWorker(runner),
+        spare: options.runners ?? 1,
+        spins: options.laneSpins,
+        locks: this.locks,
+        pageLock,
+        startLimit: options.startLimit,
+        onNeedsReload: (error) => this.tellFailure(error),
+        ended: this.ended.signal,
+      })
   }
 
   get disk(): Worker | undefined {
@@ -489,11 +513,10 @@ export class System {
     }
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       if ("ready" in data) settle(true)
-      else if ("wanted" in data)
-        this.runners!.start(data.wanted, data.init, (lost) => this.tellLost(remote, lost))
-      else if ("spent" in data) this.runners!.end(data.spent)
+      else if (isRunnerNews(data)) this.hearAboutRunner(remote, data)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
+      else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
       else if ("forkFile" in data) this.hearAboutFile(remote, data)
@@ -511,6 +534,7 @@ export class System {
       pageLock: pageLock.name,
       options: this.host,
       known: this.compiled,
+      knownFiles: this.compiledFiles.all(),
       memories: this.memories,
       bell: this.bell,
     }
@@ -589,16 +613,33 @@ export class System {
     // It comes again when it has forked, with what others need to go on with a child.
     if (at >= 0 && copiesOf(this.compiled[at]!) >= copiesOf(compiled)) return
     this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
+    this.tellOthers({ compiled }, from)
+  }
+  private shareFile(compiledFile: CompiledFile, from: number): void {
+    this.compiledFiles.add(compiledFile)
+    this.tellOthers({ compiledFile }, from)
+  }
+  private tellOthers(message: ToWorker & ToLaneWorker, from: number): void {
     for (const remote of this.remotes.values()) {
       if (remote.number === from) continue
-      this.send(remote, { compiled })
+      this.send(remote, message)
       // It sleeps, and reads its messages when it is woken.
       if (remote.number === LANES) this.kernel.wakeWorker(remote.number)
     }
   }
-  /** The browser gives no Worker for a program behind a lane. */
-  private tellLost({ worker, number }: Remote, lost: number): void {
-    worker.postMessage({ lost } satisfies ToLaneWorker)
+  /** Compiles the program in a file for all Workers. Resolves also when that was not possible: its first start tries again. */
+  async compileAhead(path: string): Promise<void> {
+    await this.call("compileAhead", [path], undefined, this.anyNumber).catch(() => {})
+  }
+  /** One that is being ended may still ask for Workers, and nobody would end those. */
+  private hearAboutRunner(remote: Remote, data: RunnerNews): void {
+    if (this.stopped || this.remotes.get(remote.number) !== remote) return
+    if ("spent" in data) this.runners!.end(data.spent)
+    else this.runners!.start(data.wanted, data.init, (lost) => this.tellLost(remote, lost))
+  }
+  /** There is no Worker for a program behind a lane, or none any more. */
+  private tellLost({ worker, number }: Remote, lost: RunnerLost): void {
+    worker.postMessage(lost satisfies ToLaneWorker)
     this.kernel.wakeWorker(number)
   }
   private shareMemory(shared: KnownMemory, from: number): void {
@@ -630,6 +671,7 @@ export class System {
     this.fail(new Error(`Worker ${number} was ended`), number)
     this.burying.add(number)
     remote.settle(true)
+    if (number === LANES) this.runners!.stop()
     // A Worker looks at this once it has its lock. So whoever finds the lock free from here on has the proof: the Worker
     // is gone, or it never began and won't.
     this.kernel.allow(number, NO_BIRTH)
@@ -773,7 +815,7 @@ export class System {
     const { number, rest } = remote
     remote.rest = NEVER_RESTED
     const isThere = (): boolean => this.remotes.get(number) === remote
-    const isRetired = await this.kernel.whenTaken(
+    const isRetired = await this.kernel.whenFree(
       () => isThere() && this.kernel.retire(number, rest.stamp),
       LOOK_MS,
     )
@@ -880,7 +922,7 @@ export class System {
     // Whoever has the lock finishes its change first. If it never does, what is in memory is not fit to be saved.
     let isWhole = false
     try {
-      isWhole = (await kernel.whenTaken(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
+      isWhole = (await kernel.whenFree(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
     } finally {
       // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
       this.isCutShort = !isWhole

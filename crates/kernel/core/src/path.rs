@@ -1,20 +1,22 @@
 //! From a path to an inode, on the store's tables. The path is in this Worker's area of the shared memory, where the calls put
 //! it from registers. Without the lock another Worker may change names meanwhile, so a caller compares the sequence words after.
+use crate::needs::Need;
 use abi::Refusal;
 use abi::layout::{Errno, FileType, may, mode_flag, store};
 use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
-use core::num::NonZeroU32;
+use ground::Cut;
 use ground::bytes::Bytes;
+use ground::host;
 use ground::ids::{EntryId, InodeId};
-use ground::tables::area::{Area, LONGEST_PATH, Side};
+use ground::lock::Outside;
+use ground::tables::area::{Area, PATH_ROOM, Side, TRAIL};
 use ground::tables::processes::{Gid, Process, Uid};
 use ground::tables::store::{Entry, Inode, Mode, NamePiece, bucket, entry_count};
 
 pub const SLASH: u8 = b'/';
 const DOT: u8 = b'.';
-pub const LOOP_MAX: u32 = 40;
-/// What links on the way may say together. More counts as several calls, and TypeScript does the counting.
-pub const MOST_LINK_TEXT: u32 = 128;
+const LOOP_MAX: u32 = 40;
+const LONGEST_LINK: u32 = store::PAGE_BYTES as u32;
 pub const LONGEST_NAME: u32 = store::LONGEST_NAME as u32;
 const VECTOR: u32 = 16;
 const LONG: u32 = 8;
@@ -47,6 +49,15 @@ pub struct Who {
     pub gid: Gid,
 }
 impl Who {
+    pub const ROOT: Who = Who {
+        uid: Uid::ROOT,
+        gid: Gid::ROOT,
+    };
+    /// The user of all programs that don't choose another one.
+    pub const PROGRAMS: Who = Who {
+        uid: Uid::PROGRAMS,
+        gid: Gid::PROGRAMS,
+    };
     #[inline(always)]
     pub fn of(process: &Process) -> Who {
         Who {
@@ -177,61 +188,155 @@ fn same(a: &Bytes, b: &Bytes) -> bool {
     a.long(last) == b.long(last)
 }
 
-/// Why a name is missing. The directory may be one whose names are on disk, still come, or are computed. TypeScript knows them.
+/// Whether the names of a directory still come or are computed. TypeScript knows them.
 #[inline(always)]
-pub fn missing(directory: &Inode, mode: Mode) -> Refusal {
-    let is_elsewhere =
-        mode.has(mode_flag::NAMES_COME | mode_flag::NAMES_COMPUTED) || directory.is_absent().get();
-    if is_elsewhere {
+pub fn names_are_elsewhere(mode: Mode) -> bool {
+    mode.has(mode_flag::NAMES_COME | mode_flag::NAMES_COMPUTED)
+}
+/// Why a name is missing. The names of the directory may be on disk.
+#[inline(always)]
+pub fn missing(area: &Area, directory: InodeId, mode: Mode) -> Refusal {
+    if directory.row().is_absent().get() {
+        return Need::Names(directory).note(area);
+    }
+    if names_are_elsewhere(mode) {
         Refusal::NotHere
     } else {
         Errno::ENOENT.into()
     }
 }
 
-/// Follows a path that is in the Worker's area.
-pub struct Walk {
+/// How a walk differs from that of a program. Everything that this asks for is a constant in a program's walk, so it costs nothing.
+pub trait Rule: Copy {
+    /// Where the path begins, or a link in it, when there is a slash in front.
+    fn top(self, is_link: bool) -> Result<InodeId, Errno>;
+    /// What `..` means in this directory.
+    fn above(self, at: InodeId) -> Result<InodeId, Miss>;
+    /// Whether the walk may come to this file.
+    fn enter(self, child: InodeId) -> Result<(), Errno>;
+    /// Who goes on behind a link in the directory `from`.
+    fn behind(self, who: Who, from: InodeId, link: InodeId) -> Result<Who, Errno>;
+}
+/// That of programs.
+#[derive(Clone, Copy)]
+pub struct Everywhere;
+impl Rule for Everywhere {
+    #[inline(always)]
+    fn top(self, _: bool) -> Result<InodeId, Errno> {
+        Ok(InodeId::ROOT)
+    }
+    #[inline(always)]
+    fn above(self, at: InodeId) -> Result<InodeId, Miss> {
+        above(at, at.row())
+    }
+    #[inline(always)]
+    fn enter(self, _: InodeId) -> Result<(), Errno> {
+        Ok(())
+    }
+    #[inline(always)]
+    fn behind(self, who: Who, _: InodeId, _: InodeId) -> Result<Who, Errno> {
+        Ok(who)
+    }
+}
+
+/// Where a path has led, and by which name. A path can end in a directory without one, as with `..`, so there the name says nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Goal {
+    pub inode: InodeId,
+    pub name: Option<EntryId>,
+}
+/// Where one text has led.
+#[derive(Clone, Copy)]
+enum Reached {
+    End(InodeId),
+    /// A name in the directory `from` is a link. `rest` is where the text goes on behind it, if it does.
+    Link {
+        from: InodeId,
+        link: InodeId,
+        rest: Option<u32>,
+    },
+}
+/// Follows a path that is in the first of the two places of the Worker's area. It stays as it is there. What a link on the way
+/// says goes to the second one, and what is left behind that link waits on the trail until the text is read to its end.
+pub struct Walk<R> {
     area: &'static Area,
-    who: Who,
-    /// Where the path is now. A link on the way is put together with the rest in the other one, and the two take turns.
-    side: Side,
-    /// All links on the way count, not only nested ones: links that name each other branch without end.
-    links: u32,
-    linked: u32,
+    /// Who asks by now.
+    pub who: Who,
+    rule: R,
+    /// The link whose text is being read, or nothing for the path itself.
+    text: Option<InodeId>,
+    /// How much waits on the trail.
+    waiting: u32,
     /// Whether the last name is a link, so that following links matters.
     pub ends_in_link: bool,
+    /// The last name that it has found, as in [`Goal`].
+    pub name: Option<EntryId>,
 }
-impl Walk {
+impl<R: Rule> Walk<R> {
     #[inline(always)]
-    pub fn new(area: &'static Area, who: Who) -> Walk {
+    pub fn new(area: &'static Area, who: Who, rule: R) -> Walk<R> {
         Walk {
             area,
             who,
-            side: Side::First,
-            links: 0,
-            linked: 0,
+            rule,
+            text: None,
+            waiting: 0,
             ends_in_link: false,
+            name: None,
         }
     }
-    /// Follows the first `bytes` bytes from `start`. There is at least one. What is behind them may be read and written over.
+    /// Follows the first `bytes` bytes from `start`. There is at least one. The byte behind them becomes a slash.
     #[inline(always)]
     pub fn follow(&mut self, start: InodeId, bytes: u32, follow: bool) -> Result<InodeId, Miss> {
-        let mut path = self.area.path(self.side);
-        let mut at = if path.byte(0) == SLASH {
-            InodeId::ROOT
-        } else {
-            start
-        };
+        self.area.path(Side::First).put_byte(bytes, SLASH);
+        let mut at = start;
         let mut place = 0;
-        let mut end = bytes;
-        path.put_byte(end, SLASH);
+        loop {
+            let (path, end) = self.reading(bytes)?;
+            // A link that somebody else changes meanwhile may have become shorter.
+            if place >= end {
+                return Err(Miss::Torn);
+            }
+            if place == 0 && path.byte(0) == SLASH {
+                at = self.rule.top(self.text.is_some())?;
+            }
+            match self.go(path, end, place, at)? {
+                Reached::End(found) if self.waiting == 0 => return Ok(found),
+                Reached::End(found) => {
+                    at = found;
+                    place = self.go_back();
+                }
+                Reached::Link { from, link, rest } => {
+                    if rest.is_none() && self.text.is_none() {
+                        self.ends_in_link = true;
+                        if !follow {
+                            return Ok(link);
+                        }
+                    }
+                    self.who = self.rule.behind(self.who, from, link)?;
+                    self.go_through(link, rest)?;
+                    at = from;
+                    place = 0;
+                }
+            }
+        }
+    }
+    /// Goes on from name to name, to the end of this text or to a link.
+    #[inline(always)]
+    fn go(
+        &mut self,
+        path: &Bytes,
+        end: u32,
+        mut place: u32,
+        mut at: InodeId,
+    ) -> Result<Reached, Miss> {
         loop {
             let row = at.row();
             let mode = row.mode().get();
             let is_directory = mode.is(FileType::Dir);
             let from = skip_slashes(path, place, end);
             if from == end && (from == place || is_directory) {
-                return Ok(at);
+                return Ok(Reached::End(at));
             }
             if !is_directory {
                 return Err(Errno::ENOTDIR.into());
@@ -243,10 +348,8 @@ impl Walk {
             let name = path.part(from, place - from);
             match Dots::of(name) {
                 Dots::Here => continue,
-                // What was above a removed directory may be gone too, or in another row by now.
-                Dots::Above if row.links().is(0) => return Err(Refusal::NotHere.into()),
                 Dots::Above => {
-                    at = row.parent().get().ok_or(Miss::Torn)?;
+                    at = self.rule.above(at)?;
                     continue;
                 }
                 Dots::Neither => {}
@@ -255,62 +358,107 @@ impl Walk {
                 return Err(Errno::ENAMETOOLONG.into());
             }
             let entry = Name::new(name).find(at)?;
-            let entry = entry.ok_or_else(|| missing(row, mode))?.row();
-            let child = entry.child().get().ok_or(Miss::Torn)?;
-            if !child.row().mode().get().is(FileType::Link) {
-                at = child;
-                continue;
+            let entry = entry.ok_or_else(|| missing(self.area, at, mode))?;
+            let child = entry.row().child().get().ok_or(Miss::Torn)?;
+            self.rule.enter(child)?;
+            self.name = Some(entry);
+            if child.row().mode().get().is(FileType::Link) {
+                return Ok(Reached::Link {
+                    from: at,
+                    link: child,
+                    rest: if place < end { Some(place) } else { None },
+                });
             }
-            let is_last = place == end;
-            self.ends_in_link |= is_last;
-            if is_last && !follow {
-                return Ok(child);
-            }
-            end = self.go_through(child, place, end - place)?;
-            path = self.area.path(self.side);
-            place = 0;
-            if path.byte(0) == SLASH {
-                at = InodeId::ROOT;
-            }
+            at = child;
         }
     }
-    /// Puts together what a link says and the `left` bytes that are left of the path. Answers how long that is.
+    /// From here on the text of a link is read. What is left from `rest` on waits, if there is any.
     #[inline(always)]
-    fn go_through(&mut self, link: InodeId, from: u32, left: u32) -> Result<u32, Refusal> {
-        self.links += 1;
-        if self.links > LOOP_MAX {
-            return Err(Errno::ELOOP.into());
+    fn go_through(&mut self, link: InodeId, rest: Option<u32>) -> Result<(), Errno> {
+        count_link(self.area)?;
+        if size_of_link(link).is_none() {
+            return Err(Errno::ENOENT);
         }
-        let bytes = size_of_link(link).ok_or(Refusal::NotHere)?;
-        self.linked += bytes;
-        if self.linked > MOST_LINK_TEXT {
-            return Err(Refusal::NotHere);
+        if let Some(rest) = rest {
+            const { assert!(LOOP_MAX <= TRAIL) };
+            let waits = self.area.trail().at(self.waiting);
+            waits.text().put(self.text);
+            waits.place().put(rest);
+            self.waiting += 1;
         }
-        self.side = self.side.other();
-        put_together(self.area, self.side, link, bytes, from, left)
-            .map(NonZeroU32::get)
-            .ok_or(Refusal::NotHere)
+        self.text = Some(link);
+        Ok(())
+    }
+    /// Goes on with what has waited last, and tells from where.
+    #[inline(always)]
+    fn go_back(&mut self) -> u32 {
+        self.waiting -= 1;
+        let waited = self.area.trail().at(self.waiting);
+        self.text = waited.text().get();
+        waited.place().get()
+    }
+    /// The bytes that are being read, and how many. `own` is how long the path itself is.
+    #[inline(always)]
+    fn reading(&self, own: u32) -> Result<(&'static Bytes, u32), Miss> {
+        let Some(link) = self.text else {
+            return Ok((self.area.path(Side::First), own));
+        };
+        let bytes = size_of_link(link).ok_or(Miss::Torn)?;
+        lay_out_link(self.area, Side::Second, link, bytes);
+        Ok((self.area.path(Side::Second), bytes))
     }
 }
-/// Nothing when it is too long.
-#[inline(never)]
-fn put_together(
-    area: &Area,
-    side: Side,
-    link: InodeId,
-    bytes: u32,
-    from: u32,
-    left: u32,
-) -> Option<NonZeroU32> {
-    let to = area.path(side);
-    link_text(link, bytes, to);
-    let all = bytes + left;
-    if all > LONGEST_PATH {
-        return None;
+/// Another path begins, which may have as many links as the one before.
+#[inline(always)]
+pub fn count_links_anew(area: &Area) {
+    area.links().put(0);
+}
+/// All links on the way count, not only nested ones: links that name each other branch without end.
+#[inline(always)]
+pub fn count_link(area: &Area) -> Result<(), Errno> {
+    let links = area.links().get() + 1;
+    area.links().put(links);
+    if links > LOOP_MAX {
+        Err(Errno::ELOOP)
+    } else {
+        Ok(())
     }
-    area.take_rest(side, bytes, from, left);
-    to.put_byte(all, SLASH);
-    NonZeroU32::new(all)
+}
+#[inline(never)]
+pub fn lay_out_link(area: &Area, side: Side, link: InodeId, bytes: u32) {
+    let path = area.path(side);
+    link_text(link, bytes, path);
+    path.put_byte(bytes, SLASH);
+    area.linked().put(area.linked().get() + bytes);
+}
+/// What links have said counts as calls, as a long path does. A program could make this Worker read much with a short path.
+#[inline(always)]
+pub fn charge_links(outside: &Outside, area: &Area) {
+    const TEXT_PER_CALL: u32 = 128;
+    let linked = area.linked().get();
+    if linked >= TEXT_PER_CALL {
+        area.linked().put(linked % TEXT_PER_CALL);
+        host::spend(outside, linked / TEXT_PER_CALL);
+    }
+}
+/// What `..` means in a directory. After somebody has removed that one, the directory above it may be gone too, or another file may
+/// have its row by now. Then `..` is the directory itself.
+#[inline(always)]
+pub fn above(at: InodeId, row: &Inode) -> Result<InodeId, Miss> {
+    let parent = row.parent().get();
+    if !row.links().is(0) {
+        return parent.ok_or(Miss::Torn);
+    }
+    Ok(parent
+        .filter(|parent| is_still_above(parent.row(), row))
+        .unwrap_or(at))
+}
+#[inline(never)]
+fn is_still_above(parent: &Inode, row: &Inode) -> bool {
+    parent.mode().get().is(FileType::Dir)
+        && !parent.links().is(0)
+        && row.above().is(parent.file().get() & !store::ON_DISK)
+        && row.volume().is(parent.volume().get())
 }
 #[inline(always)]
 fn skip_slashes(path: &Bytes, mut place: u32, end: u32) -> u32 {
@@ -355,11 +503,11 @@ impl Dots {
     }
 }
 
-/// How long the text of a link is. Nothing when it is longer than what is taken here.
+/// How long the text of a link is. Nothing when it leads nowhere.
 #[inline(always)]
 pub fn size_of_link(link: InodeId) -> Option<u32> {
     let size = link.row().size().get();
-    if size > 0.0 && size <= MOST_LINK_TEXT as f64 {
+    if size > 0.0 && size <= LONGEST_LINK as f64 {
         Some(size as u32)
     } else {
         None
@@ -367,7 +515,8 @@ pub fn size_of_link(link: InodeId) -> Option<u32> {
 }
 /// Copies the text of a link to `to`, where there is room for whole pieces.
 #[inline(always)]
-pub fn link_text(link: InodeId, bytes: u32, to: &Bytes) {
+fn link_text(link: InodeId, bytes: u32, to: &Bytes) {
+    const { assert!(LONGEST_LINK.div_ceil(NamePiece::BYTES) * NamePiece::BYTES <= PATH_ROOM) };
     let mut next = link.row().text().get();
     let mut done = 0;
     while let Some(piece) = next.filter(|_| done < bytes).map(EntryId::piece) {

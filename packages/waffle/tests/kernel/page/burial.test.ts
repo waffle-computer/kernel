@@ -1,6 +1,17 @@
 /** How the page ends a Worker. One thread plays all Workers. */
 import { expect, spyOn, test } from "bun:test"
-import { auditFiles, Files, Kernel, G, P, PAGE_OWNER, ProcState } from "../core.ts"
+import {
+  auditFiles,
+  Files,
+  G,
+  Head,
+  Kernel,
+  P,
+  PAGE_OWNER,
+  PageField,
+  PageState,
+  ProcState,
+} from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
@@ -12,6 +23,7 @@ test("a Worker ends by itself in the middle of a change, just before the page wa
   const memory = kernel.words.buffer as SharedArrayBuffer
   const there = newWorker(memory, at, OTHER, tasks)
   const page = new Kernel(memory, at, PAGE_OWNER)
+  page.mutex.mayPark = false
   const undertaker = new Undertaker(page, new Files(memory, at, PAGE_OWNER + 1))
   there.kernel.begin()
   const slot = there.kernel.createHost(OTHER)
@@ -33,11 +45,38 @@ test("a Worker ends by itself in the middle of a change, just before the page wa
   expect(page.audit().concat(auditFiles(page, files))).toEqual([])
 })
 
+test("pages that a lost Worker has taken for a long write are free again", async () => {
+  const TAKEN = 300
+  const { kernel, files, at } = makeWorld(false, 1024)
+  const memory = kernel.words.buffer as SharedArrayBuffer
+  const page = new Kernel(memory, at, PAGE_OWNER)
+  const undertaker = new Undertaker(page, new Files(memory, at, PAGE_OWNER + 1))
+  const { w } = files
+  const left = w[Head.PAGES_LEFT]!
+  for (let taken = 0; taken < TAKEN; taken++) {
+    const row = at.pageTable + w[Head.PAGE_HIGH]! * PageField.WORDS
+    w[row + PageField.STATE] = PageState.HELD
+    w[row + PageField.AGAIN] = w[Head.HELD + OTHER]!
+    w[Head.HELD + OTHER] = w[Head.PAGE_HIGH]!++
+    w[Head.PAGES_LEFT]!--
+  }
+  expect(auditFiles(page, files)).toEqual([])
+  await undertaker.condemn({
+    worker: { terminate() {} } as unknown as Worker,
+    number: OTHER,
+    gone: Promise.resolve(),
+  })
+  expect(w[Head.HELD + OTHER]).toBe(0)
+  expect(w[Head.PAGES_LEFT]).toBe(left)
+  expect(auditFiles(page, files)).toEqual([])
+})
+
 test("the page looks less and less often for the end of a Worker that never comes", async () => {
   const { kernel, at, tasks } = makeWorld()
   const memory = kernel.words.buffer as SharedArrayBuffer
   newWorker(memory, at, OTHER, tasks).kernel.begin()
   const page = new Kernel(memory, at, PAGE_OWNER)
+  page.mutex.mayPark = false
   const undertaker = new Undertaker(page, new Files(memory, at, PAGE_OWNER + 1))
   let ms = 0
   const looksAt: number[] = []

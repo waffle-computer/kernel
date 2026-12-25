@@ -1,0 +1,318 @@
+//! The calls that can wait. The kernel never does: it answers that a call cannot go on yet, and the call is made again when the
+//! program was woken. [`Tries`] is all that a call has to know for that. It is on the program's own stack, which the engine puts
+//! aside with everything else while the program waits.
+//!
+//! ```ignore
+//! let tries = Tries::new(Handled::Restarts);
+//! let heard = tries.until_over(|how| kernel::listen(caller(), fd, how))?;
+//! ```
+use crate::turns::{self, caller};
+use crate::{Here, disk, host, once_free};
+use abi::layout::{Errno, answer, step};
+pub use abi::times::Handled;
+use abi::{Failure, RefusalOf, Reply, Seen, StopOf};
+
+mod kernel {
+    use abi::Answer;
+    use abi::times::{Milliseconds, Moment};
+    // SAFETY: the kernel's module offers functions with these types. They take numbers.
+    #[link(wasm_import_module = "kernel")]
+    unsafe extern "C" {
+        pub safe fn let_go(caller: u32) -> Answer;
+        pub safe fn file_over(caller: u32);
+        pub safe fn look_at(caller: u32) -> Moment;
+        pub safe fn limit(caller: u32) -> Milliseconds;
+    }
+}
+
+/// What a try came to.
+pub enum Tried {
+    Done(u32),
+    /// Nothing yet, and what kept it is over by now. The same try has to be made again.
+    Again,
+    Failed(Failure),
+    /// The import that was there before has to make this call.
+    NotHere,
+}
+
+/// The tries of one call. When they go, the call lets go of what it has kept.
+pub struct Tries {
+    /// What the next one says about itself, in the bits of `layout::step`, and the bits of `state` above those.
+    state: u32,
+    /// When the call stops waiting, on the clock of `host::now`.
+    until: f64,
+    /// So many bytes of those that it has moved are paid for, see `turns::spend`.
+    paid: u32,
+}
+/// What there is to know about a call between two tries. In one register, because [`go_on`] takes it and gives it back.
+mod state {
+    /// The bits of `layout::step`.
+    pub const HOW: u32 = 0xff;
+    /// What there is to do when the call is over: let go of the open file that its thread keeps for it, and of its question to
+    /// the disk.
+    pub const FILE: u32 = 1 << 8;
+    pub const QUESTION: u32 = 1 << 9;
+    pub const LEFT: u32 = FILE | QUESTION;
+    /// Every handler ends it, and not only one without `SA_RESTART`.
+    pub const ENDS: u32 = 1 << 10;
+    pub const IS_FOR_CHILD: u32 = 1 << 11;
+    /// The kernel has told a limit, which is in `until` since then.
+    pub const IS_LIMITED: u32 = 1 << 12;
+    /// No handler ends it, unless it says [`ENDS`] later.
+    pub const GOES_ON: u32 = 1 << 13;
+    /// From here on is how often it has waited for the disk.
+    pub const ONE_LOAD: u32 = 1 << 16;
+}
+// The highest bit of `layout::step`.
+const _: () = assert!(step::HANDLES <= state::HOW);
+impl Drop for Tries {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.let_go();
+    }
+}
+impl Tries {
+    #[inline(always)]
+    pub fn new(handled: Handled) -> Tries {
+        Tries {
+            state: match handled {
+                Handled::Ends => state::ENDS,
+                Handled::Restarts => 0,
+                Handled::GoesOn => state::GOES_ON,
+            },
+            until: f64::INFINITY,
+            paid: 0,
+        }
+    }
+    /// The call waits no longer than until then, on the clock of `host::now`.
+    #[inline(always)]
+    pub fn until(mut self, until: f64) -> Tries {
+        self.state |= late(until);
+        self.until = until;
+        self
+    }
+    /// It waits for a child of the program, so its Worker begins nothing else before that ends.
+    #[inline(always)]
+    pub fn for_child(mut self) -> Tries {
+        self.state |= state::IS_FOR_CHILD;
+        self
+    }
+    /// Every try also says this, in the bits of `layout::step`.
+    #[inline(always)]
+    pub fn saying(mut self, bits: u32) -> Tries {
+        self.state |= bits;
+        if bits & step::MORE != 0 {
+            self.state |= state::FILE;
+        }
+        self
+    }
+    /// The call has moved so many bytes by now and goes on, and they are its answer when a handler has run. A read also ends with
+    /// them where it would wait. A write waits until everything is out. When it is the turn of others they run first.
+    #[inline(always)]
+    pub fn has_done_a_part(&mut self, bytes: u32) {
+        self.state |= state::ENDS;
+        self.goes_on(bytes);
+    }
+    /// The same for a call that nothing ends before it is through.
+    #[inline(always)]
+    pub fn goes_on(&mut self, bytes: u32) {
+        self.state |= step::LATER;
+        if turns::is_used_up_by(bytes - self.paid) {
+            self.paid = bytes;
+            give_way();
+        }
+    }
+    /// The call has moved so many bytes in all, and doesn't move more here.
+    #[inline(always)]
+    pub fn spend(&mut self, bytes: u32) {
+        turns::spend(bytes - self.paid);
+        self.paid = bytes;
+    }
+    /// What the next try says about itself.
+    #[inline(always)]
+    pub fn how(&self) -> u32 {
+        self.state & state::HOW
+    }
+    /// What the kernel has answered. When the call cannot go on, this waits until it may.
+    #[inline(always)]
+    pub fn after(&mut self, reply: Reply) -> Tried {
+        let (said, value) = reply.words();
+        if said.number() >= answer::DONE {
+            return Tried::Done(value);
+        }
+        self.until = until_of(self.until, self.state, said.number());
+        let next = go_on(self.state, self.until, reply);
+        self.state = next.state();
+        next.tried()
+    }
+    /// Makes a call of one step until it is over. When it is not for here after all, the import that was there before begins anew.
+    #[inline(always)]
+    pub fn until_over(mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
+        loop {
+            match self.after(make(self.how())) {
+                Tried::Done(value) => return Some(Ok(value)),
+                Tried::Again => {}
+                Tried::Failed(failure) => return Some(Err(failure)),
+                Tried::NotHere => return None,
+            }
+        }
+    }
+
+    /// Lets go of the open file and of the question to the disk. Only a call that isn't over, but may never come back, says so
+    /// itself.
+    #[inline(always)]
+    pub fn let_go(&mut self) {
+        let left = self.state & state::LEFT;
+        self.state &= !state::LEFT;
+        if left != 0 {
+            clear_up(left);
+        }
+    }
+    /// The import that was there before goes on with a call that has moved so many bytes, in the open file of `fd` that this one
+    /// has kept. A call that has not begun leaves nothing to it.
+    #[inline(always)]
+    pub fn hand_over(mut self, bytes: u32, fd: i32) {
+        let has_begun = self.state & (step::LATER | step::AGAIN) != 0;
+        if has_begun {
+            self.state &= !state::FILE;
+        }
+        self.let_go();
+        if has_begun {
+            host::progress(bytes, fd);
+        }
+    }
+}
+
+// Not inlined, because every call that can wait has all of the above in it.
+
+/// Between two steps of a call.
+#[inline(never)]
+fn give_way() {
+    turns::give_way();
+}
+
+/// Whether a call that waits until then is late by now, in the bits of `layout::step`. Time goes by while a call waits, so it asks
+/// after that, and not before every try.
+#[inline(never)]
+fn late(until: f64) -> u32 {
+    // Without an end nobody has to look at the clock.
+    if until < f64::INFINITY && host::now() >= until {
+        step::LATE
+    } else {
+        0
+    }
+}
+
+/// The moment when the kernel wants to look again, on the clock of `host::now`, or `until` if that is sooner.
+#[inline(never)]
+fn sooner(until: f64) -> f64 {
+    until.min(host::of_shared(kernel::look_at(caller())))
+}
+/// When the call stops waiting, now that a try has `said` this. A limit begins with the first wait for which the kernel tells one.
+#[inline(never)]
+fn until_of(until: f64, state: u32, said: i32) -> f64 {
+    let is_limited = said == answer::LIMITED || said == answer::LIMITED_ONCE;
+    if !is_limited || state & state::IS_LIMITED != 0 {
+        return until;
+    }
+    until.min(host::now() + kernel::limit(caller()).0)
+}
+
+/// The new `state` of a call, and above that what its try came to: 0 when it has to be made again, an errno, or that it is not for
+/// here.
+#[repr(transparent)]
+struct Next(u64);
+impl Next {
+    #[inline(always)]
+    fn new(state: u32, came: i32) -> Next {
+        Next((came as u32 as u64) << u32::BITS | state as u64)
+    }
+    #[inline(always)]
+    fn state(&self) -> u32 {
+        self.0 as u32
+    }
+    #[inline(always)]
+    fn tried(self) -> Tried {
+        let came = (self.0 >> u32::BITS) as i32;
+        if came == answer::NOT_HERE {
+            return Tried::NotHere;
+        }
+        match Failure::from_wait(came) {
+            Ok(()) => Tried::Again,
+            Err(failure) => Tried::Failed(failure),
+        }
+    }
+}
+const AGAIN: i32 = 0;
+/// What a handler does to a call in this `state`.
+#[inline(always)]
+fn handled(state: u32) -> Handled {
+    if state & state::ENDS != 0 {
+        return Handled::Ends;
+    }
+    if state & state::GOES_ON != 0 {
+        return Handled::GoesOn;
+    }
+    Handled::Restarts
+}
+/// A try was not the end of its call. Waits until the next one may be. Once for all calls that can wait.
+#[inline(never)]
+fn go_on(state: u32, until: f64, reply: Reply) -> Next {
+    let handled = handled(state);
+    match reply.result() {
+        Ok(_) => Next::new(state, AGAIN),
+        Err(StopOf::Refused(RefusalOf::NotHere)) => Next::new(state, answer::NOT_HERE),
+        Err(StopOf::Refused(RefusalOf::Errno(failure))) => Next::new(state, failure.number()),
+        // Everything below waits, for the lock too.
+        Err(_) if ends_here(state) => Next::new(state, Failure::from(Errno::EINTR).number()),
+        Err(StopOf::NotYet(seen)) => wait(state, until, until, seen, handled),
+        Err(StopOf::LookAt(seen)) => wait(state, until, sooner(until), seen, handled),
+        Err(StopOf::Limited(seen)) => wait(state | state::IS_LIMITED, until, until, seen, handled),
+        Err(StopOf::LimitedOnce(seen)) => {
+            let state = state | state::IS_LIMITED | state::ENDS;
+            wait(state, until, until, seen, Handled::Ends)
+        }
+        Err(StopOf::FromDisk(_)) if state / state::ONE_LOAD >= MOST_LOADS => {
+            Next::new(state, answer::NOT_HERE)
+        }
+        Err(StopOf::FromDisk(seen)) => {
+            let state = (state | state::QUESTION) + state::ONE_LOAD;
+            wait(state, until, until, seen, Handled::GoesOn)
+        }
+        Err(StopOf::Refused(RefusalOf::Busy)) => {
+            host::wait_for_lock();
+            Next::new(state, AGAIN)
+        }
+        Err(StopOf::Refused(RefusalOf::Needs)) => {
+            // The thread has kept the open file for that.
+            let asked = state / state::ONE_LOAD;
+            let state = (state | step::AGAIN | state::FILE) + state::ONE_LOAD;
+            Next::new(state, disk::errno_of_bringing(asked))
+        }
+    }
+}
+/// The page may not sleep, and a wait there ends the call without an answer. One that has done a part answers that instead, or the
+/// page would do the part again.
+fn ends_here(state: u32) -> bool {
+    state & step::LATER != 0 && !host::may_sleep()
+}
+/// A call asks the disk this often. More means that its pages push each other out of memory.
+const MOST_LOADS: u32 = 32;
+/// Sleeps until `wakes`, or until somebody wakes the caller. The call itself is late from `until` on.
+#[inline(never)]
+fn wait(state: u32, until: f64, wakes: f64, seen: Seen, handled: Handled) -> Next {
+    let state = state | step::AGAIN | state::FILE;
+    match host::wait(seen, wakes, state & state::IS_FOR_CHILD != 0, handled) {
+        Ok(()) => Next::new(state | late(until), AGAIN),
+        Err(failure) => Next::new(state, failure.number()),
+    }
+}
+#[inline(never)]
+fn clear_up(what: u32) {
+    if what & state::QUESTION != 0 {
+        kernel::file_over(caller());
+    }
+    if what & state::FILE != 0 && once_free(|| kernel::let_go(caller())).is_none() {
+        host::let_go();
+    }
+}

@@ -511,7 +511,7 @@ const cases: readonly Case[] = sent.concat([
       "the time of the thread is there: 1, and none of the first one: 1",
       "the process has both: 1",
     ),
-    fails: { new: "the program goes on with the time of the first thread" },
+    fails: { typescript: "the program goes on with the time of the first thread" },
   },
   // Waits
   {
@@ -1017,12 +1017,17 @@ const cases: readonly Case[] = sent.concat([
   {
     name: "a file with two names that was open before the watch began",
     script: "watches opened-before",
+    out: lines("its first directory: nothing", "its second directory: 1 modify b;"),
+    fails: { typescript: "only the core in Rust notes by which name it opens a file" },
+  },
+  {
+    name: "a file with two names that is moved while somebody watches",
+    script: "watches moved-while-watched",
     out: lines(
-      "written, its first directory: nothing",
-      "  its second directory: 1 modify b;",
-      "moved and written, its first directory: nothing",
-      "  its second directory: 1 from b; 1 to c; 1 modify c;",
+      "its first directory: nothing",
+      "its second directory: 1 from b; 1 to c; 1 modify c;",
     ),
+    fails: { new: "TypeScript makes a move that somebody watches, and passes no name on" },
   },
   {
     name: "a change has the name that the file had then",

@@ -77,8 +77,6 @@ static void ways(void) {
   show("O_CREAT", open("b/two", O_RDWR | O_CREAT, 0644));
   show("O_CREAT through a link", open("a/link", O_RDWR | O_CREAT, 0644));
   show("O_TRUNC", open("b/two", O_RDWR | O_TRUNC));
-  show("through a descriptor", open(descriptor(by("b/two")), O_RDONLY));
-  show("O_CREAT through a descriptor", open(descriptor(by("b/two")), O_RDWR | O_CREAT, 0644));
   int new = open("b/new", O_RDWR | O_CREAT | O_EXCL, 0644);
   must(link("b/new", "a/new"), "a/new");
   show("a new file", new);
@@ -105,7 +103,6 @@ static void gone(void) {
   must(unlink("b/two"), "unlink");
   show("the name is gone", two);
   show("the other one stays", one);
-  show("opened again", open(descriptor(two), O_RDONLY));
   must(link("a/one", "b/two"), "link");
   show("the file has that name again", two);
   int new = by("b/two");
@@ -116,6 +113,14 @@ static void gone(void) {
   show("and says so", by("b/two"));
   must(unlink("a/one"), "unlink");
   show("no name is left", one);
+}
+static void again(void) {
+  two_names();
+  int two = by("b/two");
+  show("through a descriptor", open(descriptor(two), O_RDONLY));
+  show("with O_CREAT", open(descriptor(two), O_RDWR | O_CREAT, 0644));
+  must(unlink("b/two"), "unlink");
+  show("when the name is gone", open(descriptor(two), O_RDONLY));
 }
 static void one_name(void) {
   make("file", "text");
@@ -214,7 +219,8 @@ static void program(void) { printf("the program: %s\n", link_of(AT_FDCWD, "/proc
 
 static const struct scene SCENES[] = {
     {"each", each},   {"ways", ways},     {"moved", moved},
-    {"gone", gone},   {"one-name", one_name}, {"link", link_descriptor},
+    {"gone", gone},   {"again", again},   {"one-name", one_name},
+    {"link", link_descriptor},
     {"passed", passed}, {"sent", sent},   {"names", names},
     {"program", program},
 };

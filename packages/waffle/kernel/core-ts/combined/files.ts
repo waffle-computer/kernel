@@ -7,12 +7,12 @@ import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
 import {
-  COMPUTED, DentryField as D, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, PAGE,
-  ROOM_TRIES,
+  COMPUTED, DentryField as D, DentryFlag, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField,
+  NAME_REMOVED, PAGE, ROOM_TRIES,
 } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
-import { NAME_REMOVED, UNKNOWN, Who } from "../files/src/shared/lookup.ts"
+import { UNKNOWN, Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, isUnfinished, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Askings, Waiter } from "../late/askings.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
@@ -171,7 +171,7 @@ export class Files extends SharedStore implements Handles {
   greet(slot: number): void {
     this.askings.forget(slot)
     this.dropAnswer(slot)
-    this.questions.withdraw(slot)
+    this.questions.forget(slot)
   }
   /** A call of this process that had to wait is over, whatever ended it. */
   callOver(slot: number): void {
@@ -230,7 +230,7 @@ export class Files extends SharedStore implements Handles {
   }
   private lastPatient: Promise<void> = Promise.resolve()
   /** How often anybody here has asked for pages or names. */
-  private asked = 0
+  protected asked = 0
 
   // ---- Waiting for the page ----
 
@@ -793,34 +793,39 @@ export class Files extends SharedStore implements Handles {
     const row = volumesOf(this.w).map(mountRow).find((each) => this.w[each + MountField.COVERED] === directory)
     return row === undefined ? 0 : this.w[row + MountField.NAME]!
   }
-  /** For `/proc`: the path that a file or directory has now. `entry` is what the lookup has left in `Who.ENTRY`. */
-  pathNow(ino: number, entry: number): string | number {
+  /** One name of a file or directory, for people. It looks through all names, so it is for `/proc` only. */
+  pathNow(ino: number): string | number {
     if (ino >= COMPUTED || this.typeOf(ino) === FileType.DIR) return this.pathOf(ino)
-    const errno = this.consistent(Head.NAMES, this.nameText, ino, entry)
+    const errno = this.consistent(Head.NAMES, this.anyName, ino)
     return errno < 0 ? errno : this.said
   }
   /** The same for an open file, by the name that it was opened by, or `-ENOENT` when that is gone. */
   pathOfOpen(ino: number, handle: number): string | number {
     if (ino >= COMPUTED || this.typeOf(ino) === FileType.DIR) return this.pathOf(ino)
-    const errno = this.consistent(Head.NAMES, this.openText, ino, handle)
+    const errno = this.consistent(Head.NAMES, this.openedName, ino, handle)
     return errno < 0 ? errno : this.said
   }
-  private openText(ino: number, handle: number): number {
-    return this.nameText(ino, this.entryOfOpen(handle))
-  }
-  private nameText(ino: number, entry: number): number {
+  /** Any name will do for a file that was opened here, because only the core in Rust notes by which one it opens. */
+  private openedName(ino: number, handle: number): number {
+    const entry = this.w[this.at.handle + handle * H.WORDS + H.DIR_AT]!
     if ((entry & NAME_REMOVED) !== 0) return -Errno.NOENT
-    const d = this.isNameOf(entry, ino) ? entry : this.anyName(ino)
-    if (d === 0) return -Errno.NOENT
-    const errno = this.pathText(this.w[this.at.dentry + d * D.WORDS + D.PARENT]!)
-    if (errno < 0) return errno
-    this.said = `${this.said === "/" ? "" : this.said}/${this.nameOf(d)}`
-    return 0
+    return this.isNameOf(entry, ino) ? this.nameText(entry) : this.anyName(ino)
   }
-  /** Goes through all names. The core in Rust does not note yet by which one it opens a file. */
   private anyName(ino: number): number {
     const high = this.w[Head.DENTRY_HIGH]!
-    for (let d = 1; d < high; d++) if (this.isNameOf(d, ino)) return d
+    for (let d = 1; d < high; d++) if (this.isNameOf(d, ino)) return this.nameText(d)
+    return -Errno.NOENT
+  }
+  private isNameOf(entry: number, ino: number): boolean {
+    const { w, at } = this
+    if (entry <= 0 || entry >= at.dentries) return false
+    const r = at.dentry + entry * D.WORDS
+    return w[r + D.PARENT] !== 0 && w[r + D.CHILD] === ino && (w[r + D.LENGTH]! & DentryFlag.GONE) === 0
+  }
+  private nameText(entry: number): number {
+    const errno = this.pathText(this.w[this.at.dentry + entry * D.WORDS + D.PARENT]!)
+    if (errno < 0) return errno
+    this.said = `${this.said === "/" ? "" : this.said}/${this.nameOf(entry)}`
     return 0
   }
   private entryOf(parent: number, child: number): number {

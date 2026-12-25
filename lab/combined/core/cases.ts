@@ -1,7 +1,6 @@
 /** One case for each thing the five calls must get right, with the answer written down. */
 import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import { HandleField as H, Head, InodeField as I } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
-import { NAME_REMOVED } from "../../../packages/waffle/kernel/core-ts/files/src/shared/lookup.ts"
 import { Errno as StoreErrno, FileType, ROOT_INO } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
 import { GONE } from "../../../packages/waffle/kernel/core-ts/abi/calls.ts"
 import { Volumes } from "../../../packages/waffle/kernel/core-ts/late/volumes.ts"
@@ -120,19 +119,6 @@ export class Hand {
     files.makeDirs("/proc")
     this.equal("mounted", new Volumes(files).mount("/proc", { computed: true }) > 0, true)
     for (const [name, target] of Object.entries(DEVICE_LINKS)) files.symlink(target, ROOT_INO, `/dev/${name}`)
-  }
-  link(from: string, to: string): void {
-    this.root(`link ${from}`, (calls) => calls.link(this.task, AT_CWD, from, true, AT_CWD, to))
-  }
-  /** The name that the word of the open file says, without a search for another one. */
-  openedName(fd: number): string {
-    const { at, files } = this.world
-    const { w } = files
-    const handle = this.row(fd, F.Target)
-    const [ino, entry] = [H.INODE, H.DIR_AT].map((field) => w[at.handle + handle * H.WORDS + field]!) as [number, number]
-    if (entry === 0) return "nobody has noted it"
-    if ((entry & NAME_REMOVED) !== 0) return "removed"
-    return files.isNameOf(entry, ino) ? String(files.pathOfOpen(ino, handle)) : "the name of another file"
   }
   row(fd: number, field: F): number {
     const { kernel } = this.world
@@ -477,50 +463,6 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("close", five.close(20), 0)
     h.equal("the pipe is gone", kernel.counts().pipes, 0)
   },
-  // `/proc/self/fd/N` says it. Package managers give one file many names, and programs look for their packages beside the one they opened.
-  "the name that a file was opened by"(h) {
-    const [first, second] = ["/open/a", "/open/d/second"]
-    const want = (what: string, fd: number, name: string): void => h.equal(what, h.openedName(fd), name)
-    const opened = (path: string, how?: How): number => {
-      const fd = h.open(path, how)
-      if (fd < 0) h.wrong.push(`open ${path}: ${fd}`)
-      return fd
-    }
-    h.link(first, second)
-    h.world.files.symlink("d/second", ROOT_INO, "/open/leads")
-    const [one, two] = [opened(first), opened(second)]
-    want("the first name", one, first)
-    want("the second name", two, second)
-    want("a remembered path", opened(second), second)
-    h.look("/open/./d/second")
-    want("after stat", opened("/open/./d/second"), second)
-    want("through a link", opened("/open/leads"), second)
-    want("through a link, with O_CREAT", opened("/open/leads", { flags: Open.CREAT, write: true }), second)
-    want("from a directory", opened("second", { dir: opened("/open/d") }), second)
-    want("with O_PATH", opened(second, { flags: Open.PATH }), second)
-    want("the link itself", opened("/open/leads", { flags: Open.PATH, nofollow: true }), "/open/leads")
-    want("emptied", opened(second, { flags: Open.TRUNC, write: true }), second)
-    want("a new file", opened("/open/fresh", { flags: Open.CREAT, write: true }), "/open/fresh")
-    want("a copy", h.world.five.dup(two, 0, 0), second)
-
-    h.rename(second, "/open/moved")
-    want("after a rename", two, "/open/moved")
-    want("the other name after that", one, first)
-    h.rename("/open/d", "/open/folder")
-    h.rename("/open/moved", "/open/folder/moved")
-    want("in a directory that was moved", two, "/open/folder/moved")
-    const other = opened("/open/b")
-    h.rename("/open/b", "/open/folder/moved")
-    want("another file has its place", two, "removed")
-    want("and has that name", other, "/open/folder/moved")
-    want("the other name still", one, first)
-    h.unlink("/open/folder/moved")
-    want("a name that was removed", other, "removed")
-    h.link(first, "/open/b")
-    want("a new name is not the one it had", two, "removed")
-    h.unlink(first)
-    want("a file that has another one left", one, "removed")
-  },
   // The disk Worker takes its inode back, which has to be on the list of what the disk lacks for that.
   "close the last of a file whose name has left memory"(h) {
     const { at, five, files: { w } } = h.world
@@ -563,7 +505,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     const { kernel, tasks } = h.world
     const { slot, pid } = h.task
     const all = 0x7fff_ffffn
-    const waits = (): boolean => kernel.proc(slot, P.Pending) !== 0
+    const waits = (): boolean => kernel.waitingSignals(slot) !== 0
     h.equal("at first", h.mask(0, bit(Signal.INT)), 0n)
     h.equal("one more", h.mask(0, bit(Signal.TERM)), bit(Signal.INT))
     h.equal("one less", h.mask(1, bit(Signal.INT)), bit(Signal.INT) | bit(Signal.TERM))

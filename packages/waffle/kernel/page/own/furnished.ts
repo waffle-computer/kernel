@@ -15,7 +15,7 @@ export async function furnished(
   life: Life,
   onError: (error: unknown) => void,
 ): Promise<Started> {
-  const { kernel, files, image, watches } = machine
+  const { core, kernel, files, image, watches } = machine
   const { plan, signal } = life
   const store = new PageStore(files)
   const steps = new StartSteps(files, signal)
@@ -28,13 +28,15 @@ export async function furnished(
   await unlessAborted(layOut({ steps, mounts }, plan.mounts, onMissing), signal)
   const notices = new Notices(kernel.words)
   try {
-    const opening = PageProcess.open(kernel, files, image, notices, life)
+    const opening = PageProcess.open(kernel, files, image, notices, life, core)
     const process = await unlessAborted(opening, signal)
     const { rootMode } = plan.mounts
     // The page's process has the root open by now, so it may be one that nobody can list.
     if (rootMode !== undefined) await unlessAborted(store.tree.chmod("/", rootMode), signal)
-    const openWatches = (): PageWatches => new PageWatches(kernel, files, watches()!)
-    return { ...machine, mounts, notices, process, store, openWatches }
+    let opened: PageWatches | undefined
+    const openWatches = (): PageWatches => (opened ??= new PageWatches(kernel, files, watches()!))
+    const tellWatchers = async (): Promise<void> => opened?.flush()
+    return { ...machine, mounts, notices, process, store, openWatches, tellWatchers }
   } catch (error) {
     notices.stop()
     throw error

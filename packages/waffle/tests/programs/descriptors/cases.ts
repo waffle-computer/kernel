@@ -4,6 +4,7 @@
  */
 import { type Case, lines, Shell } from "../case.ts"
 
+const OPENED_BY_ANY_NAME = "only the core in Rust notes by which name it opens a file"
 /** What `/dev/fd/N` and `/proc/self/fd/N` do alike. */
 const REOPENS = [
   {
@@ -372,7 +373,7 @@ const first: readonly Case[] = [
       "O_CREAT makes nothing: ENOENT, ENOENT",
       "O_DIRECTORY for a file: ENOTDIR",
     ),
-    fails: { new: "a link that was opened path-only can not be read" },
+    fails: { typescript: "a link that was opened path-only can not be read" },
   },
   {
     name: "through a path-only descriptor nobody reads, writes or changes the file",
@@ -432,7 +433,7 @@ const first: readonly Case[] = [
       "exited with 0",
       "the parent still has it: ok",
     ),
-    fails: { new: "a link that was opened path-only can not be read" },
+    fails: { typescript: "a link that was opened path-only can not be read" },
   },
 ]
 const cases: readonly Case[] = first.concat(
@@ -518,6 +519,7 @@ const cases: readonly Case[] = first.concat(
         "by the link itself: /work/b/two",
         "after a third name: /work/b/two",
       ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "it has that name however the file was opened",
@@ -532,11 +534,10 @@ const cases: readonly Case[] = first.concat(
         "O_CREAT: /work/b/two",
         "O_CREAT through a link: /work/b/two",
         "O_TRUNC: /work/b/two",
-        "through a descriptor: /work/b/two",
-        "O_CREAT through a descriptor: /work/b/two",
         "a new file: /work/b/new",
         "a long file with O_TRUNC: /work/b/two",
       ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "it follows that name when it is moved",
@@ -549,6 +550,7 @@ const cases: readonly Case[] = first.concat(
         "a move to another name of the same file: /work/c/new",
         "which moves nothing: /work/c/one",
       ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "it says when that name is gone, also while the file has another one",
@@ -556,18 +558,29 @@ const cases: readonly Case[] = first.concat(
       out: lines(
         "the name is gone: deleted",
         "the other one stays: /work/a/one",
-        "opened again: deleted",
         "the file has that name again: deleted",
         "for who opens it now: /work/b/two",
         "another file has its place: deleted",
         "and says so: /work/b/two",
         "no name is left: deleted",
       ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
+    },
+    {
+      name: "a file that is opened again through its descriptor has that name too",
+      script: "opened-names again",
+      out: lines(
+        "through a descriptor: /work/b/two",
+        "with O_CREAT: /work/b/two",
+        "when the name is gone: deleted",
+      ),
+      fails: { new: "TypeScript opens what `/proc` leads to, and notes no name" },
     },
     {
       name: "a name that a file got after it was opened is not the one it was opened by",
       script: "opened-names one-name",
       out: lines("only a later name is left: deleted", "none is left: deleted"),
+      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "a descriptor can give its file another name, and keeps its own",
@@ -582,6 +595,7 @@ const cases: readonly Case[] = first.concat(
         "it: deleted",
         "after all are gone: ENOENT",
       ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "whoever gets a descriptor sees the name that it was opened by",
@@ -593,6 +607,7 @@ const cases: readonly Case[] = first.concat(
         "exec: /work/b/new",
         "exited with 0",
       ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "a descriptor that is on its way through a socket keeps its name",
@@ -605,6 +620,7 @@ const cases: readonly Case[] = first.concat(
       script:
         'cp "$(command -v opened-names)" one; ./one names; ./two program; ./one program; ./link program',
       out: lines("the program: /work/two", "the program: /work/one", "the program: /work/two"),
+      fails: { new: "TypeScript answers `/proc`, and says any name of the program" },
     },
     {
       name: "the link of a file in memory has its name",

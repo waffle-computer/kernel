@@ -267,11 +267,8 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 - Every `sync()` and `fsync` tries once more. Until one succeeds they fail with the cause, `ENOSPC` when
   there is no room. WebKit doesn't say that a device is full, and there the cause is `EIO`.
 - A call that adds something fails with the same cause: a write, a new file, or a truncate that makes a
-  file longer. Deleting, shortening and `chmod` still work. So does renaming, as long as the tables in
-  memory have room for one more name.
-- Those tables can fill up when programs go on changing names for a long time, after some thousand
-  changes. Then every call on a file whose directory isn't in memory fails with `ENOMEM`, also a delete,
-  until the disk takes a save.
+  file longer. Deleting, shortening and `chmod` still work. So does renaming, until some thousand renames
+  could not be saved. Then it fails too, so that there is memory left to find files and delete them.
 - After a program has deleted or shortened something, the next try comes 40 ms later, whatever the error
   was. When that takes long and does not help, the pause before the next one is nine times as long as the
   try.

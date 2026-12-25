@@ -18,7 +18,8 @@ import { join } from "node:path"
 import { Kernel, DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PLACES } from "../core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../store/disk/disk-file.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
+import { openInMemory, openVolume } from "../../../store/disk/volume.ts"
+import { formatInMemory } from "../../../kernel/page/memory-files.ts"
 
 /** It forgets after this many answers, or a number between the two, so that every call gets on. */
 const FORGETS_AFTER = [12, 60] as const
@@ -79,6 +80,7 @@ export class NearDisk {
   private left = 0
   private askedAt = 0
   private random = Number(process.env.SEED ?? 1)
+  private hasEnded = false
   /** How often it forgot everything that it could. */
   forgot = 0
   constructor(
@@ -86,9 +88,16 @@ export class NearDisk {
     private readonly at: KernelLayout,
     private readonly forgets = true,
     file: DiskFile = new RealFile(process.env.LAB_VOLUME),
+    /** Nothing is saved, as on a page without storage, and all files together may have so many pages. */
+    most?: number,
   ) {
     this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    this.disk = openVolume(memory, at, DISK_OWNER + 1, file, MEMORY_PLACES)
+    const owner = DISK_OWNER + 1
+    if (most !== undefined) formatInMemory(memory, at, most)
+    this.disk =
+      most === undefined
+        ? openVolume(memory, at, owner, file, MEMORY_PLACES)
+        : openInMemory(memory, at, owner, file, most)
     const kernel = new Kernel(memory, at, DISK_OWNER)
     this.disk.onAnswered = () => kernel.wakeDiskWaiters()
     this.disk.lock.onDropped = kernel.mutex.onDropped
@@ -100,7 +109,12 @@ export class NearDisk {
     const [least, most] = FORGETS_AFTER
     return least + ((this.random >> 8) % (most - least))
   }
+  /** It answers nobody any more. Without this it goes on beside all later tests of the process. */
+  end(): void {
+    this.hasEnded = true
+  }
   private readonly turn = (): void => {
+    if (this.hasEnded) return
     const isAsked =
       this.serve() || Atomics.load(this.w, Head.SYNC_WANT) !== Atomics.load(this.w, Head.SYNC_DONE)
     if (Atomics.load(this.w, Head.SYNC_WANT) !== Atomics.load(this.w, Head.SYNC_DONE))
