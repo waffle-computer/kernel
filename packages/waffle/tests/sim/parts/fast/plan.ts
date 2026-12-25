@@ -1,5 +1,6 @@
 /** Workers that copy and close a descriptor again and again with the fast calls, and a page that ends the first of them, or all. */
 import type { Checked } from "../../lock/changes.ts"
+import type { Tidies } from "../../lock/tidy.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 
 /** The calls of a Worker break down in one round, before that access of it. What tidies up may be cut off too. */
@@ -9,7 +10,7 @@ export interface Cut {
   readonly steps: number
   readonly again?: number | undefined
 }
-export interface FastPlan extends Checked {
+export interface FastPlan extends Checked, Tidies {
   readonly workers: number
   /** How often each of them copies the descriptor and closes the copy. */
   readonly times: number
