@@ -184,9 +184,11 @@ async function work(context: Context<LivesPlan>): Promise<void> {
   kernel.mutex.chaos = files.lock.chaos = atRisk
   if (!kernel.isAllowed(birth)) return note(N.REFUSED)
   kernel.begin()
-  const loading = life.loads && load(files, life.loads, context)
-  await changeAll({ kernel, files }, life, context)
-  await loading
+  // Both at once, so that somebody waits for either when it fails. Bun's test runner ends a thread for an error that nobody hears.
+  await Promise.all([
+    life.loads && load(files, life.loads, context),
+    changeAll({ kernel, files }, life, context),
+  ])
 }
 /** All its changes, or as many as it gets to make. */
 async function changeAll(
