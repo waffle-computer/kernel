@@ -68,3 +68,15 @@ export function shareOf<T>({ plan }: TestRun, all: readonly T[]): T[] {
   if (all.length <= FEW) return share === 1 ? Array.from(all) : []
   return all.filter((_, at) => at % of === share - 1)
 }
+/** The same for a suite that also has the part `LARGE`. */
+export function partOf<T>(
+  run: TestRun,
+  all: readonly T[],
+  isLarge: (one: T) => boolean | undefined,
+): T[] {
+  if (run.plan.part === LARGE) return all.filter((one) => isLarge(one))
+  return shareOf(
+    run,
+    all.filter((one) => !isLarge(one)),
+  )
+}

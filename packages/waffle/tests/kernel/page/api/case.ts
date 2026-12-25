@@ -19,6 +19,8 @@ export interface PageCase {
   readonly name: string
   /** It is right when both are equal. */
   readonly right: unknown
+  /** It fills a GiB of memory, see `isLarge` in `tests/programs/case.ts`. */
+  readonly isLarge?: boolean
   got(place: Place): Promise<unknown>
 }
 /** One runtime, and what it holds. */

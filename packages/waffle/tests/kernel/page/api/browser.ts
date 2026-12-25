@@ -66,7 +66,7 @@ async function locks(): Promise<(string | undefined)[]> {
 }
 
 const pageCases = {
-  names: (): string[] => Array.from(all.keys()),
+  list: () => Array.from(all, ([name, { isLarge = false }]) => ({ name, isLarge })),
   /** Answers what is wrong, or nothing. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!

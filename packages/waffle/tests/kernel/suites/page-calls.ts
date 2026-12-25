@@ -7,7 +7,7 @@ import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
 import { Site } from "../runner/sites.ts"
-import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
+import { LARGE, MINUTE_MS, ONLY_NEW, PAGES, partOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 const API = join(import.meta.dir, "../page/api")
@@ -65,16 +65,22 @@ interface InPage {
 
 async function pageCalls(run: TestRun): Promise<void> {
   const tab = await TestPage.open(run, Site.Calls, { ready: READY })
-  const names = await tab.evaluate(
-    () => (globalThis as unknown as InPage).pageCases.names(),
+  const listed = await tab.evaluate(
+    () => (globalThis as unknown as InPage).pageCases.list(),
     undefined,
   )
-  const inPage = names.map((name) => ({ name, work: () => tab.evaluate(runInPage, name) }))
+  const inPage = listed.map(({ name, isLarge }) => ({
+    name,
+    isLarge,
+    work: () => tab.evaluate(runInPage, name),
+  }))
   const programs = (await olderPrograms()).map((program) => ({
     name: `run: ${program.name}`,
+    isLarge: false,
     work: () => check(tab, program),
   }))
-  for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs))))
+  const all = partOf(run, inPage.concat(programs), ({ isLarge }) => isLarge)
+  for (const { name, work } of run.choose(all))
     await run.test(name, work, {
       limitMs: HANG_MS,
       describe: () => tab.evaluate(describeInPage, undefined),
@@ -103,7 +109,7 @@ const suite: Suite = {
   about: "The page's own calls: commands, files, terminals and the like",
   engines: PAGES,
   kernels: ONLY_NEW,
-  parts: shares(2),
+  parts: [LARGE].concat(shares(2)),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
