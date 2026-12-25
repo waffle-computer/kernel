@@ -70,6 +70,10 @@ programs with a memory of their own, one for those that share it between threads
 page compiles the modules once and sends them to its Workers. Nothing in the package loads them yet: a caller gives
 `SystemOptions.core` a function that gets the bytes of the file.
 
+The JavaScript that calls the modules is about 10 KB for the page and 6 KB for each Worker, compressed. A page that doesn't ask for this
+core gets none of it, because its first prompt would come later. So a caller brings that along too, in `SystemOptions.core` for the
+page, and its Workers are built with another `kernel/worker/core-from.ts`.
+
 ### What a consumer's install never has
 
 - An install runs no Cargo and needs no Rust toolchain.

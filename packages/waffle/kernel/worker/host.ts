@@ -16,9 +16,7 @@ import {
   type StoreStat as Stat,
   CombinedCalls,
   type Lifecycle,
-  type Around,
-  type CoreModules,
-  RustCore,
+  type RustCore,
   type Files,
   Condemned,
   Errno,
@@ -108,7 +106,6 @@ const MANY_LOOKS = 100
 const keepsFile = ({ id, shared }: Program): boolean => id === NONE && shared
 /** What another Worker must have to go on with a process of `program` that this one has captured. */
 export const resumeJob = ({ isWhole }: Program): Job => (isWhole ? Job.ResumeWhole : Job.Resume)
-const usualCore = (modules: CoreModules, around: Around): RustCore => new RustCore(modules, around)
 export const mapOf = (program: Program): ForkMap =>
   (program.forkMap ??= new ForkMap(program.module!))
 
@@ -163,8 +160,7 @@ export abstract class Host implements Lifecycle {
       options.memory,
       options.checked,
     )
-    const { core, coreOf = usualCore } = options
-    this.core = core && coreOf(core, kernel)
+    this.core = options.core?.(kernel)
     kernel.core = this.core
     this.slots = new Slots(
       options.kept,

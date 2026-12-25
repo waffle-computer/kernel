@@ -9,7 +9,8 @@
 import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { BRIDGE_SECTION, CORE_FILE } from "../kernel/core/core.ts"
+import { BRIDGE_SECTION } from "../kernel/core/core.ts"
+import { CORE_FILE } from "../kernel/core/source.ts"
 import {
   type Allowed,
   finishModule,

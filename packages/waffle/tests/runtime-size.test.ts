@@ -67,6 +67,20 @@ test("a page that loads the runtime loads no program Worker, sound, media or lin
   expect(inputs.filter((path) => path.startsWith("link/"))).toEqual([])
 })
 
+/** What only a page or a Worker needs that asks for the kernel's core in Rust. */
+const FOR_RUST = ["core.ts", "load.ts", "page.ts", "page-in-rust.ts"].map(
+  (file) => `kernel/core/${file}`,
+)
+test("neither the page nor a Worker has the JavaScript for the core in Rust, which nobody asks for", async () => {
+  for (const entry of ["index.ts", ...KERNEL_WORKERS]) {
+    const inputs = await inputsOf(entry)
+    expect(
+      inputs.filter((path) => FOR_RUST.includes(path)),
+      entry,
+    ).toEqual([])
+  }
+})
+
 test("the sizes measure every Worker of the kernel and both device entries", async () => {
   const sizes = await runtimeSize()
   // An entry that holds only types leaves an empty file, which still has some bytes.

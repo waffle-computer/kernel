@@ -1,7 +1,7 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StartPlan } from "../../../../kernel/page/own/process.ts"
-import { Errno, G, Kernel, NONE, P, type PageCore, PIPE_BUF, PROC_BASE } from "../../core.ts"
+import { Errno, G, Kernel, NONE, P, type PageInRust, PIPE_BUF, PROC_BASE } from "../../core.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
 
 const OTHER = 7
@@ -57,7 +57,7 @@ function afterReserving(): Rival {
   return rival
 }
 /** Takes it after each piece that Rust has moved. */
-function afterPieces(core: PageCore): Rival {
+function afterPieces(core: PageInRust): Rival {
   const rival = new Rival()
   const make = core.make.bind(core)
   spyOn(core, "make").mockImplementation((slot, call) => {

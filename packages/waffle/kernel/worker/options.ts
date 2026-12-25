@@ -31,10 +31,11 @@ export interface Copies {
   readonly hasAll: boolean
 }
 export interface HostOptions {
-  /** The calls that programs make most in Rust. Without it they are in TypeScript. */
-  readonly core?: CoreModules | undefined
-  /** Makes this Worker's core from them. A test puts one here that counts the calls and can be stopped in the middle. */
-  readonly coreOf?: (modules: CoreModules, around: Around) => RustCore
+  /**
+   * Makes this Worker's core in Rust, for the calls that programs make most. Without it they are in TypeScript. A test puts one
+   * here that counts the calls and can be stopped in the middle.
+   */
+  readonly core?: ((around: Around) => RustCore) | undefined
   readonly sliceMs?: number
   /** The same for a program that has used up one already, while one that has not could go on. */
   readonly sharedSliceMs?: number
@@ -89,6 +90,10 @@ export interface HostOptions {
   readonly companion: (program: Forking, file: number, signal: AbortSignal) => Promise<Copies>
   /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
   readonly foresees?: boolean
+}
+/** What the page tells a Worker of them. That makes its core of the modules. */
+export interface SentOptions extends Partial<Omit<HostOptions, "core">> {
+  readonly core?: CoreModules | undefined
 }
 export interface Counters {
   forks: number

@@ -5,7 +5,10 @@ import { pathToFileURL } from "node:url"
 import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
+  type Around,
   type BellOf,
+  type CoreModules,
+  RustCore,
   SharedStore,
   auditFiles,
   Files,
@@ -41,7 +44,7 @@ import { VFORK_CASES } from "./cases/vfork-cases.ts"
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
 type Options = Partial<
-  HostOptions &
+  Omit<HostOptions, "core"> &
     Pick<Admission, "away"> & {
       readonly bell: BellOf
       /** How many pages of 4 KiB the files may take. */
@@ -53,6 +56,8 @@ type Options = Partial<
       /** A Worker that differs from the real one, or its files. */
       readonly Host: typeof SuspendHost
       readonly Files: typeof Files
+      /** A core that differs from the real one. */
+      readonly coreOf: (modules: CoreModules, around: Around) => RustCore
       /** A file of copies for `fork` of a program that the build has packed. */
       readonly copiesOf: (module: WebAssembly.Module, file: number) => Promise<Buffer>
     }
@@ -112,6 +117,10 @@ export async function bootWith(
   }
   return bootImage(new SystemImage(await loadImage(rows, load)), trace, { copiesOf, ...more })
 }
+const usualCore = (modules: CoreModules, around: Around): RustCore => {
+  const isChecked = coreNamed(process.env.LAB_CORE) === Core.CHECKED
+  return new (isChecked ? CheckedCore : RustCore)(modules, around)
+}
 const noCopies = (): Promise<Buffer> => Promise.reject(new Error("the copies have no place"))
 export async function bootImage(
   image: SystemImage,
@@ -125,6 +134,7 @@ export async function bootImage(
     Host = SuspendHost,
     Files: OwnFiles = Files,
     copiesOf = noCopies,
+    coreOf = usualCore,
     ...more
   }: Options = {},
 ): Promise<SuspendHost> {
@@ -147,10 +157,7 @@ export async function bootImage(
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
-    core,
-    ...(version === Core.CHECKED && {
-      coreOf: (modules, around) => new CheckedCore(modules, around),
-    }),
+    core: core && ((around) => coreOf(core, around)),
     compile: (id, source, checked, signal) =>
       compile(id, source, { admitter, away, outside: core !== undefined }, checked, signal),
     companion: async ({ module, bytes }, file) => {

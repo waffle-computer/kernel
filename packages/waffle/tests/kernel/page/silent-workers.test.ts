@@ -1,6 +1,6 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
-import { CORE_FILE } from "../../../kernel/core/core.ts"
+import { CORE_FILE } from "../../../kernel/core/source.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { Saving } from "../../../kernel/page/own/files/saving.ts"
@@ -12,6 +12,7 @@ import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { Errno, type VfsErrnoError } from "../../../vfs/errno.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { Head, HOME, Kernel, LOCK_OWNER, PAGE, SharedStore } from "../core.ts"
+import { sourceOf } from "../core/source.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 
 /** The first Worker has so long, and the one after it twice. */
@@ -207,7 +208,7 @@ test("a core that never comes ends the start too, and leaves no memory behind", 
   const platform = defaultSharedMemoryPlatform
   const ledger = new SharedMemoryLedger(platform)
   const counted = new CountedMemory(ledger.openRuntime(platform))
-  const error = await boot({ counted, core: () => new Promise(() => {}) }).catch(
+  const error = await boot({ counted, core: sourceOf(() => new Promise(() => {})) }).catch(
     (reason: unknown) => reason,
   )
   expect(error).toMatchObject({

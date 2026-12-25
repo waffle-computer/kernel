@@ -5,18 +5,16 @@ import {
   type BellOf,
   Kernel,
   DISK_OWNER,
-  FilesInRust,
   G,
   HOME,
   LANES,
   NO_BIRTH,
   NONE,
   PAGE_OWNER,
-  PageCore,
+  type PageInRust,
   type KernelLayout,
   kernelLayout,
-  type BytesOf,
-  loadCore,
+  type CoreSource,
   newMemory,
   wordsOf,
   type Sizes,
@@ -63,7 +61,7 @@ import { startOwnDisk } from "./start-own.ts"
 import { excuse, NeedsReload } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
 import { WorkerStarts } from "../worker-starts.ts"
-import type { HostOptions } from "../worker/options.ts"
+import type { SentOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
@@ -83,8 +81,8 @@ import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
 const PATIENT: Patience = { onBusy: Busy.Wait, reloadGraceMs: 0, handoffTimeoutMs: 20_000 }
 
 export interface SystemOptions extends Sizes {
-  /** Gets the modules of the core in Rust, which then answers the calls that programs make most. Without it TypeScript does. */
-  readonly core?: BytesOf
+  /** The core in Rust, which then answers the calls that programs make most. Without it TypeScript does. */
+  readonly core?: CoreSource
   /** Names the Web Locks that say whether its page and its Workers live. No other system may have it. */
   readonly name?: string
   /** The name of an OPFS volume. Without one, files are only in memory. */
@@ -130,7 +128,7 @@ export interface SystemOptions extends Sizes {
    * all files are in memory, and may have so many pages altogether. Then there is no such Worker before one is needed.
    */
   readonly memoryPlaces?: number
-  readonly host?: Partial<HostOptions>
+  readonly host?: SentOptions
   /** Workers for programs in `host.lanes` that are started before one is wanted. */
   readonly runners?: number
   /** Tries before an end of a lane goes to sleep. */
@@ -206,7 +204,7 @@ const copiesOf = ({ companions = [], fork }: Compiled): number =>
 export class System {
   readonly kernel: Kernel
   /** The page's calls in Rust, for all its parts. Nothing in a system whose core is in TypeScript. */
-  readonly core: PageCore | undefined
+  readonly core: PageInRust | undefined
   readonly files: PageFiles
   readonly remotes = new Map<number, Remote>()
   /** Settled when the disk Worker is gone, however it ended. */
@@ -265,7 +263,7 @@ export class System {
     readonly bell: BellOf | undefined,
   ) {
     addFeatures()
-    const { host: { core } = {}, onError = console.error } = options
+    const { core, host: { core: modules } = {}, onError = console.error } = options
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     const { runner } = sourcesOf(options.sources)
     this.forkFiles = new ForkFiles({
@@ -275,9 +273,9 @@ export class System {
     })
     const { saveLimitMs = SAVE_LIMIT_MS } = options
     const { lastCalls = new LastCalls(saveLimitMs, this.ended.signal) } = options
-    this.core = core && new PageCore(this.kernel, core, onError)
+    this.core = core && modules && new core.PageInRust(this.kernel, modules, onError)
     this.kernel.pageCore = this.core
-    this.files = new PageFiles(memory, at, lastCalls, this.core && new FilesInRust(this.core))
+    this.files = new PageFiles(memory, at, lastCalls, this.core?.files)
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
     this.kernel.mutex.mayPark = false
@@ -317,7 +315,7 @@ export class System {
     }
   }
   private static async begin(options: SystemOptions): Promise<System> {
-    const { signal, counted, core: coreBytes, guests = [], onError = console.error } = options
+    const { signal, counted, core: source, guests = [], onError = console.error } = options
     const { firstPrograms = (load) => loadPrograms(load, guests) } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
@@ -326,7 +324,7 @@ export class System {
       (load) =>
         Promise.all([
           firstPrograms(load),
-          coreBytes && loadCore((file) => load(coreBytes, file), at),
+          source?.loadModules((file) => load(source.bytesOf, file), at),
         ]),
       options,
     )
@@ -391,7 +389,7 @@ export class System {
 
   // Workers
 
-  private get host(): Partial<HostOptions> & Required<Pick<HostOptions, "mostPages">> {
+  private get host(): SentOptions & Required<Pick<SentOptions, "mostPages">> {
     const { host } = this.options
     return { ...host, mostPages: host?.mostPages ?? MOST_PAGES }
   }
