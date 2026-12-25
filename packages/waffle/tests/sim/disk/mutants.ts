@@ -341,8 +341,8 @@ export const mutants: readonly DiskDefect[] = [
     // The new contents then have the old ones behind them.
     name: "update-keeps-old-pages",
     file: FILES,
-    find: "    const errno = this.shorten(ino, 0)\n",
-    replace: "    const errno: number = 0\n",
+    find: "    const result = this.shorten(ino, 0)\n",
+    replace: "    const result: number = 0\n",
     caughtBy: DiskCheck.GIVES,
     foundIn: "old-contents-had-begun-to-arrive",
   },

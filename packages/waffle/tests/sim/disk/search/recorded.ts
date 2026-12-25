@@ -56,6 +56,12 @@ export const lastStep = ({ steps }: Recorder): number => steps.length - 1
 /** The first flush that can be missing after so many. */
 export const firstLoose = (flushes: number): number => Math.max(0, flushes - APART)
 
+/** Every row of so many answers. */
+export function rowsOf<T>(answers: readonly T[], length: number): readonly (readonly T[])[] {
+  if (length === 0) return [[]]
+  return rowsOf(answers, length - 1).flatMap((row) => answers.map((one) => row.concat(one)))
+}
+
 /**
  * `/old` is 1 and was saved long ago. `/new` has been saved again and again since. That was by the second owner of the volume:
  * only from then on have both root records been there for long, and the next owner waits no longer than any other.
