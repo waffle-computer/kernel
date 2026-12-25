@@ -7,7 +7,15 @@ import { Guest } from "../../../kernel/abi/wire.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
 import type { RunnerStart } from "../../../kernel/lane/lane-host.ts"
-import { Bell, makeBell, REASON_BYTES } from "../../../kernel/lane/layout.ts"
+import {
+  Bell,
+  L,
+  makeBell,
+  REASON_BYTES,
+  ring,
+  Special,
+  Turn,
+} from "../../../kernel/lane/layout.ts"
 import type { RefusedStart, RunnerInit } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { loadImage } from "../../../kernel/late/system-image.ts"
@@ -212,10 +220,17 @@ test(
   "a program that is killed in the moment in which its adapter fails is reported as killed",
   async () => {
     const { start, ended, kernel } = await open({
-      wanted: played((caller) => {
-        kernel.kill(running, Signal.KILL)
-        caller.refuse(REASON)
-      }),
+      wanted: (_, _number, { lane, port }) => {
+        const words = new Int32Array(lane.control)
+        port.onmessage = () => {
+          kernel.kill(running, Signal.KILL)
+          // Not with `refuse`, which would wait here for ever when the kill is seen first.
+          words[L.Import] = Special.Refuses
+          words[L.Args] = 0
+          Atomics.store(words, L.Turn, Turn.Kernel)
+          ring(kernel.bell!.words)
+        }
+      },
     })
     let running = NONE
     for (let round = 0; round < ROUNDS; round++) {
