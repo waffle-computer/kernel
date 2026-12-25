@@ -26,7 +26,7 @@ pub fn stop_of(halt: Halt, outside: &mut Outside, me: Caller, fd: i32, step: Ste
         Halt::Refused(refusal) => refusal.into(),
         Halt::Cold(page) => ask_for(outside, me, fd, step, page, 1),
         // Nobody changes a file while this has the lock.
-        Halt::Torn => Refusal::NotHere.into(),
+        Halt::Torn => ground::trap(),
     }
 }
 #[inline(never)]

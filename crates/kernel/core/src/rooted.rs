@@ -194,10 +194,9 @@ impl Path {
                 let mut walk = Walk::new(area, who, rule);
                 let led = walk.follow_stored(Node::Stored(start), from - 1, true);
                 parent = led.map_err(|miss| match miss {
-                    Miss::Refused(refusal) => refusal,
-                    // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds. And no page works
-                    // in `/proc` this way.
-                    Miss::Torn | Miss::UnderLock => Refusal::NotHere,
+                    // No page works in `/proc` this way.
+                    Miss::UnderLock => Refusal::NotHere,
+                    miss => miss.when_quiet(),
                 })?;
                 who = walk.who;
             }
@@ -215,7 +214,7 @@ impl Path {
             let found = match Last::of(name) {
                 Last::Nothing | Last::Here => return Ok(itself(directory)),
                 Last::Above => {
-                    let above = rule.above(directory).map_err(|_| Refusal::NotHere)?;
+                    let above = rule.above(directory).map_err(Miss::when_quiet)?;
                     return Ok(itself(above));
                 }
                 Last::Name(name) => child_with(area, directory, name)?,
@@ -237,7 +236,7 @@ impl Path {
             }
             count_link(area)?;
             who = rule.behind(who, directory, child)?;
-            bytes = size_of_link(child).ok_or(Refusal::NotHere)?;
+            bytes = size_of_link(child).ok_or(Errno::ENOENT)?;
             lay_out_link(area, Side::First, child, bytes);
             start = if path.byte(0) == SLASH {
                 rule.top(true)?

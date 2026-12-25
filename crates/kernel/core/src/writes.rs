@@ -528,7 +528,7 @@ pub extern "C" fn truncate_at(
                 Halt::Refused(refusal) => refusal,
                 Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
                 // Nobody changes a file while this has the lock.
-                Halt::Torn => Refusal::NotHere,
+                Halt::Torn => ground::trap(),
             })?;
             tell_found(*edit, told::WRITTEN, inode, question);
             Ok(false)

@@ -1,0 +1,132 @@
+/**
+ * A file that somebody else changes each time that a reader looks at it. A reader without the lock never sees it at rest, so after
+ * some looks it has to take the lock, where nobody changes any file. In a process of its own:
+ * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/unsettled.ts [CASE...]`.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { Open } from "../../../kernel/abi/wire.ts"
+import { ProgramFiles } from "../../../kernel/core-ts/combined/program-files.ts"
+import type { Runs } from "../../../kernel/core-ts/late/commands.ts"
+import { Unfinished } from "../../../kernel/core-ts/combined/unfinished.ts"
+import { Errno, Head, InodeField } from "../core.ts"
+import { newWorker, OTHER, stopClock } from "../world.ts"
+import { coreNamed } from "./builds.ts"
+import { CheckedCore } from "./checked.ts"
+import { coreFile } from "./files.ts"
+import { type Cases, type Findings, isInRust, runCases } from "./findings.ts"
+import { bytesOf, chmod, fillAt, open, read, readAt, stat } from "./programs.ts"
+import { chooseCore } from "./version.ts"
+
+const PATH = "/open/busy"
+const BYTES = 7000
+/** A look at the whole file has fewer steps, and a reader gives up after fewer looks. */
+const MOST_STEPS = 10_000
+
+/** Reads the file and answers what it brought. */
+type Reads = () => Uint8Array
+/** `reads` is made once in peace, and then while the file changes at every step at which nobody has the lock. */
+function meets(f: Findings, prepare: (h: Hand) => Reads): void {
+  const owner = new Hand(false)
+  const { at, kernel, tasks, words } = owner.world
+  const made = open(owner, PATH, Open.CREAT)
+  f.equal("write", fillAt(owner, made, 0, BYTES), 0)
+  const seq = at.base + at.inode + owner.look(PATH).ino * InodeField.WORDS + InodeField.SEQ
+  let isBusy = false
+  let [changes, steps] = [0, 0]
+  const step = (): void => {
+    if (!isBusy) return
+    if (++steps > MOST_STEPS) throw new Error("it looks for ever")
+    if (words[at.base + Head.LOCK] !== 0) return
+    // Two more than before: a change that is over.
+    Atomics.add(words, seq, 2)
+    changes++
+  }
+  const world = { ...newWorker(kernel.memory, at, OTHER, tasks, step), isForOneCall: false }
+  const h = new Hand(false).with(world)
+  const reads = prepare(h)
+  const want = reads()
+  f.equal("how much is read in peace", want.length, BYTES)
+  isBusy = true
+  const got = reads()
+  isBusy = false
+  f.equal("what is read of a busy one", Bun.hash(got), Bun.hash(want))
+  f.isTrue(`it was busy: ${changes}`, changes > 1)
+  const { core } = h.world.kernel
+  if (!(core instanceof CheckedCore)) throw new Error("this needs the build with pauses")
+  for (const name of ["fd_read", "fd_pread"])
+    f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
+  f.isWhole(owner)
+}
+const [NOTHING, LINKED] = ["/", "/homel/file"].map((path) => ({
+  path,
+  args: new Uint8Array(),
+  name: path,
+})) as [Runs, Runs]
+const cases: Cases = {
+  read: (f) =>
+    meets(f, (h) => {
+      const files = [open(h, PATH), open(h, PATH)]
+      return () => {
+        f.equal("read", read(h, files.pop()!, BYTES + 1), 0)
+        return bytesOf(h)
+      }
+    }),
+  pread: (f) =>
+    meets(f, (h) => {
+      const fd = open(h, PATH)
+      return () => {
+        f.equal("pread", readAt(h, fd, 0, BYTES + 1), 0)
+        return bytesOf(h)
+      }
+    }),
+  "the file of a program": (f) =>
+    meets(f, (h) => {
+      f.equal("chmod", chmod(h, PATH, 0o755), 0)
+      const core = h.world.kernel.core!
+      const { slot } = h.task
+      const programs = new ProgramFiles(h.world.calls)
+      const by = new Unfinished(slot)
+      const openIt = (): number => {
+        const facts = programs.open(h.task, PATH, by)
+        if (typeof facts === "number") throw new Error(`no program: ${facts}`)
+        return facts.handle
+      }
+      const handles = [openIt(), openIt()]
+      return () => {
+        const [into, handle] = [new Uint8Array(BYTES + 1), handles.pop()!]
+        const count = core.readProgram(slot, handle, into, 0, by)
+        f.isTrue("it is read in Rust", count !== undefined)
+        programs.close(slot, handle)
+        return into.slice(0, count ?? 0)
+      }
+    }),
+  // A process needs no lock to say what it runs. The path goes on behind the link, and by then there may be nothing any more.
+  "the path of a program that becomes shorter"(f) {
+    const owner = new Hand(false)
+    owner.addProc()
+    const { at, kernel, tasks, words } = owner.world
+    const { pid, slot } = owner.task
+    let [steps, last] = [0, 0]
+    const step = (): void => {
+      if (words[at.base + Head.LOCK] === 0) return
+      if (++steps === last) kernel.commands.runs(slot, NOTHING)
+    }
+    const world = { ...newWorker(kernel.memory, at, OTHER, tasks, step), isForOneCall: false }
+    const h = new Hand(false).with(world)
+    const answers = new Set<number>()
+    do {
+      kernel.commands.runs(slot, LINKED)
+      steps = 0
+      last++
+      answers.add(stat(h, `/proc/${pid}/exe`))
+    } while (steps >= last)
+    f.isTrue("nobody changed it", last > 1)
+    f.equal("answers", Array.from(answers).toSorted().join(), [0, Errno.NOENT].join())
+    isInRust(f, h, "path_filestat_ext")
+    f.isWhole(owner)
+  },
+}
+
+stopClock()
+await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
+await runCases(cases, () => false)

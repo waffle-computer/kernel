@@ -14,7 +14,7 @@ use abi::{Answer, Refusal, Small};
 use ground::edit::{Edit, edit};
 use ground::free::Free;
 use ground::ids::{EntryId, HandleId, InodeId, Node};
-use ground::lock::{self, Quiet};
+use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, Loaded, Program};
 use ground::tables::files::FileFlags;
 use ground::tables::store::{HandleOwner, OpenedBy};
@@ -129,17 +129,23 @@ impl Small for Brought {
 /// Brings up to `bytes` from `position` on to the stage, and answers how many. 0 at the end.
 #[unsafe(no_mangle)]
 pub extern "C" fn read_program(caller: u32, handle: i32, position: f64, bytes: u32) -> Answer {
-    let (me, _) = begin(caller);
-    read(me, handle, position, bytes).into()
+    let (me, mut outside) = begin(caller);
+    read(&mut outside, me, handle, position, bytes).into()
 }
 #[inline(always)]
-fn read(me: Caller, handle: i32, position: f64, bytes: u32) -> Result<Brought, Refusal> {
+fn read(
+    outside: &mut Outside,
+    me: Caller,
+    handle: i32,
+    position: f64,
+    bytes: u32,
+) -> Result<Brought, Refusal> {
     let (handle, inode) = opened(handle)?;
     // Its pages say nothing yet.
     if !inode.row().aux().is(0) {
         return Err(Refusal::NotHere);
     }
-    read_behind(me, handle, position, bytes).map(Brought)
+    read_behind(outside, me, handle, position, bytes).map(Brought)
 }
 /// The thread has this very file open too, so that another Worker can read it. The job that starts the program takes it over.
 #[unsafe(no_mangle)]

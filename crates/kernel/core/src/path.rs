@@ -34,6 +34,17 @@ pub enum Miss {
     /// It goes through `/proc`, where only somebody with the lock looks.
     UnderLock,
 }
+impl Miss {
+    /// Of somebody who has the lock and looks everywhere. Nobody changes anything meanwhile, so another reason would mean that
+    /// the tables are wrong.
+    #[inline(always)]
+    pub fn when_quiet(self) -> Refusal {
+        match self {
+            Miss::Refused(refusal) => refusal,
+            Miss::Torn | Miss::UnderLock => ground::trap(),
+        }
+    }
+}
 impl From<Refusal> for Miss {
     #[inline(always)]
     fn from(refusal: Refusal) -> Miss {
@@ -333,7 +344,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             let (path, end) = self.reading(bytes)?;
             // A link that somebody else changes meanwhile may have become shorter.
             if place >= end {
-                return Err(Miss::Torn);
+                return Err(self.cut_short());
             }
             if place == 0 && path.byte(0) == SLASH {
                 at = Node::Stored(self.rule.top(self.text.is_some())?);
@@ -507,6 +518,16 @@ impl<'held, R: Rule> Walk<'held, R> {
         self.text = waited.text().get();
         waited.place().get()
     }
+    /// Why the text that is being read is over too soon. A process writes down without the lock which program it runs, so what
+    /// `/proc` says of that may change at any time, and then the one before is gone.
+    #[cold]
+    #[inline(never)]
+    fn cut_short(&self) -> Miss {
+        match self.text {
+            Some(Node::Computed(_)) => Errno::ENOENT.into(),
+            _ => Miss::Torn,
+        }
+    }
     /// The bytes that are being read, and how many. `own` is how long the path itself is.
     #[inline(always)]
     fn reading(&self, own: u32) -> Result<(&'static Bytes, u32), Miss> {
@@ -550,11 +571,7 @@ pub fn walk_all(
     });
     let walked = walk.follow(start, bytes, follow);
     let goal = walked.map(|node| Goal::new(node, walk.name));
-    Packed::new(goal.map_err(|miss| match miss {
-        Miss::Refused(refusal) => refusal,
-        // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.
-        Miss::Torn | Miss::UnderLock => Refusal::NotHere,
-    }))
+    Packed::new(goal.map_err(Miss::when_quiet))
 }
 /// Another path begins, which may have as many links as the one before.
 #[inline(always)]

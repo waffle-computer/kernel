@@ -1,5 +1,6 @@
 //! `read`, and the reading of files. As in TypeScript, a reader takes no lock: it looks at the file's sequence word, copies to
-//! the stage, and looks again. So what comes to the program is of this file, and one step shows one state of it. A long read
+//! the stage, and looks again. So what comes to the program is of this file, and one step shows one state of it. A file that
+//! somebody changes all the time may be another one after each look, so after some of them a reader takes the lock. A long read
 //! has several steps, and another process may write between two of them, as on Linux, which copies page by page.
 //!
 //! The position moves with the first step, over all that the read wants, as if it were over then. So nobody else's read gets a part
@@ -24,7 +25,8 @@ use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place};
 use ground::word::Word;
 
-const TRIES: u32 = 64;
+/// So often a reader looks without the lock.
+const LOOKS: u32 = 64;
 /// See `rest`. No call has so many bytes left.
 pub const NO_FILE: u32 = u32::MAX;
 
@@ -167,8 +169,10 @@ fn read_at_place(
     if !file.row().flags().get().may_read() {
         return Err(Errno::EBADF.into());
     }
-    for _ in 0..TRIES {
-        let copied = if me.is_alone() && !is_heard(told::READ) {
+    let mut looks = LOOKS;
+    loop {
+        let copied = if looks > 0 && me.is_alone() && !is_heard(told::READ) {
+            looks -= 1;
             Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)
         } else {
             lock::with_hot(outside, me.worker, |locked| {
@@ -193,20 +197,29 @@ fn read_at_place(
             }
         }
     }
-    Err(Refusal::NotHere.into())
 }
 /// The same for a file that this Worker has open without a descriptor, so nobody else closes it. For pages that are only on disk
 /// this says [`Refusal::Needs`].
 #[inline(always)]
 pub fn read_behind(
+    outside: &mut Outside,
     me: Caller,
     handle: HandleId,
     position: f64,
     bytes: u32,
 ) -> Result<u32, Refusal> {
     let reader = Reader::behind(handle)?;
-    for _ in 0..TRIES {
-        match reader.look_at(me, position, bytes) {
+    let mut looks = LOOKS;
+    loop {
+        let copied = if looks > 0 {
+            looks -= 1;
+            reader.look_at(me, position, bytes)
+        } else {
+            lock::with(outside, me.worker, |_| {
+                reader.copy_file(me.area().stage(), position, bytes)
+            })
+        };
+        match copied {
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal),
             Err(Halt::Torn) => {}
@@ -216,7 +229,6 @@ pub fn read_behind(
             }
         }
     }
-    Err(Refusal::NotHere)
 }
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]
@@ -240,12 +252,14 @@ fn read_file(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    for _ in 0..TRIES {
+    let mut looks = LOOKS;
+    loop {
         let file = opened(me, fd, step)?;
         // Another thread may close it at any moment, and then the row is somebody else's. And whoever watches files has to hear of
         // the read, which is a change of the tables.
         let is_alone = me.is_alone() && file.row().refs().is(1) && !is_heard(told::READ);
-        let copied = if is_alone {
+        let copied = if looks > 0 && is_alone {
+            looks -= 1;
             Reader::of(file)?.step_alone(me, bytes)
         } else {
             step_shared(outside, me, fd, bytes, step)
@@ -260,7 +274,6 @@ fn read_file(
             }
         }
     }
-    Err(Refusal::NotHere.into())
 }
 
 /// On so many pages is what a read of `bytes` from `position` on wants, from the page `first` on.
