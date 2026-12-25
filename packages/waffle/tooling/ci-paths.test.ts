@@ -1915,7 +1915,13 @@ test("both halves of the job for the kernel's core build it, and each of its che
     calls.indexOf("run.ts contract,core-scripts,compare bun"),
   )
   const programs = commandsOf(stepsOf("programs"))
-  for (const check of ["cargo fmt", "cargo clippy", "LAB_CORE=rust ", "LAB_CORE=rust-checked "])
+  for (const check of [
+    "cargo fmt",
+    "cargo clippy",
+    "bun run test:sim:rust",
+    "LAB_CORE=rust ",
+    "LAB_CORE=rust-checked ",
+  ])
     expect(programs, check).toContain(check)
 })
 
@@ -1983,8 +1989,10 @@ test("a change of the kernel's core or of what its tests need starts the job tha
         "sockets/*.test",
         "preview/*.test",
       ].flatMap(testsOfKernel),
+      Array.from(new Glob("packages/waffle/tests/sim/rust/*.sim.ts").scanSync(repositoryRoot)),
     ),
   )
+  expect(commands).toContain("bun run test:sim:rust")
   expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")
   const crates = [
     "core/src/lib.rs",

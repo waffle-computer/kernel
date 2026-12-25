@@ -1,6 +1,6 @@
 /** A page of the new kernel that does what a test asks for: `boot`, `sh`, `check` and many more. */
 import type { SystemOptions } from "../../../../../lab/combined/page.ts"
-import { type PageOptions, TestPage } from "./page.ts"
+import { type PageOptions, SILENT, TestPage } from "./page.ts"
 import { Site } from "./sites.ts"
 import { answerOf, type TestRun, type Work } from "./test-run.ts"
 
@@ -49,12 +49,14 @@ export class KernelPage {
     await this.tab.reload()
     await this.boot(options)
   }
-  /** Where everything is, for a case that hangs. When the page itself stands still, only its browser's processes can be looked at. */
+  /** Where everything is, for a case that hangs. */
   async describe(): Promise<string> {
     const asked = ["whereabouts", "describe"].map((op) => answerOf(this.call<string>(op)))
     const said = (await Promise.all(asked)).filter((answer) => answer !== undefined)
-    return said.length > 0 ? said.join("\n") : this.tab.silent()
+    return said.length > 0 ? said.join("\n") : SILENT
   }
+  /** The same for a case that has noticed itself that it hangs. */
+  describeAll = async (): Promise<string> => `${await this.describe()}\n${await this.run.threads()}`
   /** One case. When it hangs, the next one gets a fresh page. */
   async test(name: string, work: Work, limitMs: number): Promise<boolean> {
     const describe = (): Promise<string> => this.describe()
