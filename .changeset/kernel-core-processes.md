@@ -8,6 +8,7 @@ Some repairs hold with that one too:
 
 - A read or write of nothing fails with `EBADF` or `EISDIR` where a longer one would, as on Linux.
 - `stat` counts the room that a file takes in whole pages of 4 KiB.
+- A program that opens a directory only to list it, as Go and Zig programs do, needs the right to read it, as on Linux.
 - A limit of no descriptors holds.
 - The CPU time of a process counts on after 12 hours.
 - A call that something has woken gets that before a signal handler runs.
