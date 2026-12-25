@@ -254,7 +254,9 @@ export class Files extends SharedStore implements Handles {
     if (waiter === Waiter.NOBODY) return result
     const answer = result < LOWEST_ERRNO ? this.meant(waiter, result) : result
     this.waiter = Waiter.NOBODY
-    if (answer !== BLOCK && this.askings.any[who] === 1) this.settleAsking(waiter)
+    if (answer === BLOCK) return answer
+    this.questions.goesOn()
+    if (this.askings.any[who] === 1) this.settleAsking(waiter)
     return answer
   }
   private meant(waiter: number, result: number): number {

@@ -284,6 +284,8 @@ an installed program isn't pending: Waffle gets its contents without the handler
 A guest can check permissions or open a path-only descriptor without fetching the
 file. An ordinary open, an executable launch or truncation to a nonzero size waits
 for content. Concurrent callers share one request across hard links and symlinks.
+A handled `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` can end the wait with `EINTR`, as
+[Signals during a download](host-abi.md#signals-during-a-download) says.
 The handler gets an abort signal when the last waiter leaves. Append keeps the
 downloaded bytes. Opening with `O_TRUNC` or truncating to zero discards the pending
 content immediately.

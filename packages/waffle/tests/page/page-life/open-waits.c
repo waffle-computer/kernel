@@ -2,6 +2,8 @@
  * Opens `text` in /late, whose file has not come yet, and something happens to the directory meanwhile.
  *   open-waits plain    opens it by its whole path
  *   open-waits stat     only asks how long it is
+ *   open-waits unlink   removes it
+ *   open-waits spawn    starts `cat` with posix_spawn, and the file as its input
  *   open-waits chdir    a thread opens it from the working directory, and the first thread leaves that one
  *   open-waits reuse    the same through a descriptor, whose number the first thread gives to another directory
  *   open-waits closes   the handler closes the descriptor, and the call is started again
@@ -12,9 +14,11 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define LOOK_US 5000
@@ -54,6 +58,22 @@ static int looks(const char *path) {
   printf("%d bytes\n", (int)found.st_size);
   return 0;
 }
+static int removes(const char *path) {
+  if (unlink(path)) say_why();
+  else say("removed\n");
+  return 0;
+}
+static int spawns(const char *path) {
+  char *const words[] = {"cat", NULL}, *const none[] = {NULL};
+  posix_spawn_file_actions_t acts;
+  pid_t child;
+  if (posix_spawn_file_actions_init(&acts) || posix_spawn_file_actions_addopen(&acts, STDIN_FILENO, path, O_RDONLY, 0)) return 1;
+  errno = posix_spawn(&child, "/usr/bin/cat", &acts, NULL, words, none);
+  if (errno) say_why();
+  while (wait(NULL) > 0 || errno == EINTR) {}
+  say(errno == ECHILD ? "no child\n" : "failed\n");
+  return 0;
+}
 static int handles(int flags) {
   const int signals[] = {SIGUSR1, SIGINT, SIGCHLD, SIGALRM};
   struct sigaction act = {.sa_handler = handler, .sa_flags = flags};
@@ -81,6 +101,8 @@ int main(int argc, char **argv) {
   const char *way = argc > 1 ? argv[1] : "";
   if (handles(argc > 2 && strcmp(argv[2], "once") == 0 ? 0 : SA_RESTART)) return 1;
   if (strcmp(way, "stat") == 0) return looks("/late/text");
+  if (strcmp(way, "unlink") == 0) return removes("/late/text");
+  if (strcmp(way, "spawn") == 0) return spawns("/late/text");
   if (strcmp(way, "plain") == 0) {
     name = "/late/text";
     reader(NULL);

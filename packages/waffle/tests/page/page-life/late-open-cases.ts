@@ -11,7 +11,6 @@ const HANDLED = "handled\n"
 const MOVED = "moved\n"
 const encoder = new TextEncoder()
 const TEXT = "brought\n"
-const LENGTH = `${TEXT.length} bytes\n`
 const { SIGALRM, SIGCHLD, SIGCONT, SIGINT, SIGSTOP, SIGUSR1 } = Signal
 
 async function opening({ runtime }: Place, ...way: string[]) {
@@ -44,34 +43,16 @@ const moves = (way: string, name: string): PageCase => ({
     return readsIt(scene)
   },
 })
-interface Call {
-  readonly call: string
-  readonly way: string
-  /** What the program says when the file is there. */
-  readonly found: string
-  /** Why the kernel fails a case, for now. */
-  readonly failsOthers?: string
-  readonly failsInterrupt?: string
-}
-/** The two calls that wait for a name. */
-const CALLS: readonly Call[] = [
-  {
-    call: "open",
-    way: "plain",
-    found: TEXT,
-    failsOthers: "any handler without SA_RESTART ends an open that waits for a download",
-  },
-  {
-    call: "stat",
-    way: "stat",
-    found: LENGTH,
-    failsInterrupt: "no handler ends a stat that waits for a download, so Ctrl-C can't stop it",
-  },
-]
+/** Calls that wait for a name, how `open-waits` makes them, and what it says when the file is there. */
+const CALLS = [
+  ["open", "plain", TEXT],
+  ["stat", "stat", `${TEXT.length} bytes\n`],
+  ["unlink", "unlink", "removed\n"],
+] as const
 /** The handlers have no SA_RESTART. */
 const ONCE = "once"
 
-const signalled = CALLS.flatMap(({ call, way, found, failsOthers, failsInterrupt }): PageCase[] => [
+const signalled = CALLS.flatMap(([call, way, found]): PageCase[] => [
   {
     name: `${call} waits for the same download while handlers with SA_RESTART take one signal after the other`,
     right: [[Fate.GOES_ON], HANDLED.repeat(3) + found, 0],
@@ -84,7 +65,6 @@ const signalled = CALLS.flatMap(({ call, way, found, failsOthers, failsInterrupt
   {
     name: `${call} goes on waiting after SIGCHLD and SIGALRM, whatever their handlers say`,
     right: [[Fate.GOES_ON], HANDLED.repeat(2) + found, 0],
-    fails: failsOthers,
     async got(place) {
       const scene = await opening(place, way, ONCE)
       await sendAll(scene.program, [SIGCHLD, SIGALRM])
@@ -94,7 +74,6 @@ const signalled = CALLS.flatMap(({ call, way, found, failsOthers, failsInterrupt
   {
     name: `${call} ends with EINTR, and so does the download, when a handler without SA_RESTART takes SIGINT`,
     right: [`${HANDLED}EINTR\n`, 0, [Fate.ABORTED]],
-    fails: failsInterrupt,
     async got(place) {
       const { downloads, program } = await opening(place, way, ONCE)
       await program.send(SIGINT)
@@ -103,7 +82,27 @@ const signalled = CALLS.flatMap(({ call, way, found, failsOthers, failsInterrupt
     },
   },
 ])
+const NO_CHILD = "no child\n"
 export const lateOpenCases: readonly PageCase[] = signalled.concat([
+  {
+    name: "posix_spawn with a file that comes late goes on after SIGCHLD, and its child reads the file",
+    right: [[Fate.GOES_ON], HANDLED + TEXT + HANDLED + NO_CHILD, 0],
+    async got(place) {
+      const scene = await opening(place, "spawn", ONCE)
+      await sendAll(scene.program, [SIGCHLD])
+      return readsIt(scene)
+    },
+  },
+  {
+    name: "SIGINT ends such a posix_spawn with EINTR, and no child is left",
+    right: [`${HANDLED}EINTR\n${NO_CHILD}`, 0, [Fate.ABORTED]],
+    async got(place) {
+      const { downloads, program } = await opening(place, "spawn", ONCE)
+      await program.send(SIGINT)
+      await downloads.whenAborted(FILE)
+      return (await program.ended()).concat([downloads.fates(FILE)])
+    },
+  },
   moves(
     "chdir",
     "an open from the working directory still finds its file when another thread has left that one",

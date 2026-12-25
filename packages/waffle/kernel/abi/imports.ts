@@ -188,7 +188,7 @@ const SELDOM_WAIT = new Set([
   "path_access",
   "chdir",
 ])
-/** Handlers run at once, and the call goes on after them. */
+/** Handlers run at once, and the call goes on after them. Only a wait for the page can end, see `ruleNow`. */
 export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
 /** It asks whether a file may run, and ends as `exec` would while that file is on its way. */
 const EXEC_ACCESS = "exec_access"
@@ -745,6 +745,10 @@ export function makeImports<P>(
         (proc, request) => calls.spawn(proc, request),
       ),
       Restart.NOINTR,
+      () => {
+        calls.leaveSpawn?.(seat.proc)
+        return -EINTR
+      },
     ),
     "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
     "runtime_proc.kill": waits(

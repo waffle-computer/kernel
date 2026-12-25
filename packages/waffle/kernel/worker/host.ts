@@ -1667,6 +1667,9 @@ export abstract class Host implements Lifecycle {
     const names = candidates(request)
     return typeof names === "number" ? names : this.exec(child, request, names)
   }
+  leaveSpawn(p: Task): void {
+    if (p.preparing) this.giveUp(p, p.preparing)
+  }
   private giveUp(p: Task, { child }: Preparing): void {
     p.preparing = undefined
     child.over = exited(CANNOT_START + 1)

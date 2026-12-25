@@ -21,7 +21,7 @@ export enum Restart {
   NOHAND = 2,
   /** Always go on: a loop checkpoint. */
   NOINTR = 3,
-  /** Go on, unless a handler without SA_RESTART took a signal that asks the program to end: it waits for a download, which can take long. */
+  /** Go on, unless a handler without SA_RESTART took a signal that asks the program to end: it waits for a download, which can take long. See `ruleNow`. */
   DOWNLOAD = 4,
 }
 /** What `__waffle_signal_dispatch` returns. */
@@ -238,6 +238,13 @@ const isDue = <P>(
   a: number,
 ): boolean => calls.deliverable(proc) && !isQuiet?.(a)
 
+/** What a signal does to the wait that a call has just asked for. While the page brings a file, it is the same for all calls. */
+const ruleNow = <P>(
+  calls: Calls<P>,
+  { proc }: Seat<P>,
+  { restart }: SeldomWaits | BlockingImport,
+): Restart => (calls.takeAskedPage?.(proc) ? Restart.DOWNLOAD : restart)
+
 /** Whether the interrupted call is repeated, from the first handler's flags. Zero: none ran, and `NOBODY`: there is none. */
 function repeats(restart: Restart, ran: number): boolean {
   if (ran === 0 || restart === Restart.NOINTR) return true
@@ -261,16 +268,12 @@ function madeAfter(
  * Whether the call ends for a signal that the C library has put off. It tells the library so, which lets the signal in and
  * makes the call again. In a program without a dispatcher no handler can end a download, so there the signal itself does.
  */
-function isCut<P>(
-  calls: Calls<P>,
-  { proc, dispatch }: Seat<P>,
-  { restart }: SeldomWaits | BlockingImport,
-): boolean {
+function isCut<P>(calls: Calls<P>, { proc, dispatch }: Seat<P>, restart: Restart): boolean {
   if (restart === Restart.DOWNLOAD) return !dispatch && calls.isAskedToEnd?.(proc) === true
   return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
 }
 /** Whether a signal changes nothing for a call that waits and isn't cut: nobody takes it, and the call goes on for every one. */
-const isFutile = <P>({ dispatch }: Seat<P>, { restart }: SeldomWaits): boolean =>
+const isFutile = <P>({ dispatch }: Seat<P>, restart: Restart): boolean =>
   !dispatch && (restart === Restart.NOINTR || restart === Restart.DOWNLOAD)
 /** Of several handlers the first one decides, but any of them can end a download, and a cancel ends everything. */
 function join(first: number, flags: number): number {
@@ -391,9 +394,10 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     try {
       let result = first === NOT_MADE ? await afterHandlers(seat, spec, a, b, c, d, e) : first
       while (result === BLOCK) {
+        const rule = ruleNow(calls, seat, spec)
         // The signal that ended it may have come before the call could note that it waits.
         if (calls.gone(seat.proc)) throw LEAVE
-        if (isCut(calls, seat, spec)) {
+        if (isCut(calls, seat, rule)) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
@@ -403,9 +407,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
         const ran = isUp ? await handlers(seat) : 0
         seat.isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
         // Made again before that wait, because what it waits for may have come meanwhile.
-        result = repeats(spec.restart, ran)
-          ? spec.call(a, b, c, d, e)
-          : spec.interrupted(a, b, c, d, e)
+        result = repeats(rule, ran) ? spec.call(a, b, c, d, e) : spec.interrupted(a, b, c, d, e)
       }
       if (result === GONE) throw LEAVE
       endCall(seat)
@@ -440,11 +442,12 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   }
   async function again(seat: Seat<P>, waits: SeldomWaits): Promise<number> {
     const { proc } = seat
+    const rule = ruleNow(calls, seat, waits)
     if (calls.gone(proc)) throw LEAVE
-    if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (isFutile(seat, waits) || !calls.deliverable(proc)) await wait(proc)
+    if (isCut(calls, seat, rule)) return endSeldom(seat, waits)
+    if (isFutile(seat, rule) || !calls.deliverable(proc)) await wait(proc)
     if (calls.gone(proc)) throw LEAVE
-    return calls.deliverable(proc) && !repeats(waits.restart, await handlers(seat))
+    return calls.deliverable(proc) && !repeats(rule, await handlers(seat))
       ? endSeldom(seat, waits)
       : BLOCK
   }
@@ -649,9 +652,10 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     try {
       let result = first === NOT_MADE ? afterHandlers(seat, spec, a, b, c, d, e) : first
       while (result === BLOCK) {
+        const rule = ruleNow(calls, seat, spec)
         // As above.
         if (calls.gone(seat.proc)) throw LEAVE
-        if (isCut(calls, seat, spec)) {
+        if (isCut(calls, seat, rule)) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
@@ -660,9 +664,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
         const isUp = calls.deliverable(seat.proc)
         const ran = isUp ? handlers(seat) : 0
         seat.isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
-        result = repeats(spec.restart, ran)
-          ? spec.call(a, b, c, d, e)
-          : spec.interrupted(a, b, c, d, e)
+        result = repeats(rule, ran) ? spec.call(a, b, c, d, e) : spec.interrupted(a, b, c, d, e)
       }
       if (result === GONE) throw LEAVE
       endCall(seat)
@@ -678,11 +680,12 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   /** As with JSPI: `BLOCK` to make the call again, or its result. */
   function again(seat: Seat<P>, waits: SeldomWaits): number {
     const { proc } = seat
+    const rule = ruleNow(calls, seat, waits)
     if (calls.gone(proc)) throw LEAVE
-    if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (isFutile(seat, waits) || !calls.deliverable(proc)) park(proc)
+    if (isCut(calls, seat, rule)) return endSeldom(seat, waits)
+    if (isFutile(seat, rule) || !calls.deliverable(proc)) park(proc)
     if (calls.gone(proc)) throw LEAVE
-    const isOver = calls.deliverable(proc) && !repeats(waits.restart, handlers(seat))
+    const isOver = calls.deliverable(proc) && !repeats(rule, handlers(seat))
     return isOver ? endSeldom(seat, waits) : BLOCK
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
