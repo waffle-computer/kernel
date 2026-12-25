@@ -144,9 +144,10 @@ export const repair = {
   },
 }
 /** As the host of a Worker does when a program comes back with an error. */
-export function abandonCall({ kernel }: World): void {
+export function abandonCall({ files, kernel }: World): void {
   ;(kernel.core as RustCore | undefined)?.abandon()
   kernel.abandon()
+  files.closeKept()
 }
 export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false, wakes = false }: Stop, durable: boolean, fate: Fate = Fate.ENDS): Tried {
   clock.now = THEN

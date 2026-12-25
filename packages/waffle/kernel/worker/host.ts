@@ -665,6 +665,7 @@ export abstract class Host implements Lifecycle {
     this.calls.halfOpen = 0
     this.core?.abandon()
     this.kernel.abandon()
+    this.files.closeKept()
   }
   /** How it ends, when a signal or another thread has told it to. */
   private toldStatus({ slot }: Task): number | undefined {
@@ -1379,7 +1380,6 @@ export abstract class Host implements Lifecycle {
   /** Something went wrong before `p` ran here. */
   private failed(p: Task, error: unknown): undefined {
     p.next = undefined
-    this.files.waiter = -1
     this.conclude(p, error)
     const { image } = p
     if (!image) return void this.finish(p)

@@ -1,4 +1,5 @@
 /** Programs that catch whatever comes out of a call, and go on. */
+import { Access, Open, rightsOfAccess } from "../../../kernel/abi/wire.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP, I64, type Import, wide } from "./module.ts"
 
@@ -29,7 +30,7 @@ const STDOUT = 1
 /** Where the program has a name, a list of one piece, and what a call answers. */
 const [NAME, LIST, OUT] = [0, 16, 32]
 const DEVICE = "dev/null"
-const FRESH = "work/caught"
+export const FRESH = "work/caught"
 const SECOND_NAME = 64
 const PIECE = 128
 const words = (...values: readonly number[]): Uint8Array =>
@@ -42,16 +43,18 @@ export interface Round {
   readonly imports: readonly Import[]
   readonly code: readonly number[]
 }
-const opens = constant(ROOT).concat(
-  constant(0),
-  constant(NAME),
-  constant(DEVICE.length),
-  constant(0),
-  wide(2n),
-  wide(0n),
-  constant(0),
-  constant(OUT),
-)
+const opening = (at: number, name: string, how: number, access: number): readonly number[] =>
+  constant(ROOT).concat(
+    constant(0),
+    constant(at),
+    constant(name.length),
+    constant(how),
+    wide(BigInt(rightsOfAccess(access))),
+    wide(0n),
+    constant(0),
+    constant(OUT),
+  )
+const opens = opening(NAME, DEVICE, 0, Access.READ)
 const makes = constant(ROOT).concat(constant(SECOND_NAME), constant(FRESH.length))
 /** Calls that a test can cut off at each of their steps. */
 export const ROUNDS: Readonly<Record<string, Round>> = {
@@ -75,6 +78,17 @@ export const STARTS: Round = {
 export const MAKES: Round = {
   imports: [MKDIR, RMDIR],
   code: makes.concat(call(0), DROP, makes, call(1), DROP),
+}
+/** Empties the file `FRESH`. */
+export const EMPTIES: Round = {
+  imports: [OPEN, CLOSE],
+  code: opening(SECOND_NAME, FRESH, Open.TRUNC, Access.WRITE).concat(
+    call(0),
+    DROP,
+    ANSWER,
+    call(1),
+    DROP,
+  ),
 }
 /** The status of a program that has caught something, when it does not go on for ever. */
 export const CAUGHT = 77

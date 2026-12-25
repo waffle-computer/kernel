@@ -7,10 +7,10 @@ import { DASH, ENV, run, sh } from "../../../kernel/worker/driver.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { afterSteps, Mishap, P, ProcState, Waiter } from "../core.ts"
+import { afterSteps, Mishap, P, PAGE, ProcState, STEP_PAGES, Waiter } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased } from "../program-tests.ts"
-import { catching, MAKES, type Round, ROUNDS, STARTS } from "./catching.ts"
+import { catching, EMPTIES, FRESH, MAKES, type Round, ROUNDS, STARTS } from "./catching.ts"
 
 /** The build that a page gets has no place where it could be cut off. */
 const canStop = coreNamed(process.env.LAB_CORE) !== Core.RUST
@@ -94,6 +94,27 @@ testReleased("what a call that broke down has noted does not count for the next 
   }
   expect(await runIt(host, () => {})).toEqual(BROKEN)
   expect([kernel.mutex.holder, files.waiter, calls.halfOpen]).toEqual([0, Waiter.NOBODY, 0])
+  expect(kernel.audit()).toEqual([])
+})
+
+testReleased("a call that breaks down between two steps no longer keeps the file", async () => {
+  const host = await bootReleased()
+  const { files, kernel } = host
+  await put(host, EMPTIES)
+  await host.files.put(`/${FRESH}`, new Uint8Array(2 * STEP_PAGES * PAGE), 0o666)
+  const kept = (): number => files.orphansOf(kernel.worker).length
+  const before = kept()
+  let during = 0
+  const { emptyRest } = files
+  files.emptyRest = () => {
+    files.emptyRest = emptyRest
+    files.pauseStep()
+    during = kept()
+    files.begin()
+    return fault()
+  }
+  expect(await runIt(host, () => {})).toEqual(BROKEN)
+  expect([kernel.mutex.holder, during, kept()]).toEqual([0, before + 1, before])
   expect(kernel.audit()).toEqual([])
 })
 

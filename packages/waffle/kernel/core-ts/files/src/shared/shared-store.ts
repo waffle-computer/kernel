@@ -886,9 +886,29 @@ export class SharedStore implements Store {
     do this.nextStep()
     while (this.cut(ino, 0) === MORE)
   }
-  /** A handle that keeps a file for the rest of a call. Nobody hears of it. 0 when the table is full. Inside a change. */
+  /** The handle from `keep`, until the change that ends it is made. */
+  private kept = 0
+  /** A handle that keeps a file for the rest of a call, until `endKeeping`. Nobody hears of it. 0 when the table is full. Inside a change. */
   keep(ino: number): number {
-    return this.newHandle(ino, OpenFlag.PATH | OpenFlag.QUIET, this.owner)
+    this.kept = this.newHandle(ino, OpenFlag.PATH | OpenFlag.QUIET, this.owner)
+    return this.kept
+  }
+  /** Ends the last change of the call that has the handle from `keep`, which goes with it. */
+  endKeeping(): number {
+    this.releaseHandle(this.kept)
+    const result = this.end()
+    this.kept = 0
+    return result
+  }
+  /** After a call that broke down: closes its handle from `keep`, if it has left one. Outside of a change. */
+  closeKept(): void {
+    if (this.kept === 0) return
+    this.begin()
+    const h = this.at.handle + this.kept * H.WORDS
+    // The change that made it may have been taken back, and then somebody else can have its number by now.
+    if (this.w[h + H.INODE] !== 0 && this.w[h + H.OWNER] === this.owner) return void this.endKeeping()
+    this.abort(0)
+    this.kept = 0
   }
   /** One without a byte can still say that its contents are somewhere else. */
   hasContents(ino: number): boolean {
