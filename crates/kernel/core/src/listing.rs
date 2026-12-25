@@ -52,6 +52,7 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
     if file.flags().get().is_path_only() {
         return Err(Errno::EBADF.into());
     }
+    Behind::of(file.kind().get()).stored_or(Errno::ENOTDIR)?;
     if !file.kind().is(FileKind::Directory) {
         return Err(Errno::ENOTDIR.into());
     }

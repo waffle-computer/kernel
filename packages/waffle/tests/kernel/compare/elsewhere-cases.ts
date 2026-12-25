@@ -1,5 +1,5 @@
 /** Calls that lead into a directory whose files are not in the tables. Rust leaves each of them to whoever knows those files. */
-import { Whence } from "../../../kernel/abi/wire.ts"
+import { SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { Ctl, STAT_BYTES, Volumes } from "../core.ts"
 import { FOLDER, mountOutside, openInFolder, withKind } from "../core/outside.ts"
 import { type Cases, CREATE, CWD, open, stat } from "./case.ts"
@@ -86,6 +86,23 @@ const CALLS: Cases = {
   "list a directory that is elsewhere": {
     prepare: amongThem,
     call: (p) => p.call("fd_readdir", 0, ROOM, 0),
+  },
+  "work in an open directory that is elsewhere": {
+    prepare: amongThem,
+    call: (p) => p.call("fchdir", 0),
+  },
+  "ask for the working directory, which is elsewhere": {
+    prepare: amongThem,
+    call: (p) => p.call("getcwd", ROOM),
+  },
+  "save a file that is elsewhere": { prepare: amongThem, call: (p) => p.call("fd_sync", 0) },
+  "give a file that is elsewhere other times": {
+    prepare: amongThem,
+    call: (p) => p.call("fd_filestat_set_times", 0, 1, 1, SetTime.MTIME),
+  },
+  "give a file that is elsewhere another mode": {
+    prepare: amongThem,
+    call: (p) => p.call("fd_filestat_set_mode", 0, 0o600),
   },
   "watch a file that is elsewhere": {
     prepare: watching,
