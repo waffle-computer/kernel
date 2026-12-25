@@ -1,10 +1,10 @@
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
-import { fileLocksInRust, partSearchesInRust, pipeInRust } from "./suites.ts"
+import { epollInRust, fileLocksInRust, partSearchesInRust, pipeInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
-const suites = [pipeInRust, fileLocksInRust]
+const suites = [pipeInRust, epollInRust, fileLocksInRust]
 /**
  * The first three need the same lists there. In TypeScript a seed finds a block without a note, and that takes several times as
  * long. The last two faults are only planted here.
@@ -16,6 +16,7 @@ const ONLY_IN_ORDERS = {
   "block-taken-without-a-note": "every-end-of-a-write-in-rust",
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
+  "added-watch-counted-without-a-note": "every-end-of-one-epoll-change-in-rust",
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
@@ -25,6 +26,7 @@ const SHORT_LISTS = [
   "every-turn-of-the-last-reader-in-rust",
   "every-end-of-a-write-in-rust",
   "every-end-of-a-new-beginning-in-rust",
+  "every-end-of-one-epoll-change-in-rust",
 ] as const
 
 for (const suite of suites) {

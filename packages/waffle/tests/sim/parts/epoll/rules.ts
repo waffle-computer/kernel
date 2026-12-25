@@ -48,7 +48,9 @@ class Story {
   private isHalf = false
   private hasBegun = false
   private hasSlept = false
-  /** The program had the lock before the parent first heard of something. */
+  /** The program had the lock before the parent last had it. */
+  private wasFirst = false
+  /** The same when the parent first heard of something. It may only say so after it has given the lock back. */
   private isAhead = false
   constructor(private readonly rules: Rules) {
     this.parts = new PartRules(rules, PAGE)
@@ -56,12 +58,14 @@ class Story {
   add(note: Note): void {
     const { actor, kind, a, b, step } = note
     this.parts.add(note)
-    const hasLock = this.parts.lock.owners.holder === PROGRAM
+    const { holder } = this.parts.lock.owners
+    const hasLock = holder === PROGRAM
     if (kind === Happened.DIED && actor === PROGRAM) {
       this.isDead = true
       this.isHalf = hasLock
     }
     this.hasBegun ||= hasLock
+    if (holder === PARENT) this.wasFirst = this.hasBegun
     switch (kind) {
       case Called.SLEEPS:
         this.hasSlept ||= actor === PARENT
@@ -70,7 +74,7 @@ class Story {
         this.answer = a
         return this.answers(a === 0, `the change answered ${a} at step ${step}`)
       case N.TOLD:
-        if (this.first.length === 0) this.isAhead = this.hasBegun
+        if (this.first.length === 0) this.isAhead = this.wasFirst
         this.first.push(a)
         return this.answers(b === Ready.In, `watch ${a} told of the events ${b} at step ${step}`)
       case N.HEARD:

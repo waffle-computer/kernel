@@ -194,10 +194,11 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 
 ### Simulate threads with the core in Rust
 
-The suites of the lock, of pipes and of file locks are there once more, with the same plans and the same rules:
-`lock-lives-in-rust`, `lock-turns-in-rust`, `pipe-in-rust` and `file-locks-in-rust`. There the Workers make
-their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it
-does not have the lock itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
+The suites of the lock, of pipes, of `epoll` and of file locks are there once more, with the same plans and the
+same rules: `lock-lives-in-rust`, `lock-turns-in-rust`, `pipe-in-rust`, `epoll-in-rust` and
+`file-locks-in-rust`. There the Workers make their changes with the
+[core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it does not have the lock
+itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
 that take it again and again step aside after each change, and that is TypeScript, as is all that the page
 does there. The lists of orders are there too, with `-in-rust` behind their names. All of them need the
 compiler from `rust-toolchain.toml`, so they run by name only:
@@ -227,15 +228,15 @@ A run that finds nothing says less there than the words "the core passes" would:
   tells Workers to stop, clears away what they leave, and gives up the system. How the undo log keeps readers
   of files out isn't tested.
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
-- Of all that programs can ask for, the other two suites have only `read` and `write` at a pipe, file locks,
-  `close` and the end of a process. They also take blocks and give them back, and the page clears away one
-  program. The rest of the kernel has no suite on this core. `epoll` can't have one yet, because it is still
-  TypeScript.
-- Every call at a pipe may wait, and each program has one thread.
+- Of all that programs can ask for, the other suites have only `read` and `write` at a pipe, `epoll_ctl` and
+  `epoll_pwait` for one end of a pipe, file locks, `close` and the end of a process. They also take blocks and
+  give them back, and the page clears away one program. The rest of the kernel has no suite on this core.
+- An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
+- Only the read beside an epoll never waits. Every other call at a pipe may, and each program has one thread.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
-  does for a pipe and a file lock what that part does: it moves the bytes, waits, and makes a call again. It
-  has no signals and no time limits, moves all bytes from one place, and gives the range of a lock from the
-  start of the file. A fault in the real part would not show.
+  does for a pipe, an epoll and a file lock what that part does: it moves the bytes, waits, and makes a call
+  again. It has no signals and no time limits, moves all bytes from one place, and gives the range of a lock
+  from the start of the file. A fault in the real part would not show.
 - Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
   makes with the lock in hand, waiting for the lock, and writers that step aside.
 

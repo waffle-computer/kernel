@@ -1,5 +1,6 @@
 import { ordersOf, type Part, seedsOf } from "../long-run.ts"
 import {
+  epollInRust,
   fileLocksInRust,
   lockLivesInRust,
   lockSearchesInRust,
@@ -18,5 +19,6 @@ export const rustParts: readonly Part[] = [
   seedsOf(lockTurnsInRust, LOCK_SEEDS),
   seedsOf(lockLivesInRust, LOCK_SEEDS),
   seedsOf(pipeInRust, PART_SEEDS),
+  seedsOf(epollInRust, PART_SEEDS),
   seedsOf(fileLocksInRust, PART_SEEDS),
 )

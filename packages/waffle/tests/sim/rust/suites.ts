@@ -5,6 +5,8 @@ import { lockLives } from "../lock/lives/suite.ts"
 import type { Search } from "../lock/scripted.ts"
 import { turnSearchesOf } from "../lock/turns/orders.ts"
 import { lockTurns } from "../lock/turns/suite.ts"
+import { epollSearchesOf } from "../parts/epoll/orders.ts"
+import { epoll } from "../parts/epoll/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
 import { fileLocks } from "../parts/file-locks/suite.ts"
 import { BEGAN_ANEW } from "../parts/pipe/beginnings.ts"
@@ -33,12 +35,14 @@ export const pipeInRust: typeof pipe = {
   ...inRust(pipe, RustFaults.PIPE),
   sometimes: pipe.sometimes.concat(BEGAN_ANEW),
 }
+export const epollInRust = inRust(epoll, RustFaults.EPOLL)
 export const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 /** They need Rust's compiler, so they only run when somebody asks for them by name. */
 export const rustSuites: readonly AnySuite[] = [
   lockTurnsInRust,
   lockLivesInRust,
   pipeInRust,
+  epollInRust,
   fileLocksInRust,
 ]
 
@@ -54,6 +58,7 @@ export const lockSearchesInRust = named({
 export const partSearchesInRust = named({
   ...pipeSearchesOf(pipeInRust),
   ...beginningsOf(pipeInRust),
+  ...epollSearchesOf(epollInRust),
   ...fileLockSearchesOf(fileLocksInRust),
 })
 export const rustSearches: Readonly<Record<string, Search>> = {

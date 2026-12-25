@@ -1,6 +1,7 @@
 /** All lists of orders of the parts, and the faults that need them. */
 import type { Search } from "../lock/scripted.ts"
-import { epollSearches } from "./epoll/orders.ts"
+import { epollSearchesOf } from "./epoll/orders.ts"
+import { epoll } from "./epoll/suite.ts"
 import { fastSearches } from "./fast/orders.ts"
 import { fileLockSearches } from "./file-locks/orders.ts"
 import { maskSearches } from "./mask/orders.ts"
@@ -10,7 +11,7 @@ export const partSearches = {
   ...maskSearches,
   ...fastSearches,
   ...pipeSearches,
-  ...epollSearches,
+  ...epollSearchesOf(epoll),
   ...fileLockSearches,
 } satisfies Readonly<Record<string, Search>>
 type Name = keyof typeof partSearches

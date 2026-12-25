@@ -1,9 +1,9 @@
 /** Every change of an epoll, and a read of what its watches tell, with its program ended before each access that it makes, while the parent sleeps or has just heard. */
 import { Ctl } from "../../../kernel/core.ts"
+import type { ThreadSuite } from "../../engine.ts"
 import { everyEndOf } from "../every-end.ts"
 import { type EpollPlan, PARENT, PROGRAM, Trigger, WATCHES } from "./plan.ts"
 import { EpollMoment, KEPT } from "./rules.ts"
-import { epoll } from "./suite.ts"
 
 const WHICH = Array.from({ length: WATCHES }, (_, which) => which)
 const CHANGES: readonly Pick<EpollPlan, "how" | "which">[] = [
@@ -32,18 +32,18 @@ const wakes = (change: Ctl): EpollPlan =>
   plans.find(({ how, isHeard }) => how === change && isHeard)!
 
 /** The parent goes first, so it sleeps when there is no news. */
-export const epollSearches = {
-  "every-end-of-one-epoll-change": everyEndOf(epoll, {
+export const epollSearchesOf = (suite: ThreadSuite<EpollPlan>) => ({
+  "every-end-of-one-epoll-change": everyEndOf(suite, {
     plans: [wakes(Ctl.MOD), wakes(Ctl.ADD)],
     mortal: PROGRAM,
     first: PARENT,
     reaches: [EpollMoment.UNDONE, KEPT, EpollMoment.WOKEN],
   }),
-  "every-end-of-an-epoll-change": everyEndOf(epoll, {
+  "every-end-of-an-epoll-change": everyEndOf(suite, {
     plans: [plan!, ...plans],
     mortal: PROGRAM,
     first: PARENT,
     // Not every change is news.
     reaches: [EpollMoment.UNDONE, KEPT],
   }),
-}
+})

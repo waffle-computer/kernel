@@ -6,7 +6,14 @@ import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
-import { type Kernel, type LockKind, type LockMode, PIPE_BUF } from "../../kernel/core.ts"
+import {
+  type Ctl,
+  EPOLL_EVENT_BYTES,
+  type Kernel,
+  type LockKind,
+  type LockMode,
+  PIPE_BUF,
+} from "../../kernel/core.ts"
 import { untilWoken } from "../parts/tables.ts"
 
 /** What `bridge` calls for a program. The answer has two numbers in it, see `answerOf`. */
@@ -28,7 +35,19 @@ interface ProgramExports {
     length: bigint,
     how: number,
   ): bigint
+  /** One number, because it never waits. */
+  epoll_control(
+    caller: number,
+    epoll: number,
+    how: Ctl,
+    fd: number,
+    events: number,
+    data: bigint,
+  ): number
+  epoll_wait(caller: number, epoll: number, most: number, how: number): bigint
 }
+/** Behind the events, which take two words. */
+const NUMBER = 2
 /** Where in a file the bytes go. A pipe has no such places. */
 const AT_POSITION = -1
 /** `LockAsk` in `crates/kernel/abi`. */
@@ -131,5 +150,23 @@ export class ProgramInRust {
       calls.lock(caller, fd, kind, ask, mode, Whence.SET, from, bytes, now),
     )
     return this.over(answer)
+  }
+  /** Begins, changes or ends a watch of `fd`, which tells the program this number. */
+  control(epoll: number, how: Ctl, fd: number, events: number, number: number): number {
+    const { calls, caller } = this
+    for (;;) {
+      const answer = calls.epoll_control(caller, epoll, how, fd, events, BigInt(number))
+      if (answer !== Answer.BUSY) return answer
+      this.kernel.awaitLock()
+    }
+  }
+  /** Sleeps until a watch has news. `tell` hears of at most so many. */
+  wait(epoll: number, most: number, tell: (number: number, events: number) => void): number {
+    const { core, calls, caller } = this
+    const told = this.step(0, (now) => calls.epoll_wait(caller, epoll, most, now))
+    const words = new Uint32Array(core.stage.slice(0, Math.max(0, told) * EPOLL_EVENT_BYTES).buffer)
+    for (let at = 0; at < words.length; at += EPOLL_EVENT_BYTES / words.BYTES_PER_ELEMENT)
+      tell(words[at + NUMBER]!, words[at]!)
+    return this.over(told)
   }
 }
