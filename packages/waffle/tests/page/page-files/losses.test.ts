@@ -108,8 +108,7 @@ test.failing(
     expect(await Promise.all(calls.map(reasonOf))).toMatchObject(lost)
   },
 )
-// It only says that not all files were saved.
-test.failing("an end that could not save a volume names it", async () => {
+test("an end that could not save a volume names it", async () => {
   const { runtime, resolve } = startLater({ filesystem: SAVED })
   resolve(machineOf(() => Promise.resolve(false)))
   await runtime.filesystem.ready()
