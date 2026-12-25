@@ -2,6 +2,7 @@
 import { EXEC_CASES } from "../cases/exec-cases.ts"
 import { FILE_CASES } from "../cases/file-cases.ts"
 import { PROC_CASES } from "../cases/proc-cases.ts"
+import { STARTER_CASES } from "../cases/starter-cases.ts"
 import { VFORK_CASES } from "../cases/vfork-cases.ts"
 import { CASES } from "../cases/shell-cases.ts"
 import {
@@ -64,7 +65,8 @@ const PARTS: Readonly<Record<string, Part>> = {
       files: FILE_CASES,
       proc: PROC_CASES,
     },
-    needNewLibrary: { exec: EXEC_CASES, vfork: VFORK_CASES },
+    // In `starter`, `env` has a lane and goes on as a shell that has none, and the other way round.
+    needNewLibrary: { exec: EXEC_CASES, vfork: VFORK_CASES, starter: STARTER_CASES },
   },
   scripts: { lanes: ["jsguest"], groups: { scripts: LANE_CASES } },
   calls: { lanes: ["jsguest", "costs-lane"], groups: { calls: CALL_CASES } },
