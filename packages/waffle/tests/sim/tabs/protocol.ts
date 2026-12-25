@@ -53,4 +53,6 @@ export interface DiskSetup {
   workMs(): number
   /** Whether it is at work on a save. */
   saving(isSaving: boolean): void
+  /** It has told the page that it is there. */
+  spoken(): void
 }

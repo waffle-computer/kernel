@@ -159,8 +159,9 @@ export class Site {
     const device: DiskSetup = {
       workMs: () => this.one("work", WORK_MS),
       saving: (isSaving) => void (tab.isSaving = isSaving),
+      spoken: () => void (tab.hasDiskSpoken = true),
     }
-    tab.isSaving = tab.hasFile = tab.isFileOpen = false
+    tab.hasDiskSpoken = tab.isSaving = tab.hasFile = tab.isFileOpen = false
     tab.savedChanges = 0
     void this.run(worker.actor, "serve", (program) =>
       program.serve(far as unknown as MessagePort, device),
@@ -284,12 +285,10 @@ export class Site {
     tab.isClosed = true
     this.browser.killPage(tab.page)
   }
-  /** One that is ended before it has said a word is missed only after 20 s, so it has to have its first lock. */
+  /** One that is ended before it has said a word is missed only after 20 s, as `start-limit.ts` says. That isn't played here. */
   crashDisk(tab: Tab): void {
-    const worker = tab.page.workers.find(
-      ({ actor, locks, isEnding }) => !isEnding && locks.entries(actor.name) > 0,
-    )
-    if (!worker) return
+    const worker = tab.page.workers.find(({ actor, isEnding }) => !isEnding && actor.alive)
+    if (!worker || !tab.hasDiskSpoken) return
     tab.hasCrashed = true
     this.browser.killWorker(worker)
   }

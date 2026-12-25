@@ -99,6 +99,7 @@ async function work(setup: OwnDiskSetup, { post, going, ...device }: Around): Pr
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     await holdLife(life)
     post({ here: true })
+    device.spoken()
     const { file, giveBack: giveFirst } = await openOwn(name, patience, tellStage)
     let giveBack = giveFirst
     await going
