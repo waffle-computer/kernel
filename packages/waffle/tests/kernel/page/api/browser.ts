@@ -87,7 +87,7 @@ const pageCases = {
       await runtime.dispose()
     }
   },
-  describe: (): string => JSON.stringify(place?.counts()),
+  describe: (): string => JSON.stringify(place?.describe()),
 }
 export type PageCases = typeof pageCases
 Object.assign(globalThis, { pageCases })
