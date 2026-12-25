@@ -13,7 +13,7 @@ import type { Guest } from "../abi/wire.ts"
 import { rethrowStackExhaustion } from "../../proc/intrinsics/core.ts"
 import type { Kernel, Task } from "../core.ts"
 import { Connection } from "./connection.ts"
-import { type Asked, imageOf, type Questions } from "./questions.ts"
+import type { Asked, Questions } from "./questions.ts"
 
 const WORD_BYTES = 4
 const HANDLE_BYTES = 8
@@ -93,7 +93,7 @@ function find(caller: Caller, id: number): Connection | number {
   const { proc } = caller.seat
   const { kernel } = caller.calls
   const asleep = kernel.blockUntil(proc.slot)
-  const image = imageOf(kernel, proc)
+  const image = caller.page.imageOf(kernel, proc)
   const connections = caller.page.connectionsOf(image)
   let found = connections.get(id)
   if (found instanceof Connection) return found

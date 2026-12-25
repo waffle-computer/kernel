@@ -45,6 +45,10 @@ export class Questions {
     this.post = post
   }
 
+  /** What the caller runs now. */
+  imageOf(kernel: Kernel, { slot, pid }: Caller): Image {
+    return { pid, image: kernel.proc(kernel.proc(slot, P.Home), P.Executed) }
+  }
   /** The connections of a program that this Worker knows. Those of the one before it are forgotten. */
   connectionsOf({ pid, image }: Image): Connections {
     const found = this.known.get(pid)
@@ -66,7 +70,7 @@ export class Questions {
   open(kernel: Kernel, caller: Caller): Asked {
     const { slot } = caller
     const home = kernel.proc(slot, P.Home)
-    const image = imageOf(kernel, caller)
+    const image = this.imageOf(kernel, caller)
     const { worker } = kernel
     const app = appOf(kernel, home)
     return this.ask(kernel, { kind: Ask.Open, ...image, slot: home, app, worker }, slot)
@@ -75,7 +79,7 @@ export class Questions {
     return this.ask(kernel, { kind: Ask.Find, ...image, id, worker: kernel.worker })
   }
   close(kernel: Kernel, caller: Caller, id: number): void {
-    const gone = { ...imageOf(kernel, caller), id }
+    const gone = { ...this.imageOf(kernel, caller), id }
     this.forget(gone)
     this.tell({ kind: Tell.Close, ...gone, worker: kernel.worker })
   }
@@ -112,10 +116,5 @@ export class Questions {
     this.post({ graphics })
   }
 }
-/** What the caller runs now. */
-export const imageOf = (kernel: Kernel, { slot, pid }: Caller): Image => ({
-  pid,
-  image: kernel.proc(kernel.proc(slot, P.Home), P.Executed),
-})
 /** Those of this Worker. */
 export const page = new Questions()
