@@ -22,7 +22,7 @@ use ground::bytes::Bytes;
 use ground::edit::{Edit, edit, edit_hot};
 use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
-use ground::lock::{self, Outside};
+use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::processes::Process;
@@ -119,52 +119,47 @@ pub extern "C" fn write_nothing(
     how: u32,
 ) -> Reply {
     let (me, mut outside) = begin(caller);
-    let (step, spot) = (Step(how), Spot(place));
-    let is_terminal = opened(me, fd, step).is_ok_and(|file| file.row().kind().is(FileKind::Tty));
-    if is_terminal && spot.is_position() && !is_list {
-        // It may have no other side any more, or this program may not print now.
-        return terminals::write(caller, fd, 0, step);
-    }
-    ask_to_write(&mut outside, me, fd, spot, is_list, step).into()
-}
-#[inline(always)]
-fn ask_to_write(
-    outside: &mut Outside,
-    me: Caller,
-    fd: i32,
-    spot: Spot,
-    is_list: bool,
-    step: Step,
-) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    if !row.flags().get().may_write() {
-        return Err(Errno::EBADF.into());
+    let step = Step(how);
+    let row = match open_to_write(me, fd, Spot(place), step) {
+        Ok(row) => row,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    if is_list {
+        return Ok::<u32, Refusal>(0).into();
     }
     let kind = row.kind().get();
-    if !spot.is_position() {
-        Behind::of(kind).stored_or(Errno::ESPIPE)?;
-    }
-    if is_list {
-        return Ok(0);
-    }
     match Behind::of(kind) {
-        Behind::Store if kind == Some(FileKind::Device) => Ok(write_device(row, 0)?),
-        Behind::Store if kind == Some(FileKind::Computed) => {
-            // The name of a process is empty then.
-            lock::with(outside, me.worker, |locked| {
-                proc::write_name(locked, me, fd, 0, step)
-            })
+        // The name of a process is empty then.
+        Behind::Store if kind == Some(FileKind::Computed) => proc::write(caller, fd, 0, step),
+        Behind::Store if kind == Some(FileKind::Device) => write_device(row, 0).into(),
+        // It may have no other side any more, or this program may not print now.
+        Behind::Tty => terminals::write(caller, fd, 0, step),
+        Behind::Socket => sockets::write(&mut outside, caller, fd, 0, step)
+            .unpack()
+            .into(),
+        Behind::Store | Behind::Pipe(_) | Behind::Fifo | Behind::Master => {
+            Ok::<u32, Refusal>(0).into()
         }
-        Behind::Store | Behind::Pipe(_) | Behind::Fifo | Behind::Master => Ok(0),
-        Behind::Socket => sockets::write(outside, me.number(), fd, 0, step).unpack(),
         Behind::Event
         | Behind::Timer
         | Behind::Signals
         | Behind::Epoll
         | Behind::Watching
-        | Behind::Process => Err(Errno::EINVAL.into()),
-        Behind::Tty | Behind::Terminal | Behind::Elsewhere => Err(Refusal::NotHere.into()),
+        | Behind::Process => Err::<u32, Refusal>(Errno::EINVAL.into()).into(),
+        Behind::Terminal | Behind::Elsewhere => Err::<u32, Refusal>(Refusal::NotHere).into(),
     }
+}
+/// The open file, if a program may write there.
+#[inline(always)]
+fn open_to_write(me: Caller, fd: i32, spot: Spot, step: Step) -> Result<&'static File, Refusal> {
+    let row = opened(me, fd, step)?.row();
+    if !row.flags().get().may_write() {
+        return Err(Errno::EBADF.into());
+    }
+    if !spot.is_position() {
+        Behind::of(row.kind().get()).stored_or(Errno::ESPIPE)?;
+    }
+    Ok(row)
 }
 /// What `pwrite` hears of something that has no positions.
 #[inline(always)]

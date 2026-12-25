@@ -25,7 +25,7 @@ pub use names::{
     Lead, above, child, copy_exe, is_directory, is_link, kind, lead, may_open, may_search, may_use,
     opened_by,
 };
-pub use reads::{AT_POSITION, has_end, read, write, write_name};
+pub use reads::{AT_POSITION, has_end, read, write};
 pub use stats::stat;
 
 /// What a file of `/proc` is about a process, or about the machine.

@@ -222,13 +222,7 @@ pub fn write(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
     .into()
 }
 #[inline(always)]
-pub fn write_name(
-    locked: Locked,
-    me: Caller,
-    fd: i32,
-    bytes: u32,
-    step: Step,
-) -> Result<u32, Stop> {
+fn write_name(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
     let file = opened(me, fd, step)?;
     let (_, node) = node_in(file, |row| row.flags().get().may_write())?;
     let subject = Subject::of(node).ok_or(Refusal::NotHere)?;
