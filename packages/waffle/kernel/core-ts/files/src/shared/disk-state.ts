@@ -15,6 +15,10 @@ export function isDirty(w: Int32Array): boolean {
 export function isSaved(w: Int32Array): boolean {
   return Atomics.load(w, Head.SYNC_ERRNO) === 0 && Atomics.load(w, Head.COMMITTING) === 0 && !isDirty(w)
 }
+/** Something has happened after which the file may not be the site's any more, and the disk Worker hasn't looked yet. */
+export function isInDoubt(w: Int32Array): boolean {
+  return Atomics.load(w, Head.DOUBTS_SETTLED) !== Atomics.load(w, Head.FILE_DOUBTS)
+}
 
 /** Where a file is. The last four hold no files with names, and have no room. */
 export enum RoomKind { DISK = 0, MEMORY = 1, COMPUTED = 2, PIPES = 3, SOCKETS = 4, TERMINALS = 5, OTHER = 6 }

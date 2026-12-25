@@ -137,7 +137,7 @@ export function mountMemory({ world: { files, kernel } }: Program): number {
   return volume
 }
 /** The disk Worker copies all pages that have changed, so they are off the list and no write may touch them. */
-export function freezePages({ world: { files } }: Program): void {
+export function freezePages({ world: { files } }: Pick<Program, "world">): void {
   const { w, at } = files
   for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
     const row = at.pageTable + page * PageField.WORDS
@@ -152,7 +152,7 @@ export function freezePages({ world: { files } }: Program): void {
   w[Head.PAGE_AGAIN] = 0
 }
 /** As right after the disk Worker has saved everything. */
-export function allSaved(p: Program): void {
+export function allSaved(p: Pick<Program, "world">): void {
   freezePages(p)
   allWritten(p.world)
   p.world.files.w[Head.MARKED] = 1

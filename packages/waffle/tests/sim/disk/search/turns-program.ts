@@ -13,6 +13,7 @@ import { VolumeError } from "../../../../store/disk/damage.ts"
 import { type DiskFile, HandleLost } from "../../../../store/disk/disk-file.ts"
 import { TurnCheck, TurnWitness } from "./checks.ts"
 import { mounted, type Mounted } from "./mounted.ts"
+import { flushAhead } from "./recorded.ts"
 import { type Finding, findingOf, type Referee, Wrong } from "./referee.ts"
 import { SharedFile, TabFile } from "./turns-file.ts"
 import {
@@ -193,6 +194,7 @@ class Turns {
         return tab.disk.putDown()
       case TabAct.STEPS:
         for (let left = step.steps; left > 0 && tab.disk.step(); left--);
+        flushAhead(tab, step.steps)
         return
       case TabAct.WRITE:
         this.write(tab, step)

@@ -3,10 +3,10 @@ import { isRoot, Recorder, type Write } from "../../../store/recorder.ts"
 import { FixedCheck } from "./checks.ts"
 import { Gap } from "./left-out-input.ts"
 import {
+  endings,
   firstLoose,
   lastStep,
   look,
-  replayed,
   save,
   settled,
   storeOn,
@@ -40,13 +40,8 @@ function endsAnywhere(name: string, start: MemoryFile): void {
   const whole = new Recorder(start)
   const first = storeOn(whole)
   for (let i = 0; i < SAVES; i++) save(first, "/new", 30 + i)
-  const all = whole.steps.flatMap((writes, step) => writes.map((write) => ({ step, write })))
-  for (let count = 0; count <= all.length; count++) {
-    const steps = Array.from({ length: (all[count - 1]?.step ?? 0) + 1 }, (_, step) =>
-      all.slice(0, count).flatMap((one) => (one.step === step ? [one.write] : [])),
-    )
-    nextTab(replayed(whole, steps), old, `${name}, and the first tab ended after ${count} writes`)
-  }
+  for (const [count, file] of endings(whole).entries())
+    nextTab(file, old, `${name}, and the first tab ended after ${count} writes`)
 }
 function nextTab(file: Recorder, old: number, what: string): void {
   const from = lastStep(file)
@@ -65,7 +60,10 @@ function tornIn(
   const left = file.after((step) => step < firstLoose(end))
   left.write(bytes.subarray(0, HALF), { at })
   left.flush()
-  const when = `${what}, and half of a record came before flush ${end}`
+  stillOpens(left, old, `${what}, and half of a record came before flush ${end}`)
+}
+/** With `/old` as it was. */
+export function stillOpens(left: MemoryFile, old: number, when: string): void {
   let now: number
   try {
     now = look(storeOn(left), "/old")

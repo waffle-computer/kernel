@@ -49,6 +49,8 @@ export interface PageOptions {
   readonly respond?: (path: string) => Response | Promise<Response | undefined> | undefined
   /** The global that the page sets when it is ready. */
   readonly ready: string
+  /** Where the page is in its site, which `respond` then has to answer. */
+  readonly path?: string
   readonly firefoxUserPrefs?: BrowserSettings["firefoxUserPrefs"]
   /** Whose programs the page gets, when it is another than the kernel of the run. */
   readonly kernel?: Kernel
@@ -157,7 +159,8 @@ export class TestPage {
   }
   /** A fresh page. */
   async reload(): Promise<void> {
-    await navigateTestPage(this.page, this.url, { timeout: OPEN_MS })
+    const { href } = new URL(this.options.path ?? "", this.url)
+    await navigateTestPage(this.page, href, { timeout: OPEN_MS })
     await this.whenReady(this.page)
   }
   async whenReady(page: Page): Promise<void> {

@@ -30,8 +30,8 @@ import { PlayedLocks, PlayedWorker } from "./played.ts"
 const LIMIT_MS = 40
 /** So long nothing happens by itself. */
 const QUIET_MS = 20
-/** Longer than a system waits for a lock that nobody gives back. */
-const PATIENT_MS = 15_000
+/** Much longer than the ten seconds that a system waits for a lock that nobody gives back. */
+const PATIENT_MS = 60_000
 const STUCK = 99
 /** Of the files. One that has them all needs a disk Worker. */
 const PAGES = 512
@@ -390,6 +390,17 @@ test("a disk Worker that ends while it waits for the volume ends the start, as a
     message: "the disk Worker has ended",
   })
   expect(endedOf(disks)).toEqual([true])
+})
+test("a disk Worker that ends after it has mounted the volume ends the start, and nobody waits for its last save", async () => {
+  const word = wordOf(boot({ volume: "one", saveLimitMs: 4 * PATIENT_MS }))
+  const disk = await started(disks, 1)
+  const { setup, end } = lives(disk)
+  SharedStore.format(setup.memory, setup.at, false)
+  disk.says({ ready: 1, lostSince: undefined })
+  await started(workers, 1)
+  end()
+  expect(await word).toBe("the disk Worker has ended")
+  expect([endedOf(disks), endedOf(workers)]).toEqual([[true], [true]])
 })
 /** A volume that somebody else has mounted. `stick`: somebody takes the store's lock, and never gives it back. */
 function mounted(isStuck = false) {
