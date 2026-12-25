@@ -648,7 +648,9 @@ export function clearFreeHandles({ at, store }: Tables): void {
 export function clearOpenedNames({ at, store }: Tables): void {
   for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++) {
     const row = at.handle + handle * H.WORDS
-    if (!isDirectoryIn(store, at, store[row + H.INODE]!)) store[row + H.DIR_AT] = 0
+    const ino = store[row + H.INODE]!
+    // Of a file of `/proc` this word says how far somebody has read.
+    if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
   }
 }
 const isDirectoryIn = (store: Int32Array, at: Layout, ino: number): boolean =>
