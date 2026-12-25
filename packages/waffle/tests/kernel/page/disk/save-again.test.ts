@@ -2,9 +2,10 @@
 import { afterEach, expect, test } from "bun:test"
 import { Park } from "../../../../kernel/page/api/life/options.ts"
 import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
+import { tellSite } from "../../../../store/disk/disk-hold.ts"
 import { isAllKept, type StoreWords } from "../../../../store/disk/unsaved.ts"
 import { put } from "../../../store/one-value.ts"
-import { FileState, Head, layoutOf, PAGE, PAGE_OWNER, SharedStore } from "../../core.ts"
+import { FileState, Head, layoutOf, PAGE, PAGE_OWNER, SharedStore, SiteState } from "../../core.ts"
 import { QuietWorker, startMounted } from "./quiet-worker.ts"
 import {
   Device,
@@ -79,7 +80,11 @@ async function page(disk: Omit<RefusingDisk, "memory">, then: Then = {}): Promis
   expect([put(store, LAST, 2), put(store, GONE, 2)]).toEqual([PAGE, PAGE])
   const words: StoreWords = { w: store.w, at }
   let isFreed = false
-  const stuck = { isThere: async () => true, free: async () => void (isFreed = true) }
+  const stuck = {
+    isThere: async () => true,
+    isHeld: async () => false,
+    free: async () => void (isFreed = true),
+  }
   const own = await startMounted({ stuck }, quiet)
   const eyes = new Eyes()
   const parking = new Parking(eyes, Park.Auto)
@@ -123,6 +128,15 @@ test("a disk that refuses once and then hangs is given up too", async () => {
   const { close, told, isFreed } = await page({ writes: [Device.FULL], rest: Device.HANGS })
   expect(await close(SHORT_MS)).toBe(false)
   expect([told, isFreed()]).toEqual([[Told.REFUSED], true])
+})
+test("a site that is cleared while the end tries again ends it at once", async () => {
+  let w: Int32Array | undefined
+  const ending = await page(FULL, {
+    [Told.REFUSED]: () => w && tellSite(w, SiteState.CLEARED),
+  })
+  ;({ w } = ending.words)
+  expect(await ending.close(NEVER)).toBe(false)
+  expect([Atomics.load(w, Head.FILE_STATE), ending.isFreed()]).toEqual([FileState.CLEARED, true])
 })
 test("a store that has failed for good is not tried again", async () => {
   const { close, words, told, untilGiven } = await page({ writes: [], rest: Device.BROKEN })

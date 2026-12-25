@@ -279,8 +279,8 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 - What programs change meanwhile stays in the memory of the tab, and grows with each change until the disk
   takes a save.
 - `dispose()` goes on trying for `filesystem.shutdownTimeoutMs`, or until the page is hidden or left and gives
-  the volume to others. Then it reports that it could not save everything. What is left is gone, as it is when
-  the tab closes first.
+  the volume to others. It also stops as soon as it hears that the site's data was cleared. Then it reports
+  that it could not save everything. What is left is gone, as it is when the tab closes first.
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there

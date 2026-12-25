@@ -1,6 +1,7 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
 import type { LifeOfPage } from "../page/api/life/in-page.ts"
 import type { Over } from "../page/api/life/over.ts"
+import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
@@ -26,6 +27,7 @@ const RESTART = "STORAGE_RESTART_REQUIRED"
 type Answer = () => Response | Promise<Response>
 interface InPage {
   readonly life: LifeOfPage
+  readonly clearedEnd: ClearedEnd
   kept?: string
 }
 
@@ -89,6 +91,8 @@ const lateFileBesideOther = ([path, options]: readonly [
   Parameters<LifeOfPage["begin"]>[0],
 ]): ReturnType<LifeOfPage["lateFileBesideOther"]> =>
   (globalThis as unknown as InPage).life.lateFileBesideOther(path, options)
+const clearedEnd = (path: string): ReturnType<ClearedEnd> =>
+  (globalThis as unknown as InPage).clearedEnd(path)
 
 const unlike = (got: unknown, right: unknown): string | undefined =>
   JSON.stringify(got) === JSON.stringify(right)
@@ -316,6 +320,15 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
+/** The page that ends has to give its file back at once. Else Chromium before 161 deletes what others have saved since the clear. */
+async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
+  const seen = await tab.evaluate(clearedEnd, `/${CLEAR}`)
+  const { refused, wasEnding, stillEnding, said, started, ended, again, found } = seen
+  return unlike(
+    [refused, wasEnding, stillEnding, said, started, ended, again, found],
+    ["ENOSPC", true, false, "OWNER_LOST", undefined, undefined, undefined, "new\n"],
+  )
+}
 
 interface LifeCase {
   readonly name: string
@@ -359,6 +372,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
+    },
+    {
+      name: "a clear while the end of a runtime asks a full disk again",
+      work: clearWhileEnding,
     },
   )
 

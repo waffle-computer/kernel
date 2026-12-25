@@ -251,6 +251,11 @@ export class System {
    * system waits for that.
    */
   private readonly keeperEnd = new AbortController()
+  /**
+   * Ends the watch over the site's data. Later than `ended`: the last save can go on for a while, and the disk Worker has to close its
+   * file as soon as the site is cleared. Chromium before 161 deletes what other pages have saved since when it closes only later.
+   */
+  private readonly watchEnd = new AbortController()
 
   private constructor(
     readonly memory: SharedArrayBuffer,
@@ -373,7 +378,7 @@ export class System {
       this.diskGone = this.whenGone(this.own)
       this.diskLost = this.diskGone.then(() => this.tellDiskLost())
       if (!this.options.startDisk)
-        void watchSite(this.files.w, this.ended.signal).catch((error: unknown) =>
+        void watchSite(this.files.w, this.watchEnd.signal).catch((error: unknown) =>
           console.error("no sign when the site is cleared:", error),
         )
       tellStage?.(Stage.StorageReady)
@@ -911,6 +916,7 @@ export class System {
     try {
       return await this.saveLast()
     } finally {
+      this.watchEnd.abort()
       const isFree = this.own?.end()
       this.pageLock.release()
       void endMemory(this.options, this.lockNames)

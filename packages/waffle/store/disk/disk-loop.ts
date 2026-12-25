@@ -381,10 +381,6 @@ class DiskLoop {
     const { w } = this.job
     return isOnceSaved(w) && Atomics.load(w, Head.FAILED) === Flag.DOWN
   }
-  /** The disk has refused the last save, and can have another try. */
-  private get mayRetryLast(): boolean {
-    return this.hasTime && this.job.disk.isRefused
-  }
   /**
    * Save, close the file, and wait until somebody wants it back. Then go on, but only if it is as it was. The file goes also when
    * the disk did not take the last save: another tab may be the one in which somebody makes room.
@@ -394,9 +390,14 @@ class DiskLoop {
     hearLetGo(w)
     await this.commit(true)
     if (file.isLost) return
-    if (this.mayRetryLast) return this.restInReach(wake)
-    // What was changed during this save goes into another one, with the next turn. A page that is left lets go once more for that.
-    if (!isHeard(w) || (this.hasTime && hasUnsaved(this.job))) return
+    if (this.hasTime && (disk.isRefused || hasUnsaved(this.job))) {
+      // The disk may soon take what it has refused, and no save counts before the page knows what a sign of a clear meant.
+      if (disk.isRefused || this.hasToWait()) await this.restInReach(wake)
+      // What was only changed during this save goes into another one at once.
+      return
+    }
+    // A page that is left lets go once more for that.
+    if (!isHeard(w)) return
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has

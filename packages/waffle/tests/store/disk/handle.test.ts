@@ -23,9 +23,17 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost, SiteCleared } from "../../../store/disk/disk-file.ts"
-import { doubtFile, fileState, letGo, takeBack, tellSite } from "../../../store/disk/disk-hold.ts"
+import {
+  doubtFile,
+  fileState,
+  letGo,
+  letGoOnceSaved,
+  takeBack,
+  tellSite,
+} from "../../../store/disk/disk-hold.ts"
 import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
+import { isAllKept } from "../../../store/disk/unsaved.ts"
 import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -1531,6 +1539,31 @@ test.each(["before", "after"])(
       expect(locks).toEqual(["given", "taken"])
     })
     expect(how).toBe(FINISHED)
+  },
+)
+
+test.each([SiteState.KEPT, SiteState.CLEARED])(
+  "a last save counts only once the page knows what a sign of a clear meant, and until then this thread hears of it. Site: %i",
+  async (site) => {
+    const file = new EndingFile(new MemoryFile())
+    const program: Program = function* ({ store, w }) {
+      put(store, "/a", 1)
+      tellSite(w, SiteState.UNSURE)
+      letGoOnceSaved(w)
+      let isTold = false
+      // Only a pause lets this timer run, and in a browser the messages of a clear.
+      setTimeout(() => {
+        isTold = true
+        tellSite(w, site)
+      }, PAGE_LOOKS_MS)
+      while (fileState(w) === FileState.OPEN) yield
+      const isKept = site === SiteState.KEPT
+      expect([isTold, isAllKept({ w, at: layoutOf(SIZES) })]).toEqual([true, isKept])
+      expect(fileState(w)).toBe(isKept ? FileState.CLOSED : FileState.CLEARED)
+      expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+    }
+    const how = await run(file, program, undefined, { unsureMostMs: 20 * PAGE_LOOKS_MS })
+    expect(how).toContain(site === SiteState.KEPT ? FINISHED : "cleared")
   },
 )
 
