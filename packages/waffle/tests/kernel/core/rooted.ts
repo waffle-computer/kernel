@@ -381,6 +381,8 @@ const EXPECTED: ReadonlySet<string> = new Set(
     PageError.EACCES,
     PageError.EEXIST,
     PageError.EISDIR,
+    // Whoever removes a tree follows no link, not even on the way to it.
+    PageError.ELOOP,
     PageError.ENOENT,
     PageError.ENOTDIR,
     PageError.ENOTEMPTY,

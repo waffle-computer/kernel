@@ -230,7 +230,12 @@ test("what has the name of a new file by now is not taken back", async () => {
   expect(await filesystem.readText("/work/new")).toBe("the program's")
 })
 
-const ROOTS = { acts: ActsAs.Itself, from: ROOT_INO }
+/** Whom Rust acts for, and where it begins. */
+interface Asked {
+  readonly acts: ActsAs
+  readonly from: number
+}
+const ROOTS: Asked = { acts: ActsAs.Itself, from: ROOT_INO }
 test("the look at a path and the change that rests on it are one hold of the lock", async () => {
   const { filesystem, files } = await start()
   const loose = new Set<string>()
@@ -241,7 +246,7 @@ test("the look at a path and the change that rests on it are one hold of the loc
     around(files, name, (call, { given, isInRust }) => {
       const flags = Number(given[isInRust ? 1 : 2])
       const isRead = name === "open" && (flags & CHANGES) === 0
-      const { acts, from } = { ...ROOTS, ...(isInRust && (given.at(-1) as Partial<typeof ROOTS>)) }
+      const { acts, from } = { ...ROOTS, ...(isInRust && (given.at(-1) as Partial<Asked>)) }
       const directory = isInRust ? from : given[0]
       const isRoot = isInRust ? acts !== ActsAs.User : files.uid === 0
       if (!isRoot || directory !== ROOT_INO || isRead) return call()
