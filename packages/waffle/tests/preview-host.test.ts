@@ -39,7 +39,7 @@ function fixture(reply?: string) {
     peer = sink
     let closed = false
     return {
-      write(bytes) {
+      async write(bytes) {
         received += decoder.decode(bytes)
         if (reply !== undefined) void sink.data(encoder.encode(reply))
       },
@@ -195,7 +195,7 @@ test("duplex connections retain upgrade bytes and are revoked with their binding
   expect(host.closed).toBe(true)
   expect(f.stopped).toBe(1)
   expect(failures).toEqual(["Preview host relay closed"])
-  connection?.write(encoder.encode("late"))
+  void connection?.write(encoder.encode("late"))
   expect(f.received).toBe(upgrade)
   expect(() =>
     host.connect(host.authorization, socketRequest(), { data() {}, end() {}, error() {} }),
@@ -266,7 +266,7 @@ test("two virtual ports have distinct root origins and cannot reuse each other's
     connect(port, sink) {
       secondPort = port
       sink.end()
-      return { write() {}, close() {} }
+      return { async write() {}, close() {} }
     },
   })
   const one = await f.router.bindHost({ port: 3137 })
@@ -379,7 +379,7 @@ test("wire socket acceptance precedes synchronous bytes and end", async () => {
     connect(_port, sink) {
       void sink.data(encoder.encode("upgrade"))
       sink.end()
-      return { write() {}, close() {} }
+      return { async write() {}, close() {} }
     },
   })
   const host = await f.router.bindHost({ port: 3137 })
@@ -399,6 +399,47 @@ test("wire socket acceptance precedes synchronous bytes and end", async () => {
   } finally {
     host.close()
   }
+})
+
+test("each data input of a wire socket gets its pull when the server has taken it", async () => {
+  const f = fixture()
+  const receipts: ReturnType<typeof Promise.withResolvers<void>>[] = []
+  f.router.register(3137, {
+    request: f.server.request,
+    connect: () => ({
+      write() {
+        const receipt = Promise.withResolvers<void>()
+        receipts.push(receipt)
+        return receipt.promise
+      },
+      close() {},
+    }),
+  })
+  const host = await f.router.bindHost({ port: 3137 })
+  const messages: string[] = []
+  const exchange: PreviewHostExchange = {
+    onmessage: null,
+    close() {},
+    postMessage: (message) => void messages.push(message.type),
+  }
+  const data = () => exchange.onmessage!({ type: "data", chunk: encoder.encode("x") })
+  const completed = host.dispatch(
+    { type: "socket", authorization: host.authorization, ...socketRequest(origin + "/hmr") },
+    exchange,
+  )
+  data()
+  data()
+  await Bun.sleep(0)
+  expect(messages).toEqual(["accepted"])
+  // The first one is that of the head.
+  receipts[1]!.resolve()
+  await Bun.sleep(0)
+  expect(messages).toEqual(["accepted", "pull"])
+  host.close()
+  await completed
+  receipts[2]!.resolve()
+  await Bun.sleep(0)
+  expect(messages).toEqual(["accepted", "pull", "error"])
 })
 
 test("revocation after a pending body read resolves cannot strand an exchange awaiting credit", async () => {
@@ -741,7 +782,7 @@ test("replacing a server revokes its old binding before it can reach the new lis
     request: f.server.request,
     connect() {
       replacementConnections++
-      return { write() {}, close() {} }
+      return { async write() {}, close() {} }
     },
   }
   try {
@@ -816,7 +857,7 @@ function retirementFixture(failure: RetirementFailure) {
     request: f.server.request,
     connect() {
       return {
-        write() {
+        async write() {
           writes++
         },
         close() {
@@ -832,7 +873,7 @@ function retirementFixture(failure: RetirementFailure) {
     request: f.server.request,
     connect() {
       replacements++
-      return { write() {}, close() {} }
+      return { async write() {}, close() {} }
     },
   }
   const sink: ConnectionSink = {
@@ -884,8 +925,8 @@ for (const failure of [
     expect(f.closes).toBe(2)
     expect(f.notifications).toBe(2)
     const before = f.writes
-    first?.write(encoder.encode("late first"))
-    second?.write(encoder.encode("late second"))
+    void first?.write(encoder.encode("late first"))
+    void second?.write(encoder.encode("late second"))
     expect(f.writes).toBe(before)
     expect(() => host.close()).not.toThrow()
     if (failure === "reentrant-unregister") expect(retirementError).toBeUndefined()
@@ -916,8 +957,8 @@ for (const failure of ["transport-close", "sink-error"] satisfies RetirementFail
       expect(f.closes).toBe(2)
       expect(f.notifications).toBe(2)
       const before = f.writes
-      first?.write(encoder.encode("late first"))
-      second?.write(encoder.encode("late second"))
+      void first?.write(encoder.encode("late first"))
+      void second?.write(encoder.encode("late second"))
       expect(f.writes).toBe(before)
       expect(() => f.router.url(3137)).toThrow("No authenticated preview host")
       expect(f.router.serves(3137)).toBe(action === "rebind")
@@ -1267,7 +1308,7 @@ for (const mode of ["accepted", "mid-drain", "post-ready"] as const) {
           void sink.data(encoder.encode("second"))
         }
         return {
-          write() {},
+          async write() {},
           close() {
             closes++
             throw new Error("socket close failed")
