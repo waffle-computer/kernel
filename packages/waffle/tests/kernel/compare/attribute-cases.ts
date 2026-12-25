@@ -177,10 +177,11 @@ export const ATTRIBUTE_CASES: Cases = {
     },
     call: (p) => fstat(p, 0),
   },
-  "look at a pipe": {
+  "look at a pipe of somebody else": {
     prepare: (p) => {
-      pipe(p)
+      pipe(p.as(OWNER))
       p.write(1, 700)
+      p.as(STRANGER)
     },
     call: (p) => {
       const errno = fstat(p, 0)
