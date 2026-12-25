@@ -1,9 +1,26 @@
 /** Programs that talk to the page in a real browser. */
-import type { RuntimeLocalListener } from "../../../../../kernel/page/types/network.ts"
-import { ENV, type PageCase, type Place, textOf } from "../case.ts"
+import type {
+  RuntimeLocalListener,
+  RuntimeNetwork,
+} from "../../../../../kernel/page/types/network.ts"
+import { DASH, ENV, type PageCase, type Place, textOf } from "../case.ts"
 import { type Client, Service } from "./service.ts"
 
 const DIALS = "/usr/bin/dials"
+const ADDRESSES = "/usr/bin/addresses"
+const HOSTS = "/etc/hosts"
+const LOCALHOST = ["::1", "127.0.0.1"]
+/** Those that a program can reach here come first. */
+const IN_ORDER = [
+  "::1",
+  "127.0.0.1",
+  "0.0.0.0",
+  "::",
+  "::ffff:127.0.0.2",
+  "fe80::5",
+  "2001:db8::1",
+  "192.0.2.5",
+]
 const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
 const EXITED = { kind: "exited", code: 0, status: 0 }
@@ -56,6 +73,36 @@ async function download(client: Client): Promise<void> {
   await client.close()
 }
 
+/** The next time that a server comes or goes. */
+const change = (network: RuntimeNetwork): Promise<void> =>
+  new Promise((resolve) => {
+    const stop = network.subscribeListeners(() => {
+      stop()
+      resolve()
+    })
+  })
+/** What the server on this port sends back, and how that ended. */
+function answerTo(network: RuntimeNetwork, port: number, question: string): Promise<string> {
+  const { route } = network.getListenerSnapshot().find((one) => one.route.port === port)!
+  return new Promise((resolve) => {
+    let answer = ""
+    const line = network.resolveListener(route)!.connect(
+      {
+        data(bytes) {
+          answer += textOf(bytes)
+          if (answer !== question) return
+          line!.close()
+          resolve(answer)
+        },
+        end: () => resolve(`${answer}, and the end`),
+        error: resolve,
+      },
+      {},
+    )
+    void line!.write(encoder.encode(question))
+  })
+}
+
 export const networkCases: readonly PageCase[] = [
   {
     name: "a hundred connections at once carry more than they hold, and nothing of them is left",
@@ -105,6 +152,47 @@ export const networkCases: readonly PageCase[] = [
         return [textOf(stdout.bytes), exit]
       }
       return [await ask(), await ask()]
+    },
+  },
+  {
+    name: "a page sees the server of a command come, talks to it, and sees it go",
+    right: { isOfCommand: true, isItsChild: true, answer: "question", left: 0, last: "over" },
+    async got({ runtime }) {
+      const network = await runtime.network()
+      const come = change(network)
+      const command = runtime.run(DASH, ["-c", "echo $$; serves 3000; echo over"], { env: ENV })
+      await come
+      const { owner } = network.getListenerSnapshot()[0]!
+      const gone = change(network)
+      const answer = await answerTo(network, 3000, "question")
+      await gone
+      const left = network.getListenerSnapshot().length
+      const [shell, last] = textOf((await command).stdout.bytes).split("\n")
+      const { job, pid } = owner as { readonly job?: number; readonly pid?: number }
+      return { isOfCommand: job === Number(shell), isItsChild: pid !== job, answer, left, last }
+    },
+  },
+  {
+    name: "a name has the same addresses in the same order for a program and for the page",
+    right: [LOCALHOST, LOCALHOST, IN_ORDER, IN_ORDER],
+    async got({ runtime }) {
+      const { filesystem } = runtime
+      const network = await runtime.network()
+      const both = async (name: string): Promise<string[][]> => {
+        const { stdout } = await runtime.run(ADDRESSES, [name], { env: ENV })
+        const found = await network.lookup(name)
+        return [textOf(stdout.bytes).trim().split("\n"), found.map(({ address }) => address)]
+      }
+      // With the file that every system has.
+      const own = await filesystem.readText(HOSTS)
+      const local = await both("localhost")
+      const lines = IN_ORDER.toReversed().map((address) => `${address} all.test\n`)
+      await filesystem.writeFile(HOSTS, lines.join(""))
+      try {
+        return local.concat(await both("all.test"))
+      } finally {
+        await filesystem.writeFile(HOSTS, own ?? "")
+      }
     },
   },
 ]
