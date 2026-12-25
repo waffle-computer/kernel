@@ -7,10 +7,14 @@ import { turnSearchesOf } from "../lock/turns/orders.ts"
 import { lockTurns } from "../lock/turns/suite.ts"
 import { epollSearchesOf } from "../parts/epoll/orders.ts"
 import { epoll } from "../parts/epoll/suite.ts"
+import { fastSearchesOf } from "../parts/fast/orders.ts"
+import { fastCalls } from "../parts/fast/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
 import { fileLocks } from "../parts/file-locks/suite.ts"
 import { keptFileSearchesOf } from "../parts/kept-files/orders.ts"
 import { keptFiles } from "../parts/kept-files/suite.ts"
+import { maskSearchesOf } from "../parts/mask/orders.ts"
+import { mask } from "../parts/mask/suite.ts"
 import { BEGAN_ANEW } from "../parts/pipe/beginnings.ts"
 import { pipeSearchesOf, pipeSearchesOfRust } from "../parts/pipe/orders.ts"
 import { pipe } from "../parts/pipe/suite.ts"
@@ -33,6 +37,8 @@ const inRust = <Plan>(
 export const lockLivesInRust = inRust(lockLives, RustFaults.LIVES)
 /** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
 export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
+export const maskInRust = inRust(mask, RustFaults.MASK)
+export const fastCallsInRust = inRust(fastCalls, RustFaults.FAST)
 export const pipeInRust: typeof pipe = {
   ...inRust(pipe, RustFaults.PIPE),
   sometimes: pipe.sometimes.concat(BEGAN_ANEW),
@@ -44,6 +50,8 @@ export const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 export const rustSuites: readonly AnySuite[] = [
   lockTurnsInRust,
   lockLivesInRust,
+  maskInRust,
+  fastCallsInRust,
   pipeInRust,
   epollInRust,
   fileLocksInRust,
@@ -60,6 +68,8 @@ export const lockSearchesInRust = named({
   ...livesSearchesOf(lockLivesInRust),
 })
 export const partSearchesInRust = named({
+  ...maskSearchesOf(maskInRust),
+  ...fastSearchesOf(fastCallsInRust),
   ...pipeSearchesOf(pipeInRust),
   ...pipeSearchesOfRust(pipeInRust),
   ...epollSearchesOf(epollInRust),

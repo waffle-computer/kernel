@@ -45,7 +45,7 @@ class Story {
   private readonly copies = new Map<number, number>()
   constructor(
     private readonly rules: Rules,
-    page: number,
+    private readonly page: number,
     private readonly file: number,
   ) {
     this.parts = new PartRules(rules, page)
@@ -58,13 +58,16 @@ class Story {
     if (kind === N.GIVEN_UP) this.isGivenUp = true
     if (kind === N.BURIED) this.parts.buried(VICTIM)
     if (kind === N.BURIED && a > 0) this.rules.sometimes(UNDONE)
-    if (kind === Saw.AT_ONCE && a === ByItself.COPY) this.rules.sometimes(BY_ITSELF.COPY)
-    if (kind === Saw.AT_ONCE && a === ByItself.CLOSE) this.rules.sometimes(BY_ITSELF.CLOSE)
+    if (kind === Saw.AT_ONCE && note.actor !== this.page) this.notesAtOnce(a)
     if (kind === Saw.NAMES) this.copies.set(a, b)
     if (kind === N.COPIED || kind === N.CLOSED) this.answers(note)
     if (kind === N.STOPPED) this.stops(note)
     if (kind === N.ASKS && this.isOver(note.actor)) this.askedInVain.add(note.actor)
     if (kind === N.TIDIED) this.tidiesUp(note)
+  }
+  private notesAtOnce(changes: number): void {
+    if (changes === ByItself.COPY) this.rules.sometimes(BY_ITSELF.COPY)
+    if (changes === ByItself.CLOSE) this.rules.sometimes(BY_ITSELF.CLOSE)
   }
   private isOver(actor: number): boolean {
     return this.told.has(actor)
