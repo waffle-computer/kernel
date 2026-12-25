@@ -155,6 +155,9 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     do await tab!.sh(script)
     while (!(await kernel.whenTaken(stopIfUnsaved)))
   },
+  async numbers() {
+    return tab!.system!.diskNumbers()
+  },
 }
 /** How long the last tab stayed for its last commit, for the next one to read. */
 const LEFT = "left"
