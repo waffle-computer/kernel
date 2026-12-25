@@ -8,6 +8,8 @@ export class FakeStorage implements SiteStorage {
   /** Handles of an earlier run have ended. */
   run = 0
   site = 0
+  /** Clears after which the site's root is still the same one, as in Firefox. */
+  private clears = 0
   /** Lookups that fail before one works again. */
   failing = 0
   /** Handles that are open. While Firefox clears the site's data it answers nothing until there is none. */
@@ -37,13 +39,18 @@ export class FakeStorage implements SiteStorage {
     }
     return new FakeDirectory(this, this.site)
   }
+  /** All files are gone and all handles have ended, and nothing else shows it. */
+  clearAsFirefox(): void {
+    this.clears++
+    this.files.clear()
+  }
   handle(name: string): DiskFile {
-    const { run } = this
+    const { run, clears } = this
     const file = this.files.get(name)!
     this.opened++
     let isOpen = true
     const alive = (): MemoryFile => {
-      if (this.run !== run || !isOpen)
+      if (this.run !== run || this.clears !== clears || !isOpen)
         throw new DOMException("the handle has ended", "InvalidStateError")
       return file
     }
