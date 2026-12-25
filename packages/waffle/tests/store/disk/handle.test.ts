@@ -1576,6 +1576,24 @@ test("while the browser owes an answer about the site's data, the disk Worker do
   expect(told).toEqual([0])
 })
 
+/** So often the disk Worker finds that its browser still owes an answer, which never comes. */
+class SilentFile extends EndingFile {
+  readonly answer = new Promise<void>(() => {})
+  turns = 3
+  override get looking(): Promise<void> | undefined {
+    return this.turns-- > 0 ? this.answer : undefined
+  }
+}
+test("a browser that owes its answer for good costs the disk Worker no memory with each sleep", async () => {
+  const file = new SilentFile(new MemoryFile())
+  // An open promise remembers everybody who waits for it.
+  const waits = spyOn(file.answer, "then")
+  const how = await run(file, function* () {
+    while (file.turns >= 0) yield
+  })
+  expect([how, waits.mock.calls.length]).toEqual([FINISHED, 0])
+})
+
 test("a doubt while the file is given up that the sign can't settle keeps the disk Worker awake for as long as a clear can take", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* ({ w }) {

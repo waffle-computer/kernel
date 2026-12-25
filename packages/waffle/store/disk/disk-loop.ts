@@ -47,7 +47,10 @@ export type DiskSleep = (wake: number, limitMs: number) => void
 /** What the loop needs of a volume's file beyond its bytes. */
 export interface OpenFile extends DiskFile {
   readonly isLost: boolean
-  /** The browser has not answered yet how to tell a clear of the site's data. Settled once it has, or never will, and gone then. */
+  /**
+   * There while the browser may still have something to say about a clear of the site's data: until it has first told how to know one, or
+   * never will, and for a while after a question about the file that it didn't answer. Then it is settled, and gone.
+   */
   readonly looking?: Promise<void> | undefined
   /** Whether the site's data is still there. May be asked at any time, also while the file is closed. */
   isSiteKept(): Promise<boolean>
@@ -210,10 +213,12 @@ class DiskLoop {
   }
   /** Sleeps. As long as the browser owes an answer, it does so in a way that lets this Worker hear it. */
   private async restInReach(wake: number, limitMs: number): Promise<void> {
-    const answer = this.asking ?? this.job.file.looking
-    if (!answer) return this.rest(wake, limitMs)
+    const { asking } = this
+    if (!asking && !this.job.file.looking) return this.rest(wake, limitMs)
     this.tellUnsaved()
-    await Promise.race([answer, this.wokenOrLate(wake, limitMs)])
+    const woken = this.wokenOrLate(wake, limitMs)
+    // `looking` isn't waited for. Where databases always fail it stays open while programs save, and would remember each such wait.
+    await (asking ? Promise.race([asking, woken]) : woken)
   }
 
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
