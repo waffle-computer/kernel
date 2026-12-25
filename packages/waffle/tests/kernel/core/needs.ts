@@ -26,6 +26,8 @@ import {
   PROC_BASE,
   Signal,
   type Sizes,
+  type ProgramFacts,
+  ProgramFiles,
   Unfinished,
 } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -323,6 +325,17 @@ const forChild =
       calls.caller = undefined
     }
   }
+/** Makes a call of the host for the first process until it doesn't have to wait any more. */
+function untilDone<T>(f: Findings, { task, world: { kernel } }: Hand, call: () => T): T {
+  const wakes = (): number => kernel.proc(task.slot, P.Wake)
+  for (;;) {
+    const answer = call()
+    if (answer !== BLOCK) return answer
+    f.equal("the wake word that the caller has to see", kernel.parkedAt, wakes())
+    parking.park!()
+    f.isTrue("nobody has woken the caller", kernel.parkedAt !== wakes())
+  }
+}
 /** With a core in Rust, the files of a child are not for TypeScript. */
 function inRustAlone({ world: { calls } }: Hand): void {
   if (chosen === Core.TYPESCRIPT) return
@@ -750,6 +763,50 @@ const cases: Cases = {
       thrownBy(() => host.wait(0, 0, 0, 0)),
       `Error: wait_into ${why}`,
     )
+  },
+  "a start waits for the names on the way to its program, and for all that is in it"(f) {
+    const cold = new Cold(f)
+    const { h, near } = cold
+    const { task, world } = h
+    const programs = new ProgramFiles(world.calls)
+    const by = new Unfinished(task.slot)
+    const path = "/home/u/pub/program"
+    const content = Uint8Array.from({ length: 40 * PAGE_BYTES - 5 }, (_, i) => i % 251)
+    world.files.putNow(path, content, 0o755)
+    let handle = 0
+    const finds = (look: () => ProgramFacts | number) => (): number => {
+      const facts = untilDone(f, h, look)
+      if (typeof facts === "number") return facts
+      handle = facts.handle
+      return facts.size
+    }
+    cold.cold(
+      "find it",
+      finds(() => programs.find(task, path, by)),
+      content.length,
+    )
+    cold.cold(
+      "open it",
+      finds(() => programs.open(task, path, by)),
+      content.length,
+    )
+    const into = new Uint8Array(content.length + 1)
+    const reads = (): number => {
+      into.fill(0)
+      let at = 0
+      for (let n = 1; n > 0; at += n) {
+        n = untilDone(f, h, () => programs.read(task.slot, handle, into.subarray(at), at, by))
+        if (n < 0) return n
+      }
+      return at
+    }
+    cold.cold("read it", reads, content.length)
+    f.equal("what it reads", into.join(), `${content.join()},0`)
+    f.isTrue(`the disk brings few pages at once: ${cold.parks}`, cold.parks <= 4)
+    near.forget()
+    cold.gives("one that the disk can't bring", reads, -Errno.IO, () => cold.answer(-Errno.IO))
+    programs.close(task.slot, handle)
+    f.isWhole(h)
   },
   "a parent waits for what the disk has to bring before its child has its files and its directory"(
     f,

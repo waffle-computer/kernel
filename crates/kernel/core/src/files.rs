@@ -25,7 +25,7 @@ use ground::tables::area::{Led, Side};
 use ground::tables::files::{Descriptor, File, FileFlags};
 use ground::tables::global;
 use ground::tables::processes::Process;
-use ground::tables::store::{Handle, Inode, head};
+use ground::tables::store::{Handle, HandleOwner, Inode, head};
 use ground::undo::{Marked, Notes};
 
 /// What a program asks for.
@@ -248,12 +248,12 @@ impl Opening {
         });
         let marked = notes.mark();
         taking.take(marked);
-        let new = handle.fresh();
-        marked.fill(new.field(Handle::flags), wanted.for_store(question.follow));
-        marked.fill(new.field(Handle::owner), Some(to));
-        marked.fill(new.field(Handle::flock), 0);
-        marked.fill(new.field(Handle::dir_at), 0);
-        marked.fill(new.field(Handle::position), 0.0);
+        fill_handle(
+            marked,
+            handle.fresh(),
+            wanted.for_store(question.follow),
+            HandleOwner::File(to),
+        );
         marked.put(opened, Some(inode));
         marked.put(opens, opens.get() + 1);
 
@@ -291,6 +291,15 @@ impl Opening {
         hold(*edit, me, to);
         Ok(Opened::TooLong(fd))
     }
+}
+/// What a new handle says, but for its file.
+#[inline(always)]
+pub fn fill_handle(marked: Marked, new: Fresh<HandleId>, flags: i32, owner: HandleOwner) {
+    marked.fill(new.field(Handle::flags), flags);
+    marked.fill(new.field(Handle::owner), owner);
+    marked.fill(new.field(Handle::flock), 0);
+    marked.fill(new.field(Handle::dir_at), 0);
+    marked.fill(new.field(Handle::position), 0.0);
 }
 /// Whether the file at `row` can be opened as asked. `NotHere` when TypeScript has to do it.
 #[inline(always)]

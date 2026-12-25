@@ -187,12 +187,39 @@ row! {
     Handle at handle, handle::WORDS, aligned 8 {
         inode: Word<OrZero<InodeId>> = INODE;
         flags: Word<i32> = FLAGS;
-        owner: Word<OrZero<FileId>> = OWNER;
+        owner: Word<HandleOwner> = OWNER;
         /// Whether it has a lock on the file.
         flock: Word<i32> = FLOCK;
         dir_at: Word<i32> = DIR_AT;
         next: Word<OrZero<HandleId>> = NEXT;
         position: Word<f64> = POSITION;
+    }
+}
+/// Whose a handle is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HandleOwner {
+    File(FileId),
+    /// A Worker has it for itself, so whoever buries that closes it.
+    Worker(Owner),
+}
+impl Stored for HandleOwner {
+    type Bits = i32;
+    type Read = Option<HandleOwner>;
+    type Written = HandleOwner;
+    /// Workers have the numbers that no row has.
+    #[inline(always)]
+    fn read(bits: i32) -> Option<HandleOwner> {
+        match (bits as u32).checked_sub(FileId::MOST + 1) {
+            Some(number) => Some(HandleOwner::Worker(Owner::at(number))),
+            None => FileId::from_word(bits).map(HandleOwner::File),
+        }
+    }
+    #[inline(always)]
+    fn bits(owner: HandleOwner) -> i32 {
+        match owner {
+            HandleOwner::File(file) => file.word(),
+            HandleOwner::Worker(worker) => FileId::MOST as i32 + worker.word(),
+        }
     }
 }
 impl HandleId {

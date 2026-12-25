@@ -23,6 +23,8 @@ pub enum Need {
     Names(InodeId),
     /// This page of a file.
     Page(InodeId, u32),
+    /// So many pages from this one on.
+    Pages(InodeId, u32, u32),
     /// So many free pages, or with 0 whatever rows it can get.
     Room(u32),
     /// The disk is full, so it has to be tried again.
@@ -37,6 +39,7 @@ impl Need {
         let (of, first, count) = match self {
             Need::Names(directory) => (Some(directory), store::LOAD_NAMES, 0),
             Need::Page(inode, page) => (Some(inode), page as i32, 1),
+            Need::Pages(inode, first, count) => (Some(inode), first as i32, count),
             Need::Room(pages) => (None, store::LOAD_ROOM, pages),
             Need::Save => (None, SAVE, 0),
         };

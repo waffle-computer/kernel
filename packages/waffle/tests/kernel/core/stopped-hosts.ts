@@ -16,6 +16,8 @@ import {
   MaskChange,
   NONE,
   P,
+  type ProgramFacts,
+  ProgramFiles,
   ProcState,
   ringAlarm,
   setAlarm,
@@ -83,6 +85,31 @@ const OPENS: Readonly<Record<string, Stop>> = {
   },
   "the directory of a child": {
     call: (h) => act(h, { kind: FileActionKind.CHDIR, path: "/open" }),
+  },
+}
+const PROGRAM = "/open/program"
+const programFiles = (h: Hand): ProgramFiles => new ProgramFiles(h.world.calls)
+const putProgram = (h: Hand): void => h.world.files.putNow(PROGRAM, new Uint8Array(100), 0o755)
+const openProgram = (h: Hand): ProgramFacts | number =>
+  programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot))
+/** The handle by which the Worker has it open. */
+let opened = 0
+function hasOpen(h: Hand): void {
+  putProgram(h)
+  const facts = openProgram(h)
+  if (typeof facts === "number") throw new Error(`no program: ${facts}`)
+  opened = facts.handle
+}
+/** What a start does with the file of its program. */
+const SEARCHES: Readonly<Record<string, Stop>> = {
+  "open the file of a program": { prepare: putProgram, call: openProgram },
+  "keep the open file of a program": {
+    prepare: hasOpen,
+    call: (h) => programFiles(h).keep(h.task.slot, opened),
+  },
+  "close the open file of a program": {
+    prepare: hasOpen,
+    call: (h) => programFiles(h).close(h.task.slot, opened),
   },
 }
 const MASKS: Readonly<Record<string, Stop>> = {
@@ -270,4 +297,5 @@ export const HOST_STOPS: Readonly<Record<string, Stop>> = {
   ...MASKS,
   ...ALARMS,
   ...PAGES,
+  ...SEARCHES,
 }

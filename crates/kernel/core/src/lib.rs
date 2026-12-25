@@ -43,6 +43,7 @@ mod path;
 mod pipes;
 mod positions;
 mod processes;
+mod programs;
 mod reads;
 mod rights;
 mod rooted;

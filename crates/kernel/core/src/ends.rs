@@ -213,7 +213,7 @@ fn drop_stored(me: Locked, file: FileId) {
 }
 /// The store forgets an open file that was on more than a handle.
 #[inline(always)]
-fn release_handle(me: Locked, handle: Option<HandleId>) {
+pub fn release_handle(me: Locked, handle: Option<HandleId>) {
     let Some(handle) = handle else {
         ground::trap();
     };

@@ -10,13 +10,14 @@
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::loads::ask_for;
+use crate::needs::Need;
 use crate::pages::{Halt, page_index, page_offset, place_of};
 use crate::pipes;
 use crate::timers;
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
-use ground::ids::{FileId, InodeId, PageId};
+use ground::ids::{FileId, HandleId, InodeId, PageId};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place, head};
@@ -113,6 +114,29 @@ fn read_at_place(
     }
     Err(Refusal::NotHere.into())
 }
+/// The same for a file that this Worker has open without a descriptor, so nobody else closes it. For pages that are only on disk
+/// this says [`Refusal::Needs`].
+#[inline(always)]
+pub fn read_behind(
+    me: Caller,
+    handle: HandleId,
+    position: f64,
+    bytes: u32,
+) -> Result<u32, Refusal> {
+    let reader = Reader::behind(handle)?;
+    for _ in 0..TRIES {
+        match reader.look_at(me, position, bytes) {
+            Ok(count) => return Ok(count),
+            Err(Halt::Refused(refusal)) => return Err(refusal),
+            Err(Halt::Torn) => {}
+            Err(Halt::Cold(page)) => {
+                let count = pages_from(page, position, bytes);
+                return Err(Need::Pages(reader.inode, page, count).note(me.area()));
+            }
+        }
+    }
+    Err(Refusal::NotHere)
+}
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]
 fn read_device(me: Caller, number: i32, bytes: u32) -> Result<u32, Refusal> {
@@ -176,7 +200,11 @@ pub struct Reader {
 impl Reader {
     #[inline(always)]
     pub fn of(file: FileId) -> Result<Reader, Refusal> {
-        let handle = file.row().handle().get().ok_or(Refusal::NotHere)?.row();
+        Reader::behind(file.row().handle().get().ok_or(Refusal::NotHere)?)
+    }
+    #[inline(always)]
+    fn behind(handle: HandleId) -> Result<Reader, Refusal> {
+        let handle = handle.row();
         let inode = handle.inode().get().ok_or(Refusal::NotHere)?;
         Ok(Reader {
             inode,

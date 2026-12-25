@@ -1,13 +1,13 @@
 //! What one Worker has to itself in the shared memory: paths and bytes on their way in, results and bytes on their way out, and
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
-use crate::abi::layout::{ActsAs, Errno, area, asked, kept, kernel};
+use crate::abi::layout::{ActsAs, Errno, area, asked, kept, kernel, program};
 use crate::abi::stored::Stored;
 use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{InodeId, Owner, PageId};
+use crate::ids::{HandleId, InodeId, Owner, PageId};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrZero, Own};
@@ -52,6 +52,8 @@ row! {
         asked: [Asked; area::ASKED_ROOM as usize] = ASKED;
         /// Whether the last `open` has made the file. The page wants to know.
         has_made: Own<bool> = HAS_MADE;
+        /// What a start has asked about the file of a program.
+        program: Program = STAGE;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.
@@ -158,6 +160,38 @@ row! {
         changed: Own<i64> = CHANGED;
         /// The directory that the last name of a rooted path is in.
         led: Own<OrZero<InodeId>> = LED;
+    }
+}
+
+row! {
+    /// What a start learns about the file of a program.
+    Program at program, program::WORDS, aligned 8 {
+        /// When its contents changed last.
+        contents: Own<i64> = CONTENTS;
+        size: Own<f64> = LENGTH;
+        volume: Own<i32> = VOLUME;
+        file: Own<i32> = INO;
+        inode: Own<OrZero<InodeId>> = ROW;
+        /// Nothing before the call has opened it.
+        handle: Own<OrZero<HandleId>> = HANDLE;
+        /// Whether its contents are in the system image or with the page.
+        is_elsewhere: Own<bool> = IS_ELSEWHERE;
+    }
+}
+impl Program {
+    /// What stands for the contents while they are elsewhere.
+    #[inline(always)]
+    pub fn source(&self) -> &Bytes {
+        piece(self, program::SOURCE, program::WORDS - program::SOURCE)
+    }
+}
+impl From<Result<&'static Program, Refusal>> for Loaded {
+    #[inline(always)]
+    fn from(result: Result<&'static Program, Refusal>) -> Loaded {
+        match result {
+            Ok(program) => Loaded(core::ptr::from_ref(program) as i32),
+            Err(refusal) => Loaded(Answer::from(refusal).number()),
+        }
     }
 }
 

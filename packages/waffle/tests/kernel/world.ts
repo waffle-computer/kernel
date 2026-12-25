@@ -39,6 +39,7 @@ import {
   MOST_PROCS,
   OpenFlag,
   P,
+  ProgramFiles,
   PIPE_BASE,
   PROC_BASE,
   ProcState,
@@ -284,7 +285,7 @@ export function newTask(calls: CombinedCalls, { uid, gid }: User): Task {
 export function keepProgram({ calls, files }: World, slot: number): number {
   calls.actFor(slot)
   const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
-  const errno = calls.keepProgram(slot, opened)
+  const errno = new ProgramFiles(calls).keep(slot, opened)
   files.close(opened)
   return errno
 }

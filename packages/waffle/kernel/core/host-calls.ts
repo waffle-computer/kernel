@@ -6,7 +6,7 @@ import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
-import { AREA } from "./area.ts"
+import { AREA, PROGRAM } from "./area.ts"
 import { answerOf, valueOf } from "./reply.ts"
 import {
   Answer,
@@ -19,6 +19,7 @@ import {
   Step,
   TakenOver,
 } from "./shared-numbers.ts"
+import { keyOf, type ProgramFacts } from "../core-ts/combined/program-files.ts"
 import type { Unfinished } from "../core-ts/combined/unfinished.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
@@ -92,6 +93,12 @@ export interface KernelExports {
   chdir_staged(caller: number, bytes: number): number
   fchdir(caller: number, fd: number): number
   settle_in(caller: number): number
+  find_program(caller: number, bytes: number): number
+  open_program(caller: number, bytes: number): number
+  opened_program(caller: number, handle: number): number
+  read_program(caller: number, handle: number, position: number, bytes: number): number
+  keep_program(caller: number, handle: number): number
+  forget_program(caller: number, handle: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
   runs(caller: number, pathBytes: number, argumentBytes: number): number
   release_memory(caller: number): number
@@ -343,6 +350,65 @@ export abstract class HostCalls {
   /** The page's process works in the root directory, and its programs find that at the first descriptor after the usual three. */
   settleIn(slot: number): number {
     return this.ask("settle_in", this.caller(slot))
+  }
+  /** See `ProgramFiles`. All of these answer `undefined` when TypeScript has to do it. */
+  findProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number | undefined {
+    const caller = this.caller(slot)
+    return this.factsAt(
+      this.withDisk(by, () => this.locked("find_program", caller, this.stagePath(path))),
+    )
+  }
+  openProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number | undefined {
+    const caller = this.caller(slot)
+    return this.factsAt(
+      this.withDisk(by, () => this.locked("open_program", caller, this.stagePath(path))),
+    )
+  }
+  openedProgram(slot: number, handle: number): ProgramFacts | number | undefined {
+    return this.factsAt(this.call("opened_program", this.caller(slot), handle))
+  }
+  /** `address` is where the module has put them, or a negative answer. */
+  private factsAt(address: number | undefined): ProgramFacts | number | undefined {
+    if (address === undefined || address < 0) return address
+    const { words } = this
+    const at = address / WORD_BYTES
+    const [size] = new Float64Array(words.buffer, address + PROGRAM.LENGTH * WORD_BYTES, 1)
+    const isElsewhere = words[at + PROGRAM.IS_ELSEWHERE] !== 0
+    return {
+      key: keyOf(
+        words[at + PROGRAM.VOLUME]!,
+        words[at + PROGRAM.INO]!,
+        words,
+        at + PROGRAM.CONTENTS,
+      ),
+      row: words[at + PROGRAM.ROW]!,
+      size: size!,
+      source: isElsewhere ? words.slice(at + PROGRAM.SOURCE, at + PROGRAM.WORDS) : undefined,
+      handle: words[at + PROGRAM.HANDLE]!,
+    }
+  }
+  readProgram(
+    slot: number,
+    handle: number,
+    into: Uint8Array,
+    at: number,
+    by: Unfinished,
+  ): number | undefined {
+    const caller = this.caller(slot)
+    const count = this.withDisk(by, () =>
+      this.locked("read_program", caller, handle, at, into.length),
+    )
+    if (count === undefined || count < 0) return count
+    into.set(this.stage.subarray(0, count))
+    // The next ones are another question.
+    by.asked = 0
+    return count
+  }
+  keepProgram(slot: number, handle: number): number | undefined {
+    return this.call("keep_program", this.caller(slot), handle)
+  }
+  forgetProgram(slot: number, handle: number): number | undefined {
+    return this.call("forget_program", this.caller(slot), handle)
   }
   fchdir(slot: number, fd: number): number | undefined {
     return this.call("fchdir", this.caller(slot), fd)

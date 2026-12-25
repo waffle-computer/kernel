@@ -10,7 +10,7 @@
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
 import { RebootCommand } from "../core/control/boot-types.ts"
-import { AREA, ASKED, KEPT } from "../kernel/core/area.ts"
+import { AREA, ASKED, KEPT, PROGRAM } from "../kernel/core/area.ts"
 import {
   ActsAs,
   Answer,
@@ -323,6 +323,7 @@ const core: readonly Numbers[] = [
   unsigned("area", AREA),
   fields("kept", KEPT),
   fields("asked", ASKED),
+  fields("program", PROGRAM),
 ]
 
 export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)

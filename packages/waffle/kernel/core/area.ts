@@ -103,6 +103,21 @@ export const ASKED = {
   WORDS: 14,
 } as const
 const ASKED_BYTES = ASKED.WORDS * 4
+/** What a start learns about the file of a program, from the start of the stage on, in words. */
+export const PROGRAM = {
+  /** When its contents changed last, and how many bytes they have, eight bytes each. */
+  CONTENTS: 0,
+  LENGTH: 2,
+  VOLUME: 4,
+  INO: 5,
+  /** Its row, and the handle when the call has opened it. */
+  ROW: 6,
+  HANDLE: 7,
+  /** Whether its contents are in the system image or with the page, and what stands for them then. */
+  IS_ELSEWHERE: 8,
+  SOURCE: 10,
+  WORDS: 18,
+} as const
 /** One for each path that a call can have. An open file has the first one. */
 const ASKED_ROOM = 2
 const ASKED_AT = Math.ceil((ACTS_AS + 4) / 8) * 8
