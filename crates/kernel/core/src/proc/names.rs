@@ -5,13 +5,13 @@ use crate::commands::{copy_path, steady};
 use abi::layout::{Errno, FileType, ProcEntry, may, open_flag};
 use ground::Cut;
 use ground::bytes::Bytes;
-use ground::ids::{Fd, FileId, InodeId, Node, ProcId, Slot};
+use ground::ids::{Fd, FileId, HandleId, InodeId, Node, ProcId, Slot};
 use ground::lock::Quiet;
 use ground::packed::Packed;
 use ground::tables::area::Area;
 use ground::tables::files::Descriptor;
 use ground::tables::processes::{Pid, Uid};
-use ground::tables::store::Mode;
+use ground::tables::store::{Mode, OpenedBy};
 
 /// The file with this name in a directory, if the process still has it.
 #[inline(never)]
@@ -258,6 +258,32 @@ pub fn may_look(uid: Uid, home: Slot) -> bool {
 /// The file of the store or of `/proc` behind an open file.
 #[inline(always)]
 pub fn node_of(file: FileId) -> Option<Node> {
+    handle_of(file)?.row().node().get()
+}
+/// By which name the file was opened that a link of `/proc` leads to.
+#[inline(never)]
+pub fn opened_by(quiet: Quiet, link: ProcId) -> OpenedBy {
+    let open = Subject::of(link).and_then(|subject| match subject.about {
+        About::Open(fd) => open_as(subject.home(quiet)?, fd),
+        About::Entry(_) => None,
+    });
+    open.map_or(OpenedBy::UNKNOWN, name_of)
+}
+/// By which name an open file was opened. A directory has only one.
+#[inline(always)]
+pub fn name_of(file: FileId) -> OpenedBy {
+    let Some(handle) = handle_of(file).map(HandleId::row) else {
+        return OpenedBy::UNKNOWN;
+    };
+    match handle.node().get() {
+        Some(Node::Stored(inode)) if !inode.row().mode().get().is(FileType::Dir) => {
+            handle.opened_by().get()
+        }
+        _ => OpenedBy::UNKNOWN,
+    }
+}
+#[inline(always)]
+fn handle_of(file: FileId) -> Option<HandleId> {
     let row = file.row();
     let handle = match Behind::of(row.kind().get()) {
         Behind::Store => row.handle(),
@@ -276,7 +302,7 @@ pub fn node_of(file: FileId) -> Option<Node> {
         | Behind::Process
         | Behind::Elsewhere => return None,
     };
-    handle.get()?.row().node().get()
+    handle.get()
 }
 /// Puts the path of the program that a process runs at the start of `to`. How long it is, or 0 when that runs none.
 #[inline(always)]

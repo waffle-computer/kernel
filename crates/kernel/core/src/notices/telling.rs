@@ -92,11 +92,12 @@ fn tell_of_handle(me: Locked, change: i32, inode: InodeId, handle: HandleId) {
     if is_directory(inode) {
         return tell_watchers(me, change, inode, By::Unknown, 0);
     }
-    let hint = handle.row().dir_at();
-    let known = EntryId::from_word(hint.get()).filter(|&entry| is_name_of(entry, inode));
+    let hint = handle.row().opened_by();
+    let opened = hint.get();
+    let known = opened.name().filter(|&entry| is_name_of(entry, inode));
     let entry = known.or_else(|| {
         let found = any_name(inode);
-        me.set(hint, found.map_or(0, EntryId::word));
+        me.set(hint, opened.or_by(found));
         found
     });
     let by = entry
