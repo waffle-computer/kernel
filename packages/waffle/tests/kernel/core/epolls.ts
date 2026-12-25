@@ -4,7 +4,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import { Clock } from "../../../kernel/abi/wire.ts"
+import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { FD_CLOEXEC } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
@@ -19,12 +19,14 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Disposition, Errno, F, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
+import { open, Rights } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { inet, unix } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
@@ -271,6 +273,53 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a wait for room", program.wait(epoll, LONG_MS), 0)
     f.equal("it has room", program.told, "2 out")
     f.equal("a page is needed", waits(), 2)
+    isGood(f, h)
+  },
+  "a FIFO that is open for both ends"(f) {
+    const [h, program] = programOf()
+    makeFifo(h.world)
+    const epoll = program.epoll()!
+    const fifo = open(h, FIFO, Rights.BOTH)
+    program.watch(epoll, fifo, Ready.In | Ready.Out | EDGE)
+    tells(f, program, epoll, "room", "1 out")
+    tells(f, program, epoll, "no change", "")
+    writes(f, program, fifo)
+    tells(f, program, epoll, "something to read", "1 in+out")
+    writes(f, program, fifo, PIPE_BYTES - 100)
+    tells(f, program, epoll, "more, and no room", "1 in")
+    reads(f, program, fifo, 4096)
+    tells(f, program, epoll, "room again", "1 in+out")
+    program.close(fifo)
+    tells(f, program, epoll, "after its end", "")
+    isGood(f, h)
+  },
+  "the ends of a FIFO"(f) {
+    const [h, program] = programOf()
+    makeFifo(h.world)
+    const epoll = program.epoll()!
+    const opens = (rights: Rights): number => open(h, FIFO, rights, FdFlag.NONBLOCK)
+    const reader = opens(Rights.READ)
+    program.watch(epoll, reader)
+    tells(f, program, epoll, "before there was a writer", "")
+    let writer = 0
+    const waits = onWaits(program, () => {
+      writer = opens(Rights.WRITE)
+      writes(f, new EventProgram(h), writer)
+    })
+    f.equal("a wait for its writer", program.wait(epoll, LONG_MS), 0)
+    f.equal("it has written", program.told, "1 in")
+    f.equal("how often it has waited", waits(), 1)
+    reads(f, program, reader)
+    const ends = onWaits(program, () => new EventProgram(h).close(writer))
+    f.equal("a wait for its end", program.wait(epoll, LONG_MS), 0)
+    f.equal("nobody writes any more", program.told, "1 hup")
+    f.equal("how often it has waited for that", ends(), 1)
+    writer = opens(Rights.WRITE)
+    tells(f, program, epoll, "with another writer", "")
+    program.watch(epoll, writer, Ready.Out)
+    tells(f, program, epoll, "it has room", "2 out")
+    program.close(reader)
+    tells(f, program, epoll, "nobody reads any more", "2 out+err")
     isGood(f, h)
   },
   "a socket that connects takes its watches with it"(f) {

@@ -3,19 +3,20 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/polls.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock } from "../../../kernel/abi/wire.ts"
+import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { Disposition, Errno, P, Signal } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { type Asked, atMoment, forEnd, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
-import { socketPair } from "./programs.ts"
+import { open, Rights, socketPair } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { Timing } from "./timers.ts"
 import { chooseCore } from "./version.ts"
@@ -102,6 +103,55 @@ const cases: Readonly<Record<string, Case>> = {
     program.close(0)
     asks(f, program, "its writer", "1 out+err, 2 err, 3 err", toWrite(1), toRead(1), forErrors(1))
     isInRust(f, h, "poll_oneoff")
+  },
+  "a FIFO, from each end"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    makeFifo(h.world)
+    const opens = (rights: Rights): number => open(h, FIFO, rights, FdFlag.NONBLOCK)
+    f.equal("its reader", opens(Rights.READ), 0)
+    f.equal("before there was a writer: a poll", program.poll(toRead(0), toWrite(0)), undefined)
+    f.equal("its writer", opens(Rights.WRITE), 1)
+    const both = [toRead(0), toWrite(1), toWrite(0), toRead(1)]
+    asks(f, program, "an empty one", "2 out", ...both)
+    writes(f, program, 1)
+    asks(f, program, "one with something in it", "1 in, 2 out", ...both)
+    writes(f, program, 1, PIPE_BYTES - LITTLE)
+    asks(f, program, "a full one", "1 in", ...both)
+    program.close(1)
+    asks(f, program, "without a writer", "1 in+hup, 2 hup", toRead(0), forErrors(0))
+    reads(f, program, 0)
+    asks(f, program, "with nothing in it", "1 hup", toRead(0))
+    f.equal("another writer", opens(Rights.WRITE), 1)
+    f.equal("nobody has hung up now: a poll", program.poll(toRead(0)), undefined)
+    program.close(0)
+    asks(f, program, "without a reader", "1 out+err, 2 err", toWrite(1), forErrors(1))
+    f.equal("another reader", opens(Rights.READ), 0)
+    asks(f, program, "one that somebody reads again", "2 out", ...both)
+    f.isWhole(h)
+    isInRust(f, h, "poll_oneoff", "fd_close")
+  },
+  "a FIFO that is open for both ends"(f) {
+    const h = new Hand(false)
+    const [program, other] = [new Program(h), new Program(h)]
+    makeFifo(h.world)
+    f.equal("its descriptor", open(h, FIFO, Rights.BOTH), 0)
+    const both = [toRead(0), toWrite(0)]
+    asks(f, program, "an empty one", "2 out", ...both)
+    const comes = onWaits(program, () => writes(f, other, 0))
+    asks(f, program, "a wait for something to read", "1 in", toRead(0))
+    f.equal("waits for something to read", comes(), 1)
+    asks(f, program, "one with something in it", "1 in, 2 out", ...both)
+    writes(f, program, 0, PIPE_BYTES - LITTLE)
+    asks(f, program, "a full one", "1 in", ...both)
+    const goes = onWaits(program, () => reads(f, other, 0, 4096))
+    asks(f, program, "a wait for room", "1 out", toWrite(0))
+    f.equal("waits for room", goes(), 1)
+    f.equal("a reader more", open(h, FIFO, Rights.READ), 1)
+    program.close(1)
+    asks(f, program, "it reads what it writes, so nothing is over", "1 in, 2 out", ...both)
+    f.isWhole(h)
+    isInRust(f, h, "poll_oneoff", "fd_close")
   },
   "files, and what is not open"(f) {
     const h = new Hand(false)

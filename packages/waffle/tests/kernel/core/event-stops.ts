@@ -1,6 +1,6 @@
 /** The calls of `eventfd`, `timerfd`, `signalfd` and `epoll` for `stopped.ts`, which ends the Worker at each of their steps. */
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import { Clock, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Clock, FdFlag, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { BLOCK_BYTES } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
@@ -11,11 +11,12 @@ import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Timer, TIMER_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { F, P, Signal } from "../core.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
-import { locksAll, net, netWith, socketPair } from "./programs.ts"
+import { locksAll, net, netWith, open, Rights, socketPair } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { inet, RESULT } from "./socket-steps.ts"
 
@@ -219,6 +220,34 @@ export const eventStops: Readonly<Record<string, Stop>> = {
       for (const fd of [SECOND, THIRD, FOURTH])
         works(program.watch(FIFTH, fd, Ready.Out | Ready.In))
     },
+    several: true,
+  },
+  "watch a FIFO that is open for both ends": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      works(open(h, FIFO, Rights.BOTH), programOf(h).epoll())
+      move(programOf(h), "write", FIRST, 100)
+    },
+    call: (h) => works(programOf(h).watch(SECOND, FIRST, Ready.In | Ready.Out)),
+  },
+  "close the last reader of a FIFO, whose writer is watched": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      for (const rights of [Rights.READ, Rights.WRITE])
+        works(open(h, FIFO, rights, FdFlag.NONBLOCK))
+      // An error is told to whoever asks for nothing too.
+      works(programOf(h).epoll(), programOf(h).watch(THIRD, SECOND, 0))
+    },
+    call: (h) => works(programOf(h).close(FIRST)),
+    several: true,
+  },
+  "close a FIFO that is watched from both ends": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      works(open(h, FIFO, Rights.BOTH), programOf(h).epoll())
+      works(programOf(h).watch(SECOND, FIRST, Ready.In | Ready.Out))
+    },
+    call: (h) => works(programOf(h).close(FIRST)),
     several: true,
   },
   "watch a timer that is due in another way": {

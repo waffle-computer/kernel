@@ -13,7 +13,7 @@ import {
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { Open, SetTime } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, SetTime } from "../../../kernel/abi/wire.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import {
@@ -31,6 +31,7 @@ import {
 import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
 import { Errno, P } from "../core.ts"
 import { LONG } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
@@ -43,9 +44,11 @@ import {
   fillAt,
   link,
   mkdir,
+  open,
   readAt,
   rename,
   resize,
+  Rights,
   rmdir,
   setTimes,
   setTimesOpen,
@@ -252,6 +255,22 @@ const cases: Readonly<Record<string, Case>> = {
     told("a directory", h.open("/open/d"), "1:40000020 d, 2:40000020", "1:40000010 d, 2:40000010")
     told("only a name", h.open("/open/a", { flags: Open.PATH }), nothing, nothing)
     told("elsewhere", h.open("/home/u/file"), nothing, nothing)
+    isGood(f, h, "path_open_mode", "fd_close")
+  },
+  "a FIFO that opens and closes"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    program.observe(fd, "/open", ALL_CHANGES)
+    makeFifo(h.world)
+    tells(f, program, fd, "a new one", "1:100 fifo")
+    const reader = open(h, FIFO, Rights.READ, FdFlag.NONBLOCK)
+    tells(f, program, fd, "its reader", "1:20 fifo")
+    const writer = open(h, FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+    tells(f, program, fd, "its writer", "1:20 fifo")
+    program.close(writer)
+    tells(f, program, fd, "without its writer", "1:8 fifo")
+    program.close(reader)
+    tells(f, program, fd, "without its reader", "1:10 fifo")
     isGood(f, h, "path_open_mode", "fd_close")
   },
   "the last who has a file"(f) {
