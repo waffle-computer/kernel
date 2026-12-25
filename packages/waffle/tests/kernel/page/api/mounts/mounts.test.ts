@@ -119,6 +119,15 @@ test("a start fails when it can't have what the list asks for", async () => {
   await runtime.dispose()
 })
 
+test("a page has no folders of a computer", async () => {
+  const { runtime } = await start()
+  const { mounts } = runtime
+  const before = mounts.list()
+  const mounted = mounts.mount({ at: "/work", type: "host", hostPath: "/", readOnly: true })
+  expect(await errnoOf(mounted)).toBe(Errno.ENOTSUP)
+  await expect(mounted).rejects.toThrow("A page cannot mount a directory of the computer")
+  expect(mounts.list()).toEqual(before)
+})
 test("a mount hides what is there, until it is gone with all that is in it", async () => {
   const { runtime, filesystem, files } = await start()
   const { mounts } = runtime

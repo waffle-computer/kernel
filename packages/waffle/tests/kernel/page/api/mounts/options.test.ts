@@ -1,6 +1,10 @@
 /** Wrong mounts are refused before anything starts, and what is right is copied then. */
 import { expect, test } from "bun:test"
-import { mountOrder, readMounts } from "../../../../../kernel/page/api/mounts/options.ts"
+import {
+  type FolderOrder,
+  mountOrder,
+  readMounts,
+} from "../../../../../kernel/page/api/mounts/options.ts"
 import { NotBuiltYet } from "../../../../../kernel/page/api/not-built.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { MountSpec } from "../../../../../kernel/page/types/mounts.ts"
@@ -70,11 +74,37 @@ test.each([
   [{ at: "/a", type: "procfs" }, Errno.ENOTSUP],
   [{ at: "/proc", type: "devfs" }, Errno.ENOTSUP],
   [{ at: "/usr/share/zoneinfo", type: "zoneinfofs" }, Errno.ENOTSUP],
-  [{ at: "/a", type: "host", hostPath: "/" }, Errno.ENOTSUP],
+  [{ at: "/", type: "host", hostPath: "/b" }, Errno.EBUSY],
+  [{ at: "/a", type: "host" }, Errno.EINVAL],
+  [{ at: "/a", type: "host", hostPath: "b" }, Errno.EINVAL],
+  [{ at: "/a", type: "host", hostPath: "/b\0c" }, Errno.EINVAL],
+  [{ at: "/a", type: "host", hostPath: "/b", readOnly: "no" }, Errno.EINVAL],
+  [{ at: "/a", type: "host", hostPath: "/b", owner: { uid: 1 } }, Errno.EINVAL],
+  [{ at: "/a", type: "host", hostPath: "/b", owner: { uid: 1, gid: -1 } }, Errno.EINVAL],
+  [{ at: "/a", type: "host", hostPath: "/b", owner: { uid: 2 ** 32 - 1, gid: 1 } }, Errno.EINVAL],
   [{ at: "/a", type: "ramfs" }, Errno.EINVAL],
 ] as const)("%p is refused", (spec, errno) => {
   const given = spec instanceof Uint8Array ? { at: spec, type: "tmpfs" } : spec
   expect(thrownBy(() => mountOrder(given as MountSpec))).toMatchObject({ errno })
+})
+test("a folder of the computer belongs to the usual user, and what is said of it is copied", () => {
+  const spec = { at: "/a", type: "host", hostPath: "/b" } as const
+  const usual: FolderOrder = {
+    type: "host",
+    place: "/a",
+    isMade: false,
+    hostPath: "/b",
+    readOnly: false,
+    noexec: false,
+    crossMounts: false,
+    owner: { uid: 1000, gid: 1000 },
+  }
+  expect(mountOrder(spec)).toEqual(usual)
+  const owner = { uid: 1, gid: 2 }
+  const order = mountOrder({ ...spec, readOnly: true, noexec: true, crossMounts: true, owner })
+  owner.uid = 0
+  const said = { readOnly: true, noexec: true, crossMounts: true, owner: { uid: 1, gid: 2 } }
+  expect(order).toEqual({ ...usual, ...said })
 })
 test("what a mount can't do yet says so", () => {
   const later: readonly (() => unknown)[] = [

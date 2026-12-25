@@ -23,12 +23,16 @@ import {
 } from "../../../core.ts"
 import { DEVICE_PAGES, devices } from "../../../late/system-image.ts"
 import {
+  type FolderOrder,
+  type MemoryOrder,
   MountKind,
   type MountOrder,
   SYSTEM_PLACES,
   type SystemKind,
+  type SystemOrder,
 } from "../../api/mounts/options.ts"
 import { NotBuiltYet } from "../../api/not-built.ts"
+import type { HostFolders } from "../../api/page.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { MountInfo, MountType } from "../../types/mounts.ts"
 import { fromStore } from "../files/paths.ts"
@@ -40,6 +44,7 @@ import { End, Links, Walk } from "../rooted/walk.ts"
 interface Mounted {
   readonly id: string
   readonly type: MountType
+  readonly readOnly?: boolean
   readonly volume: number
   /** The row of its root. */
   readonly root: number
@@ -61,6 +66,7 @@ export class Mounts {
     private readonly steps: Steps,
     /** What the files of one file system in memory may take at the most. */
     private readonly budgetBytes = Infinity,
+    private readonly folders?: HostFolders,
   ) {
     const { files } = steps
     this.files = files
@@ -118,9 +124,9 @@ export class Mounts {
     return entry
   }
   private infoOf(mounted: Mounted): MountInfo {
-    const { id, type, volume } = mounted
+    const { id, type, volume, readOnly = false } = mounted
     const at = Uint8Array.from(this.placeOf(mounted), (char) => char.charCodeAt(0))
-    return { id, at, type, readOnly: false, volume: String(volume) }
+    return { id, at, type, readOnly, volume: String(volume) }
   }
   private placeOf(mounted: Mounted): string {
     try {
@@ -146,6 +152,7 @@ export class Mounts {
   private async add(order: MountOrder): Promise<Mounted> {
     const { files, steps, tree } = this
     const { type } = order
+    if (order.type === MountKind.Host) return this.addFolder(order)
     if (order.isMade) await tree.makeDirs(fromStore(order.place))
     const { place, volume } = await this.mountAt(order.place, this.optionsOf(order))
     const root = files.w[mountRow(volume) + MountField.ROOT]!
@@ -160,7 +167,22 @@ export class Mounts {
     }
     return this.enter(mounted)
   }
-  private optionsOf(order: MountOrder): MountOptions {
+  private async addFolder(order: FolderOrder): Promise<Mounted> {
+    const { files, folders, tree } = this
+    if (!folders)
+      throw new VfsErrnoError(Errno.ENOTSUP, "A page cannot mount a directory of the computer")
+    folders.open(order)
+    try {
+      if (order.isMade) await tree.makeDirs(fromStore(order.place))
+      const { place, volume } = await this.mountAt(order.place, { outside: true })
+      const root = files.w[mountRow(volume) + MountField.ROOT]!
+      return this.enter({ type: order.type, readOnly: order.readOnly, volume, root, place })
+    } catch (error) {
+      await folders.close()
+      throw error
+    }
+  }
+  private optionsOf(order: MemoryOrder | SystemOrder): MountOptions {
     if (order.type !== MountKind.Memory)
       return order.type === MountKind.Processes ? { computed: true } : { pages: DEVICE_PAGES }
     const { mode, maxBytes = Infinity } = order
@@ -217,6 +239,7 @@ export class Mounts {
       throw new NotBuiltYet("mounts.unmount with detach, of a mount in use,")
     if (isThere) must(errno, path)
     this.all.splice(this.all.indexOf(mounted), 1)
+    if (mounted.type === MountKind.Host) await this.folders!.close()
     await this.freeEnded()
   }
   /**

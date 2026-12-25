@@ -5,7 +5,7 @@
 export { ENXIO } from "./core-ts/abi/wire.ts"
 export { movesAtPlace } from "./core-ts/combined/at-place.ts"
 export { auditFiles } from "./core-ts/combined/audit.ts"
-export { CombinedCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
+export { CombinedCalls, type FileCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
 export { SIGNATURES, fiveCalls } from "./core-ts/combined/core/five.ts"
 export { Device, FileSystem } from "./core-ts/combined/devices.ts"
 export { Files } from "./core-ts/combined/files.ts"
@@ -34,6 +34,7 @@ export { Over, endEverybody, forceStop, programsLeft } from "./core-ts/combined/
 export {
   type BellOf,
   Condemned,
+  type FileType as KernelFileType,
   type JobRequest,
   Kernel,
   MaskChange,
@@ -50,6 +51,9 @@ export {
   FD_CLOEXEC,
   FD_PREOPEN,
   FILE_ACCESS,
+  FILE_BASE,
+  FILE_FLAGS,
+  FILE_PATH_ONLY,
   FileKind,
   G,
   HOME,
@@ -135,6 +139,7 @@ export {
   SharedLock,
   type UnderLock,
 } from "./core-ts/files/src/shared/lock.ts"
+export { FROM_ELSEWHERE, type Outside, OUTSIDE } from "./core-ts/files/src/shared/lookup.ts"
 export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"
 export { MemoryPlaces } from "./core-ts/files/src/shared/memory-places.ts"
 export { mountRow, volumesOf } from "./core-ts/files/src/shared/mounts.ts"

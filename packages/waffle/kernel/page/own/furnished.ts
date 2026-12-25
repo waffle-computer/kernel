@@ -15,11 +15,11 @@ export async function furnished(
   life: Life,
   onError: (error: unknown) => void,
 ): Promise<Started> {
-  const { kernel, files, image, watches } = machine
+  const { kernel, files, image, watches, folders } = machine
   const { plan, signal } = life
   const store = new PageStore(files)
   const steps = new StartSteps(files, signal)
-  const mounts = new Mounts(steps, plan.mounts.budgetBytes)
+  const mounts = new Mounts(steps, plan.mounts.budgetBytes, folders)
   // Nobody has to hear of what the end of the runtime cuts short.
   const onMissing = (error: unknown): void => {
     if (!signal.aborted) onError(error)

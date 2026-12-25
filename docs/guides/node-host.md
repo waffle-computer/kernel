@@ -78,9 +78,11 @@ Each collection of a large heap then takes longer. Node and browsers don't have 
 
 ## Read a Linux directory
 
-Release 0.0.212 can do what the rest of this page shows. This checkout can't yet:
-`mounts.mount()` [isn't built there](../status.md#this-checkout-is-between-two-kernels). Until then,
-copy the files in with `runtime.filesystem.writeFile()`.
+Release 0.0.212 can do what the rest of this page shows. In
+[this checkout](../status.md#this-checkout-is-between-two-kernels), only programs can read the
+directory, with `readOnly: true`. They can also run what is in it, unless you set `noexec`.
+Without `readOnly`, `mounts.mount()` fails with `ENOTSUP`, and so do calls of `runtime.filesystem`
+for a path in the directory. To use the same files in your own code, read them with `node:fs`.
 
 Choose a directory whose contents the guest may read. The next example exposes
 the current working directory at `/work`. Put it inside a `try` that disposes the runtime.

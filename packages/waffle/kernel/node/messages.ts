@@ -7,6 +7,8 @@ export interface ThreadSetup {
   /** The module that a browser would start as a Worker. */
   readonly entry: string
   readonly control: MessagePort
+  /** Where a `TableMessage` comes with the first folder of the computer that is mounted. */
+  readonly folder: MessagePort
 }
 export type FromThread =
   | { readonly wish: Wish; readonly number: number }

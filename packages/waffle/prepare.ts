@@ -27,6 +27,7 @@ const required = [
   "dist/index.js",
   "dist/kernel/node/entry.js",
   "dist/kernel/node/machine.js",
+  "dist/kernel/node/program.js",
   "dist/kernel/page/disk-worker.js",
   "dist/link/index.js",
   "dist/preview/index.js",

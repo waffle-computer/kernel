@@ -84,8 +84,10 @@ function watch({ kernel, files }: World, slot: number, path: string): number {
   return fd
 }
 
+/** Only Node and Bun have files in a folder of the computer. The cases of `api/node/folder` end threads that have some open. */
+type InPages = Exclude<keyof typeof Kind, "FOLDER">
 /** How a program gets each of them. Answers the descriptor. */
-const WAYS: Readonly<Record<keyof typeof Kind, (worker: World, slot: number) => number>> = {
+const WAYS: Readonly<Record<InPages, (worker: World, slot: number) => number>> = {
   TERMINAL({ kernel }, slot) {
     const { terminals } = addedTo(kernel)
     return kernel.update(() =>

@@ -1,9 +1,10 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
-import type { Around, CoreModules, Question, RustCore } from "../core.ts"
+import type { Around, CombinedCalls, CoreModules, Question, RustCore } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission/admitted.ts"
 import type { MemoryLimits } from "./memory-budget.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
+import type { ProgramsElsewhere } from "./program-file.ts"
 import type { SlotLimits } from "./slots.ts"
 
 /** When a program goes to another Worker instead of the one its parent is in. */
@@ -83,6 +84,8 @@ export interface HostOptions {
     checked: boolean | undefined,
     signal: AbortSignal,
   ) => Promise<Compiled>
+  /** Finds programs whose files are not in the store. Without it there are none. */
+  readonly elsewhere?: (calls: CombinedCalls) => ProgramsElsewhere
   /** Makes programs from files ready in a Worker that cannot wait for it. */
   readonly admit?: Admit
   /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */

@@ -54,11 +54,13 @@ const ONLY_IN_PAGE: readonly string[] = [
 ]
 /** The cases bring these themselves. */
 const APART = ["plain", "forker"]
-const ENDLESS: Guest = {
-  ...guestOf(join(API, "node/endless.c")),
-  isUnprepared: true,
-  isApart: true,
-}
+/** As when a user brings it. */
+const FROM_USER = { isUnprepared: true, isApart: true } as const
+const ENDLESS: Guest = { ...guestOf(join(API, "node/endless.c")), ...FROM_USER }
+/** What the cases with a folder of the computer run. */
+const IN_FOLDER = ["asks", "starts-late"].map((name) => guestOf(join(API, `node/folder/${name}.c`)))
+/** What is itself in that folder. */
+const OF_FOLDER: Guest = { ...guestOf(join(API, "node/folder/thread-late.c")), ...FROM_USER }
 interface AppCase {
   readonly app: keyof typeof apps
   readonly name: string
@@ -84,6 +86,33 @@ const APPS: readonly AppCase[] = [
     reports: "the listener's own",
   },
 ]
+const NOT_THERE = "open: No such file or directory"
+const NOT_OPEN = "read: Bad file descriptor"
+const NO_FILE = "read: Is a directory"
+const IN_MOUNTS = [
+  "crossMounts: false",
+  [NOT_THERE, NOT_OPEN, "open: Permission denied", NOT_OPEN, NOT_THERE, NOT_THERE, NOT_OPEN],
+  [NOT_THERE, NOT_OPEN, "open: 4", "read: a", "open: 5", "read: a", "open: 6"],
+  [NO_FILE, `p${NO_FILE}`, "dir: 0"],
+  ["names: ./ ../ ", "same: another, same disk", "same: another, another disk"],
+  "crossMounts: true",
+  ["open: 4", "read: other", "open: 5", "read: other", NOT_THERE, "open: 6", "read: tmp"],
+  ["open: 7", "read: a", "open: 8", "read: a", "open: 9", "read: a", "open: 10"],
+  [NO_FILE, `p${NO_FILE}`, "dir: 0"],
+  ["names: ./ ../ file ", "same: another, same disk", "same: another, another disk"],
+  "ended with 0",
+]
+  .flat()
+  .join("\n")
+const WITH_MOUNTS: AppCase = {
+  app: "mounts",
+  name: "other mounts in a folder are empty, and with crossMounts a part of it when they are of a disk",
+  right: { node: IN_MOUNTS, bun: IN_MOUNTS },
+}
+/** Not every computer lets its users make mounts for themselves. */
+const canMount = (): boolean =>
+  Bun.which("unshare") !== null &&
+  Bun.spawnSync(["unshare", "-Urm", "true"], { stdout: "ignore", stderr: "ignore" }).success
 /** Helpers that no app gets. */
 const TEST_CODE = /^(tests|testing|\.\.\/\.\.\/lab)\//
 /** It hands on all of the core. Bun's bundler can't do that for a file that it leaves outside. */
@@ -182,7 +211,9 @@ async function setupOf({ plan }: TestRun): Promise<string> {
   const listed = async (name: string) => Bun.file(await programFile(plan, name)).json()
   const { programs: rows } = await listed(MANIFEST)
   const receipts = await listed(RECEIPTS)
-  const names = (rows as HostSetup["rows"]).map(({ id }) => id).concat(APART, ENDLESS.name)
+  const names = (rows as HostSetup["rows"])
+    .map(({ id }) => id)
+    .concat(APART, ENDLESS.name, OF_FOLDER.name)
   const files = await Promise.all(
     names.map(async (id) => [id, await programFile(plan, `${id}.wasm`)] as const),
   )
@@ -240,7 +271,10 @@ async function hostCalls(run: TestRun): Promise<void> {
     known: undefined,
     work: () => checkOutput(program, (path) => host.ask<string>("start", path)),
   }))
-  const alone = APPS.map((app) => ({
+  const hasMounts = canMount()
+  if (!hasMounts)
+    run.log("this computer has no mounts of its own for a user, so that case is left out")
+  const alone = APPS.concat(hasMounts ? [WITH_MOUNTS] : []).map((app) => ({
     name: `app: ${app.name}`,
     known: undefined,
     work: () => runApp(run, commandFor(Script.Apps), app),
@@ -270,6 +304,8 @@ const suite: Suite = {
     guestsApart(...APART).concat(
       kernelGuests("clock"),
       ENDLESS,
+      OF_FOLDER,
+      IN_FOLDER,
       OF_CASES,
       (await olderPrograms()).map(({ guest }) => guest),
     ),

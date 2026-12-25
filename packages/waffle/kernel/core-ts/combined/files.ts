@@ -11,7 +11,7 @@ import {
 } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
-import { UNKNOWN, Who } from "../files/src/shared/lookup.ts"
+import { OUTSIDE, UNKNOWN, Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, isUnfinished, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Askings, Waiter } from "../late/askings.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
@@ -259,6 +259,8 @@ export class Files extends SharedStore implements Handles {
   }
   private meant(waiter: number, result: number): number {
     if (result === UNKNOWN) return this.askName(waiter)
+    // Whoever knows the files there stands in front of the call, and takes over now. For all others there is no such call.
+    if (result === OUTSIDE) return -Errno.NOTSUP
     return result === OPEN_FILE ? -Errno.ACCES : result
   }
   private settleAsking(waiter: number): void {
@@ -459,6 +461,14 @@ export class Files extends SharedStore implements Handles {
   identityOf(ino: number): number {
     const file = fileAt(this.w, this.at, ino)
     return this.volumeOf(ino) === FIRST_VOLUME ? file : -file
+  }
+  /** Where a path begins at an open file that is in a directory outside of the tables: that directory, or 0. `handle` is the one of its row. */
+  outsideFrom(file: number, handle: number): number {
+    const { paths } = this
+    const ino = this.inoOf(handle)
+    if (!paths.isOutside(ino)) return 0
+    paths.outside.from = file
+    return ino
   }
   /** Whether this is a file whose contents are not in the store. */
   isElsewhere(ino: number): boolean {

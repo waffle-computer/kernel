@@ -1,5 +1,6 @@
 /** What a caller says about file systems beside the root. All of it is checked and copied before anything waits or starts. */
 import type { RuntimeOptions } from "../../../../runtime.ts"
+import { USER } from "../../../core.ts"
 import { Errno, type ErrnoCode, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { straight, toStore } from "../../own/files/paths.ts"
@@ -39,7 +40,20 @@ export interface SystemOrder {
   readonly place: string
   readonly isMade: boolean
 }
-export type MountOrder = MemoryOrder | SystemOrder
+/** A folder of the computer. */
+export interface FolderOrder {
+  readonly type: typeof MountKind.Host
+  readonly place: string
+  readonly isMade: boolean
+  readonly hostPath: string
+  readonly readOnly: boolean
+  readonly noexec: boolean
+  /** Whether programs may go into other file systems that are mounted in it. */
+  readonly crossMounts: boolean
+  /** Whom the files of this process's own user belong to in the system. */
+  readonly owner: { readonly uid: number; readonly gid: number }
+}
+export type MountOrder = MemoryOrder | SystemOrder | FolderOrder
 /** What a runtime starts with. */
 export interface MountPlan {
   /** Without it, there are those that programs expect on every Linux. */
@@ -54,6 +68,9 @@ const TOP = "/"
 const NUL = "\0"
 const USUAL_MODE = 0o755
 const MOST_MODE = 0o7777
+/** Linux says "nobody" with the last one. */
+const MOST_ID = 0xfffffffe
+const USUAL_OWNER = { uid: USER, gid: USER }
 
 const wrong = (why: string, errno: ErrnoCode = Errno.EINVAL): VfsErrnoError =>
   new VfsErrnoError(errno, why)
@@ -102,15 +119,30 @@ export function mountOrder(spec: MountSpec): MountOrder {
     if (place === own) return { type, place, isMade }
     throw wrong(`A ${type} mount can only be at ${own}`, Errno.ENOTSUP)
   }
+  if (type === MountKind.Host) return folderOrder(spec, place, isMade)
   throw refusalOf(type)
 }
+function folderOrder(
+  spec: Extract<MountSpec, { readonly type: "host" }>,
+  place: string,
+  isMade: boolean,
+): FolderOrder {
+  const { type, hostPath, owner = USUAL_OWNER } = spec
+  if (typeof hostPath !== "string" || !hostPath.startsWith(TOP) || hostPath.includes(NUL))
+    throw wrong("hostPath must be the absolute path of a directory of the computer")
+  const { readOnly = false, noexec = false, crossMounts = false } = spec
+  for (const [name, value] of Object.entries({ readOnly, noexec, crossMounts }))
+    if (typeof value !== "boolean") throw wrong(`${name} must be true or false`)
+  const { uid, gid } = owner
+  if (!isId(uid) || !isId(gid)) throw wrong("owner must have a uid and a gid")
+  return { type, place, isMade, hostPath, readOnly, noexec, crossMounts, owner: { uid, gid } }
+}
+const isId = (id: number): boolean => Number.isInteger(id) && id >= 0 && id <= MOST_ID
 function refusalOf(type: Exclude<MountSpec["type"], MountOrder["type"]>): VfsErrnoError {
   if (type === MountKind.Saved)
     return wrong('There is one saved file system, and it is at "/"', Errno.ENOTSUP)
   if (type === MountKind.Zones)
     return wrong("The time zones are there without a mount", Errno.ENOTSUP)
-  if (type === MountKind.Host)
-    return wrong("A page cannot mount a directory of the computer", Errno.ENOTSUP)
   return wrong(`Unknown mount type ${String(type)}`)
 }
 function mustRun({ noexec = false }: { readonly noexec?: boolean }): void {

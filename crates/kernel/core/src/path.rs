@@ -228,6 +228,10 @@ impl Walk {
         loop {
             let row = at.row();
             let mode = row.mode().get();
+            // From here on the path is about files that are not in the tables. TypeScript asks whoever has them.
+            if mode.has(mode_flag::OUTSIDE) {
+                return Err(Refusal::NotHere.into());
+            }
             let is_directory = mode.is(FileType::Dir);
             let from = skip_slashes(path, place, end);
             if from == end && (from == place || is_directory) {

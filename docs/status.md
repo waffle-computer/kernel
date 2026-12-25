@@ -55,7 +55,7 @@ These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/previe
 `./testing/filesystem` works in Bun and Node.
 
 In Node and Bun, `createRuntime()` needs no option, and starts without any program.
-[Run Waffle on Node or Bun](guides/node-host.md) says what differs from a page. Folders of the computer can't be mounted yet.
+[Run Waffle on Node or Bun](guides/node-host.md) says what differs from a page. On Linux, programs can [read a folder of the computer](guides/node-host.md#read-a-linux-directory), but not write in it yet.
 
 ### Booted systems
 
