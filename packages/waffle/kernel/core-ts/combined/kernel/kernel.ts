@@ -319,7 +319,6 @@ export class Kernel {
   private readonly count: number
   /** Milliseconds for which programs have run in this Worker, or `NONE` before the first. */
   private ran = NONE
-  private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   /** Words that change by one after the unlock, and wake who sleeps on them. */
   readonly wakes: number[] = []
   /** When the system began, as `sharedNow` counts. */
@@ -636,10 +635,6 @@ export class Kernel {
     const before = Atomics.add(this.words, isExhausted ? G.Exhausted : G.Starving, 1)
     this.wakeEveryone()
     return (before + 1) | 0
-  }
-  /** Stops this Worker for a moment. */
-  nap(ms: number): void {
-    sleep(this.never, 0, 0, ms)
   }
 
   // Death of a Worker
