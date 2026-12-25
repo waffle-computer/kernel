@@ -783,6 +783,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a thread", ran(task), `${30 * HOUR_OF_TICKS},0`)
     kernel.end(other, THREAD_OVER)
     f.equal("after a thread has ended", ran(`${child.pid}/stat`), `${63 * HOUR_OF_TICKS},0`)
+    kernel.end(row, THREAD_OVER)
     look.end(child)
     look.collect(child)
     f.equal("a child that is over", ran("self/stat"), `0,${63 * HOUR_OF_TICKS}`)
