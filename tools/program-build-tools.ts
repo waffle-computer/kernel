@@ -274,6 +274,16 @@ export const wasiSjljCompileFlags = [
   "-wasm-use-legacy-eh=false",
 ] as const
 
+/**
+ * LLVM keeps the locals of a function that calls nothing below the stack pointer, where a signal
+ * handler could write over them. The dispatcher in libc steps over 240 bytes, but `alloca` and arrays
+ * of variable length can take more. clang ignores `-mno-red-zone` for WebAssembly.
+ */
+export const STACK_COMPILE_FLAGS = ["-Xclang", "-disable-red-zone"] as const
+
+/** The same for the code of Rust. Its prebuilt standard library needs at most 32 bytes there. */
+const RUST_STACK_FLAGS = ["-C", "no-redzone=yes"] as const
+
 /** The same backend options for code that LTO generates at link time, and libc's setjmp. */
 export const wasiSjljLinkFlags = [
   "-Wl,-mllvm,-wasm-enable-sjlj",
@@ -297,7 +307,7 @@ function commandFlags(
   objects: readonly string[],
 ) {
   const threaded = target === WASI_THREADS_TARGET
-  const cFlags = Array.from<string>(wasiSjljCompileFlags)
+  const cFlags = Array.from<string>(wasiSjljCompileFlags).concat(STACK_COMPILE_FLAGS)
   if (threaded) cFlags.push(PTHREAD)
   if (options.forkProfile === true) {
     assert.ok(!threaded, "Phase 1 fork is unsupported on the threads target")
@@ -383,6 +393,7 @@ export function wasiBuildConfiguration(recipe: WasiBuildRecipe, options: WasiBui
     "-C",
     `link-arg=-Wl,--max-memory=${PROGRAM_MAX_MEMORY_BYTES}`,
   ]
+    .concat(RUST_STACK_FLAGS)
     .concat(
       objects.flatMap((object) => [
         "-C",
