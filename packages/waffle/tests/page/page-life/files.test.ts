@@ -1,14 +1,23 @@
 /** What a page hears of its files when two calls want the same name, and of names that are no file. */
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../vfs/errno.ts"
 import { ROOT_INO } from "../../kernel/core.ts"
-import { errnoOf, fileRuntime } from "../../kernel/page/api/files/file-runtime.ts"
+import { errnoOf, fileRuntime, type FileRuntime } from "../../kernel/page/api/files/file-runtime.ts"
 
 const LOCK = "/work/lock"
+let made: FileRuntime | undefined
+async function start(): Promise<FileRuntime> {
+  made = await fileRuntime()
+  await made.filesystem.ready()
+  return made
+}
+afterEach(async () => {
+  await made?.runtime.dispose()
+  made = undefined
+})
 
 test("of two writes at once that want a free name, one gets it, and the other changes nothing", async () => {
-  const { runtime, filesystem } = await fileRuntime()
-  await filesystem.ready()
+  const { filesystem } = await start()
   const texts = ["first", "second"]
   const errors = await Promise.all(
     texts.map((text) => errnoOf(filesystem.writeFile(LOCK, text, { exclusive: true }))),
@@ -17,15 +26,12 @@ test("of two writes at once that want a free name, one gets it, and the other ch
   expect(winners).toHaveLength(1)
   expect(errors).toContainEqual({ answer: undefined })
   expect(await filesystem.readText(LOCK)).toBe(winners[0]!)
-  await runtime.dispose()
 })
 test("stat tells a directory from a link that leads nowhere", async () => {
-  const { runtime, filesystem, files } = await fileRuntime()
-  await filesystem.ready()
+  const { filesystem, files } = await start()
   files.symlink("nowhere", ROOT_INO, "/work/dangling")
-  expect(await filesystem.stat("/work")).toMatchObject({ kind: "directory" })
+  expect(await filesystem.stat("/work")).toMatchObject({ kind: "dir" })
   expect(await filesystem.stat("/work/dangling")).toBeUndefined()
   const link = await filesystem.stat("/work/dangling", { follow: false })
   expect(link).toMatchObject({ kind: "symlink", target: "nowhere" })
-  await runtime.dispose()
 })
