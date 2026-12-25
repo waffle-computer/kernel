@@ -137,6 +137,7 @@ class Runner {
 }
 interface Waiter {
   readonly p: Task
+  readonly runner: Runner
   readonly go: () => void
 }
 
@@ -344,12 +345,17 @@ export class LaneHost extends Host {
       else this.turns.ask()
     })
   }
-  /** Nobody wakes a program that runs to stop it. So those that make no call now say here that they stand still. */
+  /**
+   * Nobody wakes a program to stop it when it counts as running. So here all say that they stand still, and whoever has stopped
+   * one hears of it. None is in the middle of a call now: each computes or waits.
+   */
   private standAllStill(): void {
     for (const runner of this.runners) {
-      if (!runner.runs || runner.busy) continue
+      const { task, runs } = runner
+      if (!task || !runs) continue
       runner.runs = false
-      this.standStill(runner.task!)
+      this.standStill(task)
+      this.attend(runner)
     }
   }
   /** Something woke processes of this Worker, or gave it one. */
@@ -368,11 +374,17 @@ export class LaneHost extends Host {
     }
     return this.takeGiven() || found
   }
+  /**
+   * Has a program that computes make a call when there is something for it, or when it is stopped, for that call holds it.
+   * Right after a call, `runs` is still true. Then a stop can wait for the next call or turn, and nobody has to look for one.
+   */
   private attend(runner: Runner): void {
-    const { words, task, heard } = runner
+    const { words, task, heard, runs } = runner
     if (!task) return
     const isUp =
-      this.calls.gone(task) || this.calls.deliverable(task) || this.kernel.isStopped(task.slot)
+      this.calls.gone(task) ||
+      this.calls.deliverable(task) ||
+      (!runs && this.kernel.isStopped(task.slot))
     Atomics.store(words, L.Attention, isUp ? Flag.Up : Flag.Down)
     runner.heard = this.kernel.proc(task.slot, P.Wake)
     if (runner.heard !== heard) this.tellNews(runner)
@@ -399,8 +411,8 @@ export class LaneHost extends Host {
     this.holdBack(runner, p).catch((error: unknown) => this.leave(runner, error))
   }
   /**
-   * A stop holds a program here at its next call, for others see nothing of it but its calls. To count as running only while
-   * one is answered would cost as much as the shortest calls do. So it does until it waits, or until the next turn.
+   * A stop holds a program here at its next call, for others see nothing of it but its calls. To say for each call that it runs,
+   * and then that it stands still, would cost as much as the shortest ones do. So it counts as running until the next turn.
    */
   private mayGoOn(runner: Runner, p: Task): boolean {
     if (!runner.runs || this.kernel.isStopped(p.slot)) runner.runs = this.mayRun(p)
@@ -432,7 +444,8 @@ export class LaneHost extends Host {
     this.kernel.soonest = Infinity
     const now = served.call(...args) as number
     const late = this.takeLate()
-    runner.readyAt = Math.min(runner.readyAt, ofShared(this.kernel.soonest))
+    const { soonest } = this.kernel
+    if (soonest !== Infinity) runner.readyAt = Math.min(runner.readyAt, ofShared(soonest))
     if (this.options.traceLanes) this.trace(runner, served.name, args, late ?? now)
     if (!late) return this.done(runner, now)
     late
@@ -517,22 +530,23 @@ export class LaneHost extends Host {
     p.seen = this.kernel.parkedAt
     const runner = this.runnerOf(p)
     return new Promise((resolve) => {
-      if (runner) runner.moving = runner.runs = false
+      // It has left, and nobody goes on with its call.
+      if (!runner) return
+      runner.moving = false
       const go = (): void => {
-        if (runner) runner.moving = runner.runs = true
+        runner.moving = true
         p.deadline = Infinity
         resolve()
       }
-      this.waiting.set(p.slot, { p, go })
-      this.standStill(p)
+      this.waiting.set(p.slot, { p, runner, go })
       if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
     })
   }
   private woken(slot: number): void {
     const waiter = this.waiting.get(slot)
     if (!waiter) return
-    const { p, go } = waiter
-    if (!this.mayRun(p)) {
+    const { p, runner, go } = waiter
+    if (!this.mayGoOn(runner, p)) {
       // It is stopped. What it waited for can wait until it goes on, and that is another wake-up.
       p.seen = this.kernel.parkedAt
       p.deadline = Infinity
