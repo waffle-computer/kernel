@@ -31,7 +31,7 @@ const EVENTFUL = [
 ] as const
 const WATCHING = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch"] as const
 const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
-/** Without `fd_pread` and `fd_pwrite`, which `makePlace` has to give to a program that reads and writes. */
+/** Without those of `AT_PLACE`, which `makePlace` has to give to a program that reads and writes, when the core is Rust. */
 const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
@@ -82,6 +82,10 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   ...EVENTFUL.map((name) => [PROC, name] as const),
   ...WATCHING.map((name) => [FS, name] as const),
   ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
+]
+const AT_PLACE: typeof WANTED = [
+  [WASI, "fd_pread"],
+  [WASI, "fd_pwrite"],
 ]
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
@@ -160,9 +164,10 @@ export class Program {
       ? jspiPlacement(calls, async () => this.onPark())
       : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
-    const wanted = WANTED.map(([module, name]) => ({ module, name }))
-    const outside = { initial: pages, maximum: pages }
     const core = world.kernel.core as RustCore | undefined
+    const names = core ? WANTED : WANTED.concat(AT_PLACE)
+    const wanted = names.map(([module, name]) => ({ module, name }))
+    const outside = { initial: pages, maximum: pages }
     this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
     this.place.guest.bind(this.place.memory!)
   }

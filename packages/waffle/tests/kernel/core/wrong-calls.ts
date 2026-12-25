@@ -7,12 +7,14 @@
 import { MOST_PIECES } from "../../../kernel/abi/guest.ts"
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
 import { ENOTSUP, Open, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
+import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, F, StoreErrno } from "../core.ts"
 import { AT_CWD, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
+import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
@@ -29,6 +31,8 @@ const ZEROS = 2048
 const NOTHING_OPEN = 77
 const NOTHING = -1
 const PIPE_BYTES = 65536
+/** How long the record of `path_filestat_ext` is. */
+const FILE_FACTS = 96
 const LONGEST_PATH = 4095
 const { BADF, FAULT, INVAL, NOENT, NOSPC, SPIPE } = Errno
 const { NAMETOOLONG } = StoreErrno
@@ -45,8 +49,14 @@ interface Wrong {
   readonly name: string
   readonly args: readonly (number | bigint)[]
   readonly errno: number
-  /** TypeScript takes 0 for an address like any other. Linux doesn't. */
-  readonly isNull?: boolean
+  /** Rust answers as Linux does. TypeScript takes 0 for an address like any other, and a missing file for one without a size. */
+  readonly isOnlyInRust?: boolean
+}
+/** A small kernel whose programs can make the calls for events too. */
+function eventful(): Hand {
+  const h = new Hand(false)
+  eventsOf(h.world)
+  return h
 }
 /** The descriptors that the calls get. */
 interface Opened {
@@ -70,7 +80,8 @@ class Caller extends EventProgram {
   }
   /** Opens a file for writing alone. */
   openToWrite(path: string): number {
-    this.open(path, RIGHT_WRITE)
+    const errno = this.open(path, RIGHT_WRITE)
+    if (errno !== 0) throw new Error(`${path} doesn't open: ${errno}`)
     return this.opened!
   }
   /** What a call needs that is right. */
@@ -107,7 +118,7 @@ const inFiles = ({ file, folder }: Opened): readonly Wrong[] => [
   {
     module: FS,
     name: "path_filestat_ext",
-    args: [AT_CWD, 0, PATH, PATH_BYTES, OUTSIDE, 80],
+    args: [AT_CWD, 0, PATH, PATH_BYTES, OUTSIDE, FILE_FACTS],
     errno: FAULT,
   },
   {
@@ -188,7 +199,13 @@ const inProcesses = ({ epoll, timer, file }: Opened): readonly Wrong[] => [
   { module: PROC, name: "clock_nanosleep", args: [UNKNOWN, 0, ZEROS, 0], errno: INVAL },
   { module: PROC, name: "clock_nanosleep", args: [REALTIME, 0, OUTSIDE, 0], errno: FAULT },
   { module: PROC, name: "epoll_ctl", args: [epoll, ADD, file, OUTSIDE], errno: FAULT },
-  { module: PROC, name: "epoll_ctl", args: [epoll, ADD, timer, 0], errno: FAULT, isNull: true },
+  {
+    module: PROC,
+    name: "epoll_ctl",
+    args: [epoll, ADD, timer, 0],
+    errno: FAULT,
+    isOnlyInRust: true,
+  },
   { module: PROC, name: "epoll_pwait", args: [epoll, ZEROS, 0, 0n, 0, OUT], errno: INVAL },
   { module: PROC, name: "epoll_pwait", args: [epoll, OUTSIDE, 4, 0n, 0, OUT], errno: FAULT },
   { module: PROC, name: "epoll_pwait", args: [epoll, ZEROS, 4, 0n, 0, OUTSIDE], errno: FAULT },
@@ -202,7 +219,13 @@ const inProcesses = ({ epoll, timer, file }: Opened): readonly Wrong[] => [
   { module: PROC, name: "ppoll", args: [ZEROS, ANSWERS, 1, OUT, OUTSIDE], errno: FAULT },
   { module: PROC, name: "timerfd_settime", args: [timer, 0, OUTSIDE, 0], errno: FAULT },
   { module: PROC, name: "timerfd_settime", args: [timer, 0, ZEROS, OUTSIDE], errno: FAULT },
-  { module: PROC, name: "timerfd_settime", args: [timer, 0, 0, 0], errno: FAULT, isNull: true },
+  {
+    module: PROC,
+    name: "timerfd_settime",
+    args: [timer, 0, 0, 0],
+    errno: FAULT,
+    isOnlyInRust: true,
+  },
   { module: PROC, name: "timerfd_gettime", args: [timer, OUTSIDE], errno: FAULT },
   { module: PROC, name: "timerfd_gettime", args: [NOTHING_OPEN, OUTSIDE], errno: BADF },
   { module: PROC, name: "signalfd", args: [-1, OUTSIDE, 0], errno: FAULT },
@@ -221,12 +244,12 @@ const missed = (tally: Tally | undefined): number =>
   Object.values(tally?.calls ?? {}).reduce((sum, call) => sum + call.missed, 0)
 
 function tryAll(f: Findings, list: (opened: Opened) => readonly Wrong[]): void {
-  const h = new Hand(false)
+  const h = eventful()
   const caller = new Caller(h)
   const { core } = h.world.kernel
   const tally = core instanceof CheckedCore ? core.tally : undefined
   for (const wrong of list(caller.prepare())) {
-    if (wrong.isNull && chosen === Core.TYPESCRIPT) continue
+    if (wrong.isOnlyInRust && chosen === Core.TYPESCRIPT) continue
     const { name, args, errno } = wrong
     const before = missed(tally)
     const what = `${name}(${args.join(", ")})`
@@ -239,7 +262,7 @@ function tryAll(f: Findings, list: (opened: Opened) => readonly Wrong[]): void {
 function unknownQuestions(f: Findings): void {
   const [KIND, CLOCK, TIME] = [8, 16, 24] as const
   const AN_HOUR = 3_600_000_000_000n
-  const h = new Hand(false)
+  const h = eventful()
   const caller = new Caller(h)
   const { view } = caller
   const ask = (index: number, name: bigint, kind: number, clock: number): void => {
@@ -271,7 +294,7 @@ const asks = (count: number): Wrong => ({
 /** Linux looks at all addresses of a list before it moves anything. TypeScript moves what comes before the wrong one. */
 function wrongPiece(f: Findings): void {
   if (chosen === Core.TYPESCRIPT) return
-  const h = new Hand(false)
+  const h = eventful()
   const caller = new Caller(h)
   const { file } = caller.prepare()
   caller.list([BUFFER, 4], [OUTSIDE, 4])
@@ -286,13 +309,14 @@ const LONG = 150_000
 const EVENT_BYTES = 8
 
 function readsAndWrites(f: Findings): void {
-  const h = new Hand(false)
+  const h = eventful()
   const caller = new Caller(h)
   const { core } = h.world.kernel
   const tally = core instanceof CheckedCore ? core.tally : undefined
   caller.prepare()
   const written = caller.openToWrite("/open/file")
   const read = h.open("/open/file")
+  h.world.files.device("/dev/full", Device.FULL)
   const nothing = caller.openToWrite("/dev/null")
   const full = caller.openToWrite("/dev/full")
   f.equal("a pipe", caller.pipe(), 0)
@@ -320,14 +344,20 @@ function readsAndWrites(f: Findings): void {
 }
 /** The rest of the calls that look for an open file first. */
 const atNothing = (): readonly Wrong[] => [
-  { module: WASI, name: "fd_filestat_set_size", args: [NOTHING_OPEN, 4n], errno: BADF },
+  {
+    module: WASI,
+    name: "fd_filestat_set_size",
+    args: [NOTHING_OPEN, 4n],
+    errno: BADF,
+    isOnlyInRust: true,
+  },
   { module: PROC, name: "epoll_pwait", args: [NOTHING_OPEN, ZEROS, 4, 0n, 0, OUT], errno: BADF },
   { module: PROC, name: "timerfd_settime", args: [NOTHING_OPEN, 0, ZEROS, 0], errno: BADF },
   { module: PROC, name: "tty_ioctl", args: [NOTHING_OPEN, Ioctl.TCGETS, OUT], errno: BADF },
 ]
 function movesAtNothing(f: Findings): void {
   tryAll(f, atNothing)
-  const h = new Hand(false)
+  const h = eventful()
   const caller = new Caller(h)
   const { core } = h.world.kernel
   const tally = core instanceof CheckedCore ? core.tally : undefined
@@ -348,7 +378,7 @@ const leaving: Readonly<Record<string, (other: Caller) => number>> = {
 }
 /** Linux looks for the open file once, when the call begins, and the call goes on with that. */
 function leftMeanwhile(f: Findings, what: string): void {
-  const h = new Hand(false)
+  const h = eventful()
   const { kernel } = h.world
   const [caller, other] = [new Caller(h), new Caller(h)]
   other.by = secondThread(h)
