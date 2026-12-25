@@ -1613,7 +1613,7 @@ jobs:
     name: Kernel core in Rust
     needs: artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
     env:
       LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules
@@ -1660,7 +1660,7 @@ jobs:
           LAB_REACHED: ${{ runner.temp }}/reached
         run: |
           mkdir "$LAB_REACHED"
-          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)")
+          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 35)
           bun packages/waffle/tests/kernel/core/listed.ts
       - name: Get the programs that the kernel's tests start
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"

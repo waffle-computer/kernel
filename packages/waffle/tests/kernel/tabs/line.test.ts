@@ -28,7 +28,8 @@ class PlayedLine implements LineBrowser<string> {
       close: () => {},
     }
   }
-  async holdVolume(): Promise<() => Promise<void>> {
+  async holdVolume(_: string, signal?: AbortSignal): Promise<() => Promise<void>> {
+    signal?.throwIfAborted()
     this.events.push("lock")
     return async () => void this.events.push("given back")
   }
@@ -44,6 +45,13 @@ test("a tab that takes its file back asks for the record again when the storage 
   browser.failures = { records: 2, find: 1, file: 0 }
   await line.takeTurn()
   expect(browser.events).toEqual(["lock"])
+})
+
+test("a tab that is hidden again does not wait for its volume any more", async () => {
+  const browser = new PlayedLine()
+  const turn = Line.with(AT, browser).takeTurn(undefined, AbortSignal.abort("hidden"))
+  expect(await turn.catch((error: unknown) => error)).toBe("hidden")
+  expect(browser.events).toEqual([])
 })
 
 test("a file that the browser never opens is an error after a while", async () => {
