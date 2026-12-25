@@ -9,22 +9,24 @@
 //! For a page that is only on disk a read waits.
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
+use crate::inodes::has_disk_worker;
 use crate::loads::ask_for;
+use crate::needs::Need;
 use crate::pages::{Halt, page_index, page_offset, place_of};
 use crate::pipes;
 use crate::timers;
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
-use ground::ids::{FileId, InodeId, PageId};
+use ground::ids::{FileId, HandleId, InodeId, PageId};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place, head};
 use ground::word::Word;
 
 const TRIES: u32 = 64;
-/// See `rest`. No read has so many bytes left.
-const NO_FILE: u32 = u32::MAX;
+/// See `rest`. No call has so many bytes left.
+pub const NO_FILE: u32 = u32::MAX;
 
 /// Up to `bytes` onto the stage, and how many. `bytes` is all that the call still wants, which may be more than one step brings.
 #[unsafe(no_mangle)]
@@ -92,7 +94,7 @@ fn read_at_place(
         let copied = if me.is_alone() {
             Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)
         } else {
-            lock::with(outside, me.worker, |locked| {
+            lock::with_hot(outside, me.worker, |locked| {
                 let file = opened(me, fd, step)?;
                 if !file.row().kind().is(FileKind::Regular) {
                     return Err(Halt::Refused(Refusal::NotHere));
@@ -112,6 +114,29 @@ fn read_at_place(
         }
     }
     Err(Refusal::NotHere.into())
+}
+/// The same for a file that this Worker has open without a descriptor, so nobody else closes it. For pages that are only on disk
+/// this says [`Refusal::Needs`].
+#[inline(always)]
+pub fn read_behind(
+    me: Caller,
+    handle: HandleId,
+    position: f64,
+    bytes: u32,
+) -> Result<u32, Refusal> {
+    let reader = Reader::behind(handle)?;
+    for _ in 0..TRIES {
+        match reader.look_at(me, position, bytes) {
+            Ok(count) => return Ok(count),
+            Err(Halt::Refused(refusal)) => return Err(refusal),
+            Err(Halt::Torn) => {}
+            Err(Halt::Cold(page)) => {
+                let count = pages_from(page, position, bytes);
+                return Err(Need::Pages(reader.inode, page, count).note(me.area()));
+            }
+        }
+    }
+    Err(Refusal::NotHere)
 }
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]
@@ -176,7 +201,11 @@ pub struct Reader {
 impl Reader {
     #[inline(always)]
     pub fn of(file: FileId) -> Result<Reader, Refusal> {
-        let handle = file.row().handle().get().ok_or(Refusal::NotHere)?.row();
+        Reader::behind(file.row().handle().get().ok_or(Refusal::NotHere)?)
+    }
+    #[inline(always)]
+    fn behind(handle: HandleId) -> Result<Reader, Refusal> {
+        let handle = handle.row();
         let inode = handle.inode().get().ok_or(Refusal::NotHere)?;
         Ok(Reader {
             inode,
@@ -246,7 +275,7 @@ impl Reader {
         } else {
             most
         };
-        let is_durable = head().is_durable().get();
+        let can_leave = has_disk_worker();
         let mut index = page_index(from);
         let mut offset = page_offset(from, index);
         let mut done = 0;
@@ -258,7 +287,7 @@ impl Reader {
                 Place::Hole => to.clear(),
                 Place::In(page) => {
                     to.take(page.bytes().part(offset, part));
-                    if is_durable {
+                    if can_leave {
                         mark_used(page);
                     }
                 }
@@ -307,8 +336,8 @@ pub fn mark_used(page: PageId) {
     }
 }
 
-/// How many bytes the first step of a long read in this Worker has left to the others. They bring them with [`read_at`], from
-/// [`rest_at`] on. `NotHere` for what is no file: there the next step is a `read` too.
+/// How many bytes the first step of a long read or write in this Worker has left to the others. They move them with [`read_at`] or
+/// at that place too, from [`rest_at`] on. `NotHere` for what has no places: there the next step is as the first one.
 #[unsafe(no_mangle)]
 pub extern "C" fn rest(caller: u32) -> LongAnswer {
     let rest = match Caller::of(caller).area().rest().get() {
@@ -321,7 +350,7 @@ pub extern "C" fn rest(caller: u32) -> LongAnswer {
 pub extern "C" fn rest_at(caller: u32) -> f64 {
     Caller::of(caller).area().position().get()
 }
-/// The end of a long read that has come only up to `end`, and not to `whole`, where its first step has put the position. That goes
+/// The end of a long read or write that has come only up to `end`, and not to `whole`, where its first step has put the position. That goes
 /// back, unless somebody has moved it since.
 #[unsafe(no_mangle)]
 pub extern "C" fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how: u32) -> Answer {

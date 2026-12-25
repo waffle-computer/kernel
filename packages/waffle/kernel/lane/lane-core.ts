@@ -11,7 +11,8 @@
  * names. Between a wait and the rest of its call others use the room, so the call puts everything in once more.
  *
  * A call is made as a plain one first, because a stack that can wait costs a part of what a short call takes. When it has to wait,
- * it has done nothing by then and is made again on such a stack. Only the `open` of a FIFO has done its first half, and hands that on.
+ * it is made again on such a stack. Most have done nothing by then. One that has, such as the `open` of a FIFO or a write that has to
+ * be saved, tells the next try, which goes on behind that.
  * A short read or write has nothing to remember while it waits, so it waits without a stack and is made again after that: in WebKit
  * such a stack takes as long as all the rest of a read.
  */
@@ -100,8 +101,8 @@ interface Call {
   isCalled: boolean
   /** What its last wait came to. */
   errno: number
-  /** The FIFO that the plain try has opened, as the module says it, or 0. */
-  half: number
+  /** What the plain try has done already, as the module says it, or 0. */
+  done: number
 }
 
 const PIECE_BYTES = 8
@@ -114,6 +115,7 @@ const WAITS: ReadonlySet<string> = new Set([
   "fd_datasync",
   "fd_filestat_set_size",
   "fd_sync",
+  "path_truncate",
   "sync",
 ])
 /** `path_open_mode` has so many. */
@@ -133,7 +135,7 @@ const newCall = (lane: Lane, made: Offered, args: Args): Call => ({
   first: undefined,
   isCalled: false,
   errno: 0,
-  half: 0,
+  done: 0,
 })
 
 export class LaneCore {
@@ -256,10 +258,10 @@ export class LaneCore {
     const came = await this.waits.again(lane.seat, seldom)
     return came === BLOCK ? this.make(lane, made, slow, args) : came
   }
-  /** From the start, because nothing is done yet but the first half of an `open`. */
+  /** From the start. The module goes on behind what is done. */
   private async makeWaiting(plain: Call, slow: LaneImport): Promise<number> {
-    const { lane, made, args, half } = plain
-    const call = { ...newCall(lane, made, args), mayWait: true, half }
+    const { lane, made, args, done } = plain
+    const call = { ...newCall(lane, made, args), mayWait: true, done }
     made.waiting ??= Jspi.promising(made.plain) as WaitingImport
     this.enter(call)
     return this.end(call, slow, await made.waiting(...args))
@@ -305,7 +307,7 @@ export class LaneCore {
 
   /** The module has looked that these addresses are in the window. */
   private stage(): Imports[string] {
-    const { stage } = this.core
+    const { stage, held } = this.core
     const windowOf = (from: number, bytes: number): Uint8Array =>
       this.now.lane.window.bytes.subarray(from >>> 0, (from >>> 0) + bytes)
     return {
@@ -315,6 +317,7 @@ export class LaneCore {
       empty: as((offset: number, to: number, bytes: number) =>
         windowOf(to, bytes).set(stage.subarray(offset, offset + bytes)),
       ),
+      pour: as((from: number, bytes: number) => held.add(windowOf(from, bytes))),
     }
   }
   private host(): Imports[string] {
@@ -338,23 +341,24 @@ export class LaneCore {
         return 0
       }),
       over: as((result: number) => this.over(result)),
-      leaves_open: as((half: number) => {
+      hands_on: as((done: number) => {
         const { now } = this
         if (now.mayWait) return 0
         now.hasToWait = true
-        now.half = half
+        now.done = done
         return 1
       }),
-      kept_open: as(() => {
-        const { half } = this.now
-        this.now.half = 0
-        return half
+      done_before: as(() => {
+        const { done } = this.now
+        this.now.done = 0
+        return done
       }),
       now: as(() => performance.now()),
       of_shared: as(ofShared),
       of_wall: as(ofWall),
       wait_for_lock: as(() => core.around.awaitLock()),
       let_go: as(() => kernel.releaseFiles(slotOf())),
+      handles: as((signal: number) => calls.handles(this.now.lane.seat.proc, signal)),
       // The signal waits by then, so `called` runs its handler.
       broken_pipe: as(() => {
         const result = calls.brokenPipe(this.now.lane.seat.proc)

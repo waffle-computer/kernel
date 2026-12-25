@@ -1,13 +1,13 @@
 /// <reference lib="webworker" />
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
-import { holdLock } from "../../store/disk/web-locks.ts"
-import { wrapped } from "../abi/gate.ts"
+import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
+import { newBroken, wrapped } from "../abi/gate.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
 import { takePageClock } from "../worker/page-clock.ts"
-import { type Adapter, adapterOf } from "./adapters.ts"
+import { type Adapter, adapterOf, textOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
 import { FAULT, Handled } from "./layout.ts"
@@ -29,6 +29,7 @@ async function run(
   guest: Guest,
   { name, module, outside, adapter: url, argv, environ }: RunnerStart,
 ): Promise<void> {
+  const broken = newBroken()
   try {
     const adapter = (await adapterOf(name, url))?.(guest, caller)
     const imports = joined(
@@ -48,11 +49,15 @@ async function run(
     // Nobody else waits for this Worker.
     __waffle_ask.set(
       Ask.PAUSE,
-      wrapped("i", () => 0),
+      wrapped("i", () => 0, broken),
     )
     __waffle_ask.set(
       Ask.GROW,
-      wrapped("i", ((missing: number) => larger(memory, missing)) as WebAssembly.ImportValue),
+      wrapped(
+        "i",
+        ((missing: number) => larger(memory, missing)) as WebAssembly.ImportValue,
+        broken,
+      ),
     )
     caller.dispatch =
       adapter?.dispatch ?? __waffle_signal_dispatch ?? ((): number => Handled.NOBODY)
@@ -60,11 +65,19 @@ async function run(
     _start()
     const exit = imports.wasi_snapshot_preview1!.proc_exit as (status: number) => never
     exit((await adapter?.after?.(instance)) ?? 0)
-  } catch (error) {
-    if (error === LEAVE) return
-    report(`${name}: ${String(error)}`)
-    const overflow = error instanceof RangeError || (error as Error)?.name === "InternalError"
-    leave(() => caller.end(overflow ? SIGSEGV : 0, FAULT))
+  } catch (thrown) {
+    if (thrown === LEAVE) return
+    const error: unknown = broken.value ?? thrown
+    report(`${name}: ${textOf(error)}`)
+    leave(() => caller.end(isOverflow(error) ? SIGSEGV : 0, FAULT))
+  }
+}
+/** Whether the stack was full. A script can throw an object that throws again when somebody looks at it. */
+function isOverflow(error: unknown): boolean {
+  try {
+    return error instanceof RangeError || (error as Error | undefined)?.name === "InternalError"
+  } catch {
+    return false
   }
 }
 /** 0 when there is no room. */
@@ -88,16 +101,22 @@ function leave(end: () => never): void {
     if (error !== LEAVE) throw error
   }
 }
-onmessage = ({ data: { lane, port, spins, lockName } }: MessageEvent<RunnerSetup>) => {
-  // No program begins before the page can see that this Worker lives, for the program could end it.
-  const lives = holdLock(navigator.locks, lockName).then(() =>
-    postMessage({ lives: true } satisfies RunnerLives),
-  )
+/** No program begins before the page can see that this Worker lives, for the program could end it. */
+async function begin({ lockName, pageLock }: RunnerSetup): Promise<boolean> {
+  const [seesPage] = await Promise.all([
+    isTaken(navigator.locks, pageLock),
+    holdLock(navigator.locks, lockName),
+  ])
+  postMessage((seesPage ? { lives: true } : { otherLocks: true }) satisfies RunnerLives)
+  return seesPage
+}
+onmessage = ({ data: setup }: MessageEvent<RunnerSetup>) => {
+  const { lane, port, spins } = setup
+  const lives = begin(setup)
   takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
   port.onmessage = async ({ data }: MessageEvent<RunnerStart>) => {
-    await lives
-    await run(caller, guest, data)
+    if (await lives) await run(caller, guest, data)
   }
 }

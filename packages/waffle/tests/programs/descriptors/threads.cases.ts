@@ -25,7 +25,8 @@ const cases: readonly Case[] = [
     script: "swaps close-on-exec",
     out: lines("F_SETFD: wrong 0", "F_GETFD: wrong 0"),
     fails: {
-      new: "`F_SETFD` and `F_GETFD` look without the lock, and find the number empty while `dup2` changes it",
+      typescript:
+        "`F_SETFD` and `F_GETFD` look without the lock, and find the number empty while `dup2` changes it",
     },
   },
   {
@@ -129,7 +130,22 @@ const cases: readonly Case[] = [
       "the link: ok",
       "it leads to target",
     ),
-    fails: { new: "a link that was opened path-only can not be read" },
+    fails: { typescript: "a link that was opened path-only can not be read" },
+  },
+  {
+    name: "a handler closes and copies descriptors while its thread does the same",
+    script: "closing signals",
+    out: lines("handled 200, wrong 0"),
+  },
+  {
+    name: "a child closes and copies descriptors when another thread did so at the fork",
+    script: "closing forks",
+    out: lines("children that end well: 40, wrong 0"),
+  },
+  {
+    name: "a thread that is canceled in `close` keeps nobody else from it",
+    script: "closing cancels",
+    out: lines("canceled 60, wrong 0"),
   },
 ]
 export default cases

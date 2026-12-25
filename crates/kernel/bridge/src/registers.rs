@@ -24,6 +24,9 @@ global_asm!(
     ".functype mknod (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module mknod, kernel",
     ".import_name mknod, mknod",
+    ".functype chdir (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module chdir, kernel",
+    ".import_name chdir, chdir",
     ".functype remove (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module remove, kernel",
     ".import_name remove, remove",
@@ -51,7 +54,7 @@ global_asm!(
     ".functype symlink (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
     ".import_module symlink, kernel",
     ".import_name symlink, symlink",
-    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i32)",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i64)",
     ".import_module wait, kernel",
     ".import_name wait, wait",
     ".functype take_signal (i32, i32, i32) -> (i32, i32, i32, i32)",
@@ -291,6 +294,8 @@ with_path! {
     access;
     /// The number means nothing.
     readlink;
+    /// Neither number means anything.
+    chdir;
 }
 #[inline(always)]
 pub fn truncate_at(directory: i32, size: i64, path: Path) -> Answer {
@@ -366,8 +371,8 @@ with_two_paths! { rename() link(follow) symlink() }
 /// The number of a child, or 0, its status, and how long it has run in hundredths of a millisecond. `how` as the kernel's `wait` has
 /// it.
 #[inline(always)]
-pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32, u32) {
-    let (answer, pid, status, time): (i32, u32, i32, u32);
+pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32, u64) {
+    let (answer, pid, status, time): (i32, u32, i32, u64);
     // SAFETY: the call takes numbers and has the type that is declared above. This takes its results from the operand stack.
     unsafe {
         asm!(

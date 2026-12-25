@@ -18,11 +18,8 @@ const CALLS = {
 } as const
 const BATCHES = 5
 /** A multiple of the number of ways, so that each is equally often the first. */
-const ROUNDS = 12
+const ROUNDS = 6
 const BEFORE = /^before=(.+)$/
-/** Such as `only=stat,pipe`. */
-const ONLY = /^only=(.+)$/
-const LEFT_LINES = 5
 const MICROSECONDS = 1000
 const FILE = "/work/large"
 const LANES = ["costs-lane"]
@@ -37,8 +34,8 @@ const median = (all: readonly number[]): number =>
 
 /** Asked for with `lanes ENGINE new costs before=COMMIT`. */
 export async function measureCosts(run: TestRun): Promise<void> {
-  const before = run.plan.wanted.flatMap((word) => BEFORE.exec(word)?.[1] ?? [])
-  const names = before.concat(HERE)
+  const before = run.plan.wanted.map((word) => BEFORE.exec(word)?.[1]).find(Boolean)
+  const names = (before ? [before] : []).concat(HERE)
   const sides = await Promise.all(
     names.map((name, at) => buildSide(name, join(run.plan.folder, `lane-side-${at}`))),
   )
@@ -48,17 +45,7 @@ export async function measureCosts(run: TestRun): Promise<void> {
     .map(({ name }, at): Way => ({ title: name.slice(0, 8), page: pages[at]!, program: LANES[0]! }))
     .concat({ title: "no lane", page: pages.at(-1)!, program: "costs" })
   const rows: string[] = []
-  const only = run.plan.wanted.flatMap((word) => ONLY.exec(word)?.[1]?.split(",") ?? [])
-  for (const [call, count] of Object.entries(CALLS))
-    if (only.length === 0 || only.includes(call)) rows.push(await row(ways, call, count))
-  // A page that says nothing leaves no file.
-  const file = Bun.file(run.plan.log)
-  const log = (await file.exists()) ? await file.text() : ""
-  rows.push(
-    Array.from(new Set(log.match(/lane: \d+ calls left/g)))
-      .slice(0, LEFT_LINES)
-      .join(", "),
-  )
+  for (const [call, count] of Object.entries(CALLS)) rows.push(await row(ways, call, count))
   const head = ways.map(({ title }) => title.padStart(12)).join("")
   run.note(
     [`microseconds of one call in ${run.plan.engine}`, `          ${head}`].concat(rows).join("\n"),

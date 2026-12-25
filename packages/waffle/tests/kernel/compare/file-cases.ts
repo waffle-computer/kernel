@@ -18,8 +18,9 @@ import {
   ROOT_INO,
   STAT_BYTES,
 } from "../core.ts"
-import { LONG } from "../world.ts"
+import { keepInMemory, LONG } from "../world.ts"
 import {
+  allSaved,
   type Cases,
   close,
   CREATE,
@@ -50,6 +51,12 @@ const SECOND_MAPPED = (7 + 1024) * PAGE
 /** Where the row of a file begins among the words of the store. */
 const rowOf = ({ world: { files } }: Program, path: string): number =>
   files.at.inode + files.find(ROOT_INO, path, true) * InodeField.WORDS
+/** A new file is open, everything is saved, and on a page without storage all files together may get so many pages more. */
+function spent(p: Program, path: string, pages = 0): void {
+  open(p, path, CREATE)
+  allSaved(p)
+  keepInMemory(p.world, pages)
+}
 /** A file of two pages, open for writing, that are on the disk and no more in memory. */
 function onlyOnDisk(p: Program, path: string): void {
   open(p, path, { ...CREATE, mode: 0o666 })
@@ -358,12 +365,59 @@ export const FILE_CASES: Cases = {
   },
   // It makes room for that, so TypeScript asks it.
   "write a file when the disk is full": {
-    notInRust: true,
     prepare: (p) => {
       open(p, "/open/a", { rights: READ_WRITE })
       const { w } = p.world.files
       w[Head.FULL] = Errno.NOSPC
       w[Head.FULL_AT] = w[Head.CHANGES]!
+    },
+    call: (p) => p.write(0, 100),
+  },
+  // On a page without storage all files together have a limit. `long-writes.ts` has those that write several pages.
+  "write a new file when all files have the pages that they may": {
+    prepare: (p) => spent(p, "/open/file"),
+    call: (p) => p.write(0, 100),
+  },
+  "write a new file in memory when all files have the pages that they may": {
+    prepare: (p) => {
+      mountMemory(p)
+      spent(p, `${MEMORY}/file`)
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write the last page that all files may have": {
+    prepare: (p) => spent(p, "/open/file", 1),
+    call: (p) => p.write(0, 100),
+  },
+  // What has changed since may have made room, so it waits until that is saved.
+  "write a new file when all files have their pages and not all is saved": {
+    prepare: (p) => {
+      open(p, "/open/file", CREATE)
+      keepInMemory(p.world, 0)
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write a new file when all files have their pages and something is being saved": {
+    prepare: (p) => {
+      spent(p, "/open/file")
+      p.world.files.w[Head.COMMITTING] = 1
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write over a page when all files have the pages that they may": {
+    prepare: (p) => {
+      open(p, "/open/file", CREATE)
+      p.write(0, 100)
+      allSaved(p)
+      keepInMemory(p.world, 0)
+      p.world.calls.seek(p.task, 0, 0, Whence.SET)
+    },
+    call: (p) => p.write(0, 200),
+  },
+  "write a file far behind its end when all files may have one page more": {
+    prepare: (p) => {
+      spent(p, "/open/file", 1)
+      p.world.calls.seek(p.task, 0, FIRST_MAPPED, Whence.SET)
     },
     call: (p) => p.write(0, 100),
   },

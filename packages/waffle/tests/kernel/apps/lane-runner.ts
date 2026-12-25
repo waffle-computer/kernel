@@ -1,5 +1,5 @@
 /** The Worker of one program behind a lane, with all functions of its realm: Bun ends when a Worker loses some of them. */
-import { wrapped } from "../../../kernel/abi/gate.ts"
+import { newBroken, wrapped } from "../../../kernel/abi/gate.ts"
 import type { GuestImport } from "../../../kernel/abi/imports.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Guest } from "../../../kernel/abi/wire.ts"
@@ -24,7 +24,7 @@ function run(caller: Caller, guest: Guest, { module, outside, argv, environ }: R
   guest.bind(memory)
   __waffle_ask?.set(
     Ask.PAUSE,
-    wrapped("i", () => 0),
+    wrapped("i", () => 0, newBroken()),
   )
   _start()
   caller.end(0, 0)

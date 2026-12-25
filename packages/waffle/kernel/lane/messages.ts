@@ -1,8 +1,8 @@
 /** What the page, the Worker that answers all lanes and the Workers for one program send each other. */
-import type { ToolReply } from "../worker/fork-tool.ts"
+import type { ForkFileReply } from "../worker/fork-files.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import type { FromWorker } from "../worker/messages.ts"
-import type { Compiled } from "../worker/program.ts"
+import type { Compiled, CompiledFile } from "../worker/program.ts"
 import type { CallerOptions } from "./caller.ts"
 import type { LaneBuffers } from "./layout.ts"
 
@@ -14,11 +14,11 @@ export interface RunnerInit extends CallerOptions {
 export interface RunnerSetup extends RunnerInit {
   /** Its Web Lock, by which the page sees that it lives. */
   readonly lockName: string
+  /** One that the page has. */
+  readonly pageLock: string
 }
-/** The first message of that Worker, apart from its questions about the clock: it has its lock. */
-export interface RunnerLives {
-  readonly lives: true
-}
+/** The first message of that Worker, apart from its questions about the clock: it has its lock, or other locks than the page. */
+export type RunnerLives = { readonly lives: true } | { readonly otherLocks: true }
 /** About the Workers for one program: the page is to make or to end one. */
 export type RunnerNews =
   | { readonly wanted: number; readonly init: RunnerInit }
@@ -37,9 +37,10 @@ export interface LaneSetup {
 export type ToLaneWorker =
   | { readonly setup: WorkerSetup; readonly lanes: LaneSetup }
   | { readonly compiled: Compiled }
+  | { readonly compiledFile: CompiledFile }
   | { readonly shared: unknown }
   | RunnerLost
-  | ToolReply
+  | ForkFileReply
 export type FromLaneWorker = FromWorker | RunnerNews
 export const isRunnerNews = (message: FromLaneWorker): message is RunnerNews =>
   "wanted" in message || "spent" in message

@@ -6,11 +6,16 @@ import {
   beganIn,
   check,
   DentryField as D,
+  Durable,
   END,
+  FIRST_VOLUME,
   HandleField as H,
   Head,
   InodeField as I,
   type Layout,
+  leftInMemory,
+  MountField,
+  mountRow,
   PAGE_WORDS,
   PageField,
   PageState,
@@ -39,6 +44,7 @@ import {
   MOST_PROCS,
   OpenFlag,
   P,
+  ProgramFiles,
   PIPE_BASE,
   PROC_BASE,
   ProcState,
@@ -48,6 +54,7 @@ import {
   WORKER_BASE,
   STARTED_FIELDS,
   type KernelLayout,
+  type Sizes,
   kernelLayout,
   newMemory,
   Task,
@@ -246,9 +253,18 @@ export function newWorkerWith(
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
 export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
-  const at = kernelLayout({ pages, processes })
+  const format = (memory: SharedArrayBuffer, at: KernelLayout): void =>
+    SharedStore.format(memory, at, durable)
+  return worldOn(format, { pages, processes })
+}
+/** `open` gets the tables ready for files. It may put a disk behind them. */
+export function worldOn(
+  open: (memory: SharedArrayBuffer, at: KernelLayout) => void,
+  { pages = CACHE_PAGES, processes = FEW_PROCESSES, rows }: Sizes = {},
+): World {
+  const at = kernelLayout({ pages, processes, ...(rows !== undefined && { rows }) })
   const memory = tablesFor(at)
-  SharedStore.format(memory, at, durable)
+  open(memory, at)
   const tasks: Task[] = []
   const world = newWorker(memory, at, WORKER, tasks)
   furnish(world.files)
@@ -274,9 +290,16 @@ export function newTask(calls: CombinedCalls, { uid, gid }: User): Task {
 export function keepProgram({ calls, files }: World, slot: number): number {
   calls.actFor(slot)
   const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
-  const errno = calls.keepProgram(slot, opened)
+  const errno = new ProgramFiles(calls).keep(slot, opened)
   files.close(opened)
   return errno
+}
+/** The program that `slot` runs is a file, which stays open for it. */
+export function runsFile(world: World, slot: number): void {
+  if (keepProgram(world, slot) !== 0) throw new Error("no program")
+  const { kernel } = world
+  kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
+  kernel.setProc(slot, P.Uses, 0)
 }
 /** The mask as a program gets it: the quick way first. */
 export function maskIn(
@@ -442,6 +465,16 @@ const IDLE_INODE = [
   I.ABOVE,
   I.COOKIE,
 ]
+/** What a Worker fills in while it has taken a page for a long write, except on the list for the disk. */
+const IDLE_HELD = [
+  PageField.NEXT,
+  PageField.INODE,
+  PageField.INDEX,
+  PageField.PLACE,
+  PageField.USED,
+]
+const isOnlyHeld = (state: number): boolean =>
+  (state & PageState.HELD) !== 0 && (state & PageState.DIRTY) === 0
 const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
   (field) => field !== D.PARENT && field !== D.NEXT,
 )
@@ -465,6 +498,27 @@ export function unusedPages({ at, store }: Tables): Set<number> {
   for (let page = 1; page < store[Head.PAGE_HIGH]!; page++)
     if (wordOf(page, PageField.STATE) & PageState.DROPPED) add(page)
   return unused
+}
+/** A page says which one follows it on the list of those to take again, also when it isn't on that list any more. */
+export function clearOldLinks({ at, store }: Tables): void {
+  const linkOf = (page: number): number => at.pageTable + page * PageField.WORDS + PageField.AGAIN
+  const listed = new Set<number>()
+  for (let page = store[Head.PAGE_AGAIN]!; page !== 0; page = store[linkOf(page)]!) listed.add(page)
+  for (let page = 1; page < at.pages; page++) if (!listed.has(page)) store[linkOf(page)] = 0
+}
+/**
+ * Free rows of open files say what they were when they were in use, and only Rust takes one for a call that cuts a long file by its
+ * name. The hint says where to look for a free one, so all that counts is which one that finds.
+ */
+export function clearFreeFiles({ kernel: words }: Tables): void {
+  const isFree = (file: number): boolean =>
+    words[FILE_BASE + file * F.WORDS + F.Kind] === FileKind.Free
+  const free = upTo(MAX_FILES).filter(isFree)
+  for (const file of free)
+    for (const field of [F.Refs, F.Flags, F.Target, F.Aux, F.Mark])
+      words[FILE_BASE + file * F.WORDS + field] = 0
+  const hint = words[G.FileHint]!
+  words[G.FileHint] = free.find((file) => file >= hint) ?? free[0] ?? 0
 }
 /**
  * Free handles say what they were when they were in use, and only TypeScript takes one for a call that works on a file by its name. When
@@ -734,8 +788,9 @@ export function differences(left: Tables, right: Tables, undone = false): string
       from: at.pageTable,
       rows: at.pages,
       words: PageField.WORDS,
-      idle: [PageField.USED],
-      isFree: () => true,
+      idle: IDLE_HELD,
+      busy: [PageField.USED],
+      isFree: (table, row) => isOnlyHeld(table[row + PageField.STATE]!),
     },
     {
       name: "page",
@@ -768,8 +823,21 @@ export function differences(left: Tables, right: Tables, undone = false): string
   }
   return bad
 }
-export function broken({ kernel, files }: World): string[] {
-  return kernel.audit().concat(auditFiles(kernel, files), check(files))
+/** `own` are the handles that a Worker has for itself. */
+export function broken({ kernel, files }: World, own: readonly number[] = []): string[] {
+  return kernel.audit().concat(auditFiles(kernel, files, own), check(files))
+}
+/**
+ * As on a page without storage: the disk Worker keeps everything itself, a few pages already, and all files together may get so
+ * many `pages` more. Without a disk Worker there is nothing to change, because nothing is counted then.
+ */
+export function keepInMemory({ files }: World, pages: number): void {
+  const KEPT = 3
+  const { w } = files
+  if (w[Head.DURABLE] === Durable.NO) return
+  w[Head.DURABLE] = Durable.WORKER
+  w[Head.DISK_BLOCKS] = w[Head.DISK_FREE]! + KEPT
+  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += pages - leftInMemory(w)
 }
 /** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
 export function allWritten({ words, at }: World): void {

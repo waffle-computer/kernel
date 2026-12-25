@@ -13,9 +13,10 @@ const LANGUAGE = words(`
   Uint8Array Uint8ClampedArray WeakMap WeakRef WeakSet WebAssembly decodeURI decodeURIComponent encodeURI encodeURIComponent
   escape eval globalThis isFinite isNaN parseFloat parseInt undefined unescape`)
 /**
- * What every runtime offers, by the Minimum Common Web API (ECMA-429). They work on what they are given and lead nowhere else.
- * Missing on purpose are `fetch`, which has the page's origin and goes past the kernel's network, `navigator`, which leads to
- * the origin's locks and storage, and what belongs to the Worker instead of the program, such as `reportError`.
+ * What every runtime offers, by the Minimum Common Web API (ECMA-429). They work on what they are given and lead nowhere else,
+ * `URL` because `realm.ts` changes it. Missing on purpose are `fetch`, which has the page's origin and goes past the kernel's
+ * network, `navigator`, which leads to the origin's locks and storage, and what belongs to the Worker instead of the program,
+ * such as `reportError`.
  */
 const COMMON = words(`
   AbortController AbortSignal Blob ByteLengthQueuingStrategy CompressionStream CountQueuingStrategy Crypto CryptoKey CustomEvent

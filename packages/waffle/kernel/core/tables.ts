@@ -1,7 +1,13 @@
 /** The kernel's tables in a Wasm memory, for a core that is a Wasm module. The page and the disk Worker see the same bytes. */
 import { MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import { begin, type KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { DentryField, HandleField, InodeField } from "../core-ts/files/src/shared/layout.ts"
+import {
+  DentryField,
+  HandleField,
+  InodeField,
+  PAGE as FILE_PAGE,
+  PageField,
+} from "../core-ts/files/src/shared/layout.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
 import { AREA, ROOM } from "./area.ts"
 
@@ -26,6 +32,55 @@ export const areaOf = (tables: WebAssembly.Memory, at: KernelLayout, worker: num
 export const roomOf = (at: KernelLayout): number => areasOf(at) + ROOM.FROM
 /** And that for the calls of all lanes, which is as large as the window of one. Only the Worker that answers lanes uses it. */
 export const laneRoomOf = (at: KernelLayout): number => upTo(roomOf(at) + ROOM.BYTES, ALIGNED)
+
+/**
+ * The pages that one Worker's module has taken for a long write. The bytes of the program go there while nobody has the lock, and
+ * the module says where they begin.
+ */
+export class HeldPages {
+  /** The first words of the Worker's area. */
+  private readonly area: Int32Array
+  private readonly rows: Int32Array
+  private readonly pages: Uint8Array
+  constructor(area: Uint8Array, at: KernelLayout) {
+    this.area = new Int32Array(area.buffer, area.byteOffset, AREA.LOOK_AT / WORD_BYTES)
+    this.rows = new Int32Array(
+      area.buffer,
+      (at.base + at.pageTable) * WORD_BYTES,
+      at.pages * PageField.WORDS,
+    )
+    this.pages = new Uint8Array(area.buffer, (at.base + at.page) * WORD_BYTES, at.pages * FILE_PAGE)
+  }
+  private word(place: number): number {
+    return this.area[place / WORD_BYTES]!
+  }
+  private after(page: number): number {
+    return this.rows[page * PageField.WORDS + PageField.AGAIN]!
+  }
+  /** Puts some more bytes behind those that are there. Pages that lie in a row are filled with one copy. */
+  add(bytes: Uint8Array): void {
+    let page = this.word(AREA.COPY_TO)
+    let offset = (this.word(AREA.HELD_FROM) + this.word(AREA.COPIED)) % FILE_PAGE
+    let done = 0
+    while (done < bytes.length) {
+      const left = bytes.length - done
+      const start = page * FILE_PAGE + offset
+      let room = FILE_PAGE - offset
+      let next = this.after(page)
+      for (; room < left && next === page + 1; next = this.after(page)) {
+        page = next
+        room += FILE_PAGE
+      }
+      const count = Math.min(room, left)
+      this.pages.set(count === bytes.length ? bytes : bytes.subarray(done, done + count), start)
+      done += count
+      offset = (offset + count) % FILE_PAGE
+      if (offset === 0) page = next
+    }
+    this.area[AREA.COPIED / WORD_BYTES] = this.word(AREA.COPIED) + done
+    this.area[AREA.COPY_TO / WORD_BYTES] = page
+  }
+}
 
 /** The bits that a row's number has at most. A torn number is cut down to them, and may then name a row behind its table. */
 const maskOf = (rows: number): number => 2 ** Math.ceil(Math.log2(rows)) - 1

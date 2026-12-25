@@ -86,13 +86,32 @@ export class Space {
   private hand = ROOT_BLOCKS
   /** Blocks in use for anything but logs. */
   contents = 0
+  /** Pages that files have since this was opened. The volume's own lists, which take blocks too, are not among them. */
+  files = 0
   /** A bit for each block that was freed since the tree that is being written began. Not for that tree, see `Checkpoint`. */
   private late = new Int32Array(0)
   private isTreeOnItsWay = false
   /** Blocks that a commit after a gap has too. Whoever gives one up first leaves it to the other. */
   private readonly shared = new Set<number>()
+  /**
+   * Many short runs cost little more than a long one, but each segment with anything in it takes memory. So contents begin one only
+   * when no other has a free block. Else many files that go would leave far more memory in use than there may be contents.
+   */
+  readonly isInMemory: boolean
+  /** At first, a run has to have so many blocks, and is not looked for in segments with more in use than `fullest`. */
+  private readonly shortRun: number
+  private readonly fullest: number
 
-  constructor(readonly file: DiskFile) {
+  constructor(
+    readonly file: DiskFile,
+    /** With more pages than this, files get no more, whatever the length of the file. Only a file in memory has one. */
+    readonly limit = Infinity,
+  ) {
+    this.isInMemory = limit < Infinity
+    // No browser says beforehand how much memory it has.
+    if (this.isInMemory) this.most = MOST_SEGMENTS
+    this.shortRun = this.isInMemory ? 1 : SHORT_RUN
+    this.fullest = SEGMENT_BLOCKS - (this.isInMemory ? 1 : WORTH_FILLING)
     this.resize(Math.floor(file.getSize() / SEGMENT))
     if (this.segments === 0) this.grow()
     this.mark(0, ROOT_BLOCKS)
@@ -182,6 +201,7 @@ export class Space {
   }
   /** Have `blocks` free ones and the whole reserve, if the file may grow. 0, or the errno that kept it from growing. */
   ensure(blocks: number, more = 0): number {
+    if (this.files > this.limit) return Errno.NOSPC
     try {
       while (!this.hasRoom(blocks, more)) this.grow()
       return 0
@@ -289,8 +309,12 @@ export class Space {
     if (this.isTreeOnItsWay) this.late[block >> 5]! |= 1 << (block & 31)
     this.contents--
     if (--this.usedIn[segment]! > 0) return
+    this.vacate(segment)
+  }
+  private vacate(segment: number): void {
     this.uses[segment] = SegmentUse.EMPTY
     this.empty++
+    this.file.vacate?.(segment * SEGMENT)
   }
 
   /** From now on, note which blocks are freed. */
@@ -318,14 +342,14 @@ export class Space {
   }
 
   private find(wanted: number, reserve: number, isForTree: boolean): Run {
-    const least = Math.min(wanted, SHORT_RUN)
+    const least = Math.min(wanted, this.shortRun)
     const here =
       this.hand < this.segments * SEGMENT_BLOCKS ? Math.floor(this.hand / SEGMENT_BLOCKS) : 0
     if (this.uses[here] === SegmentUse.CONTENTS) {
       const next = this.runIn(here, this.hand % SEGMENT_BLOCKS, wanted, least, isForTree)
       if (next) return next
     }
-    const found = this.search(here, wanted, least, SEGMENT_BLOCKS - WORTH_FILLING, isForTree)
+    const found = this.search(here, wanted, least, this.fullest, isForTree)
     if (found) return found
     const piece =
       this.savesSegments(isForTree) && this.search(here, wanted, 1, SEGMENT_BLOCKS - 1, isForTree)
@@ -421,8 +445,7 @@ export class Space {
 
   freeSegment(segment: number): void {
     if (this.uses[segment] !== SegmentUse.LOG) throw new Error(`segment ${segment} has no log`)
-    this.uses[segment] = SegmentUse.EMPTY
-    this.empty++
+    this.vacate(segment)
     this.logs--
   }
 

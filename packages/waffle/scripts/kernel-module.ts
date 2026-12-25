@@ -4,8 +4,11 @@
  * instances would write over each other's. The compiler decides whether there is any and not the source, so each build is
  * looked at. What this does not know, it refuses.
  */
+import { guarded } from "../kernel/abi/gate.ts"
+import { CUT_OFF, THROWN } from "../kernel/core/core.ts"
 import { LIMITS_BYTES } from "../kernel/core/load.ts"
 import {
+  WASM_FUNC_TYPE,
   WasmAtomic,
   WasmImportKind,
   WasmMisc,
@@ -13,6 +16,7 @@ import {
   WasmOp,
   WasmSection,
   WasmSimd,
+  WasmValType,
 } from "../memory/wasm-format.ts"
 
 /** What a module may have. */
@@ -37,6 +41,8 @@ function numberOf(value: number): Uint8Array {
   bytes.push(rest)
   return Uint8Array.from(bytes)
 }
+const encoded = (value: number): number[] => Array.from(numberOf(value))
+const named = (name: string): number[] => encoded(name.length).concat(Array.from(Buffer.from(name)))
 const HEADER_BYTES = 8
 /** What `Drop` of the lock calls, see `crates/kernel/ground/src/lock.rs`. */
 const REFUSED = "refused"
@@ -319,4 +325,91 @@ function withoutCustom(bytes: Uint8Array, sections: readonly Section[]): Uint8Ar
     .filter(({ id }) => id !== WasmSection.Custom)
     .map(({ start, body }) => bytes.subarray(start, body.end))
   return new Uint8Array(Buffer.concat([bytes.subarray(0, HEADER_BYTES), ...kept]))
+}
+
+/** A section with this at the end of its list. */
+function withOneMore(section: Section, one: readonly number[]): Uint8Array {
+  const { bytes, end, at } = section.body
+  const from = new Reader(bytes, at, end)
+  const count = from.number() + 1
+  return sectionOf(section.id, encoded(count), bytes.subarray(from.at, end), one)
+}
+function sectionOf(id: number, ...parts: readonly ArrayLike<number>[]): Uint8Array {
+  const body = Buffer.concat(parts.map((part) => Uint8Array.from(part)))
+  return Buffer.concat([Uint8Array.of(id), numberOf(body.length), body])
+}
+interface Exported {
+  readonly kind: number
+  readonly name: string
+  readonly index: number
+}
+const exportOf = (from: Reader): Exported => ({
+  name: from.name(),
+  kind: from.byte(),
+  index: from.number(),
+})
+/** The results of a type, as bytes. */
+function resultsOf(from: Reader): readonly number[] {
+  if (from.byte() !== WASM_FUNC_TYPE) throw new Error("the module has a type that is no function's")
+  from.skip(from.number())
+  return Array.from({ length: from.number() }, () => from.byte())
+}
+/** Goes over the variables of a function, and answers where its instructions begin. */
+function skipLocals(body: Reader): number {
+  for (let groups = body.number(); groups > 0; groups--) {
+    body.number()
+    body.byte()
+  }
+  return body.at
+}
+/**
+ * Puts a net under each function that a program calls: an exception of JavaScript that comes out of it goes to `CUT_OFF`, which
+ * traps, see `guarded` in `kernel/abi/gate.ts`. The compiler cannot be asked for this. It is done after everything was looked at,
+ * so the module itself still catches nothing.
+ */
+export function withNet(module: Uint8Array): Uint8Array {
+  const sections = sectionsOf(module)
+  const find = (id: number): Section => {
+    const found = sections.find((section) => section.id === id)
+    if (!found) throw new Error("the module offers no calls")
+    return { ...found, body: new Reader(module, found.body.at, found.body.end) }
+  }
+  const types = listOf(find(WasmSection.Type), resultsOf)
+  const typeOf = listOf(find(WasmSection.Function), (from) => from.number())
+  const first = listOf(find(WasmSection.Import), importOf).filter(
+    ({ kind }) => kind === WasmImportKind.Function,
+  ).length
+  const offered = listOf(find(WasmSection.Export), exportOf).filter(
+    ({ kind }) => kind === WasmImportKind.Function,
+  )
+  const end = offered.find(({ name }) => name === CUT_OFF)
+  if (!end) throw new Error(`the module has no ${CUT_OFF}`)
+  const calls = new Set(offered.filter((one) => one !== end).map(({ index }) => index))
+  let index = first
+  const bodies = listOf(find(WasmSection.Code), (from) => {
+    const body = from.part()
+    const whole = module.subarray(body.at, body.end)
+    const own = index++
+    if (!calls.has(own)) return Buffer.concat([numberOf(whole.length), whole])
+    const [result, ...others] = types[typeOf[own - first]!]!
+    if (result === undefined || others.length > 0)
+      throw new Error("a call has one result, as the program knows it")
+    const locals = module.subarray(body.at, skipLocals(body))
+    const code = Array.from(module.subarray(body.at, body.end - 1))
+    const caught: number[] = [WasmOp.Call, ...encoded(end.index), WasmOp.Unreachable]
+    const inNet = Uint8Array.from(guarded(code, result, caught).concat(WasmOp.End))
+    return Buffer.concat([numberOf(locals.length + inNet.length), locals, inNet])
+  })
+  const tag = [WASM_FUNC_TYPE, 1, WasmValType.ExternRef, 0]
+  const [space, name] = THROWN
+  const thrown = named(space).concat(named(name), WasmImportKind.Tag, 0, encoded(types.length))
+  const changed: Readonly<Record<number, () => Uint8Array>> = {
+    [WasmSection.Type]: () => withOneMore(find(WasmSection.Type), tag),
+    [WasmSection.Import]: () => withOneMore(find(WasmSection.Import), thrown),
+    [WasmSection.Code]: () => sectionOf(WasmSection.Code, numberOf(bodies.length), ...bodies),
+  }
+  const parts = sections.map(
+    ({ id, start, body }) => changed[id]?.() ?? module.subarray(start, body.end),
+  )
+  return Buffer.concat([module.subarray(0, HEADER_BYTES), ...parts])
 }

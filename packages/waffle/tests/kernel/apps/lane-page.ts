@@ -5,6 +5,7 @@ import type { RunnerInit } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import { makeVouched, type Vouched } from "../../../kernel/late/vouched.ts"
+import { tellClock } from "../../../kernel/worker/page-clock.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import { bootWith } from "../check.ts"
 import { NONE } from "../core.ts"
@@ -28,12 +29,27 @@ export interface Lanes extends Page {
   close(): void
 }
 
-/** `lanes` are those of the `programs` that run behind a lane, and `early` is one that this Worker is given before it exists. */
+/** Each program gets a Worker, which is kept in `workers` so that the test can end it. */
+export const givesWorkers = (workers: Worker[]): Plan => ({
+  compiled: ({ send }, compiled) => send({ compiled }),
+  wanted: ({ send }, number, init) => {
+    const runner = new Worker(new URL("./lane-runner.ts", import.meta.url))
+    workers.push(runner)
+    tellClock(runner)
+    runner.onerror = () => send({ lost: number, hasLived: false })
+    runner.postMessage(init, [init.port])
+  },
+})
+
+/**
+ * `lanes` are those of the `programs` that run behind a lane, and `early` is one that this Worker is given before it exists. It
+ * looks for the next call `spins` times before it takes a turn.
+ */
 export async function openLanes(
   programs: Readonly<Record<string, Uint8Array>>,
   lanes: readonly string[],
   plan: Plan,
-  early?: string,
+  { early, spins }: { readonly early?: string; readonly spins?: number } = {},
 ): Promise<Lanes> {
   const rows = Object.keys(programs).map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
   const folder = await mkdtemp(`${SCRATCH}/kernel-lanes-`)
@@ -69,7 +85,7 @@ export async function openLanes(
   const pid = early === undefined ? NONE : page.start(early)
   // Worker 0 gives it away, and that rings.
   while (early !== undefined && Atomics.load(bell.words, Bell.Rings) === 0) await Bun.sleep(1)
-  worker.postMessage({ memory, at, bell, image, lanes } satisfies ToLane)
+  worker.postMessage({ memory, at, bell, image, lanes, spins } satisfies ToLane)
   await Promise.race([up.promise, broken.promise])
   return {
     ...page,

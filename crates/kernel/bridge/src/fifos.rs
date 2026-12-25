@@ -1,11 +1,10 @@
-//! The second half of an `open` that is on a FIFO: it waits until somebody has opened the other end.
-#[cfg(feature = "lane")]
-use crate::host;
+//! What an `open` still has to do when it has opened something: on a FIFO it waits until somebody has opened the other end, and
+//! `O_TRUNC` takes a long file away in several steps.
 use crate::turns::caller;
 use crate::waits::{Handled, Tries};
-use crate::{Here, or_negative};
+use crate::{Here, again, or_negative, positions};
 use abi::layout::{Errno, step};
-use abi::{Answer, HALF_OPEN, RefusalOf};
+use abi::{Answer, Opened, RefusalOf};
 
 mod kernel {
     use abi::Reply;
@@ -20,41 +19,29 @@ mod kernel {
 #[inline(always)]
 pub fn whole(mut open: impl FnMut() -> Here<u32>) -> Here<u32> {
     loop {
-        let half = match kept() {
-            Some(half) => half,
+        let opened = match again::done_before() {
+            Some(opened) => opened,
             None => match open()? {
-                Ok(half @ HALF_OPEN..) => half,
-                opened => return Some(opened),
+                Ok(opened) => opened,
+                Err(failure) => return Some(Err(failure)),
             },
         };
-        if leaves(half) {
-            return Some(Err(Errno::EINTR.into()));
-        }
-        match finish(half - HALF_OPEN).result() {
+        let closes_with_exec = match Opened::from_small(opened) {
+            Opened::At(fd) => return Some(Ok(fd)),
+            // Opened twice, others would see an end of the FIFO that is there and goes away again, and the program one descriptor more.
+            _ if again::hands_on(opened) => return Some(Err(Errno::EINTR.into())),
+            Opened::TooLong(fd) => {
+                positions::empty(fd as i32);
+                return Some(Ok(fd));
+            }
+            Opened::Half { closes_with_exec } => closes_with_exec,
+        };
+        match finish(closes_with_exec as u32).result() {
             Ok(fd) => return Some(Ok(fd)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
-            Err(RefusalOf::NotHere | RefusalOf::Busy) => {}
+            Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::Needs) => {}
         }
     }
-}
-/// What an earlier try of this call has opened, see [`leaves`].
-#[inline(always)]
-fn kept() -> Option<u32> {
-    #[cfg(feature = "lane")]
-    let half = Some(host::kept_open()).filter(|half| *half >= HALF_OPEN);
-    #[cfg(not(feature = "lane"))]
-    let half = None;
-    half
-}
-/// Whether this try ends here because it can't wait. The next one, which can, goes on with the open file: opened twice, others would
-/// see an end that is there and goes away again.
-#[inline(always)]
-fn leaves(_half: u32) -> bool {
-    #[cfg(feature = "lane")]
-    let is_left = host::leaves_open(_half);
-    #[cfg(not(feature = "lane"))]
-    let is_left = false;
-    is_left
 }
 /// The thread keeps the open file, so it lets go of that when this ends without a descriptor. `NotHere` when a handler already has.
 #[inline(never)]

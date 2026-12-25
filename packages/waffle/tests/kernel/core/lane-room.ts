@@ -35,6 +35,7 @@ import { Command } from "./added.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { copyCrates, CRATES, REPOSITORY } from "./planted.ts"
+import { makeFarApart } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import type { Site } from "./sim.ts"
 import { chooseCore } from "./version.ts"
@@ -60,14 +61,15 @@ const END_BYTES = 1024
 /** How the bytes of a path go to the kernel: 64 in registers each time. */
 const REGISTERS = 64
 const PIECE_BYTES = 8
+const BYTES_OF_COUNT = 4
 const PIECE_LENGTH = 4
 const [BYTES, MODE] = [100, 0o666]
 const RIGHT = [BUFFER, BYTES] as const
 /** The first piece of a long call, whose first step ends in the second piece. */
 const LONG_PIECE = AREA.STAGE_BYTES - 50
-/** A part of that step that ends in the second piece too. */
-const SHORT = LONG_PIECE + 10
-const LONG_FILE = "/open/long"
+/** Parts of that step that end in the second piece too. A long write into a file gets pages for the longer one, and all but the last ten bytes go out. */
+const [SHORT, IN_PAGES] = [LONG_PIECE + 10, LONG_PIECE + 20]
+const [LONG_FILE, FAR_APART] = ["/open/long", "/open/apart"]
 const LONG_BYTES = 3 * AREA.STAGE_BYTES
 const RIGHTS = BigInt(RIGHT_READ | RIGHT_WRITE)
 const WASI = "wasi_snapshot_preview1"
@@ -76,6 +78,22 @@ const SENT = 1n << BigInt(Signal.HUP - 1)
 const PAIRS: readonly Kind[] = [Kind.Input, Kind.Output, Kind.Partial]
 /** Those that have a list of pieces. */
 const MOVES = ["fd_read", "fd_write", "fd_pread", "fd_pwrite"].map((name) => `${WASI}.${name}`)
+const WRITES = ["fd_write", "fd_pwrite"].map((name) => `${WASI}.${name}`)
+/** How a call goes that has two pieces: how long the first is, and whether there are pages for a long write. */
+interface Way {
+  readonly first: number
+  readonly hasPages?: boolean
+}
+const SHORT_WAY: Way = { first: BYTES }
+/** Nothing in the first piece, or as much as one step moves: then the next one is looked at in another place. */
+const WAYS: readonly Way[] = [SHORT_WAY, { first: 0 }].concat(
+  [LONG_PIECE, AREA.STAGE_BYTES].flatMap((first) =>
+    [true, false].map((hasPages) => ({ first, hasPages })),
+  ),
+)
+/** As in `crates/kernel/abi/src/lib.rs`. */
+const TO_SAVE = 1 << 31
+const NOT_HERE = BigInt(Answer.NOT_HERE) << 32n
 
 const around = (place: number): number[] => [place - 1, place, place + 1]
 /** So that something of so many bytes ends just before `end`, at it, and at each of its own bytes behind it. */
@@ -151,13 +169,17 @@ class Room {
   private readonly h = new Hand(false)
   private readonly core = this.h.world.kernel.core as unknown as RustCore
   private readonly current: WebAssembly.Global<"i32">
+  private readonly apart: WebAssembly.Global<"i32">
   private readonly exports: Readonly<Record<string, Export>>
   private readonly reached = new Set<number>()
   private readonly strays = new Map<string, string>()
   private readonly errors: string[] = []
   private now = ""
-  /** How long the first of the two pieces is. */
-  private first = BYTES
+  private way = SHORT_WAY
+  /** What a long write into a file has left after its first step. */
+  private left = 0
+  /** What the try before the next one has done, or 0. */
+  private done = 0
   /** Runs before the module loads something from the list of pieces. */
   private beforeList: () => void = () => {}
   private readonly file = this.openLong()
@@ -175,7 +197,7 @@ class Room {
     const { exports } = new WebAssembly.Instance(module, {
       program: { memory: this.memory },
       room: { start: START },
-      kernel: { ...this.core.kernel, write: this.write() },
+      kernel: { ...this.core.kernel, ...this.writes() },
       stage: this.stage(),
       host: this.host(),
       slow: Object.fromEntries(
@@ -188,6 +210,7 @@ class Room {
     })
     this.exports = exports as unknown as Record<string, Export>
     this.current = exports.current as WebAssembly.Global<"i32">
+    this.apart = exports.apart as WebAssembly.Global<"i32">
     this.rights = this.allRights()
     this.prepare()
   }
@@ -198,14 +221,28 @@ class Room {
     return this.h.open(LONG_FILE, { write: true })
   }
   /**
-   * The kernel's, but a call that may have several steps gets only a part of each one out, as into a pipe that is nearly full. For
-   * a long write to a file the kernel in Rust sends the module on to TypeScript, and then the rest of it would see no address.
+   * The kernel's, but a call that may have several steps gets only a part of each one out, as into a pipe that is nearly full or a
+   * file on a full disk.
    */
-  private write(): WebAssembly.ImportValue {
-    const write = this.core.kernel.write as unknown as (...args: Args) => bigint
-    const some = (caller: number, fd: number, at: number, bytes: number, how: number): bigint =>
-      how & Step.MORE ? BigInt(Math.min(bytes, SHORT)) : write(caller, fd, at, bytes, how)
-    return some as unknown as WebAssembly.ImportValue
+  private writes(): Imports[string] {
+    type Made = (...args: Args) => bigint
+    const { write, rest } = this.core.kernel as unknown as {
+      readonly write: Made
+      readonly rest: Made
+    }
+    const calls = {
+      write: (caller: number, fd: number, at: number, bytes: number, how: number) =>
+        how & Step.MORE ? BigInt(Math.min(bytes, SHORT)) : write(caller, fd, at, bytes, how),
+      take_pages: (_caller: number, _fd: number, _at: number, bytes: number) =>
+        this.way.hasPages ? BigInt(Math.min(bytes, IN_PAGES)) : NOT_HERE,
+      write_pages: (_caller: number, _fd: number, _at: number, bytes: number) => {
+        const gone = Math.min(bytes, SHORT)
+        this.left = bytes - gone
+        return BigInt(gone)
+      },
+      rest: (caller: number) => (this.left > 0 ? BigInt(this.left) : rest(caller)),
+    }
+    return calls as unknown as Imports[string]
   }
 
   private stray(what: string): void {
@@ -245,7 +282,8 @@ class Room {
       const place = named(to, bytes)
       place.set(stage.subarray(offset, offset + place.length))
     }
-    return { fill: fill as WebAssembly.ImportValue, empty: empty as WebAssembly.ImportValue }
+    const pour = (from: number, bytes: number): void => void named(from, bytes)
+    return { fill, empty, pour } as unknown as Imports[string]
   }
   /** Nothing waits: a signal cuts each wait off at once. */
   private host(): Imports[string] {
@@ -259,10 +297,15 @@ class Room {
           "broken_pipe",
           "progress",
           "let_go",
-          "leaves_open",
-          "kept_open",
+          "handles",
+          "hands_on",
         ].map((name) => [name, () => 0]),
       ),
+      done_before: () => {
+        const { done } = this
+        this.done = 0
+        return done
+      },
       now: () => 0,
       of_shared: (moment: number) => moment,
       of_wall: (moment: number) => moment,
@@ -320,6 +363,7 @@ class Room {
       path_unlink_file: { args: [AT_CWD, ...other] },
     }
     const fs: Readonly<Record<string, Right>> = {
+      chdir: { args: this.path(THIRD, "/open"), before: () => void this.path(THIRD, "/open") },
       fd_filestat_ext: { args: [file, OUT, STAT_BYTES] },
       fd_lock: {
         args: [file, Command.GET, LockMode.WRITE, Whence.SET, 0n, 0n, OUT],
@@ -331,7 +375,11 @@ class Room {
       path_filestat_set_mode: { args: [AT_CWD, ...known, FOLLOW, MODE] },
       path_mkfifo: { args: [AT_CWD, ...fresh, MODE] },
       path_open_mode: { args: [...from, ...known, 0, RIGHTS, 0n, 0, MODE, OUT] },
-      path_truncate: { args: [AT_CWD, ...known, 4096n] },
+      path_truncate: {
+        args: [AT_CWD, ...known, 4096n],
+        other: [AT_CWD, ...this.path(THIRD, FAR_APART), 0n],
+        before: () => void this.path(THIRD, FAR_APART),
+      },
       umask: { args: [0, OUT] },
     }
     const { EXITED, NOHANG, NOWAIT, WUSAGE } = WaitOption
@@ -357,6 +405,7 @@ class Room {
   private prepare(): void {
     const { child, exports, file, h } = this
     this.now = "to prepare"
+    makeFarApart(h, FAR_APART)
     this.enter(child.slot)
     const whole = [LockMode.WRITE, Whence.SET, 0n, 0n, OUT] as const
     const locked = exports[`${FS}.fd_lock`]!(file, Command.SET, ...whole)
@@ -395,7 +444,8 @@ class Room {
     const { before } = this.rights[call]!
     for (const at of [START, START + WINDOW_BYTES - END_BYTES])
       this.bytes.fill(0, at, at + END_BYTES)
-    this.piece(0, BUFFER, this.first)
+    this.piece(0, BUFFER, this.way.first)
+    this.left = 0
     this.piece(1, ...second)
     this.enter(this.h.task.slot)
     this.path(FIRST, "/open/a")
@@ -465,6 +515,19 @@ class Room {
       yield this.now
     }
   }
+  /** The second try of a write that only waits until it is saved. It has written everything, so it goes by no other address. */
+  private saved(call: string, { args }: Right): string {
+    const out = args.length - 1
+    this.now = `${call}: argument ${out} when it is saved`
+    this.apart.value = 1
+    for (const at of addressesFor(BYTES_OF_COUNT).concat(OUT)) {
+      this.done = TO_SAVE | BYTES
+      this.make(call, args.with(out, at))
+      if (this.done !== 0) this.errors.push(`${call} does not ask what is done already`)
+    }
+    this.apart.value = 0
+    return this.now
+  }
   sweep(): Seen {
     const calls = Object.keys(this.exports).filter((name) =>
       SHAPES.get(name)?.parts.some(({ kind }) => kind !== Kind.I32 && kind !== Kind.I64),
@@ -476,13 +539,15 @@ class Room {
         this.errors.push(`nobody has said how ${call} is made`)
         continue
       }
-      for (const first of MOVES.includes(call) ? [BYTES, LONG_PIECE] : [BYTES]) {
-        this.first = first
+      for (const way of MOVES.includes(call) ? WAYS : [SHORT_WAY]) {
+        this.way = way
         for (const address of this.all(call, right)) addresses.add(address)
         if (!MOVES.includes(call)) continue
         for (const address of this.pieces(call, right)) addresses.add(address)
       }
     }
+    this.way = SHORT_WAY
+    for (const call of WRITES) addresses.add(this.saved(call, this.rights[call]!))
     const { bytes, sites, strays, errors, reached } = this
     const isAround = (_: number, at: number): boolean => at < START || at >= START + WINDOW_BYTES
     if (strays.size === 0 && bytes.some((byte, at) => isAround(byte, at) && byte !== AROUND))

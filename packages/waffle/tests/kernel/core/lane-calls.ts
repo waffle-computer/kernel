@@ -6,7 +6,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/lane-calls.ts [CASE...]`
  */
 import { type Calls, GONE } from "../../../kernel/abi/calls.ts"
-import { newSeat, promisedWaits, type Seat } from "../../../kernel/abi/placement.ts"
+import { endLeft, newSeat, promisedWaits, type Seat } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   Clock,
@@ -14,6 +14,8 @@ import {
   EINTR,
   ENOSYS,
   EPIPE,
+  FdFlag,
+  Open,
   RIGHT_READ,
   RIGHT_WRITE,
   SignalMode,
@@ -40,6 +42,8 @@ import { Kind, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Change,
+  Errno,
+  Head,
   I as Pipe,
   MaskChange,
   ModuleRows,
@@ -48,11 +52,12 @@ import {
   Signal,
   type Task,
 } from "../core.ts"
-import { AT_CWD, WORKER } from "../world.ts"
+import { AT_CWD, OTHER, WORKER } from "../world.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, ColdFile, type Findings, hearOf, runCases } from "./findings.ts"
+import { makeFarApart } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
@@ -85,6 +90,9 @@ const PIPE_BYTES = 65536
 const STEP = AREA.STAGE_BYTES
 const PAGE = 4096
 const WASM_PAGE = 65536
+const [LONG, SAVED] = ["/open/long", "/open/saved"]
+/** The calls of the kernel that tell when the module makes them. */
+const WATCHED = ["truncate", "write", "write_pages"]
 /** What a dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const [RAN, RAN_AND_RESTARTS] = [1, 1 | 2]
 const HANG_MS = 10_000
@@ -114,6 +122,8 @@ class Lanes {
   readonly room: Uint8Array
   /** The calls that went on to TypeScript. */
   readonly missed: string[] = []
+  /** Runs when the module makes one of the calls in `WATCHED`, before the kernel has it. */
+  onCall: (name: string) => void = () => {}
   private readonly waiting = new Map<Task, () => void>()
   private readonly rust: LaneCore
   private late: Promise<number> | undefined
@@ -131,7 +141,19 @@ class Lanes {
       laneRoomOf(core.around.at),
       WINDOW_BYTES,
     ).fill(SECRET)
-    this.rust = new LaneCore(core, module, calls, waits, { note, take: () => this.take() })
+    const watched = Object.create(core, { kernel: { value: this.watch(core.kernel) } }) as RustCore
+    this.rust = new LaneCore(watched, module, calls, waits, { note, take: () => this.take() })
+  }
+  private watch(kernel: WebAssembly.Exports): WebAssembly.Exports {
+    const watched = WATCHED.map((name) => {
+      const make = kernel[name] as (...args: Args) => bigint
+      const tells = (...args: Args): bigint => {
+        this.onCall(name)
+        return make(...args)
+      }
+      return [name, tells] as const
+    })
+    return { ...kernel, ...Object.fromEntries(watched) }
   }
   take(): Promise<number> | undefined {
     const { late } = this
@@ -247,8 +269,8 @@ class Behind {
     this.bytes.set(bytes, at)
     return this.call(WASI, "fd_write", fd, ...this.list([at, bytes.length]), OUT)
   }
-  open(path: string, rights: number, flags = 0): number | Promise<number> {
-    const how = [flags, BigInt(rights), 0n, 0, 0o666, OUT] as const
+  open(path: string, rights: number, flags = 0, writes = 0): number | Promise<number> {
+    const how = [flags, BigInt(rights), 0n, writes, 0o666, OUT] as const
     return this.call(FS, "path_open_mode", AT_CWD, FOLLOW, ...this.text(PATH, path), ...how)
   }
   sleep(milliseconds: number): number | Promise<number> {
@@ -310,8 +332,23 @@ function two(lanes = new Lanes()): {
 /** `/open/long`, whose read takes several steps. */
 function longFile({ h }: Lanes): Uint8Array {
   const all = counted(5 * PAGE)
-  h.world.files.putNow("/open/long", all, 0o666)
+  h.world.files.putNow(LONG, all, 0o666)
   return all
+}
+/** Each step of this call finds that somebody else has the lock, and is made again when that is over. */
+function busyAt(lanes: Lanes, call: string): void {
+  const { kernel, words, at } = lanes.h.world
+  const lock = at.base + Head.LOCK
+  const update = kernel.update.bind(kernel)
+  // JavaScript waits for the lock there, and meanwhile the other one gives it back.
+  kernel.update = (change) => {
+    words[lock] = 0
+    return update(change)
+  }
+  let tries = 0
+  lanes.onCall = (name) => {
+    if (name === call && tries++ % 2 === 0) words[lock] = OTHER + 1
+  }
 }
 const areOf = (bytes: Uint8Array, byte: number): boolean => bytes.every((one) => one === byte)
 const isSame = (got: Uint8Array, want: Uint8Array): boolean =>
@@ -671,7 +708,7 @@ const cases: Cases = {
   async "a read waits for the disk"(f) {
     const { lanes, first, disturb } = two(new Lanes(true))
     const all = longFile(lanes)
-    f.equal("open", await first.open("/open/long", RIGHT_READ), 0)
+    f.equal("open", await first.open(LONG, RIGHT_READ), 0)
     const fd = first.out
     const rewind = (): number => first.now(WASI, "fd_seek", fd, 0n, Whence.SET, STAT)
     for (const [bytes, index] of [
@@ -679,7 +716,7 @@ const cases: Cases = {
       [all.length, 3],
     ] as const) {
       rewind()
-      const file = new ColdFile(lanes.h, "/open/long", index)
+      const file = new ColdFile(lanes.h, LONG, index)
       const reading = first.read(fd, bytes, BUFFER * 2)
       await lanes.settle()
       f.isTrue(`${bytes} bytes: the disk is asked`, file.isAsked)
@@ -697,8 +734,8 @@ const cases: Cases = {
   async "a read that asks the disk in vain gives up"(f) {
     const { lanes, first } = two(new Lanes(true))
     longFile(lanes)
-    await first.open("/open/long", RIGHT_READ)
-    const file = new ColdFile(lanes.h, "/open/long")
+    await first.open(LONG, RIGHT_READ)
+    const file = new ColdFile(lanes.h, LONG)
     const reading = first.read(first.out, 100)
     let asked = 0
     while (lanes.missed.length === 0 && asked < 2 * MOST_LOADS) {
@@ -717,9 +754,9 @@ const cases: Cases = {
   async "a read that can't go on here ends with its part"(f) {
     const { lanes, first } = two(new Lanes(true))
     const all = longFile(lanes)
-    await first.open("/open/long", RIGHT_READ)
+    await first.open(LONG, RIGHT_READ)
     const fd = first.out
-    const file = new ColdFile(lanes.h, "/open/long", 3)
+    const file = new ColdFile(lanes.h, LONG, 3)
     const reading = first.read(fd, all.length, BUFFER * 2)
     await lanes.settle()
     hearOf(lanes.h, Change.READ)
@@ -731,6 +768,151 @@ const cases: Cases = {
     f.equal("calls in TypeScript so far", lanes.missed.join(), "")
     f.equal("the next read", await lanes.through(first.read(fd, 10)), ENOSYS)
     f.equal("and that one is in TypeScript", lanes.missed.join(), `${WASI}.fd_read`)
+    f.isWhole(lanes.h)
+  },
+  // As the Worker of the lanes ends it. The error has to come back as it is, or the program would end with it.
+  async "a handler that jumps away ends the call that waits, and only that"(f) {
+    const jumped = new Error("the program is somewhere else")
+    const { lanes, first, second, reads, writes } = two()
+    const { kernel } = lanes.h.world
+    makeFifo(lanes.h.world)
+    first.handle(Signal.HUP, () => {
+      throw jumped
+    })
+    const calls: Readonly<Record<string, () => number | Promise<number>>> = {
+      "a short read": () => first.read(reads, 100),
+      "a long read": () => first.read(reads, 2 * STEP),
+      "a sleep": () => first.sleep(900),
+      "an open of a FIFO": () => first.open(FIFO, RIGHT_READ),
+    }
+    for (const [what, make] of Object.entries(calls)) {
+      const waiting = make()
+      f.isTrue(`${what} waits`, typeof waiting !== "number")
+      await lanes.settle()
+      void second.kill(first.pid, Signal.HUP)
+      const thrown = await lanes.through(waiting).catch((error: unknown) => error)
+      f.isTrue(`${what} ends with ${String(thrown)}`, thrown === jumped)
+      endLeft(first.seat)
+      f.equal(`${what}: a kept file`, kernel.proc(first.seat.proc.slot, P.Uses), 0)
+      // The jump puts the mask back.
+      f.equal(`${what}: the mask`, await lanes.through(first.mask(MaskChange.Set, 0n)), 0)
+      f.equal(`${what}: write`, await lanes.through(second.write(writes, counted(9))), 0)
+      f.equal(`${what}: read`, await lanes.through(first.read(reads, 100)), 0)
+      f.equal(`${what}: its count`, first.out, 9)
+      f.equal(`${what}: another sleep`, await lanes.through(first.sleep(1)), 0)
+    }
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  async "a FIFO that a handler has interrupted is opened anew"(f) {
+    const { lanes, first, second } = two()
+    makeFifo(lanes.h.world)
+    let ran = 0
+    first.handle(Signal.HUP, () => void ran++, RAN_AND_RESTARTS)
+    const reading = first.open(FIFO, RIGHT_READ)
+    await lanes.settle()
+    void second.kill(first.pid, Signal.HUP)
+    await lanes.settle()
+    f.equal("how often the handler ran", ran, 1)
+    const writing = second.open(FIFO, RIGHT_WRITE)
+    f.equal("the reader", await lanes.through(reading), 0)
+    f.equal("the writer", await lanes.through(writing), 0)
+    f.equal("write", await lanes.through(second.write(second.out, counted(9))), 0)
+    f.equal("read", await lanes.through(first.read(first.out, 100)), 0)
+    f.equal("its count", first.out, 9)
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  // Made from the start again, it would add its bytes twice.
+  async "a write that waits until the disk has it is made once"(f) {
+    const { lanes, first, disturb } = two(new Lanes(true))
+    const { files, kernel } = lanes.h.world
+    const flags = FdFlag.APPEND | FdFlag.SYNC
+    f.equal("open", await first.open(SAVED, RIGHT_WRITE, Open.CREAT, flags), 0)
+    const fd = first.out
+    let made = 0
+    const calls: Readonly<Record<string, () => number | Promise<number>>> = {
+      fd_write: () => first.write(fd, counted(10)),
+      fd_pwrite: () => first.call(WASI, "fd_pwrite", fd, ...first.list([BUFFER, 10]), 0n, OUT),
+    }
+    for (const [name, make] of Object.entries(calls))
+      for (const errno of [0, Errno.IO]) {
+        const what = `${name} that ends with ${errno}`
+        const { size } = lanes.h.look(SAVED)
+        first.view.setUint32(OUT, 0, true)
+        made = 0
+        lanes.onCall = () => void made++
+        const writing = make()
+        lanes.onCall = () => {}
+        f.isTrue(`${what} waits`, typeof writing !== "number")
+        await lanes.settle()
+        f.equal(`${what}: writes`, made, 1)
+        if (name === "fd_write") f.equal(`${what}: the size`, lanes.h.look(SAVED).size, size + 10)
+        const [wanted, done] = [files.w[Head.SYNC_WANT]!, files.w[Head.SYNC_DONE]!]
+        f.equal(`${what}: how often the disk is asked`, wanted - done, 1)
+        disturb()
+        files.w[Head.SYNC_ERRNO] = errno
+        files.w[Head.SYNC_DONE] = wanted
+        kernel.wakeDiskWaiters()
+        f.equal(what, await lanes.through(writing), errno)
+        f.equal(`${what}: its count`, first.out, errno === 0 ? 10 : 0)
+      }
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  async "a long file is opened once when that empties it"(f) {
+    const { lanes, first } = two()
+    makeFarApart(lanes.h, LONG)
+    f.equal("another open", await first.open("/open/b", RIGHT_READ), 0)
+    const before = first.out
+    busyAt(lanes, "truncate")
+    f.equal("open", await lanes.through(first.open(LONG, RIGHT_WRITE, Open.TRUNC)), 0)
+    f.equal("the descriptor", first.out, before + 1)
+    f.equal("the size", lanes.h.look(LONG).size, 0)
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  // A signal ends neither of them, and it would look as if one had.
+  async "a file is cut in several steps while others have the lock"(f) {
+    const { lanes, first } = two()
+    const calls: Readonly<Record<string, () => number | Promise<number>>> = {
+      path_truncate: () =>
+        first.call(FS, "path_truncate", AT_CWD, ...first.text(PATH, LONG), BigInt(PAGE)),
+      fd_filestat_set_size: () => first.call(WASI, "fd_filestat_set_size", first.out, BigInt(PAGE)),
+    }
+    busyAt(lanes, "truncate")
+    for (const [name, cut] of Object.entries(calls)) {
+      makeFarApart(lanes.h, LONG)
+      f.equal("open", await first.open(LONG, RIGHT_WRITE), 0)
+      f.equal(name, await lanes.through(cut()), 0)
+      f.equal(`${name}: the size`, lanes.h.look(LONG).size, PAGE)
+    }
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  async "a file gets a long write from two places of the window"(f) {
+    const { lanes, first, disturb } = two()
+    const [one, other] = [30_000, 35_536]
+    const all = counted(one + other)
+    f.equal("open", await first.open("/open/b", RIGHT_READ | RIGHT_WRITE), 0)
+    const fd = first.out
+    const pages = new Set<string>()
+    lanes.onCall = (name) => void pages.add(name)
+    first.bytes.set(all.subarray(0, one), BUFFER + 1)
+    first.bytes.set(all.subarray(one), BUFFER + PIPE_BYTES)
+    const pieces = first.list([BUFFER + 1, one], [BUFFER + PIPE_BYTES, other])
+    f.equal("write", await lanes.through(first.call(WASI, "fd_write", fd, ...pieces, OUT)), 0)
+    f.equal("its count", first.out, all.length)
+    f.equal("how it went", Array.from(pages).join(), "write_pages")
+    disturb()
+    const reading = first.call(WASI, "fd_pread", fd, ...first.list([BUFFER, all.length]), 0n, OUT)
+    f.equal("read", await lanes.through(reading), 0)
+    f.isTrue("the bytes", isSame(first.bytes.slice(BUFFER, BUFFER + all.length), all))
+    const outside = first.list([BUFFER, one], [WINDOW_BYTES - 1, other])
+    const errno = await lanes.through(first.call(WASI, "fd_write", fd, ...outside, OUT))
+    f.equal("a write from behind the window", errno, ENOSYS)
+    f.equal("the size", lanes.h.look("/open/b").size, all.length)
+    f.equal("calls in TypeScript", lanes.missed.join(), `${WASI}.fd_write`)
     f.isWhole(lanes.h)
   },
   async "a program that ends while its call waits leaves nothing"(f) {

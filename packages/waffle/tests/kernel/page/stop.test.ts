@@ -1,6 +1,6 @@
 /** Giving a system up, step by step, with its disk Worker's part done here. */
 import { expect, test } from "bun:test"
-import { fileState, setFileState } from "../../../store/disk/disk-hold.ts"
+import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import {
   isDirty,
   DiskHold,
@@ -74,6 +74,58 @@ test.each([0, Errno.NOSPC])(
     // The name has left its list, though it may not be on the disk.
     expect(isDirty(w)).toBe(false)
     expect(await answer).toBe(errno === 0)
+  },
+)
+/** The last save is done, and another tab can have the volume. */
+async function awaySystem(errno: number) {
+  const opened = await openSystem()
+  const { files, disk, file } = opened
+  files.actFor(0, 0)
+  files.putNow("/kept", new Uint8Array([1]))
+  files.putNow("/large", new Uint8Array(LARGE))
+  expect(disk.commit()).toBe(0)
+  expect(files.unlink(ROOT_INO, "/large")).toBe(0)
+  file.isDiskFull = errno !== 0
+  letGo(files.w)
+  expect(Math.abs(disk.commit())).toBe(errno)
+  setFileState(files.w, FileState.CLOSED)
+  return opened
+}
+test.each([
+  { what: "nothing", later: () => {}, errno: 0, isSaved: true },
+  {
+    what: "a program's new file",
+    later: (files: Files) => files.putNow("/late", new Uint8Array([1])),
+    errno: 0,
+    isSaved: false,
+  },
+  {
+    what: "a program's deletion",
+    later: (files: Files) => files.unlink(ROOT_INO, "/kept"),
+    errno: 0,
+    isSaved: false,
+  },
+  {
+    what: "the rest of a file that was deleted before",
+    later: (files: Files) => files.reapLater(),
+    errno: 0,
+    isSaved: true,
+  },
+  {
+    what: "nothing, but the disk refused that save",
+    later: () => {},
+    errno: Errno.NOSPC,
+    isSaved: false,
+  },
+])(
+  "a system that ends while another tab has its volume knows what came after its last save: $what",
+  async ({ later, errno, isSaved }) => {
+    const { system, files } = await awaySystem(errno)
+    await later(files)
+    expect(await system.stop()).toBe(isSaved)
+    // The file is freed by then, and that is a change like any other.
+    expect(files.w[Head.DYING]).toBe(0)
+    expect(isDirty(files.w)).toBe(true)
   },
 )
 test("a large file that was just deleted is freed before the last save, not after it", async () => {

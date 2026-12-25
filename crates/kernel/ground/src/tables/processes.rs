@@ -92,8 +92,8 @@ row! {
         /// How the process ends once all threads have left.
         exit: Word<OneMore<Status>> = EXIT;
         first_left: Word<bool> = FIRST_LEFT;
-        /// It runs a program of its own since it began as a copy of its parent.
-        executed: Word<bool> = EXECUTED;
+        /// How many programs it has begun. A copy of its parent has 0 until it begins one.
+        executed: Word<u32> = EXECUTED;
         active: Word<bool> = ACTIVE;
         /// The thread that waits until no other one runs.
         still: Word<OrZero<Slot>> = STILL;
@@ -106,6 +106,8 @@ row! {
         /// How many threads of the process do that, and how many turns there were.
         waiters: Word<u32> = WAITERS;
         turns: Word<u32> = TURNS;
+        /// How long this thread has run, the threads that are over, and the children that the process has waited for. Only
+        /// `long_times.rs` reads and writes these, and `exec_cpu` and `long_times` further down.
         cpu: Word<u32> = CPU;
         cpu_past: Word<u32> = CPU_PAST;
         cpu_children: Word<u32> = CPU_CHILDREN;
@@ -117,8 +119,11 @@ row! {
         closing: Word<OrZero<FileId>> = CLOSING;
         taken: Word<OrZero<Signal>> = TAKEN;
         exec_cpu: Word<u32> = EXEC_CPU;
-        /// The program that it goes on with.
+        long_times: Word<u32> = LONG_TIMES;
+        /// The program that it goes on with, until that is read. One with threads keeps it, for those that start in other Workers.
         program: Word<OrZero<FileId>> = PROGRAM;
+        /// For a thread that is about to start: which contents of that file its process runs.
+        version: Word<i64> = VERSION;
         /// The Worker that was told to stop and may still write here.
         held_by: Word<OrZero<WorkerId>> = HELD_BY;
         /// The command or app that it belongs to.
@@ -220,12 +225,14 @@ impl Small for Pid {
 pub struct Uid(pub i32);
 impl Uid {
     pub const ROOT: Uid = Uid(kernel::ROOT_UID);
+    pub const PROGRAMS: Uid = Uid(kernel::USER);
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Gid(pub i32);
 impl Gid {
     pub const ROOT: Gid = Gid(kernel::ROOT_UID);
+    pub const PROGRAMS: Gid = Gid(kernel::USER);
 }
 stored_as! {
     Pid: i32, Pid, |pid: Pid| pid.0;

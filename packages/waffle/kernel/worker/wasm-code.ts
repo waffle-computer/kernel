@@ -98,6 +98,8 @@ export const I32 = 0x7f
 export const FUNCREF = 0x70
 export const VOID = 0x40
 export const HEADER_BYTES = 8
+/** For the engine a byte order mark at the beginning belongs to the name. */
+const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true })
 
 export function fail(reason: string): never {
   throw new WebAssembly.CompileError(`cannot prepare the program: ${reason}`)
@@ -142,7 +144,7 @@ export class Cursor {
   name(): string {
     const length = this.u32()
     this.at += length
-    return new TextDecoder().decode(this.bytes.subarray(this.at - length, this.at))
+    return UTF8.decode(this.bytes.subarray(this.at - length, this.at))
   }
 }
 
@@ -168,6 +170,16 @@ export function i32(value: number): number[] {
 export function name(text: string): number[] {
   const bytes = Array.from(new TextEncoder().encode(text))
   return u32(bytes.length).concat(bytes)
+}
+
+export function joined(parts: readonly ArrayLike<number>[]): Uint8Array<ArrayBuffer> {
+  const whole = new Uint8Array(parts.reduce((sum, { length }) => sum + length, 0))
+  let at = 0
+  for (const part of parts) {
+    whole.set(part, at)
+    at += part.length
+  }
+  return whole
 }
 
 /** A function's body: its length, how many locals it has, and its instructions. */

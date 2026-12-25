@@ -3,11 +3,11 @@ import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, SOURCE_WORDS, S
 import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import type { ComputedFiles } from "./computed.ts"
 import {
-  BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
+  BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, NAME_LENGTH, OVERFLOW_WORDS,
-  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
+  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, SiteState, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
-import { isSaved, type Room, roomOf } from "./disk-state.ts"
+import { isDirty, isSaved, leftInMemory, type Room, roomOf } from "./disk-state.ts"
 import { SharedLock, type UnderLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
 import { type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
@@ -160,7 +160,7 @@ export class SharedStore implements Store {
     this.lock = new SharedLock(this.w, lockAs)
     // It looks only once whether changes are saved, so this must be known by now.
     if (this.w[Head.INODE_HIGH] === 0) throw new Error("this memory has no file system yet")
-    this.durable = this.w[Head.DURABLE] === 1
+    this.durable = this.w[Head.DURABLE] !== Durable.NO
     this.paths = makeLookup(this.all, at, {
       lock: () => this.enter(),
       unlock: () => this.lock.drop(),
@@ -190,7 +190,7 @@ export class SharedStore implements Store {
     w[Head.HANDLE_HIGH] = 1
     w[Head.PAGES_LEFT] = at.pages - 1
     w[Head.DIRTY_INODES] = w[Head.DIRTY_DENTRIES] = w[Head.DIRTY_PAGES] = END
-    w[Head.DURABLE] = durable ? 1 : 0
+    w[Head.DURABLE] = durable ? Durable.DISK : Durable.NO
     w[mountRow(FIRST_VOLUME) + MountField.LIMIT] = Math.floor(at.pages * MEMORY_SHARE)
     w[Head.DISK_IDLE] = DiskState.AWAKE
     const root = at.inode + ROOT_INO * I.WORDS
@@ -586,6 +586,11 @@ export class SharedStore implements Store {
     if (d === 0) return parent
     return d < 0 ? d : -Errno.EXIST
   }
+  /** The same for anything but a directory. A slash at the end asks for one, so nothing else gets such a name. */
+  placeForOther(dir: number, path: string): number {
+    const parent = this.placeFor(dir, path)
+    return parent >= 0 && this.paths.who[Who.SLASH_BEHIND] !== 0 ? -Errno.NOENT : parent
+  }
   /**
    * The slot of the name that was looked up last, or 0. In a computed directory nobody can change names: there it is `-there`
    * when the name exists, or why it does not.
@@ -713,7 +718,7 @@ export class SharedStore implements Store {
   /** A page for contents, or for a map when `index` is one of `MapPage`. `replaced` is what stood in its place in the file's map. */
   private newPage(ino: number, index: number, replaced = 0): number {
     const volume = this.volumeOf(ino)
-    if (volume !== FIRST_VOLUME && replaced === 0 && this.isFull(volume, index < 0)) return 0
+    if (replaced === 0 && ((volume !== FIRST_VOLUME && this.isFull(volume, index < 0)) || this.isMemorySpent())) return 0
     // One to take again is on the list for the disk.
     const page = (index < 0 || volume !== FIRST_VOLUME ? 0 : this.pageAgain()) || this.freshPage(volume)
     if (page === 0) return 0
@@ -729,7 +734,7 @@ export class SharedStore implements Store {
   private isVolumeFull = false
   /**
    * Whether files in memory may have so many more inodes or slots. What the same change gives back after that is `leaving`. They
-   * have no limit where nothing is saved: then all files are in memory, and none can take the room of others that could leave.
+   * have no limit where no disk Worker is: then nothing ever leaves the tables, so nobody can take that room from others.
    */
   private mayHave(volume: number, count: MemoryCount, more: number, leaving = 0): boolean {
     if (volume === FIRST_VOLUME || !this.durable) return true
@@ -746,6 +751,16 @@ export class SharedStore implements Store {
       [volume, FIRST_VOLUME].some((each) => w[mountRow(each) + MountField.PAGES]! >= w[mountRow(each) + MountField.LIMIT]!) ||
       (isMap && w[ALL_MAPS]! >= Math.floor(at.pages * MEMORY_SHARE))
     return this.isVolumeFull
+  }
+  /**
+   * Whether all files in memory have as much as they may have together, where those of the first volume are among them. What was
+   * changed there may have made room, which only the next commit can tell. So until then the call waits for one.
+   */
+  private isMemorySpent(): boolean {
+    const { w } = this
+    if (load(w, Head.DURABLE) !== Durable.WORKER || leftInMemory(w) > 0) return false
+    this.isVolumeFull = !isDirty(w) && w[Head.DYING] === 0 && load(w, Head.COMMITTING) === 0
+    return true
   }
   private countNew(volume: number, isMap: boolean): void {
     this.countPages(volume, 1)
@@ -831,6 +846,24 @@ export class SharedStore implements Store {
     this.set(Head.PAGES_LEFT, w[Head.PAGES_LEFT]! + 1)
   }
 
+  /** Pages that a Worker which is gone had taken for a long write. True while there are more. */
+  freeHeld(worker: number): boolean {
+    const first = Head.HELD + worker
+    this.begin()
+    for (let freed = 0; freed < STEP_PAGES && this.w[first] !== 0; freed++) {
+      const page = this.w[first]!
+      const r = this.at.pageTable + page * P.WORDS
+      this.set(first, this.w[r + P.AGAIN]!)
+      this.set(r + P.STATE, this.w[r + P.STATE]! & ~PageState.HELD)
+      // A write that was taken back may have left the name of its file, which never counted this page.
+      this.set(r + P.INODE, 0)
+      this.freePage(page)
+    }
+    const hasMore = this.w[first] !== 0
+    this.end()
+    return hasMore
+  }
+
   // ---- A file's page map ----
 
   /** Word that holds the page number of page `index`, 0 when its map page is missing, or `COLD_MAP`. `make` adds missing ones. */
@@ -905,9 +938,29 @@ export class SharedStore implements Store {
     do this.nextStep()
     while (this.cut(ino, 0) === MORE)
   }
-  /** A handle that keeps a file for the rest of a call. Nobody hears of it. 0 when the table is full. Inside a change. */
+  /** The handle from `keep`, until the change that ends it is made. */
+  private kept = 0
+  /** A handle that keeps a file for the rest of a call, until `endKeeping`. Nobody hears of it. 0 when the table is full. Inside a change. */
   keep(ino: number): number {
-    return this.newHandle(ino, OpenFlag.PATH | OpenFlag.QUIET, this.owner)
+    this.kept = this.newHandle(ino, OpenFlag.PATH | OpenFlag.QUIET, this.owner)
+    return this.kept
+  }
+  /** Ends the last change of the call that has the handle from `keep`, which goes with it. */
+  endKeeping(): number {
+    this.releaseHandle(this.kept)
+    const result = this.end()
+    this.kept = 0
+    return result
+  }
+  /** After a call that broke down: closes its handle from `keep`, if it has left one. Outside of a change. */
+  closeKept(): void {
+    if (this.kept === 0) return
+    this.begin()
+    const h = this.at.handle + this.kept * H.WORDS
+    // The change that made it may have been taken back, and then somebody else can have its number by now.
+    if (this.w[h + H.INODE] !== 0 && this.w[h + H.OWNER] === this.owner) return void this.endKeeping()
+    this.abort(0)
+    this.kept = 0
   }
   /** One without a byte can still say that its contents are somewhere else. */
   hasContents(ino: number): boolean {
@@ -1959,7 +2012,7 @@ export class SharedStore implements Store {
     this.begin()
     const ino = this.find(fromDir, from, false)
     if (ino < 0) return this.abort(ino)
-    const parent = this.placeFor(toDir, to)
+    const parent = this.placeForOther(toDir, to)
     if (parent < 0) return this.abort(parent)
     if (ino >= COMPUTED || this.volumeOf(ino) !== this.volumeOf(parent)) return this.abort(-Errno.XDEV)
     const refused = this.refuseNew(parent)
@@ -1989,7 +2042,7 @@ export class SharedStore implements Store {
 
   private symlinkStep(target: string, dir: number, path: string): number {
     this.begin()
-    const parent = this.placeFor(dir, path)
+    const parent = this.placeForOther(dir, path)
     if (parent < 0) return this.abort(parent)
     const ino = this.add(parent, FileType.LINK, 0o777)
     if (ino < 0) return this.abort(ino)
@@ -2189,7 +2242,7 @@ export class SharedStore implements Store {
   }
 
   sync(): number {
-    return this.durable && !this.isClean() ? this.onSync() : 0
+    return this.w[Head.DURABLE] === Durable.DISK && !this.isClean() ? this.onSync() : 0
   }
 
   /**
@@ -2214,10 +2267,15 @@ export class SharedStore implements Store {
     }
   }
 
-  /** True when every finished change is on the disk already, and no other tab can take back what this one has found there. */
+  /**
+   * True when every finished change is on the disk already, and no other tab can take back what this one has found there. While
+   * the site's data may be gone, only the disk Worker can say so.
+   */
   isClean(): boolean {
     this.enter()
-    const clean = isSaved(this.w) && load(this.w, Head.MARKED) !== 0
+    const { w } = this
+    const clean =
+      isSaved(w) && load(w, Head.MARKED) !== 0 && load(w, Head.SITE) === SiteState.KEPT
     this.lock.drop()
     return clean
   }
@@ -2258,7 +2316,7 @@ export class SharedStore implements Store {
 
   /**
    * A call of this Worker threw, as with a full stack: undo what it had begun and let the others in. Whoever
-   * catches the throw calls it. A program that catches it by itself is covered by `enter`.
+   * catches the throw calls it. No program can: it ends by such a call, and then `Kernel.abandon` does this.
    */
   rollback(): number {
     if (!this.lock.held()) return 0

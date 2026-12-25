@@ -221,7 +221,9 @@ fn claim(info: u32) -> Option<i32> {
             Ok(taken) => {
                 let taken = taken - 1;
                 tell(info, taken, (pid, status));
-                return Some(from_tables(taken & claimed::SIGNAL));
+                let signal = taken & claimed::SIGNAL;
+                host::handles(signal as i32);
+                return Some(from_tables(signal));
             }
             Err(StopOf::Refused(RefusalOf::Busy)) => host::wait_for_lock(),
             Err(_) => return None,

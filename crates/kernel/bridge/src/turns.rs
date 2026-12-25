@@ -28,6 +28,22 @@ mod counts {
         ".globaltype masks, i32",
         "masks:",
     );
+    // Every call of a program ends here when it breaks down, as by a full stack: `scripts/kernel-module.ts` puts a `catch` around
+    // each exported function that comes to this. A program could catch the exception and go on although the call is only half done,
+    // but it cannot catch a trap. The host finds the exception in `broken` when the program has left.
+    global_asm!(
+        ".globaltype broken, externref",
+        ".import_module broken, turns",
+        ".import_name broken, broken",
+        ".globl cut_off",
+        ".type cut_off, @function",
+        "cut_off:",
+        ".functype cut_off (externref) -> ()",
+        "local.get 0",
+        "global.set broken",
+        "unreachable",
+        "end_function",
+    );
     macro_rules! global {
         ($get:ident $set:ident $name:literal) => {
             #[inline(always)]
@@ -48,7 +64,8 @@ mod counts {
     global!(masks set_masks "masks");
 }
 /// A program behind a lane has a Worker of its own, so nobody waits for its turn. Nothing is counted, and it is never time to look at
-/// the clock.
+/// the clock. It can't catch what is thrown here either, so these calls need no net. And they must not have one: JavaScript has to
+/// get back the exception that ends a call when a handler jumps out of it.
 #[cfg(feature = "lane")]
 mod counts {
     pub fn budget() -> i32 {
@@ -103,6 +120,8 @@ pub fn spend(bytes: u32) {
     set_budget(budget() - (bytes >> BYTES_PER_CALL_BITS) as i32);
 }
 #[cfg(feature = "lane")]
+pub use stack::is_apart;
+#[cfg(feature = "lane")]
 mod stack {
     use core::arch::{asm, global_asm};
 
@@ -137,7 +156,7 @@ impl Done {
     #[inline(always)]
     fn with(result: i32) -> Done {
         #[cfg(feature = "lane")]
-        if stack::is_apart() {
+        if is_apart() {
             host::over(result);
         }
         Done(result)
@@ -256,6 +275,8 @@ pub enum Call {
     Flock = 66,
     Lock = 67,
     MakeFifo = 68,
+    GoTo = 69,
+    GoToOpen = 70,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

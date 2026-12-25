@@ -1,15 +1,18 @@
 /** Programs whose forks' copies come in two files, under Bun. The suite `forks` does much more of it in the browsers. */
 import { beforeAll, expect } from "bun:test"
 import { bootWith } from "../check.ts"
+import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
+import { companionOf } from "../../../kernel/worker/compile.ts"
 import type { PackedProgram } from "../../../kernel/worker/pack.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { engine } from "../../../kernel/worker/program.ts"
 import { Doing } from "../core.ts"
-import { APART, type ForkList, packed } from "../packed.ts"
-import { RELEASE, SCRATCH } from "../places.ts"
+import { type ForkList, packed } from "../packed.ts"
+import { RELEASE, SCRATCH, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { undone } from "../../../kernel/worker/undo.ts"
 
 const usual = (await Bun.file(`${import.meta.dir}/fork-lists/bash.json`).json()) as ForkList
 /** On the stack for `x=$(...)`, and not for `(...)`. */
@@ -23,6 +26,11 @@ beforeAll(async () => {
   split = await packed("bash", source, { list })
 })
 
+/** As a page makes them of the packed program. */
+async function allCopies(): Promise<Uint8Array<ArrayBuffer>> {
+  const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
+  return companionOf(undone(split.bytes), (from) => synthesize(from).bytes)
+}
 async function start(
   files: PackedProgram,
   options: Partial<HostOptions> = {},
@@ -37,9 +45,9 @@ async function start(
     undefined,
     {
       diagnostic: () => {},
-      companion: async (_source, _module, at) => {
+      companion: async (_program, at) => {
         asked.push(at)
-        return WebAssembly.compile(files.copies[at]!)
+        return { module: await WebAssembly.compile(files.copies[at]!), hasAll: false }
       },
       ...options,
     },
@@ -89,14 +97,14 @@ testReleased(
   async () => {
     const { host, run } = await start(split, { foresees: false })
     await run("(echo a); :")
-    const { companions } = host.programOf(0)
+    const { companions } = host.programs.of(0)
     const all = companions.concat(await WebAssembly.compile(split.copies[1]!))
     const reserve = host.forkReserve.bind(host)
     host.forkReserve = (p) => {
       const answer = reserve(p)
-      const { id, module, first, again, shared, long, fork } = p.image!.program
-      if (answer === 0)
-        host.learn({ id, module: module!, first, again, shared, long, fork, companions: all })
+      const { id, module, first, again, shared, long, tables, fork } = p.image!.program
+      const known = { id, module: module!, first, again, shared, long, tables, fork }
+      if (answer === 0) host.learn({ ...known, companions: all })
       return answer
     }
     expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
@@ -108,10 +116,10 @@ testReleased("a program that forks often gets all copies, and does not wait for 
   const asked: number[] = []
   const { host, run } = await start(split, {
     foresees: false,
-    companion: async (_source, _module, at) => {
+    companion: async (_program, at) => {
       asked.push(at)
       if (at === 1) await arrives.promise
-      return WebAssembly.compile(split.copies[at]!)
+      return { module: await WebAssembly.compile(split.copies[at]!), hasAll: false }
     },
   })
   const forks = (count: number): string =>
@@ -123,7 +131,7 @@ testReleased("a program that forks often gets all copies, and does not wait for 
   arrives.resolve()
   expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
   expect(asked).toEqual([0, 1])
-  expect(host.programOf(0).isWhole).toBe(true)
+  expect(host.programs.of(0).isWhole).toBe(true)
 })
 testReleased("a stack that nobody can read before the fork needs all copies", async () => {
   // Bun shows no numbers of functions, so this kernel cannot know which ones are there.
@@ -132,25 +140,37 @@ testReleased("a stack that nobody can read before the fork needs all copies", as
   expect(asked).toEqual([0, 1])
   expect(host.counters.unforeseen).toBe(0)
 })
-testReleased("copies for another build are refused, and the program goes on", async () => {
-  const dash = await Bun.file(`${RELEASE}/dash.wasm`).bytes()
-  // One more section, with the name "x".
-  const other = new Uint8Array(Buffer.concat([dash, new Uint8Array([0, 2, 1, 120])]))
-  const [ours, theirs] = (await Promise.all(
-    [dash, other].map((each) => packed("dash", each, APART)),
-  )) as [PackedProgram, PackedProgram]
-  let said = ""
-  const { run, host } = await start(
-    ours,
-    {
-      diagnostic: (text) => void (said += text),
-      companion: async () => WebAssembly.compile(theirs.copies[0]!),
-    },
-    "dash",
-  )
-  const got = await run("trap 'echo ends' EXIT; (echo a); :")
-  expect(got.err).toContain("Cannot fork")
-  expect(got.out).toBe("ends\n")
-  expect(said).toContain("from another build")
+testReleased("copies made in the page are all that a program needs", async () => {
+  for (const missing of [0, 1]) {
+    const asked: number[] = []
+    const { host, run } = await start(split, {
+      foresees: false,
+      companion: async (_program, at) => {
+        asked.push(at)
+        const isMade = at === missing
+        const copies = isMade ? await allCopies() : split.copies[at]!
+        return { module: await WebAssembly.compile(copies), hasAll: isMade }
+      },
+    })
+    expect((await run("(echo a); x=$(echo b); echo got $x")).out).toBe("a\ngot b\n")
+    expect(asked).toEqual([0, 1].slice(0, missing + 1))
+    expect(host.programs.of(0).isWhole).toBe(true)
+    expect(host.kernel.audit()).toEqual([])
+  }
+})
+testReleased("a Worker with the first file takes all copies from one that made them", async () => {
+  const { host, asked, run } = await start(split, { foresees: false })
+  await run("(echo a); :")
+  const { module, first, again, shared, long, tables, fork } = host.programs.of(0)
+  const all = await WebAssembly.compile(await allCopies())
+  const known = { id: 0, module: module!, first, again, shared, long, tables }
+  host.learn({ ...known, fork: { ...fork!, files: 1 }, companions: [all] })
+  expect(host.programs.of(0).companions).toHaveLength(2)
+  expect(host.programs.of(0).isWhole).toBe(true)
+  // One that is behind has nothing for this Worker any more.
+  host.learn({ ...known, fork, companions: [all, all] })
+  expect(host.programs.of(0).companions).toHaveLength(2)
+  expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
+  expect(asked).toEqual([0])
   expect(host.kernel.audit()).toEqual([])
 })

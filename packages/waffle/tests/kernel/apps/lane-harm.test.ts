@@ -1,102 +1,35 @@
-/**
- * What one program behind a lane can do to the Worker that answers all of them. The test plays the programs and writes their
- * lanes itself. The Worker is the real one.
- */
+/** What one program behind a lane can do to the Worker that answers all of them. The test plays the programs. */
 import { afterEach, expect, test } from "bun:test"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { Bell, Handled, Reply, Special } from "../../../kernel/lane/layout.ts"
+import { exited, signaled } from "../core.ts"
 import {
-  Bell,
-  L,
-  type LaneBuffers,
-  Reply,
-  ring,
-  Special,
-  Turn,
-  WORDS_PER_ARGUMENT,
-} from "../../../kernel/lane/layout.ts"
-import { ALWAYS } from "../../../kernel/lane/shapes.ts"
-import { exited, MAX_SIGNAL, signaled } from "../core.ts"
-import { build } from "../worker/module.ts"
-import { type Lanes, openLanes, type Told } from "./lane-page.ts"
+  openPrograms,
+  type Program,
+  type Programs,
+  REST_MS,
+  SIGNAL,
+  SUSPEND,
+} from "./lane-programs.ts"
 
 const HANG_MS = 30_000
-const NEVER_MS = 10_000
-const LANE = "/usr/bin/lane"
-const NOTHING = build({ imports: [], functions: [{ code: [], export: "_start" }] })
-/** Longer than the Worker looks for something to do before it sleeps. */
-const REST_MS = 50
 const USR1 = 10
 const STATUS = 3
 /** More handlers inside each other than fill the stack on Linux. */
 const TOO_MANY = 10_000
-const indexOf = (name: string): number => ALWAYS.findIndex((each) => each.name === name)
-const SIGNAL = indexOf("signal")
-const SUSPEND = indexOf("sigsuspend")
+/** More handlers than may be inside each other. */
+const JUMPS = 2500
+/** How long the page waits at least before it replaces a spare Worker, the first ones in a row. */
+const PAUSES_MS = [250, 500, 1000]
 
-let lanes: Lanes | undefined
+let lanes: Programs | undefined
 let writer: Worker | undefined
+const open = async (): Promise<Programs> => (lanes = await openPrograms())
 afterEach(() => {
   lanes?.close()
   writer?.terminate()
   writer = undefined
 })
-
-interface Programs extends Lanes {
-  /** The runners that the Worker has asked for. */
-  readonly runners: LaneBuffers[]
-  readonly told: Told
-  /** Starts a program, which gets this runner. */
-  begin(runner: number): Promise<Program>
-}
-async function open(): Promise<Programs> {
-  const runners: LaneBuffers[] = []
-  let told!: Told
-  const page = await openLanes({ lane: NOTHING }, ["lane"], {
-    compiled: ({ send }, compiled) => send({ compiled }),
-    wanted: (page, number, { lane }) => {
-      told = page
-      runners[number] = lane
-    },
-  })
-  lanes = page
-  const begin = async (runner: number): Promise<Program> => {
-    const pid = page.start(LANE)
-    // Once it has its runner, another spare one is wanted.
-    while (runners.length < runner + 2) await Bun.sleep(1)
-    return new Program(runner, pid, runners[runner]!)
-  }
-  return { ...page, runners, told, begin }
-}
-
-class Program {
-  private readonly words: Int32Array
-  readonly bell: Int32Array
-  constructor(
-    readonly runner: number,
-    readonly pid: number,
-    { control, bell }: LaneBuffers,
-  ) {
-    this.words = new Int32Array(control)
-    this.bell = new Int32Array(bell)
-  }
-  ask(index: number, ...args: readonly number[]): void {
-    const { words } = this
-    words[L.Import] = index
-    for (const [i, value] of args.entries()) words[L.Args + i * WORDS_PER_ARGUMENT] = value
-    Atomics.store(words, L.Turn, Turn.Kernel)
-    ring(this.bell)
-  }
-  /** The kind of the answer, or undefined when none comes. The test has the thread of the page, so it doesn't sleep. */
-  async reply(): Promise<Reply | undefined> {
-    for (const end = performance.now() + NEVER_MS; performance.now() < end; await Bun.sleep(0))
-      if (Atomics.load(this.words, L.Turn) === Turn.Program) return this.words[L.Reply]
-    return undefined
-  }
-  call(index: number, ...args: readonly number[]): Promise<Reply | undefined> {
-    this.ask(index, ...args)
-    return this.reply()
-  }
-}
 
 test(
   "a program that writes into the bell while the Worker sleeps keeps nobody waiting",
@@ -162,10 +95,10 @@ test(
     const FAULTED = exited(1)
     const ends = [
       { signal: 0, status: exited(STATUS) },
-      { signal: Signal.KILL, status: signaled(Signal.KILL) },
-      { signal: MAX_SIGNAL, status: signaled(MAX_SIGNAL) },
-      { signal: MAX_SIGNAL + 1, status: FAULTED },
-      // For a parent these are a program that has stopped, one that never began, and nothing at all.
+      { signal: Signal.SEGV, status: signaled(Signal.SEGV) },
+      // It ends no process. For a parent the next ones are a program that has stopped, one that never began, and nothing at all.
+      { signal: Signal.CHLD, status: FAULTED },
+      { signal: Signal.STOP, status: FAULTED },
       { signal: 0x137f, status: FAULTED },
       { signal: 0x6027e00, status: FAULTED },
       { signal: -1, status: FAULTED },
@@ -175,6 +108,48 @@ test(
       expect(await program.call(Special.Ended, signal, STATUS)).toBe(Reply.Gone)
       expect(await ended()).toEqual([program.pid, status])
     }
+  },
+  HANG_MS,
+)
+
+test(
+  "a program jumps out of any number of signal handlers",
+  async () => {
+    const { begin, ended, kernel } = await open()
+    const program = await begin(0)
+    await program.call(SIGNAL, USR1, SignalMode.HANDLE)
+    const replies = new Set<Reply | undefined>()
+    for (let i = 0; i < JUMPS; i++) {
+      replies.add(await program.call(SIGNAL, USR1, SignalMode.RAISE))
+      program.depth = 0
+    }
+    expect(Array.from(replies)).toEqual([Reply.Handle])
+    // A handler inside another one jumps, and the outer one returns.
+    expect(await program.call(SIGNAL, USR1, SignalMode.RAISE)).toBe(Reply.Handle)
+    expect(await program.call(SIGNAL, USR1, SignalMode.RAISE)).toBe(Reply.Done)
+    expect(await program.call(SIGNAL, 0, SignalMode.CRITICAL_EXIT)).toBe(Reply.Handle)
+    program.depth = 1
+    expect(await program.call(SIGNAL, 0, 0)).toBe(Reply.Done)
+    expect(await program.returns()).toBe(Reply.Done)
+    expect(await program.call(Special.Ended, 0, STATUS)).toBe(Reply.Gone)
+    expect(await ended()).toEqual([program.pid, exited(STATUS)])
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a program that says a wrong number of signal handlers ends only itself",
+  async () => {
+    const { begin, ended, kernel } = await open()
+    const [one, other] = [await begin(0), await begin(1)]
+    await one.call(SIGNAL, USR1, SignalMode.HANDLE)
+    await one.call(SIGNAL, USR1, SignalMode.RAISE)
+    one.depth = -5
+    expect(await one.call(SIGNAL, 0, 0)).toBe(Reply.Done)
+    expect(await one.call(Special.Handled, Handled.RAN)).toBe(Reply.Gone)
+    expect((await ended())[0]).toBe(one.pid)
+    expect(await other.call(SIGNAL, 0, 0)).toBe(Reply.Done)
+    expect(kernel.audit()).toEqual([])
   },
   HANG_MS,
 )
@@ -211,6 +186,28 @@ test(
     told.send({ lost: 0, hasLived: true })
     while (runners.length < 2) await Bun.sleep(1)
     const program = await begin(1)
+    expect(await program.call(Special.Ended, 0, STATUS)).toBe(Reply.Gone)
+    expect(await ended()).toEqual([program.pid, exited(STATUS)])
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "spare Workers that end one after the other are replaced after longer and longer pauses",
+  async () => {
+    const { begin, ended, runners, told, kernel } = await open()
+    const isLate: boolean[] = []
+    for (const [number, pause] of PAUSES_MS.entries()) {
+      const from = performance.now()
+      told.send({ lost: number, hasLived: true })
+      while (runners.length < number + 2) await Bun.sleep(1)
+      isLate.push(performance.now() - from >= pause * 0.9)
+    }
+    expect(isLate).toEqual(PAUSES_MS.map(() => true))
+    // The next one comes after a pause too, and a program waits for it.
+    const next = PAUSES_MS.length
+    told.send({ lost: next, hasLived: true })
+    const program = await begin(next + 1)
     expect(await program.call(Special.Ended, 0, STATUS)).toBe(Reply.Gone)
     expect(await ended()).toEqual([program.pid, exited(STATUS)])
     expect(kernel.audit()).toEqual([])

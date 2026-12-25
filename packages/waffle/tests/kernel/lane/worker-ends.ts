@@ -1,6 +1,9 @@
 /** The Worker that answers all lanes is ended while programs wait for it: they end, and nothing of theirs stays. */
+import type { ConsoleMessage } from "playwright"
 import { LANES } from "../../../kernel/core.ts"
+import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
+import { CLEAR } from "../runner/page.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 import type { Script } from "../suites/script-cases.ts"
 
@@ -61,6 +64,9 @@ export async function endWorkers(
       },
       { name: `ends: again and again, ${how}`, work: () => storm(run, page, mark, scripts) },
     ]
+  }).concat({
+    name: "ends: after the site's data was cleared, programs run or the page asks for a reload",
+    work: () => runAfterClear(page),
   })
   const chosen = run.choose(all)
   if (chosen.length === 0) return
@@ -112,6 +118,28 @@ async function ringerEnds(
   if (text !== `${ready}137\nstatus 0 Killed\n`) return `the shell printed ${JSON.stringify(text)}`
   const isAlone = await isSoon(async () => (await livingRunners(page)) === SPARE)
   return isAlone ? undefined : "a Worker of the old lanes is still there"
+}
+/** More programs than there are Workers from before. */
+const AFTER_CLEAR = "for i in 1 2 3 4 5 6; do jsguest -e 0; echo $?; done"
+const [RAN, CANNOT_START] = ["0", "126"]
+/** Chromium then gives new Workers other Web Locks than the page has, which can't tell whether they live. */
+async function runAfterClear(page: KernelPage): Promise<string | undefined> {
+  const said: string[] = []
+  const listen = (message: ConsoleMessage): void => void said.push(message.text())
+  page.tab.page.on("console", listen)
+  try {
+    await page.tab.evaluate((path: string) => fetch(path).then(() => {}), `/${CLEAR}`)
+    const { out, err } = await page.sh(AFTER_CLEAR)
+    const asksForReload = said.some((text) => text.includes(new NeedsReload().message))
+    const right = asksForReload ? [RAN, CANNOT_START] : [RAN]
+    const isRight = out
+      .trim()
+      .split("\n")
+      .every((status) => right.includes(status))
+    return isRight ? undefined : `${JSON.stringify([out, err])}, the page said ${said.join("\n")}`
+  } finally {
+    page.tab.page.off("console", listen)
+  }
 }
 /** Each Worker for one program has a Web Lock for as long as it lives. */
 const livingRunners = (page: KernelPage): Promise<number> =>

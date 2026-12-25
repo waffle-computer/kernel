@@ -1,14 +1,15 @@
 //! Work that goes from one Worker to another: a process with the program that it begins, a copy that `fork` has made, or a thread.
 //! It waits in the row of the process until a Worker takes it. What does not fit there, JavaScript has laid out in blocks.
 use crate::calls::begin;
-use crate::memories::{has_bit, has_memory, put_bit};
+use crate::ends::{can_drop, drop_from};
+use crate::memories::{has_bit, has_memory, memory_of, put_bit};
 use crate::pipes::allocate;
 use abi::layout::{Job, ProcessState, WorkerState, job_for};
 use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal};
 use core::cmp::Reverse;
 use ground::ids::{BlockId, MemoryId, Owner, ProgramId, Slot, WorkerId};
-use ground::lock::{self, Locked};
+use ground::lock::{self, Locked, Quiet};
 use ground::tables::files::BlockOwner;
 use ground::tables::global;
 use ground::tables::processes::{Lives, Process, Programs};
@@ -92,6 +93,9 @@ pub extern "C" fn send_job(
     let request = Request::new(kind, program, block, value, bytes, arena, from);
     lock::with(&mut outside, me.worker, |locked| {
         let request = request?;
+        if !can_leave_file(locked.quiet(), me.thread, request) {
+            return Err(Refusal::NotHere);
+        }
         let to = To::from_number(to);
         let is_only_for_idle = matches!(to, To::Idle);
         if is_only_for_idle && idle_worker(me.worker, request.program, request.kind, None).is_none()
@@ -108,7 +112,8 @@ pub extern "C" fn send_job(
     .into()
 }
 /// The job's blocks go to the process that will run it, whoever reserved them, and end with it. So does the file of a program that
-/// `opener` has opened.
+/// `opener` has opened, and that of the program before closes: its threads need it no more. [`can_leave_file`] has said that this
+/// is possible here.
 // A request is more than one register holds, so a call of its own would need a stack.
 #[inline(always)]
 pub fn set_job(me: Locked, slot: Slot, job: Request, opener: &Process) {
@@ -123,10 +128,19 @@ pub fn set_job(me: Locked, slot: Slot, job: Request, opener: &Process) {
     me.set(row.job_bytes(), job.bytes);
     me.set(row.job_arena(), job.arena);
     me.set(row.job_from(), job.from);
-    if job.kind == Job::Exec && job.program.is_none() {
+    if job.kind != Job::Exec {
+        return;
+    }
+    drop_from(me, row.program());
+    if job.program.is_none() {
         me.set(row.program(), opener.uses().get());
         me.set(opener.uses(), None);
     }
+}
+/// Whether the file of the program that the process runs now can close here, when the job is for another one.
+#[inline(always)]
+pub fn can_leave_file(quiet: Quiet, process: &Process, job: Request) -> bool {
+    job.kind != Job::Exec || can_drop(quiet, process.program().get())
 }
 /// The blocks that so many bytes from the start of the first one take.
 #[inline(always)]
@@ -140,7 +154,7 @@ pub fn place(me: Locked, slot: Slot, now: Moment) {
     let row = slot.row();
     me.set(slot.sent(), stamp(now));
     let kind = row.job().get().unwrap_or(Job::None);
-    let found = idle_worker(me.worker(), row.job_program().get(), kind, memory_of(row));
+    let found = idle_worker(me.worker(), row.job_program().get(), kind, job_memory(row));
     if let Some(worker) = found {
         me.set(worker.row().state(), WorkerState::Busy);
         return place_in(me, slot, worker);
@@ -199,10 +213,10 @@ fn programs(worker: WorkerId, kind: Job) -> &'static Programs {
 }
 /// The shared memory that a Worker must have for the job of a process: that of the other threads, or one that the parent has filled.
 #[inline(always)]
-fn memory_of(row: &Process) -> Option<MemoryId> {
+fn job_memory(row: &Process) -> Option<MemoryId> {
     match row.job().get()? {
         Job::Thread => MemoryId::from_word(row.job_from().get().wrapping_add(1)),
-        Job::Resume | Job::ResumeWhole => row.memory().get(),
+        Job::Resume | Job::ResumeWhole => memory_of(row).get(),
         Job::None | Job::Exec | Job::Begin => None,
     }
 }
@@ -288,7 +302,7 @@ fn can_start(worker: WorkerId, row: &Process) -> bool {
     let kind = row.job().get().unwrap_or(Job::None);
     row.state().is(ProcessState::Ready)
         && knows(worker, row.job_program().get(), kind)
-        && has_memory(worker, memory_of(row))
+        && has_memory(worker, job_memory(row))
 }
 /// The Worker has copied out what the job had in its blocks.
 #[unsafe(no_mangle)]

@@ -10,7 +10,13 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { BRIDGE_SECTION, CORE_FILE, LANES_FILE } from "../kernel/core/core.ts"
-import { type Allowed, finishModule, withMemoryPlace, withSection } from "./kernel-module.ts"
+import {
+  type Allowed,
+  finishModule,
+  withMemoryPlace,
+  withNet,
+  withSection,
+} from "./kernel-module.ts"
 
 const TARGET = "wasm32-unknown-unknown"
 const CRATES = "crates/kernel"
@@ -33,7 +39,10 @@ export const KERNEL: Allowed = {
   variables: [],
 }
 const BRIDGE: Allowed = {
-  imports: ["program.memory", "kernel.*", "host.*", "stage.*", "slow.*", "turns.budget"],
+  imports: ["program.memory", "kernel.*", "host.*", "stage.*", "slow.*"].concat(
+    "turns.budget",
+    "turns.broken",
+  ),
   variables: ["current", "known", "masks"],
 }
 const COUNTING: Allowed = { ...BRIDGE, imports: BRIDGE.imports.concat("test.tell") }
@@ -148,13 +157,14 @@ function buildKernel(root: string, out: string): void {
     allowed: Allowed,
   ): void => {
     const compiled = compile(repository, "bridge", features)
-    const bridge = withMemoryPlace(finishModule(BRIDGE_SECTION, compiled, allowed))
+    const bridge = withMemoryPlace(withNet(finishModule(BRIDGE_SECTION, compiled, allowed)))
     for (const build of builds) {
       const core = readFileSync(join(out, build, CORE_FILE))
       save(build, CORE_FILE, withSection(core, BRIDGE_SECTION, bridge))
     }
   }
   addBridge(["plain"], [], BRIDGE)
+  // No program could catch what is thrown here, and the Worker of the lanes needs the exception itself. So it has no net.
   const lanes = finishModule(LANES_FILE, compile(repository, "bridge", FOR_LANES), LANES)
   for (const build of ["plain"].concat(Object.keys(PAUSED))) save(build, LANES_FILE, lanes)
   const tool = buildPauses(repository)

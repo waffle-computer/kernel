@@ -19,6 +19,7 @@ export type Waits = Readonly<
     | "may_sleep"
     | "wait_for_lock"
     | "let_go"
+    | "handles"
     | "broken_pipe"
     | "progress"
     | "pause",
@@ -76,6 +77,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     may_sleep: (() => 1) as WebAssembly.ImportValue,
     wait_for_lock: (() => calls.kernel.awaitLock()) as WebAssembly.ImportValue,
     let_go: letGo as WebAssembly.ImportValue,
+    handles: ((signal: number) => calls.handles(seat.proc, signal)) as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {
       arity: 0,
       restart: Restart.NOINTR,

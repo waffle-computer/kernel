@@ -1,12 +1,13 @@
 /** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
 import { sharedNow } from "../../store/clock.ts"
+import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { HostCalls } from "./host-calls.ts"
-import { addressesOf, areaOf } from "./tables.ts"
+import { addressesOf, areaOf, HeldPages } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
 /** The file that a page loads, which `scripts/build-kernel.ts` makes. */
@@ -26,6 +27,9 @@ export interface CoreModules {
   readonly lanes?: WebAssembly.Module | undefined
   readonly tables: WebAssembly.Memory
 }
+/** What the module beside a program has for a call that broke down, and the import that says what an exception is. */
+export const CUT_OFF = "cut_off"
+export const THROWN = ["turns", "thrown"] as const
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">
@@ -81,6 +85,8 @@ export interface Around {
   readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
   readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
+  /** The wake word of a thread that has to wait, as it was before anybody could wake it. */
+  parkedAt: number
   /**
    * Waits until the lock is free, undoes what an earlier call of this Worker left half done, and throws in a Worker that was told
    * to stop. Whoever calls it takes the lock by itself then.
@@ -101,6 +107,8 @@ export class RustCore extends HostCalls {
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   readonly stage: Uint8Array
   protected readonly words: Int32Array
+  /** Where the bytes of a long write go. */
+  readonly held: HeldPages
   /** How many more calls the programs of this Worker may make before one looks at the clock. */
   private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
@@ -117,6 +125,7 @@ export class RustCore extends HostCalls {
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
+    this.held = new HeldPages(area, at)
     const host = {
       now: () => this.now(),
       moment: () => this.moment(),
@@ -164,11 +173,12 @@ export class RustCore extends HostCalls {
     this.atOnce.file_over(this.caller(slot))
   }
   /**
-   * Copies between the stage and a program's memory, for calls that move much. Nobody has the lock then. The part beside the
-   * program has looked that the bytes are in the memory, and the stage ends where it ends.
+   * Copies between the stage and a program's memory, for calls that move much, and from there into the pages that a long write
+   * has taken. Nobody has the lock then. The part beside the program has looked that the bytes are in the memory, and the stage
+   * ends where it ends.
    */
   private copies(memory: WebAssembly.Memory): Imports[string] {
-    const { stage } = this
+    const { stage, held } = this
     let program = new Uint8Array(memory.buffer)
     // A memory that has grown has another buffer. The old one is empty then, or when threads share it, shorter.
     const bytesAt = (at: number, bytes: number): Uint8Array => {
@@ -180,7 +190,12 @@ export class RustCore extends HostCalls {
       stage.set(bytesAt(from, bytes), offset)
     const empty = (offset: number, to: number, bytes: number): void =>
       bytesAt(to, bytes).set(stage.subarray(offset, offset + bytes))
-    return { fill: fill as WebAssembly.ImportValue, empty: empty as WebAssembly.ImportValue }
+    const pour = (from: number, bytes: number): void => held.add(bytesAt(from, bytes))
+    return {
+      fill: fill as WebAssembly.ImportValue,
+      empty: empty as WebAssembly.ImportValue,
+      pour: pour as WebAssembly.ImportValue,
+    }
   }
   /** What the part beside a program imports for a test. */
   protected test(_memory: WebAssembly.Memory): Imports {
@@ -188,13 +203,15 @@ export class RustCore extends HostCalls {
   }
   /**
    * Put the fast calls into the imports of a program with this memory. The ones that were there take over when a call cannot be
-   * fast, and when `budget` says that it is time to look at the clock. `waits` is how the program waits.
+   * fast, and when `budget` says that it is time to look at the clock. `waits` is how the program waits, and `broken` gets what
+   * went wrong in a call.
    */
   beside(
     memory: WebAssembly.Memory,
     imports: WebAssembly.Imports,
     budget: WebAssembly.Global,
     waits: Waits,
+    broken: Broken,
   ): Beside {
     this.budget = budget
     const own = imports as Imports
@@ -215,7 +232,7 @@ export class RustCore extends HostCalls {
         stage: this.copies(memory),
         host: waits,
         slow,
-        turns: { budget },
+        turns: { budget, broken, [THROWN[1]]: JS_TAG },
         ...this.test(memory),
       },
     )

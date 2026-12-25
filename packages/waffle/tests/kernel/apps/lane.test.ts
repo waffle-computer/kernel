@@ -23,7 +23,7 @@ const LOST_WITH_PROGRAM: Plan = {
 const LOST_BEFORE_PROGRAM: Plan = { wanted: ({ send }, lost) => send({ lost, hasLived: false }) }
 
 async function open(plan: Plan, early?: string): Promise<Lanes> {
-  lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, early)
+  lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, { early })
   lanes.host.files.putNow("/goes-on", execs(LANE), 0o755)
   return lanes
 }
