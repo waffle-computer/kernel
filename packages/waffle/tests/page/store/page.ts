@@ -9,7 +9,9 @@ import { Errno } from "../../../vfs/errno.ts"
 import { type Files, FIRST_VOLUME, ROOT_INO, type Room, RoomKind } from "../../kernel/core.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, type Trouble } from "./trouble.ts"
 
-const DISK_WORKER = "/disk-worker.js"
+/** The runtime's files are at the root of this site. */
+const FILES = "/"
+const DISK_WORKER = new URL("/disk-worker.js", location.href).href
 const PAUSES = new Set<Trouble>(PLACES)
 let trouble: Trouble | undefined
 /** The names go into the tree on the disk soon after every commit, so that the next start has to read them there. */
@@ -117,7 +119,7 @@ const ops = {
     // Tabs share these volumes, and each waits until the one before it has ended.
     const saved = { storage: "opfs", onBusy: "wait" } as const
     const filesystem = volume === undefined ? {} : { ...saved, name: volume }
-    const started = createRuntime({ filesystem }, start)
+    const started = createRuntime({ files: FILES, filesystem }, start)
     runtime = started
     return told(() => started.filesystem.ready())
   },
@@ -179,14 +181,22 @@ const ops = {
   async read(path: string): Promise<string | null> {
     return (await runtime!.filesystem.readText(path)) ?? null
   },
-  /** The page has no time for anything. */
-  async busy(ms: number): Promise<void> {
+  /**
+   * The page has no time for anything: for `ms`, and then until programs have read from the disk `more` times again. Says how
+   * often they have. A slow disk only makes it longer, but a program that waits for the page reads nothing more.
+   */
+  async busy(ms: number, more: number): Promise<number> {
+    const { reads } = gate!
     const end = performance.now() + ms
     while (performance.now() < end);
+    const before = Atomics.load(reads, 0)
+    const limit = end + READS_MOST_MS
+    while (Atomics.load(reads, 0) < before + more && performance.now() < limit);
+    return Atomics.load(reads, 0) - before
   },
   erase(volume: string, wrong?: Trouble): Promise<Told | null> {
     trouble = wrong
-    return told(() => images.eraseCorrupt(volume))
+    return told(() => images.eraseCorrupt(volume, { files: FILES }))
   },
   order,
   /** Somebody waits for the volume's lock. */
