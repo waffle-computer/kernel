@@ -1832,6 +1832,8 @@ const IN_TWO_CHANGES = new Set(
 )
 /** TypeScript stores where a list goes on in no step. */
 const IN_NO_STEP = new Set(["list"])
+/** In TypeScript the page makes several calls for it. */
+const ONLY_IN_RUST = new Set(["the page's process begins in the root directory"])
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
@@ -1841,7 +1843,8 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   if (only && !STOPPED.includes(only)) throw new Error(`no case is called "${only}"`)
   const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
   const isInRust = new Hand(false).world.kernel.core !== undefined
-  for (const name of Object.keys(single).filter(isMine)) {
+  const isCalled = (name: string): boolean => isInRust || !ONLY_IN_RUST.has(name)
+  for (const name of Object.keys(single).filter(isMine).filter(isCalled)) {
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
     const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
