@@ -287,7 +287,8 @@ export class LaneHost extends Host {
       found = true
       await undefined
     }
-    return this.place() || found
+    // A child that has just ended, for example, woke its parent. That rings no bell, so nothing would end a sleep now.
+    return this.place() || found || this.isOwnWake
   }
   private isRung(rings: number): boolean {
     for (let i = 0; i < this.spins; i++) {
