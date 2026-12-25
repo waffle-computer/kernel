@@ -313,6 +313,47 @@ test.each([
   expect(fill(second).pages).toBeGreaterThanOrEqual(SMALL_LIMIT - MAPS)
   expect(check(store)).toEqual([])
 })
+test("pages that the Worker is just taking over still count, for `df` and for whoever writes meanwhile", () => {
+  let meanwhile = (): void => {}
+  class Watched extends FileInMemory {
+    override write(...given: Parameters<FileInMemory["write"]>): number {
+      const work = meanwhile
+      meanwhile = () => {}
+      work()
+      return super.write(...given)
+    }
+  }
+  const { store, fill, keeper } = world(new Watched(), SMALL_LIMIT)
+  keeper().commit()
+  const { pages } = fill("/a", SMALL_LIMIT - 10)
+  const other = store.open(ROOT_INO, "/b", MAKE, 0o644)
+  const waits = new Error("it waits for the Worker")
+  const { loader } = store
+  const seen: unknown[] = []
+  meanwhile = () => {
+    const room = newRoom()
+    store.room(FIRST_VOLUME, room)
+    seen.push(room.free <= SMALL_LIMIT - pages, room.available <= SMALL_LIMIT - pages)
+    const wait = (): never => {
+      throw waits
+    }
+    store.loader = { load: wait, names: wait, room: wait }
+    expect(() => {
+      for (let at = 0; at < SMALL_LIMIT; at++) store.write(other, new Uint8Array(PAGE), at * PAGE)
+    }).toThrow(waits)
+    store.loader = loader
+    store.room(FIRST_VOLUME, room)
+    seen.push(room.free)
+  }
+  keeper().commit()
+  expect(seen).toEqual([true, true, 0])
+  // Nothing was counted twice for good.
+  store.close(other)
+  keeper().commit()
+  expect(store.unlink(ROOT_INO, "/b")).toBe(0)
+  expect(fill("/b").pages).toBeGreaterThanOrEqual(SMALL_LIMIT - pages - MAPS)
+  expect(check(store)).toEqual([])
+})
 test("a file at the limit can still be changed and made shorter", () => {
   const { store, fill, keeper, counts } = world(new FileInMemory(), SMALL_LIMIT)
   const { pages } = fill("/a")
