@@ -162,9 +162,16 @@ export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): v
 
   const getcwd = calls.getcwd.bind(calls)
   calls.getcwd = (p) => {
-    const file = kernel.proc(p.home, P.Cwd) - 1
-    const ticket = paths.ticketOf(file)
-    if (ticket === NO_TICKET) return getcwd(p)
+    for (;;) {
+      const file = kernel.proc(p.home, P.Cwd) - 1
+      const ticket = paths.ticketOf(file)
+      if (ticket === NO_TICKET) return getcwd(p)
+      const path = workingIn(file, ticket)
+      // Another thread may have left the directory meanwhile, and then the row can be somebody else's file.
+      if (kernel.proc(p.home, P.Cwd) - 1 === file && paths.ticketOf(file) === ticket) return path
+    }
+  }
+  function workingIn(file: number, ticket: number): string | number {
     const errno = open.withFile(ticket, ({ seen }) => (seen.nlink === 0n ? -ENOENT : 0))
     return errno === 0 ? nameOf(file) : (errno ?? -ENOENT)
   }

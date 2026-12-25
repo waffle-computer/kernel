@@ -3,18 +3,15 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { ETXTBSY } from "../../../../../../kernel/abi/wire.ts"
 import { computer, type Seen } from "../../../../../../kernel/node/folder/computer.ts"
-import { folderInThread } from "../../../../../../kernel/node/folder/install.ts"
 import { programsIn } from "../../../../../../kernel/node/folder/programs.ts"
-import { Table, TABLE_BYTES, TOP } from "../../../../../../kernel/node/folder/table.ts"
-import { Turn, TURN_WORDS } from "../../../../../../kernel/node/folder/turn.ts"
-import type { Contents, ProgramsElsewhere } from "../../../../../../kernel/worker/program-file.ts"
-import { FOLDER, mountOutside } from "../../../../core/outside.ts"
+import type { Contents } from "../../../../../../kernel/worker/program-file.ts"
+import { FOLDER } from "../../../../core/outside.ts"
 import { ROOT_INO } from "../../../../core.ts"
 import { makeWorld } from "../../../../world.ts"
-import { computerWith, Tree } from "./tree.ts"
+import { mountIn } from "./in-world.ts"
+import { Tree } from "./tree.ts"
 
 const RUNS = { mode: 0o755 }
-const OWNER = { uid: 0, gid: 0 }
 /** Long ago, so that nobody can have written to the file unseen since. */
 const OLD_NS = 1_600_000_000n * 1_000_000_000n
 let tree: Tree
@@ -27,8 +24,13 @@ beforeEach(() => {
   writeFileSync(tree.at("tool"), "old", RUNS)
   changed = () => OLD_NS
   const world = makeWorld()
-  mountOutside(world.files)
-  const elsewhere = folderIn(world)
+  mountIn(world, tree, {
+    look(file) {
+      const seen = computer.look(file)
+      return typeof seen === "number" ? seen : { ...seen, ctimeNs: changed(seen) }
+    },
+  })
+  const elsewhere = programsIn(world.calls)
   const { slot } = world.seat.proc
   const look = (path: string): number => world.files.find(ROOT_INO, path, true)
   find = () => {
@@ -38,26 +40,6 @@ beforeEach(() => {
   }
 })
 afterEach(() => tree.remove())
-
-function folderIn({ calls, kernel }: ReturnType<typeof makeWorld>): ProgramsElsewhere {
-  const own = computerWith({
-    look(file) {
-      const seen = computer.look(file)
-      return typeof seen === "number" ? seen : { ...seen, ctimeNs: changed(seen) }
-    },
-  })
-  const table = new Table(new SharedArrayBuffer(TABLE_BYTES))
-  const top = own.openTop(tree.top)
-  table.takeRow(TOP)
-  const how = { readOnly: true, noexec: false, crossMounts: false, owner: OWNER }
-  table.mounted({ ...how, mount: own.mountOf(top) })
-  table.set(TOP, top, false)
-  const turn = new Turn(new Int32Array(TURN_WORDS))
-  const { tables, calls: add } = folderInThread(() => ({ table, turn, thread: 0 }), own)
-  tables!(kernel)
-  add!(calls)
-  return programsIn(calls)
-}
 
 test("a program that was written to while it was read isn't started", () => {
   const program = find()
