@@ -12,7 +12,7 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
-import { APART } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"

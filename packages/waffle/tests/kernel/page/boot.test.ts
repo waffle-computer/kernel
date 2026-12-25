@@ -255,7 +255,7 @@ test("a Worker that asks for the tool for `fork` while it is being ended starts 
   const [first] = workers
   const burial = system.kill(0)
   expect(first!.isEnded).toBe(false)
-  first!.onmessage!({ data: { forkTool: 1 } })
+  first!.onmessage!({ data: { forkFile: 1 } })
   await burial
   await Bun.sleep(QUIET_MS)
   // This site has no such file, so a download would have failed by now.

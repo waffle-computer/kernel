@@ -77,6 +77,11 @@ const PARTS: Readonly<Record<string, Part>> = {
 }
 /** JavaScript that computes makes no call which could hold it. Whoever stops it hears of that all the same. */
 const HELD: Script = [`stops jsguest -e 'os.write("up"); for (;;);'`, "stopped by 19\nended by 9\n"]
+/** The Worker that answers never runs out of calls meanwhile. */
+const HELD_BESIDE: Script = [
+  `jsguest -e 'for (;;) os.isReady(1);' & ${HELD[0]}; kill -9 $!`,
+  HELD[1],
+]
 /** A stopped program ends by a signal once it goes on, however late that is. No other program has to do with that. */
 const KEPT: Script = [
   "ends wait epoll & one=$!; ends wait eventfd & other=$!; sleep 0.5; kill -STOP $one; kill $one; sleep 8; kill -CONT $one; wait $one; echo $?; kill $other; wait $other; echo $?",
@@ -111,7 +116,7 @@ async function programsPart(): Promise<Part> {
     groups: {
       [AREA]: scripts,
       killed: [withPath(KILLED_FROM_OUTSIDE)],
-      held: [HELD, KEPT].map(withPath),
+      held: [HELD, HELD_BESIDE, KEPT].map(withPath),
       rung: RUNG.map(withPath),
     },
   }

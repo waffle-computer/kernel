@@ -1,4 +1,4 @@
-import { Head, type StoreSizes } from "../../../kernel/core.ts"
+import { Head, StoreErrno as Errno, type StoreSizes } from "../../../kernel/core.ts"
 import { Recorder } from "../../../store/recorder.ts"
 import { FixedCheck } from "./checks.ts"
 import { live, STARTED_AT } from "./day.ts"
@@ -17,6 +17,8 @@ const TRUSTED_MS = 1000
 const LOOK_MS = 1
 /** A sync that is not answered by then waits for the browser. */
 const PATIENCE_MS = 100
+/** After each save before the page gets busy. By then the last answer is not new any more, but the next question is not due either. */
+const REST_MS = 70
 interface Round {
   /** Of each file that is saved while the page has no time. */
   readonly pages: number
@@ -25,7 +27,7 @@ interface Round {
 }
 /** The first one ends when the answer is too old, and the second one when the room is used up. */
 const ROUNDS: readonly Round[] = [
-  { pages: 1, pauseMs: 200 },
+  { pages: 1, pauseMs: 100 },
   { pages: PAGES, pauseMs: 0 },
 ]
 
@@ -98,18 +100,28 @@ async function busyRound({ pages, pauseMs }: Round): Promise<void> {
       told.saved(lastStep(medium))
       return true
     }
-    const mayAdd = (): boolean => Atomics.load(store.w, Head.FULL) === 0
     let made = 0
-    /** While nobody may add anything, such a call asks with a sync and looks again after the answer. False if it still waits. */
+    let hasAsked = false
+    // While nobody may add anything, a call asks with a sync and sleeps until the answer. Here it ends, and the sleep comes after it.
+    store.onSync = () => {
+      hasAsked = true
+      return -Errno.AGAIN
+    }
+    /** False if the call still sleeps. */
     const isAdded = function* (count: number): Generator<number, boolean> {
-      if (!mayAdd() && !(yield* isSaved())) return false
+      const put = (): boolean => told.put(store, `/${made}`, made, count)
       made++
-      if (!mayAdd() || !told.put(store, `/${made}`, made, count))
+      hasAsked = false
+      if (put()) return true
+      if (hasAsked && !(yield* isSaved())) return false
+      if (!hasAsked || !put())
         fails(FixedCheck.ROOM, "a program hears of a full disk", `file ${made}`)
       return true
     }
-    while ((yield* isAdded(PAGES)) && !disk.isTight)
+    while ((yield* isAdded(PAGES)) && !disk.isTight) {
       if (!(yield* isSaved())) fails(FixedCheck.SOON, "a save waits although the page has time")
+      yield REST_MS
+    }
     busyFrom = lastStep(medium)
     file.pageIsBusy()
     let saves = 0
