@@ -336,7 +336,7 @@ async function clearWithOldFolder(bench: Bench): Promise<string | undefined> {
 const STEPS: Readonly<Record<string, Step>> = {
   "the look for the site's folder": { owner: "StorageManager", method: "getDirectory", time: 1 },
   "the disk Worker's first lock": { owner: "LockManager", method: "request", time: 1 },
-  "the volume's lock": { owner: "LockManager", method: "request", time: 3 },
+  "the volume's lock": { owner: "LockManager", method: "request", of: "volume:", time: 1 },
   "the second look for the folder": { owner: "StorageManager", method: "getDirectory", time: 2 },
   "the look for the volume's file": {
     owner: "FileSystemDirectoryHandle",

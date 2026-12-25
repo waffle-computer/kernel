@@ -18,10 +18,12 @@ export async function insist<T>(ask: () => Promise<T>, signal?: AbortSignal): Pr
       return await ask()
     } catch (error) {
       if (signal?.aborted || (error as Error).name === FORBIDDEN) throw error
-      await new Promise((resolve) => setTimeout(resolve, AGAIN_MS))
+      await pause()
     }
   }
 }
+/** Before the browser is asked again. */
+export const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, AGAIN_MS))
 
 /** Resolves when the lock is free for others. */
 export type GiveBack = () => Promise<void>
@@ -63,8 +65,13 @@ function requestLock(locks: Locks, name: string, signal?: AbortSignal): Promise<
   )
 }
 /** Resolves when nobody has the lock. Only then is its holder gone. */
-export function whenReleased(locks: Locks, name: string, signal?: AbortSignal): Promise<void> {
-  return insist(() => locks.request(name, { signal }, () => undefined), signal)
+export function whenReleased(
+  locks: Locks,
+  name: string,
+  signal?: AbortSignal,
+  mode?: LockMode,
+): Promise<void> {
+  return insist(() => locks.request(name, { signal, mode }, () => undefined), signal)
 }
 /**
  * Whether somebody else has the lock now. The one who looks has it for a moment if it is free, so it is a shared one: two
@@ -76,18 +83,22 @@ export function isTaken(locks: Locks, name: string): Promise<boolean> {
   )
 }
 
+/** Everything that the page or Worker with this lock has now. Nothing if nobody has it. */
+export async function locksBeside(
+  locks: Pick<LockManager, "query">,
+  name: string,
+): Promise<readonly string[]> {
+  const { held = [] } = await locks.query()
+  const holder = held.find((lock) => lock.name === name)?.clientId
+  if (holder === undefined) return []
+  return held.filter(({ clientId }) => clientId === holder).map((lock) => lock.name!)
+}
 /** Whether one and the same page or Worker has both locks now. */
-export async function haveSameHolder(
+export const haveSameHolder = async (
   locks: Pick<LockManager, "query">,
   one: string,
   other: string,
-): Promise<boolean> {
-  const { held = [] } = await locks.query()
-  const holderOf = (name: string): string | undefined =>
-    held.find((lock) => lock.name === name)?.clientId
-  const holder = holderOf(one)
-  return holder !== undefined && holder === holderOf(other)
-}
+): Promise<boolean> => (await locksBeside(locks, one)).includes(other)
 
 /**
  * A lock that a page always has, except for a moment after the browser took it away. A Worker that finds it free has

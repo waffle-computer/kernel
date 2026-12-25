@@ -155,14 +155,16 @@ function lockManager(held: readonly LockInfo[]) {
   const query = async (): Promise<LockManagerSnapshot> => ({ held: held.slice() })
   return { taken, locks: { query, request } as unknown as LockManager }
 }
-test("a volume's lock is taken away from the page's own disk Worker", async () => {
+test("a volume's lock is taken away from the page's own disk Worker, and then the one that others wait for", async () => {
   const { taken, locks } = lockManager([
     { name: "disk:other", clientId: "b" },
+    { name: "turn:other", clientId: "b" },
     { name: LIFE, clientId: "a" },
+    { name: "turn:mine", clientId: "a" },
     { name: VOLUME, clientId: "a" },
   ])
   await freeVolume("one", "mine", locks)
-  expect(taken).toEqual([VOLUME])
+  expect(taken).toEqual([VOLUME, "turn:mine"])
 })
 test.each([
   {

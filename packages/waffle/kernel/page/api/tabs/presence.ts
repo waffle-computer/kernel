@@ -1,7 +1,8 @@
 /**
  * One tab's part in a workspace that several tabs have open. The tab whose runtime has the volume leads, and the browser decides
- * which one that is: it has one lock for each volume. The others start nothing. They wait for that lock as long as somebody looks
- * at them, and whoever finds it free starts its own runtime.
+ * which one that is: it has one lock for each volume. The others start nothing. They wait until the leader has it no more, as long as
+ * somebody looks at them, and whoever finds it free starts its own runtime. No page ever asks for that lock itself: a page can be busy
+ * when it gets one, and then nobody else could have the volume.
  *
  * What tabs say to each other only tells who leads. A word can be old, so a tab follows somebody new only when the browser says that
  * this one has the lock.
@@ -41,6 +42,12 @@ interface Question {
   patience: ReturnType<typeof setTimeout> | undefined
 }
 
+/** A tab's place in line behind the runtime with this `life`. */
+interface Place {
+  readonly life: string
+  readonly over: AbortController
+}
+
 export class Presence implements WorkspacePresence {
   onChange: ((state: PresenceState) => void) | undefined
   private current: PresenceState = { role: Role.Joining }
@@ -52,8 +59,10 @@ export class Presence implements WorkspacePresence {
   private question: Question | undefined
   /** The last word of each tab that says it leads, until the browser has said whether that is so. */
   private readonly words = new Map<string, Here>()
-  /** This tab's place in line behind the leader. */
-  private place: AbortController | undefined
+  /** Only while somebody looks at this tab. */
+  private place: Place | undefined
+  /** Whom this tab follows, or followed last. */
+  private leaderLife = ""
   private leader: LeaderView | undefined
   private turn: Turn | undefined
   /** One start after the other. Settled when the last one is ready, or everything that it made has ended. */
@@ -184,8 +193,9 @@ export class Presence implements WorkspacePresence {
   private follow(here: Here): void {
     // Whoever hears that its start is over may have left.
     if (this.ending) return
-    const { leaderId, rev } = here
+    const { leaderId, life, rev } = here
     const isSame = rev === this.around.revision
+    this.leaderLife = life
     // First, because the app may leave when it hears the rest. Nobody would take this tab out of the line afterwards.
     this.standInLine()
     if (this.leader?.leaderId !== leaderId) this.forgetLeader()
@@ -206,15 +216,15 @@ export class Presence implements WorkspacePresence {
     this.leader = undefined
     leader?.disconnect()
   }
-  /**
-   * Only while somebody looks at the tab. A browser may stop one that is hidden, and would still give it the lock when its turn comes.
-   * Then nobody else could have the volume.
-   */
+  /** Only while somebody looks at the tab. A hidden one starts nothing, and has nothing to look for. */
   private standInLine(): void {
-    if (this.place || !this.isSeen) return
-    const place = (this.place = new AbortController())
-    const { signal } = place
-    this.around.lock.whenFree(signal).then(
+    const { isSeen, leaderLife: life } = this
+    if (!isSeen || this.place?.life === life) return
+    this.leaveLine()
+    const place: Place = { life, over: new AbortController() }
+    const { signal } = place.over
+    this.place = place
+    this.around.lock.whenLeft(life, signal).then(
       () => {
         if (this.place !== place) return
         this.place = undefined
@@ -226,7 +236,7 @@ export class Presence implements WorkspacePresence {
     )
   }
   private leaveLine(): void {
-    this.place?.abort()
+    this.place?.over.abort()
     this.place = undefined
   }
 

@@ -166,6 +166,13 @@ const inPage = {
     look!.see(Sight.Hidden)
     return standStill(volume, limitMs)
   },
+  /** Its first look at who leads is under way when the page has no more time. */
+  async joinAndStandStill(volume: string, limitMs: number): Promise<boolean> {
+    // Chromium sends the first request of a page only when that has time. A page that joins anew has asked before.
+    await navigator.locks.query()
+    inPage.join(volume, false)
+    return standStill(volume, limitMs)
+  },
   /** Another tab of this volume stands still. */
   seesStill: (volume: string): boolean => sees(Sign.Still, volume),
   wake: (volume: string): void => give(Sign.Awake, volume),

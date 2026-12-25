@@ -47,6 +47,8 @@ const NOT_EXPECTED_MS = 21_000
 export interface Step {
   readonly owner: string
   readonly method: string
+  /** Only the calls whose first argument begins like this count. */
+  readonly of?: string
   readonly time: number
 }
 
@@ -145,7 +147,7 @@ const inPage = {
   beginIntoClear(
     options: RuntimeOptions,
     path: string,
-    { owner, method, time }: Step,
+    { owner, method, of = "", time }: Step,
   ): Promise<string | undefined> {
     const script = `
       import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
@@ -153,7 +155,8 @@ const inPage = {
       const { ${method}: real } = prototype
       let calls = 0
       prototype.${method} = async function (...given) {
-        if (++calls === ${time}) await fetch(${JSON.stringify(new URL(path, location.href).href)})
+        const counts = String(given[0]).startsWith(${JSON.stringify(of)})
+        if (counts && ++calls === ${time}) await fetch(${JSON.stringify(new URL(path, location.href).href)})
         return real.apply(this, given)
       }`
     const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
