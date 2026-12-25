@@ -338,7 +338,7 @@ const cases: Record<string, Case> = {
     const page = new Page()
     const { kernel } = page.h.world
     const { slot, pid } = page.h.task
-    const MOST = 4
+    const MOST = 100
     let offers = 0
     kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
     page.program.place.seat.dispatch = () => {

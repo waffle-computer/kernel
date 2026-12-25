@@ -34,9 +34,9 @@ import {
 } from "../core.ts"
 import { jumpOut } from "../still-waits.ts"
 import { stopClock, WORKER } from "../world.ts"
+import { Flock } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
-import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
@@ -133,9 +133,14 @@ function leastOf(program: Program, master: number): number | string {
 }
 /** A program that a signal could end at once, with a file whose end is for TypeScript. So is each call that may send one. */
 function endsInTypeScript(h: Hand): void {
-  const { kernel } = h.world
-  const task = childOf(h, h.task, WORKER)
-  eventsOf(h.world).events.create(task.slot, 0, false, false, false)
+  const { kernel, seat } = h.world
+  const program = new Program(h)
+  const task = (program.by = childOf(h, h.task, WORKER))
+  const { proc } = seat
+  seat.proc = task
+  const locked = h.open("/open/locked", { flags: Open.CREAT, write: true })
+  seat.proc = proc
+  program.flock(locked, Flock.EXCLUSIVE)
   thread(h, task, true)
   kernel.end(task.slot, THREAD_OVER)
 }

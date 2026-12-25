@@ -77,6 +77,15 @@ const MANY_FILES = 600
 const ARGUMENTS = new TextEncoder().encode("look\0around\0")
 const LOOK = { path: "look", args: ARGUMENTS, name: "/bin/look" }
 
+/** Runs `act` before each part that a long write brings to the stage. Nobody has the lock then. */
+function beforeEachPart(h: Hand, act: () => void): void {
+  const { stage } = h.world.kernel.core!
+  const { set } = stage
+  stage.set = (from, at) => {
+    act()
+    set.call(stage, from, at)
+  }
+}
 /** A process that looks, and others that it can look at. */
 class Look {
   readonly h = new Hand(false)
@@ -654,21 +663,18 @@ const cases: Readonly<Record<string, Case>> = {
     h.task.threaded = true
     const fd = look.open("/proc/self/comm", { write: true })
     const another = look.open("/open/another", { flags: Open.CREAT, write: true })
-    let swapped = 0
+    let parts = 0
     // Another thread puts another file there between the parts of the write.
-    kernel.mutex.onDropped = () => {
-      if (kernel.words[G.Notes] === 0) return
-      kernel.words[G.Notes] = 0
-      swapped++
+    beforeEachPart(h, () => {
+      if (++parts !== 2) return
       f.equal("dup2", h.other.dup(new Task(slot, pid), another, fd, true, false), fd)
-    }
-    kernel.words[G.Notes] = 1
+    })
     program.fill("a".charCodeAt(0), STAGE_BYTES)
     program.bytes.fill("b".charCodeAt(0), BUFFER + STAGE_BYTES, BUFFER + LONG)
     program.list([BUFFER, LONG])
     f.equal("write", program.write(fd), 0)
     f.equal("its count", program.moved, LONG)
-    f.equal("times that somebody came in between", swapped, 1)
+    f.equal("parts", parts, 2)
     f.equal("the name", kernel.commands.of(slot).name, "a".repeat(15))
     f.equal("bytes in the other file", h.look("/open/another").size, 0)
     f.isWhole(h)
