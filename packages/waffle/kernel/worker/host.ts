@@ -458,18 +458,21 @@ export abstract class Host implements Lifecycle {
     this.slots.counts.made++
     const { first } = program
     const memory = this.slots.takeMemory(program)
-    const make = (): Image => this.make(program, memory)
+    const make = (): Image => {
+      const image = this.make(program, memory)
+      if (first.bytes.length < first.length)
+        program.first = { ...first, bytes: this.firstBytes(image) }
+      return image
+    }
     const image = memory
       ? this.budget.madeIn(memory, first.pages, make)
       : this.budget.made(first.pages, make)
     if (memory) this.slots.begun(image)
-    // It has not run yet, so its memory is what every later run must find.
-    if (first.bytes.length < first.length)
-      program.first = {
-        ...first,
-        bytes: image.place.guest.bytes.slice(first.from, first.from + first.length),
-      }
     return image
+  }
+  /** What every later run of the program must find. This instance has not run yet. */
+  protected firstBytes({ program: { first }, place: { guest } }: Image): Uint8Array {
+    return guest.bytes.slice(first.from, first.from + first.length)
   }
   /** Give up what nobody uses, and wait a moment for the other Workers to do the same. */
   private makeRoom(): void {

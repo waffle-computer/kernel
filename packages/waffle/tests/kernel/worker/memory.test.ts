@@ -1,12 +1,14 @@
 /** All programs of a page have one amount of memory together. Who takes it all must not keep a shell from starting something. */
 import { expect } from "bun:test"
-import { bootReleased } from "../check.ts"
+import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
+import { packed } from "../packed.ts"
+import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { P, brokenRules } from "../core.ts"
-import { spareMemory } from "../../../kernel/worker/program.ts"
+import { type Image, spareMemory } from "../../../kernel/worker/program.ts"
 import type { MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
-import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP, type Shape } from "./module.ts"
 import { liveIn } from "./neighbour.ts"
@@ -15,6 +17,8 @@ const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256 }
 const STEP = 256
 const REST_MS = 300
 const FULL = 33
+
+const EXIT = { module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }
 
 /** Until it gets no more. */
 const never = [Op.LOOP, VOID].concat(
@@ -47,7 +51,7 @@ const sleep: Shape = {
 }
 /** Grows by `pages`, and its status is `FULL` when it may not. */
 const growOnce = (pages: number): Shape => ({
-  imports: [{ module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }],
+  imports: [EXIT],
   functions: [
     {
       code: constant(pages).concat(
@@ -154,6 +158,45 @@ testReleased("a shell forks when what its Worker only keeps is in the way", asyn
   const { out, err } = await sh(host, "seq 3; seq 4 | tail -n 1")
   expect([out, err]).toEqual(["1\n2\n3\n4\n", ""])
   expect(counters.starved).toBeGreaterThan(0)
+  isRight(host)
+})
+
+testReleased("an instance whose first bytes find no room gives its memory back", async () => {
+  let refusals = Infinity
+  class Host extends SuspendHost {
+    protected override firstBytes(image: Image): Uint8Array {
+      if (refusals === 0) return super.firstBytes(image)
+      refusals--
+      throw new RangeError("Out of memory")
+    }
+  }
+  // Only a program that the build has packed has no bytes with it.
+  const { bytes } = await packed(
+    "seven",
+    build({
+      imports: [EXIT],
+      functions: [{ code: constant(7).concat(call(0)), export: "_start" }],
+      pages: 40,
+      data: [{ at: 1024, bytes: new Uint8Array([1, 2, 3]) }],
+    }),
+  )
+  const rows = (await releasedPrograms(RELEASE)).concat({
+    id: "seven",
+    path: "/usr/bin/seven",
+    aliases: [],
+  })
+  const host = await bootWith(
+    rows,
+    (id) => (id === "seven" ? bytes : `${RELEASE}/${id}.wasm`),
+    undefined,
+    { memory: LIMITS, Host, diagnostic: () => {} },
+  )
+  const { out } = await sh(host, "seven 2>/dev/null; echo $?")
+  expect(["126\n", "137\n"]).toContain(out)
+  isRight(host)
+  refusals = 3
+  expect((await sh(host, "seven; seven; echo $?")).out).toBe("7\n")
+  expect(refusals).toBe(0)
   isRight(host)
 })
 
