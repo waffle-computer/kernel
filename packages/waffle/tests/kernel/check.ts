@@ -1,5 +1,6 @@
 /** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
 import { readFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
@@ -92,7 +93,7 @@ const chosen = (name: string): number | undefined =>
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
-/** The same with these programs only. `fileOf` names the file of each, or is what would be in it. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
+/** The same with these programs only. `fileOf` names the file of each, or is what would be in it. Its copies for `fork` are beside the file. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
   rows: readonly ProgramRow[],
   fileOf: (id: string) => string | Uint8Array,
@@ -128,6 +129,12 @@ export async function bootWith(
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
+  const copiesOf = (module: WebAssembly.Module, file: number): Promise<Buffer> => {
+    const { id } = packedOf(module)
+    const from = fileOf(id)
+    if (typeof from !== "string") throw new Error(`nothing is beside ${id}, which is no file`)
+    return readFile(join(dirname(from), forkFile(id, file)))
+  }
   addFeatures()
   const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
     spread: Spread.NONE,
@@ -143,7 +150,7 @@ export async function bootWith(
       WebAssembly.compile(
         forkInside(module) ??
           (isPacked(source)
-            ? await readFile(`${PROGRAMS}/${forkFile(packedOf(module).id, file)}`)
+            ? await copiesOf(module, file)
             : companionOf(source, (from) => synthesize(from).bytes)),
       ),
     diagnostic: (text) => process.stderr.write(text),

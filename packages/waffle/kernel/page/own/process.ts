@@ -31,14 +31,13 @@ import {
 import type { SystemImage } from "../../late/system-image.ts"
 import type { PageFiles } from "../page-files.ts"
 import { KernelError } from "./kernel-error.ts"
+import { LOCK_LIMIT_MS } from "./lock-limit.ts"
 import type { Notices } from "./notices.ts"
 import type { PageTerminals } from "./terminals.ts"
 
 /** Input, output and errors. The root directory comes after them. */
 const STANDARD = 3
 const EMPTY = new Uint8Array(0)
-/** Whoever has the lock for longer never gives it back. */
-const LOCK_LIMIT_MS = 1_000
 
 /** Two descriptors of the page: the one to read from, and the one to write to. */
 export type PipePair = readonly [read: number, write: number]
@@ -186,13 +185,32 @@ export class PageProcess {
     /** Throws when what the program would get is gone. Asked in the same step that starts it. */
     mustGoOn = (): void => {},
   ): Promise<Program | undefined> {
+    return this.begin(startFor, plan, signal, mustGoOn)
+  }
+  /** The same for process number 1. There is one in the life of a system. */
+  async startFirst(plan: StartPlan, mustGoOn: () => void): Promise<Program | undefined> {
+    const { startFirst, forgetFirst } = await import("./first.ts")
+    try {
+      return await this.begin(startFirst, plan, this.ending, mustGoOn)
+    } catch (error) {
+      if (!(error instanceof KernelError && error.errno === Errno.EXIST))
+        await this.unlessOver(() => forgetFirst(this.kernel))
+      throw error
+    }
+  }
+  private async begin(
+    enter: typeof startFor,
+    plan: StartPlan,
+    signal: AbortSignal,
+    mustGoOn: () => void,
+  ): Promise<Program | undefined> {
     const { kernel, slot, programs, ending } = this
     const request = packStart({ ...plan, uid: USER, gid: USER })
     const child = new Child()
     const pid = await this.change(() => {
       if (signal.aborted || ending.aborted) return 0
       mustGoOn()
-      const pid = startFor(kernel, slot, request)
+      const pid = enter(kernel, slot, request)
       if (pid > 0) programs.set(pid, child)
       return pid
     })
@@ -214,7 +232,7 @@ export class PageProcess {
   async endPrograms(): Promise<void> {
     const { kernel } = this
     const isDone = await kernel.whenTaken(() => (endEverybody(kernel), true), LOCK_LIMIT_MS)
-    if (!isDone) throw new KernelError(Errno.AGAIN, "somebody keeps the lock")
+    if (!isDone) throw isKept()
   }
 
   // Pipes
@@ -317,15 +335,23 @@ export class PageProcess {
   private async loadTerminals(): Promise<PageTerminals> {
     const { kernel, slot, notices } = this
     const { PageTerminals } = await import("./terminals.ts")
-    return new PageTerminals({ kernel, slot, notices, change: (work) => this.change(work) })
+    return new PageTerminals({
+      kernel,
+      slot,
+      notices,
+      change: (work, limitMs) => this.change(work, limitMs),
+    })
   }
 
   // Waiting. The page may not sleep, so it waits for the lock and for everything else in its own way.
 
-  /** `work` makes one change of the kernel's tables. Whoever still waits for the lock at the end goes on then, and gets an error. */
-  private async change<T>(work: UnderLock<T>): Promise<T> {
-    const done = await this.whenTaken(work)
-    if (!done) throw isOver()
+  /**
+   * `work` makes one change of the kernel's tables. Whoever still waits for the lock at the end, or after `limitMs`, goes on then
+   * and gets an error.
+   */
+  private async change<T>(work: UnderLock<T>, limitMs?: number): Promise<T> {
+    const done = await this.whenTaken(work, limitMs)
+    if (!done) throw this.isStopped ? isOver() : isKept()
     return done.answer
   }
   /** The same for a change that nobody needs any more when the runtime has ended. */
@@ -333,11 +359,14 @@ export class PageProcess {
     await this.whenTaken(work)
   }
   /** Nothing once the page's process is over. A Worker may keep the lock for good, so whoever waits for it asks that too. */
-  private whenTaken<T>(work: UnderLock<T>): Promise<{ readonly answer: T } | undefined> {
+  private whenTaken<T>(
+    work: UnderLock<T>,
+    limitMs?: number,
+  ): Promise<{ readonly answer: T } | undefined> {
     const isPointless = (): boolean => this.isStopped
     return this.kernel.whenTaken(
       () => (this.isStopped ? undefined : { answer: work() }),
-      undefined,
+      limitMs,
       isPointless,
     )
   }
@@ -411,6 +440,7 @@ export class PageProcess {
 }
 
 const isOver = (): KernelError => new KernelError(Errno.SRCH, "the page's process is over")
+const isKept = (): KernelError => new KernelError(Errno.AGAIN, "somebody keeps the lock")
 const rowOf = (slot: number): number => PROC_BASE + slot * P.WORDS
 /** A result that isn't an errno. */
 function must(result: number, what: string): number {

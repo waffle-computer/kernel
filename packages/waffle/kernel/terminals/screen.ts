@@ -86,6 +86,17 @@ export class Screen {
     this.screens.end(this)
     this.wake()
   }
+  /**
+   * The same for one whose terminal is hung up in this very step. False when it was closed before, and then its terminal may be
+   * another one's.
+   */
+  leave(): boolean {
+    if (this.isClosed) return false
+    this.isClosed = true
+    this.screens.forsake(this)
+    this.wake()
+    return true
+  }
 
   /** Something may have changed. Output that nobody waits for stays where it is. */
   look(hasOutput: boolean): void {
@@ -119,6 +130,10 @@ export class Screens {
     this.leave ??= this.notices.watch(G.ScreenWake, () => this.look())
     screen.typed()
     return screen
+  }
+  /** Nobody asks the kernel to end its terminal. */
+  forsake(screen: Screen): void {
+    this.open.delete(screen)
   }
   end(screen: Screen): void {
     this.open.delete(screen)
