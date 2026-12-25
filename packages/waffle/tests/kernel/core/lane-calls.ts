@@ -38,7 +38,7 @@ import { laneRoomOf, roomOf } from "../../../kernel/core/tables.ts"
 import { LaneCore, type LaneImport } from "../../../kernel/lane/lane-core.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import type { Args } from "../../../kernel/lane/room.ts"
-import { Kind, SHAPES } from "../../../kernel/lane/shapes.ts"
+import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Change,
@@ -79,6 +79,11 @@ const PLACES: readonly ((index: number) => number)[] = [
   () => -2147483648,
   () => 0x40000000,
 ]
+/** So many bytes a call may read or write, also when it needs more. */
+const LENGTHS = [0, 1, 7, 8, 9, 63, 64, 65]
+/** What the program has in its window then, and what others have left in the room. */
+const [LETTER, LEFT] = [0x61, [0x41, 0xfe]]
+const WITH_LENGTH: ReadonlySet<Kind> = new Set([Kind.Input, Kind.Output, Kind.Partial])
 const PIECE_BYTES = 8
 /** Where a `filestat` has the size. */
 const SIZE_AT = 32
@@ -115,6 +120,19 @@ const bit = (signal: Signal): bigint => 1n << BigInt(signal - 1)
 const turn = (): Promise<void> => new Promise((resolve) => void setImmediate(resolve))
 /** Bytes that tell where they belong. */
 const counted = (bytes: number): Uint8Array => Uint8Array.from({ length: bytes }, (_, i) => i % 251)
+
+const isNumber = (kind: Kind): boolean => kind === Kind.I32 || kind === Kind.I64
+/** Arguments for a call: `first` when it begins with a number, places in the window, and `length` where it wants one. */
+function argsWith({ parts, wide }: Shape, first: number, length: number): (number | bigint)[] {
+  const args: (number | bigint)[] = wide.map((isWide) => (isWide ? 0n : 0))
+  if (parts[0]!.kind === Kind.I32) args[0] = first
+  const named = parts.filter(({ kind }) => !isNumber(kind))
+  for (const [index, { kind, at, bytes }] of named.entries()) {
+    args[at] = PATH * (index + 1)
+    if (kind !== Kind.Fixed) args[at + 1] = Math.ceil(length / bytes)
+  }
+  return args
+}
 
 /** The Worker that answers lanes, without its loop. */
 class Lanes {
@@ -298,6 +316,30 @@ class Behind {
     return this.call(PROC, "kill", pid, signal)
   }
 }
+/** What a call answers with each length when others have left these bytes in the room, and the mask that its program then has. */
+function outcomesOf({ module, name, whole }: (typeof NAMES)[number], left: number): string[] {
+  const shape = SHAPES.get(whole)!
+  const newSide = (): { lanes: Lanes; file: number; program: Behind } => {
+    const lanes = new Lanes()
+    return { lanes, file: lanes.h.open("/open/a", { write: true }), program: lanes.program() }
+  }
+  let side = newSide()
+  const tries = LENGTHS.flatMap((length) => [true, false].map((isFile) => ({ length, isFile })))
+  return tries.map(({ length, isFile }) => {
+    const { lanes, file, program } = side
+    program.bytes.fill(0)
+    for (const at of [PATH, 2 * PATH, 3 * PATH]) program.bytes.fill(LETTER, at, at + length)
+    lanes.room.fill(left)
+    const args = argsWith(shape, isFile ? file : AT_CWD, length)
+    const answer = program.call(module, name, ...args)
+    const isOver = typeof answer === "number"
+    const mask = lanes.h.world.kernel.proc(lanes.h.task.slot, P.Blocked).toString(16)
+    // Whoever waits makes no other call.
+    if (!isOver) side = newSide()
+    const what = `${args.join()}: ${isOver ? answer : "it waits"}, mask ${mask}`
+    return `${what}, in TypeScript ${lanes.missed.join()}`
+  })
+}
 /** Two programs with a pipe between them, and a file with other bytes that the second one can read meanwhile. */
 function two(lanes = new Lanes()): {
   readonly lanes: Lanes
@@ -465,6 +507,16 @@ const cases: Cases = {
         SECRETS.every((secret, i) => windows[i]![at] === secret),
       )
       f.equal(`where ${whole} brings a foreign byte with ${args.join()}`, at, -1)
+    }
+  },
+  "what is in the room decides nothing"(f) {
+    const calls = NAMES.filter(({ whole }) =>
+      SHAPES.get(whole)?.parts.some(({ kind }) => WITH_LENGTH.has(kind)),
+    )
+    f.isTrue(`${calls.length} calls have a length`, calls.length > 20)
+    for (const call of calls) {
+      const [one, other] = LEFT.map((left) => outcomesOf(call, left))
+      one!.forEach((outcome, i) => f.equal(call.whole, outcome, other![i]!))
     }
   },
   "a stat tells all, or nothing when it fails"(f) {

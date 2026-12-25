@@ -105,6 +105,8 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a program that was told to end doesn't hear that it can't start a thread",
   "a stop that comes between two calls holds before the next one comes back",
   "a write with O_SYNC of nothing, or to a file in memory, does not wait",
+  // As `docs/host-abi.md` says. The TypeScript core takes 8 bytes for the mask whatever the length is, unless that is 0.
+  "a wait whose mask has another length is refused",
 ])
 /** With calls left before the next look at the clock, and with none. */
 const BUDGETS = [1000, 0] as const
@@ -909,6 +911,23 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "sigsuspend")
     isInRust(f, h, "signal_pending")
+  },
+  "a wait whose mask has another length is refused"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const mask = (): number => h.world.kernel.proc(h.task.slot, P.Blocked)
+    const handled = handles(h, program, RAN)
+    program.mask(MaskChange.Block, bitOf(Signal.INT))
+    const own = mask()
+    // It would end a wait that lets it in.
+    send(h)
+    for (const bytes of [1, 7, 9, 16, -8]) {
+      f.equal(`the wait with ${bytes} bytes`, program.suspend(0n, bytes), -Errno.INVAL)
+      f.equal(`the mask after ${bytes} bytes`, mask(), own)
+    }
+    f.equal("handlers that ran", handled(), 0)
+    f.isWhole(h)
+    isInRust(f, h, "sigsuspend")
   },
   "a program doesn't hear that pthread_cancel's signal waits"(f) {
     const h = new Hand(false)
