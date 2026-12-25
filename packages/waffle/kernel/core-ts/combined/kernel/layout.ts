@@ -198,7 +198,10 @@ export enum P {
   NewsSignal = 55,
   /** It does not want SIGCHLD when a child stops. */
   NoChildStop = 56,
-  /** It has called `exec`, so its parent can't move it to another group any more. */
+  /**
+   * How many programs it has begun: 1 for the first one, and one more for each `exec`. A child of `fork` has 0 until it calls `exec`.
+   * Until then its parent can move it to another group. The page calls this number the generation of its image.
+   */
   Executed = 57,
   /** From this descriptor on, all are free and their words are 0, also in a row that nobody has. */
   FdHigh = 58,
@@ -210,7 +213,10 @@ export enum P {
   AfterIn = 61,
   /** The second open file of a call that uses two, as `rename` does with its directories. */
   UsesToo = 62,
-  /** The open file from which it starts its next program, as a row number plus one, until that is read. No descriptor leads to it. */
+  /**
+   * The open file from which it starts its next program, as a row number plus one, until that is read. A program with threads
+   * keeps it, for those that start in other Workers. No descriptor leads to it.
+   */
   Program = 63,
   /** The Worker in which it ran, plus one, while that one was told to stop and may still write here. Until then nobody gets this row, see `condemn`. */
   HeldBy = 64,
@@ -227,9 +233,11 @@ export enum P {
   /** When it rings, on the clock that all Workers share, and how long after that it rings again, or 0. Both are doubles. */
   AlarmAt = 70,
   AlarmEvery = 72,
+  /** For a thread that is about to start: which contents of the file `Program` its process runs, as their `Time.CONTENTS`, in two words. */
+  Version = 86,
   /**
    * Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's
-   * cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between `AlarmEvery` and
+   * cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between `Version` and
    * this is room for more fields.
    */
   Fds = 96,
