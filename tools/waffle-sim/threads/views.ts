@@ -152,6 +152,17 @@ const partOf = (source: ArrayLike<number>, from: number, to: number): ArrayLike<
   ArrayBuffer.isView(source)
     ? subarray.call(source, from, to)
     : Array.prototype.slice.call(source, from, to)
+/** The same copy, but the watch hears of each word that it changes, as it does after `a[i] = b`. */
+function told(target: Whole, at: number, part: Part): Part {
+  const [id, address] = [target.$id!, addressOf(target, at)]
+  if (target.$scale !== 1 || !realm.watch?.stored || realm.isQuiet(id, address)) return part
+  return (from, to) => {
+    const old = Array.from({ length: to - from }, (_, i) => target[at + from + i]!)
+    part(from, to)
+    for (const [i, word] of old.entries())
+      realm.stored(id, address + from + i, word, target[at + from + i]!)
+  }
+}
 /** What `target.set(source, offset)` does when one of them or both are shared. */
 function copyInto(target: Whole, source: ArrayLike<number>, offset: number): void {
   const from = source as Whole
@@ -166,7 +177,13 @@ function copyInto(target: Whole, source: ArrayLike<number>, offset: number): voi
     return copyInto(target, from.slice(), first)
   const part: Part = (a, b) => setMany.call(target, partOf(source, a, b), first + a)
   if (target.$id !== undefined)
-    return copyMany(Op.WRITE_MANY, target.$id, placesOf(target, first), length, part)
+    return copyMany(
+      Op.WRITE_MANY,
+      target.$id,
+      placesOf(target, first),
+      length,
+      told(target, first, part),
+    )
   copyMany(Op.READ_MANY, from.$id!, placesOf(from, 0), length, part)
 }
 
@@ -187,9 +204,9 @@ function marked(Base: Constructor): Constructor {
     override fill(value: number, from = 0, to = this.length): this {
       if (this.$id === undefined) return fill.call(this, value, from, to) as this
       const [first, last] = spanOf(from, to, this.length)
-      copyMany(Op.WRITE_MANY, this.$id, placesOf(this, first), last - first, (a, b) => {
-        fill.call(this, value, first + a, first + b)
-      })
+      const part: Part = (a, b) => void fill.call(this, value, first + a, first + b)
+      const all = told(this, first, part)
+      copyMany(Op.WRITE_MANY, this.$id, placesOf(this, first), last - first, all)
       return this
     }
     override slice(from = 0, to = this.length): Int32Array<ArrayBuffer> {

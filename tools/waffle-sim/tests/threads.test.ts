@@ -306,13 +306,18 @@ test("a list of numbers keeps its fractions on the way into shared memory", () =
   expect(play(Scene.FRACTIONS).kinds).toEqual([1, 1])
 })
 
-test("a watch hears of stores that change something, and not of copies", () => {
-  const { heard } = play(Scene.STORED)
-  expect(heard).toEqual([
-    [Heard.STORED, 1, 0, 7],
-    [Heard.STORED, 1, 7, 8],
-    [Heard.CHANGED, 2, 0, 5],
-  ])
+test("a watch hears of stores that change a word, also of those that a copy makes", () => {
+  for (const seed of seeds)
+    expect(play(Scene.STORED, seed).heard).toEqual([
+      [Heard.STORED, 1, 0, 7],
+      [Heard.STORED, 1, 7, 8],
+      [Heard.CHANGED, 2, 0, 5],
+      // `set`, then `fill`, and then `copyWithin`.
+      [Heard.STORED, 1, 8, 6],
+      [Heard.STORED, 0, 0, 6],
+      [Heard.STORED, 2, 5, 6],
+      [Heard.STORED, 4, 0, 6],
+    ])
 })
 
 test("a watch hears of loads, of sleeps, of those that did not begin, and of wakes", () => {
