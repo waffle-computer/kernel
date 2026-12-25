@@ -3,7 +3,6 @@
 
 static int sum(const int *numbers, size_t count) {
   int all = 0;
-  library_checkpoint();
   for (size_t i = 0; i < count; i++) all += numbers[i];
   return all;
 }
