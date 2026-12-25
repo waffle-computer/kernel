@@ -270,15 +270,18 @@ const serving = runtime.filesystem.servePending(async (file, signal) => {
 await root.createPending("tool", { mode: 0o755, size: BigInt(size), sha256 })
 ```
 
-Register one handler per filesystem. Route each request to the root that holds the file.
-Call `serving.dispose()` when you stop serving files, then close the root. To fill a file
-before a guest requests it, pass the result of `await root.stat("tool")` as the first
-argument of `fillPending`. Use `durability: "durable"` on diskfs to wait for the commit.
+Register one handler per filesystem. A second one fails with `EBUSY`. Route each request to the
+root that holds the file. Call `serving.dispose()` when you stop serving files, then close the
+root. A program that still waits then gets `EIO`. To fill a file before a guest requests it, pass
+the result of `await root.stat("tool")` as the first argument of `fillPending`. Use
+`durability: "durable"` to wait until the disk has the contents. For files in memory that fails
+with `ENOTSUP`.
 
 Creation fails if the name already exists. The file appears immediately in directory
 listings. Its links, mode and times work as usual. Host stat reports `pending: true`
 until the bytes arrive. Host reads fail immediately with `CONTENT_PENDING`, so the
-handler can inspect the filesystem without waiting for itself.
+handler can inspect the filesystem without waiting for itself. A file with the same bytes as
+an installed program isn't pending: Waffle gets its contents without the handler.
 
 A guest can check permissions or open a path-only descriptor without fetching the
 file. An ordinary open, an executable launch or truncation to a nonzero size waits
@@ -288,21 +291,51 @@ downloaded bytes. Opening with `O_TRUNC` or truncating to zero discards the pend
 content immediately.
 
 Filling verifies the size, digest and file identity. It preserves the inode, timestamps
-and versions, even after a rename. A late fill cannot overwrite a replacement. A failed
+and versions, even after a rename. A late fill cannot overwrite a replacement. It fails with
+`ESTALE`, as it does when the file has no name below the root any more. Wrong contents fail with
+`EIO`. After either, the stage can still be used or aborted. A failed
 download leaves the file pending for the next open. Without a handler, or if the
 handler returns without filling the file, the guest gets `EIO`. A handler can throw
-`VfsErrnoError` to report a specific failure such as `ENOSPC`.
+`VfsErrnoError` to report a specific failure such as `ENOSPC`. `ENOENT` reaches the guest as
+`EIO`, because the file is there.
 
 For a directory whose entries you don't yet know, use
 `runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
-lookup of a missing name under that prefix waits for `materialize(path, signal)`. A lookup
-through links counts too, by any of the names it goes by, such as the one a link leads to. The
-[symbolic link rules](host-abi.md#symbolic-links) list them in the order `materialize` is asked. If
-it has nothing for a name, let it return, or throw a `VfsErrnoError` with `ENOENT`: the next name is
-tried, and in the end the guest gets `ENOENT`. Any other error ends the lookup and is what the guest
-gets, so a download that fails is not tried again by another name.
+lookup of a missing name under that prefix waits for `materialize(path, signal)`. Host calls never
+start it. The next command waits until the registration has begun. If that fails, `reportError` gets
+the error and commands run all the same. Waffle tries a directory that it couldn't read again within
+a quarter of a second, and code that it couldn't load at the next registration.
+
+`materialize` is asked for one name at a time, as a directory listing would have it, and not for the
+whole path that the guest wants:
+
+- For `/lib/deep/file` it is asked for `/lib/deep` first, and for `/lib/deep/file` when that is a
+  directory. A loader that puts a whole package there at the first question isn't asked again.
+- When the prefix itself is missing, it is asked for the prefix first, even if directories above it
+  are missing too.
+- A guest that comes through a link asks for the place that the link leads to. The path is
+  spelled with the prefix, wherever that leads at the time. With `/current` leading to `/v2`, a
+  registration of `/current/lib` is asked for `/current/lib/file` also when the guest opens
+  `/v2/lib/file`.
+
+When several registrations have the place, they are asked in the order in which they were made, until
+the name is there. If one has nothing for a name, let it return, or throw a `VfsErrnoError` with
+`ENOENT`. When nobody has it, the guest gets `ENOENT`. Any other error ends the lookup and is what
+the guest gets. Concurrent lookups of a name share one call, and `signal` is aborted when the last of
+them leaves. Nobody is asked for a name that is there by then.
+
+A directory that somebody else makes below a prefix becomes lazy within a quarter of a second. So
+does the new place when a link in a prefix is changed. Directories that `materialize` makes are
+lazy when its call is over.
+
+Until then a guest that looks into such a directory gets `ENOENT` for what isn't there yet. So a
+loader that takes long should unpack elsewhere, and move the finished directory into place with the
+`rename` of a folder. Nobody sees a part of it then. Elsewhere means outside the prefixes, but in the
+same file system: `/tmp` is another one, and a move from there fails with `EXDEV`.
+
 When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
-on the returned registration. Use pending files for names you already know.
+on the returned registration. Whoever waits below that prefix looks again at once. `dispose()` ends
+the whole registration. Use pending files for names you already know.
 
 ## Watches
 
@@ -334,15 +367,11 @@ kernel ends the watch, and the handle then closes. `onEvent`, if set, receives t
 same batches. `onError` reports a watch that could not be registered, and `onClose` runs once when
 the handle closes for any reason.
 
-An isolated edit on an idle watch delivers on a microtask in the same turn, with no timer wait.
-Follow-up changes that arrive within an 8 ms burst window are batched in commit order, without
-deduplicating or dropping events, up to 256 events or 64 KiB per message. A single mutation that
-fans out across more hard links (up to 512 short names within the engine's 64 KiB projection limit)
-flushes earlier buffered events first and delivers intact in one batch. `runtime.filesystem.sync()`,
-`root.sync()`, `drain()` and storage park flush buffered watch events before replying, so listeners
-receive every event committed before the barrier. Explicit `watch.close()` and runtime or
-filesystem disposal cancel watches immediately and discard buffered events; call `sync()` or
-`drain()` before disposing if you need trailing events delivered first.
+Changes are told soon after they are made, in their order. A page that is busy hears of all of them
+when it comes to it: up to 16,384 are kept, and then `"overflow"` says that some are missing.
+`runtime.filesystem.sync()` and `root.sync()` first tell of every change that was made before the
+call, also when they fail. `watch.close()` and the end of the runtime drop what was not told
+yet. Call `sync()` before that if you need it. Filling a pending file is no change.
 
 On a [Linux host directory mount](guides/node-host.md#read-a-linux-directory), watches report
 changes committed through this Waffle runtime. If an editor or another process writes directly

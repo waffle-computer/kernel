@@ -8,7 +8,6 @@ import {
   type MountOptions,
   Volumes,
   Device,
-  MAX_PROGRAMS,
   MAX_TERMINALS,
   NONE,
   PTMX,
@@ -17,7 +16,7 @@ import {
 } from "../core.ts"
 import { isSameSource, sourceOf } from "./source.ts"
 import { directoryOf, OPEN_DIRS, pathsOf, type ProgramRow, TEMPORARY } from "./start-names.ts"
-import { makeVouched, Vouched } from "./vouched.ts"
+import { FOREIGN, makeVouched, Vouched } from "./vouched.ts"
 
 export interface ImageEntry {
   readonly name: string
@@ -41,9 +40,9 @@ export class SystemImage {
   private readonly sources: Int32Array
   readonly vouched: Vouched
   constructor({ entries, bytes, vouched = makeVouched() }: ImageData) {
-    if (entries.length > MAX_PROGRAMS)
+    if (entries.length > FOREIGN)
       throw new RangeError(
-        `the system has ${entries.length} programs, and at most ${MAX_PROGRAMS} are possible`,
+        `the system has ${entries.length} programs, and at most ${FOREIGN} are possible`,
       )
     this.entries = entries
     this.vouched = new Vouched(vouched, entries.length)
@@ -73,17 +72,14 @@ export class SystemImage {
     const { at, size } = this.entries[index]!
     return this.bytes.subarray(at, at + size)
   }
-  /** The program that has exactly these bytes, or -1. */
-  indexOf(bytes: Uint8Array): number {
-    return this.entries.findIndex(
-      ({ size }, index) => size === bytes.length && same(this.bytesOf(index), bytes),
-    )
+  /**
+   * The program that has exactly these bytes, or `NONE`. Their hash says so, since the bytes of the program itself may not
+   * be here. A file of another size than all programs has is not looked at.
+   */
+  async copiedIn(bytes: Uint8Array): Promise<number> {
+    if (!this.entries.some(({ size }) => size === bytes.length)) return NONE
+    return this.find(await sourceOf(bytes))
   }
-}
-
-function same(one: Uint8Array, other: Uint8Array): boolean {
-  for (let i = 0; i < one.length; i++) if (one[i] !== other[i]) return false
-  return true
 }
 
 /** A page would take the hashes from its build. Here the programs are often others than the build says. */
