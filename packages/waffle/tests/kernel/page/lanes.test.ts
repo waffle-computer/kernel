@@ -3,14 +3,17 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import { makeBell, makeLane } from "../../../kernel/lane/layout.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../../../kernel/lane/messages.ts"
+import { CORE_FILE, LANES_FILE } from "../../../kernel/core/core.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
-import { System } from "../../../kernel/page/system.ts"
+import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { HOME, Kernel, newStat, NONE, PAGE_OWNER, Signal, startFor, versionOf } from "../core.ts"
+import { buildOf, Core } from "../core/builds.ts"
+import { coreFile, isInRust } from "../core/files.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
@@ -70,7 +73,7 @@ afterEach(async () => {
   await system?.stop()
   restore()
 })
-async function boot() {
+async function boot(options: Pick<SystemOptions, "core"> = {}) {
   const platform = declareSharedMemoryPlatform({ kind: "unbounded" })
   const ledger = new SharedMemoryLedger(platform)
   const errors: string[] = []
@@ -80,6 +83,7 @@ async function boot() {
     counted: new CountedMemory(ledger.openRuntime(platform)),
     onError: (error) => void errors.push(String(error)),
     onNeedsReload: (error) => void reloads.push(String(error)),
+    ...options,
   })
   return { system, errors, reloads, reserved: (): number => ledger.snapshot().reservedBytes }
 }
@@ -108,7 +112,9 @@ test("that Worker hears of each adapter once, and another one in its place of al
   const told = [BUN, BASH].map(({ url }, i) => ({ number: i + 1, url }))
   expect(first.heard).toEqual(told.map((adapter) => ({ adapter })))
   const { adapted } = new SystemImage(system.image)
-  expect([1, 2, 3, 4].map((ino) => adapted.of({ ...file(ino), version: versionOf(file(ino)) }))).toEqual([1, 1, 2, 0])
+  expect(
+    [1, 2, 3, 4].map((ino) => adapted.of({ ...file(ino), version: versionOf(file(ino)) })),
+  ).toEqual([1, 1, 2, 0])
   await system.kill(LANES)
   await system.start(LANES)
   const { lanes: setup } = lastOf(LANE_WORKER).heard[0] as Extract<ToLaneWorker, { setup: object }>
@@ -126,6 +132,30 @@ test("when it can't start, whoever needs it and `onError` hear why, and the next
   await system.openLanes()
   expect(those(LANE_WORKER).length).toBe(2)
 })
+test.skipIf(!isInRust())(
+  "a page with the core in Rust loads what makes their calls with the first program that needs it, and gives it to that Worker",
+  async () => {
+    const asked: string[] = []
+    let isThere = false
+    const bytesOf = buildOf(Core.RUST, coreFile)
+    const { system, errors } = await boot({
+      async core(file) {
+        asked.push(file)
+        if (file === LANES_FILE && !isThere) throw new Error("the server has it not")
+        return bytesOf(file)
+      },
+    })
+    expect(asked).toEqual([CORE_FILE])
+    await expect(system.openLanes()).rejects.toThrow("the server has it not")
+    expect(errors.length).toBe(1)
+    expect(those(LANE_WORKER)).toEqual([])
+    isThere = true
+    await system.openLanes()
+    expect(asked).toEqual([CORE_FILE, LANES_FILE, LANES_FILE])
+    const { lanes } = lastOf(LANE_WORKER).heard[0] as Extract<ToLaneWorker, { setup: object }>
+    expect(lanes.module).toBeInstanceOf(WebAssembly.Module)
+  },
+)
 /** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it has to. */
 function giveAndKill({ kernel, memory, at }: System): boolean {
   const first = new Kernel(memory, at, HOME)
