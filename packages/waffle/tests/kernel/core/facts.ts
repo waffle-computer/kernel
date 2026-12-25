@@ -104,6 +104,11 @@ class Looks extends OwnPage {
     const how = end === End.FILE ? PathHow.FOLLOWED : 0
     return this.inRust(this.everywhere(path, end), { rooted: { how, parent: 0, moved: 0 } })
   }
+  /** What root's look says about the same path. */
+  asRoot(path: string, end: End): number {
+    this.files.actFor(0, 0)
+    return this.files.stat(ROOT_INO, bare(path), end === End.FILE, newStat())
+  }
   /** For whom `rights.ts` acts there: at the name, and for the file. */
   usersAt(path: string, end: End): readonly [user: number, owner: number] {
     const { files, rights } = this
@@ -278,12 +283,22 @@ function compare(
     if (strict) count(`word for word: ${strict}`)
   }
 }
-/** Without `IS_ROOTED` a path means what it means in `rights.ts`. */
+/**
+ * Without `IS_ROOTED` a path leads where it leads root, and the page acts for whom `rights.ts` says. When an earlier name is
+ * missing, all of that is about this one.
+ */
 function sameUsers(f: Findings, looks: Looks, path: string, end: End): string | undefined {
   const told = looks.wordForWord(path, end)
-  if (typeof told !== "object") return undefined
-  const [got, want] = [`${told.user} ${told.owner}`, looks.usersAt(path, end).join(" ")]
-  f.equal(`${path}, ${end}: the users`, got, want)
+  const root = looks.asRoot(path, end)
+  if (typeof told !== "object") {
+    f.equal(`${path}, ${end}: what root finds`, told, root)
+    return undefined
+  }
+  const { isShort, name, nameAt, owner, stat, user } = told
+  f.equal(`${path}, ${end}: what root finds`, stat ? 0 : -Errno.NOENT, root)
+  const upTo = isShort && nameAt !== undefined ? nameAt + name.length : path.length
+  const want = looks.usersAt(path.slice(0, upTo), end).join(" ")
+  f.equal(`${path}, ${end}: the users`, `${user} ${owner}`, want)
   return want
 }
 const KINDS: Readonly<Record<string, (told: Facts) => boolean>> = {
@@ -383,13 +398,36 @@ const cases: Cases = {
       "/x/passwd": `${USER} ${USER}`,
       "/x/none": `${USER} ${USER}`,
       "/x/..": `${USER} ${USER}`,
-      "/none/such": `${USER} ${USER}`,
+      "/none/such": "0 0",
+      "/etc/none/such": "0 0",
+      "/x/none/such": `${USER} ${USER}`,
       "/home/u/file": "0 0",
       "/": "0 0",
     }))
       for (const end of [End.ITSELF, End.NAME])
         f.equal(`${path}, ${end}`, sameUsers(f, looks, path, end), users)
     f.equal("behind it", sameUsers(f, looks, "/x", End.FILE), `${USER} ${USER}`)
+    f.isWhole(h)
+  },
+  "links lead the page where they lead root, also to what no program may see"(f) {
+    const h = new Hand(false)
+    const looks = new Looks(h.world)
+    const { files } = looks
+    files.actFor(0, 0)
+    files.mkdir(ROOT_INO, "/closed", 0o700)
+    files.putNow("/closed/file", TEXT, 0o600)
+    for (const [path, target] of Object.entries({
+      "/way": "/closed",
+      "/last": "/closed/file",
+      "/last-of-two": "/last",
+      "/top": "/",
+      "/nowhere": "/closed/none",
+      "/short": "/closed/none/x",
+    }))
+      f.equal(path, files.symlink(target, ROOT_INO, path), 0)
+    for (const path of ["/way/file", "/last", "/last-of-two", "/top/last", "/nowhere", "/short"])
+      f.equal(path, sameUsers(f, looks, path, End.FILE), `${USER} ${USER}`)
+    f.equal("a file", looks.asRoot("/last-of-two", End.FILE), 0)
     f.isWhole(h)
   },
   "a link's text and a path may be as long as they can be"(f) {

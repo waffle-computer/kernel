@@ -74,7 +74,7 @@ impl Rule for Rooted {
         if self.how.has(path_how::LINKS_NONE) {
             return Err(Errno::ELOOP);
         }
-        // Otherwise the end decides, see `Path::end`.
+        // Otherwise it stays root for the way, and only the end counts, see `Path::who_at`.
         let is_rooted = self.how.has(path_how::IS_ROOTED);
         if !is_rooted || is_roots(link) && self.is_only_roots_down_to(from) {
             Ok(who)
@@ -206,6 +206,30 @@ impl Path {
         };
         path.end(bytes)
     }
+    /// For whom the page acts at the name that begins at `from` and is in this directory. `who` has followed the path until there.
+    /// Without `IS_ROOTED` the page is the programs' user behind any link.
+    #[inline(always)]
+    fn who_at(
+        self,
+        who: Who,
+        directory: InodeId,
+        from: u32,
+        is_own_name: bool,
+    ) -> Result<Who, Refusal> {
+        let Path { area, asked, looks } = self;
+        if !looks || How(asked.how().get()).has(path_how::IS_ROOTED) {
+            return Ok(who);
+        }
+        let Some(Node::Stored(top)) = asked.from().get() else {
+            return Err(Refusal::NotHere);
+        };
+        // The path is still laid out, unless a link says the name.
+        if is_own_name && is_word_for_word(area.path(Side::First), from, top, directory)? {
+            Ok(who)
+        } else {
+            Ok(Who::PROGRAMS)
+        }
+    }
     #[inline(always)]
     fn end(self, own: u32) -> Result<End, Refusal> {
         let Path { area, asked, looks } = self;
@@ -224,8 +248,6 @@ impl Path {
         } else {
             Who::ROOT
         };
-        // Behind any link the page is the programs' user then.
-        let is_strict = looks && !how.has(path_how::IS_ROOTED);
         let mut is_own_name = true;
         let mut has_slash = false;
         loop {
@@ -248,12 +270,14 @@ impl Path {
                             _ => None,
                         };
                         let missed = missed.ok_or(refusal)?;
+                        let is_own_name = is_own_name && !missed.is_in_link;
+                        let at = missed.name.text.place().wrapping_sub(path.place());
                         return Ok(End {
                             directory: missed.directory,
                             found: None,
                             name: missed.name.text,
-                            who: if is_strict { Who::PROGRAMS } else { who },
-                            is_own_name: is_own_name && !missed.is_in_link,
+                            who: self.who_at(who, missed.directory, at, is_own_name)?,
+                            is_own_name,
                             has_slash,
                             is_short: true,
                         });
@@ -267,16 +291,12 @@ impl Path {
             let Node::Stored(directory) = searched(parent, who)? else {
                 return Err(Errno::EXDEV.into());
             };
-            // The path is still laid out, unless a link says the last name.
-            if is_strict && !(is_own_name && is_word_for_word(path, from, top, directory)?) {
-                who = Who::PROGRAMS;
-            }
             let name = path.part(from, end - from);
             let there = End {
                 directory,
                 found: None,
                 name,
-                who,
+                who: self.who_at(who, directory, from, is_own_name)?,
                 is_own_name,
                 has_slash,
                 is_short: false,
