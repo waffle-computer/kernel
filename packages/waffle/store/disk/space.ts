@@ -102,6 +102,8 @@ export class Space {
   private refusal = 0
   /** It has refused something in this save already. One try for each save is enough. */
   private wasRefused = false
+  /** In this save the device has turned out to be full, perhaps once more: a write in between can have found some room. */
+  hasFilledUp = false
   /** Blocks that a commit after a gap has too. Whoever gives one up first leaves it to the other. */
   private readonly shared = new Set<number>()
 
@@ -116,6 +118,7 @@ export class Space {
   beginSave(mustFit: boolean): void {
     this.mustFit = mustFit
     this.wasRefused = false
+    this.hasFilledUp = false
   }
   /** False while nobody can wait until the file has grown. Then it grows only for what has no other place. */
   get mayGrow(): boolean {
@@ -544,6 +547,7 @@ export class Space {
   }
   private noteRefusal(errno: number): void {
     this.wasRefused = true
+    this.hasFilledUp ||= !this.isDeviceFull
     this.refusal = errno
   }
   private wereWritten(block: number, count: number): boolean {
@@ -568,7 +572,6 @@ export class Space {
   /** The same with all of them. The file has room on the device again for what comes, and grows when it has to. */
   giveBack(): void {
     this.cutEnd(this.empty)
-    this.forgetRefusal()
   }
   private cutEnd(most: number): void {
     let end = this.segments

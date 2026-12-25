@@ -26,7 +26,6 @@ import { doubtFile, fileState, letGo, takeBack } from "../../../store/disk/disk-
 import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
 import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
-import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 

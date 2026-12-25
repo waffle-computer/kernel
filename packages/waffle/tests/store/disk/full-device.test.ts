@@ -187,6 +187,55 @@ test.each(Object.keys(TABS))(
 )
 
 test(
+  "what programs may still write once a device is known to be full is saved",
+  () => {
+    const file = new SparseFile()
+    filled(file)
+    file.room = 0
+    let checked = 0
+    for (let count = 0; count < 200; count++) {
+      const { store, disk } = nextTab(file)
+      if ((put(store, `/new${count}`, 50, PIECE) || store.sync()) !== 0) break
+      // The first one may show that the device is full. The memory is free again after it, so all of the second waits for one save.
+      for (let i = 0; i < 2; i++) {
+        const isKnown = disk.space.isDeviceFull
+        const isTaken = put(store, "/large", 40, SIZES.pages - 2 * PIECE) === 0
+        const errno = store.sync()
+        if (isKnown && isTaken) expect([count, errno]).toEqual([count, 0])
+        if (isKnown && isTaken) checked++
+        store.unlink(ROOT_INO, "/large")
+        expect(store.sync()).toBe(0)
+      }
+    }
+    expect(checked).toBeGreaterThan(8)
+  },
+  HANG_MS,
+)
+
+test.each(["the same tab", "the next tab, which has had time to look"])(
+  "what was set aside stays when programs have used some of it and there is no room for more, in %s",
+  (tab) => {
+    const file = new SparseFile()
+    const { store, disk } = TABS[tab]!(filled(file), file)
+    for (let i = 0; i < 28; i++) expect(put(store, `/more${i}`, 40, PIECE) || store.sync()).toBe(0)
+    // The first ones went to the end of the file, so there is something at its end now that could be given back.
+    for (let i = 0; i < 12; i++) expect(store.unlink(ROOT_INO, `/more${i}`)).toBe(0)
+    for (let i = 0; i < 5; i++)
+      expect(store.chmod(ROOT_INO, "/old0", 0o600 + i) || store.sync()).toBe(0)
+    expect(disk.lacksAside).toBe(true)
+    file.room = 0
+    setAside(disk)
+    // Whatever the file gives back now, somebody else on this device takes it.
+    file.room = 0
+    expect(fillUp(store)).toBeGreaterThan(8)
+    deleteOld(store, 8)
+    expect(store.sync()).toBe(0)
+    expect(oldIn(afterCut(file))).toEqual(without(8))
+  },
+  HANG_MS,
+)
+
+test(
   "once the device has room again, everything goes on as before",
   () => {
     const file = new SparseFile()
