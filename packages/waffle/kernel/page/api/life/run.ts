@@ -8,7 +8,7 @@ import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-stage.ts"
 import { CountedMemory } from "../../counted-memory.ts"
-import { hasLostVolume, lossOf } from "../../loss.ts"
+import { hasLostVolume, lossOf, mustHaveVolume } from "../../loss.ts"
 import { Ending } from "../../own/ending.ts"
 import { LastCalls } from "../../own/last-calls.ts"
 import { Supplies } from "../../own/supplies.ts"
@@ -121,7 +121,10 @@ async function begin(
       vouchForAll(machine, life.plan.receipts)
       // What has started the machine has this in the same file.
       const { furnished } = await import("../../own/machine.ts")
-      return furnished(machine, life, onError)
+      const all = await furnished(machine, life, onError)
+      // The disk Worker can have marked its end, and this page hears of it only once that one is gone.
+      mustHaveVolume(machine.files)
+      return all
     })
     life.tellStage(Stage.Ready)
     return started

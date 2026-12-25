@@ -8,7 +8,6 @@ import type { Tab, Tabs } from "../../kernel/runner/tabs.ts"
 import {
   expectFree,
   FILE,
-  isKept,
   openPage,
   type PageCase,
   stopped,
@@ -29,6 +28,8 @@ const LOOK_MS = 20
 const BUSY_MS = 4000
 const TASK_MS = 300
 const NEW = "from after the clear"
+/** What a page says of a volume that it doesn't have any more. */
+const LOST = "OWNER_LOST"
 
 async function clear(t: Tabs): Promise<void> {
   const page = await t.visit(CLEAR)
@@ -84,6 +85,19 @@ async function expectNew(t: Tabs, volume: string): Promise<void> {
   t.check("what was written after the clear stays", kept === NEW, kept)
 }
 
+/**
+ * The start of `old` went well. The clear can be noticed right after that, and then the volume is lost: a call says so, and so does the end
+ * until the page has been told.
+ */
+async function endsEmptyOrLost(t: Tabs, old: StorePage): Promise<void> {
+  const seen = await old.call("look", FILE)
+  const isLost = "failed" in seen
+  if (isLost) t.check("only the clear takes its files away", seen.failed.code === LOST, seen)
+  else t.check("it shows no old files", seen.text !== "kept", seen)
+  const unsaved = await old.call("stop")
+  const isRight = unsaved === null || (isLost && unsaved.code === LOST)
+  t.check("the old one ends well too", isRight, { seen, unsaved })
+}
 /** A tab from before the clear breaks Chromium's storage, and another one starts. */
 async function startInBrokenSite(t: Tabs, volume: string): Promise<[Told | null, boolean]> {
   const old = await withVolume(t, volume)
@@ -169,9 +183,8 @@ async function clearedDuring(
   const early = await overOrWaiting(old, volume, starting)
   const lost = isFirst ? await next.call("stop") : null
   const failed = early ? early.value : await starting
-  if (failed === null) t.check("it shows no old files", !(await isKept(old)), "kept")
-  const unsaved = await old.call("stop")
-  t.check("the old one ends well too", unsaved === null, { failed, unsaved, isFirst })
+  if (failed === null) await endsEmptyOrLost(t, old)
+  else await stopped(old)
   await old.close()
   if (lost) {
     t.check("a start that can notice the clear costs no files", COMPARED.has(place), lost)
