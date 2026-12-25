@@ -1,5 +1,4 @@
 /** Who may do what: modes, masks and file systems that are only for reading. */
-import { Core, coreNamed } from "../../kernel/core/builds.ts"
 import { lines, type ScriptCase } from "../case.ts"
 
 const cases: readonly ScriptCase[] = [
@@ -398,17 +397,12 @@ const cases: readonly ScriptCase[] = [
     script: "shared-by-threads whole",
     out: lines("40 of 40 saw both folders, wrong: 0"),
   },
-]
-/**
- * In TypeScript this is wrong, but right now and then: a relative path meets a change of the folder only between two reads that
- * follow each other, and on two busy cores one run in ten never does. So it has no note, and runs only with the core in Rust.
- */
-const inRust: readonly ScriptCase[] = [
   {
     name: "a relative path is in the old folder or the new one while another thread changes it",
     script: "shared-by-threads relative",
     out: lines("40 of 40 saw both folders, wrong: 0"),
+    onlyInRust:
+      "in TypeScript the path meets a change of the folder between two reads that follow each other, and on two busy cores one run in ten never does",
   },
 ]
-const isInRust = coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
-export default isInRust ? cases.concat(inRust) : cases
+export default cases

@@ -104,7 +104,10 @@ export class Tally {
     const name = CALLS[call]!
     this.calls[name]![isMissed ? "missed" : "taken"]++
     if (!isMissed || bytes === 0) return
-    const path = `${name} ${String.fromCharCode(...new Uint8Array(memory.buffer).slice(at >>> 0, (at >>> 0) + Math.min(bytes, 200)))}`
+    // A program can give any number, up to 4 GiB.
+    const start = at >>> 0
+    const text = new Uint8Array(memory.buffer).slice(start, start + Math.min(bytes >>> 0, 200))
+    const path = `${name} ${String.fromCharCode(...text)}`
     this.paths.set(path, (this.paths.get(path) ?? 0) + 1)
   }
   count(name: string, isTaken: boolean): void {

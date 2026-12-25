@@ -81,7 +81,7 @@ export default cases
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
 2. Run it in `bun`, and at the end in `browsers`, with `--times 3`.
-3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary. With `typescript` in place of `new` it fails only with the core in TypeScript, because Rust does it.
+3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary. With `typescript` in place of `new` it fails only with the core in TypeScript, because Rust does it. If the core in TypeScript fails it only in some runs, no reason fits: write `onlyInRust: "…"` instead, and the case runs only with the core in Rust.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
 ## A call in both versions of the core

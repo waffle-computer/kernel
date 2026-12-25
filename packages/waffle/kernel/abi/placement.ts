@@ -452,7 +452,11 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
       // As above, it looks again first.
       return BLOCK
     }
-    return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+    try {
+      return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+    } catch (error) {
+      return endThrown(seat, error)
+    }
   }
   return { rest, finish, whole, again }
 }
@@ -698,7 +702,11 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       sleep(proc)
       return BLOCK
     }
-    return repeats(waits.restart, handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+    try {
+      return repeats(waits.restart, handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+    } catch (error) {
+      return endThrown(seat, error)
+    }
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
   return {
