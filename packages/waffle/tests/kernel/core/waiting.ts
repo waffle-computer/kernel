@@ -882,6 +882,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "sigsuspend")
   },
+  "a handler jumps out of a wait with another mask, and that wait is over"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const mask = (): number => h.world.kernel.proc(h.task.slot, P.Blocked)
+    program.mask(MaskChange.Block, bitOf(Signal.INT) | bitOf(Signal.TERM))
+    jumpsOut(f, h, program, () => program.suspend(bitOf(Signal.TERM)))
+    f.equal("a wait that goes on", h.world.kernel.proc(h.task.slot, P.Suspended), 0)
+    f.equal("the mask where it lands", mask(), 1 << Signal.TERM)
+    program.mask(MaskChange.Set, bitOf(Signal.INT))
+    f.equal("the one that the program sets", mask(), 1 << Signal.INT)
+    f.isWhole(h)
+  },
   "a signal that was held back ends a wait whose mask lets it in"(f) {
     const h = new Hand(false)
     const program = new Program(h)
@@ -1181,7 +1193,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`${name}, when none is due`, call(BUDGETS[0]).includes(HANDLERS), false)
       send(h)
       if (name === CLAIMS) {
-        f.equal("a claim with a handler due", call(BUDGETS[0]).join(), "")
+        f.equal("a claim with a handler due", call(BUDGETS[0]).join(), "handles")
         continue
       }
       for (const budget of BUDGETS) {
