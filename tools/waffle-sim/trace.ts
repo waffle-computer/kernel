@@ -38,10 +38,27 @@ export interface TraceEvent {
   readonly notes?: readonly unknown[]
 }
 
+/** What one of several threads did. */
+export interface ThreadEvent {
+  readonly actor: number
+  /** Accesses that all of them had made by then, and those of this one. */
+  readonly step: number
+  readonly own?: number
+  /** The kind of an access or a note. */
+  readonly what: string
+  /** The word that was read or written. */
+  readonly word?: string
+  /** What was found or left there, or the numbers of a note. */
+  readonly value: number | readonly number[]
+}
+
 export interface TraceEnd {
   readonly end: Verdict
+  /** With several threads, these are accesses, and `at` counts milliseconds. */
   readonly events: number
   readonly at: Tick
+  /** Hash over every access of several threads. */
+  readonly accesses?: string
   readonly violation?: Violation
   readonly coverage: Coverage
 }
@@ -58,7 +75,7 @@ export class TraceWriter {
     this.check(canonical({ format: TRACE_FORMAT, ...subject }))
   }
 
-  event(event: TraceEvent): void {
+  event(event: TraceEvent | ThreadEvent): void {
     this.check(canonical(event))
   }
 
