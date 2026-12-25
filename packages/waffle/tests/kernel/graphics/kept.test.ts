@@ -2,7 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { append, close, completions, open } from "../../../kernel/graphics/calls.ts"
-import { ENOTSUP, EPIPE } from "../../../kernel/abi/wire.ts"
+import { EBADF, ENOTSUP, EPIPE } from "../../../kernel/abi/wire.ts"
 import { OTHER, WORKER } from "../world.ts"
 import { appWith, CONNECTION_BYTES, NO_CARD, setup } from "./page-half.ts"
 
@@ -28,7 +28,8 @@ function twoThreads(card?: typeof NO_CARD) {
   const [first, second] = [page.workerWith(WORKER), page.workerWith(OTHER)]
   const threads = [first.threadOf(PID), second.threadOf(PID)] as const
   /** How many each Worker keeps. */
-  const kept = () => [first, second].map(({ questions }) => questions.connectionsOf(PID).size)
+  const kept = () =>
+    [first, second].map(({ questions }) => questions.connectionsOf(page.imageOf(PID)).size)
   return { ...page, threads, kept }
 }
 type Thread = ReturnType<typeof twoThreads>["threads"][number]
@@ -77,7 +78,7 @@ test("a connection that one thread closes is kept by no Worker", async () => {
   expect(await other.made((caller) => close(caller, id))).toBe(0)
   while (counted() > 0) await Bun.sleep(1)
   expect(kept()).toEqual([0, 0])
-  expect(dropped).toEqual([{ worker: WORKER, pid: PID, id }])
+  expect(dropped).toEqual([{ worker: WORKER, pid: PID, image: 0, id }])
 })
 
 test("a connection that was closed before its thread knew it isn't kept", async () => {
@@ -100,4 +101,22 @@ test("a program that the display has refused a connection hears that again when 
     expect(await threads[0].made((caller) => open(caller, 0, OUT))).toBe(-ENOTSUP)
   while (counted() > 0) await Bun.sleep(1)
   expect(kept()).toEqual([0, 0])
+})
+
+test("a Worker doesn't take the connection of a process's last program for the one of the next", async () => {
+  const { threads, kept, counted, execute } = twoThreads()
+  const [thread, other] = threads
+  const id = await opened(thread)
+  const one = counted()
+  // The other Worker knows it too.
+  await broken(other, id)
+  execute(PID)
+  other.bytes.set(UNKNOWN, AT)
+  expect(await other.made((caller) => append(caller, id, AT, UNKNOWN.length))).toBe(-EBADF)
+  // It has the same number.
+  expect(await opened(thread)).toBe(id)
+  expect(await other.made((caller) => append(caller, id, AT, UNKNOWN.length))).toBe(0)
+  expect(await ending(thread, id)).toBe(-EPIPE)
+  while (counted() > one) await Bun.sleep(1)
+  expect(kept()).toEqual([1, 1])
 })

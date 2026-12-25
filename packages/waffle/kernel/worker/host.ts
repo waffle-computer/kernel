@@ -100,9 +100,6 @@ const ROOM_WAIT_MS = 25
 const TIME_UNITS = 100
 type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
 const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
-/** The same for a process whose last program may have had the graphics card. */
-const HAD_CARD = 1
-const startAfter = (hadCard: boolean): JobKind => (hadCard ? { ...START, value: HAD_CARD } : START)
 
 const MANY_LOOKS = 100
 /** Other Workers start the threads of a program from outside from its file, so the process holds that open. Only a job gives it one. */
@@ -1162,7 +1159,6 @@ export abstract class Host implements Lifecycle {
     this.files.questions.forget(p.slot)
     p.argv = request.argv
     p.environ = request.environ
-    const hadCard = page.losesConnection(this.kernel, p)
     this.kernel.prepareExec(p.slot)
     const path = this.absolute(p, request.executable)
     this.kernel.runs(p.slot, { path, args: request.argv.bytes, name })
@@ -1171,9 +1167,7 @@ export abstract class Host implements Lifecycle {
     // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
     p.alarm = alarmOf(this.kernel, p.slot)
     if (p.image) this.returnMemory(p.image, p)
-    if (program.id !== NONE && this.goesAway(p) && this.send(p, program, hadCard)) return GONE
-    if (hadCard) page.programReplaced(p)
-    p.next = program
+    if (program.id === NONE || !this.goesAway(p) || !this.send(p, program)) p.next = program
     return GONE
   }
   /**
@@ -1216,8 +1210,7 @@ export abstract class Host implements Lifecycle {
     const errno = program.id === NONE ? this.programFiles.keep(p.slot, file!.handle) : 0
     if (errno < 0) return errno
     // Until the process has the file and these, they belong to the thread that asks, and end with its Worker.
-    const kind = startAfter(page.losesConnection(kernel, p))
-    const job = this.request(p, p.slot, program, kind, pack(argv, environ))
+    const job = this.request(p, p.slot, program, START, pack(argv, environ))
     if (!job) {
       kernel.releaseFiles(p.slot)
       return -ENOMEM
@@ -1302,14 +1295,14 @@ export abstract class Host implements Lifecycle {
     return kind === FileKind.PipeRead || kind === FileKind.PipeWrite
   }
   /** Let another Worker start the program of `p`. False when it stays here. */
-  private send(p: Task, program: Program, hadCard: boolean): boolean {
+  private send(p: Task, program: Program): boolean {
     // Afterwards its row may only be written where it is then.
     this.stopClock(p)
     p.moved = this.handOver(
       p,
       program,
       this.mayQueue(p, program, Job.Exec),
-      startAfter(hadCard),
+      START,
       pack(p.argv, p.environ),
     )
     if (p.moved) this.counters.sent++
@@ -1429,10 +1422,6 @@ export abstract class Host implements Lifecycle {
       return this.failed(task, error)
     }
   }
-  /** The first that a Worker does for a program that it takes from another one, once all threads of the last program have left. */
-  protected endLastProgram(p: Task, { value }: JobRequest): void {
-    if (value === HAD_CARD) page.programReplaced(p)
-  }
   /** Something went wrong before `p` ran here. */
   private failed(p: Task, error: unknown): undefined {
     p.next = undefined
@@ -1459,7 +1448,6 @@ export abstract class Host implements Lifecycle {
     if (job.kind === Job.Exec) {
       const [argv, environ] = unpack(data)
       kernel.finishJob(slot)
-      this.endLastProgram(task, job)
       task.argv = argv
       task.environ = environ
       task.next = program
@@ -1579,8 +1567,7 @@ export abstract class Host implements Lifecycle {
   /** Whether another Worker has taken `p`. While its program was compiled, others may have begun to compute here. */
   private leaves(p: Task, program: Program): boolean {
     if (!program.module || program.id === NONE || !this.goesAway(p)) return false
-    // What the last program had of the card was given back before this one was compiled.
-    if (!this.send(p, program, false)) return false
+    if (!this.send(p, program)) return false
     this.forgetTask(p)
     return true
   }

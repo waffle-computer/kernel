@@ -71,6 +71,10 @@ try {
 }
 ```
 
+The first program of a process has generation 1, and each exec adds one. A forked child
+has 0 until it execs. A [local listener](../unix-sockets.md) reports the same numbers, so
+you can tell which client on a socket belongs to which windows.
+
 The program opens a connection on first use, and all its threads share it. What it
 starts can open connections too, so a shell can pass the session to a child without
 opening one itself. Exec ends the previous program's connection. Revoking the session

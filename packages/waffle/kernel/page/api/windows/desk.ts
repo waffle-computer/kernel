@@ -24,6 +24,7 @@ import {
   type CloseNews,
   type Desk,
   type FindQuestion,
+  type Image,
   type Link,
   type News,
   type OpenQuestion,
@@ -46,11 +47,11 @@ interface Held {
   /** The display's Worker is through with it. The program may still read the last replies. */
   isOver: boolean
 }
-/** A process that has opened a connection, until it ends or goes on with another program. */
-interface Image {
-  readonly pid: number
+interface Row extends Image {
   readonly slot: number
-  readonly generation: number
+}
+/** A process that has opened a connection, until it ends or goes on with another program. */
+interface User extends Row {
   readonly links: Map<number, Held>
   /** The number of the one that the program has, or `NO_CONNECTION`. It has one at a time. */
   current: number
@@ -64,8 +65,7 @@ type DisplayOwner = ReturnType<typeof createDisplayOwner>
 export class GraphicsDesk implements Desk {
   /** By the number of the program that the page has started. All that it starts in turn may use the card too. */
   private readonly sessions = new Map<number, GraphicsSession>()
-  private readonly images = new Map<number, Image>()
-  private generations = 0
+  private readonly images = new Map<number, User>()
 
   constructor(
     private readonly owner: DisplayOwner,
@@ -86,7 +86,6 @@ export class GraphicsDesk implements Desk {
   hear(news: News): void {
     const { kind, pid } = news
     if (kind === Tell.Close) return this.close(news)
-    if (kind === Tell.Replaced) return this.forget(pid)
     this.look(pid)
   }
 
@@ -96,16 +95,16 @@ export class GraphicsDesk implements Desk {
   }
 
   private open(question: OpenQuestion): Answer {
-    const { pid, slot, app, worker } = question
-    if (!this.isThere(question)) return -EPIPE
+    const { app, worker } = question
+    if (!this.runs(question)) return -EPIPE
     const session = this.sessions.get(app)
     if (!session) return -ENODEV
     if (isRevoked(session)) return -EPIPE
-    const image = this.images.get(pid) ?? this.meet(pid, slot)
+    const image = this.userOf(question)
     if (image.links.get(image.current)?.isOver === false) return -EMFILE
     this.leave(image)
     try {
-      image.grant ??= this.grantFor(image, pid, session)
+      image.grant ??= this.grantFor(image, session)
     } catch {
       // The runtime ends.
       return -EPIPE
@@ -119,45 +118,53 @@ export class GraphicsDesk implements Desk {
     return link
   }
   /**
-   * The browser doesn't promise the order in which messages of several Workers come. So the thread that asks may have left with its
-   * program, and nobody would ever close this connection.
+   * Whether the process still runs this program. The tables say so, because the browser doesn't promise the order in which messages
+   * of several Workers come: a question may come after the end of the program that asks, and nobody would ever close the connection.
    */
-  private isThere({ by, thread, worker }: OpenQuestion): boolean {
+  private runs({ slot, pid, image }: Row): boolean {
     const { words } = this.machine.kernel
-    const row = rowOf(by)
-    const isIn = (field: P, wanted: number): boolean => Atomics.load(words, row + field) === wanted
-    return isIn(P.State, ProcState.Running) && isIn(P.Pid, thread) && isIn(P.Worker, worker)
+    const read = (field: P): number => Atomics.load(words, PROC_BASE + slot * P.WORDS + field)
+    const state = read(P.State)
+    if (state === ProcState.Free || state === ProcState.Zombie) return false
+    return read(P.Pid) === pid && read(P.Executed) === image
   }
-  private find({ pid, id, worker }: FindQuestion): Answer {
+  /** Without what the last program of the same process had. */
+  private userOf({ pid, image, slot }: Row): User {
+    const known = this.images.get(pid)
+    if (known?.image === image) return known
+    this.forget(pid)
+    return this.meet(pid, image, slot)
+  }
+  private find({ pid, image: program, id, worker }: FindQuestion): Answer {
     const image = this.images.get(pid)
-    if (!image || id === NO_CONNECTION || id > image.lastId) return -EBADF
+    if (image?.image !== program || id === NO_CONNECTION || id > image.lastId) return -EBADF
     const held = image.links.get(id)
     if (!held || image.current !== id) return -EPIPE
     held.workers.add(worker)
     return held.link
   }
   /** `worker` has dropped it already. */
-  private close({ pid, id, worker }: CloseNews): void {
+  private close({ pid, image: program, id, worker }: CloseNews): void {
     const image = this.images.get(pid)
-    if (image?.current !== id) return
+    if (image?.image !== program || image.current !== id) return
     image.links.get(id)?.workers.delete(worker)
     image.grant?.close(id)
     this.leave(image)
   }
   /** The program has its connection no more. */
-  private leave(image: Image): void {
+  private leave(image: User): void {
     const id = image.current
     image.current = NO_CONNECTION
     if (image.links.get(id)?.isOver) this.free(image, id)
   }
   /** Also in the Workers whose threads have used it. */
-  private free({ links, pid }: Image, id: number): void {
+  private free({ links, pid, image }: User, id: number): void {
     const held = links.get(id)
     if (!held) return
     links.delete(id)
     const { control, commands, replies, arena, reader } = held.link
     this.release([control, commands, replies, arena, reader])
-    for (const worker of held.workers) this.machine.dropGraphics(worker, { pid, id })
+    for (const worker of held.workers) this.machine.dropGraphics(worker, { pid, image, id })
   }
   private forget(pid: number): void {
     const image = this.images.get(pid)
@@ -168,33 +175,30 @@ export class GraphicsDesk implements Desk {
     image.grant?.dispose()
   }
 
-  /** The tables are watched too: a Worker that has crashed doesn't tell of its programs. */
-  private meet(pid: number, slot: number): Image {
-    const image: Image = {
+  /** The tables are watched too: nobody tells of a program that has made room for another one, and no Worker that has crashed does. */
+  private meet(pid: number, program: number, slot: number): User {
+    const image: User = {
       pid,
+      image: program,
       slot,
-      generation: ++this.generations,
       links: new Map(),
       current: NO_CONNECTION,
       lastId: NO_CONNECTION,
       grant: undefined,
-      unwatch: this.machine.notices.watch(rowOf(slot) + P.State, () => this.look(pid)),
+      unwatch: this.machine.notices.watch(PROC_BASE + slot * P.WORDS + P.State, () =>
+        this.look(pid),
+      ),
     }
     this.images.set(pid, image)
     return image
   }
   private look(pid: number): void {
     const image = this.images.get(pid)
-    if (!image) return
-    const { words } = this.machine.kernel
-    const row = rowOf(image.slot)
-    const state = Atomics.load(words, row + P.State)
-    const isOver = state === ProcState.Free || state === ProcState.Zombie
-    if (isOver || Atomics.load(words, row + P.Pid) !== pid) this.forget(pid)
+    if (image && !this.runs(image)) this.forget(pid)
   }
 
-  private grantFor(image: Image, pid: number, session: GraphicsSession): GraphicsGrant {
-    const { generation, links } = image
+  private grantFor(image: User, session: GraphicsSession): GraphicsGrant {
+    const { pid, image: generation, links } = image
     const grant = this.owner.grantIn(session, { pid, generation }, ({ id }) => {
       const held = links.get(id)
       if (!held) return
@@ -233,5 +237,3 @@ export class GraphicsDesk implements Desk {
     for (const buffer of buffers) this.ledger.release(LABEL, buffer)
   }
 }
-
-const rowOf = (slot: number): number => PROC_BASE + slot * P.WORDS

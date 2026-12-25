@@ -665,7 +665,6 @@ export class LaneHost extends Host {
       const p = this.adoptTask(slot)
       const [argv, environ] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
       kernel.finishJob(slot)
-      this.endLastProgram(p, job)
       p.argv = argv
       p.environ = environ
       p.next = this.programs.of(job.module)

@@ -11,6 +11,7 @@ import type { PageCases } from "../browser.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { settled } from "../files/cases.ts"
 import { count, type Counting } from "../files/leftovers.ts"
+import { Service } from "../network/service.ts"
 
 const CARD = "/usr/bin/card"
 /** The same with a second thread, see card-threads.c. */
@@ -20,13 +21,13 @@ const SIGNALS = "/usr/bin/card-signals"
 const ROUNDS = 40
 const SIDE = 4
 const REOPENS = 40
+const FORKS = 5
 const MET = "met"
 const PIXEL_BYTES = 4
 const RED = [255, 0, 0, 255]
 const LOOKS = 250
 const LOOK_MS = 20
-/** Both Workers stand beside the page. */
-const DISPLAY = { workers: { display: "display-worker.js" } }
+/** It stands beside the page. */
 const CARD_DISPLAY = { workers: { display: "card-worker.js" } }
 
 function newCanvas(): HTMLCanvasElement {
@@ -125,6 +126,26 @@ async function withCard<T>({ runtime }: Place, work: (desk: Desk) => Promise<T>)
     await place.runtime.dispose()
   }
 }
+/** What a page hears from its service in `/tmp/service` of each program that connects: process and generation. */
+async function peersOf({ runtime }: Place, work: () => Promise<unknown>): Promise<string[]> {
+  const network = await runtime.network()
+  const { handle: directory, release } = await runtime.filesystem.directoryHandle("/tmp")
+  const credentials = { pid: 0, uid: 1000, gid: 1000 }
+  const listener = await network.listenLocal({ directory, name: "service", credentials })
+  release()
+  const peers: string[] = []
+  new Service(listener.port, (client, { pid }, generation) => {
+    peers.push(`${pid}.${generation}`)
+    return client.close()
+  })
+  try {
+    await work()
+    return peers
+  } finally {
+    await listener.close()
+    listener.port.close()
+  }
+}
 /** Counts Workers and timers around a runtime of its own. */
 async function counting<T>(work: (counts: Counting) => Promise<T>): Promise<T> {
   const counts = count()
@@ -178,7 +199,7 @@ export const windowsCases: readonly PageCase[] = [
     async got({ runtime }) {
       await runtime.dispose()
       return counting(async (counts) => {
-        const own = new Place(DISPLAY)
+        const own = new Place()
         const canvas = newCanvas()
         try {
           await showRed(await own.runtime.display(), canvas)
@@ -260,11 +281,12 @@ export const windowsCases: readonly PageCase[] = [
   },
   {
     name: "a forked child doesn't have its parent's connection, and opens its own",
-    right: [["open 0", "met 0", "child", "ask -8", "open 0", "met 0", "ask 0"], 0, 2],
+    right: [["open 0", "met 0", "child", "ask -8", "open 0", "met 0", "ask 0"], 0, 2, [1, 0]],
     got: (place) =>
       withCard(place, async ({ card, clients }) => {
         const [lines, status] = await card("open", MET, "fork", "ask", "open", MET, "ask")
-        return [lines, status, new Set(clients.map(({ pid }) => pid)).size]
+        const pids = new Set(clients.map(({ pid }) => pid))
+        return [lines, status, pids.size, clients.map(({ generation }) => generation)]
       }),
   },
   {
@@ -276,6 +298,56 @@ export const windowsCases: readonly PageCase[] = [
         const pids = new Set(clients.map(({ pid }) => pid))
         const generations = clients.map(({ generation }) => generation)
         return [lines, status, generations, pids.size, clients[0]!.signal.aborted]
+      }),
+  },
+  {
+    name: "after exec the card is free, also when a thread of the last program has ended",
+    right: ["+open", "open"].map((open) => [[`${open} 0`, "+end 0", "ask -8", "open 0"], 0]),
+    got: (place) =>
+      withCard(place, async ({ threads }) => [
+        await threads.card("+open", "+end", "exec", "ask", "open"),
+        await threads.card("open", "+end", "exec", "ask", "open"),
+      ]),
+  },
+  {
+    name: "after exec the card is free, also while a forked child computes",
+    right: Array.from({ length: FORKS }, () => [["open 0", "ask -8", "open 0"], 0]),
+    got: (place) =>
+      withCard(place, async ({ card }) => {
+        const all: unknown[] = []
+        for (let round = 0; round < FORKS; round++)
+          all.push(await card("open", "child", "exec", "ask", "open"))
+        return all
+      }),
+  },
+  {
+    name: "a connection and its memory go with their program, also when the next one never uses the card",
+    right: [true, true, "it runs"],
+    got: (place) =>
+      withCard(place, async ({ start, clients }) => {
+        const before = counted()
+        // The next one waits for a client that never comes.
+        const program = start("open", MET, "exec", MET)
+        const isOver = await until(() => clients[0]?.signal.aborted === true)
+        const isFree = await freedTo(before)
+        const state = await Promise.race([program.result.then(() => "it is over"), "it runs"])
+        await program.kill()
+        return [isOver, isFree, state]
+      }),
+  },
+  {
+    name: "a program has the same process and generation at the card and at a socket",
+    right: [[1, 2, 1, 2], true],
+    got: (place) =>
+      withCard(place, async ({ place: own, card, clients }) => {
+        const program = ["open", MET, "service"]
+        const steps = program.concat("exec", program)
+        const peers = await peersOf(own, async () => {
+          await card(...steps)
+          await card(...steps)
+        })
+        const names = clients.map(({ pid, generation }) => `${pid}.${generation}`)
+        return [clients.map(({ generation }) => generation), String(names) === String(peers)]
       }),
   },
   {

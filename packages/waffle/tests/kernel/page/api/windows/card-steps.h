@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #define GPU_IMPORT(name) __attribute__((import_module("runtime_gpu"), import_name(name)))
@@ -81,6 +83,16 @@ static int32_t met(void) {
   char byte;
   return read(STDIN_FILENO, &byte, 1) == 1 ? 0 : -1;
 }
+/* Connects to the page's service, and waits until that has met it and closes. */
+static int32_t meet_service(void) {
+  struct sockaddr_un service = {.sun_family = AF_UNIX, .sun_path = "/tmp/service"};
+  char byte;
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (connect(fd, (struct sockaddr *)&service, sizeof(service))) return -1;
+  int32_t length = (int32_t)read(fd, &byte, 1);
+  close(fd);
+  return length;
+}
 /* Reads until there is nothing more to come. Whether a last reply says why depends on who ends the connection first. */
 static int32_t last(void) {
   int32_t length;
@@ -98,6 +110,7 @@ static int32_t step(const char *what) {
   if (!strcmp(what, "ask")) { int32_t status = ask(connection); return status ? status : answered(); }
   if (!strcmp(what, "often")) return ask_often();
   if (!strcmp(what, "met")) return met();
+  if (!strcmp(what, "service")) return meet_service();
   if (!strcmp(what, "wait")) return read_replies(-1);
   if (!strcmp(what, "poll")) return read_replies(SOON_NS);
   if (!strcmp(what, "send")) return ask(connection);

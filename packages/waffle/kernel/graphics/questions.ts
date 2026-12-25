@@ -7,6 +7,7 @@ import {
   type Gone,
   type GraphicsReply,
   type GraphicsRequest,
+  type Image,
   type News,
   type Question,
   Tell,
@@ -20,15 +21,22 @@ export interface Asked {
 interface Open extends Asked {
   readonly kernel: Kernel
   readonly question: Question
+  /** The thread that opens a connection. */
+  readonly by?: number
 }
 /** The connections of one process, by their numbers, and those that this Worker has asked about. */
 type Connections = Map<number, Connection | Asked>
+interface Known {
+  readonly image: number
+  readonly connections: Connections
+}
+type Caller = Pick<Task, "slot" | "pid">
 type Post = (message: GraphicsRequest) => void
 const toNobody: Post = () => {}
 
 export class Questions {
   private readonly asked = new Map<number, Open>()
-  private readonly known = new Map<number, Connections>()
+  private readonly known = new Map<number, Known>()
   private last = 0
 
   constructor(private post = toNobody) {}
@@ -37,71 +45,65 @@ export class Questions {
     this.post = post
   }
 
-  /** The connections of a process that this Worker knows. */
-  connectionsOf(pid: number): Connections {
+  /** The connections of a program that this Worker knows. Those of the one before it are forgotten. */
+  connectionsOf({ pid, image }: Image): Connections {
     const found = this.known.get(pid)
-    if (found) return found
-    const made: Connections = new Map()
-    this.known.set(pid, made)
-    return made
+    if (found?.image === image) return found.connections
+    const connections: Connections = new Map()
+    this.known.set(pid, { image, connections })
+    return connections
+  }
+  /** A call that still reads there keeps it until it returns. */
+  forget({ pid, image, id }: Gone): void {
+    const found = this.known.get(pid)
+    if (found?.image !== image) return
+    found.connections.delete(id)
+    // The process may end in another Worker, so nobody would tell this one.
+    if (found.connections.size === 0) this.known.delete(pid)
   }
 
   // What the calls of programs ask and tell
-  open(kernel: Kernel, { slot, pid }: Pick<Task, "slot" | "pid">): Asked {
+  open(kernel: Kernel, caller: Caller): Asked {
+    const { slot } = caller
     const home = kernel.proc(slot, P.Home)
+    const image = imageOf(kernel, caller)
     const { worker } = kernel
-    const thread = kernel.proc(slot, P.Pid)
     const app = appOf(kernel, home)
-    return this.ask(kernel, { kind: Ask.Open, pid, slot: home, app, by: slot, thread, worker })
+    return this.ask(kernel, { kind: Ask.Open, ...image, slot: home, app, worker }, slot)
   }
-  find(kernel: Kernel, pid: number, id: number): Asked {
-    return this.ask(kernel, { kind: Ask.Find, pid, id, worker: kernel.worker })
+  find(kernel: Kernel, image: Image, id: number): Asked {
+    return this.ask(kernel, { kind: Ask.Find, ...image, id, worker: kernel.worker })
   }
-  close({ worker }: Kernel, pid: number, id: number): void {
-    this.connectionsOf(pid).delete(id)
-    this.tell({ kind: Tell.Close, pid, id, worker })
+  close(kernel: Kernel, caller: Caller, id: number): void {
+    const gone = { ...imageOf(kernel, caller), id }
+    this.forget(gone)
+    this.tell({ kind: Tell.Close, ...gone, worker: kernel.worker })
   }
 
   /** For the Worker's `onmessage`. */
   hear(reply: GraphicsReply): void {
-    if (!("number" in reply)) return this.drop(reply.graphics)
+    if (!("number" in reply)) return this.forget(reply.graphics)
     const { graphics, number } = reply
     const asked = this.asked.get(number)
     if (!asked) return
     this.asked.delete(number)
     asked.answer = graphics
     // The program that waits for it finds it here, and needn't ask once more.
-    const { kind, pid } = asked.question
-    if (kind === Ask.Open && typeof graphics === "object")
-      this.connectionsOf(pid).set(graphics.id, asked)
+    const { question } = asked
+    if (question.kind === Ask.Open && typeof graphics === "object")
+      this.connectionsOf(question).set(graphics.id, asked)
     for (const slot of asked.waiting) asked.kernel.wakeProcess(slot)
-  }
-  /** A call that still reads there keeps it until it returns. */
-  private drop({ pid, id }: Gone): void {
-    this.known.get(pid)?.delete(id)
   }
 
   /** A thread or process has ended. Its connection ends with the process. */
   programEnded({ slot, pid }: Task): void {
-    for (const [number, { question }] of this.asked)
-      if (question.kind === Ask.Open && question.by === slot) this.asked.delete(number)
+    for (const [number, { by }] of this.asked) if (by === slot) this.asked.delete(number)
     if (this.known.delete(pid)) this.tell({ kind: Tell.Ended, pid })
   }
-  /** Whether a process that goes on with another program may have a connection. That one ends then. */
-  losesConnection(kernel: Kernel, { pid, slot }: Task): boolean {
-    return this.known.delete(pid) || kernel.hasThreads(slot)
-  }
-  /**
-   * The last program of this process may have had a connection, and all of its threads have left. The Worker that starts the next
-   * one says so before it does, so the page hears this before anything that the new program asks.
-   */
-  programReplaced({ pid }: Task): void {
-    this.tell({ kind: Tell.Replaced, pid })
-  }
 
-  private ask(kernel: Kernel, question: Question): Asked {
+  private ask(kernel: Kernel, question: Question, by?: number): Asked {
     const number = ++this.last
-    const asked: Open = { kernel, question, answer: undefined, waiting: new Set() }
+    const asked: Open = { kernel, question, by, answer: undefined, waiting: new Set() }
     this.asked.set(number, asked)
     this.post({ graphics: question, number })
     return asked
@@ -110,5 +112,10 @@ export class Questions {
     this.post({ graphics })
   }
 }
+/** What the caller runs now. */
+export const imageOf = (kernel: Kernel, { slot, pid }: Caller): Image => ({
+  pid,
+  image: kernel.proc(kernel.proc(slot, P.Home), P.Executed),
+})
 /** Those of this Worker. */
 export const page = new Questions()

@@ -9,9 +9,7 @@ export const Ask = {
 } as const
 export const Tell = {
   Close: "close",
-  /** A process has another program from here on. */
-  Replaced: "replaced",
-  /** A process may be over. The tables know. */
+  /** A process may be over. The tables say so. */
   Ended: "ended",
 } as const
 
@@ -24,33 +22,30 @@ export interface Link {
   readonly arena: SharedArrayBuffer
   readonly reader: SharedArrayBuffer
 }
-/** `slot` is the row of the process, and `app` the number of the program that the page has started it with. */
-export interface OpenQuestion {
-  readonly kind: typeof Ask.Open
+/** A process and which of its programs, as `P.Executed` counts them. After `exec` the connections of the last one are nobody's. */
+export interface Image {
   readonly pid: number
+  readonly image: number
+}
+/** `slot` is the row of the process, and `app` the number of the program that the page has started it with. */
+export interface OpenQuestion extends Image {
+  readonly kind: typeof Ask.Open
   readonly slot: number
   readonly app: number
-  /** The thread that asks: its row, the number there, which no other thread gets, and its Worker. */
-  readonly by: number
-  readonly thread: number
   readonly worker: number
 }
-export interface FindQuestion {
+export interface FindQuestion extends Image {
   readonly kind: typeof Ask.Find
-  readonly pid: number
   readonly id: number
   readonly worker: number
 }
 export type Question = OpenQuestion | FindQuestion
-export interface CloseNews {
+export interface CloseNews extends Image {
   readonly kind: typeof Tell.Close
-  readonly pid: number
   readonly id: number
   readonly worker: number
 }
-export type News =
-  | CloseNews
-  | { readonly kind: typeof Tell.Replaced | typeof Tell.Ended; readonly pid: number }
+export type News = CloseNews | { readonly kind: typeof Tell.Ended; readonly pid: number }
 /** Or why there is none, as a negative errno. */
 export type Answer = Link | number
 
@@ -63,8 +58,7 @@ export type GraphicsReply =
   | { readonly graphics: Answer; readonly number: number }
   /** Nobody uses this connection any more, so a Worker that knows it drops its memory. */
   | { readonly graphics: Gone }
-export interface Gone {
-  readonly pid: number
+export interface Gone extends Image {
   readonly id: number
 }
 

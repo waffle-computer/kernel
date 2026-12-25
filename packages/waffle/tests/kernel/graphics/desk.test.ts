@@ -4,7 +4,7 @@ import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../kernel/abi/wire.t
 import { type Answer, type Link, Tell } from "../../../kernel/graphics/messages.ts"
 import { collectGarbage } from "../../collect-garbage.ts"
 import { mockDomEnvironment } from "../../fixtures/display/mock-display.ts"
-import { P, ProcState } from "../core.ts"
+import { P } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { APP, appWith, CONNECTION_BYTES, pageWith, setup as setupWith } from "./page-half.ts"
 
@@ -115,22 +115,51 @@ test("the end of a runtime frees the memory of programs that it has killed", asy
   expect(open(10)).toBe(-EPIPE)
 })
 
-test("a question of a thread whose program is gone opens nothing", async () => {
-  const { kernel, slot, desk, question, end, counted } = setup(CONNECTION_BYTES)
-  const pid = kernel.proc(slot, P.Pid)
-  const late = question(pid)
-  expect(isLink(desk.answer(late))).toBe(true)
-  // Another Worker starts the next program. What the last one has asked comes after that.
-  desk.hear({ kind: Tell.Replaced, pid })
-  kernel.setProc(slot, P.Worker, OTHER)
-  while (counted() > 0) await Bun.sleep(1)
+test("a question that comes after its program has gone opens nothing", () => {
+  const { kernel, desk, question, execute, end, counted } = setup(CONNECTION_BYTES)
+  const late = question(10)
+  execute(10)
   expect(desk.answer(late)).toBe(-EPIPE)
-  // Its row is another thread's now, or nobody's.
-  expect(desk.answer({ ...late, worker: OTHER, thread: late.thread + 1 })).toBe(-EPIPE)
-  kernel.setProc(slot, P.State, ProcState.Free)
-  expect(desk.answer({ ...late, worker: OTHER })).toBe(-EPIPE)
-  kernel.setProc(slot, P.State, ProcState.Running)
-  end(pid)
+  const next = question(10)
+  // Its row is another process's now.
+  kernel.setProc(next.slot, P.Pid, 11)
+  expect(desk.answer(next)).toBe(-EPIPE)
+  kernel.setProc(next.slot, P.Pid, 10)
+  end(10)
+  expect(desk.answer(next)).toBe(-EPIPE)
   expect(counted()).toBe(0)
-  expect(isLink(desk.answer({ ...late, worker: OTHER }))).toBe(true)
+})
+
+test("the next program of a process opens a connection at once, and nothing of the last one is its own", async () => {
+  const { open, find, desk, imageOf, execute, clients, counted } = setup(3 * CONNECTION_BYTES)
+  const first = open(10)
+  const one = counted()
+  while (clients.length < 1) await Bun.sleep(1)
+  const before = imageOf(10)
+  execute(10)
+  // It has opened none so far, whatever the page still keeps of the last one.
+  expect(find(10, 1)).toBe(-EBADF)
+  const second = open(10)
+  expect([isLink(second), second === first]).toEqual([true, false])
+  // What a Worker says of the last one comes late, and has the same number.
+  desk.hear({ kind: Tell.Close, ...before, id: 1, worker: OTHER })
+  expect(find(10, 1)).toBe(second)
+  while (counted() > one || clients.length < 2) await Bun.sleep(1)
+  expect(clients.map(({ pid, generation }) => [pid, generation])).toEqual([
+    [10, 0],
+    [10, 1],
+  ])
+  expect(clients.map(({ signal }) => signal.aborted)).toEqual([true, false])
+})
+
+test("the page sees by itself that a program with a connection has made room for another one", async () => {
+  const { open, execute, look, counted, clients } = setup(CONNECTION_BYTES)
+  expect(isLink(open(10))).toBe(true)
+  while (clients.length === 0) await Bun.sleep(1)
+  look()
+  expect(clients[0]!.signal.aborted).toBe(false)
+  execute(10)
+  look()
+  while (counted() > 0) await Bun.sleep(1)
+  expect(clients[0]!.signal.aborted).toBe(true)
 })

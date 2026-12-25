@@ -13,7 +13,7 @@ import type { Guest } from "../abi/wire.ts"
 import { rethrowStackExhaustion } from "../../proc/intrinsics/core.ts"
 import type { Kernel, Task } from "../core.ts"
 import { Connection } from "./connection.ts"
-import type { Asked, Questions } from "./questions.ts"
+import { type Asked, imageOf, type Questions } from "./questions.ts"
 
 const WORD_BYTES = 4
 const HANDLE_BYTES = 8
@@ -81,7 +81,7 @@ export function open(caller: Caller, flags: number, out: number): number {
   }
   noted.delete(proc)
   if (status < 0) {
-    page.close(kernel, proc.pid, connection.id)
+    page.close(kernel, proc, connection.id)
     return status
   }
   guest.view.setUint32(out, connection.id, true)
@@ -93,11 +93,12 @@ function find(caller: Caller, id: number): Connection | number {
   const { proc } = caller.seat
   const { kernel } = caller.calls
   const asleep = kernel.blockUntil(proc.slot)
-  const connections = caller.page.connectionsOf(proc.pid)
+  const image = imageOf(kernel, proc)
+  const connections = caller.page.connectionsOf(image)
   let found = connections.get(id)
   if (found instanceof Connection) return found
   if (!found) {
-    found = caller.page.find(kernel, proc.pid, id)
+    found = caller.page.find(kernel, image, id)
     connections.set(id, found)
   }
   const { answer, waiting } = found
@@ -106,8 +107,10 @@ function find(caller: Caller, id: number): Connection | number {
     return asleep
   }
   // The next call may ask about one that has been opened meanwhile.
-  connections.delete(id)
-  if (typeof answer === "number") return answer
+  if (typeof answer === "number") {
+    caller.page.forget({ ...image, id })
+    return answer
+  }
   const connection = new Connection(kernel, answer)
   connections.set(id, connection)
   return connection
@@ -217,12 +220,10 @@ export function payload(
 }
 
 export function close(caller: Caller, id: number): number {
-  const { pid } = caller.seat.proc
-  const { kernel } = caller.calls
   const connection = find(caller, id)
   // One that was closed before is no error.
   if (typeof connection === "number") return connection === -EPIPE ? 0 : connection
   connection.end(GPU_TERMINAL.closed)
-  caller.page.close(kernel, pid, id)
+  caller.page.close(caller.calls.kernel, caller.seat.proc, id)
   return 0
 }

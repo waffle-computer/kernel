@@ -22,7 +22,7 @@ import {
   createInProcessDisplayWorker,
   mockDomEnvironment,
 } from "../../fixtures/display/mock-display.ts"
-import { type Kernel, P } from "../core.ts"
+import { type Kernel, P, ProcState } from "../core.ts"
 import { makeWorld, newWorker, type OTHER, WORKER } from "../world.ts"
 
 /** As much as a page needs for one, and not enough for two. */
@@ -74,29 +74,50 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
     dropped.push({ worker: number, ...gone })
     workers.get(number)?.hear({ graphics: gone })
   }
-  const notices = { watch: () => () => {} }
+  const watches = new Set<() => void>()
+  const notices = {
+    watch(_at: number, each: () => void) {
+      watches.add(each)
+      return () => void watches.delete(each)
+    },
+  }
   const desk = new GraphicsDesk(owner, ledger.openRuntime(platform), {
     kernel,
     notices,
     dropGraphics,
   } as unknown as ConstructorParameters<typeof GraphicsDesk>[2])
-  const slot = kernel.createHost(WORKER)
+  /** Each process has a row of its own. */
+  const rows = new Map<number, number>()
+  const rowOf = (pid: number): number => {
+    const known = rows.get(pid)
+    if (known !== undefined) return known
+    const row = kernel.createHost(WORKER)
+    kernel.setProc(row, P.Pid, pid)
+    rows.set(pid, row)
+    return row
+  }
+  const imageOf = (pid: number) => ({ pid, image: kernel.proc(rowOf(pid), P.Executed) })
   const question = (pid: number, app = APP): OpenQuestion => ({
     kind: Ask.Open,
-    pid,
-    slot,
+    ...imageOf(pid),
+    slot: rowOf(pid),
     app,
-    by: slot,
-    thread: kernel.proc(slot, P.Pid),
     worker: WORKER,
   })
   const open = (pid: number, app = APP): Answer => desk.answer(question(pid, app))
   const find = (pid: number, id: number, by = WORKER): Answer =>
-    desk.answer({ kind: Ask.Find, pid, id, worker: by })
+    desk.answer({ kind: Ask.Find, ...imageOf(pid), id, worker: by })
   const close = (pid: number, id: number, by = WORKER): void =>
-    desk.hear({ kind: Tell.Close, pid, id, worker: by })
-  /** The row of this process has another number, so it is over. */
-  const end = (pid: number): void => desk.hear({ kind: Tell.Ended, pid })
+    desk.hear({ kind: Tell.Close, ...imageOf(pid), id, worker: by })
+  const end = (pid: number): void => {
+    kernel.setProc(rowOf(pid), P.State, ProcState.Free)
+    desk.hear({ kind: Tell.Ended, pid })
+  }
+  /** The process goes on with another program. */
+  const execute = (pid: number): void =>
+    kernel.setProc(rowOf(pid), P.Executed, imageOf(pid).image + 1)
+  /** The page looks at the tables by itself, as it does all the time. */
+  const look = (): void => watches.forEach((each) => each())
   const counted = (): number => ledger.snapshot().reservedBytes
 
   /** A Worker whose programs ask this page, and hear its answers at once. */
@@ -108,11 +129,13 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
       questions.hear({ graphics: desk.answer(request.graphics), number: request.number })
     })
     workers.set(number, questions)
-    return { questions, threadOf: (pid: number) => callerFor(own, questions, slot, pid) }
+    return { questions, threadOf: (pid: number) => callerFor(own, questions, rowOf(pid), pid) }
   }
   return {
     kernel,
-    slot,
+    imageOf,
+    execute,
+    look,
     hold,
     goOn,
     desk,
