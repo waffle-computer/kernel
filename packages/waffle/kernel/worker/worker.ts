@@ -1,14 +1,7 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
 import { admission } from "./admission/office.ts"
-import {
-  auditFiles,
-  type Files,
-  Condemned,
-  type Kernel,
-  type MountOptions,
-  Volumes,
-} from "../core.ts"
+import { auditFiles, type Files, type Kernel, type MountOptions, Volumes } from "../core.ts"
 import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
@@ -16,6 +9,7 @@ import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
 import { compile } from "./compile.ts"
+import { tellFailures } from "./failures.ts"
 import { takeForkFile } from "./fork-files.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -144,12 +138,4 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   if (host) host.learn(data.compiled)
   else early.push(data.compiled)
 }
-addEventListener("error", (event) => {
-  // The page marked this Worker, so it touches nothing any more. Its end follows.
-  if ((event as ErrorEvent).error instanceof Condemned) event.preventDefault()
-})
-// The page hears of errors but not of these, and would wait for ever for a Worker that failed while it started.
-addEventListener("unhandledrejection", (event) => {
-  event.preventDefault()
-  reportError((event as PromiseRejectionEvent).reason)
-})
+tellFailures()

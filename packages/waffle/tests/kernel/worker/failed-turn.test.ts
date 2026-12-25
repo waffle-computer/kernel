@@ -1,12 +1,22 @@
 /** Something in a Worker's own loop throws. No program is to blame, and all of them go on. */
 import { afterEach, expect, spyOn, test } from "bun:test"
+import { newSeat } from "../../../kernel/abi/placement.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import type { Image, Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { Condemned, Files, Kernel, SharedStore, kernelLayout, newMemory } from "../core.ts"
+import {
+  Condemned,
+  Files,
+  Head,
+  Kernel,
+  SharedStore,
+  Task,
+  kernelLayout,
+  newMemory,
+} from "../core.ts"
 import { testReleased } from "../program-tests.ts"
 
 const FAULT = "says the test"
@@ -113,11 +123,52 @@ test("a look that fails is followed by the next one", () => {
   }
   host.stop()
 })
+/** As the page does it, with the lock. */
+const tellToStop = ({ kernel }: SuspendHost): void =>
+  kernel.update(() => kernel.mutex.retire(kernel.mutex.owner))
 test("a Worker that was told to stop looks no more", () => {
-  const host = idleHost(() => new Condemned(FAULT))
+  const host = idleHost(() => new Error(FAULT))
+  tellToStop(host)
   wake(host, FAULT)
   expect(looks.length).toBe(0)
 })
+
+/** Tells the host that a program has left its instance. */
+class Told extends SuspendHost {
+  hearsOf(image: Image, error: unknown): void {
+    this.outcome(image, error)
+  }
+}
+const [NOBODY, ITSELF, OTHER] = ["nobody", "the Worker itself", "somebody else"] as const
+test.each([
+  ["says that its Worker was told to stop", ITSELF, new Condemned(FAULT)],
+  ["is something else", ITSELF, new TypeError(FAULT)],
+  ["is something else", NOBODY, new TypeError(FAULT)],
+  ["is something else", OTHER, new TypeError(FAULT)],
+] as const)(
+  "a Worker that was told to stop does nothing for a program whose call was cut off, when the error %s and %s has the lock",
+  (_, whose, cause) => {
+    const said: string[] = []
+    const host = emptyHost(Told, { diagnostic: (text) => void said.push(text) })
+    const { kernel, files } = host
+    const seat = newSeat(new Task(0, 1))
+    // The function around the call ends the program with a trap, and the host gets only that.
+    seat.broken.value = cause
+    const image = { place: { seat } } as unknown as Image
+    tellToStop(host)
+    // It may have been cut off after it had won the lock once more. The page frees that.
+    const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
+    const words = { [ITSELF]: kernel.mutex.mine, [NOBODY]: 0, [OTHER]: other.mutex.mine }
+    files.w[Head.LOCK] = words[whose]
+    const hear = (): void => host.hearsOf(image, new WebAssembly.RuntimeError("unreachable"))
+    expect(hear).toThrow(Condemned)
+    expect({ over: seat.proc.over, lock: files.w[Head.LOCK], said }).toEqual({
+      over: undefined,
+      lock: words[whose],
+      said: [],
+    })
+  },
+)
 
 /** Its programs are only functions. Each waits for a turn, as one does that finds its slice used up. */
 class Steps extends SuspendHost {
