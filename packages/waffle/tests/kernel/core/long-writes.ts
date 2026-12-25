@@ -267,6 +267,7 @@ class Disk {
     this.copies = []
     w[Head.COMMITTING] = 0
     w[Head.COMMITS]!++
+    w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
     answerAll(this.h)
   }
   /** Once everything is saved, the disk has the pages of the file as they are in memory. */

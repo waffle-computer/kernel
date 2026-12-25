@@ -787,6 +787,12 @@ class ColdPage {
     words[this.state - LoadField.STATE + LoadField.ERRNO] = errno
     words[this.state] = LoadState.DONE
   }
+  /** What it says about a save, when nothing comes free and all stays on the lists of what it lacks. */
+  answerSave(errno: number): void {
+    const { words } = this
+    words[Head.SYNC_ERRNO] = -errno
+    words[Head.SYNC_DONE] = words[Head.SYNC_WANT]!
+  }
 }
 
 /** The name of the error with which this ends, if it does. */
@@ -1822,35 +1828,65 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
   },
   // It goes away to wait, and makes the call from its start again. So the core counts for it.
-  "the page asks for room only so often"(f) {
-    const cold = new ColdPage(FEW_PAGES)
-    const { files } = cold.page
-    const handle = cold.makes("/open/much")
-    let end = 0
-    for (; leftInMemory(cold.words) > 1; end += PAGE) {
-      const count = cold.brought(() => files.write(handle, new Uint8Array(PAGE), end))
-      if (count !== PAGE) throw new Error(`No room after ${end} bytes: ${count}`)
-    }
-    /** Each answer is `errno`, and saves nothing. The page looks once more before it comes, and that is no new question. */
-    const write = (bytes: number, errno: number): { answer: number | undefined; asked: number } => {
-      const from = new Uint8Array(bytes)
-      const again = (): number | undefined => cold.step(() => files.write(handle, from, end))
-      for (let asked = 0; ; asked++) {
-        const answer = again()
-        if (answer !== BLOCK || asked > 2 * ROOM_TRIES) return { answer, asked }
-        f.equal(`${bytes} bytes, before the answer`, again(), BLOCK)
-        cold.answer(errno)
+  "the page asks for room and for a save only so often"(f) {
+    /** Each answer is `errno` and helps nobody. The page looks once more before it comes, and that is no new question. */
+    const asksOften = (
+      what: string,
+      cold: ColdPage,
+      write: (bytes: number) => number | undefined,
+      answer: (errno: number) => void,
+    ): void => {
+      const ended = (bytes: number, errno: number): readonly [answer?: number, asked?: number] => {
+        for (let asked = 0; ; asked++) {
+          const said = cold.step(() => write(bytes))
+          if (said !== BLOCK || asked > 2 * ROOM_TRIES) return [said, asked]
+          f.equal(
+            `${what}, before the answer`,
+            cold.step(() => write(bytes)),
+            BLOCK,
+          )
+          answer(errno)
+        }
       }
+      for (const bytes of [BYTES_AT_ONCE, 3 * BYTES_AT_ONCE]) {
+        const helpless = ended(bytes, 0)
+        f.equal(`${what}: ${bytes} bytes`, helpless[0], -Errno.NOSPC)
+        f.equal(`${what}: ${bytes} bytes: so often it asked`, helpless[1], ROOM_TRIES)
+        const refused = ended(bytes, -Errno.IO)
+        f.equal(`${what}: ${bytes} bytes that the disk refuses`, refused[0], -Errno.IO)
+        f.equal(`${what}: ${bytes} bytes: it asked again`, refused[1], 1)
+      }
+      f.isWhole(cold.h)
     }
-    for (const bytes of [BYTES_AT_ONCE, 3 * BYTES_AT_ONCE]) {
-      const helpless = write(bytes, 0)
-      f.equal(`${bytes} bytes`, helpless.answer, -Errno.NOSPC)
-      f.equal(`${bytes} bytes: so often it asked`, helpless.asked, ROOM_TRIES)
-      const refused = write(bytes, -Errno.IO)
-      f.equal(`${bytes} bytes that the disk refuses`, refused.answer, -Errno.IO)
-      f.equal(`${bytes} bytes: it asked again`, refused.asked, 1)
+    /** Writes one page after the other until one has to wait or `isFull` says so, and answers what writes behind them. */
+    const filled = (
+      cold: ColdPage,
+      isFull: () => boolean,
+    ): ((bytes: number) => number | undefined) => {
+      const { files } = cold.page
+      const handle = cold.makes("/open/much")
+      let end = 0
+      const write = (bytes: number): number | undefined =>
+        files.write(handle, new Uint8Array(bytes), end)
+      while (!isFull() && cold.step(() => write(PAGE)) === PAGE) end += PAGE
+      return write
     }
-    f.isWhole(cold.h)
+    // Nothing is saved, so the pages of the cache are soon used up.
+    const full = new ColdPage()
+    const intoCache = filled(full, () => false)
+    f.equal("the question", full.question, LoadState.ASKED)
+    full.answer(-Errno.IO)
+    f.equal(
+      "the page behind the last one",
+      full.step(() => intoCache(PAGE)),
+      -Errno.IO,
+    )
+    asksOften("room", full, intoCache, (errno) => full.answer(errno))
+    // All files in memory have as many pages as they may have together, but for one.
+    const spent = new ColdPage(FEW_PAGES)
+    const intoMemory = filled(spent, () => leftInMemory(spent.words) <= 1)
+    f.equal("room in memory", leftInMemory(spent.words), 1)
+    asksOften("a save", spent, intoMemory, (errno) => spent.answerSave(errno))
   },
   "the page asks once for a save, however often it looks"(f) {
     const cold = new ColdPage()
