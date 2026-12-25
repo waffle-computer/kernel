@@ -97,13 +97,15 @@ const cases: readonly Case[] = [
     fails: { linux: "these are the imports of WebAssembly" },
   },
   {
-    name: "the system is stricter than Linux about a sleep's flags and the limits of others",
+    name: "a program may ask for the limits of another one of its user",
+    script: "raw parent",
+    out: "a parent: ok\n",
+    fails: { typescript: "it knows only the limits of the process itself" },
+  },
+  {
+    name: "the system is stricter than Linux about a sleep's flags and the limits of the first process",
     script: "raw differs",
-    out: lines(
-      "an unknown flag: EINVAL",
-      "the limits of a parent: EPERM",
-      "the limits of the first process: EPERM",
-    ),
+    out: lines("an unknown flag: EINVAL", "the limits of the first process: EPERM"),
     fails: {
       linux: "Linux passes over such a flag, and a user may ask for the limits of all own programs",
     },

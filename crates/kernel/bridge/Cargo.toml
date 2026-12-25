@@ -12,8 +12,6 @@ name = "bridge"
 crate-type = ["cdylib"]
 
 [features]
-# For a program whose threads share its memory. A module has to say which kind it wants.
-shared = []
 # Tells a test which calls needed JavaScript.
 checked = []
 

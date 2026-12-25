@@ -163,7 +163,7 @@ class Page {
     await this.undertaker.loseDisk(DISK_OWNER)
     note(N.DISK_LOST, disk)
   }
-  /** As `System.stop` does it. */
+  /** As `System.stop` does it. The change takes the lock by itself. */
   private async giveUp(afterMs: number): Promise<void> {
     const { plan, note, terminate, isGone } = this.context
     const { kernel, undertaker } = this
@@ -174,7 +174,7 @@ class Page {
       kernel.dismissAll()
       note(N.GIVEN_UP)
     }
-    await kernel.whenTaken(dismiss, LAST_LOCK_MS)
+    await kernel.whenFree(dismiss, LAST_LOCK_MS)
     for (let actor = 1; actor < diskActor(plan); actor++) if (!isGone(actor)) terminate(actor)
   }
 }

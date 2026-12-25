@@ -2,8 +2,8 @@
 //! what is read once is used once, and only a [`Span`] leads there.
 use crate::registers::{put_whole, take_into};
 use crate::turns::caller;
-use abi::REGISTERS;
 use abi::layout::{area, wire};
+use abi::{ON_STAGE, REGISTERS};
 use core::arch::{asm, global_asm};
 
 // How large the program was when that last mattered, in bytes. It only ever grows, until the host lets another process or program
@@ -55,6 +55,18 @@ impl Span {
             Some(Span { at, bytes })
         } else {
             None
+        }
+    }
+    /// Nothing for a pointer that is 0, with which a program says that it wants no answer there.
+    #[inline(always)]
+    pub fn unless_at_zero(self) -> Option<Span> {
+        if self.at == 0 { None } else { Some(self) }
+    }
+    /// The first `bytes` of the stage go to its start. It goes on behind them.
+    #[inline(always)]
+    pub fn fill_next(&mut self, bytes: u32) {
+        if bytes > 0 {
+            take(0, self.split_off(bytes));
         }
     }
     #[inline(always)]
@@ -113,6 +125,30 @@ loads! {
     word: u32, u32 = "i32.load";
     long: u64, u64 = "i64.load";
 }
+// The word at the start, as all threads of the program agree on it by now. It has to be aligned, or the program ends.
+macro_rules! shared_loads {
+    ($($name:ident: $Type:ty = $code:literal;)+) => {
+        impl Span {$(
+            #[inline(always)]
+            pub fn $name(self) -> $Type {
+                let at = self.place(size_of::<$Type>() as u32);
+                let value: $Type;
+                // SAFETY: as for the other loads.
+                unsafe {
+                    asm!(
+                        "local.get {at}", concat!($code, " 0"), "local.set {value}",
+                        at = in(local) at, value = out(local) value, options(nostack),
+                    )
+                };
+                value
+            }
+        )+}
+    };
+}
+shared_loads! {
+    shared_word: u32 = "i32.atomic.load";
+    shared_long: u64 = "i64.atomic.load";
+}
 macro_rules! stores {
     ($($name:ident: $Type:ty, $Stored:ty = $code:literal;)+) => {
         impl Span {$(
@@ -145,6 +181,7 @@ mod stage {
     unsafe extern "C" {
         pub safe fn fill(from: u32, offset: u32, bytes: u32);
         pub safe fn empty(offset: u32, to: u32, bytes: u32);
+        pub safe fn pour(from: u32, bytes: u32);
     }
 }
 mod kernel {
@@ -212,16 +249,19 @@ fn take(mut offset: u32, mut to: Span) {
 // Paths
 
 /// A path of the program that can go to the kernel: its first 64 bytes in registers, and one that is longer over the stage before
-/// that. The bytes behind it may be anything, but they are in the memory.
+/// that. The bytes behind it may be anything, but they are in the memory. Where the memory ends too soon for that, all of the path
+/// goes over the stage.
 #[derive(Clone, Copy)]
-// Safety invariant: `room` has at least 64 bytes.
 pub struct Path {
-    room: Span,
+    /// Safety invariant: 64 bytes from here on are in the memory.
+    registers: u32,
+    /// What goes over the stage, when that is needed.
+    text: Span,
+    /// As the kernel gets it.
     bytes: u32,
 }
 impl Path {
-    /// Nothing for one that is too long, or so close to the end of the memory that a whole piece cannot be read. JavaScript looks
-    /// after those.
+    /// Nothing for one that is too long, or that is not in the memory. JavaScript tells the program so.
     #[inline(always)]
     pub fn of(at: u32, bytes: u32) -> Option<Path> {
         if bytes > area::LONGEST_PATH {
@@ -232,38 +272,64 @@ impl Path {
         } else {
             bytes.next_multiple_of(REGISTERS)
         };
+        match Span::of(at, whole) {
+            Some(text) => Some(Path {
+                registers: at,
+                text,
+                bytes,
+            }),
+            None => Path::at_the_end(at, bytes),
+        }
+    }
+    /// One so close to the end of the memory that a whole piece cannot be read.
+    #[inline(always)]
+    fn at_the_end(at: u32, bytes: u32) -> Option<Path> {
         Some(Path {
-            room: Span::of(at, whole)?,
-            bytes,
+            registers: Span::of(0, REGISTERS)?.at,
+            text: Span::of(at, bytes)?,
+            bytes: if bytes == 0 { 0 } else { bytes | ON_STAGE },
         })
     }
+    /// How many, and whether they all are on the stage.
     #[inline(always)]
     pub fn bytes(self) -> u32 {
         self.bytes
     }
-    /// Where it begins.
+    /// Where its first bytes are, unless they are on the stage.
     ///
     /// # Safety-usable invariant
     ///
     /// 64 bytes from there on are in the memory of the program.
     #[inline(always)]
     pub fn start(self) -> u32 {
-        self.room.at
+        self.registers
     }
     /// Puts a long one onto the stage. A walk under the lock writes over it there, so it goes before each call of the kernel.
     #[inline(always)]
     pub fn send(self) {
+        self.send_to(0);
+    }
+    /// The same for the second one of a call, which goes behind the room for the first.
+    #[inline(always)]
+    pub fn send_second(self) {
+        self.send_to(area::PATH_BYTES);
+    }
+    #[inline(always)]
+    fn send_to(self, offset: u32) {
         if self.bytes > REGISTERS {
-            send_whole(self.room);
+            send_whole(self.text, offset);
         }
     }
 }
 #[inline(never)]
-fn send_whole(mut path: Span) {
-    let mut offset = 0;
-    while !path.is_empty() {
+fn send_whole(mut path: Span, mut offset: u32) {
+    while path.bytes >= REGISTERS {
         put_whole(offset, path.split_off(REGISTERS));
         offset += REGISTERS;
+    }
+    // At the end of the memory, and nowhere else.
+    if !path.is_empty() {
+        put(offset, path);
     }
 }
 
@@ -339,6 +405,12 @@ impl Pieces {
     pub fn gather(&mut self, most: u32) -> u32 {
         self.walk(most, put)
     }
+    /// Puts the next `most` bytes into the pages that the kernel has taken for this Worker, behind those that are there already.
+    /// Answers how many there were.
+    #[inline(always)]
+    pub fn pour(&mut self, most: u32) -> u32 {
+        self.walk(most, |_, part| stage::pour(part.at, part.bytes))
+    }
     /// Puts the first `most` bytes of the stage where the list says. Answers how many had a place.
     #[inline(always)]
     pub fn scatter(&mut self, most: u32) -> u32 {
@@ -350,7 +422,12 @@ impl Pieces {
         self.walk(most, |_, _| {});
     }
 }
+/// An empty one may have any address, as on Linux.
 #[inline(always)]
 fn piece(entry: Span) -> Option<Span> {
-    Span::of(entry.word::<0>(), entry.word::<4>())
+    let bytes = entry.word::<4>();
+    if bytes == 0 {
+        return Some(Span::NONE);
+    }
+    Span::of(entry.word::<0>(), bytes)
 }
