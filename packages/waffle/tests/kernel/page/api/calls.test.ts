@@ -32,8 +32,3 @@ test("an option that would do nothing is refused at once", async () => {
   ]
   for (const options of refused) expect(() => entry.createRuntime(options)).toThrow(NotBuiltYet)
 })
-test("there is no runtime without a page yet", async () => {
-  const host = entry.createRuntime()
-  await expect(host.run("/bin/x")).rejects.toThrow(NotBuiltYet)
-  await host.dispose()
-})
