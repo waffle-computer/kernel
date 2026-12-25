@@ -30,7 +30,7 @@ pub extern "C" fn run_time(caller: u32, is_whole: i32) -> Answer {
 }
 /// How long all threads of a process have run, also those that have left.
 #[inline(always)]
-fn time_together(quiet: Quiet, home: Slot) -> u64 {
+pub fn time_together(quiet: Quiet, home: Slot) -> u64 {
     let past = time_of(home.row(), LongTime::Past);
     threads_of(quiet, home).fold(past, |sum, thread| {
         sum + time_of(thread.row(), LongTime::Cpu)
