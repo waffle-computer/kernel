@@ -164,7 +164,7 @@ const parts = (place: (bytes: Uint8Array) => Uint8Array) => ({
   libraries: [member("library", place(library()))],
   reserve: RESERVE,
 })
-const usual = (): Promise<Uint8Array> => mergeLinked(parts((bytes) => bytes))
+const usual = (): Promise<unknown> => mergeLinked(parts((bytes) => bytes))
 
 for (const [what, memory] of [
   ["a larger buffer", ArrayBuffer],
