@@ -1639,8 +1639,9 @@ test("a sign of a clear also ends the syncs that were done while the page had no
     yield* untilBusy(system, file)
     expect(yield* isAnswered(system, () => put(store, "/before", 1))).toBe(true)
     tellSite(w, SiteState.UNSURE)
+    const { flushes } = file
     expect(yield* isAnswered(system, () => put(store, "/after", 2))).toBe(false)
-    expect(file.isBusy).toBe(true)
+    expect([file.isBusy, file.flushes]).toEqual([true, flushes])
     tellSite(w, SiteState.KEPT)
     file.isBusy = false
     yield* sync(system)
@@ -1708,6 +1709,25 @@ test("a page that never finds out what a sign meant keeps no sync waiting for ev
     expect(valueOf(afterCrash(file.memory), "/a")).toBe(2)
   }
   expect(await run(file, program, undefined, { unsureMostMs: PAGE_LOOKS_MS })).toBe(FINISHED)
+})
+
+test("a sign that comes while the file is opened again is not forgotten when the page never finds out what it meant", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const program: Program = function* (system) {
+    const { w } = system
+    yield* sync(system)
+    file.onReopen = () => {
+      tellSite(w, SiteState.UNSURE)
+      // The file is there again, and right after that everything is cleared.
+      file.isCleared = true
+    }
+    file.isLost = true
+    // Nobody asks for a sync, so the disk Worker has to look for itself.
+    const end = performance.now() + 5000
+    while (fileState(w) !== FileState.CLEARED && performance.now() < end) yield
+  }
+  const how = await run(file, program, undefined, { unsureMostMs: PAGE_LOOKS_MS })
+  expect(how).toContain("cleared")
 })
 
 test("programs read from the disk while the page looks into a sign of a clear", async () => {
