@@ -319,7 +319,7 @@
           "tests/*-browser{,-runner}.ts",
           // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
           "tests/kernel/run.ts",
-          "tests/kernel/runner/{part,fork-copies,check-names}.ts",
+          "tests/kernel/runner/{part,fork-copies,shell-package,check-names}.ts",
           // Started by hand, when a recipe needs a new list of functions.
           "tests/kernel/runner/fork-functions.ts",
           "tests/kernel/hosts/{adapter,core-page,new-page}.ts",
