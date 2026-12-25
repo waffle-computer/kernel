@@ -103,6 +103,11 @@ export enum Head {
    * saved volume there is a limit on both, see `mostInMemory`.
    */
   MEMORY_INODES = 341, MEMORY_SLOTS = 342,
+  /**
+   * For the message when the lock was misused, and only in builds that check it: when `AT_WORK` was said, when a Worker was last
+   * told to stop, and who last lost the lock to somebody else, to whom and when. Times are milliseconds and wrap.
+   */
+  WORK_AT = 343, STOP_AT = 344, LOST_BY = 345, LOST_TO = 346, LOST_AT = 347,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
@@ -349,7 +354,7 @@ export const LOCK_OWNER = LOCK_WAITERS - 1
 export const PAGE_WAITS = 1
 export const ONE_TURN = 2
 /** Who has it is a Worker's number, and how often that number was given to another Worker. */
-const TURN_SHIFT = 8
+export const TURN_SHIFT = 8
 export const LOCK_NUMBER = (1 << TURN_SHIFT) - 1
 export const MAX_WORKERS = Head.DISK_HOLD - Head.RETIRED
 /** In a word of `Head.RETIRED`. */
