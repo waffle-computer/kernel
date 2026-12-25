@@ -279,7 +279,7 @@
       "packages/waffle/tests/programs/*/{,*.}cases.ts": ["exports"],
       // The simulator builds these programs by path, and calls what they export.
       "packages/waffle/tests/sim/**/*-program.ts": ["exports"],
-      "tools/waffle-sim/tests/programs/{gate,scenes}.ts": ["exports"]
+      "tools/waffle-sim/tests/programs/{gate,scenes,stepped}.ts": ["exports"]
     },
     "tags": ["-@browserEntry", "-@compileFixture", "-@public"],
     // `standards` comes from @shaulavo/standards in the monorepo root package.json; the host
@@ -302,7 +302,7 @@
           "tests/sim/{main,long}.ts",
           // Started by path, for all orders of the lists.
           "tests/sim/try-orders.ts",
-          "tests/sim/{disk,lock,parts}/**/*{.sim,-program}.ts",
+          "tests/sim/{disk,lock,parts,rust}/**/*{.sim,-program}.ts",
           // For work on what the suites of the disk try.
           "tests/sim/disk/{case,rates,sweep,torn-pairs}.ts",
           // The kernel's Workers are started by path.
