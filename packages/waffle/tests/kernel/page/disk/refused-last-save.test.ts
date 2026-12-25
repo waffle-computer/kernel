@@ -1,6 +1,6 @@
-/** A page or a tab ends after it gave its file up, and the disk did not take the last save. No sync has waited for that one. */
+/** What a page or a tab says of its last save when it ends after it gave its file up. No sync has waited for that save. */
 import { expect, test } from "bun:test"
-import { fileState, letGo } from "../../../../store/disk/disk-hold.ts"
+import { fileState, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import type { StoreWords } from "../../../../store/disk/unsaved.ts"
 import { Losses } from "../../../../kernel/tabs/unsaved.ts"
 import { LoopFile, liveDay, put, SIZES, synced, valueOf } from "../../../store/disk-day.ts"
@@ -14,6 +14,8 @@ const MOST_MS = 10_000
 
 class RefusingFile extends LoopFile {
   refuses: (() => Error) | undefined
+  /** Whether what it took by then is there after a power cut, nobody knows. */
+  failsToFlush = false
   override write(from: Uint8Array, options: { at: number }): number {
     if (this.refuses) throw this.refuses()
     return super.write(from, options)
@@ -21,6 +23,10 @@ class RefusingFile extends LoopFile {
   override truncate(size: number): void {
     if (this.refuses) throw this.refuses()
     super.truncate(size)
+  }
+  override flush(): void {
+    if (this.failsToFlush) throw broken()
+    super.flush()
   }
 }
 interface LastSave {
@@ -106,4 +112,46 @@ test("a full disk that has taken every save is not to blame for what nobody has 
   expect(store.unlink(ROOT_INO, "/saved")).toBe(0)
   expect(tab.losses.left()).toBe(false)
   expect(tab.note()).toBe(". What this tab had not saved yet is lost")
+})
+
+interface Superseded {
+  readonly refuses?: () => Error
+  readonly failsToFlush?: boolean
+  readonly writesLater?: boolean
+}
+/** The same words once another page has changed the volume, and this one's disk Worker has asked for it in vain. */
+async function superseded({
+  refuses,
+  failsToFlush = false,
+  writesLater,
+}: Superseded): Promise<StoreWords> {
+  const file = new RefusingFile()
+  let words: StoreWords | undefined
+  const day = liveDay(file, function* ({ store, w }) {
+    words = store
+    put(store, "/last", VALUE)
+    Object.assign(file, { refuses, failsToFlush })
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield 1
+    Object.assign(file, { refuses: undefined, failsToFlush: false })
+    const { store: other } = mounted(file, SIZES)
+    expect(valueOf(other, "/last") === VALUE).toBe(refuses === undefined)
+    put(other, "/theirs", 1)
+    expect(other.sync()).toBe(0)
+    if (writesLater) put(store, "/later", 1)
+    takeBack(w)
+    for (let ms = 0; ms < MOST_MS; ms++) yield 1
+  })
+  await expect(day).rejects.toThrow("somebody else has written")
+  return words!
+}
+test.each([
+  { what: "everything is saved when somebody else has changed the volume", isSaved: true },
+  { what: "what the disk refused before that is not saved", refuses: broken, isSaved: false },
+  { what: "nor is what it could not flush", failsToFlush: true, isSaved: false },
+  { what: "nor is what was changed while the volume was away", writesLater: true, isSaved: false },
+])("$what", async ({ isSaved, ...how }) => {
+  const words = await superseded(how)
+  expect(fileState(words.w)).toBe(FileState.CHANGED)
+  expect(await (await mountedDisk()).close(words, 1)).toBe(isSaved)
 })
