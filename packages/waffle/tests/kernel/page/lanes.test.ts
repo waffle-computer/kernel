@@ -335,11 +335,12 @@ test("a program whose adapter has a `connect` gets a port, and the page the othe
   ours.close()
 })
 test("each adapter has a `connect` of its own", async () => {
-  const { lanes, programs, pid, spawn, begin } = await connecting()
+  const { lanes, locks, programs, pid, spawn, begin } = await connecting()
   const others: number[] = []
   lanes.adapt(file(3), { ...BASH, connect: ({ pid }) => void others.push(pid) })
   await begin(0)
   want(1)
+  await lastOf(RUNNER).live(locks)
   const other = spawn()
   lastOf(LANE_WORKER).say({ starting: { runner: 1, adapter: 3, pid: other, parentPid: pid } })
   await settle()

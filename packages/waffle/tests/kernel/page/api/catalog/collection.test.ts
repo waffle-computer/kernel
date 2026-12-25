@@ -25,7 +25,7 @@ import {
   World,
 } from "./world.ts"
 import type { Behaviour } from "../fake-worker.ts"
-import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../../../core.ts"
+import { MAX_PROGRAMS, NONE, ROOT_INO, SOURCE_WORDS } from "../../../core.ts"
 import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
 import { withSection } from "../../../../../kernel/worker/pack.ts"
 import { PACK_VERSION, sectionOf } from "../../../../../kernel/worker/packed.ts"
@@ -647,4 +647,46 @@ test("the page vouches for a program with a receipt before its file has the byte
   expect(await Promise.all(seen)).toEqual([0])
   expect(await image.vouched.numberOf(plain)).toBe(NONE)
   expect(await image.vouched.numberOf(wrong)).toBe(NONE)
+})
+
+test("a preload says that a script's interpreter is missing, and works once it is there", async () => {
+  const { runtime, files } = new World()
+  const { programs } = runtime
+  const script = { interpreter: "/bin/late", source: async () => "text" }
+  const pkg = { name: "script", programs: [{ path: "/bin/script", script }] }
+  const missing = {
+    code: "ENOENT",
+    message: "Program /bin/script needs /bin/late, which isn't there",
+  }
+  expect(await failureOf(programs.preload(pkg))).toMatchObject(missing)
+  const handle = programs.get("script")!
+  expect(handle.state).toMatchObject({ kind: "error", error: missing })
+  await programs.onDemand(one("late"))
+  await programs.preload("script")
+  expect([handle, programs.get("late")!].map(({ state }) => state.kind)).toEqual([
+    "loaded",
+    "loaded",
+  ])
+  // Its own text stays when the interpreter goes, so only the state can say it.
+  await programs.get("late")!.remove()
+  expect(await failureOf(programs.preload("script"))).toMatchObject(missing)
+  expect(handle.state.kind).toBe("error")
+  // An ordinary file will do, also behind a link, but the link alone is not enough.
+  expect(await files.patient(() => files.symlink("/bin/other", ROOT_INO, "/bin/late"))).toBe(0)
+  expect(await failureOf(programs.preload("script"))).toMatchObject(missing)
+  await runtime.filesystem.writeFile("/bin/other", WASM, { mode: 0o755 })
+  await programs.preload("script")
+  expect(handle.state.kind).toBe("loaded")
+})
+test("a page can tell why a preload failed by its error's code or name", async () => {
+  const { programs } = new World().runtime
+  const text = one("text", { source: async () => bytesOf("no program") })
+  expect(await failureOf(programs.preload(text))).toMatchObject({ code: "ENOEXEC" })
+  const cut = one("cut", { source: async () => wasmOf(40).subarray(0, 30) })
+  expect(await failureOf(programs.preload(cut))).toMatchObject({ code: "ENOEXEC" })
+  const slow = new Tool({ gate: new Promise(() => {}) })
+  const loading = failureOf(programs.preload(slow.pkg))
+  await until(() => slow.loads === 1)
+  await programs.get("tool")!.remove()
+  expect(await loading).toMatchObject({ name: "AbortError" })
 })

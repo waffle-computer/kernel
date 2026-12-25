@@ -52,10 +52,19 @@ os.finish(pid, fd)`
 /** Has a child that the page hears of. Neither ends by itself. */
 const FIRST = `const { pid, fd } = os.start("exec js -e 'os.port.postMessage(0); return new Promise(() => {})'")
 os.finish(pid, fd)`
-/** Takes a lock away from whoever has it, and gives it back at once. */
-const THIEF = `onmessage = async ({ data: { name, words } }) => {
-  await navigator.locks.request(name, { steal: true }, () => {})
-  Atomics.store(words, ${Word.Done}, 1)
+/**
+ * Takes a lock away from whoever has it, and gives it back with the next message. Its shared one was first in line, so the page
+ * waits. Whoever only looks, as a Worker does, gets a shared one too, and takes the lock for a free one.
+ */
+const THIEF = `let giveBack
+const keep = () => {
+  postMessage("has it")
+  return new Promise((done) => (giveBack = done))
+}
+onmessage = ({ data: name }) => {
+  if (giveBack) return void (giveBack = giveBack())
+  navigator.locks.request(name, { mode: "shared" }, keep)
+  navigator.locks.request(name, { steal: true }, () => {})
 }`
 /** Starts a program when the page says so, and lets it be. */
 const STARTS_LATER = `return new Promise((done) => {
@@ -99,14 +108,68 @@ const CHILD = `return new Promise((done) => {
     done(os.write("from the child\\n"))
   }
 })`
-/** So many programs start, and each Worker looks for the page's lock while the page is without it. */
+/** So many programs start, each in a Worker that looks for the page's lock while the page is without it. */
 const THEFTS = 4
-/** Stops a Worker before its first step, until the page has seen it. */
+/** Stops a Worker before its first step, until the page's lock is away. */
 const STOPS = `const stops = new Int32Array(new SharedArrayBuffer(4))
 postMessage({ stops })
 Atomics.wait(stops, 0, 0)`
 /** Wants to be heard by everybody, as whoever has a child. */
 const STRANGER = `for (let to = 1; to < 200; to++) os.port.postMessage({ to, pid: to, parentPid: to, message: {} })`
+
+/** What the Worker for a program says first, here. */
+interface Said {
+  readonly stops?: Int32Array
+  readonly otherLocks?: true
+}
+/** Makes the Workers for programs. The lock `name` is away from the time that one begins until it has looked for it. */
+class Thefts {
+  name = ""
+  /** So many have looked in vain. */
+  looked = 0
+  private readonly thief = new Worker(moduleOf(THIEF))
+  /** One after the other. The page has its lock when it is settled. */
+  private last = Promise.resolve()
+  private readonly script = moduleOf(
+    `import "${moduleOf(STOPS)}"\nimport "${location.origin}/runner.js"`,
+  )
+  readonly runner = (): Worker => {
+    const worker = new Worker(this.script, { type: "module" })
+    const begins = Promise.withResolvers<Int32Array>()
+    const looks = Promise.withResolvers<void>()
+    worker.addEventListener("message", (event: MessageEvent<Said | undefined>) => {
+      const { stops, otherLocks } = event.data ?? {}
+      if (otherLocks) looks.resolve()
+      if (!stops) return
+      // The kernel doesn't know this message.
+      event.stopImmediatePropagation()
+      begins.resolve(stops)
+    })
+    this.last = this.last.then(() => this.steal(begins.promise, looks.promise))
+    return worker
+  }
+  private async steal(begins: Promise<Int32Array>, looks: Promise<void>): Promise<void> {
+    const { thief, name } = this
+    const stops = await begins
+    const isAway = new Promise((resolve) => (thief.onmessage = resolve))
+    thief.postMessage(name)
+    await isAway
+    Atomics.store(stops, 0, 1)
+    Atomics.notify(stops, 0)
+    await looks
+    this.looked++
+    thief.postMessage(name)
+    while (!(await isKept(name))) await sleep(1)
+  }
+  stop(): void {
+    this.thief.terminate()
+  }
+}
+/** Whether a page has this lock, and not only the thief. */
+async function isKept(lock: string): Promise<boolean> {
+  const { held = [] } = await navigator.locks.query()
+  return held.some(({ name, mode }) => name === lock && mode === "exclusive")
+}
 
 /** As the guide has it: a program and its own child can send each other whatever a port takes. */
 class Family {
@@ -142,6 +205,8 @@ const startCases: readonly PageCase[] = [
         connect(program) {
           const { pid, parentPid, port } = program
           programs.push(program)
+          // Meanwhile the adapter is loaded, and only the port is missing.
+          block(SETTLE_MS)
           told.push(`${pid} ${parentPid}`)
           port.postMessage(told.at(-1))
         },
@@ -181,41 +246,20 @@ const startCases: readonly PageCase[] = [
   },
   {
     name: "a program starts although the browser has just taken the page's lock away, as Safari does to a page that it suspends",
-    right: ["0\n".repeat(THEFTS), []],
+    right: ["0\n".repeat(THEFTS), true, []],
     async got(place) {
       const heard: string[] = []
-      const tell = (error: unknown): void => void heard.push(String(error))
-      const thief = new Worker(moduleOf(THIEF))
-      let name = ""
-      const steal = (event: MessageEvent<{ readonly stops?: Int32Array } | undefined>): void => {
-        const stops = event.data?.stops
-        if (!stops) return
-        event.stopImmediatePropagation()
-        const words = sharedWords()
-        thief.postMessage({ name, words })
-        // In WebKit a Worker gets a lock only when the page has a turn, so there the thief comes a little later.
-        block(BUSY_MS, () => Atomics.load(words, Word.Done) === 1)
-        Atomics.store(stops, 0, 1)
-        Atomics.notify(stops, 0)
-        // Elsewhere the program's Worker looks for the lock before the page can take it again.
-        block(SETTLE_MS)
-      }
-      const script = moduleOf(`import "${moduleOf(STOPS)}"\nimport "${location.origin}/runner.js"`)
-      const runner = (): Worker => {
-        const worker = new Worker(script, { type: "module" })
-        worker.addEventListener("message", steal)
-        return worker
-      }
-      const options = { onError: tell, workers: { runner } }
-      return withOptions(place, options, async (own) => {
+      const onError = (error: unknown): void => void heard.push(String(error))
+      const thefts = new Thefts()
+      const { runner } = thefts
+      return withOptions(place, { onError, workers: { runner } }, async (own) => {
         await own.sh("true")
-        name = await lockOfPage()
+        thefts.name = await lockOfPage()
         await addScripts(own, JS)
-        const each = Array.from({ length: THEFTS }, () => "js -e 0; echo $?;")
-        const { out } = await own.sh(each.join(" "))
-        thief.terminate()
-        return [out, heard]
-      })
+        let said = ""
+        for (let i = 0; i < THEFTS; i++) said += (await own.sh("js -e 0; echo $?")).out
+        return [said, thefts.looked >= THEFTS, heard]
+      }).finally(() => thefts.stop())
     },
   },
   {
