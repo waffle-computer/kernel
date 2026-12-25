@@ -24,6 +24,8 @@ export interface Machine {
   readonly watches: () => FileWatches | undefined
   /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */
   readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
+  /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
+  readonly placeCopies: (program: number, addresses: readonly string[]) => void
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }

@@ -7,10 +7,20 @@
  * missing in the first file costs a request and never gives a wrong child. Few copies are part of the program itself.
  */
 import { ClosureKind, extractRewindMap } from "../../interrupt/rewind-map.ts"
-import { BUILD_SECTION, FORK_SECTION, forkPartsOf, sectionOf } from "./compile.ts"
+import { forkPartsOf } from "./compile.ts"
 import { COPY_NAME } from "./fork-stack.ts"
-import { prepare, prepareCompanion } from "./prepare.ts"
-import { Cursor, HEADER_BYTES, name as named, Section, sections, u32 } from "./wasm-code.ts"
+import { BUILD_SECTION, FORK_SECTION, sectionOf } from "./packed.ts"
+import { inPieces, prepareCompanion } from "./prepare.ts"
+import { undone, UNDO_SECTION, undoOf } from "./undo.ts"
+import {
+  Cursor,
+  HEADER_BYTES,
+  joined,
+  name as named,
+  Section,
+  sections,
+  u32,
+} from "./wasm-code.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 /** The part of Wafflify that writes copies: those of these functions or, with `others`, those of all others. */
@@ -50,7 +60,8 @@ const encoder = new TextEncoder()
 /** Throws for a program that the kernel cannot run. */
 export function pack(program: Bytes, copy: CopyMaker, options: PackOptions): PackedProgram {
   const { id, hash, usual = [], checked = false, insideBytes = INSIDE_BYTES } = options
-  const { bytes, first, again, shared, long } = prepare(program, checked)
+  const { pieces, first, again, shared, long } = inPieces(program, checked)
+  const bytes = joined(pieces)
   const { pages, from, length } = first
   const fork = forkPartsOf(new WebAssembly.Module(bytes), program)
   const about = { id, first: { pages, from, length }, again, shared, long }
@@ -68,7 +79,7 @@ export function pack(program: Bytes, copy: CopyMaker, options: PackOptions): Pac
   const modules = made.map((module) => withNames(prepareCompanion(module)))
   const build = hash(joined([program].concat(modules)))
   const copies = modules.map((module) => withSection(module, BUILD_SECTION, encoder.encode(build)))
-  const whole = isInside ? withSection(bytes, FORK_SECTION, copies[0]!) : bytes
+  const whole = isInside ? withSection(bytes, FORK_SECTION, copies[0]!) : withUndo(program, pieces)
   const files = { ...fork, files: copies.length }
   return { bytes: withAbout(whole, { ...about, fork: files, build }), copies, isInside }
 }
@@ -84,6 +95,14 @@ export const forkable = (program: Uint8Array): readonly Forkable[] =>
     index: finalFuncIdx,
     isCopied: kind.kind === ClosureKind.Lazy,
   }))
+/** A page that can't get the files of copies makes them itself, from the program as it was. */
+function withUndo(program: Bytes, pieces: readonly Uint8Array[]): Bytes {
+  const whole = withSection(joined(pieces), UNDO_SECTION, undoOf(program, pieces))
+  const back = undone(whole)
+  if (back.length !== program.length || back.some((byte, at) => byte !== program[at]))
+    throw new Error("the packed program does not become again what it was")
+  return whole
+}
 function withAbout(bytes: Uint8Array, about: Parameters<typeof sectionOf>[0]): Bytes {
   const [section, text] = sectionOf(about)
   return withSection(bytes, section, encoder.encode(text))
@@ -95,15 +114,6 @@ export function withSection(bytes: Uint8Array, name: string, content: Uint8Array
     [Section.CUSTOM].concat(u32(title.length + content.length), title),
     content,
   ])
-}
-function joined(parts: readonly ArrayLike<number>[]): Bytes {
-  const whole = new Uint8Array(parts.reduce((sum, { length }) => sum + length, 0))
-  let at = 0
-  for (const part of parts) {
-    whole.set(part, at)
-    at += part.length
-  }
-  return whole
 }
 /** Gives all functions of a module the same name, which a stack trace shows. */
 function withNames(companion: Bytes): Bytes {

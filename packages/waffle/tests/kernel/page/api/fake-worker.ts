@@ -248,6 +248,8 @@ export interface Made {
   readonly worker: Kernel
   /** What the Workers would know about programs. */
   readonly image: SystemImage
+  /** Where the page says that files of copies for `fork` are, by the number of the program. */
+  readonly placed: ReadonlyMap<number, readonly string[]>
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
 }
@@ -279,17 +281,19 @@ export function makeRuntime(
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
+  const placed = new Map<number, readonly string[]>()
   const machine: Machine = {
     kernel,
     files,
     image,
     watches: () => addedTo(kernel).watches,
     bring,
+    placeCopies: (program, addresses) => void placed.set(program, addresses),
     stop: () => {
       worker.stop()
       return Promise.resolve(true)
     },
   }
   Promise.resolve(beside?.(memory, at)).then(() => resolve(machine), reject)
-  return { runtime, files, worker: own, image, started: worker.started }
+  return { runtime, files, worker: own, image, placed, started: worker.started }
 }

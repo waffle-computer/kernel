@@ -99,7 +99,7 @@ async function begin(
     const machine = await start(options, onError, life, supplies)
     parking?.opened(machine.files.w)
     const started = await orStopped(machine, ending, async () => {
-      vouchForAll(machine.image, life.plan.receipts)
+      vouchForAll(machine, life.plan.receipts)
       // The browser doesn't say which file it waits for, so the error names this one, which has asked.
       const { furnished } = await loading((get) => get(() => rest, import.meta.url), {
         signal: life.signal,

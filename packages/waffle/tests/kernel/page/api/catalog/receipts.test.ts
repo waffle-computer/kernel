@@ -53,6 +53,23 @@ test("two receipts for one program have to say the same", async () => {
   expect(() => start([one, other])).toThrow(`Conflicting prepared receipts for output ${sha256}`)
   expect(await numbersIn(start([one, structuredClone(one)]))).toEqual([0, NONE])
 })
+test("two receipts for one program can name other files of copies, and the first ones count", async () => {
+  const receipt = await receiptFor(FIRST)
+  const [one, other] = ["one", "other"].map((name) => [`https://a.example/${name}.fork.wasm`])
+  const receipts = [receipt, { ...receipt, copies: one }, { ...receipt, copies: other }]
+  const world = start(receipts)
+  expect(await numbersIn(world)).toEqual([0, NONE])
+  expect(Array.from(world.placed)).toEqual([[0, one!]])
+})
+test("an address of copies has to be absolute", async () => {
+  const receipt = await receiptFor(FIRST)
+  for (const copies of ["https://a.example/a.wasm", ["./a.wasm"], ["/a.wasm"], [""], [1], [null]])
+    expect(() => start([{ ...receipt, copies }]), String(copies)).toThrow(
+      "copies must be an array of absolute addresses",
+    )
+  for (const address of ["blob:https://a.example/1", "file:///a.wasm", "data:application/wasm,"])
+    expect(await numbersIn(start([{ ...receipt, copies: [address] }]))).toEqual([0, NONE])
+})
 test("a change of the array or of a receipt after the call means nothing", async () => {
   const receipt = structuredClone(await receiptFor(FIRST))
   const receipts = [receipt]
@@ -67,9 +84,17 @@ test("one of the system's own programs needs no number more", async () => {
     entries: [{ ...entry, size: FIRST.length }],
     bytes: new SharedArrayBuffer(0),
   })
-  vouchForAll(image, receiptsOf([await receiptFor(FIRST), await receiptFor(SECOND)]))
+  const placed: (readonly [number, readonly string[]])[] = []
+  const placeCopies = (...given: [number, readonly string[]]): void => void placed.push(given)
+  const receipts = [
+    { ...(await receiptFor(FIRST)), copies: ["https://a.example/first.fork.wasm"] },
+    { ...(await receiptFor(SECOND)), copies: ["https://a.example/second.fork.wasm"] },
+  ]
+  vouchForAll({ image, placeCopies }, receiptsOf(receipts))
   expect(await image.vouched.numberOf(FIRST)).toBe(NONE)
   expect(await image.vouched.numberOf(SECOND)).toBe(1)
+  // Its files for `fork` are the ones that the page names, also when the system has the program too.
+  expect(placed).toEqual(receipts.map(({ copies }, number) => [number, copies]))
 })
 test("more programs than the kernel can know fail the start", async () => {
   const receipt = await receiptFor(FIRST)

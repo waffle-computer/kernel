@@ -30,7 +30,7 @@ import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
-import { ForkTool } from "./fork-tool.ts"
+import { ForkFiles } from "./fork-files.ts"
 import { sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
@@ -50,7 +50,7 @@ import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
 import type { Compiled } from "../worker/program.ts"
-import type { ToolRequest } from "../worker/fork-tool.ts"
+import type { ForkFileRequest } from "../worker/fork-files.ts"
 import { reasonOf } from "../worker/script-error.ts"
 import { type ImageData, installImage, loadImage, SystemImage } from "../late/system-image.ts"
 import type { ToWorker } from "../worker/messages.ts"
@@ -111,8 +111,8 @@ export interface SystemOptions extends Sizes {
   readonly supplier?: Supplier
   /** The page's Web Locks. A test takes them away as a browser may. */
   readonly locks?: Locks
-  /** How long a `fork` waits for its tool at the most, for tests. */
-  readonly forkToolMs?: number
+  /** How long a `fork` waits for a file at the most, for tests. */
+  readonly forkFileMs?: number
   /** Hears of what no call can answer with. `console.error` when nobody listens. */
   readonly onError?: (error: unknown) => void
   /** No Worker can be started any more, see `NeedsReload`. Programs go on in those that there are. */
@@ -153,14 +153,22 @@ export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwa
 const MOST_PAGES = 4096
 const GIVEN_UP = "this system was given up"
 
-async function loadPrograms(load: Load, guests: readonly string[]): Promise<ImageData> {
-  const programs = await programRows(load)
+/** The system's programs with their bytes, in the order of their rows. */
+interface Programs {
+  readonly rows: readonly ProgramRow[]
+  readonly image: ImageData
+}
+async function loadPrograms(load: Load, guests: readonly string[]): Promise<Programs> {
   const added = guests.map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
-  return loadImage(programs.concat(added), (id) =>
+  const rows = (await programRows(load)).concat(added)
+  const image = await loadImage(rows, (id) =>
     load(fetchBytes, guests.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
   )
+  return { rows, image }
 }
-const copiesOf = ({ companions = [] }: Compiled): number => companions.length
+/** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
+const copiesOf = ({ companions = [], fork }: Compiled): number =>
+  companions.length === fork?.files ? Infinity : companions.length
 
 export class System {
   readonly kernel: Kernel
@@ -187,7 +195,9 @@ export class System {
   /** The Web Locks of all Workers that may still be there. */
   private readonly lockNames = new Set<string>()
   readonly runners: Runners | undefined
-  private readonly forkTool: ForkTool
+  readonly forkFiles: ForkFiles
+  /** What Workers have said that only the page's owner can put right. Each says it by itself. */
+  private readonly problems = new Set<string>()
   private readonly waiting = new Map<number, Waiting>()
   private nextId = 0
   private generation = 0
@@ -212,10 +222,10 @@ export class System {
     const { runner } = sourcesOf(options.sources)
     const make = (): Worker => createModuleWorker(runner)
     if (bell) this.runners = new Runners(bell, make, options.runners ?? 1, options.laneSpins)
-    this.forkTool = new ForkTool({
-      url: () => new URL("/wafflify.wasm", location.href),
+    this.forkFiles = new ForkFiles({
+      tool: () => new URL("/wafflify.wasm", location.href),
       onError: options.onError ?? console.error,
-      limitMs: options.forkToolMs,
+      limitMs: options.forkFileMs,
     })
     this.files = new PageFiles(memory, at, options.lastCalls ?? new LastCalls(SAVE_LIMIT_MS))
     // The page changes files that programs watch, and closes what an ended Worker had open.
@@ -245,7 +255,7 @@ export class System {
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
-    const [image, core] = await loading(
+    const [{ rows, image }, core] = await loading(
       (load) =>
         Promise.all([
           loadPrograms(load, guests),
@@ -266,6 +276,8 @@ export class System {
       const { own, worker } = await openFiles(memory, at, image, options, pageLock, bell)
       const chosen = core ? { ...options, host: { ...options.host, core } } : options
       system = new System(memory, at, image, chosen, pageLock, own, worker, bell)
+      for (const [program, { copies }] of rows.entries())
+        if (copies) system.forkFiles.place(program, copies)
       await system.openWithDisk()
     } catch (error) {
       // What goes wrong there doesn't hide why the start failed.
@@ -390,7 +402,8 @@ export class System {
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
-      else if ("forkTool" in data) this.hearAboutTool(remote, data)
+      else if ("forkFile" in data) this.hearAboutFile(remote, data)
+      else if ("problem" in data) this.hearOfProblem(data.problem)
       else this.receive(data)
     }
     this.kernel.allow(number, birth)
@@ -451,14 +464,19 @@ export class System {
     }
   }
   /** A Worker that is being ended may still ask, but nobody waits there for the answer. */
-  private hearAboutTool(remote: Remote, request: ToolRequest): void {
+  private hearAboutFile(remote: Remote, request: ForkFileRequest): void {
     if (this.stopped || this.remotes.get(remote.number) !== remote) return
-    this.forkTool.hear(remote.worker, request)
+    this.forkFiles.hear(remote.worker, request)
+  }
+  private hearOfProblem(problem: string): void {
+    if (this.problems.has(problem)) return
+    this.problems.add(problem)
+    this.tellFailure(new Error(problem))
   }
   /** It runs nothing and never will. */
   private drop(remote: Remote): void {
     remote.worker.terminate()
-    this.forkTool.forget(remote.worker)
+    this.forkFiles.forget(remote.worker)
     if (this.remotes.get(remote.number) !== remote) return
     this.remotes.delete(remote.number)
     // Programs no longer wait for it.
@@ -508,7 +526,7 @@ export class System {
     const remote = this.remotes.get(number)!
     const { worker, lockName } = remote
     this.remotes.delete(number)
-    this.forkTool.forget(worker)
+    this.forkFiles.forget(worker)
     this.sayRoom()
     this.fail(new Error(`Worker ${number} was ended`), number)
     this.burying.add(number)
@@ -741,7 +759,7 @@ export class System {
     for (const { worker, number, settle } of this.remotes.values()) {
       worker.terminate()
       settle(true)
-      this.forkTool.forget(worker)
+      this.forkFiles.forget(worker)
       this.fail(new Error(GIVEN_UP), number)
     }
     this.runners?.stop()

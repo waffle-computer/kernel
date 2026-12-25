@@ -9,83 +9,13 @@
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission.ts"
-import { type FirstMemory, MAIN } from "./first-memory.ts"
+import { MAIN } from "./first-memory.ts"
 import { memoryOutside, NONE } from "../core.ts"
+import { isPacked, OtherVersion, packedIn, packedOf, versionProblem } from "./packed.ts"
 import { prepare, prepareCompanion, type Prepared } from "./prepare.ts"
 import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
-
-/** What the kernel has to know about a packed program. It is the last section of its file, so a copy of the file still runs. */
-export interface Packed {
-  readonly id: string
-  readonly first: Omit<FirstMemory, "bytes">
-  readonly again: boolean
-  readonly shared: boolean
-  readonly long: boolean
-  readonly fork: ForkParts | undefined
-  /**
-   * Names what the build made together: the program and its files of copies. Another program has other numbers for the
-   * same functions, and another list puts other functions into each file.
-   */
-  readonly build: string
-}
-const SECTION = "waffle.start"
-const LAST = `"waffle":"prepared"}`
-export const isPacked = (source: Uint8Array): boolean =>
-  new TextDecoder().decode(source.slice(-LAST.length)) === LAST
-export const packedOf = (module: WebAssembly.Module): Packed =>
-  JSON.parse(
-    new TextDecoder().decode(WebAssembly.Module.customSections(module, SECTION)[0]),
-  ) as Packed
-/** The name and the content of that section. */
-export const sectionOf = (packed: Packed): readonly [string, string] => [
-  SECTION,
-  `${JSON.stringify(packed).slice(0, -1)},${LAST}`,
-]
-/** A small second module is part of the packed program. A large one is a file of its own. */
-export const FORK_SECTION = "waffle.fork"
-/** The names of the files of copies: the usual ones or all, and the rest. */
-export const forkFile = (id: string, file: number): string =>
-  `${id}.${file === 0 ? "fork" : "fork-rest"}.wasm`
-/** Where a file of a program is served. */
-export type UrlOf = (file: string) => string
-/** A program waits for this, and a connection that has died without a word would keep it for minutes. */
-const FETCH_MS = 60_000
-/**
- * The build is in the address, so a cache keeps the files of two builds apart. It can still have a wrong answer, from a
- * server that didn't have the right file yet. So a second try goes past the cache. `signal` comes when nobody waits any
- * more.
- */
-export async function fetchCopies(
-  module: WebAssembly.Module,
-  file: number,
-  urlOf: UrlOf,
-  signal: AbortSignal,
-): Promise<WebAssembly.Module> {
-  const { id, build } = packedOf(module)
-  const url = new URL(new Request(urlOf(forkFile(id, file))).url)
-  url.searchParams.set("build", build)
-  const limit = AbortSignal.any([signal, AbortSignal.timeout(FETCH_MS)])
-  const ask = async (cache: RequestCache): Promise<WebAssembly.Module> => {
-    const response = await fetch(url, { signal: limit, cache })
-    if (!response.ok) throw new Error(`${url} has the status ${response.status}`)
-    const copies = await WebAssembly.compileStreaming(response)
-    if (!isMadeFor(module, copies)) throw new Error(`${url} is from another build`)
-    return copies
-  }
-  return ask("default").catch(() => ask("reload"))
-}
-/** Every file of copies says which build it is from. */
-export const BUILD_SECTION = "waffle.build"
-/** Whether the build made these copies together with this program. They fit too when they were made here. */
-export function isMadeFor(module: WebAssembly.Module, companion: WebAssembly.Module): boolean {
-  if (WebAssembly.Module.customSections(module, SECTION).length === 0) return true
-  const [build] = WebAssembly.Module.customSections(companion, BUILD_SECTION)
-  return new TextDecoder().decode(build) === packedOf(module).build
-}
-export const forkInside = (module: WebAssembly.Module): ArrayBuffer | undefined =>
-  WebAssembly.Module.customSections(module, FORK_SECTION)[0]
 
 /** For programs from outside. Each tool is loaded with the first program that needs it. */
 export interface Admission {
@@ -123,6 +53,7 @@ export async function compile(
 ): Promise<Compiled> {
   const { outside } = admission
   if (id !== NONE && isPacked(source)) {
+    checkVersion(source)
     const { bytes, memory } = shaped(source, outside)
     return { ...unpack(id, await WebAssembly.compile(bytes)), outside: memory }
   }
@@ -133,6 +64,12 @@ export async function compile(
     ...compiledFrom(id, await WebAssembly.compile(bytes), prepared, source),
     outside: memory,
   }
+}
+/** Throws for one that this kernel can't run. */
+function checkVersion(source: Uint8Array): void {
+  const packed = packedIn(source)
+  const problem = versionProblem(packed)
+  if (problem) throw new OtherVersion(`The program ${packed.id} ${problem}`)
 }
 const shaped = (bytes: Uint8Array<ArrayBuffer>, outside = false) =>
   outside ? memoryOutside(bytes) : { bytes, memory: undefined }
@@ -145,6 +82,7 @@ export function compileNow(
   outside = false,
 ): Compiled {
   if (id !== NONE && isPacked(source)) {
+    checkVersion(source)
     const { bytes, memory } = shaped(source, outside)
     return { ...unpack(id, new WebAssembly.Module(bytes)), outside: memory }
   }

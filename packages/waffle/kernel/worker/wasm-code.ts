@@ -170,6 +170,16 @@ export function name(text: string): number[] {
   return u32(bytes.length).concat(bytes)
 }
 
+export function joined(parts: readonly ArrayLike<number>[]): Uint8Array<ArrayBuffer> {
+  const whole = new Uint8Array(parts.reduce((sum, { length }) => sum + length, 0))
+  let at = 0
+  for (const part of parts) {
+    whole.set(part, at)
+    at += part.length
+  }
+  return whole
+}
+
 /** A function's body: its length, how many locals it has, and its instructions. */
 export const body = (code: readonly number[]): Uint8Array =>
   new Uint8Array(u32(code.length).concat(code))

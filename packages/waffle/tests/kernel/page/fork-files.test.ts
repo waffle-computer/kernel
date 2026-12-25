@@ -1,0 +1,201 @@
+/** The files that the page loads for `fork`: one request for all who wait, and an answer whatever becomes of it. */
+import { afterEach, expect, test } from "bun:test"
+import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
+import { EIO } from "../../../kernel/abi/wire.ts"
+import { ForkFiles } from "../../../kernel/page/fork-files.ts"
+import type { CopiesFile, ForkFileAnswer, ForkFileReply } from "../../../kernel/worker/fork-files.ts"
+import { withSection } from "../../../kernel/worker/pack.ts"
+import { BUILD_SECTION } from "../../../kernel/worker/packed.ts"
+
+const TOOL = Bun.file(new URL("../../../interrupt/wafflify.wasm", import.meta.url))
+const LIMIT_MS = 50
+const silent = (): Promise<Response> => new Promise(() => {})
+const missing = (): Response => new Response("", { status: 404 })
+const busy = (): Response => new Response("", { status: 503 })
+const right = (): Response => new Response(TOOL)
+/** A module without any function. */
+const EMPTY = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
+const another = (): Response =>
+  new Response(EMPTY, { headers: { "Content-Type": "application/wasm" } })
+
+let server: ReturnType<typeof Bun.serve> | undefined
+afterEach(() => server?.stop(true))
+
+/** A page whose server gives these answers in turn. */
+function scene(...answers: readonly (() => Response | Promise<Response>)[]) {
+  const requests: Request[] = []
+  server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (request) => answers[requests.push(request) - 1]!(),
+  })
+  const told: unknown[] = []
+  const url = new URL("/wafflify.wasm", server.url)
+  const files = new ForkFiles({
+    tool: () => url,
+    onError: (error) => told.push(error),
+    limitMs: LIMIT_MS,
+  })
+  /** One that can only ask, and that hears of its last request. */
+  let last = 0
+  const ask = (copies?: CopiesFile): Asked => {
+    const { promise, resolve } = Promise.withResolvers<ForkFileAnswer>()
+    const forkFile = ++last
+    const worker = {
+      postMessage: (reply: ForkFileReply) => reply.forkFile === forkFile && resolve(reply.answer),
+    } as unknown as Worker
+    files.hear(worker, { forkFile, copies })
+    return { answer: promise, worker, leave: () => files.hear(worker, { forkFile, isOver: true }) }
+  }
+  const at = (path: string): string => new URL(path, url).href
+  return { files, told, requests, ask, url, at }
+}
+interface Asked {
+  readonly answer: Promise<ForkFileAnswer>
+  readonly worker: Worker
+  readonly leave: () => void
+}
+
+test("all who wait get the same tool, and so does one who comes later", async () => {
+  const { requests, ask, told } = scene(right)
+  const answers = await Promise.all([ask(), ask()].map(({ answer }) => answer))
+  answers.push(await ask().answer)
+  for (const answer of answers) expect(answer).toHaveProperty("module")
+  expect(requests).toHaveLength(1)
+  expect(told).toEqual([])
+})
+test("a failure is told once, and the next one asks again", async () => {
+  const { requests, ask, told, url } = scene(missing, right)
+  const failed = await Promise.all([ask(), ask()].map(({ answer }) => answer))
+  expect(failed).toEqual([{ errno: EIO }, { errno: EIO }])
+  expect(told).toEqual([new RuntimeFileError(url, RuntimeFileFailure.REFUSED, { status: 404 })])
+  expect(await ask().answer).toHaveProperty("module")
+  expect(requests).toHaveLength(2)
+})
+test("another module is not taken for the tool", async () => {
+  const { ask, told } = scene(another, right)
+  expect(await ask().answer).toEqual({ errno: EIO })
+  expect(told).toMatchObject([{ reason: RuntimeFileFailure.INVALID, status: 200 }])
+  expect(await ask().answer).toHaveProperty("module")
+})
+for (const [what, answers] of [
+  ["says nothing", [silent]],
+  ["says nothing the second time", [busy, silent]],
+] as const)
+  test(`a server that ${what} is given up after one limit`, async () => {
+    const { ask, told, requests } = scene(...answers)
+    expect(await ask().answer).toEqual({ errno: EIO })
+    expect(told).toMatchObject([
+      { reason: RuntimeFileFailure.UNREACHABLE, cause: { name: "DownloadTimeout" } },
+    ])
+    expect(requests).toHaveLength(answers.length)
+  })
+test("one that stays hears of the failure when another one has left", async () => {
+  const { ask, told, requests } = scene(silent)
+  const [leaves, stays] = [ask(), ask()]
+  while (requests.length === 0) await Bun.sleep(1)
+  leaves.leave()
+  expect(await stays.answer).toEqual({ errno: EIO })
+  expect(told).toHaveLength(1)
+  expect(requests).toHaveLength(1)
+})
+for (const [who, leave] of [
+  ["the program", ({ leave }: Asked) => leave()],
+  ["its Worker", ({ worker }: Asked, files: ForkFiles) => files.forget(worker)],
+] as const)
+  test(`a request is given up without a word when ${who} is gone`, async () => {
+    const { files, requests, ask, told } = scene(silent, right)
+    const asked = ask()
+    while (requests.length === 0) await Bun.sleep(1)
+    leave(asked, files)
+    // Longer than the limit, which would be an error.
+    await Bun.sleep(LIMIT_MS * 2)
+    expect(told).toEqual([])
+    expect(await ask().answer).toHaveProperty("module")
+  })
+
+// Copies that the build has made
+
+const PROGRAM = 7
+/** A file of copies of this build. */
+const copiesOf = (build: string) => (): Response => {
+  const bytes = withSection(EMPTY, BUILD_SECTION, new TextEncoder().encode(build))
+  return new Response(bytes, { headers: { "Content-Type": "application/wasm" } })
+}
+const wanted = (file = 0): CopiesFile => ({ program: PROGRAM, file, build: "new" })
+
+test("copies come from the address of the program, with the build in it, once for all", async () => {
+  const { files, requests, ask, told, at } = scene(copiesOf("new"), copiesOf("new"))
+  files.place(PROGRAM, [at("/a/tool.fork.wasm?token=1&build=mine"), at("/b/rest.wasm")])
+  const both = await Promise.all([ask(wanted()), ask(wanted())].map(({ answer }) => answer))
+  for (const answer of both) expect(answer).toHaveProperty("module")
+  expect(await ask(wanted(1)).answer).toHaveProperty("module")
+  expect(requests.map(({ url }) => url)).toEqual([
+    at("/a/tool.fork.wasm?token=1&build=new"),
+    at("/b/rest.wasm?build=new"),
+  ])
+  expect(told).toEqual([])
+})
+for (const [what, first] of Object.entries({ missing, busy, another, old: copiesOf("old") }))
+  test(`a wrong answer (${what}) is asked for again, past the cache`, async () => {
+    // A server that is down for a moment is asked once more before that.
+    const { files, requests, ask, told, at } = scene(
+      ...(what === "busy" ? [first] : []),
+      first,
+      copiesOf("new"),
+    )
+    files.place(PROGRAM, [at("/tool.fork.wasm")])
+    expect(await ask(wanted()).answer).toHaveProperty("module")
+    expect(requests.at(-1)!.cache).toBe("reload")
+    expect(told).toEqual([])
+  })
+test("copies that never come are told once, and the next one asks again at the newest address", async () => {
+  const { files, requests, ask, told, at } = scene(missing, copiesOf("old"), copiesOf("new"))
+  files.place(PROGRAM, [at("/old.wasm")])
+  expect(await ask(wanted()).answer).toEqual({ errno: EIO })
+  expect(told).toMatchObject([
+    {
+      name: "RuntimeFileError",
+      reason: RuntimeFileFailure.INVALID,
+      url: at("/old.wasm?build=new"),
+      cause: { message: "it is from another build of the program" },
+    },
+  ])
+  files.place(PROGRAM, [at("/new.wasm")])
+  expect(await ask(wanted()).answer).toHaveProperty("module")
+  expect(requests).toHaveLength(3)
+  expect(told).toHaveLength(1)
+})
+test("without an address nothing is loaded, and only a missing one of several is a mistake", async () => {
+  const { files, requests, ask, told, at } = scene()
+  expect(await ask(wanted()).answer).toEqual({ errno: EIO })
+  expect(told).toEqual([])
+  files.place(PROGRAM, [at("/tool.fork.wasm")])
+  expect(await ask(wanted(1)).answer).toEqual({ errno: EIO })
+  expect(told.map(String)).toEqual([
+    "RangeError: a program has more files of copies for fork than its receipt names",
+  ])
+  expect(requests).toEqual([])
+})
+test("an address that is no server's stays as it is", async () => {
+  const { files, ask, told } = scene()
+  const bytes = await copiesOf("new")().bytes()
+  const blob = URL.createObjectURL(new Blob([bytes], { type: "application/wasm" }))
+  files.place(PROGRAM, [blob])
+  expect(await ask(wanted()).answer).toHaveProperty("module")
+  expect(told).toEqual([])
+  URL.revokeObjectURL(blob)
+})
+test("a Worker that ends while others wait for another file changes nothing for them", async () => {
+  const { files, requests, ask, told, at } = scene(silent, right, copiesOf("new"))
+  files.place(PROGRAM, [at("/tool.fork.wasm")])
+  const ends = ask(wanted())
+  while (requests.length === 0) await Bun.sleep(1)
+  const stays = ask()
+  files.forget(ends.worker)
+  expect(await stays.answer).toHaveProperty("module")
+  // What nobody waited for any more was no failure.
+  expect(await ask(wanted()).answer).toHaveProperty("module")
+  expect(requests.map(({ cache }) => cache)).not.toContain("reload")
+  expect(told).toEqual([])
+})

@@ -30,6 +30,7 @@ export async function startMachine(
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
+    placeCopies: (...given) => system.forkFiles.place(...given),
     // Whoever has lost the volume was told of it, and has nothing left to save.
     stop: async () => (await system.stop()) || system.loss !== undefined,
   }
