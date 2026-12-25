@@ -22,7 +22,7 @@ export interface Suite {
   readonly usesPackage?: boolean
   /**
    * It makes thousands of small Wasm memories, one after the other. From the fifth on Bun collects all garbage before it makes one,
-   * and that takes longer than a whole try. With `MANY_MEMORIES` it does so only when there are that many.
+   * and that takes longer than a whole try. `MANY_MEMORIES` keeps it from that.
    */
   readonly makesManyMemories?: boolean
   /** The page that it opens in browsers, unless it builds that itself. */
@@ -34,8 +34,11 @@ export interface Suite {
   run(run: TestRun): Promise<void>
 }
 export const MINUTE_MS = 60_000
-/** Those with a kernel's tables have 14 MiB, so all together are less than half a GiB. */
-export const MANY_MEMORIES = { BUN_JSC_maxNumWasmFastMemories: "32" } as const
+/**
+ * Bun has only few places of 4 GiB, in which a Wasm memory needs no look at each address. Without them it looks, and has as many
+ * memories as there is room for.
+ */
+export const MANY_MEMORIES = { BUN_JSC_useWasmFastMemory: "0" } as const
 /** Only what hangs takes so long, also on a computer that has too much to do. */
 const HANG_MS = 90_000
 const KNOWN_HANG_MS = 30_000
