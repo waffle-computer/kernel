@@ -76,7 +76,11 @@ export interface Runtime {
     args?: readonly string[],
     options?: SpawnCommandOptions,
   ): Promise<CommandResult>
-  /** Registers cleanup after owned processes stop. The returned function unregisters it. */
+  /** Registers cleanup after owned processes stop. The returned function unregisters it.
+   * Such functions run one after the other, the last registered first, and may still use files.
+   * `dispose()` waits for each of them, however long it takes, and until the last one has ended the
+   * storage and the page stay taken. So one that waits for something outside, such as a server,
+   * needs a time limit of its own. */
   onDispose(cleanup: () => void | Promise<void>): () => void
   /** Register an absolute canonical path; the caller creates its regular file before spawn.
    * Paths registered with the same source loader function share one compiled module.

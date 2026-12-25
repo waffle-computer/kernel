@@ -17,8 +17,11 @@ import { nameCases } from "./life/names-cases.ts"
 import { mountCases } from "./mounts/cases.ts"
 import { networkCases } from "./network/cases.ts"
 import { observeCases } from "./observe/cases.ts"
+import { pageFilesCases } from "./page-files/cases.ts"
+import { signalCases } from "./page-files/signal-cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
 import { streamCases } from "./streams/cases.ts"
+import { programCases } from "../../../page/programs/cases.ts"
 // For the suite `page-tabs`.
 import "./tabs/in-page.ts"
 
@@ -34,6 +37,8 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   mounts: mountCases,
   network: networkCases,
   observe: observeCases,
+  "page files": pageFilesCases.concat(signalCases),
+  programs: programCases,
   rooted: rootedCases,
   streams: streamCases,
 }
