@@ -5,6 +5,16 @@ const UNTIL_TOLD = "until [ -s told ]; do sleep 0.1; done"
 
 const cases: readonly Case[] = [
   {
+    name: "the program of the guide adds with its engine",
+    script: "engines 1+2+39; engines; echo $?",
+    out: lines(42, 2),
+  },
+  {
+    name: "a library starts another program and waits for it",
+    script: "spawns",
+    out: lines("from a child", "it ended with 3"),
+  },
+  {
     name: "a constructor of a library waits",
     script: "(sleep 0.2; echo late) | waits",
     out: "the constructor read: late\n",
