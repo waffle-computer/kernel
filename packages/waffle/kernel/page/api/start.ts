@@ -3,7 +3,6 @@ import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
 import { FirstWorkers } from "../first-workers.ts"
 import { loading } from "../runtime-files.ts"
-import { sourcesOf } from "../sources.ts"
 import type { StartLimit } from "../start-limit.ts"
 import { bootOf } from "./boot.ts"
 import { CATALOG_OPTIONS, catalogOf } from "./catalog.ts"
@@ -46,7 +45,7 @@ export const startWith =
   ): StartMachine =>
   async (options, onError, life, supplies) => {
     const { plan, signal, lockWaiting } = life
-    const { program, disk } = sourcesOf(options.workers)
+    const { program, disk } = plan.sources
     const first = new FirstWorkers()
     // That may take for as long as a person looks at the other tab.
     void lockWaiting.then(first.end)

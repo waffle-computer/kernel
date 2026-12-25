@@ -25,8 +25,8 @@ const LIMIT_MS = 45_000
 const NO_FILE: ForkFileAnswer = { errno: EIO }
 
 export interface ForkFilesOptions {
-  /** Where the tool is. Read only when it is needed, because a test makes a system where there is no page. */
-  readonly tool: () => URL
+  /** Where the tool is. */
+  readonly tool: URL
   /**
    * Hears once why a file can't be used, before any `fork` fails or takes longer because of that. Also hears when a Worker
    * can't be sent any answer, because then its `fork` waits for ever.
@@ -42,7 +42,7 @@ export class ForkFiles {
   private readonly copies = new Map<string, SharedFile>()
   constructor(private readonly options: ForkFilesOptions) {
     this.tool = new SharedFile(options, async (signal, bypassCache) => {
-      const file = await compileFile(options.tool(), { signal, bypassCache })
+      const file = await compileFile(options.tool, { signal, bypassCache })
       checkCompanionDriver(file)
       return file
     })

@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
-import { admission } from "./admission/office.ts"
+import { admissionBy } from "./admission/office.ts"
 import { auditFiles, type Files, type Kernel, type MountOptions, Volumes } from "../core.ts"
 import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
 import type { KnownMemory } from "./shared-images.ts"
@@ -8,7 +8,7 @@ import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
-import { compile } from "./compile.ts"
+import { type Admission, compile } from "./compile.ts"
 import { tellFailures } from "./failures.ts"
 import { takeForkFile } from "./fork-files.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
@@ -23,6 +23,7 @@ export const own: { compile: HostOptions["compile"] } = {
     compile(id, source, { ...admission, outside: host.core !== undefined }, checked, signal),
 }
 let host: SuspendHost
+let admission: Admission
 let kernel: Kernel
 let files: Files
 let diagnostics = ""
@@ -39,6 +40,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   if (joined === Refusal.OtherLocks) post({ otherLocks: true })
   if (typeof joined === "string") return false
   ;({ kernel, files } = joined)
+  admission = admissionBy(setup.admission)
   const all: HostOptions = {
     ...options,
     ...own,

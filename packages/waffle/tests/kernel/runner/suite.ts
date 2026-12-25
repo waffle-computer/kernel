@@ -14,6 +14,8 @@ export interface Suite {
   /** How long one part may take before it is ended. */
   readonly limitMs: number
   readonly when: When
+  /** For a suite of `When.Change` that CI doesn't run whole: its parts for each engine. An engine that isn't here has none. */
+  readonly onChange?: Partial<Record<Engine, readonly string[]>>
   /** Neither in the list of suites nor in `all`. */
   readonly isHidden?: boolean
   /** It is about the new kernel, and uses the programs of the new C library when somebody has them. */

@@ -144,7 +144,15 @@ const testsInPage: BunPlugin = {
     build.onResolve({ filter: /^bun:test$/ }, () => ({ path }))
   },
 }
-const COMMON: readonly BunPlugin[] = [receipts, testsInPage]
+/** The runtime's files are at the root of the site, with the names in `Entries`. */
+const filesAtRoot: BunPlugin = {
+  name: "the runtime's files at the root",
+  setup(build) {
+    const path = join(HOSTS, "bundled.ts")
+    build.onResolve({ filter: /^\.\/bundled\.ts$/ }, () => ({ path }))
+  },
+}
+const COMMON: readonly BunPlugin[] = [receipts, testsInPage, filesAtRoot]
 /** A page that starts as in a product asks for no core, so the site's own is put in where it starts the system. */
 const systemOfSite: BunPlugin = {
   name: "the core of the site",

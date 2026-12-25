@@ -5,22 +5,22 @@ memory, 512 MiB in all or [what you say](../storage.md#without-storage), and the
 threads of the process.
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
-import { installPrograms } from "@waffle-os/runtime/programs";
+import { createRuntime } from "@waffle-os/runtime"
+import { installPrograms } from "@waffle-os/runtime/programs"
 
-const runtime = createRuntime();
+const runtime = createRuntime()
 try {
   await installPrograms(runtime, [
     {
       name: "greeting",
       programs: [{ path: "/usr/bin/greet", wasm: new URL("./greet.wasm", import.meta.url) }],
     },
-  ]);
-  await runtime.filesystem.writeFile("/work/name.txt", "Node\n");
-  const { stdout, exit } = await runtime.run("/usr/bin/greet", ["/work/name.txt"]);
-  console.log(new TextDecoder().decode(stdout.bytes), exit?.status);
+  ])
+  await runtime.filesystem.writeFile("/work/name.txt", "Node\n")
+  const { stdout, exit } = await runtime.run("/usr/bin/greet", ["/work/name.txt"])
+  console.log(new TextDecoder().decode(stdout.bytes), exit?.status)
 } finally {
-  await runtime.dispose();
+  await runtime.dispose()
 }
 ```
 
@@ -50,10 +50,11 @@ process's `uncaughtException` listener. Without one, the process ends with statu
 If you bundle your own code for Node or Bun, leave `@waffle-os/runtime` out of the bundle. Its
 threads load their files from the installed package.
 
-| Option | On Node and in Bun |
-| --- | --- |
-| `filesystem: { storage: "opfs" }` | Fails with `StorageUnavailableError`. Only a page has that storage. |
-| `workers` | Fails with a `TypeError`. The runtime starts its own threads. |
+| Option                            | On Node and in Bun                                                                |
+| --------------------------------- | --------------------------------------------------------------------------------- |
+| `filesystem: { storage: "opfs" }` | Fails with `StorageUnavailableError`. Only a page has that storage.               |
+| `workers`                         | Fails with a `TypeError`. The runtime starts its own threads.                     |
+| `files`                           | Fails with a `TypeError`. The runtime takes its files from the installed package. |
 
 Release 0.0.212 needs `nodeWorkers()` instead. Its
 [own version of this page](https://github.com/waffle-computer/kernel/blob/%40waffle-os/runtime%400.0.212/docs/guides/node-host.md)
@@ -92,12 +93,12 @@ const mount = await runtime.mounts.mount({
   hostPath: process.cwd(),
   readOnly: true,
   noexec: true,
-});
+})
 try {
-  const contents = await runtime.filesystem.readFile("/work/README.md");
-  if (contents) console.log(new TextDecoder().decode(contents));
+  const contents = await runtime.filesystem.readFile("/work/README.md")
+  if (contents) console.log(new TextDecoder().decode(contents))
 } finally {
-  await runtime.mounts.unmount(mount.id);
+  await runtime.mounts.unmount(mount.id)
 }
 ```
 
@@ -106,12 +107,12 @@ Mounting at `/` fails with `EINVAL`. The driver requires Linux with procfs and
 a supported filesystem such as ext4, XFS or tmpfs. Other platforms and the
 generic filesystem Worker reject host mounts with `ENOTSUP`.
 
-| Option | Effect |
-| --- | --- |
-| `readOnly: true` | Blocks writes. By default a guest write changes the real file on disk. |
-| `noexec: true` | Blocks execution from the mount. Set it separately from `readOnly`. |
-| `crossMounts: true` | Enters supported filesystems mounted below the host directory. By default these appear as empty read-only directories. |
-| `owner: { uid, gid }` | Maps the Node process's own user and group IDs to guest IDs. Both default to 1000. |
+| Option                | Effect                                                                                                                 |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `readOnly: true`      | Blocks writes. By default a guest write changes the real file on disk.                                                 |
+| `noexec: true`        | Blocks execution from the mount. Set it separately from `readOnly`.                                                    |
+| `crossMounts: true`   | Enters supported filesystems mounted below the host directory. By default these appear as empty read-only directories. |
+| `owner: { uid, gid }` | Maps the Node process's own user and group IDs to guest IDs. Both default to 1000.                                     |
 
 ## Give the same files a second name
 
@@ -121,17 +122,17 @@ While `/work` is mounted, bind a [rooted filesystem](../vfs.md#rooted-filesystem
 to an existing directory. A bind inherits the mount flags and can further restrict writes.
 
 ```ts
-await runtime.filesystem.mkdirp("/input");
-const source = await runtime.filesystem.root("/work");
+await runtime.filesystem.mkdirp("/input")
+const source = await runtime.filesystem.root("/work")
 try {
-  const alias = await runtime.mounts.bind(source, "/input", { readOnly: true });
+  const alias = await runtime.mounts.bind(source, "/input", { readOnly: true })
   try {
-    console.log(await runtime.filesystem.stat("/input/README.md"));
+    console.log(await runtime.filesystem.stat("/input/README.md"))
   } finally {
-    await runtime.mounts.unmount(alias.id);
+    await runtime.mounts.unmount(alias.id)
   }
 } finally {
-  await source.close();
+  await source.close()
 }
 ```
 

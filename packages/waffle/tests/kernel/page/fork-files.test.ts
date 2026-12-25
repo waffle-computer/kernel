@@ -46,7 +46,7 @@ function limitedScene(limitMs: number, ...answers: readonly Give[]) {
   const told: unknown[] = []
   const url = new URL("/wafflify.wasm", server.url)
   const files = new ForkFiles({
-    tool: () => url,
+    tool: url,
     onError: (error) => told.push(error),
     get limitMs() {
       return answers.slice(requests.length).includes(silent) ? limitMs : NEVER_MS
