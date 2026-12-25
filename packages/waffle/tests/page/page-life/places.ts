@@ -87,7 +87,11 @@ async function useAll(bytes: number): Promise<readonly unknown[]> {
     (_, i) => ((size >>> (7 * i)) & 0x7f) | (i < 4 ? 0x80 : 0),
   )
   large.set([0].concat(groups, [1, 0x78]), tool.length)
-  const receipts = await (await fetch(at("programs/receipts.json"))).json()
+  // Some programs of the site were prepared by an older build, so only the receipt of this one goes to the runtime.
+  const sha256 = new Uint8Array(await crypto.subtle.digest("SHA-256", forks)).toHex()
+  const receipts = (await (await fetch(at("programs/receipts.json"))).json()) as PreparedReceipt[]
+  const preparedReceipts = receipts.filter(({ output }) => output.sha256 === sha256)
+  if (preparedReceipts.length === 0) throw new Error("nobody has prepared forks.c")
   const runtime = life!.createRuntime({
     workers: {
       program: at("worker.js"),
@@ -96,7 +100,7 @@ async function useAll(bytes: number): Promise<readonly unknown[]> {
       runner: at("runner.js"),
     },
     filesystem: { storage: "opfs", name: "app" },
-    preparedReceipts: receipts as readonly PreparedReceipt[],
+    preparedReceipts,
   })
   try {
     const decoder = new TextDecoder()
