@@ -1,6 +1,5 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
 import type { LifeOfPage } from "../page/api/life/in-page.ts"
-import { Errno } from "../core.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
@@ -23,7 +22,8 @@ const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
-const NOT_NOW = `start-failed ${Errno.AGAIN}`
+/** EAGAIN, as Linux counts. */
+const NOT_NOW = "start-failed 11"
 const NEEDS_RELOAD =
   "Error: The site's data was cleared, so this page needs a reload before it can start anything."
 type Answer = () => Response | Promise<Response>
