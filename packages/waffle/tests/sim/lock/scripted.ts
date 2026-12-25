@@ -67,31 +67,51 @@ export interface Search {
 
 /** What at least one run must have come to. A list that comes to nothing has tested nothing, so each names something. */
 export type Reaches = readonly [string, ...string[]]
+type CasesOf<Plan> = (runner: ThreadRunner<Plan>) => Iterable<Case<Plan>>
+/** The list may have several parts, such as one for each plan. Then each of them has to come to all of `reaches`. */
 export const searchOf = <Plan>(
   suite: ThreadSuite<Plan>,
   reaches: Reaches,
-  casesOf: (runner: ThreadRunner<Plan>) => Iterable<Case<Plan>>,
+  ...parts: readonly CasesOf<Plan>[]
 ): Search => ({
   suite: suite.name,
   async tryAll({ mutant, seconds = Infinity } = {}) {
     const until = performance.now() + seconds * 1000
     const runner = await ThreadRunner.open(suite, mutant)
     try {
-      return tryCases(runner, casesOf(runner), reaches, until)
+      return tryParts(runner, parts, reaches, until)
     } finally {
       runner.close()
     }
   },
 })
+function tryParts<Plan>(
+  runner: ThreadRunner<Plan>,
+  parts: readonly CasesOf<Plan>[],
+  reaches: Reaches,
+  until: number,
+): OrdersReport {
+  const missing: string[] = []
+  let runs = 0
+  for (const [i, casesOf] of parts.entries()) {
+    const report = tryCases(runner, casesOf(runner), reaches, until, runs)
+    runs = report.runs
+    missing.push(...report.missing.map((state) => `${state} in part ${i + 1}`))
+    if (!report.isWhole) return { ...report, missing }
+  }
+  return { runs, isWhole: true, failure: undefined, missing }
+}
+/** `before` orders have run already. */
 function tryCases<Plan>(
   runner: ThreadRunner<Plan>,
   cases: Iterable<Case<Plan>>,
-  reaches: readonly string[],
+  reaches: Reaches,
   until: number,
+  before: number,
 ): OrdersReport {
   const reached = new Set<string>()
   const missing = () => reaches.filter((state) => !reached.has(state))
-  let runs = 0
+  let runs = before
   for (const one of cases) {
     if (performance.now() >= until)
       return { runs, isWhole: false, failure: undefined, missing: missing() }

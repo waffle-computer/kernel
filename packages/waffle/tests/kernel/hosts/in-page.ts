@@ -6,6 +6,8 @@ type Method = keyof Machine
 type TerminalMethod = keyof Terminal
 /** The name in the page. */
 const GLOBAL = "waffleTests"
+/** The path at which the runner tells a page what the threads of its browser do. */
+export const THREADS = "/threads"
 
 export function expose(machine: Machine): void {
   const terminals: Terminal[] = []

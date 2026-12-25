@@ -57,7 +57,12 @@ export enum Y {
    * Linux a `read` has `atomic_read_lock` for that.
    */
   Reader = InputOver + 1,
-  END = Reader + 1,
+  /**
+   * What its mode is, with the type of a file above the permissions. Only Rust writes and reads it. It is 0 for a terminal that was
+   * made here, whose mode nobody has changed.
+   */
+  Mode = Reader + 1,
+  END = Mode + 1,
 }
 if ((Y.END as number) > T.WORDS) throw new RangeError("a terminal's row is too small")
 export enum Master {

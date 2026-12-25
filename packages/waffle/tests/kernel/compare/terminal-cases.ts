@@ -1595,11 +1595,13 @@ const ENDS: Cases = {
     isLost: true,
     prepare: (p) => ledByChild(p, leavesOne),
     call: end,
+    ends: STATUS,
   },
   "end of the last master, which ends a leader that waits for its next program": {
     isLost: true,
     prepare: (p) => ledByChild(p, waitsForNext),
     call: end,
+    ends: STATUS,
   },
   "type what ends the only one who has the other side": {
     isInPieces: true,

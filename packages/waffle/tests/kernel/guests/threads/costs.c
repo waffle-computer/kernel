@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -49,6 +50,11 @@ static void round_trip(void) {
   char byte = 'x';
   need(write(ends[1], &byte, 1) == 1 && read(back[0], &byte, 1) == 1, "round trip");
 }
+// The same over a socket.
+static void talk(void) {
+  char byte = 'x';
+  need(send(ends[1], &byte, 1, 0) == 1 && recv(ends[1], &byte, 1, 0) == 1, "talk");
+}
 static void one_child(void) {
   char *arguments[] = {"costs", "quit", NULL};
   int status;
@@ -59,7 +65,7 @@ static void one_child(void) {
 }
 static void one_pid(void) { need(getppid() >= 0, "getppid"); }
 
-static pid_t start_echo(const char *self) {
+static pid_t start_other(const char *self, const char *does) {
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, ends[0], 0);
@@ -68,11 +74,11 @@ static pid_t start_echo(const char *self) {
     posix_spawn_file_actions_addclose(&actions, ends[i]);
     posix_spawn_file_actions_addclose(&actions, back[i]);
   }
-  char *arguments[] = {(char *)self, "echo", "0", "0", NULL};
+  char *arguments[] = {(char *)self, (char *)does, "0", "0", NULL};
   pid_t pid;
   int error = posix_spawnp(&pid, self, &actions, NULL, arguments, environ);
   if (error) errno = error;
-  need(!error, "echo");
+  need(!error, does);
   return pid;
 }
 static int echo(void) {
@@ -80,10 +86,15 @@ static int echo(void) {
   while (read(0, &byte, 1) == 1) need(write(1, &byte, 1) == 1, "write");
   return 0;
 }
+static int answer(void) {
+  char byte;
+  while (recv(0, &byte, 1, 0) == 1) need(send(0, &byte, 1, 0) == 1, "send");
+  return 0;
+}
 
 static const struct { const char *name; void (*call)(void); } CALLS[] = {
   {"pid", one_pid}, {"stat", one_stat}, {"open", one_open}, {"read4k", read_small}, {"read64k", read_large}, {"read1m", read_huge},
-  {"pipe", one_pipe}, {"round", round_trip}, {"child", one_child},
+  {"pipe", one_pipe}, {"round", round_trip}, {"talk", talk}, {"child", one_child},
 };
 // Reads the last byte of a 4 GiB address space, which no program has.
 static int wild(void) { return *(volatile char *)0xffffffff; }
@@ -93,14 +104,17 @@ int main(int count, char **arguments) {
   if (count == 2 && strcmp(arguments[1], "quit") == 0) return 0;
   if (count < 4) return 2;
   if (strcmp(arguments[1], "echo") == 0) return echo();
+  if (strcmp(arguments[1], "answer") == 0) return answer();
   int times = atoi(arguments[2]), batches = atoi(arguments[3]);
   if (count > 4) file = arguments[4];
   for (size_t i = 0; i < sizeof CALLS / sizeof *CALLS; i++) {
     if (strcmp(CALLS[i].name, arguments[1])) continue;
     void (*call)(void) = CALLS[i].call;
-    need(pipe(ends) == 0 && pipe(back) == 0, "pipe");
+    need((call == talk ? socketpair(AF_UNIX, SOCK_STREAM, 0, ends) : pipe(ends)) == 0 && pipe(back) == 0, "ends");
     if (strncmp(arguments[1], "read", 4) == 0) need((input = open(file, O_RDONLY)) >= 0 && (buffer = malloc(1 << 20)), file);
-    pid_t child = call == round_trip ? start_echo(arguments[0]) : 0;
+    pid_t child = 0;
+    if (call == round_trip) child = start_other(arguments[0], "echo");
+    if (call == talk) child = start_other(arguments[0], "answer");
     for (int batch = 0; batch < batches; batch++) {
       double from = now();
       for (int n = 0; n < times; n++) call();
