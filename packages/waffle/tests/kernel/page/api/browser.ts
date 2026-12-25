@@ -1,6 +1,5 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
 import { startCases } from "../../../page/page-life/cases.ts"
-import "../../../page/page-life/known-cases.ts"
 import { runtimeAvailability } from "../../../../kernel/page/api/start.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { siteDisk } from "./site-disk.ts"
