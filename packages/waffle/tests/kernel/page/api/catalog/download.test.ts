@@ -224,12 +224,18 @@ test.each([
   expect(bytes).toEqual(all)
   expect(bytes.buffer.byteLength).toBe(all.length)
 })
-test("a program that an app has among other bytes goes to the Worker without those", async () => {
-  const around = new Uint8Array(MIB)
-  around.set(WASM, 8)
-  const source = async (): Promise<Uint8Array> => around.subarray(8, 8 + WASM.length)
-  const world = make()
-  await world.runtime.programs.preload(one("tool", { source }))
-  expect(world.sent).toEqual([WASM.length])
-  expect(await world.exit("/bin/tool")).toMatchObject({ code: 0 })
-})
+test.each([
+  ["Uint8Array", new Uint8Array(MIB)],
+  // Its `slice` makes no copy.
+  ["Buffer", Buffer.alloc(MIB)],
+])(
+  "a program that an app has among other bytes in a %s goes to the Worker without those",
+  async (_, around) => {
+    around.set(WASM, 8)
+    const source = async (): Promise<Uint8Array> => around.subarray(8, 8 + WASM.length)
+    const world = make()
+    await world.runtime.programs.preload(one("tool", { source }))
+    expect(world.sent).toEqual([WASM.length])
+    expect(await world.exit("/bin/tool")).toMatchObject({ code: 0 })
+  },
+)
