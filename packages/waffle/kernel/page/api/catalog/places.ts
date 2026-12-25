@@ -75,6 +75,15 @@ export class Places {
     await this.leave(path)
     return undefined
   }
+  /** Whether there is anything, also behind a link. */
+  async isThere(path: string): Promise<boolean> {
+    let errno = 0
+    await this.act(path, () => {
+      errno = this.files.stat(ROOT_INO, path, true, newStat())
+      return errno === -Errno.NOENT ? NOTHING : errno
+    })
+    return errno === 0
+  }
   /** Whether the page has made this file, and nobody has changed it since. */
   async isOurs(path: string): Promise<boolean> {
     return (await this.at(path)).isOurs

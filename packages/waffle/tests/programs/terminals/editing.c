@@ -27,7 +27,7 @@ struct modes {
 struct cell {
   const char *what;
   struct modes modes;
-  /* What a program prints before anything is typed. */
+  /* What a program prints before anything is typed. Each byte has to come out as it is. */
   const char *before;
   /* Typed first, until so many bytes of echo came back and so many bytes of input are there. */
   const char *first;
@@ -37,6 +37,8 @@ struct cell {
   int flush;
   struct modes later;
   const char *typed;
+  /* The signal of a key in it that throws finished lines away. Until it comes, a program could still read them. */
+  int throws;
   /* How many lines there are to read, 1 when nothing is said. Without lines, how many bytes. */
   int reads;
   /* What a program prints at the end, which shows the column. */
@@ -77,7 +79,7 @@ static int comes(int fd, int event) {
   return count > 0 && (ask.revents & event);
 }
 
-static int heard[NSIG];
+static volatile sig_atomic_t heard[NSIG];
 static void on_signal(int signal) { heard[signal]++; }
 static void print_signals(void) {
   static const struct {
@@ -85,8 +87,11 @@ static void print_signals(void) {
     const char *name;
   } all[] = {{SIGINT, "SIGINT"}, {SIGQUIT, "SIGQUIT"}, {SIGTSTP, "SIGTSTP"}};
   for (size_t at = 0; at < sizeof all / sizeof *all; at++)
-    if (heard[all[at].signal]) printf("; %s %d", all[at].name, heard[all[at].signal]);
-  memset(heard, 0, sizeof heard);
+    if (heard[all[at].signal]) printf("; %s %d", all[at].name, (int)heard[all[at].signal]);
+  for (int signal = 0; signal < NSIG; signal++) heard[signal] = 0;
+}
+static void until_heard(int signal) {
+  for (int end = now_ms() + CELL_MS; !heard[signal] && now_ms() < end;) rest(1);
 }
 
 static char echo[TEXT_BYTES];
@@ -109,6 +114,11 @@ static void print_input(const struct cell *cell, int has_lines) {
   }
   for (int at = 0; at < reads; at++) printf(at ? ", %s" : "%s", line_there());
 }
+/* Nothing is typed before this is at the master. A signal key throws away what is still on its way there. */
+static void print_before(const char *text) {
+  put(slave, text);
+  if (!takes_echo(strlen(text), 0)) printf("less output, ");
+}
 /* Nothing is left of the cell before, and the cursor is at the beginning of a line. */
 static void begin(void) {
   struct termios all = usual();
@@ -120,8 +130,7 @@ static void begin(void) {
 }
 static void first_part(const struct cell *cell, struct termios *all) {
   type(cell->first);
-  size_t before = cell->before ? strlen(cell->before) : 0;
-  if (!takes_echo(before + (size_t)cell->echoed, 0)) printf("less echo, ");
+  if (!takes_echo(echo_length + (size_t)cell->echoed, 0)) printf("less echo, ");
   if (cell->holds) until_holds(slave, cell->holds);
   if (cell->between) put(slave, cell->between);
   if (cell->flush) tcflush(slave, cell->flush - 1);
@@ -134,9 +143,10 @@ static void run_cell(const struct cell *cell) {
   change(&all, &cell->modes);
   tcsetattr(slave, TCSANOW, &all);
   printf("%s: ", cell->what);
-  if (cell->before) put(slave, cell->before);
+  if (cell->before) print_before(cell->before);
   if (cell->first) first_part(cell, &all);
   if (cell->typed) type(cell->typed);
+  if (cell->throws) until_heard(cell->throws);
   print_input(cell, (all.c_lflag & ICANON) != 0);
   /* What was typed before the end of the line has its echo by now, and it comes before what is printed now. */
   const char mark[] = {MARK, 0};
@@ -166,7 +176,7 @@ TABLE(signals,
   {"interrupt", .typed = "ab\003Z\n"},
   {"quit", .typed = "ab\034Z\n"},
   {"suspend", .typed = "ab\032Z\n"},
-  {"finished lines go too", .before = "out", .first = "old", .echoed = 3, .typed = "x\ny\004more\003Z\n"},
+  {"finished lines go too", .before = "out", .first = "old", .echoed = 3, .typed = "x\ny\004more\003Z\n", .throws = SIGINT},
   {"DEL as interrupt", .modes = {.keys = {KEY(VINTR, 0177)}}, .typed = "ab\177Z\n"},
   {"DEL as quit", .modes = {.keys = {KEY(VQUIT, 0177)}}, .typed = "ab\177Z\n"},
   {"DEL as suspend", .modes = {.keys = {KEY(VSUSP, 0177)}}, .typed = "ab\177Z\n"},
@@ -182,7 +192,7 @@ TABLE(signals,
   {"after erasing", .typed = "ab\177\003Z\n"},
   {"after killing", .typed = "ab\025c\003Z\n"},
   {"after quoting", .typed = "a\026\003Z\n"},
-  {"only new lines echo", .modes = {.on = ECHONL, .off = ECHO}, .typed = "p\nq\n\003Z\n"},
+  {"only new lines echo", .modes = {.on = ECHONL, .off = ECHO}, .typed = "p\nq\n\003Z\n", .throws = SIGINT},
   {"only new lines echo, NOFLSH", .modes = {.on = ECHONL | NOFLSH, .off = ECHO}, .typed = "p\nq\n\003Z\n", .reads = 3},
   {"a return as interrupt, column 0", .modes = {.in_off = ICRNL, .out_on = ONOCR, .off = ECHOCTL, .keys = {KEY(VINTR, '\r')}}, .typed = "ab\rZ\n"},
   {"a return as interrupt, column 1", .modes = {.in_off = ICRNL, .out_on = ONOCR, .off = ECHOCTL, .keys = {KEY(VINTR, '\r')}}, .before = "p", .typed = "ab\rZ\n"},
