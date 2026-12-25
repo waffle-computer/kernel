@@ -178,6 +178,9 @@ const REST_MS = 10_000
 /** More have not made anything faster: programs then share the caches and the memory of the computer. */
 const MOST_WORKERS = 8
 export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwareConcurrency || 1)
+const limitOf = ({ workers = mostWorkers() }: SystemOptions): number => workers
+/** The first Worker. */
+const FEWEST = 1
 const GIVEN_UP = "this system was given up"
 /** For a page without storage, whose files were with the Worker. */
 const FILES_LOST: DiskTrouble = {
@@ -322,12 +325,13 @@ export class System {
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     const hasLanes = Boolean(options.host?.lanes?.length)
+    const areas = { workers: Math.max(limitOf(options), options.warm ?? FEWEST), hasLanes }
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, core] = await loading(
       (load) =>
         Promise.all([
           firstPrograms(load),
-          source?.loadModules((file) => load(source.bytesOf, file), at, hasLanes),
+          source?.loadModules((file) => load(source.bytesOf, file), at, areas),
         ]),
       options,
     )
@@ -375,7 +379,7 @@ export class System {
     }
   }
   private async open(): Promise<void> {
-    const { volume, warm = 1, tellStage, startLimit } = this.options
+    const { volume, warm = FEWEST, tellStage, startLimit } = this.options
     if (volume) {
       this.diskGone = this.whenGone(this.own)
       this.diskLost = this.diskGone.then(() => this.tellDiskLost())
@@ -402,7 +406,7 @@ export class System {
     return { ...host, mostPages: host?.mostPages ?? MOST_PAGES }
   }
   private get limit(): number {
-    return this.options.workers ?? mostWorkers()
+    return limitOf(this.options)
   }
   /** Tell the Workers whether it makes sense to wait for another one. */
   private sayRoom(): void {
