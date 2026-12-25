@@ -99,7 +99,9 @@ export const sessionCases: readonly PageCase[] = [
       const again = await session.preload("tool")
       const last = session.snapshot()
       const isKept =
-        last.kind === "active" && last.catalog.kind === "failed" && last.catalog.error === tool.error
+        last.kind === "active" &&
+        last.catalog.kind === "failed" &&
+        last.catalog.error === tool.error
       return [early, isSame, failed, other, again, shown(last), isKept, tool.loads]
     }),
   },

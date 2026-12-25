@@ -135,23 +135,6 @@ test("a source that throws at once fails that start, and is asked again by the n
   expect(await world.print("/bin/tool")).toBe("/bin/tool")
   expect(loads).toBe(2)
 })
-test("a start that is killed while it waits leaves the load to another one that waits too", async () => {
-  const gate = Promise.withResolvers<void>()
-  const tool = new Tool({ gate: gate.promise })
-  const world = new World(toolBehaviours(tell))
-  await installPrograms(world.runtime, [tool.pkg])
-  const killed = world.runtime.spawn("/bin/tool")
-  await until(() => tool.loads > 0)
-  const other = world.print("/usr/bin/tool")
-  await settle()
-  const { exit, stopRequested } = await killed.kill()
-  expect(exit === null || exit.kind === "signaled").toBe(true)
-  expect(stopRequested).toBe("kill")
-  gate.resolve()
-  expect(await other).toBe("/usr/bin/tool")
-  expect(await world.print("/bin/tool")).toBe("/bin/tool")
-  expect([tool.loads, world.started]).toEqual([1, ["/usr/bin/tool", "/bin/tool"]])
-})
 test.each(["kill", "deadline"])(
   "a %s while a program loads ends its command, and its terminal and input are free",
   async (how) => {
@@ -180,23 +163,26 @@ test.each(["kill", "deadline"])(
   },
 )
 // The page looks whose file it is and removes it in two steps, so it takes away what somebody puts there in between.
-test.failing("a file that somebody puts in a program's place just as it is removed stays", async () => {
-  const world = new World()
-  const { files, runtime } = world
-  const installation = await installPrograms(runtime, [one("tool")])
-  await runtime.filesystem.writeFile("/tmp/mine", "mine")
-  const { unlink } = files
-  let isMoved = false
-  files.unlink = (from, path) => {
-    if (path === "/bin/tool" && !isMoved) {
-      isMoved = true
-      files.rename(from, "/tmp/mine", from, path)
+test.failing(
+  "a file that somebody puts in a program's place just as it is removed stays",
+  async () => {
+    const world = new World()
+    const { files, runtime } = world
+    const installation = await installPrograms(runtime, [one("tool")])
+    await runtime.filesystem.writeFile("/tmp/mine", "mine")
+    const { unlink } = files
+    let isMoved = false
+    files.unlink = (from, path) => {
+      if (path === "/bin/tool" && !isMoved) {
+        isMoved = true
+        files.rename(from, "/tmp/mine", from, path)
+      }
+      return unlink.call(files, from, path)
     }
-    return unlink.call(files, from, path)
-  }
-  await installation.dispose()
-  files.unlink = unlink
-  // Otherwise this says nothing, and must not count as the failure that is known.
-  if (!isMoved) return
-  expect(await runtime.filesystem.readText("/bin/tool")).toBe("mine")
-})
+    await installation.dispose()
+    files.unlink = unlink
+    // Otherwise this says nothing, and must not count as the failure that is known.
+    if (!isMoved) return
+    expect(await runtime.filesystem.readText("/bin/tool")).toBe("mine")
+  },
+)

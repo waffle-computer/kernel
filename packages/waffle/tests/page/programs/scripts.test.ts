@@ -82,22 +82,22 @@ test("a script that is removed before its text comes stays away, and what runs i
   for (const path of PATHS) expect(await world.mode(path)).toBeUndefined()
   expect(await world.print(ECHO)).toBe(ECHO)
 })
-test.each([["inner", "tool"], ["tool", "inner"]])(
-  "of a script that runs another one, %s can be removed first",
-  async (first, second) => {
-    const { world, programs } = await worldWithEcho()
-    const outer = new Script("/bin/inner")
-    await programs.onDemand(inner(ECHO), outer.pkg)
-    await programs.preload("tool")
-    expect(await world.print("/bin/tool")).toBe(`${ECHO} /bin/inner /bin/tool`)
-    await programs.get(first)!.remove()
-    const left = await world.exit(first === "inner" ? "/bin/tool" : "/bin/inner")
-    expect(left).toMatchObject(first === "inner" ? { error: "ENOENT" } : { code: 0 })
-    await programs.get(second)!.remove()
-    expect(programs.status().map(({ name }) => name)).toEqual(["echo"])
-    expect(outer.disposals).toBe(1)
-  },
-)
+test.each([
+  ["inner", "tool"],
+  ["tool", "inner"],
+])("of a script that runs another one, %s can be removed first", async (first, second) => {
+  const { world, programs } = await worldWithEcho()
+  const outer = new Script("/bin/inner")
+  await programs.onDemand(inner(ECHO), outer.pkg)
+  await programs.preload("tool")
+  expect(await world.print("/bin/tool")).toBe(`${ECHO} /bin/inner /bin/tool`)
+  await programs.get(first)!.remove()
+  const left = await world.exit(first === "inner" ? "/bin/tool" : "/bin/inner")
+  expect(left).toMatchObject(first === "inner" ? { error: "ENOENT" } : { code: 0 })
+  await programs.get(second)!.remove()
+  expect(programs.status().map(({ name }) => name)).toEqual(["echo"])
+  expect(outer.disposals).toBe(1)
+})
 test("a script whose text can't be had takes nothing from the script that would run it", async () => {
   const { world, programs } = await worldWithEcho()
   const outer = new Script("/bin/inner", () => Promise.reject(new Error("no text")))

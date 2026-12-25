@@ -1,8 +1,7 @@
 /** Installed programs, scripts and what a command sees, with real programs in a real browser. */
-import { installPrograms } from "../../../kernel/page/api/catalog.ts"
 import type { ProgramPackage } from "../../../kernel/page/types/programs.ts"
 import type { CommandOptions } from "../../../kernel/page/types/commands.ts"
-import { DASH, ENV, type PageCase, Place, textOf } from "../../kernel/page/api/case.ts"
+import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../../kernel/page/api/case.ts"
 import { prepared } from "../../kernel/page/api/catalog/cases.ts"
 import { sessionCases } from "./session-cases.ts"
 
@@ -10,6 +9,8 @@ const TOOL_URL = "/tool.wasm"
 const THREADS = "/usr/bin/counting-threads"
 const LARGE_BYTES = 150 * 1024 * 1024
 const RUNNABLE = { mode: 0o755 }
+/** Long enough for a second start to ask for its program too. */
+const SETTLE_MS = 100
 const encoder = new TextEncoder()
 
 const toolBytes = async (): Promise<Uint8Array> =>
@@ -41,7 +42,7 @@ async function toolOf(size: number): Promise<Uint8Array> {
 }
 /** Whether each of the three standard descriptors is a terminal (`t`), a pipe (`p`) or neither (`-`). */
 const KINDS =
-  'for fd in 0 1 2; do if test -t $fd; then printf t; elif test -p /dev/fd/$fd; then printf p; else printf -; fi; done'
+  "for fd in 0 1 2; do if test -t $fd; then printf t; elif test -p /dev/fd/$fd; then printf p; else printf -; fi; done"
 async function kindsIn({ runtime }: Place, options: Partial<CommandOptions>): Promise<string> {
   const { stdout } = await runtime.run(DASH, ["-c", KINDS], { env: ENV, ...options })
   return textOf(stdout.bytes)
@@ -88,11 +89,15 @@ const ownCases: readonly PageCase[] = [
         return toolBytes()
       }
       const programs = [{ path: "/usr/bin/tool", source }]
-      await installPrograms(place.runtime, [{ name: "tool", programs }])
+      await place.runtime.programs.onDemand({ name: "tool", programs })
       const codeOf = async (line: string): Promise<unknown> =>
         ((await place.sh(line)).exit as { readonly code: number }).code
       const { err } = await place.sh("tools")
-      const codes = [await codeOf("tools"), err.includes("not found"), await codeOf("/usr/bin/tools")]
+      const codes = [
+        await codeOf("tools"),
+        err.includes("not found"),
+        await codeOf("/usr/bin/tools"),
+      ]
       // A look at the program itself loads nothing either.
       codes.push(await codeOf("command -v tool && test -x /usr/bin/tool"))
       return codes.concat(place.runtime.programs.get("tool")!.state.kind, loads)
@@ -105,11 +110,11 @@ const ownCases: readonly PageCase[] = [
   },
   {
     name: "a program that is told nothing starts in / with an empty environment",
-    right: ["/\n", ""],
+    right: ["/\n", 0, ""],
     async got({ runtime }) {
-      const { stdout: folder } = await runtime.run("/usr/bin/pwd")
-      const { stdout: environment } = await runtime.run("/usr/bin/env")
-      return [textOf(folder.bytes), textOf(environment.bytes)]
+      const { stdout } = await runtime.run(DASH, ["-c", "pwd"])
+      const env = await runtime.run("/usr/bin/env")
+      return [textOf(stdout.bytes), env.exit?.code, textOf(env.stdout.bytes)]
     },
   },
   {
@@ -135,6 +140,33 @@ const ownCases: readonly PageCase[] = [
         await kindsIn(place, { terminal: true }),
         await kindsIn(place, { terminal: true, stdin }),
       ]
+    },
+  },
+  {
+    name: "a start that is killed while its program loads leaves the load to another one that waits",
+    right: [true, "kill", "/opt/tool b\n", 1, "loaded"],
+    async got({ runtime }) {
+      const asked = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<void>()
+      let loads = 0
+      const source = async (): Promise<Uint8Array> => {
+        loads++
+        asked.resolve()
+        await gate.promise
+        return toolBytes()
+      }
+      const programs = [{ path: "/usr/bin/tool", aliases: ["/opt/tool"], source }]
+      await runtime.programs.onDemand({ name: "tool", programs })
+      const killed = runtime.spawn("/usr/bin/tool", ["a"])
+      await asked.promise
+      const other = runtime.run("/opt/tool", ["b"])
+      await sleep(SETTLE_MS)
+      const { exit, stopRequested } = await killed.kill()
+      gate.resolve()
+      const { stdout } = await other
+      const isOver = exit === null || exit.kind === "signaled"
+      const { state } = runtime.programs.get("tool")!
+      return [isOver, stopRequested, textOf(stdout.bytes), loads, state.kind]
     },
   },
   {

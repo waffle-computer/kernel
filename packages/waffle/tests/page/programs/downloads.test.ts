@@ -91,17 +91,22 @@ test("an answer that says it is too long is closed unread, and a later one can w
 test.each([
   ["no length", {}],
   ["a length that is no number", { "Content-Length": "many" }],
-])("bytes are counted for an answer with %s, and the next try may use another name", async (_, headers) => {
-  const body = new Body([TOO_LONG.subarray(0, 5), TOO_LONG.subarray(5), WASM])
-  const seen = serve(() => new Response(body.stream, { headers }), program)
-  const { world, programs, tool } = await installed({ maxDownloadBytes: WASM.length })
-  expect(await failureOf(programs.preload("/bin/tool"))).toBeInstanceOf(RangeError)
-  // Nobody reads the piece after the one that was too much.
-  expect([body.reads, body.cancels, tool.state.kind]).toEqual([2, 1, "error"])
-  expect(await world.print("/usr/bin/tool")).toBe("/usr/bin/tool")
-  expect(await world.print("/bin/tool")).toBe("/bin/tool")
-  expect([seen.asked, tool.state.kind]).toEqual([2, "loaded"])
-})
+])(
+  "bytes are counted for an answer with %s, and the next try may use another name",
+  async (_, headers) => {
+    const body = new Body([TOO_LONG.subarray(0, 5), TOO_LONG.subarray(5), WASM])
+    const seen = serve(() => new Response(body.stream, { headers }), program)
+    const { world, programs, tool } = await installed({ maxDownloadBytes: WASM.length })
+    const error = await failureOf(programs.preload("/bin/tool"))
+    expect(error).toBeInstanceOf(RangeError)
+    expect(String(error)).toContain(`${WASM.length} bytes: ${URL_OF_TOOL}`)
+    // Nobody reads the piece after the one that was too much.
+    expect([body.reads, body.cancels, tool.state.kind]).toEqual([2, 1, "error"])
+    expect(await world.print("/usr/bin/tool")).toBe("/usr/bin/tool")
+    expect(await world.print("/bin/tool")).toBe("/bin/tool")
+    expect([seen.asked, tool.state.kind]).toEqual([2, "loaded"])
+  },
+)
 test("a network error reaches the page as it was, and nothing asks again by itself", async () => {
   const gone = new TypeError("the network is gone", { cause: new DOMException("", "AbortError") })
   const seen = serve(() => Promise.reject(gone), program)
