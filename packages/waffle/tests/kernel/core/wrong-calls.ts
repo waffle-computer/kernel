@@ -3,9 +3,9 @@
  * itself, and says the same as TypeScript. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/wrong-calls.ts [CASE...]`.
  */
-import { Open } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Errno } from "../core.ts"
+import { Errno, StoreErrno } from "../core.ts"
 import { AT_CWD, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
@@ -22,9 +22,8 @@ const OUTSIDE = 0xffff_fff0 | 0
 const ZEROS = 2048
 const NOTHING_OPEN = 77
 const LONGEST_PATH = 4095
-/** `EFAULT`, `EINVAL` and so on. */
-const { BADF, FAULT, INVAL, NAMETOOLONG, NOENT } = Errno
-const NOT_SUPPORTED = 58
+const { BADF, FAULT, INVAL, NOENT } = Errno
+const { NAMETOOLONG } = StoreErrno
 /** As in `prlimit` for the caller itself, and `RLIMIT_NOFILE`. */
 const [OWN, OPEN_FILES] = [0, 7] as const
 const [ADD, SET_MASK, UNKNOWN] = [1, 2, 99] as const
@@ -156,7 +155,7 @@ const inProcesses = ({ epoll, timer, file }: Opened): readonly Wrong[] => [
     module: PROC,
     name: "clock_nanosleep",
     args: [PROCESS_TIME, 0, ZEROS, 0],
-    errno: NOT_SUPPORTED,
+    errno: ENOTSUP,
   },
   { module: PROC, name: "clock_nanosleep", args: [UNKNOWN, 0, ZEROS, 0], errno: INVAL },
   { module: PROC, name: "clock_nanosleep", args: [REALTIME, 0, OUTSIDE, 0], errno: FAULT },
