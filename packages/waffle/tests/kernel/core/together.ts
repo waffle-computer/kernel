@@ -690,6 +690,7 @@ export class Side {
       words[NETWORK_BASE + Network.Listeners] = 0
     }
     joinWaiting(tables)
+    forgetPlaces(words)
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     clearBehindEnds(tables)
     clearFreeFiles(tables)
@@ -704,6 +705,14 @@ export class Side {
   }
 }
 
+/** Where the bytes of a pipe lie. Rust begins a ring anew for a long write when nothing is in it. How many there are stays. */
+function forgetPlaces(words: Int32Array): void {
+  for (let pipe = 0; pipe < MOST_PIPES; pipe++) {
+    const row = PIPE_BASE + pipe * Pipe.WORDS
+    words[row + Pipe.Head]! -= words[row + Pipe.Tail]!
+    words[row + Pipe.Tail] = 0
+  }
+}
 /** Rust collects a large datagram in a pipe of its own, so others get other blocks meanwhile. Whether each has one stays. */
 function forgetBlocks(words: Int32Array): void {
   for (let pipe = 0; pipe < MOST_PIPES; pipe++) {
