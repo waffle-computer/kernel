@@ -1,6 +1,5 @@
 /** Which of several tabs runs a workspace, and what the others know of it. */
 import { afterEach, expect, test } from "bun:test"
-import { channelName, Say } from "../../../../../kernel/page/api/tabs/messages.ts"
 import { RuntimeStartupStage as Stage } from "../../../../../vfs/shared/startup-stage.ts"
 import { LOCK, PlayedSite, type PlayedTab, quiet, until } from "./played-site.ts"
 
@@ -297,17 +296,6 @@ test("a parked tab keeps its runtime when it hears that another one leads", asyn
   await b.leads()
   await quiet()
   expect([a.role, a.runtimes.map(({ isGone }) => isGone)]).toEqual(["parked", [false]])
-})
-test("a tab believes a leader that can't say which runtime it has, as long as somebody has the lock", async () => {
-  const all = site()
-  const a = all.open("a")
-  await a.leads()
-  const old = all.channels.open(a, channelName("shared"), () => {})
-  const b = all.open("b")
-  await b.follows(a)
-  old.post({ kind: Say.Here, rev: 1, leaderId: "older" })
-  await until(() => b.presence.state.leaderId === "older", "the older one")
-  expect(b.presence.state).toEqual({ role: "follower", leaderId: "older", wait: "other-version" })
 })
 test("what the leader publishes is there for those who come later, and each change is told once", async () => {
   const all = site()

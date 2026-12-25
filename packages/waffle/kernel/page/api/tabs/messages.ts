@@ -35,8 +35,8 @@ export interface Here {
   readonly kind: typeof Say.Here
   readonly rev: number
   readonly leaderId: string
-  /** The browser knows by it whether the leader still has the volume. Missing when the leader is too old to say it. */
-  readonly life?: string
+  /** The name of the leader's runtime. The browser knows by it whether that one still has the volume. */
+  readonly life: string
   /** Missing when the leader has another revision. */
   readonly phase?: Phase
   readonly published?: Published | undefined
@@ -70,10 +70,8 @@ export function readMessage(data: unknown, revision: number): Message | undefine
   if (typeof rev !== "number") return undefined
   if (kind === Say.Probe) return { kind, rev }
   if (!isName(leaderId)) return undefined
-  if (kind === Say.Here) {
-    const here = { kind, rev, leaderId, ...(isName(life) && { life }) }
-    return readHere(fields, here, rev === revision)
-  }
+  if (kind === Say.Here && isName(life))
+    return readHere(fields, { kind, rev, leaderId, life }, rev === revision)
   const { viewer } = fields
   if (kind !== Say.Show || rev !== revision || !isName(viewer)) return undefined
   return { kind, rev, leaderId, viewer }

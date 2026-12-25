@@ -134,7 +134,7 @@ export class Presence implements WorkspacePresence {
   }
   private sayHere(): void {
     const { turn, around } = this
-    if (!turn?.lease) return
+    if (!turn?.lease || !turn.life) return
     this.channel.post({
       kind: Say.Here,
       rev: around.revision,
@@ -151,10 +151,10 @@ export class Presence implements WorkspacePresence {
    * itself, so its word needs no look at the lock.
    */
   private async hearLeader(here: Here): Promise<void> {
-    const { words } = this
-    const { leaderId } = here
+    const { words, around } = this
+    const { leaderId, life } = here
     words.set(leaderId, here)
-    const isTrue = this.isFollowing(leaderId) || (await this.isLed(here))
+    const isTrue = this.isFollowing(leaderId) || (await this.asked(around.lock.isWith(life)))
     // A later word of the same tab says more.
     if (words.get(leaderId) !== here) return
     words.delete(leaderId)
@@ -166,10 +166,6 @@ export class Presence implements WorkspacePresence {
   private isFollowing(id: string): boolean {
     const { role, leaderId } = this.current
     return role === Role.Follower && leaderId === id
-  }
-  private isLed({ life }: Here): Promise<boolean> {
-    const { lock } = this.around
-    return this.asked(life === undefined ? lock.isTaken() : lock.isWith(life))
   }
   /** It joins or starts, and has no volume. */
   private get isSeeking(): boolean {
