@@ -97,3 +97,31 @@ test("and not at all when there is nothing that could make room", () => {
   expect(put(store, "/large", 5, LARGE)).toBe(0)
   expect(zerosWritten(file, () => expect(store.sync()).toBe(0))).toBe(CLEARED)
 })
+test("the last save does not ask, because a page waits for it", () => {
+  const file = new SparseFile()
+  withOld(file)
+  const { store, disk } = open(file)
+  expect(put(store, "/large", 5, LARGE)).toBe(0)
+  expect(zerosWritten(file, () => disk.save(true, true))).toBe(CLEARED)
+  expect(disk.isRefused).toBe(false)
+  expect(pagesOf(afterCut(file), "/large", 5)).toBe(LARGE)
+})
+test("a file whose contents were refused is not saved with what old folders give back", () => {
+  const file = new SparseFile()
+  withOld(file)
+  const { store, disk } = open(file)
+  expect(put(store, "/large", 5, LARGE)).toBe(0)
+  const write = file.write.bind(file)
+  const refusing = spyOn(file, "write").mockImplementation((from, options) => {
+    if (from[0] === 5) throw new DOMException("no space left", "QuotaExceededError")
+    return write(from, options)
+  })
+  for (let i = 0; i < 3; i++) {
+    expect(store.sync()).toBe(-StoreErrno.NOSPC)
+    expect(pagesOf(afterCut(file), "/large", 5)).toBe(-1)
+  }
+  refusing.mockRestore()
+  expect(store.sync()).toBe(0)
+  expect(check(store).concat(checkDisk(store, disk))).toEqual([])
+  expect(pagesOf(afterCut(file), "/large", 5)).toBe(LARGE)
+})

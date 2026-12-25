@@ -419,8 +419,8 @@ export class SharedDisk {
       this.sweepNames(SWEEP_FOR_ROOM)
       // What is left waits for a name that this save brings.
       if (!this.isGathering) return
+      // The blocks of that are free after some more flushes. `makeReady` waits for them, here and in the save itself.
       this.saveChanges([], true)
-      this.flushForRoom(() => !this.isWaitingForRoom)
     }
   }
   /** Some blocks are free only after a few more flushes: those of the last commits, or of the tree before this one. */
