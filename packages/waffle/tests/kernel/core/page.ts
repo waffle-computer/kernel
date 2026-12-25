@@ -21,6 +21,7 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import { CONSOLE_TERMINAL } from "../../../kernel/devices/number.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
+import { FD_CLOEXEC } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
@@ -47,7 +48,6 @@ import {
   PAGE_OWNER,
   PIPE_BASE,
   PIPE_BUF,
-  PtyFlag,
   ROOT_INO,
   type StoreStat,
   T,
@@ -218,11 +218,11 @@ class Page {
     const list = this.list(bytes)
     return this.make(({ wasi_snapshot_preview1: wasi }) => wasi.fd_write(fd, list, 1, answer))
   }
-  makeTerminal(isUnseen = false): number {
-    return this.core.ready!.makeTerminal(ROWS, COLUMNS, USERS[1]!.uid, isUnseen)
+  makeTerminal(isUnseen = false): number | undefined {
+    return this.terminals.make(ROWS, COLUMNS, USERS[1]!.uid, isUnseen)
   }
-  openTerminal(terminal = FIRST): number {
-    return this.core.ready!.openSide(this.slot, terminal, PtyFlag.NOCTTY | PtyFlag.CLOEXEC)
+  openTerminal(): number | undefined {
+    return this.terminals.open(this.slot, FIRST)
   }
   type(keys: string): number {
     return this.terminals.type(FIRST, new TextEncoder().encode(keys))
@@ -938,6 +938,9 @@ const cases: Readonly<Record<string, Case>> = {
     page.makeTerminal()
     f.isTrue("nobody has had it open", !terminals.isLeft(FIRST))
     f.equal("the descriptor", page.openTerminal(), 0)
+    const { kernel } = h.world
+    f.isTrue("it closes when a program begins", (kernel.proc(page.slot, P.Fds) & FD_CLOEXEC) !== 0)
+    f.equal("the terminal of the page's session", kernel.proc(page.slot, P.Terminal), 0)
     f.equal("a read of nothing", page.read(0), BLOCK)
     f.equal("typed", page.type("hello\r"), 6)
     f.equal("the echo", page.look(), "hello\r\n")
