@@ -110,9 +110,14 @@ const WAITS: ReadonlySet<string> = new Set([
   "fd_sync",
   "sync",
 ])
+/** `path_open_mode` has so many. */
+const MOST_ARGS = 10
 const ANEW: ReadonlySet<string> = new Set(["fd_read", "fd_write"])
 const interrupted = (): number => EINTR
 const as = (call: unknown): WebAssembly.ImportValue => call as WebAssembly.ImportValue
+/** The engine takes longer to pass a list on than numbers. A function in Wasm does not look at those that it has no name for. */
+const passed = (call: LaneImport, a: Args): number =>
+  call(a[0]!, a[1]!, a[2]!, a[3]!, a[4]!, a[5]!, a[6]!, a[7]!, a[8]!, a[9]!)
 const newCall = (lane: Lane, made: Offered, args: Args): Call => ({
   lane,
   made,
@@ -130,8 +135,10 @@ export class LaneCore {
   private readonly view: DataView
   private readonly offered: ReadonlyMap<string, Offered>
   private readonly current: WebAssembly.Global<"i32">
-  /** What `current` has. Setting it leaves the engine's fast path. */
+  private readonly apart: WebAssembly.Global<"i32">
+  /** What these two have. Setting them leaves the engine's fast path. */
   private caller = 0
+  private isApart = false
   /** Whose call the module makes. While a call waits, this is another one. */
   private now!: Call
   /** What the suspending function does next. */
@@ -161,11 +168,13 @@ export class LaneCore {
       slow: Object.fromEntries(offered.map(({ whole }) => [whole, as(() => Answer.NOT_HERE)])),
     })
     this.current = exports.current as WebAssembly.Global<"i32">
+    this.apart = exports.apart as WebAssembly.Global<"i32">
     this.offered = new Map(
       offered.flatMap(({ whole, name }): [string, Offered][] => {
         const shape = SHAPES.get(whole)
         if (!shape) return []
         const plain = exports[whole] as LaneImport
+        if (plain.length > MOST_ARGS) throw new Error(`${whole} has too many arguments`)
         const [isLong, beginsAnew] = [this.isLong(name), ANEW.has(name)]
         return [
           [whole, { copies: copiesOf(name, shape), isLong, beginsAnew, plain, waiting: undefined }],
@@ -198,20 +207,25 @@ export class LaneCore {
     for (const [module, all] of Object.entries(imports as Imports))
       for (const [name, slow] of Object.entries(all)) {
         const made = this.offered.get(`${module}.${name}`)
-        if (made) all[name] = as((...args: Args) => this.make(lane, made, slow as LaneImport, args))
+        if (made)
+          all[name] = as((...args: Args) => this.answer(lane, made, slow as LaneImport, args))
       }
   }
 
   // A call
 
-  private make(lane: Lane, made: Offered, slow: LaneImport, args: Args): number {
+  private answer(lane: Lane, made: Offered, slow: LaneImport, args: Args): number {
+    const answer = this.make(lane, made, slow, args)
+    return typeof answer === "number" ? answer : this.later.note(answer)
+  }
+  private make(lane: Lane, made: Offered, slow: LaneImport, args: Args): number | Promise<number> {
     const call = newCall(lane, made, args)
     this.enter(call)
-    if (made.isLong(args)) return this.later.note(this.makeWaiting(call, slow))
-    const result = made.plain(...args)
-    if (call.hasToWait) return this.later.note(this.afterWait(call, slow))
-    const ended = this.end(call, slow, result)
-    return typeof ended === "number" ? ended : this.later.note(ended)
+    if (made.isLong(args)) return this.makeWaiting(call, slow)
+    const result = passed(made.plain, args)
+    this.over(result)
+    if (!call.hasToWait) return this.end(call, slow, result)
+    return call.first ? this.makeAnew(call, call.first, slow) : this.makeWaiting(call, slow)
   }
   /** What is left of a call that the module is through with. */
   private end(
@@ -227,9 +241,6 @@ export class LaneCore {
     const rest = this.runCalled(lane)
     return typeof rest === "number" ? result : rest.then(() => result)
   }
-  private afterWait(call: Call, slow: LaneImport): Promise<number> {
-    return call.first ? this.makeAnew(call, call.first, slow) : this.makeWaiting(call, slow)
-  }
   private async makeAnew(
     { lane, made, args }: Call,
     { seldom, seen }: FirstWait,
@@ -237,11 +248,7 @@ export class LaneCore {
   ): Promise<number> {
     this.waitsFor(lane, seen, Infinity, false)
     const came = await this.waits.again(lane.seat, seldom)
-    if (came !== BLOCK) return came
-    const call = newCall(lane, made, args)
-    this.enter(call)
-    const result = made.plain(...args)
-    return call.hasToWait ? this.afterWait(call, slow) : this.end(call, slow, result)
+    return came === BLOCK ? this.make(lane, made, slow, args) : came
   }
   /** From the start, because nothing is done yet but the first half of an `open`. */
   private async makeWaiting(plain: Call, slow: LaneImport): Promise<number> {
@@ -258,10 +265,15 @@ export class LaneCore {
   private enter(call: Call): void {
     const { lane, made, args } = call
     this.now = call
+    if (call.mayWait !== this.isApart) {
+      this.isApart = call.mayWait
+      this.apart.value = Number(this.isApart)
+    }
     const caller = this.core.caller(lane.seat.proc.slot)
     if (caller !== this.caller) this.current.value = this.caller = caller
     copyIn(made.copies, lane.window, this.room, args)
   }
+  /** The module has told all that it will. For a call that may wait it says so itself, before others use the room. */
   private over(result: number): void {
     const { lane, made, args, hasToWait } = this.now
     if (hasToWait || result === Answer.NOT_HERE) return

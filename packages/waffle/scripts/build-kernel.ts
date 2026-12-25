@@ -41,7 +41,7 @@ const COUNTING: Allowed = { ...BRIDGE, imports: BRIDGE.imports.concat("test.tell
 const FOR_LANES = ["lane"]
 const LANES: Allowed = {
   imports: ["program.memory", "kernel.*", "host.*", "stage.*", "slow.*", "room.start"],
-  variables: ["current"],
+  variables: ["apart", "current"],
 }
 
 interface Module {

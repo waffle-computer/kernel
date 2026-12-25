@@ -44,12 +44,15 @@ export const bytesOf = (buffer: ArrayBufferLike, from: number): Bytes => ({
   bytes: new Uint8Array(buffer, from, WINDOW_BYTES),
   words: new Int32Array(buffer, from, WINDOW_BYTES >> WORD_BITS),
 })
-function copyFew(from: Bytes, to: Bytes, at: number, end: number): void {
-  const isInWords = ((at | end) & 3) === 0
-  const [source, target] = isInWords ? [from.words, to.words] : [from.bytes, to.bytes]
-  const last = isInWords ? end >> WORD_BITS : end
-  for (let i = isInWords ? at >> WORD_BITS : at; i < last; i++) target[i] = source[i]!
+// A function for each kind of array: the engines make slow code for a loop that has met both.
+function copyWords(from: Int32Array, to: Int32Array, at: number, end: number): void {
+  for (let i = at; i < end; i++) to[i] = from[i]!
 }
+function copyBytes(from: Uint8Array, to: Uint8Array, at: number, end: number): void {
+  for (let i = at; i < end; i++) to[i] = from[i]!
+}
+/** Both are unsigned. As a signed number, a far address would be one before the window. */
+const areWords = (at: number, end: number): boolean => ((at | end) & 3) === 0
 /** Where a part ends for these arguments. What is not inside is left out, and the module refuses such a call. */
 function endOf({ kind, at, bytes }: Part, args: Args): number {
   const length = PAIRS.has(kind) ? unsigned(args, at + 1) * bytes : bytes
@@ -61,7 +64,17 @@ function copy(from: Bytes, to: Bytes, parts: readonly Part[], args: Args): void 
     const at = unsigned(args, part.at)
     const end = endOf(part, args)
     if (end - at > FEW_BYTES) to.bytes.set(from.bytes.subarray(at, end), at)
-    else copyFew(from, to, at, end)
+    else if (areWords(at, end)) copyWords(from.words, to.words, at >>> WORD_BITS, end >>> WORD_BITS)
+    else copyBytes(from.bytes, to.bytes, at, end)
+  }
+}
+/** Only for parts of a few bytes. */
+function clear({ bytes, words }: Bytes, parts: readonly Part[], args: Args): void {
+  for (const part of parts) {
+    const at = unsigned(args, part.at)
+    const end = endOf(part, args)
+    if (!areWords(at, end)) bytes.fill(0, at, end)
+    else for (let i = at >>> WORD_BITS; i < end >>> WORD_BITS; i++) words[i] = 0
   }
 }
 
@@ -73,7 +86,7 @@ export function copiesOf(call: string, { parts }: Shape): Copies {
 }
 export function copyIn({ names, clears }: Copies, window: Bytes, room: Bytes, args: Args): void {
   // First, because a program may name the same place twice.
-  for (const part of clears) room.bytes.fill(0, unsigned(args, part.at), endOf(part, args))
+  clear(room, clears, args)
   copy(window, room, names, args)
 }
 export function copyOut(

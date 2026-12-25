@@ -32,8 +32,8 @@ unsafe extern "C" {
     pub safe fn let_go();
     #[link_name = "broken_pipe"]
     safe fn tell_broken_pipe() -> i32;
-    /// The call is over, with this result. JavaScript takes what it has told the program out of the room now, because the next call
-    /// uses the same room.
+    /// A call on a stack of its own is over, with this result. JavaScript takes what it has told the program out of the room now,
+    /// because the next call uses the same room.
     #[cfg(feature = "lane")]
     pub safe fn over(result: i32);
     /// An `open` of a FIFO has done its first half. Whether it ends here, because this try can't wait and another one follows.

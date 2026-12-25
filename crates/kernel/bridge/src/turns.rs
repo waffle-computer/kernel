@@ -102,6 +102,24 @@ const BYTES_PER_CALL_BITS: u32 = 14;
 pub fn spend(bytes: u32) {
     set_budget(budget() - (bytes >> BYTES_PER_CALL_BITS) as i32);
 }
+#[cfg(feature = "lane")]
+mod stack {
+    use core::arch::{asm, global_asm};
+
+    // Not 0 while a call goes on that is on a stack of its own, which can wait. JavaScript sets it whenever a call begins or goes on.
+    global_asm!(".globaltype apart, i32", ".globl apart", "apart:");
+
+    /// JavaScript does not hear at once when such a call returns. For any other call it stands right behind.
+    #[inline(always)]
+    pub fn is_apart() -> bool {
+        let value: i32;
+        // SAFETY: the global is made above with this type. This leaves the operand stack as it was.
+        unsafe {
+            asm!("global.get apart", "local.set {}", out(local) value, options(readonly, nostack))
+        };
+        value != 0
+    }
+}
 /// Whether a call that has moved so many bytes has to look at the clock before it moves more. It has not spent them yet.
 #[inline(always)]
 pub fn is_used_up_by(bytes: u32) -> bool {
@@ -119,7 +137,9 @@ impl Done {
     #[inline(always)]
     fn with(result: i32) -> Done {
         #[cfg(feature = "lane")]
-        host::over(result);
+        if stack::is_apart() {
+            host::over(result);
+        }
         Done(result)
     }
 }

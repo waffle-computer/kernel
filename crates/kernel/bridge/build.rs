@@ -11,7 +11,8 @@ fn main() {
         "--export=current",
         "-zstack-size=0",
     ];
-    for argument in arguments {
+    let for_lanes = std::env::var_os("CARGO_FEATURE_LANE").map(|_| "--export=apart");
+    for argument in arguments.into_iter().chain(for_lanes) {
         println!("cargo::rustc-link-arg-cdylib={argument}");
     }
 }

@@ -66,10 +66,20 @@ const SECRETS = [SECRET, 0xa7, 0xc6]
 const [LIST, OUT, STAT, PATH, SECOND, MASK, TIME, INFO, BUFFER] = [
   1024, 1536, 2048, 4096, 8192, 10240, 10304, 10368, 16384,
 ]
+/** What the pointers of a call are: all in the window, across its end, and far outside, with the highest bit and without it. */
+const PLACES: readonly ((index: number) => number)[] = [
+  (index) => PATH * (index + 1),
+  () => WINDOW_BYTES - 4,
+  () => -16,
+  () => -2147483648,
+  () => 0x40000000,
+]
 const PIECE_BYTES = 8
 /** Where a `filestat` has the size. */
 const SIZE_AT = 32
 const NO_FILE = 77
+/** As in `crates/kernel/bridge/src/waits.rs`. */
+const MOST_LOADS = 32
 const PIPE_BYTES = 65536
 /** What one step of a read brings. */
 const STEP = AREA.STAGE_BYTES
@@ -282,7 +292,8 @@ function two(lanes = new Lanes()): {
   const second = lanes.child()
   const disturb = (): void => {
     second.bytes.fill(SECRET, BUFFER, BUFFER + PAGE)
-    second.now(WASI, "fd_pwrite", file, ...second.list([BUFFER, PAGE]), 0n, OUT)
+    const pieces = second.list([BUFFER, PAGE - 1], [BUFFER + PAGE - 1, 1])
+    second.now(WASI, "fd_pwrite", file, ...pieces, 0n, OUT)
     second.now(WASI, "fd_pread", file, ...second.list([BUFFER * 2, PAGE]), 0n, OUT)
     second.now(
       FS,
@@ -395,13 +406,14 @@ const cases: Cases = {
   // Whatever it answers. Most of these fail, and then there is nothing to tell. The time may have any byte in it, so a byte is
   // foreign when it is what the room was filled with each time.
   "no call brings a program what is in the room"(f) {
-    for (const { module, name, whole } of NAMES) {
+    const calls = NAMES.flatMap((name) => PLACES.map((place) => ({ ...name, place })))
+    for (const { module, name, whole, place } of calls) {
       const shape = SHAPES.get(whole)
       if (!shape) continue
       const args: (number | bigint)[] = shape.wide.map((isWide) => (isWide ? 0n : 0))
       shape.parts.forEach(({ kind, at }, index) => {
         if (kind === Kind.I32 || kind === Kind.I64) return
-        args[at] = PATH * (index + 1)
+        args[at] = place(index)
         if (kind !== Kind.Fixed) args[at + 1] = PIECE_BYTES * 2
       })
       const windows = SECRETS.map((secret) => {
@@ -415,7 +427,7 @@ const cases: Cases = {
       const at = windows[0]!.findIndex((_, at) =>
         SECRETS.every((secret, i) => windows[i]![at] === secret),
       )
-      f.equal(`where ${whole} brings a foreign byte`, at, -1)
+      f.equal(`where ${whole} brings a foreign byte with ${args.join()}`, at, -1)
     }
   },
   "a stat tells all, or nothing when it fails"(f) {
@@ -536,7 +548,11 @@ const cases: Cases = {
   },
   async "a sleep ends in time, and tells what is left when a handler cuts it"(f) {
     const { lanes, first, second, disturb } = two()
-    f.equal("a short sleep", await lanes.through(first.sleep(3)), 0)
+    first.bytes.fill(OWN, OUT, OUT + 16)
+    const short = first.sleep(3)
+    disturb()
+    f.equal("a short sleep", await lanes.through(short), 0)
+    f.isTrue("nothing is left of it", areOf(first.bytes.subarray(OUT, OUT + 16), OWN))
     first.handle(Signal.HUP, disturb)
     first.view.setBigUint64(OUT, 0n, true)
     first.view.setUint32(OUT + 8, 0, true)
@@ -632,7 +648,10 @@ const cases: Cases = {
     const { lanes, first, second, reads, writes, disturb } = two()
     const all = counted(PIPE_BYTES + 3 * STEP)
     f.equal("the first write", await lanes.through(first.write(writes, all.subarray(0, 60_000))), 0)
-    const writing = first.write(writes, all.subarray(60_000))
+    const rest = all.subarray(60_000)
+    first.bytes.set(rest, BUFFER)
+    const pieces = first.list([BUFFER, STEP], [BUFFER + STEP, rest.length - STEP])
+    const writing = first.call(WASI, "fd_write", writes, ...pieces, OUT)
     const came: Uint8Array[] = []
     let bytes = 0
     while (bytes < all.length) {
@@ -672,6 +691,26 @@ const cases: Cases = {
       f.isTrue(`${bytes} bytes: what it got`, isSame(got, all.subarray(0, bytes)))
     }
     f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  // Its page goes out of memory each time, so it would wait for ever.
+  async "a read that asks the disk in vain gives up"(f) {
+    const { lanes, first } = two(new Lanes(true))
+    longFile(lanes)
+    await first.open("/open/long", RIGHT_READ)
+    const file = new ColdFile(lanes.h, "/open/long")
+    const reading = first.read(first.out, 100)
+    let asked = 0
+    while (lanes.missed.length === 0 && asked < 2 * MOST_LOADS) {
+      await lanes.settle()
+      if (file.isAsked) asked++
+      file.answerInVain()
+      await lanes.settle()
+    }
+    f.equal("how often it asks", asked, MOST_LOADS)
+    f.equal("TypeScript reads page by page then", await lanes.through(reading), ENOSYS)
+    f.equal("calls in TypeScript", lanes.missed.join(), `${WASI}.fd_read`)
+    file.answer()
     f.isWhole(lanes.h)
   },
   // JavaScript makes a call from its start, so it can't go on with this one.
