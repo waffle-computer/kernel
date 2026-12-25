@@ -22,7 +22,7 @@ The start fails, and every call rejects with a message such as `Worker 0: cannot
 1. Open the address. It must give JavaScript, with a content type for it and the isolation headers above.
 2. In Vite, add `waffle()` from `@waffle-os/runtime/vite` to `vite.config.ts`, and publish all of `dist/`. After an update, reload the page: an old page asks for files that are gone.
 3. If the address ends in `.ts`, your bundler hasn't made the runtime's Workers. `Bun.build` and `esbuild` don't. [Build them into a folder](guides/bundlers.md#without-vite) and name it with the option `files`.
-4. With `files`, the folder needs all files of that table, from the same version of `@waffle-os/runtime` as the page. If `programs/manifest.json` is missing, the start rejects with a `RuntimeFileError` that has its address.
+4. With `files`, the folder needs all files of the table there, from the same version of `@waffle-os/runtime` as the page. If `programs/manifest.json` is missing, the start rejects with a `RuntimeFileError` that has its address.
 
 ## Node cannot load the runtime or start a worker
 
@@ -43,17 +43,17 @@ A page may own only one live runtime at a time. You called `createRuntime()` aga
 
 Inspect `exit.error`:
 
-| `error`   | Meaning                                                                                                                                                                        |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ENOENT`  | No file exists at the executable path (shell status 127).                                                                                                                      |
+| `error`   | Meaning                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `ENOENT`  | No file exists at the executable path (shell status 127).                                                                            |
 | `EACCES`  | The path is a directory, a non-executable regular file (missing execute mode such as `0o755`), or a target refused by launchability or command-root policy (shell status 126). |
-| `ENOTDIR` | A path component is a file. Check the executable and interpreter paths.                                                                                                        |
-| `ELOOP`   | Resolve the symlink loop before retrying.                                                                                                                                      |
-| `EAGAIN`  | Check process and launch capacity. Reap children before retrying.                                                                                                              |
-| `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                    |
-| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` gets the reason.                                                                 |
-| `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                                                             |
-| `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage).                                           |
+| `ENOTDIR` | A path component is a file. Check the executable and interpreter paths. |
+| `ELOOP` | Resolve the symlink loop before retrying. |
+| `EAGAIN` | Check process and launch capacity. Reap children before retrying. |
+| `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                         |
+| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` gets the reason.                       |
+| `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                   |
+| `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage). |
 
 See [Host ABI](host-abi.md) for all startup error codes and [Shared-memory reservations](shared-memory.md) for Safari sizing guidance.
 

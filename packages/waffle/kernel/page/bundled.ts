@@ -4,7 +4,8 @@ import type { Sources } from "./sources.ts"
 
 /**
  * One function for each Worker, because one that has begun early is found by its function. A bundler reads all of this without running
- * it, so every address stays where it is used, and `type` stays a plain word.
+ * it, so every address stays where it is used, and `type` stays a plain word. Nothing asks for an address while this file loads: a
+ * classic script has no `import.meta.url`, and names its files with the option `files`.
  */
 export const BUNDLED: Sources = {
   program: ownScript(
@@ -21,7 +22,7 @@ export const BUNDLED: Sources = {
   ),
   // A Worker for programs starts it, and has the address itself.
   admission: undefined,
-  forkTool: new URL("../../interrupt/wafflify.wasm", import.meta.url).href,
+  forkTool: () => new URL("../../interrupt/wafflify.wasm", import.meta.url).href,
   // An app installs its programs.
   manifest: undefined,
 }

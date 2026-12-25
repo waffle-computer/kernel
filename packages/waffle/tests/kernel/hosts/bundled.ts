@@ -9,6 +9,6 @@ export const BUNDLED: Sources = {
   runner: at("/runner.js"),
   disk: at("/disk-worker.js"),
   admission: at("/admission-worker.js"),
-  forkTool: at("/wafflify.wasm"),
+  forkTool: () => at("/wafflify.wasm"),
   manifest: at("/programs/manifest.json"),
 }

@@ -276,7 +276,7 @@ export class System {
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     const { runner, forkTool } = options.sources
     this.forkFiles = new ForkFiles({
-      tool: new URL(forkTool),
+      tool: forkTool,
       onError,
       limitMs: options.forkFileMs,
     })

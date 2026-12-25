@@ -46,7 +46,7 @@ export const startWithPrograms =
         program: () => threads.start(modules.program()),
         disk: () => threads.start(modules.disk()),
         admission: ADMISSION,
-        forkTool: FORK_TOOL,
+        forkTool: () => FORK_TOOL,
       },
       locks: locksFrom(ask),
       firstPrograms,

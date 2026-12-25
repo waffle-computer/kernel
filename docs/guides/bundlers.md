@@ -17,11 +17,11 @@ Opening a page over `file://` fails because local file URLs carry no HTTP header
 In Vite or another bundler that makes files from `new Worker(new URL(..., import.meta.url))` inside `node_modules`, call `probeRuntimeSupport()` to run a live module-worker and `SharedArrayBuffer` check:
 
 ```ts
-import { probeRuntimeSupport } from "@waffle-os/runtime"
+import { probeRuntimeSupport } from "@waffle-os/runtime";
 
-const support = await probeRuntimeSupport()
+const support = await probeRuntimeSupport();
 if (!support.worker || !support.sharedArrayBuffer) {
-  throw new Error("Cross-origin isolation and module workers are required")
+  throw new Error("Cross-origin isolation and module workers are required");
 }
 ```
 
@@ -33,7 +33,7 @@ if (
   typeof SharedArrayBuffer !== "function" ||
   typeof Worker !== "function"
 ) {
-  throw new Error("Cross-origin isolation, SharedArrayBuffer, and Worker are required")
+  throw new Error("Cross-origin isolation, SharedArrayBuffer, and Worker are required");
 }
 ```
 
@@ -44,18 +44,18 @@ if (
 `Bun.build` and `esbuild` leave the addresses as they are, so the page would ask for files that nobody has made. Make the files yourself, put them in one folder, and name it:
 
 ```ts
-const runtime = createRuntime({ files: "./runtime/" })
+const runtime = createRuntime({ files: "./runtime/" });
 ```
 
-| File in the folder       | Made from, in `@waffle-os/runtime`   | Loaded                                                                                                                                    |
-| ------------------------ | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `worker.js`              | `kernel/worker/worker.ts`            | At every start. It runs programs.                                                                                                         |
-| `disk-worker.js`         | `kernel/page/disk-worker.ts`         | At a start with saved files, or when files in memory need more room                                                                       |
-| `admission-worker.js`    | `kernel/worker/admission/worker.ts`  | For the first large program that no build has prepared                                                                                    |
-| `lane-worker.js`         | `kernel/lane/worker.ts`              | For the first program that runs JavaScript in its Worker                                                                                  |
-| `runner.js`              | `kernel/lane/runner.ts`              | For each such program                                                                                                                     |
-| `wafflify.wasm`          | `interrupt/wafflify.wasm`, unchanged | For the first `fork` of a program without its [copies for `fork`](../contributor/program-builds.md#make-the-copies-for-fork-in-the-build) |
-| `programs/manifest.json` | Yours                                | At every start. It lists the programs that the system begins with.                                                                        |
+| File in the folder | Made from, in `@waffle-os/runtime` | Loaded |
+| --- | --- | --- |
+| `worker.js` | `kernel/worker/worker.ts` | At every start. It runs programs. |
+| `disk-worker.js` | `kernel/page/disk-worker.ts` | At a start with saved files, or when files in memory need more room |
+| `admission-worker.js` | `kernel/worker/admission/worker.ts` | For the first large program that no build has prepared |
+| `lane-worker.js` | `kernel/lane/worker.ts` | For the first program that runs JavaScript in its Worker |
+| `runner.js` | `kernel/lane/runner.ts` | For each such program |
+| `wafflify.wasm` | `interrupt/wafflify.wasm`, unchanged | For the first `fork` of a program without its [copies for `fork`](../contributor/program-builds.md#make-the-copies-for-fork-in-the-build) |
+| `programs/manifest.json` | Yours | At every start. It lists the programs that the system begins with. |
 
 This builds all of them into `public/runtime/`, and the app beside it:
 
@@ -73,8 +73,9 @@ mkdir -p $to/programs
 echo '{ "programs": [] }' > $to/programs/manifest.json
 ```
 
+- **A classic script always needs `files`.** That is what `esbuild` makes when you name no format. Such a script has no `import.meta.url`, so without `files` the start fails with `Invalid URL`.
 - **The list of programs has to be there,** also when it is empty. A start with `files` fails without it. A page without `files` has no such list and doesn't ask for one. An entry is `{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }`, and its program lies beside the list as `programs/cat.wasm`. Programs that you [install](install-program-packages.md) aren't in it.
-- **A relative folder** begins at the page's address. For one beside a script, give `new URL("./runtime/", import.meta.url)`. For the root of the site, give `"/"`.
+- **A relative folder** begins at the page's address. For one beside a module, give `new URL("./runtime/", import.meta.url)`. For the root of the site, give `"/"`.
 - **The folder has to be on the page's own origin.** A browser starts no Workers from another one, so `createRuntime()` throws a `TypeError` for a folder on a CDN.
 - **The names stay the same in every version.** If browsers may keep the files for long, give each version a folder of its own.
 - **Build the folder again with every update** of `@waffle-os/runtime`. The page and its Workers have to be from the same version.

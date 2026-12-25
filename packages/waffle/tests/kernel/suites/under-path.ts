@@ -1,4 +1,7 @@
-/** A page that isn't at the root of its site, with all files of the runtime in a folder beside it. The root has none of them. */
+/**
+ * A page that isn't at the root of its site, with all files of the runtime in a folder beside it. The root has none of them. The page
+ * is a module once, and once a classic script, as esbuild makes when nobody asks for another format.
+ */
 import { join } from "node:path"
 import type { RuntimeOptions } from "../../../runtime.ts"
 import type { PackageOps } from "../hosts/package-page.ts"
@@ -14,6 +17,9 @@ import type { TestRun } from "../runner/test-run.ts"
 const READY = "app"
 const PAGE = "/apps/one/"
 const SCRIPT = "page.js"
+const Form = { Module: "module", Classic: "classic" } as const
+type Form = (typeof Form)[keyof typeof Form]
+const CLASSIC_SITE = "classic-page"
 /** Both beside the page: the runtime's files, and a program of the app. */
 const FILES = "./runtime/"
 const TOOLS = "./tools/"
@@ -21,7 +27,13 @@ const RUNTIME = FILES.slice(2)
 const PLACES_OF_PROGRAMS = [`${RUNTIME}programs/`, TOOLS.slice(2)]
 const PLAIN = "/usr/bin/plain"
 const PLAIN_FILE = `${TOOLS}plain.wasm`
-const HTML = "<!doctype html><link rel=icon href=data:,><script type=module src=./page.js></script>"
+const HTML: Readonly<Record<Form, string>> = {
+  [Form.Module]:
+    "<!doctype html><link rel=icon href=data:,><script type=module src=./page.js></script>",
+  [Form.Classic]: "<!doctype html><link rel=icon href=data:,><script src=./page.js></script>",
+}
+/** It has no `import.meta`, and esbuild leaves nothing in its place. */
+const AS_IN_CLASSIC = { "import.meta.url": "undefined" }
 const NOT_FOUND = 404
 const LIMIT_MS = 60_000
 const SHELL = "/usr/bin/dash"
@@ -50,13 +62,14 @@ async function fileAt(name: string, { plan }: TestRun): Promise<string | undefin
   const programs = PLACES_OF_PROGRAMS.find((folder) => name.startsWith(folder))
   if (programs) return programFile(plan, name.slice(programs.length))
   const site = planned.site(plan.folder, Site.Package)
-  if (name === SCRIPT) return join(site, name)
+  if (name === SCRIPT)
+    return join(plan.part === Form.Classic ? join(plan.folder, CLASSIC_SITE) : site, name)
   return name.startsWith(RUNTIME) ? join(site, name.slice(RUNTIME.length)) : undefined
 }
 const siteUnder =
   (run: TestRun, asked: Asked) =>
   async (path: string): Promise<Response> => {
-    if (path === PAGE) return typed(HTML, "text/html")
+    if (path === PAGE) return typed(HTML[run.plan.part as Form], "text/html")
     const name = path.startsWith(PAGE) ? path.slice(PAGE.length) : undefined
     const place = name && (await fileAt(name, run))
     if (!place) {
@@ -147,15 +160,26 @@ async function underPath(run: TestRun): Promise<void> {
     await run.test(name, startAndWork, { limitMs: LIMIT_MS, recover: () => page.reload() })
   }
 }
+/** The page as the package's own source makes it. That of the other part finds the runtime's files at the root by itself. */
+async function buildClassic(folder: string): Promise<void> {
+  const { outputs } = await Bun.build({
+    entrypoints: [join(import.meta.dir, "../hosts/package-page.ts")],
+    target: "browser",
+    format: "iife",
+    define: AS_IN_CLASSIC,
+  })
+  await Bun.write(join(folder, CLASSIC_SITE, SCRIPT), outputs[0]!)
+}
 const suite: Suite = {
   about: "A page under a path of its site, with the runtime's files in a folder beside it",
   engines: BROWSERS,
   kernels: ONLY_NEW,
-  parts: ["all"],
+  parts: Object.values(Form),
   limitMs: 4 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Package,
   guests: () => kernelGuests("forker").concat(guestsApart("plain")),
+  build: buildClassic,
   run: underPath,
 }
 export default suite

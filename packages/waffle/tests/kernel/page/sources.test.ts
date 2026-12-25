@@ -8,20 +8,21 @@ const at = (folder?: string | URL) => sourcesOf(folder, {}, PAGE)
 
 test("without a folder an app's bundler has the files, and there is no list of programs", () => {
   const { forkTool, manifest, admission } = at()
-  expect(forkTool).toBe(import.meta.resolve("../../../interrupt/wafflify.wasm"))
+  expect(forkTool()).toBe(import.meta.resolve("../../../interrupt/wafflify.wasm"))
   expect([manifest, admission]).toEqual([undefined, undefined])
   // One that has begun early is found by its source.
   expect(at().program).toBe(at().program)
   expect(at().disk).toBe(at().disk)
 })
 test("a folder has all of them, with these names", () => {
-  expect(at("/")).toEqual({
+  const { forkTool, ...others } = at("/")
+  expect(forkTool()).toBe(`${ORIGIN}/wafflify.wasm`)
+  expect(others).toEqual({
     program: `${ORIGIN}/worker.js`,
     lanes: `${ORIGIN}/lane-worker.js`,
     runner: `${ORIGIN}/runner.js`,
     disk: `${ORIGIN}/disk-worker.js`,
     admission: `${ORIGIN}/admission-worker.js`,
-    forkTool: `${ORIGIN}/wafflify.wasm`,
     manifest: `${ORIGIN}/programs/manifest.json`,
   })
 })

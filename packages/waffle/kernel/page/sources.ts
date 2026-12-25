@@ -23,7 +23,7 @@ export interface Sources extends WorkerSources {
   /** Checks large programs. A Worker starts this one, so nobody can give a function for it. */
   readonly admission: string | undefined
   /** Makes what forked processes go on in, for programs that the build has not prepared. */
-  readonly forkTool: string
+  readonly forkTool: () => string
   /** Says which programs the system has. Their files lie beside it. */
   readonly manifest: string | undefined
 }
@@ -53,7 +53,7 @@ function filesIn(folder: URL): Sources {
     runner: file(RUNNER),
     disk: file(DISK),
     admission: file(ADMISSION),
-    forkTool: file(FORK_TOOL),
+    forkTool: () => file(FORK_TOOL),
     manifest: file(MANIFEST),
   }
 }
