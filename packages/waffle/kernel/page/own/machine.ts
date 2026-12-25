@@ -2,7 +2,7 @@
 import { OPFS_VFS, type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
-import { kernelLayout, MEMORY_SHARE, PAGE } from "../../core.ts"
+import { PAGE } from "../../core.ts"
 import { SystemImage } from "../../late/system-image.ts"
 import { packedProblem } from "../../worker/packed.ts"
 import type { LifePlan } from "../api/life/options.ts"
@@ -60,7 +60,7 @@ async function boot(
     return await System.boot({
       ...given,
       volume: plan.volume,
-      ...placesOf(plan),
+      ...memoryOf(plan),
       patience: patienceIn(plan),
       saveLimitMs: plan.shutdownTimeoutMs,
       lastCalls,
@@ -79,17 +79,9 @@ async function boot(
     throw error
   }
 }
-/**
- * What a disk Worker keeps of the files in memory, so that they get as much as the budget says. Beside a saved volume, a part
- * of the cache is for them in any case.
- */
-function placesOf({
-  volume,
-  mounts: { budgetBytes },
-}: LifePlan): Pick<SystemOptions, "memoryPlaces"> {
-  if (budgetBytes === undefined) return {}
-  const cached = volume === undefined ? 0 : Math.floor(kernelLayout().pages * MEMORY_SHARE)
-  return { memoryPlaces: Math.max(0, Math.floor(budgetBytes / PAGE) - cached) }
+/** What all files in memory may have together, when somebody has said it. */
+function memoryOf({ mounts: { budgetBytes } }: LifePlan): Pick<SystemOptions, "memoryPages"> {
+  return budgetBytes === undefined ? {} : { memoryPages: Math.floor(budgetBytes / PAGE) }
 }
 /** The disk Worker gets a copy of it, and the plan's signal can't be copied. */
 const patienceIn = ({ onBusy, reloadGraceMs, handoffTimeoutMs }: Patience): Patience => ({

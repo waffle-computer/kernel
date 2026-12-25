@@ -241,15 +241,36 @@ test("a file system in memory takes no more than it may", async () => {
   // The others have their own limits.
   await filesystem.writeFile("/run/a", new Uint8Array(16 * PAGE))
 })
-test("the budget is the most that each may have", async () => {
-  const filesystemBudget = { tmpfsBytes: 8 * PAGE }
-  const { runtime, filesystem } = await start({ options: { filesystemBudget } })
+test.each([
+  [Disk.NONE, {}],
+  [Disk.CALM, saved()],
+])("all files in memory share the budget, with a disk that is %s", async (disk, more) => {
+  const filesystemBudget = { tmpfsBytes: 16 * PAGE }
+  const { runtime, filesystem } = await start({ disk, options: { ...more, filesystemBudget } })
   const order = { at: "/big", type: "tmpfs", maxBytes: 64 * PAGE, createMountPoint: true } as const
   await runtime.mounts.mount(order)
-  for (const path of ["/run/a", "/big/a"]) {
-    expect(await errnoOf(filesystem.writeFile(path, new Uint8Array(16 * PAGE)))).toBe(Errno.ENOSPC)
-    await filesystem.writeFile(path, new Uint8Array(4 * PAGE))
-  }
+  const write = (path: string, pages: number): Promise<unknown> =>
+    errnoOf(filesystem.writeFile(path, new Uint8Array(pages * PAGE)))
+  const right = { answer: undefined }
+  expect(await write("/run/a", 32)).toBe(Errno.ENOSPC)
+  expect(await write("/run/a", 8)).toEqual(right)
+  // What the first one has is not there for the others.
+  expect(await write("/big/a", 12)).toBe(Errno.ENOSPC)
+  expect(await write("/big/a", 4)).toEqual(right)
+  expect(await write("/dev/shm/a", 8)).toBe(Errno.ENOSPC)
+  // Saved files are not in it, and those of a root in memory are.
+  expect(await write("/work/a", 32)).toEqual(disk === Disk.CALM ? right : Errno.ENOSPC)
+  await filesystem.remove("/work/a").catch(() => {})
+  await filesystem.remove("/run/a")
+  expect(await write("/big/b", 8)).toEqual(right)
+})
+
+test("a system beside a saved root starts without any budget, and saves", async () => {
+  const options = saved({ filesystemBudget: { tmpfsBytes: 1 } })
+  const { filesystem } = await start({ disk: Disk.CALM, options })
+  expect(await errnoOf(filesystem.writeFile("/run/a", "x"))).toBe(Errno.ENOSPC)
+  await filesystem.writeFile("/work/a", "x")
+  expect(await filesystem.readText("/work/a")).toBe("x")
 })
 
 const IN_TMP: MountSpec[] = [

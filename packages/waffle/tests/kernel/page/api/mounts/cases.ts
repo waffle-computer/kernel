@@ -110,11 +110,17 @@ export const mountCases: readonly PageCase[] = [
   {
     // More than what the cache has for them, so the disk's Worker keeps a part.
     name: "all files in memory share the budget, and it is as much as was said",
-    right: ["none", 28, "none", 28, "none"],
+    right: ["none", 28, "none", 28, "none", "none", 28, "none", 28, "none"],
     async got({ runtime }) {
       await runtime.dispose()
-      const options = { ...saved(), filesystemBudget: { tmpfsBytes: 12 * MIB } }
-      return inOwn(options, async ({ runtime: { filesystem } }) => {
+      const inBudget = (
+        mib: number,
+        work: (own: Runtime) => Promise<unknown[]>,
+      ): Promise<unknown[]> =>
+        inOwn({ ...saved(), filesystemBudget: { tmpfsBytes: mib * MIB } }, ({ runtime: own }) =>
+          work(own),
+        )
+      const large = await inBudget(12, async ({ filesystem }) => {
         const write = (path: string, mib: number): Promise<unknown> =>
           errnoOf(filesystem.writeFile(path, new Uint8Array(mib * MIB).fill(1)))
         return [
@@ -125,6 +131,19 @@ export const mountCases: readonly PageCase[] = [
           await write("/work/on-disk", 16),
         ]
       })
+      // Less than what the cache has for them.
+      const small = await inBudget(4, async ({ filesystem }) => {
+        const write = (path: string, mib: number): Promise<unknown> =>
+          errnoOf(filesystem.writeFile(path, new Uint8Array(mib * MIB).fill(1)))
+        return [
+          await write("/run/most", 3),
+          await write("/dev/shm/much", 2),
+          await write("/dev/shm/rest", 1),
+          await write("/run/more", 1),
+          await write("/work/on-disk", 16),
+        ]
+      })
+      return large.concat(small)
     },
   },
   {

@@ -264,10 +264,10 @@ for (const [what, act] of Object.entries(STOPPED_ACTS))
 
 test.each([2 ** 31, 2 ** 40, Number.MAX_SAFE_INTEGER])(
   "a budget of %p pages is a lot",
-  (places) => {
+  (memoryPages) => {
     const at = layoutOf(SIZES)
     const memory = new SharedArrayBuffer(at.bytes)
-    const disk = openVolume(memory, at, DISK, new MemoryFile(), places)
+    const disk = openVolume(memory, at, DISK, new MemoryFile(), memoryPages)
     const store = new SharedStore(memory, at, PROGRAMS)
     store.onSync = () => disk.commit()
     store.loader = disk.loader
@@ -276,5 +276,41 @@ test.each([2 ** 31, 2 ** 40, Number.MAX_SAFE_INTEGER])(
     expect(new Volumes(store).mount("/m")).toBeGreaterThan(FIRST_VOLUME)
     const handle = store.open(ROOT_INO, "/m/file", NEW, 0o644)
     expect(store.write(handle, new Uint8Array(PAGE), 0)).toBe(PAGE)
+  },
+)
+
+// The last one is more than the whole cache, so the disk Worker has to keep most of it.
+test.each([12, SIZES.pages / 2 + 12, SIZES.pages * 2])(
+  "beside a saved volume all mounts share a budget of %p pages, and no page is missing",
+  (memoryPages) => {
+    const at = layoutOf(SIZES)
+    const memory = new SharedArrayBuffer(at.bytes)
+    const disk = openVolume(memory, at, DISK, new MemoryFile(), memoryPages)
+    const store = new SharedStore(memory, at, PROGRAMS)
+    store.onSync = () => disk.commit()
+    store.loader = disk.loader
+    const volumes = new Volumes(store)
+    for (const path of ["/m", "/n"]) {
+      expect(store.mkdir(ROOT_INO, path, 0o755)).toBe(0)
+      expect(volumes.mount(path, { pages: memoryPages })).toBeGreaterThan(FIRST_VOLUME)
+    }
+    // Pages of files, without those that only say where these are.
+    const fill = (path: string, most: number): number => {
+      const handle = store.open(ROOT_INO, path, NEW, 0o644)
+      let pages = 0
+      while (pages < most && store.write(handle, new Uint8Array(PAGE), pages * PAGE) === PAGE)
+        pages++
+      expect(store.close(handle)).toBe(0)
+      return pages
+    }
+    const taken = (): number => store.w[mountRow(FIRST_VOLUME) + MountField.PAGES]!
+    expect(fill("/m/a", 5)).toBe(5)
+    fill("/n/a", memoryPages)
+    expect(taken()).toBe(memoryPages)
+    expect([fill("/m/b", 1), fill("/n/b", 1)]).toEqual([0, 0])
+    expect(fill("/saved", 20)).toBe(20)
+    expect(store.unlink(ROOT_INO, "/m/a")).toBe(0)
+    expect(fill("/n/b", 9)).toBe(5)
+    expect(check(store)).toEqual([])
   },
 )

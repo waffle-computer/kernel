@@ -16,6 +16,7 @@ import {
   type KernelLayout,
   kernelLayout,
   newMemory,
+  PAGE,
   PAGE_OWNER,
   StoreErrno,
 } from "../../../core.ts"
@@ -80,6 +81,11 @@ function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number
   }
   turn()
 }
+/** In pages, when the options have one. */
+function budgetIn({ filesystemBudget }: RuntimeOptions): number | undefined {
+  const bytes = filesystemBudget?.tmpfsBytes
+  return bytes === undefined ? undefined : Math.floor(bytes / PAGE)
+}
 export async function fileRuntime({
   disk = Disk.NONE,
   file,
@@ -89,8 +95,9 @@ export async function fileRuntime({
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
   const memory = newMemory(at)
-  if (disk === Disk.NONE) keepInMemory(memory, at, pages)
-  else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
+  const budget = budgetIn(options)
+  if (disk === Disk.NONE) keepInMemory(memory, at, budget ?? pages)
+  else new NearDisk(memory, at, disk === Disk.FORGETFUL, file, budget)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, resolve } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)

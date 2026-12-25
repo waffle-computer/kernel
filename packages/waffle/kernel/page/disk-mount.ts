@@ -16,11 +16,11 @@ export async function mountVolume(
   at: KernelLayout,
   file: ToldFile,
   programs: readonly string[],
-  places = 0,
+  memoryPages?: number,
 ): Promise<SharedDisk> {
   const check = (disk: SharedDisk): void => lookAtNames(memory, at, disk, programs)
   try {
-    return await openWithRetries(memory, at, STORE_OWNER, file, places, check)
+    return await openWithRetries(memory, at, STORE_OWNER, file, memoryPages, check)
   } catch (error) {
     throw error instanceof VolumeError && file.unread ? file.unread.error : error
   }

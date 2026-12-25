@@ -5,6 +5,7 @@ import {
   FIRST_VOLUME,
   Head,
   type Layout,
+  MEMORY_SHARE,
   MountField,
   NO_CUT,
   PAGE,
@@ -44,20 +45,23 @@ import { Tree } from "./tree.ts"
 /** The largest number that a word of the tables can have. A larger budget says only that there shall be no limit. */
 const MOST_PAGES = 0x7fffffff
 
+/** Pages of volumes in memory that the cache always has room for. */
+const inCache = (at: Layout): number => Math.floor(at.pages * MEMORY_SHARE)
+
 /**
  * The disk Worker's part of opening a volume, which is one file: get `memory` ready for it, or make it new. Reads the log
  * and what that changes in the tree, and of the contents only those that came with the last commit. Names come when a
  * program needs them. May make the file longer, but writes nothing. When saved commits are missing it goes back to the
  * last one before them, and `loss` tells. Throws a `VolumeError` for a file that is something else, or of a version it
- * does not know, or in which no root record leads to a tree. For volumes in memory it keeps `places` pages that the
- * cache has no room for.
+ * does not know, or in which no root record leads to a tree. All volumes in memory may have `memoryPages` pages together.
+ * It keeps those that the cache has no room for.
  */
 export function openVolume(
   memory: SharedArrayBuffer,
   at: Layout,
   owner: number,
   file: DiskFile,
-  places = 0,
+  memoryPages = inCache(at),
 ): SharedDisk {
   SharedStore.format(memory, at, false)
   const base = at.base * Int32Array.BYTES_PER_ELEMENT
@@ -71,7 +75,8 @@ export function openVolume(
   for (const file of found.index.orphans()) leftovers.push(Record.DROP, file)
   w[Head.DURABLE] = Durable.DISK
   const limit = mountRow(FIRST_VOLUME) + MountField.LIMIT
-  w[limit] = Math.min(w[limit]! + places, MOST_PAGES)
+  w[limit] = Math.min(memoryPages, MOST_PAGES)
+  const places = Math.max(0, memoryPages - inCache(at))
   return new SharedDisk(memory, at, owner, { ...found, leftovers: leftovers.taken() }, places)
 }
 
@@ -101,12 +106,12 @@ export async function openWithRetries(
   at: Layout,
   owner: number,
   file: OpenFile,
-  places = 0,
+  memoryPages?: number,
   check: (disk: SharedDisk) => void = () => {},
 ): Promise<SharedDisk> {
   for (let losses = 1; ; losses++) {
     try {
-      const disk = openVolume(memory, at, owner, file, places)
+      const disk = openVolume(memory, at, owner, file, memoryPages)
       check(disk)
       return disk
     } catch (error) {

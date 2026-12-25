@@ -15,7 +15,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Kernel, DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PLACES } from "../core.ts"
+import { Kernel, DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PAGES } from "../core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../store/disk/disk-file.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
@@ -86,9 +86,10 @@ export class NearDisk {
     private readonly at: KernelLayout,
     private readonly forgets = true,
     file: DiskFile = new RealFile(process.env.LAB_VOLUME),
+    memoryPages = MEMORY_PAGES,
   ) {
     this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    this.disk = openVolume(memory, at, DISK_OWNER + 1, file, MEMORY_PLACES)
+    this.disk = openVolume(memory, at, DISK_OWNER + 1, file, memoryPages)
     const kernel = new Kernel(memory, at, DISK_OWNER)
     this.disk.onAnswered = () => kernel.wakeDiskWaiters()
     this.disk.lock.onDropped = kernel.mutex.onDropped

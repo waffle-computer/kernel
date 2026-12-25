@@ -123,12 +123,12 @@ export enum AskField {
 
 export const MAX_VOLUMES = 16
 /**
- * The part of all pages that volumes in memory may have together, beside what the disk Worker keeps for them, and beside a saved
- * volume also of all inodes and names. Nothing else can make room for theirs.
+ * The part of all pages in the cache that volumes in memory may have together. The disk Worker keeps the rest of theirs. Beside a
+ * saved volume it is also their part of all inodes and names. Nothing else can make room for those.
  */
 export const MEMORY_SHARE = 0.5
-/** So many pages the disk Worker usually keeps for them: 512 MB, as today. */
-export const MEMORY_PLACES = 131_072
+/** So many pages all files in memory may have together when nobody says how many: 512 MiB. */
+export const MEMORY_PAGES = 131_072
 /** The volume that a disk can save. Every inode is in it that says nothing else. */
 export const FIRST_VOLUME = 0
 export enum MountField {

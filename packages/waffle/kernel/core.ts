@@ -119,7 +119,7 @@ export {
   LoadField,
   LoadState,
   LossState,
-  MEMORY_PLACES,
+  MEMORY_PAGES,
   MEMORY_SHARE,
   MountField,
   MountState,

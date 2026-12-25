@@ -13,7 +13,7 @@ import {
   type Layout,
   LoadField,
   LoadState,
-  MEMORY_PLACES,
+  MEMORY_PAGES,
   MountField,
   SharedStore,
   StoreErrno as Errno,
@@ -32,9 +32,9 @@ const PAUSE_LOOK_MS = 100
  */
 const MOST_PAGES = 0x7fffff00
 
-/** How many pages the files of a page without a volume may have. */
-export const memoryLimit = ({ memoryPlaces = MEMORY_PLACES }): number =>
-  Math.min(memoryPlaces, MOST_PAGES)
+/** How many pages all files in memory may have together. */
+export const memoryLimit = ({ memoryPages = MEMORY_PAGES }): number =>
+  Math.min(memoryPages, MOST_PAGES)
 
 /** Makes an empty file system. All files, also those of mounted volumes, may have `pages` pages. Before anybody else sees the memory. */
 export function formatInMemory(memory: SharedArrayBuffer, at: Layout, pages: number): void {
