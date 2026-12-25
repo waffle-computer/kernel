@@ -12,7 +12,7 @@ import {
   type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { ASIDE, SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
+import { ASIDE, SEGMENT, SEGMENT_BLOCKS, SegmentUse } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted } from "../mounted.ts"
 
@@ -25,6 +25,10 @@ class SparseFile extends MemoryFile {
   /** So many more blocks the device has. */
   room = Infinity
   private readonly there = new Set<number>()
+  /** Blocks that have a place on the device. */
+  get placed(): number {
+    return this.there.size
+  }
   override write(from: Uint8Array, options: { at: number }): number {
     const blocks: number[] = []
     for (let i = Math.floor(options.at / PAGE); i * PAGE < options.at + from.length; i++)
@@ -220,13 +224,16 @@ test.each(["the same tab", "the next tab, which has had time to look"])(
     const file = new SparseFile()
     const { store, disk } = TABS[tab]!(filled(file), file)
     for (let i = 0; i < 28; i++) expect(put(store, `/more${i}`, 40, PIECE) || store.sync()).toBe(0)
-    // The first ones went to the end of the file, so there is something at its end now that could be given back.
-    for (let i = 0; i < 12; i++) expect(store.unlink(ROOT_INO, `/more${i}`)).toBe(0)
+    // These went to the end of the file, so there is something at its end now that could be given back.
+    for (let i = 18; i < 22; i++) expect(store.unlink(ROOT_INO, `/more${i}`)).toBe(0)
     for (let i = 0; i < 5; i++)
       expect(store.chmod(ROOT_INO, "/old0", 0o600 + i) || store.sync()).toBe(0)
     expect(disk.lacksAside).toBe(true)
+    expect(disk.space.useOf(disk.space.segments - 1)).toBe(SegmentUse.EMPTY)
     file.room = 0
+    const { placed } = file
     setAside(disk)
+    expect(file.placed).toBe(placed)
     // Whatever the file gives back now, somebody else on this device takes it.
     file.room = 0
     expect(fillUp(store)).toBeGreaterThan(8)
