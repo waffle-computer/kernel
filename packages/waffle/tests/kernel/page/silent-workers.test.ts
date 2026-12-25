@@ -17,8 +17,8 @@ import { PlayedLocks, PlayedWorker } from "./played.ts"
 const LIMIT_MS = 40
 /** So long nothing happens by itself. */
 const QUIET_MS = 20
-/** Longer than a system waits for a lock that nobody gives back. */
-const PATIENT_MS = 15_000
+/** Much longer than the ten seconds that a system waits for a lock that nobody gives back. */
+const PATIENT_MS = 60_000
 const STUCK = 99
 /** Of the files. One that has them all needs a disk Worker. */
 const PAGES = 512
