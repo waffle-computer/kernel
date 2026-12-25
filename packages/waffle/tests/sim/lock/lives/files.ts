@@ -48,18 +48,19 @@ export function openNameless(files: Files, me: number): readonly number[] {
 }
 /** As the kernel empties a long file. It gives the lock back between two steps, and a handle of its own keeps the file meanwhile. */
 function emptyInSteps(files: Files, handle: number): void {
-  const found = newStat()
-  files.fstat(handle, found)
+  // Not the number that `fstat` tells, which is that of the file and not of its row.
+  const row = handleWord(files, handle, H.INODE)
   files.begin()
-  if (files.keep(found.ino) === 0) return void files.abort(0)
-  files.emptyRest(found.ino)
+  if (files.keep(row) === 0) return void files.abort(0)
+  files.emptyRest(row)
   files.endKeeping()
 }
+const handleWord = (files: Files, handle: number, field: number): number =>
+  files.w[files.at.handle + handle * H.WORDS + field]!
 /** How many of those handles are still open. */
-export function keptIn(files: Files): number {
-  const flagsOf = (handle: number): number => files.w[files.at.handle + handle * H.WORDS + H.FLAGS]!
-  return files.handles().filter(({ handle }) => (flagsOf(handle) & OpenFlag.QUIET) !== 0).length
-}
+export const keptIn = (files: Files): number =>
+  files.handles().filter(({ handle }) => (handleWord(files, handle, H.FLAGS) & OpenFlag.QUIET) !== 0)
+    .length
 /** As the host does it for a program: it opens the file, looks at it and closes it later. It asks again until it need not wait. */
 async function openAndClose(files: Files): Promise<void> {
   const handle = await files.patient(() => files.open(ROOT_INO, PROGRAM, OpenFlag.PATH, 0))
