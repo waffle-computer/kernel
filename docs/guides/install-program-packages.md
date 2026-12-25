@@ -95,3 +95,5 @@ with `createRuntime({ preparedReceipts: [receipt] })`. A registered program's
 ## Uninstall
 
 `installation.dispose()` (or `handle.remove()` on a `runtime.programs` entry) stops new launches immediately, removes unchanged owned markers atomically, waits for running processes of those programs to stop physically, runs each package's `dispose` hook once, and releases the paths.
+
+`runtime.dispose()` runs the `dispose` hooks of the packages in `runtime.programs` too, and waits for them however long they take. Give a hook that waits for something outside a time limit of its own. See [cleanup functions](../storage.md#cleanup-functions).

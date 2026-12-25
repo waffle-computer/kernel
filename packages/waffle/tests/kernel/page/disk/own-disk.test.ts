@@ -39,8 +39,8 @@ const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
     () => undefined,
     (error: unknown) => error,
   )
+const at = kernelLayout()
 function words(): Int32Array {
-  const at = kernelLayout()
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   return new Files(memory, at, PAGE_OWNER + 1).w
@@ -154,7 +154,7 @@ test("once the volume is open, the start doesn't wait for the end of its Worker 
 test("a disk that hangs at the end is given up, and what it did not save is said", async () => {
   const w = words()
   const disk = await mountedDisk()
-  expect(await disk.close(w, 20)).toBe(false)
+  expect(await disk.close({ w, at }, 20)).toBe(false)
   expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
 })
 test.each([0, Errno.NOSPC])(
@@ -164,7 +164,7 @@ test.each([0, Errno.NOSPC])(
     const disk = await mountedDisk()
     Atomics.store(w, Head.SYNC_ERRNO, errno)
     setFileState(w, FileState.CLOSING)
-    expect(await disk.close(w, 20)).toBe(errno === 0)
+    expect(await disk.close({ w, at }, 20)).toBe(errno === 0)
   },
 )
 test.each([
@@ -175,7 +175,7 @@ test.each([
   const w = words()
   const disk = await startMounted({ stuck: { isThere, free: async () => {} } })
   setFileState(w, FileState.CLOSING)
-  expect(await disk.close(w, 20)).toBe(false)
+  expect(await disk.close({ w, at }, 20)).toBe(false)
 })
 /** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
 function noteFree(worker: QuietWorker) {
@@ -197,7 +197,7 @@ test.each([
     const disk = await startMounted({ stuck }, worker)
     letGo(w)
     setFileState(w, last)
-    await disk.close(w, 20)
+    await disk.close({ w, at }, 20)
     expect(seen).toEqual([])
     await Promise.all([disk.end(), disk.end()])
     expect(worker.isEnded).toBe(true)
@@ -210,7 +210,7 @@ test("a Worker that is taking its volume back can have it at any moment, so its 
   const { seen, stuck } = noteFree(worker)
   const disk = await startMounted({ stuck }, worker)
   setFileState(w, FileState.CLOSED)
-  expect(await disk.close(w, 1)).toBe(true)
+  expect(await disk.close({ w, at }, 1)).toBe(true)
   await disk.end()
   expect(seen).toEqual([true])
 })
@@ -235,7 +235,7 @@ test.each([
   let asked = 0
   const isThere = async (): Promise<boolean> => ++asked < 0
   const disk = await startMounted({ stuck: { isThere, free: async () => {} } })
-  const closing = disk.close(w, LIMIT_MS)
+  const closing = disk.close({ w, at }, LIMIT_MS)
   await Bun.sleep(QUIET_MS)
   setFileState(w, last)
   expect(await closing).toBe(isSaved)
@@ -246,7 +246,7 @@ test("a slow disk has longer than that, as long as it takes something", async ()
   const worker = new QuietWorker()
   const disk = await mountedDisk(worker)
   const limitMs = 600
-  const closing = disk.close(w, limitMs)
+  const closing = disk.close({ w, at }, limitMs)
   const started = performance.now()
   while (performance.now() - started < 2 * limitMs) {
     worker.say({ moved: true })
@@ -259,7 +259,7 @@ test("a disk that fails at the end is not waited for", async () => {
   const w = words()
   const worker = new QuietWorker()
   const disk = await mountedDisk(worker)
-  const closing = disk.close(w, NEVER)
+  const closing = disk.close({ w, at }, NEVER)
   worker.say({ trouble: DEVICE })
   expect(await closing).toBe(false)
 })
@@ -271,7 +271,7 @@ test.each([0, Errno.NOSPC])(
     letGo(w)
     Atomics.store(w, Head.SYNC_ERRNO, errno)
     setFileState(w, FileState.CLOSED)
-    expect(await disk.close(w, NEVER)).toBe(errno === 0)
+    expect(await disk.close({ w, at }, NEVER)).toBe(errno === 0)
   },
 )
 /** The page has asked for its volume again, and then its runtime ends. */
@@ -280,7 +280,7 @@ async function endWhileComingBack(from: FileState, limitMs = NEVER) {
   const worker = new QuietWorker()
   const disk = await mountedDisk(worker)
   setFileState(w, from)
-  const closing = disk.close(w, limitMs)
+  const closing = disk.close({ w, at }, limitMs)
   await Bun.sleep(QUIET_MS)
   return { w, worker, closing }
 }
