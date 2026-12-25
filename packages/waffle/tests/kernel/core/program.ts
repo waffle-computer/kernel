@@ -226,8 +226,8 @@ export class Program {
     const [at, bytes] = this.path(path, where)
     return this.call(FS, "path_filestat_ext", this.from, FOLLOW, at, bytes, STAT, STAT_BYTES)
   }
-  access(path: string): number | undefined {
-    return this.call(FS, "path_access", this.from, ...this.path(path), 0, FOLLOW)
+  access(path: string, mode = 0): number | undefined {
+    return this.call(FS, "path_access", this.from, ...this.path(path), mode, FOLLOW)
   }
   /** Another name for a file. Both begin at the same place. */
   link(path: string, name: string): number | undefined {

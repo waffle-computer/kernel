@@ -7,6 +7,8 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { ENAMETOOLONG } from "../../../kernel/core-ts/abi/wire.ts"
 import {
+  COMMAND_BASE,
+  COMMAND_WORDS,
   Errno,
   F,
   FILE_BASE,
@@ -23,15 +25,17 @@ import {
 } from "../core.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { AREA } from "../../../kernel/core/area.ts"
+import { C } from "../../../kernel/core-ts/late/commands.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { LONGEST_PATH } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { AT_CWD, clock, OTHER, stopClock } from "../world.ts"
+import { answering, AT_CWD, clock, newWorker, OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { asText } from "./proc-scene.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import {
+  bytesOf,
   chdir,
   fchdir,
   fstat,
@@ -39,10 +43,12 @@ import {
   link,
   mkdir,
   mkfifo,
+  readAt,
   Rights,
   setTimes,
   setTimesOpen,
   stat,
+  symlink,
   unlink,
 } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
@@ -60,6 +66,14 @@ const BITS = 0o7777
 const [ENTRY_BYTES, NAME_BYTES_AT] = [24, 16]
 /** Which number of `stat` counts the threads, behind the name of the program. */
 const THREADS_IN_STAT = 17
+/** A look at a name is over after fewer steps, when nobody writes. */
+const STEPS_OF_LOOK = 40
+/** What a call wants to do with a file. */
+const May = { RUN: 1, WRITE: 2, READ: 4 } as const
+/** So many partly read files that there are not enough blocks for their texts. */
+const MANY_TEXTS = 100
+/** So many that a list of them takes several steps. */
+const MANY_FILES = 600
 const ARGUMENTS = new TextEncoder().encode("look\0around\0")
 const LOOK = { path: "look", args: ARGUMENTS, name: "/bin/look" }
 
@@ -332,7 +346,56 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.setProc(look.h.task.slot, P.Uid, SOMEBODY)
     f.equal("the open files of root", chdir(look.h, `/proc/${child.pid}/fd`), Errno.ACCES)
     f.equal("the process", chdir(look.h, `/proc/${child.pid}`), 0)
+    f.equal("a list of the files", look.h.open(`/proc/${child.pid}/fd`), -Errno.ACCES)
     f.isWhole(look.h)
+  },
+  "access asks for the rights of whoever calls"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    const child = look.child()
+    const own = "/proc/self/comm"
+    const others = `/proc/${child.pid}`
+    h.world.kernel.setProc(h.task.slot, P.Uid, SOMEBODY)
+    f.equal("its own name", program.access(own, May.READ | May.WRITE), 0)
+    f.equal("run it", program.access(own, May.RUN), Errno.ACCES)
+    f.equal("the name of another one", program.access(`${others}/comm`, May.READ), 0)
+    f.equal("write it", program.access(`${others}/comm`, May.WRITE), Errno.ACCES)
+    f.equal("the files of another one", program.access(`${others}/fd`, May.READ), Errno.ACCES)
+    h.world.kernel.setProc(h.task.slot, P.Uid, 0)
+    f.equal("root lists the files", program.access(`${others}/fd`, May.READ | May.RUN), 0)
+    f.equal("root runs what nobody can run", program.access(own, May.RUN), Errno.ACCES)
+    f.isWhole(h)
+  },
+  "access through the link of a pipe asks for the pipe"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    h.world.kernel.setProc(h.task.slot, P.Uid, SOMEBODY)
+    f.equal("pipe", program.pipe(), 0)
+    const [end, other] = [0, 4].map((at) => program.view.getInt32(OUT + at, true))
+    // The input and the output of the process.
+    f.equal("the ends", [end, other].join(), "0,1")
+    for (const path of [
+      `/proc/self/fd/${end}`,
+      `/proc/self/fd/${other}`,
+      "/dev/stdin",
+      "/dev/stdout",
+    ])
+      for (const [what, mode] of Object.entries({ READ: May.READ, WRITE: May.WRITE }))
+        f.equal(`${what} ${path}`, program.access(path, mode), 0)
+    f.isWhole(h)
+  },
+  "the program of a process may be behind 40 links"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    const file = "/etc/passwd"
+    const name = (links: number): string => `/open/links${links}`
+    for (let links = 1; links <= 40; links++)
+      f.equal("symlink", symlink(h, links === 1 ? file : name(links - 1), name(links)), 0)
+    for (const links of [1, 19, 20, 39, 40]) {
+      h.world.kernel.commands.runs(h.task.slot, { ...LOOK, path: name(links) })
+      f.equal(`behind ${links}`, program.readlink("/proc/self/exe"), file)
+    }
+    f.isWhole(h)
   },
   "a path has an end, however deep the directory is"(f) {
     const look = new Look(f)
@@ -496,6 +559,21 @@ const cases: Readonly<Record<string, Case>> = {
     for (const number of [last.pid, pid])
       f.isTrue(`its number in stat`, look.text(`/proc/${number}/stat`).startsWith(`${number} (`))
     f.isWhole(look.h)
+  },
+  "a file whose last name is gone gets no other one"(f) {
+    for (const isDurable of [false, true]) {
+      const h = new Hand(isDurable)
+      const program = new Program(h)
+      h.world.kernel.beFirst(0)
+      const [path, name] = ["/open/gone", "/open/back"]
+      f.equal("open", program.open(path, Rights.BOTH, 0, Open.CREAT), 0)
+      const fd = program.opened!
+      f.equal("unlink", unlink(h, path), 0)
+      f.equal("link", link(h, `/proc/self/fd/${fd}`, name, FOLLOW), Errno.NOENT)
+      f.equal("the name", program.stat(name), Errno.NOENT)
+      f.equal("close", program.close(fd), 0)
+      f.isWhole(h)
+    }
   },
   "no process has the number 0"(f) {
     const look = new Look(f)
@@ -727,6 +805,94 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the end", look.read(fd), "")
     f.equal("close", look.program.close(fd), 0)
     f.isWhole(look.h)
+  },
+  "a read from a place moves nothing"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    h.world.kernel.commands.rename(h.task.slot, "look")
+    const fd = look.open("/proc/self/comm")
+    const whole = look.text("/proc/self/comm")
+    program.list([BUFFER, 2])
+    f.equal("read from 1", program.readAt(fd, 1), 0)
+    f.equal("what is there", asText(program.bytes.slice(BUFFER, BUFFER + 2)), whole.slice(1, 3))
+    f.equal("a read after that", look.read(fd), whole)
+    f.isWhole(h)
+  },
+  "nobody reads what is open only for writing"(f) {
+    const look = new Look(f)
+    const { program } = look
+    f.equal("open", program.open("/proc/self/comm", Rights.WRITE), 0)
+    program.list([BUFFER, ROOM])
+    f.equal("read", program.read(program.opened!), Errno.BADF)
+    f.isWhole(look.h)
+  },
+  "partly read files keep only so much memory, and each piece is right without it"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    const { words } = h.world.kernel
+    const blocks = words[G.Blocks]!
+    const path = `/proc/${look.child().pid}/cmdline`
+    const [first, rest] = [asText(ARGUMENTS.slice(0, 1)), asText(ARGUMENTS.slice(1))]
+    const files = Array.from({ length: MANY_TEXTS }, () => look.open(path))
+    f.equal(
+      "the first bytes",
+      files.map((fd) => look.read(fd, 1)).join(""),
+      first.repeat(MANY_TEXTS),
+    )
+    h.as(1)
+    const others = look.open(path)
+    f.equal("the first byte of another process", look.read(others, 1), first)
+    f.equal("its second one", look.read(others, 1), rest.slice(0, 1))
+    f.equal("the rest there", look.read(others), rest.slice(1))
+    f.equal("close there", program.close(others), 0)
+    h.as(0)
+    for (const fd of files) {
+      f.equal(`the rest of ${fd}`, look.read(fd), rest)
+      f.equal(`the end of ${fd}`, look.read(fd), "")
+      f.equal(`close ${fd}`, program.close(fd), 0)
+    }
+    f.equal("blocks", words[G.Blocks], blocks)
+    f.isWhole(h)
+  },
+  "a list that takes several steps has each name once"(f) {
+    const look = new Look(f)
+    for (let files = 0; files < MANY_FILES; files++) look.open("/etc/passwd")
+    // The list itself is open too.
+    const names = Array.from({ length: MANY_FILES + 1 }, (_, fd) => `${fd}`)
+    f.equal("the names", look.names("/proc/self/fd").join(), names.join())
+    f.isWhole(look.h)
+  },
+  "a name that is half written is not told"(f) {
+    // Only this build can be stopped in the middle of a look.
+    if (!answering.isStepped) return
+    const look = new Look(f)
+    const { h } = look
+    const { at, tasks, kernel } = h.world
+    const { words, commands, memory } = kernel
+    const { slot } = h.task
+    const fd = look.open("/proc/self/comm")
+    const row = COMMAND_BASE + slot * COMMAND_WORDS
+    const [before, after] = ["before-before-b", "after-after-aft"]
+    commands.rename(slot, after)
+    const name = words.slice(row + C.Name, row + C.PathBytes)
+    const half = name.length / 2
+    const reader = new Hand(false)
+    for (let step = 1; step <= STEPS_OF_LOOK; step++) {
+      commands.rename(slot, before)
+      words[row + C.Seq]! |= 1
+      words.set(name.subarray(0, half), row + C.Name)
+      let steps = 0
+      const goOn = (): void => {
+        if (++steps !== step) return
+        words.set(name.subarray(half), row + C.Name + half)
+        Atomics.add(words, row + C.Seq, 1)
+      }
+      reader.with(newWorker(memory, at, OTHER, tasks, goOn))
+      f.equal("read", readAt(reader, fd, 0, ROOM), 0)
+      f.isTrue(`it takes more than ${step} steps`, steps >= step)
+      f.equal(`written to its end at step ${step}`, asText(bytesOf(reader)), `${after}\n`)
+    }
+    f.isWhole(h)
   },
   "a text that somebody has begun to read outlives its process"(f) {
     const look = new Look(f)

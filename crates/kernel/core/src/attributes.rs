@@ -372,6 +372,8 @@ pub extern "C" fn access(
             let question = given.by(locked.quiet(), me)?;
             match find_node(locked.quiet(), question)? {
                 Node::Stored(inode) => may_use(question.who, inode.row(), wanted),
+                // The link of a pipe or a terminal, which leads to that itself. TypeScript knows who may use those.
+                Node::Computed(file) if follows && proc::is_link(file) => Err(Refusal::NotHere),
                 Node::Computed(file) => Ok(proc::may_use(
                     locked.quiet(),
                     question.who.uid,

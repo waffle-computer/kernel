@@ -3,7 +3,7 @@ use super::names::{above, may_look, node_of, open_as};
 use super::{About, Subject, shapes};
 use crate::calls::{Caller, begin};
 use crate::commands::copy_path;
-use crate::path::walk_all;
+use crate::path::{count_links_anew, walk_all};
 use crate::whole_path::{Called, TextBytes, say_entry, say_path as say_stored};
 use abi::layout::{Device, Errno, FileKind, FileType, ProcEntry};
 use abi::{Numbered, Refusal};
@@ -154,6 +154,8 @@ fn say_exe(
     }
     let looks = me.thread.home().get();
     let start = Node::ROOT;
+    // Neither those on the way to this link count, nor those of an earlier try.
+    count_links_anew(area);
     let found = walk_all(quiet, area, looks, Uid::ROOT, Gid::ROOT, start, bytes, true);
     match found.unpack() {
         Ok(node) => say_file(quiet, text, node, called),
