@@ -17,9 +17,18 @@ const nothing = (): Promise<never> => Promise.reject(new Error("there is no prog
 const stillThere = (threads: number): string =>
   `${threads} threads of the runtime still run. If the process doesn't end by itself, call process.exit()`
 
-/** With these programs from the start. `nextModule` names the module of the next thread that runs programs. */
+/** Each names the module of the next thread of its kind. */
+export interface ThreadModules {
+  /** For one that runs programs. */
+  program(): URL
+  /** For the one that keeps the files that have no room in shared memory. */
+  disk(): URL
+}
+const OWN_MODULES: ThreadModules = { program: () => PROGRAM, disk: () => DISK }
+
+/** With these programs from the start. */
 export const startWithPrograms =
-  (firstPrograms: () => Promise<ImageData>, nextModule = (): URL => PROGRAM): StartMachine =>
+  (firstPrograms: () => Promise<ImageData>, modules = OWN_MODULES): StartMachine =>
   async (options, onError, life, supplies) => {
     mustBePossible(options, life)
     const { ask } = new LockTable()
@@ -29,7 +38,10 @@ export const startWithPrograms =
       if (left > 0) onError(new Error(stillThere(left)))
     }
     const around = {
-      sources: { program: () => threads.start(nextModule()), disk: () => threads.start(DISK) },
+      sources: {
+        program: () => threads.start(modules.program()),
+        disk: () => threads.start(modules.disk()),
+      },
       locks: locksFrom(ask),
       firstPrograms,
       forkTool: FORK_TOOL,
