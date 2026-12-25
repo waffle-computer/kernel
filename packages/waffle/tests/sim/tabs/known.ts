@@ -6,7 +6,7 @@ export const Known = {
   /**
    * A phone's tab is hidden and seen again while its disk Worker still does the last save. The page takes the volume for its own,
    * because the file is still open, and says that it leads. But the Worker closes the file all the same, and another tab gets the
-   * volume. For about a second both say that they lead. Then the first one hears that it has lost the volume, and joins again.
+   * volume. For a second or two both say that they lead. Then the first one hears that it has lost the volume, and joins again.
    * Only one of them ever writes.
    */
   TWO_LEAD: "known.two-tabs-lead-after-a-hurried-return",
@@ -23,7 +23,7 @@ export const Known = {
    */
   KEPT_WHILE_STARTING: "known.a-kept-tab-has-the-volume",
   /**
-   * The site's data is cleared just while a tab opens the volume's file. The tab ends, as it has to, but with the browser's own
+   * The site's data is cleared just while a tab starts and opens the volume's file. The tab ends, as it has to, but with the browser's own
    * error. Nothing tells the person to load the page again.
    */
   CLEARED_WHILE_OPENING: "known.a-clear-ends-a-start-with-the-browsers-error",

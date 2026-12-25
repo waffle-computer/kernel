@@ -248,6 +248,10 @@ export class Browser {
     else if (!page.isStopped && !page.standing) this.world.thaw(page.actor)
   }
 
+  /** Chromium refuses the site's files to everybody until it is started again. */
+  get isBroken(): boolean {
+    return this.origin.opfs.originBroken
+  }
   /** Whether the page would hear of a clear now. */
   hearsClears({ actor }: Page): boolean {
     return this.databases.isConnected(actor.name)

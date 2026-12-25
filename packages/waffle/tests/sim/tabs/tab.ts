@@ -43,6 +43,8 @@ export class Tab {
   isStarting = false
   /** Asked to leave the workspace. */
   hasLeft = false
+  /** That is still under way. */
+  isLeaving = false
   /** Its disk Worker was ended by the browser. */
   hasCrashed = false
   /** Clears of the site's data that its page has lived through. */
@@ -60,7 +62,7 @@ export class Tab {
   stoppedInLine = false
   /** It was left while its runtime was starting. See `Known.KEPT_WHILE_STARTING`. */
   leftStarting = false
-  /** The site's data went while it opened the volume. See `Known.CLEARED_WHILE_OPENING`. */
+  /** The site's data went after the app's start was called, and before it had opened the volume. See `Known.CLEARED_WHILE_OPENING`. */
   clearedOpening = false
   /** When its runtime has opened its files, in ms. */
   openedAt = 0
@@ -77,7 +79,7 @@ export class Tab {
   /** The site's data is gone, and with it the files that its runtime has open. `hasHeard`: its page was told before. */
   isCleared(hasHeard: boolean): void {
     this.clears++
-    this.clearedOpening ||= this.holder !== undefined && !this.words
+    this.clearedOpening ||= this.isStarting && !this.words
     if (!this.words) return
     this.runtimeClears++
     this.clearedUnheard ||= !hasHeard

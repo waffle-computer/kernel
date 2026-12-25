@@ -47,7 +47,7 @@ export interface TabsInput {
 }
 
 const MOST_TABS = 4
-const GLANCES_MS = [30, 300, 300] as const
+const GLANCES_MS = [30, 300, 320] as const
 const STALLS_MS = [300, 1200, 7000] as const
 const NAMES = ["a", "b", "c", "d"] as const
 
@@ -159,7 +159,8 @@ async function glance(
   tabs: TabsInput["tabs"],
 ): Promise<void> {
   site.write(tab)
-  const other = switchFrom(site, tab, detail, tabs)
+  if (tab.isSeen) void site.hide(tab)
+  const other = openTab(site, tabs, detail, false) ?? switchFrom(site, tab, detail, tabs)
   await site.pause(GLANCES_MS[detail % GLANCES_MS.length]!)
   if (other?.isSeen) void site.hide(other)
   if (tab.isOpen) await site.show(tab)

@@ -13,7 +13,7 @@ import { holderIn, type Tab } from "./tab.ts"
 export const LOOK_MS = 20
 /** What one tab does reaches another one within this. It takes several messages, and each of them its time. */
 const LAG_MS = 300
-/** A page that comes back waits so long for whoever has the volume. */
+/** A page that comes back waits so long for whoever has the volume, and once more if nobody has it at that moment. */
 const RETURN_MS = 1000
 /** After so long without a word, a tab that waits calls its leader silent. */
 const SILENCE_MS = 5000
@@ -28,11 +28,12 @@ const SETTLE_MS = 8000
 /** Of the site, as far as the rules need it. */
 export interface Tabs {
   readonly tabs: readonly Tab[]
+  readonly browser: { readonly isBroken: boolean }
   /** The tab whose page has led under this id. */
   tabOf(id: string | undefined): Tab | undefined
 }
 
-const BROWSERS_ERROR = /^volume shared: (NotFound|Unknown)Error/
+const BROWSERS_ERROR = /^volume shared: (NotFound|Unknown|NoModificationAllowed)Error/
 
 type Reasons = readonly (readonly [says: RegExp, isTrue: (tab: Tab) => boolean])[]
 const waitFor = ({ isReady }: Tab): Wait | undefined => (isReady ? undefined : Wait.Leader)
@@ -86,6 +87,7 @@ export class Rules {
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
     if (tab.clearedOpening && BROWSERS_ERROR.test(error.message))
       return this.reach(Known.CLEARED_WHILE_OPENING)
+    if (this.site.browser.isBroken && /Restart the browser/.test(error.message)) return
     const isTold = (tab.clears > 0 && /cleared/.test(error.message)) || tab.hasCrashed
     this.check(Rule.TELLS_WHY, isTold, `a presence ends with "${error.message}"`, tab)
   }
@@ -134,7 +136,7 @@ export class Rules {
     if (!hasNone && !tab.leads) tab.hurriedBack = false
     const lasted = this.count(Rule.LEADS_WITH_VOLUME, tab, hasNone)
     if (tab.hurriedBack && lasted > LAG_MS) this.reach(Known.TWO_LEAD)
-    const limit = tab.hurriedBack ? RETURN_MS + LAG_MS : LAG_MS
+    const limit = tab.hurriedBack ? 2 * RETURN_MS + LAG_MS : LAG_MS
     this.check(
       Rule.LEADS_WITH_VOLUME,
       lasted <= limit,
@@ -169,11 +171,12 @@ export class Rules {
     if (!holder || holder === tab || !holder.isOpen) return false
     return !holder.isRunning || holder.clearedUnheard
   }
-  /** The tab that it follows, if that one has the volume. */
+  /** The tab that it follows, if that one has the volume. One that hasn't heard of a clear thinks so too. */
   private leaderOf(tab: Tab): Tab | undefined {
     if (tab.state.role !== Role.Follower) return undefined
     const leader = this.site.tabOf(tab.state.leaderId)
-    return leader && this.holderFor(tab) === leader ? leader : undefined
+    const isTrue = leader && (this.holderFor(tab) === leader || leader.clearedUnheard)
+    return isTrue ? leader : undefined
   }
   private lookAtFollower(tab: Tab): void {
     const leader = this.leaderOf(tab)

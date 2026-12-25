@@ -38,7 +38,7 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
   [Known.CLEARED_WHILE_OPENING]: {
     engine: Engine.Chromium,
     tabs: [DESKTOP, DESKTOP],
-    steps: [step(Act.PUBLISH, 1, 5), step(Act.CLEAR, 0, REST_MS)],
+    steps: [step(Act.PUBLISH, 1, 30), step(Act.CLEAR, 0, REST_MS)],
   },
   [Known.CLEARED_UNHEARD]: {
     engine: Engine.Chromium,

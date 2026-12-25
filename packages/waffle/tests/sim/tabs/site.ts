@@ -23,7 +23,7 @@ export interface Programs {
 }
 
 /** How long the device takes for one piece of work, and a runtime for its first programs. */
-const WORK_MS = [1, 1, 5, 120, 400] as const
+const WORK_MS = [1, 5, 120, 400, 400] as const
 const INSTALL_MS = [0, 30, 700] as const
 /** So long the browser takes to stop a page that nobody looks at. */
 const STOP_MS = [100, 500, 3000] as const
@@ -204,7 +204,6 @@ export class Site {
   }
   async show(tab: Tab): Promise<void> {
     const { page } = tab
-    const wasStopped = page.isStopped
     this.browser.goOn(page)
     if (tab.isSeen) return
     tab.isSeen = true
@@ -212,7 +211,7 @@ export class Site {
       // Whoever reads this word before the page does sees what the page is about to see.
       tab.hurriedBack = tab.isSavingLast
       page.window.see(false)
-      if (wasStopped && tab.isKept) page.window.restore()
+      if (tab.isKept) page.window.restore()
       tab.isKept = false
     })
   }
@@ -224,7 +223,7 @@ export class Site {
     if (!tab.isSeen) this.stop(tab)
   }
   private stop(tab: Tab): void {
-    if (this.isCalm || !tab.isOpen || tab.page.isStopped) return
+    if (this.isCalm || !tab.isOpen || tab.page.isStopped || tab.isLeaving) return
     tab.stoppedSaving = tab.isSavingLast
     tab.stoppedInLine = tab.isInLine
     if (tab.stoppedSaving) this.world.sometimes(Witness.LEFT_TOO_SOON)
@@ -259,8 +258,11 @@ export class Site {
     tab.isClosed = true
     this.browser.killPage(tab.page)
   }
+  /** One that is ended before it has said a word is missed only after 20 s, so it has to have its first lock. */
   crashDisk(tab: Tab): void {
-    const worker = tab.page.workers.find(({ actor, isEnding }) => actor.alive && !isEnding)
+    const worker = tab.page.workers.find(
+      ({ actor, locks, isEnding }) => !isEnding && locks.entries(actor.name) > 0,
+    )
     if (!worker) return
     tab.hasCrashed = true
     this.browser.killWorker(worker)
@@ -293,10 +295,11 @@ export class Site {
   }
 
   async leave(tab: Tab): Promise<void> {
-    if (tab.hasLeft) return
-    tab.hasLeft = true
+    if (tab.hasLeft || !tab.isRunning) return
+    tab.hasLeft = tab.isLeaving = true
     const leaving = this.runPage(tab, "leave", (program) => program.leave())
     await this.world.within(`${tab.kind.name} leaves`, LEAVE_MS, leaving)
+    tab.isLeaving = false
   }
   /** Goes on with everything that was stopped. */
   calmDown(): void {
