@@ -6,9 +6,7 @@ import {
   jspiPlacement,
   newSeat,
   parkPlacement,
-  type Placement,
   Restart,
-  type Seat,
 } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 
@@ -191,29 +189,6 @@ test("a call that was woken gets its result, and the handler of a signal that ca
   expect(signal.handled).toBe(1)
 })
 
-test("a call that was stopped lets a handler run before it looks again, and ends for it", async () => {
-  const CUT = -27
-  const interrupted = (): number => CUT
-  const results = [Restart.NOINTR, Restart.NOHAND].flatMap((restart) => {
-    const makes = [
-      (placement: Placement<Proc>, seat: Seat<Proc>) =>
-        placement.blocking(seat, once(100, { restart, interrupted })),
-      (placement: Placement<Proc>, seat: Seat<Proc>) =>
-        placement.plain(seat, once(100).call as never, "ii", { restart, interrupted }),
-    ]
-    return makes.map((make) => {
-      const proc: Proc = { name: "a" }
-      const { signal, seat, calls } = oneSignal(proc)
-      signal.isDue = false
-      const placement = jspiPlacement<Proc>({ ...calls, isStopped: () => true }, waiting, 256)
-      const result = run(make(placement, seat))(1, 2)
-      signal.isDue = true
-      proc.wake!()
-      return result
-    })
-  })
-  expect(await Promise.all(results)).toEqual([112, 112, CUT, CUT])
-})
 for (const isSeldom of [false, true])
   test(`others get a turn when a call that ${isSeldom ? "seldom " : ""}waits can't run its handler yet`, async () => {
     const { seat, calls } = oneSignal({ name: "a" })
@@ -377,4 +352,46 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
     expect(await check(0, 0)).toBe(0)
     expect(did).toEqual({ waits: 1, handled: 1 })
   })
+})
+
+describe.each(["placement", "parked"] as const)("a call that stops its program, %s", (kind) => {
+  test.each(["waits", "seldom waits"])(
+    "ends for a handler when the program goes on, and isn't made again first, when it %s",
+    async (how) => {
+      const did = { calls: 0, handled: 0 }
+      let [isStopped, isDue] = [false, false]
+      const calls = {
+        ...quiet,
+        isStopped: () => isStopped,
+        deliverable: () => isDue && !isStopped,
+      } as Calls<Proc>
+      const seat = newSeat<Proc>({ name: "a" })
+      seat.dispatch = () => {
+        isDue = false
+        did.handled++
+        return RAN
+      }
+      /** SIGCONT, for which there is a handler. */
+      const goOn = (): void => {
+        isStopped = false
+        isDue = true
+      }
+      /** As a read of the terminal does in the background. There would be something to read once it goes on. */
+      const call = (): number => {
+        isStopped = did.calls === 0
+        return did.calls++ === 0 ? BLOCK : 5
+      }
+      const placement = {
+        placement: jspiPlacement<Proc>(calls, async () => goOn()),
+        parked: parkPlacement<Proc>(calls, goOn),
+      }[kind]
+      const waits = { restart: Restart.SYS, interrupted: () => CUT }
+      const result =
+        how === "waits"
+          ? begins[kind](placement.blocking(seat, { arity: 2, call, ...waits }))(0, 0)
+          : run(placement.plain(seat, call as never, "ii", waits))(0, 0)
+      expect(await result).toBe(CUT)
+      expect(did).toEqual({ calls: 1, handled: 1 })
+    },
+  )
 })

@@ -209,15 +209,15 @@ export class CombinedCalls implements Calls<Task>, Beside {
   deliverable(p: Task): boolean {
     return !host.calling && this.kernel.deliverable(p.slot)
   }
+  isStopped(p: Task): boolean {
+    return this.kernel.isStopped(p.slot)
+  }
   /** Moving many bytes costs as much of a program's turn as many calls. */
   moves(bytes: number): void {
     this.credit -= 1 + bytes / BYTES_PER_CALL
   }
-  isStopped(p: Task): boolean {
-    return this.kernel.proc(p.home, P.Stopped) !== 0
-  }
   spent(p: Task): boolean {
-    if (host.calling || (this.credit > 0 && !this.isStopped(p))) return false
+    if (host.calling || (this.credit > 0 && !this.kernel.proc(p.home, P.Stopped))) return false
     // A call that is over asks once more before it waits, so the answer has to stay the same until then.
     if (this.lifecycle.tick(p) === BLOCK) return true
     this.credit = this.lifecycle.meteredCalls || Infinity
@@ -1120,7 +1120,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
       case SignalMode.CRITICAL_EXIT_DISPATCH:
         return this.endCritical(p)
       case SignalMode.DEFAULT:
-        return fromTables(kernel.claimSignal(p.slot))
+        return fromTables(this.take(p))
     }
     return -EINVAL
   }
@@ -1182,9 +1182,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
   isAskedToEnd(p: Task): boolean {
     return this.kernel.isDue(p.slot, ENDING)
   }
-  claim(p: Task, out: SignalInfo): number {
+  private take(p: Task): number {
     const signal = this.kernel.claimSignal(p.slot)
     this.handles(p, signal)
+    return signal
+  }
+  claim(p: Task, out: SignalInfo): number {
+    const signal = this.take(p)
     this.describeSignal(p, signal, out)
     return fromTables(signal)
   }
