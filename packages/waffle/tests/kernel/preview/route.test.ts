@@ -6,6 +6,7 @@ import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts
 import { addedTo } from "../../../kernel/core-install.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
+import type { PreviewConnection } from "../../../preview/connection.ts"
 import type { PreviewServer } from "../../../preview/preview.ts"
 import { Domain, Errno, NetErrno, newAddress, P, Shut, SocketType } from "../core.ts"
 import { bytesOf, Place, type Server, textOf, until } from "./place.ts"
@@ -474,19 +475,12 @@ test("a connection waits for room among those that nobody has accepted", async (
 
 test("the types refuse a wrapper that loses the receipt or the signal", async () => {
   const { route } = await begun()
-  const wrong: PreviewServer["connect"][] = [
-    (_, sink, options) => {
-      const line = route.connect(sink, options)!
-      return {
-        // @ts-expect-error The host would hear at once that there is room.
-        write: (bytes) => void line.write(bytes),
-        close: () => line.close(),
-      }
-    },
-    // @ts-expect-error A closed relay would leave its connections behind.
-    (_, sink) => route.connect(sink),
-  ]
-  expect(wrong.length).toBe(2)
+  const line = route.connect(new Heard(), {})!
+  // @ts-expect-error The host would hear at once that there is room.
+  const write: PreviewConnection["write"] = (bytes) => void line.write(bytes)
+  // @ts-expect-error A closed relay would leave its connections behind.
+  const connect: PreviewServer["connect"] = (_, sink) => route.connect(sink)
+  expect([write, connect].length).toBe(2)
 })
 
 test("a write gives a receipt once its bytes have found room", async () => {
