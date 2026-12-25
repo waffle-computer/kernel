@@ -148,10 +148,17 @@ export class Mounts {
     const { type } = order
     if (order.isMade) await tree.makeDirs(fromStore(order.place))
     const { place, volume } = await this.mountAt(order.place, this.optionsOf(order))
-    if (type === MountKind.Devices)
-      for (const [name, work] of devices(files)) await steps.step(name, work)
     const root = files.w[mountRow(volume) + MountField.ROOT]!
-    return this.enter({ type, volume, root, place })
+    const mounted = { type, volume, root, place }
+    if (type !== MountKind.Devices) return this.enter(mounted)
+    try {
+      for (const [name, work] of devices(files)) await steps.step(name, work)
+    } catch (error) {
+      // Nobody wants a part of them. When it can't be taken back either, it is in the list, so that the caller can do that later.
+      await this.remove(this.enter(mounted), false).catch(() => {})
+      throw error
+    }
+    return this.enter(mounted)
   }
   private optionsOf(order: MountOrder): MountOptions {
     if (order.type !== MountKind.Memory)
