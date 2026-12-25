@@ -24,7 +24,11 @@ const storage = {
 }
 const locks: Locks = {
   // All are free. So this is no Worker of the page that has asked for it, and that is where it stops.
-  async request(name, _, use) {
+  async request<T>(
+    name: string,
+    _: LockOptions,
+    use: (lock: Lock | null) => T,
+  ): Promise<Awaited<T>> {
     note(Noted.LOCK)
     return await use({ name, mode: "shared" })
   },
