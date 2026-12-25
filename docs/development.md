@@ -139,6 +139,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   of the other one's calls: a reader and a writer, or a writer and whoever takes the pipe's block. In one
   more list the pipe gets a block while a writer waits for room. In some runs all readers leave and writers
   have to hear of that, or a process ends in the middle of a call and the page takes back what it had begun.
+  In others the page is one of the readers. With the core in Rust it copies long pieces from the ring by
+  itself, without the lock, and then asks whether they were still there.
 - `epoll` has a program that adds, changes or drops one watch of an epoll, or reads the bytes that all
   watches wait for, and ends in the middle. Its parent has to hear of what there was before, or of what
   there is after that. `epoll/orders.ts` ends the program before each access of every change.
