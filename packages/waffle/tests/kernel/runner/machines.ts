@@ -14,7 +14,7 @@ import type { TestRun } from "./test-run.ts"
 import { todayInBun } from "./today.ts"
 
 /** The global of the page of each kernel. */
-const READY = "waffleTests"
+export const READY = "waffleTests"
 
 /** Only what the part uses is loaded. */
 export async function machineFor(run: TestRun): Promise<Machine> {

@@ -22,9 +22,12 @@ export function takePart<Given extends readonly unknown[]>(
   throw new TypeError(refusal)
 }
 
-/** The browser's `error` event gets it, from a task of its own, so that nothing here stops half way. */
+/** The browser's `error` event gets it. Node has no such thing, so there it is only printed. */
+export const report = (error: unknown): void =>
+  "reportError" in globalThis ? reportError(error) : console.error(error)
+/** From a task of its own, so that nothing here stops half way. */
 export function reportLater(error: unknown): void {
-  void nextTurn().then(() => reportError(error))
+  void nextTurn().then(() => report(error))
 }
 /** Calls a listener. Whatever it throws, or its promise is rejected with, changes nothing here. */
 export function tell<Given extends readonly unknown[]>(

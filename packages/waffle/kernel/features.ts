@@ -7,7 +7,6 @@ import { modules } from "./core.ts"
 import { devices } from "./devices/install.ts"
 import type { Feature } from "./feature.ts"
 import { graphics } from "./graphics/install.ts"
-import { preview } from "./preview/install.ts"
 import { queuedSignals } from "./queued-signals/install.ts"
 import { semaphores } from "./semaphores/install.ts"
 import { sharedMemory } from "./shared-memory/install.ts"
@@ -20,7 +19,6 @@ const FEATURES: readonly Feature[] = [
   queuedSignals,
   timers,
   apps,
-  preview,
   devices,
   graphics,
   sound,
