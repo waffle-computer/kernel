@@ -1,5 +1,6 @@
 /** Workers that take turns with a few numbers, and what the page does to them. */
 import type { Checked } from "../changes.ts"
+import type { Tidies } from "../tidy.ts"
 
 export const End = {
   /** The page marks it first and then ends it, as it does with a Worker that may be alive and well. */
@@ -46,7 +47,7 @@ export interface DiskPlan {
   /** It ends by itself after so many of its steps. */
   readonly afterSteps?: number | undefined
 }
-export interface LivesPlan extends Checked {
+export interface LivesPlan extends Checked, Tidies {
   /** For each number the Workers that have it, one after the other. */
   readonly lives: readonly (readonly Life[])[]
   readonly disk?: DiskPlan | undefined

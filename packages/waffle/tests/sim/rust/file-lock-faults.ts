@@ -80,7 +80,8 @@ export const fileLockFaults = [
     "        lock::wake_everybody(&mut outside, me.worker);\n",
     "",
   ),
-  // Whoever ends between the two leaves only one of them. Without a note, as in TypeScript, Rust can't change a word at all.
+  // Whoever ends between the two leaves only one of them. In TypeScript `row-used-again-without-a-note` and
+  // `lock-counted-without-a-note` do that. The types of the core in Rust let nobody change such a word without a note.
   fault(
     "given-up-and-counted-in-two-changes",
     LEFT,

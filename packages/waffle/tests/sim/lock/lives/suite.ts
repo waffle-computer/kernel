@@ -88,6 +88,7 @@ function planOf(dice: Dice): LivesPlan {
     ...(dice.chance(0.5) && { disk: diskOf(dice) }),
     ...(dice.chance(0.3) && { stopMs: dice.pick([0, 1, 1, 2, 5, 12]) }),
     ...(dice.chance(0.2) && { throwsMs: dice.pick([0, 1, 1, 2, 5]) }),
+    ...(dice.chance(0.5) && { asks: true }),
   }
 }
 
@@ -105,6 +106,7 @@ function* smaller(plan: LivesPlan): Generator<LivesPlan> {
   const { lives, disk, stopMs } = plan
   if (stopMs !== undefined) yield { ...plan, stopMs: undefined }
   if (plan.throwsMs !== undefined) yield { ...plan, throwsMs: undefined }
+  if (plan.asks) yield { ...plan, asks: undefined }
   if (disk) yield { ...plan, disk: undefined }
   if (disk?.afterSteps !== undefined) yield { ...plan, disk: { ...disk, afterSteps: undefined } }
   if (lives.length > 1)

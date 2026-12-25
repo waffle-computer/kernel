@@ -167,7 +167,7 @@ function tidied({ kernel, files }: Tables, context: Context<LivesPlan>): boolean
 /** A change that is cut off somewhere. */
 function cutChange(tables: Tables, cut: Cut, context: Context<LivesPlan>): void {
   const { kernel } = tables
-  const { cutOff, wasCutOff, wasEnded } = context
+  const { plan, cutOff, wasCutOff, wasEnded } = context
   cutOff(cut.steps)
   try {
     changeAlone(tables, context)
@@ -178,6 +178,7 @@ function cutChange(tables: Tables, cut: Cut, context: Context<LivesPlan>): void 
     if (tidied(tables, context)) return
     // It may have heard there that it has to stop, before it was cut off again. That would hit the change instead.
     cutOff(Infinity)
+    if (plan.asks) kernel.heed()
     // This change finds the lock still taken by this very Worker, and repairs what it has left.
     changeAlone(tables, context)
   } finally {
@@ -223,7 +224,7 @@ async function changeAll(
     const isTold = error instanceof Condemned
     if (!isTold && !wasEnded(error)) throw error
     if (isTold) note(N.STOPPED)
-    // The host does so after every error, also after the one that tells this Worker to stop.
+    // This comes after every error, also after the one that tells this Worker to stop.
     tables.kernel.chaos = undefined
     tidied(tables, context)
   }
