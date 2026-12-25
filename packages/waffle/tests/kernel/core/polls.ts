@@ -9,6 +9,7 @@ import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Disposition, Errno, P, Signal, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
@@ -17,6 +18,7 @@ import { type Case, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
 import { type Asked, atMoment, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
+import { Rights } from "./programs.ts"
 import { Timing } from "./timers.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
@@ -419,6 +421,37 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file that the thread keeps", h.world.kernel.proc(h.task.slot, P.Uses), 0)
     f.isWhole(h)
     isInRust(f, h)
+  },
+  "a poll that TypeScript has to go on with has only the time that is left"(f) {
+    const h = new Hand(false)
+    const { calls, kernel } = h.world
+    const [program, other] = [new Program(h), new Program(h)]
+    makeFifo(h.world)
+    program.pipe()
+    f.equal("open", program.open(FIFO, Rights.BOTH), 0)
+    const fifo = program.opened!
+    const by = (other.by = secondThread(h))
+    const due: number[] = []
+    onWaits(
+      program,
+      () => {
+        due.push(h.task.deadline)
+        const begin = performance.now()
+        while (performance.now() - begin < SHORT_MS);
+        f.equal("dup2", calls.dup(by, fifo, 0, true, false), 0)
+        writes(f, other, 1)
+      },
+      () => {
+        due.push(h.task.deadline)
+        throw new Asleep("it waits for the FIFO")
+      },
+    )
+    f.equal("poll", program.poll(toRead(0), inTime(Clock.MONOTONIC, LONG_MS)), undefined)
+    f.equal("waits", due.length, 2)
+    f.equal("when the second one ends", due[1], due[0])
+    if (kernel.core instanceof CheckedCore)
+      f.equal("polls in TypeScript", kernel.core.tally.calls.poll_oneoff!.missed, 1)
+    f.isWhole(h)
   },
   "a ppoll with a mask lets a signal in"(f) {
     const h = new Hand(false)

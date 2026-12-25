@@ -36,6 +36,8 @@ unsafe extern "C" {
     safe fn tell_broken_pipe() -> i32;
     /// The call with `fd` that is made next has moved so many bytes already. It goes on in the open file that this call kept.
     pub safe fn progress(bytes: u32, fd: i32);
+    /// The `poll` that is made next has waited already. The times that it is told count from this moment, on the clock of `now`.
+    pub safe fn counts_from(since: f64);
     /// The call with paths that is made next has waited already. It goes on from the directories that this one has kept for the
     /// descriptors `from` and `to`, or `start::AT_CWD`.
     pub safe fn go_on_from(from: i32, to: i32);
