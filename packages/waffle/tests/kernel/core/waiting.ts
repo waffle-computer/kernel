@@ -43,7 +43,7 @@ import {
   NONE,
   P,
   Signal as KernelSignal,
-  Task,
+  type Task,
   THREAD_OVER,
   W,
   WaitResult,
