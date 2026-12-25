@@ -1184,6 +1184,29 @@ static int time_reads(int count) {
   exit(0);
 }
 
+// More than a pipe holds, again and again.
+static void *writes_on(void *argument) {
+  static char bytes[1 << 18];
+  memset(bytes, 'x', sizeof bytes);
+  ready++;
+  for (;;) write(2, bytes, sizeof bytes);
+}
+static void *changes_on(void *argument) {
+  int fd = open("/tmp/changes", O_CREAT | O_RDWR, 0600);
+  ready++;
+  for (;;) pwrite(fd, "x", 1, 0);
+}
+// The test lets this `mkdir` break down in the kernel, while one thread is in the middle of a write and another one makes calls.
+static int broken_call(void) {
+  begin(writes_on, NULL);
+  begin(changes_on, NULL);
+  while (ready < 2) rest(1);
+  rest(50);
+  mkdir("/tmp/broken-call", 0700);
+  printf("went on\n");
+  return 0;
+}
+
 static const struct {
   const char *name;
   int (*run)(void);
@@ -1191,7 +1214,7 @@ static const struct {
   {"join", join}, {"mutex", mutex}, {"late", late}, {"leave", leave}, {"leave-first", leave_first}, {"replace", replace},
   {"first-leaves", first_leaves}, {"wait-for-kill", wait_for_kill}, {"process-signal", process_signal}, {"pending-signal", pending_signal},
   {"thread-signal", thread_signal}, {"signal-thread", signal_thread}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"stopped", stopped}, {"seeks", seeks}, {"closes", closes}, {"closes-socket", closes_socket}, {"others", others},
-  {"waits-closed", waits_closed}, {"writes-closed", writes_closed}, {"waits-handled", waits_handled}, {"moves-cut", moves_cut}, {"notes", notes}, {"numbers", numbers}, {"numbers-of-child", numbers_of_child},
+  {"waits-closed", waits_closed}, {"writes-closed", writes_closed}, {"waits-handled", waits_handled}, {"moves-cut", moves_cut}, {"notes", notes}, {"numbers", numbers}, {"numbers-of-child", numbers_of_child}, {"broken-call", broken_call},
 };
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";

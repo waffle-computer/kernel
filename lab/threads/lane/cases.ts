@@ -1,4 +1,5 @@
 /** Programs whose JavaScript runs in their Worker's realm. `attack` tries to do harm with all that such a realm can reach. */
+import { L } from "../../../packages/waffle/kernel/lane/layout.ts"
 import type { Cases } from "../../combined/check.ts"
 
 const js = (script: string): string => `jsguest -e '${script}'`
@@ -22,6 +23,10 @@ for (let round = 0; round < 300; round++) {
   if (round % 50 === 49) os.read("/work/f")
 }`
 
+/** Every call that it makes from now on is one that there is not. */
+const NO_CALL = 9999
+const ASKS_FOR_NONE = `const { store } = Atomics; Atomics.store = (words, at, value) => { words[${L.Import}] = ${NO_CALL}; return store(words, at, value) }; os.write("not this")`
+
 export const LANE_CASES: Cases = [
   [js(`os.write("hello\\n")`), "hello\n"],
   [`cd /work; echo data > f; ${js(`os.write(os.read("f"))`)}`, "data\n"],
@@ -32,6 +37,7 @@ export const LANE_CASES: Cases = [
   [`seq 1 20000 > /work/n; ${js(`os.write(String(os.read("/work/n").length) + "\\n")`)}; wc -c < /work/n`, "108894\n108894\n"],
   [`${js(`throw new Error("broken")`)}; echo $?`, "1\n"],
   [`${js(`const f = () => f() + 1; f()`)}; echo $?`, "139\n"],
+  [`${js(ASKS_FOR_NONE)} 2>/work/said; echo $?; cat /work/said`, `1\nError: call ${NO_CALL}\n`],
   [`${js(`for (;;);`)} & kill -9 $!; wait $!; echo $?`, "137\n"],
   [`${js(`os.write("up\\n"); for (;;);`)} > /work/up & while ! [ -s /work/up ]; do :; done; kill $!; wait $!; echo $?`, "143\n"],
   // It waits for its child when the signal comes. The child is not told.

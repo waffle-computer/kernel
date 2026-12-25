@@ -7,7 +7,7 @@ import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { arm, disarm } from "./core/checked.ts"
 import type { Mishap } from "./core/mishap.ts"
-import { brokenCall } from "./broken-call.ts"
+import { breakMaking, brokenCall } from "./broken-call.ts"
 import { type Ahead, firstLine } from "./first-line.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
@@ -15,15 +15,19 @@ import { timeline } from "./timeline.ts"
 
 export * from "../../packages/waffle/kernel/worker/worker.ts"
 
-/** What a test adds to the options of the programs' host: this Worker fails with that text while it starts. */
-interface Failing {
+/** What a test adds to the options of the programs' host. */
+interface Mishaps {
+  /** This Worker fails with that text while it starts. */
   readonly failing?: string
+  /** See `breakMaking`. */
+  readonly breaksMaking?: string
 }
 const receive = globalThis.onmessage as (event: MessageEvent<ToWorker>) => Promise<void>
 globalThis.onmessage = (event: MessageEvent<ToWorker>) => {
-  const { failing } = "setup" in event.data ? (event.data.setup.options as Failing) : {}
+  const { failing, breaksMaking } = "setup" in event.data ? (event.data.setup.options as Mishaps) : {}
   if (failing) throw new Error(failing)
-  return receive(event)
+  const received = receive(event)
+  return breaksMaking ? received.then(() => breakMaking(running().host, breaksMaking)) : received
 }
 
 /** The script that is running, for a hang report. */
