@@ -577,7 +577,7 @@ const cases: Readonly<Record<string, Case>> = {
     page.pipe()
     page.close(0)
     f.equal("the write", page.write(1, 100), -Errno.PIPE)
-    f.equal("signals", h.world.kernel.proc(page.slot, P.Pending), 0)
+    f.equal("signals", h.world.kernel.waitingSignals(page.slot), 0)
     f.isWhole(h)
   },
   "a write into a pipe that gets full says how much went in"(f) {

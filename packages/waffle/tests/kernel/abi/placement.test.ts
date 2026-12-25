@@ -270,7 +270,8 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
   )
   test("ends the wait in which it comes", async () => {
     const { did, seat, placements } = untaken(undefined, 1)
-    const spec = once(0, { restart: Restart.SYS, interrupted: () => CUT })
+    // It was woken for nothing else, so it would wait again.
+    const spec = twice({ restart: Restart.SYS, interrupted: () => CUT })
     expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(CUT)
     expect(did.waits).toBe(1)
   })
