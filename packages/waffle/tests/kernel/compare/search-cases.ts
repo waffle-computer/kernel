@@ -1,5 +1,5 @@
 /** How a start finds the file of a program, and how its Worker reads that. JavaScript makes these calls, and no program does. */
-import { P, type ProgramFacts, ProgramFiles, Unfinished } from "../core.ts"
+import { OpenFlag, P, type ProgramFacts, ProgramFiles, ROOT_INO, Unfinished } from "../core.ts"
 import { type Cases, open, OWNER, STRANGER } from "./case.ts"
 import type { Program } from "./program.ts"
 
@@ -19,7 +19,7 @@ const makes = (mode: number, path = PATH, uid = 0) => {
       Uint8Array.from({ length: SIZE }, (_, i) => i % 251),
       mode,
     )
-    if (uid !== 0) files.chown(1, path, uid, uid)
+    if (uid !== 0) files.chown(ROOT_INO, path, uid, uid)
   }
 }
 const told = (facts: ProgramFacts | number): string =>
@@ -27,6 +27,12 @@ const told = (facts: ProgramFacts | number): string =>
 const finds = (path: string) => (p: Program) => told(filesOf(p).find(p.task, path, by(p)))
 const opens = (path: string) => (p: Program) => told(filesOf(p).open(p.task, path, by(p)))
 
+/** Gives the file that `makes` has made another date. */
+function dates({ world: { files } }: Program): void {
+  const opened = files.open(ROOT_INO, PATH, OpenFlag.WRITE, 0)
+  files.utimes(opened, 1000n, 1000n)
+  files.close(opened)
+}
 /** What `prepare` has opened. Both sides give it the same number. */
 let handle = 0
 function hasOpen(p: Program): void {
@@ -60,6 +66,14 @@ export const SEARCH_CASES: Cases = {
   "find a program by the longest path": { prepare: makes(0o755), call: finds(pathOf(LONGEST)) },
   "find a program by a path that is too long": { call: finds(pathOf(LONGEST + 1)) },
   "find a program without a path": { call: finds("") },
+  // `cp -p` and `tar` set the date, and nobody can set when the contents changed.
+  "find a program with an old date": {
+    prepare: (p) => {
+      makes(0o755)(p)
+      dates(p)
+    },
+    call: finds(PATH),
+  },
   "find a program that isn't there": { call: finds("/open/nowhere") },
   "find a program by a link to itself": { call: finds("/loop1") },
   "find a program in a file": { call: finds("/open/a/program") },
@@ -110,7 +124,7 @@ export const SEARCH_CASES: Cases = {
   "look at an open program without a name": {
     prepare: (p) => {
       hasOpen(p)
-      p.world.files.unlink(1, PATH)
+      p.world.files.unlink(ROOT_INO, PATH)
     },
     call: now,
   },
@@ -144,7 +158,7 @@ export const SEARCH_CASES: Cases = {
   "close an open program without a name": {
     prepare: (p) => {
       hasOpen(p)
-      p.world.files.unlink(1, PATH)
+      p.world.files.unlink(ROOT_INO, PATH)
     },
     call: (p) => filesOf(p).close(p.task.slot, handle),
     notInRust: true,
