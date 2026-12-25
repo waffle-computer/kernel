@@ -102,7 +102,8 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Settled when a system with a process number 1 is over. */
   async over() {
-    return whenOver(system!.kernel)
+    // The page that asks never stops its system in another way.
+    return whenOver(system!.kernel, { signal: new AbortController().signal })
   },
   /** End the disk Worker in the middle of whatever it does. */
   async killDisk() {
