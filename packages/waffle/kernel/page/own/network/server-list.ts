@@ -95,7 +95,7 @@ export class ServerList {
     const route = routeTo(this.outside, { port, number: generation, family: found.family })
     return Object.freeze({
       request: (...given) => !this.isOver && route.request(...given),
-      connect: (sink) => (this.isOver ? null : route.connect(sink)),
+      connect: (...given) => (this.isOver ? null : route.connect(...given)),
     } satisfies RuntimeNetworkListenerRoute)
   }
 
