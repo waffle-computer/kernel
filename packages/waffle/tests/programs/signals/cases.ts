@@ -158,7 +158,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
   {
     name: "a handler keeps out of the locals of a function that it interrupts",
     script: "keeps-locals",
-    out: lines("every function kept its locals"),
+    out: lines("locals: kept", "locals aligned to 128: kept"),
   },
   {
     name: "a handler that jumps out leaves the stack as deep as it was",
