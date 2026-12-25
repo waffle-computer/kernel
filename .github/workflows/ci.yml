@@ -1673,7 +1673,7 @@ jobs:
           (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 30)
           bun packages/waffle/tests/kernel/core/listed.ts
       # The Core job has the same suites with the core in TypeScript.
-      - name: Simulate the kernel's lock with the core in Rust
+      - name: Simulate the kernel's lock, pipes and file locks with the core in Rust
         if: matrix.half == 'programs'
         run: bun run test:sim:rust
       - name: Get the programs that the kernel's tests start
