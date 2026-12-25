@@ -59,7 +59,7 @@ const cases: readonly ScriptCase[] = [
     name: "a folder that is gone has no names, not even the dots",
     script: "listing gone",
     out: lines("0 names in a folder that is gone"),
-    fails: { new: "the dots stay in a folder that is gone" },
+    fails: { typescript: "the dots stay in a folder that is gone" },
   },
   {
     name: "the names in /dev and /dev/pts lead to what the folder says",
@@ -205,7 +205,7 @@ const cases: readonly ScriptCase[] = [
     name: "a named pipe that nobody may write is no file either",
     script: "fifos resizing-locked",
     out: lines('truncate("locked", 0): EINVAL'),
-    fails: { new: "the mode is asked before the kind" },
+    fails: { typescript: "the mode is asked before the kind" },
   },
   {
     name: "every file system has a number of its own",
@@ -237,7 +237,7 @@ const cases: readonly ScriptCase[] = [
     name: "both ends of a pipe are the same file",
     script: "devices pipe-ends",
     out: lines("both ends are one file: 1", "another pipe is too: 0"),
-    fails: { new: "each end of a pipe has a number of its own" },
+    fails: { typescript: "each end of a pipe has a number of its own" },
   },
   {
     name: "a file, a named pipe and a device say how much room their disk has",
