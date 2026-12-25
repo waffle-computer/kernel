@@ -209,7 +209,7 @@ function isOverAfter(steps: number, { kernel, at, tasks }: World, call: Call): b
   }
 }
 /** Another Worker clears up after one that has ended. How long the file is then. */
-function sizeAfterwards(judge: World, openBefore: number): number {
+function sizeAfterwards(judge: World, openBefore: number, nextFd: number): number {
   const { files, kernel, seat } = judge
   if (files.lock.takeOver(WORKER + 1)) {
     files.mend()
@@ -220,24 +220,25 @@ function sizeAfterwards(judge: World, openBefore: number): number {
   const stat = newStat()
   files.actFor(0, 0)
   expect(files.stat(ROOT_INO, LOG, true, stat)).toBe(0)
-  // The thread keeps the file until the last step, and there is a descriptor only after that. Both go with the process.
+  // What the call has opened by then has a descriptor, or its thread keeps it. Both go with the process.
   const isKept = kernel.proc(seat.proc.slot, P.Uses) !== 0
-  const more = files.handles().length - openBefore
-  expect(more === 0 || (more === 1 && (isKept || stat.size === 0))).toBe(true)
+  const hasDescriptor = kernel.file(seat.proc.slot, nextFd) >= 0
+  expect(files.handles().length - openBefore).toBe(isKept || hasDescriptor ? 1 : 0)
   return stat.size
 }
 /** The Worker ends once at every step. All lengths that the file has afterwards. */
 function sizesAtEveryStep(call: Call): Set<number> {
   const { world, other } = newScene()
-  const { files } = world
+  const { files, kernel, seat } = world
   prepare(files).forEach(({ handle }) => files.close(handle))
   const openBefore = files.handles().length
+  const nextFd = kernel.proc(seat.proc.slot, P.FdHigh)
   const before = copyOf(tablesOf(world))
   const sizes = new Set<number>()
   for (let steps = 0; ; steps++) {
     restore(tablesOf(world), before)
     if (isOverAfter(steps, world, call)) return sizes
-    sizes.add(sizeAfterwards(other, openBefore))
+    sizes.add(sizeAfterwards(other, openBefore, nextFd))
   }
 }
 testSteps(
