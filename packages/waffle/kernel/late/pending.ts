@@ -60,7 +60,8 @@ interface Given {
 /** It fails when nobody wants the file any more, also when the supplier does not listen. */
 const aborted = (signal: AbortSignal): Promise<never> =>
   new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)))
-const FILL_TRIES = 20
+/** For longer than the longest pause before the page starts another Worker. */
+const FILL_TRIES = 240
 const NEXT_TRY_MS = 50
 const NO_HANDLE = 0
 
@@ -135,7 +136,7 @@ export class Pending {
       if (download) download.hadName = await this.hasName(handle)
       const found = bytes ?? (await this.wait(source, signal, handle, download))
       if (!found) return await this.whetherFilled(handle)
-      const errno = await this.fillAgain(ino, source, found)
+      const errno = await this.fillAgain(ino, source, found, signal)
       if (errno === 0) this.tellFilled(ino)
       return errno
     } finally {
@@ -175,12 +176,17 @@ export class Pending {
       if (download.ino === ino) download.filled.resolve(undefined)
   }
   /** The Worker that fills the file may end half way. The file is still pending then, so another one can begin anew. */
-  private async fillAgain(ino: number, source: Int32Array, bytes: Uint8Array): Promise<number> {
+  private async fillAgain(
+    ino: number,
+    source: Int32Array,
+    bytes: Uint8Array,
+    signal: AbortSignal,
+  ): Promise<number> {
     for (let tries = 1; ; tries++) {
       try {
         return await this.fill(ino, source, bytes)
       } catch (error) {
-        if (tries === FILL_TRIES) throw error
+        if (tries === FILL_TRIES || signal.aborted || this.isStopped) throw error
         await new Promise((resolve) => setTimeout(resolve, NEXT_TRY_MS))
       }
     }

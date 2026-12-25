@@ -37,7 +37,7 @@ const What = {
 } as const
 type What = (typeof What)[keyof typeof What]
 
-export interface Reader extends Pick<Made, "pending"> {
+export interface Reader extends Pick<Made, "pending" | "worker"> {
   /** How many files the page has open for itself. Those of programs that never came to their end stay in the tables. */
   readonly open: () => number
   readonly runtime: Runtime
@@ -81,7 +81,7 @@ export async function start(): Promise<Reader> {
     }
     own.resolve(files)
   })
-  const { runtime, pending } = all
+  const { runtime, pending, worker } = all
   // As the system does now and then.
   const looking = setInterval(() => pending.look(), 5)
   const lookNoMore = (): void => clearInterval(looking)
@@ -99,6 +99,7 @@ export async function start(): Promise<Reader> {
     runtime,
     filesystem,
     pending,
+    worker,
     open,
     lookNoMore,
     files: await own.promise,

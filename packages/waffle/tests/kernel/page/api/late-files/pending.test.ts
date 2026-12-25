@@ -1,5 +1,6 @@
 /** Files whose contents come when a program opens them, as a product brings them. */
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { Pending } from "../../../../../kernel/late/pending.ts"
 import { serve } from "../../../../../kernel/page/own/late/serving.ts"
 import type { PendingFile } from "../../../../../kernel/page/types/pending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
@@ -225,6 +226,24 @@ test("there is one handler, and whoever waits for it hears that it is gone", asy
   serving.dispose()
   expect(() => filesystem.servePending(forever)).toThrow()
   next.dispose()
+})
+
+test("contents that the page has wait for no Worker once the runtime has ended", async () => {
+  const { pageFiles, worker } = await withTool()
+  const stat = newStat()
+  pageFiles.actFor(0, 0)
+  pageFiles.stat(ROOT_INO, "/tool", false, stat)
+  const gone = new Error("there is no Worker now")
+  const fills = mock(() => Promise.reject(gone))
+  const pending = new Pending(worker, pageFiles, {}, fills)
+  const bytes = new TextEncoder().encode(TEXT)
+  const filling = pending.bringContents(stat.row, stat.source, new AbortController().signal, {
+    bytes,
+  })
+  await soon(() => fills.mock.calls.length > 1)
+  pending.stop()
+  await expect(filling).rejects.toBe(gone)
+  expect(fills.mock.calls.length).toBeLessThan(5)
 })
 
 test("a runtime ends while a handler never answers", async () => {
