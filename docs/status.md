@@ -23,14 +23,14 @@ runtime no longer has.
 ## This checkout is between two kernels
 
 The process and file code of release 0.0.212 has been removed, and `createRuntime()` starts the
-kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. The other
+kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. Most other
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
 `mounts.bind is not built yet`.
 
 | Works now                                                                                                                                    | Not built yet                                                                            |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()`                                                     | Folders of the computer as mounts in Node and Bun                                        |
-| Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                            |
+| Options for the start, the volume, the Workers and the runtime's files, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`  | `workers.display`, `workers.media` and `workers.audioWorklet`                            |
 | `run()` and commands with input, output and error streams                                                                                    |                                                                                          |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                          |
 | `boot()` with its console, further terminals, `result` and `forceStop()`                                                                     | The option `graphics` of `boot()`                                                        |
@@ -69,26 +69,17 @@ Two things differ from the release:
 
 ### Files the app has to serve
 
-On a page, `createRuntime()` loads these from the root of the site. The option `workers` names another place for a
-Worker: `program`, `disk`, `lanes` or `runner`. No package entry has the Workers yet, and the
-Vite plugin doesn't build them. In a clone of this repository, bundle each source for the browser.
+None, if Vite builds the app with `waffle()`: it makes the runtime's Workers and `wafflify.wasm` itself.
+Without a bundler that does this, name their folder with `createRuntime({ files: "./runtime/" })`.
+[Bundlers](guides/bundlers.md#without-vite) says what belongs in it. Up to now a page looked for these files at the
+root of its site. A page that still has them there says `files: "/"`.
 
-| File                                                  | Made from                                                                                                                                                                                          |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/worker.js`                                          | `packages/waffle/kernel/worker/worker.ts`                                                                                                                                                          |
-| `/disk-worker.js`                                     | `packages/waffle/kernel/page/disk-worker.ts`                                                                                                                                                       |
-| `/admission-worker.js`                                | `packages/waffle/kernel/worker/admission/worker.ts`, which checks large programs                                                                                                                   |
-| `/lane-worker.js`                                     | `packages/waffle/kernel/lane/worker.ts`, only for programs that run JavaScript in their Worker                                                                                                     |
-| `/runner.js`                                          | `packages/waffle/kernel/lane/runner.ts`, one for each such program                                                                                                                                 |
-| `/wafflify.wasm`                                      | `packages/waffle/interrupt/wafflify.wasm`, which programs need for `fork`                                                                                                                          |
-| `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }`                                                                                             |
-| `/programs/<name>.fork.wasm` and `.fork-rest.wasm`    | The copies of functions that the program needs for `fork`, if its [build made them](contributor/program-builds.md#make-the-copies-for-fork-in-the-build). The program's row names them in `copies` |
+Whoever serves the runtime's `runner.js`, which Vite calls `assets/runner-<hash>.js`, has to send
+[a header of its own](guides/program-adapters.md#send-this-header-with-the-runner) with it. Without that header, a
+program's own JavaScript can make requests as the page's user.
 
-Your server has to send [a header of its own](guides/program-adapters.md#send-this-header-with-the-runner) with
-`/runner.js`. Without it, a program's own JavaScript can make requests as the page's user.
-
-The site of the test suite `package` in
-[`sites.ts`](../packages/waffle/tests/kernel/runner/sites.ts) serves them this way.
+The test suite `vite-app` builds such an app from the packed package. The suites `package` and `under-path`
+have the files at the root and in a folder.
 
 ### Files in `/etc`
 

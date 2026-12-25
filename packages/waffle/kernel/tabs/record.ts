@@ -1,4 +1,4 @@
-import { answerOf } from "../../store/database.ts"
+import { answerOf, finished, isThere, readKey } from "../../store/database.ts"
 
 /**
  * Which file is the volume. The record is in IndexedDB, which a clear of the site's data empties together with the files,
@@ -7,15 +7,11 @@ import { answerOf } from "../../store/database.ts"
 export interface VolumeRecord {
   /** Random, so that a tab from before a clear can never open or make the file of one from after it. */
   readonly file: string
+  /** `Date.now()` when it was made, see `youthLeft`. */
+  readonly madeAt: number
 }
 const DATABASE = "volumes"
 const STORE = "volumes"
-
-const finished = (transaction: IDBTransaction): Promise<void> =>
-  new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve()
-    transaction.onabort = () => reject(transaction.error)
-  })
 
 /** What a tab and its disk Worker need of the records. */
 export type RecordBook = Pick<Records, "find" | "findOrMake" | "forget" | "close">
@@ -32,10 +28,12 @@ export class Records {
     return new Records(db)
   }
 
+  /** Whoever has lost its records asks this before opening them again, and doesn't make new ones in a clear. */
+  static areThere = (): Promise<boolean> => isThere(DATABASE)
+
   /** Fails, and does not throw, when the browser has ended the connection. */
   async find(volume: string): Promise<VolumeRecord | undefined> {
-    const known: unknown = await answerOf(this.db.transaction(STORE).objectStore(STORE).get(volume))
-    return known as VolumeRecord | undefined
+    return (await readKey(this.db, STORE, volume)) as VolumeRecord | undefined
   }
   /** The volume's record. If two tabs make it at once, both get the same one. */
   async findOrMake(volume: string): Promise<VolumeRecord> {
@@ -43,7 +41,7 @@ export class Records {
     const store = transaction.objectStore(STORE)
     const known = (await answerOf(store.get(volume))) as VolumeRecord | undefined
     if (known) return known
-    const made: VolumeRecord = { file: `volume-${crypto.randomUUID()}` }
+    const made: VolumeRecord = { file: `volume-${crypto.randomUUID()}`, madeAt: Date.now() }
     store.put(made, volume)
     await finished(transaction)
     return made

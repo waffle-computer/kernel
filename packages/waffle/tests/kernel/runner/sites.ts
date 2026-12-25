@@ -157,7 +157,15 @@ const testsInPage: BunPlugin = {
     build.onResolve({ filter: /^bun:test$/ }, () => ({ path }))
   },
 }
-const COMMON: readonly BunPlugin[] = [receipts, testsInPage]
+/** The runtime's files are at the root of the site, with the names in `Entries`. */
+const filesAtRoot: BunPlugin = {
+  name: "the runtime's files at the root",
+  setup(build) {
+    const path = join(HOSTS, "bundled.ts")
+    build.onResolve({ filter: /^\.\/bundled\.ts$/ }, () => ({ path }))
+  },
+}
+const COMMON: readonly BunPlugin[] = [receipts, testsInPage, filesAtRoot]
 /** What asks for the core in Rust, in the place of what asks for none. */
 const coreOfSite: BunPlugin = {
   name: "the core of the site",

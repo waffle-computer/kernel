@@ -1,10 +1,13 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
-import type { LifeOfPage } from "../page/api/life/in-page.ts"
+import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
 import type { Over } from "../page/api/life/over.ts"
+import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import { Site } from "../runner/sites.ts"
+import { navigateTestPage } from "../../../testing/browser-navigation.ts"
+import { SITE_SIGN } from "../../../store/disk/site-sign.ts"
 import { untilObserved } from "../../../testing/page-wait.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
@@ -12,6 +15,8 @@ import type { TestRun, Work } from "../runner/test-run.ts"
 const READY = "life"
 /** Chromium with a broken storage takes many seconds for each answer. */
 const LIMIT_MS = 2 * MINUTE_MS
+/** Twice as long as the disk Worker goes without asking whether the file is still there. */
+const BUSY_MS = 2000
 const PROGRAMS = "/worker.js"
 const DISK = "/disk-worker.js"
 const MANIFEST = "/programs/manifest.json"
@@ -31,6 +36,7 @@ const RESTART = "STORAGE_RESTART_REQUIRED"
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
   readonly life: LifeOfPage
+  readonly clearedEnd: ClearedEnd
   kept?: string
 }
 
@@ -71,8 +77,27 @@ interface Bench {
 /** These run in the page. */
 const begin = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.begin(options)
+const beginAcrossClear = ([options, path]: readonly [
+  Parameters<LifeOfPage["begin"]>[0],
+  string,
+]): Promise<string | undefined> =>
+  (globalThis as unknown as InPage).life.beginAcrossClear(options, path)
+const beginIntoClear = (
+  given: Readonly<Parameters<LifeOfPage["beginIntoClear"]>>,
+): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginIntoClear(...given)
+const beginBeforeSign = (
+  given: Readonly<Parameters<LifeOfPage["beginBeforeSign"]>>,
+): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginBeforeSign(...given)
+const beginLongBeforeSign = (
+  options: Parameters<LifeOfPage["begin"]>[0],
+): Promise<string | undefined> =>
+  (globalThis as unknown as InPage).life.beginLongBeforeSign(options)
+const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
+  (globalThis as unknown as InPage).life.beginBeside(options)
+const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
 const say = (script: string): Promise<string> => (globalThis as unknown as InPage).life.sh(script)
 const end = (): Promise<string | undefined> => (globalThis as unknown as InPage).life.end()
+const signOpens = (): Promise<boolean> => (globalThis as unknown as InPage).life.signOpens()
 const locks = (): Promise<string[]> => (globalThis as unknown as InPage).life.heldLocks()
 const type = (text: string): void => void ((globalThis as unknown as InPage).kept = text)
 const typed = (): string | undefined => (globalThis as unknown as InPage).kept
@@ -82,6 +107,13 @@ const giveVolume = (): void => (globalThis as unknown as InPage).life.giveVolume
 const loop = (): void => (globalThis as unknown as InPage).life.loop()
 const killed = (script: string): Promise<unknown> =>
   (globalThis as unknown as InPage).life.killed(script)
+const saveForGood = (): void =>
+  void (globalThis as unknown as InPage).life
+    .sh("while :; do echo new >/work/file; sync; done")
+    .catch(() => {})
+const beBusy = (ms: number): void => {
+  for (const end = performance.now() + ms; performance.now() < end;);
+}
 const trouble = (): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.storageTrouble()
 const leaveOther = (): Promise<void> => (globalThis as unknown as InPage).life.leaveOther()
@@ -94,6 +126,15 @@ const lateFileBesideOther = ([path, options]: readonly [
   Parameters<LifeOfPage["begin"]>[0],
 ]): ReturnType<LifeOfPage["lateFileBesideOther"]> =>
   (globalThis as unknown as InPage).life.lateFileBesideOther(path, options)
+const clearedEnd = (path: string): ReturnType<ClearedEnd> =>
+  (globalThis as unknown as InPage).clearedEnd(path)
+
+const forget = (database: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const deleting = indexedDB.deleteDatabase(database)
+    deleting.onsuccess = () => resolve()
+    deleting.onerror = () => reject(deleting.error)
+  })
 
 const found = (kind: string): Promise<unknown> => (globalThis as unknown as InPage).life.found(kind)
 const write = (path: string): Promise<readonly string[] | undefined> =>
@@ -300,8 +341,56 @@ async function startAgain(tab: TestPage): Promise<string | undefined> {
   return failure
 }
 /** Chromium before 161 can lose the storage of a site when somebody uses an old folder after a clear. */
-async function clearWithOldFolder({ run, tab }: Bench): Promise<string | undefined> {
-  await tab.evaluate(clearWithLateFile, `/${CLEAR}`)
+async function clearWithOldFolder(bench: Bench): Promise<string | undefined> {
+  await bench.tab.evaluate(clearWithLateFile, `/${CLEAR}`)
+  return startAfterOldFolder(bench)
+}
+/** What a disk Worker asks for until its volume is open. */
+const STEPS: Readonly<Record<string, Step>> = {
+  "the look for the site's folder": { owner: "StorageManager", method: "getDirectory", time: 1 },
+  "the disk Worker's first lock": { owner: "LockManager", method: "request", time: 1 },
+  "the volume's lock": { owner: "LockManager", method: "request", time: 3 },
+  "the second look for the folder": { owner: "StorageManager", method: "getDirectory", time: 2 },
+  "the look for the volume's file": {
+    owner: "FileSystemDirectoryHandle",
+    method: "getFileHandle",
+    time: 1,
+  },
+  "the opening of its file": {
+    owner: "FileSystemFileHandle",
+    method: "createSyncAccessHandle",
+    time: 1,
+  },
+}
+/** Another page waits only so long for a file that somebody has open. */
+const HASTY = { ...SAVED, workspaceOwnership: { handoffTimeoutMs: 1000 } }
+const TRIES = 5
+/**
+ * The start fails with the right word, or that page has the volume from after the clear for itself. Any other page finds it taken then, and
+ * can have it otherwise.
+ */
+const clearBeforeStep =
+  (step: Step) =>
+  async (bench: Bench): Promise<string | undefined> => {
+    const { run, tab } = bench
+    await tab.evaluate(begin, SAVED)
+    await tab.evaluate(end, undefined)
+    const from = performance.now()
+    const why = await tab.evaluate(beginIntoClear, [SAVED, `/${CLEAR}`, step] as const)
+    run.note(`the start says ${why ?? "nothing"} after ${Math.round(performance.now() - from)} ms`)
+    if (why !== undefined && why !== "OWNER_LOST") return `the start says ${why}`
+    const seen: string[] = []
+    while (seen.length < TRIES) {
+      const other = await tab.evaluate(beginBeside, HASTY)
+      const has = why === undefined && !(await tab.evaluate(isLost, undefined))
+      if (other === (has ? "WORKSPACE_BUSY" : undefined)) return undefined
+      // A disk Worker can't always help to use the old folder.
+      if (other === RESTART && !has) return startAfterOldFolder(bench)
+      seen.push(`${other} beside a page that ${has ? "has" : "lost"} the volume`)
+    }
+    return `another page says ${seen.join(", ")}`
+  }
+async function startAfterOldFolder({ run, tab }: Bench): Promise<string | undefined> {
   const first = await startAgain(tab)
   const isBroken = first !== undefined && (await tab.evaluate(trouble, undefined)) !== undefined
   if (!isBroken) return unlike(first, undefined)
@@ -316,6 +405,71 @@ async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(clear, `/${CLEAR}`)
   return unlike(await startAgain(tab), undefined)
 }
+/** A database that a disk Worker opened once more just then, Chromium 159 opened for nobody after that. */
+async function leaveInClear({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file; sync")
+  await tab.evaluate(clear, `/${CLEAR}`)
+  await tab.reload()
+  const opens = await tab.evaluate(signOpens, undefined)
+  return unlike([opens, await startAgain(tab)], [true, undefined])
+}
+/** Nobody tells a page of what came before its first look at the site's data. */
+async function clearBeforeLook({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file; sync")
+  await tab.reload()
+  const why = await tab.evaluate(beginAcrossClear, [SAVED, `/${CLEAR}`] as const)
+  if (why !== undefined && why !== "OWNER_LOST") return `the start says ${why}`
+  await untilObserved(() => tab.evaluate(isLost, undefined), "a page that knows of the clear")
+  return unlike(await startAgain(tab), undefined)
+}
+/** A start doesn't wait for databases that answer late. The disk Worker has to hear their answer all the same. Firefox waits for that one. */
+const clearAfterLateSign =
+  (isLeft: boolean) =>
+  async ({ tab }: Bench): Promise<string | undefined> =>
+    clearStarted(tab, await tab.evaluate(beginBeforeSign, [SAVED, isLeft] as const))
+/** `why` its start has failed, if it has. */
+async function clearStarted(tab: TestPage, why: string | undefined): Promise<string | undefined> {
+  if (why !== undefined) return `the start says ${why}`
+  const clearing = tab.evaluate(clear, `/${CLEAR}`)
+  // The page may be gone before that comes.
+  clearing.catch(() => {})
+  await untilObserved(() => tab.evaluate(isLost, undefined), "a page that knows of the clear")
+  await clearing
+  return unlike(await startAgain(tab), undefined)
+}
+/** The disk Worker sleeps by then, and can't tell a clear from other trouble when its page wakes it up. */
+const clearAfterLostSign = async ({ tab }: Bench): Promise<string | undefined> =>
+  clearStarted(tab, await tab.evaluate(beginLongBeforeSign, SAVED))
+/** Versions up to 0.0.212 never made that database, and a browser can throw away a site's databases alone. */
+async function startWithoutSign({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file")
+  await tab.evaluate(end, undefined)
+  await tab.evaluate(forget, SITE_SIGN)
+  const failure = await tab.evaluate(begin, SAVED)
+  const said = await tab.evaluate(say, "cat /work/file; echo new >/work/file; sync; echo synced")
+  return unlike(
+    [failure, said, await tab.evaluate(isLost, undefined), await tab.evaluate(end, undefined)],
+    [undefined, "old\nsynced\n", false, undefined],
+  )
+}
+/** A page that has no time doesn't hear of the clear. Meanwhile its disk Worker, which saves all the time, has asked for the file. */
+async function clearWhileBusy({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file; sync")
+  await tab.evaluate(saveForGood, undefined)
+  const saved = async (): Promise<boolean> =>
+    (await tab.evaluate(say, "cat /work/file")) === "new\n"
+  await untilObserved(saved, "a program that saves")
+  const other = await tab.context.newPage()
+  const isFree = tab.evaluate(beBusy, BUSY_MS)
+  await navigateTestPage(other, `${tab.url}${CLEAR}`)
+  await isFree
+  await other.close()
+  return unlike(await startAgain(tab), undefined)
+}
 /** Chromium before 161 deletes what the other page has saved, and that one hears of it. Nobody has to wait for its volume then. */
 async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefined> {
   const seen = await tab.evaluate(lateFileBesideOther, [`/${CLEAR}`, IMPATIENT] as const)
@@ -326,6 +480,15 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
   if (isLost && run.plan.engine === Engine.Chromium)
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
+}
+/** The page that ends has to give its file back at once. Else Chromium before 161 deletes what others have saved since the clear. */
+async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
+  const seen = await tab.evaluate(clearedEnd, `/${CLEAR}`)
+  const { refused, wasEnding, stillEnding, said, started, ended, again, found } = seen
+  return unlike(
+    [refused, wasEnding, stillEnding, said, started, ended, again, found],
+    ["ENOSPC", true, false, "OWNER_LOST", undefined, undefined, undefined, "new\n"],
+  )
 }
 
 const RELOAD = "Load the page again"
@@ -409,7 +572,13 @@ const fileCallsAreSlow =
 interface LifeCase {
   readonly name: string
   readonly work: (bench: Bench) => ReturnType<Work>
+  /** One that takes long, and that no other browser can fail. */
+  readonly onlyIn?: Engine
 }
+const stepCases = Object.entries(STEPS).map(([name, step]): LifeCase => ({
+  name: `a clear before ${name}`,
+  work: clearBeforeStep(step),
+}))
 const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
   .flatMap((path): LifeCase[] =>
     Object.entries(GONE)
@@ -470,17 +639,50 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       work: clearWhileOpen,
     },
     {
+      name: "the site's databases after a page that was left right after a clear",
+      work: leaveInClear,
+    },
+    {
+      name: "a clear before the page has looked for the first time",
+      work: clearBeforeLook,
+    },
+    {
+      name: "a clear after a start that the site's databases answered too late",
+      work: clearAfterLateSign(false),
+    },
+    {
+      name: "a hidden page and a clear after a start that the databases answered too late",
+      work: clearAfterLateSign(true),
+    },
+    {
+      name: "a hidden page and a clear after databases that nobody expected to answer any more",
+      work: clearAfterLostSign,
+      onlyIn: Engine.Firefox,
+    },
+    { name: "a volume without the site's sign", work: startWithoutSign },
+    {
+      name: "a start after a clear while the page was busy and a program saved",
+      work: clearWhileBusy,
+    },
+    {
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
     },
+    ...stepCases,
     ...KINDS.map((kind) => ({
       name: `what the page has just written is found by its next call, over a slow line: ${kind}`,
       work: fileCallsAreSlow(kind),
     })),
+    {
+      name: "a clear while the end of a runtime asks a full disk again",
+      work: clearWhileEnding,
+    },
   )
 
 async function pageLife(run: TestRun): Promise<void> {
-  const chosen = run.choose(CASES)
+  const chosen = run.choose(
+    CASES.filter(({ onlyIn = run.plan.engine }) => onlyIn === run.plan.engine),
+  )
   if (chosen.length === 0) return
   const server = new Server()
   const tab = await TestPage.open(run, Site.Calls, { ready: READY, respond: server.respond })

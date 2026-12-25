@@ -52,6 +52,7 @@ import {
 } from "../core.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { AT_CWD, OTHER, stopClock, WORKER, type World } from "../world.ts"
+import { allSaved } from "../compare/case.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
@@ -230,6 +231,11 @@ function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void 
   f.isTrue(`${name} was never made`, taken > 0)
 }
 const SAVED = "/open/saved"
+const SAVES: Readonly<Record<string, (program: Program, fd: number) => number | undefined>> = {
+  fd_sync: (program, fd) => program.sync(fd),
+  fd_datasync: (program, fd) => program.datasync(fd),
+  sync: (program) => program.syncAll(),
+}
 /** Opens a new file. A write to it is over when the disk has the bytes. */
 function opensSaving({ task, world: { calls } }: Hand, flag: number, path = SAVED): number {
   return calls.open(task, AT_CWD, path, true, Open.CREAT, Access.WRITE, flag, 0o644)
@@ -768,12 +774,7 @@ const cases: Readonly<Record<string, Case>> = {
     }
   },
   "a call that saves waits for the disk, and a handler without SA_RESTART does not end it"(f) {
-    const ways = {
-      fd_sync: (program: Program, fd: number) => program.sync(fd),
-      fd_datasync: (program: Program, fd: number) => program.datasync(fd),
-      sync: (program: Program) => program.syncAll(),
-    } as const
-    for (const [name, save] of Object.entries(ways))
+    for (const [name, save] of Object.entries(SAVES))
       for (const errno of [0, Errno.IO]) {
         const h = new Hand(true)
         const program = new Program(h)
@@ -800,6 +801,35 @@ const cases: Readonly<Record<string, Case>> = {
         f.isWhole(h)
         isInRust(f, h, name)
       }
+  },
+  // The browser may have cleared the site's data, and then what was saved is gone.
+  "a call that saves waits while nobody knows whether the file is still the site's, although everything is saved"(
+    f,
+  ) {
+    for (const [name, save] of Object.entries(SAVES)) {
+      const h = new Hand(true)
+      const program = new Program(h)
+      const { w } = h.world.files
+      const fd = h.open(SAVED, { flags: Open.CREAT, write: true })
+      allSaved(h)
+      let waits = 0
+      program.onPark = () => {
+        waits++
+        w[Head.DOUBTS_SETTLED] = w[Head.FILE_DOUBTS]!
+        w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+        h.world.kernel.wakeDiskWaiters()
+      }
+      const waitsAfter = (doubts: number): number => {
+        waits = 0
+        w[Head.FILE_DOUBTS]! += doubts
+        f.equal(`${name} after ${doubts} doubts`, save(program, fd), 0)
+        return waits
+      }
+      // The third one finds a doubt that was looked into, and then another.
+      f.equal(`${name}, its waits`, [0, 1, 2, 0].map(waitsAfter).join(), "0,1,1,0")
+      f.isWhole(h)
+      isInRust(f, h, name)
+    }
   },
   // Nobody wakes a call for what was over before it could wait.
   "the disk has saved everything before a call can wait for that"(f) {

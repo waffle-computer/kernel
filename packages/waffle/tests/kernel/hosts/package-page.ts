@@ -54,6 +54,12 @@ const ops = {
       status: exit?.status,
     }
   },
+  /** A program of the app, which the runtime loads when somebody wants it. */
+  offer: (path: string, file: string): Promise<void> =>
+    current().programs.onDemand({
+      name: "offered",
+      programs: [{ path, wasm: new URL(file, location.href) }],
+    }),
   /**
    * A program with JavaScript of its own, in a new runtime. Ends with how often the page was asked for the program's Worker, when
    * it is one that the page names.

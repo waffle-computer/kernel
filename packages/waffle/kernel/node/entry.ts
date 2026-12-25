@@ -6,7 +6,6 @@ import { parentPort, workerData } from "node:worker_threads"
 import { Handler } from "./handler.ts"
 import { locksFrom } from "./locks.ts"
 import { askOver, type FromThread, type ThreadSetup } from "./messages.ts"
-import { placeOf } from "./places.ts"
 import { HostWorker } from "./thread.ts"
 
 /** As a browser makes them. */
@@ -70,7 +69,7 @@ Object.defineProperties(globalThis, {
   Worker: own(
     class extends HostWorker {
       constructor(script: string | URL) {
-        super(placeOf(script), ask)
+        super(script, ask)
       }
     },
   ),
