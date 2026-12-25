@@ -190,7 +190,8 @@ for (const [what, memory] of [
 test("a part in shared memory is copied before anything else is done with it", async () => {
   const { plan, views } = placed(SharedArrayBuffer)
   const merging = mergeLinked(plan)
-  for (const view of views) view.fill(0)
+  // The last byte of both is only data. With another one they are still modules, so without a copy the join ends too.
+  for (const view of views) view.fill(0, view.length - 1)
   expect(await merging).toEqual(await usual())
 })
 
