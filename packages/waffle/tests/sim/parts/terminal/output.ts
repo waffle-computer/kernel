@@ -93,12 +93,13 @@ export class Output {
   get isLeft(): boolean {
     return !this.isStopped && this.held.some(({ isEcho }) => !isEcho)
   }
-  /** There may be no room for a new line, which needs the most. */
-  get isFull(): boolean {
-    return this.held.held + lengthOf(SHOWN_LINE) > RINGS.out
-  }
   private get tail(): number {
     return this.end - this.held.held
+  }
+  /** Whether there was room to show these keys when the one who has the lock took it. The page may have made more since. */
+  hasRoomFor(keys: readonly number[], isShown: boolean): boolean {
+    const { end, tailBefore } = this
+    return end - tailBefore + this.echoOf(keys, isShown, tailBefore).length <= RINGS.out
   }
   /** What this writer has not printed. */
   unprinted(writer: number): number {
@@ -174,19 +175,25 @@ export class Output {
     const echo = whole ?? echoes[0]!
     if (!whole && !(isInterrupted && length < echo.length))
       return { property: ECHO, cause: "the terminal does not show what was typed" }
-    if (!this.isIn(change, echo.flow, isInterrupted))
+    // For want of room it goes on before that key counts.
+    const goesOn =
+      isInterrupted &&
+      change.now(Saw.FLOW) === 0 &&
+      !this.hasRoomFor(keys.concat(Key.INTERRUPT), isShown)
+    const flow = goesOn ? RUNNING : echo.flow
+    if (!this.isIn(change, flow))
       return { property: STOPS, cause: "another key than planned stops the output or starts it" }
     this.put(echo.runs, true)
-    this.flow = echo.flow
+    this.flow = flow
     this.takeBack(echo.length - length, change)
     if (this.flow.isMuted) this.rules.sometimes(MUTED)
     return undefined
   }
-  /** Whether the terminal says the same of its flow. Before the key that interrupts it may go on, to have room for that. */
-  private isIn(change: Changed, flow: Flow, mayGoOn: boolean): boolean {
+  /** Whether the terminal says the same of its flow. */
+  private isIn(change: Changed, flow: Flow): boolean {
     const now = change.now(Saw.FLOW)
     const isStopped = now === undefined ? this.isStopped : now !== 0
-    return isStopped === (flow.stopsAt !== undefined) || (mayGoOn && !isStopped)
+    return isStopped === (flow.stopsAt !== undefined)
   }
   private echoOf(keys: readonly number[], isShown: boolean, tail: number): Echo {
     let { flow, end } = this

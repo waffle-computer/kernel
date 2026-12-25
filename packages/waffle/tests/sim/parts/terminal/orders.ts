@@ -16,7 +16,7 @@ import {
   type TerminalPlan,
   type Writer,
 } from "./plan.ts"
-import { HUNG_UP, Known, MUTED, TerminalMoment } from "./properties.ts"
+import { HUNG_UP, MUTED, SEEN_FIRST, TerminalMoment, TOLD_LATER } from "./properties.ts"
 import { terminal } from "./suite.ts"
 
 const WRITER = FIRST_PROGRAM
@@ -110,7 +110,7 @@ const STOPPED: TerminalPlan = {
 const NOT_BEGUN: Pause = [WRITER + 1, 1, 5]
 
 const dropSearch = (plan: TerminalPlan): Search =>
-  searchOf(terminal, [Known.UNSEEN_KEYS], (runner) =>
+  searchOf(terminal, [SEEN_FIRST], (runner) =>
     new HeldUp(runner, terminal, plan, PAGE).all(plan, actorFor(shellOf(plan))),
   )
 export const terminalSearches = {
@@ -118,13 +118,13 @@ export const terminalSearches = {
     plans: [ONE, TWO],
     mortal: WRITER,
     first: WRITER,
-    reaches: [Known.UNTOLD, TerminalMoment.BROKEN],
+    reaches: [TOLD_LATER, TerminalMoment.BROKEN],
   }),
   "every-end-of-a-writer-before-keys": everyEndOf(terminal, {
     plans: [LATE],
     mortal: WRITER,
     first: WRITER,
-    reaches: [Known.UNTOLD],
+    reaches: [TOLD_LATER],
   }),
   "a-writer-that-sees-to-the-page": searchOf(terminal, [TerminalMoment.UNDONE], (runner) =>
     new Served(runner, terminal, ASKED, PAGE).all(),

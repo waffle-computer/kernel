@@ -8,8 +8,7 @@ import {
   pagesWithoutNameBesideFile,
 } from "./cases.ts"
 import { OrderCheck } from "./checks.ts"
-import { isKnown } from "../known.ts"
-import { Known } from "./known.ts"
+import { isKnown, Known } from "./known.ts"
 import { Survival } from "./medium.ts"
 import { LastCommitFault, lastCommitMutants } from "./mutants.ts"
 import { fates } from "./order.ts"

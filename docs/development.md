@@ -151,9 +151,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   while another one waits.
 - `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
   types, and signals. Its checks work out from the terminal's row what the page has to show and what the
-  reader has to get. `terminal/properties.ts` lists what is wrong there and not repaired yet.
-  `terminal/orders.ts` ends a writer before each access of its calls, also while it does the page's work,
-  or ends the shell. In other lists somebody stands still with the lock while the page types, so that a key
+  reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
+  the page's work, or ends the shell. In other lists somebody stands still with the lock while the page types, so that a key
   stops the output while it has no room, or comes just before the shell throws the input away.
 
 Some things do not happen in these suites yet:

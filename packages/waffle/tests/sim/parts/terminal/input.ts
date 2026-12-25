@@ -11,13 +11,20 @@ import { settingsOf } from "./tables.ts"
 const { INPUT, LINES } = TerminalProperty
 const isInput = (key: number): boolean => isTypedLetter(key) || key === NEW_LINE
 
+/** What may become of input besides that somebody reads it. */
+export interface Fate {
+  /** The page shuts the terminal, and typed keys go too that the terminal has not looked at. */
+  readonly isShut: boolean
+  /** The shell has asked to throw away what the terminal has looked at. */
+  readonly isAsked: boolean
+  /** The terminal has room to show these keys. It leaves out those that it can't show when a key behind them interrupts. */
+  hasRoomFor(keys: readonly number[]): boolean
+}
 export interface Looked {
   /** Keys that the terminal has looked at. */
   readonly keys: readonly number[]
-  /** Only what else has changed can tell whether it has looked at these, or whether somebody has thrown them away. */
+  /** Nothing can tell whether it has looked at these, or whether they went with the terminal. */
   readonly isUnsure: boolean
-  /** Letters were thrown away before the terminal could look at them. */
-  readonly isUnseen: boolean
 }
 
 export class Input {
@@ -84,27 +91,28 @@ export class Input {
   }
 
   /** The terminal has looked at typed keys, or somebody has thrown some away. */
-  look(change: Changed, mayDrop: boolean): Looked {
+  look(change: Changed, fate: Fate): Looked {
+    const { isShut } = fate
     const keys = this.keys.slice(this.looked, this.looked + change.by(Saw.RAW))
     this.looked += keys.length
     const letters = keys.filter(isInput)
     const added = change.by(Saw.EDIT)
-    const isUnseen = letters.length > 0 && added <= 0
     this.rules.always(
       INPUT,
-      isUnseen || added < 0 ? mayDrop : added === letters.length,
+      added === letters.length || isShut || this.isLeftOut(keys, added, fate),
       "typed letters are lost, or there are more than were typed",
       `${letters.length} letters and ${added} more to read, ${change.where}`,
     )
-    if (!isUnseen) this.add(letters)
+    this.add(letters.slice(0, Math.max(0, added)))
     if (added < 0) this.held.length += added
-    if (change.now(Saw.READ) !== undefined) this.drop(change, mayDrop)
+    if (change.now(Saw.READ) !== undefined) this.drop(change, isShut || fate.isAsked)
     this.fit(change)
-    return {
-      keys: isUnseen ? [] : keys,
-      isUnsure: mayDrop && letters.length === 0 && keys.length > 0,
-      isUnseen,
-    }
+    const isUnseen = isShut && letters.length > 0 && added <= 0
+    return { keys: isUnseen ? [] : keys, isUnsure: isShut && letters.length === 0 }
+  }
+  /** Some of these letters are typed for nobody, because the next key throws all of them away. */
+  private isLeftOut(keys: readonly number[], added: number, { hasRoomFor }: Fate): boolean {
+    return added >= 0 && this.isInterruptNext && !hasRoomFor(keys)
   }
   private add(letters: readonly number[]): void {
     for (const letter of letters) {

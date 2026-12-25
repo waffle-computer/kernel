@@ -44,23 +44,12 @@ export const TerminalMoment = {
   UNDONE: "terminal.undone",
 } as const
 
-// Only lists of orders have to come to these two, and to what is known to be wrong.
+// Only lists of orders have to come to these.
 /** The shell was gone, and a group with a stopped program was ended because nobody could let it go on. */
 export const HUNG_UP = "terminal.hung-up"
 /** The output was stopped, and keys that came then could not be shown for want of room. */
 export const MUTED = "terminal.muted"
-
-/** Wrong in the kernel and not repaired yet. The rules go on past it only where everything is exactly as it says here. */
-export const Known = {
-  /**
-   * Whoever throws the input away, also with new settings, takes keys too that the terminal has not looked at, a Ctrl-C among
-   * them. So its program is not interrupted. Linux only throws away what the terminal has looked at.
-   */
-  UNSEEN_KEYS: "known.unseen-keys-thrown-away",
-  /**
-   * Whoever prints says in a second step up to where the page may take output. A Worker that ends between the two leaves output
-   * that counts and that nobody shows, until somebody prints or types again. If it has filled the ring, others wait for room.
-   * If it was the last program, the page then looks for no more output, and nobody ever sees it.
-   */
-  UNTOLD: "known.last-output-not-shown-after-a-death",
-} as const
+/** The shell throws the input away, and the terminal first looks at a key that interrupts and that nobody had looked at yet. */
+export const SEEN_FIRST = "terminal.interrupted-before-input-is-dropped"
+/** A Worker had ended between a change that prints and the word that tells the page, and somebody else told it. */
+export const TOLD_LATER = "terminal.output-told-by-another-one"

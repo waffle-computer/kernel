@@ -12,7 +12,7 @@ import { joined, type Run, textOf } from "../runs.ts"
 import { Changed, type Move } from "./changed.ts"
 import { Ends } from "./ends.ts"
 import { Input } from "./input.ts"
-import { Output, type Wrong } from "./output.ts"
+import { Output } from "./output.ts"
 import {
   actorFor,
   Asks,
@@ -28,9 +28,8 @@ import {
   sizeOf,
   type TerminalPlan,
 } from "./plan.ts"
-import { Known, TerminalMoment, TerminalProperty } from "./properties.ts"
+import { SEEN_FIRST, TerminalMoment, TerminalProperty, TOLD_LATER } from "./properties.ts"
 import { FIRST_SIZE } from "./tables.ts"
-import { Told } from "./told.ts"
 
 const { ANSWERS, ECHO, GOES_ON, INPUT, LEFT, ROW, SCREEN, SETTINGS, STOPS } = TerminalProperty
 
@@ -39,6 +38,8 @@ interface Call {
   readonly note: Note
   /** Nothing of the row has changed since then. */
   isNew: boolean
+  /** It has thrown the input away that it was asked to. */
+  hasDropped: boolean
 }
 const CALLS: ReadonlySet<number> = new Set([N.WRITES, N.READS, N.ASKS])
 const MOVES: ReadonlySet<number> = new Set([
@@ -56,8 +57,11 @@ class Story {
   private readonly input: Input
   private readonly output: Output
   private readonly ends: Ends
-  private readonly told = new Told()
   private readonly calls = new Map<number, Call>()
+  /** Whoever has printed something that counts, and has done nothing since. The page hears of that next. */
+  private printer = NOBODY
+  /** That one has ended there, so the page has not heard of it. */
+  private isUntold = false
   /** What the one who has the lock has changed and may still undo: words of the row, and which processes are stopped. */
   private moves = new Map<Saw, Move>()
   private stops: Note[] = []
@@ -90,14 +94,23 @@ class Story {
     // The rules of the lock must not take this for something that it does.
     if (kind === N.TOLD) return this.parts.lock.leaves(note)
     this.parts.add(note)
-    this.told.add(note)
+    this.tells(note)
     if (owners.holder !== holder) this.changesHands(holder)
     if (kind === N.RUN) return void this.got.get(actor)?.push({ writer: a, first: b, length: d })
     this.compare(actor)
     this.ends.add(note)
-    if (CALLS.has(kind)) this.calls.set(actor, { note, isNew: true })
+    if (CALLS.has(kind)) this.calls.set(actor, { note, isNew: true, hasDropped: false })
     if (MOVES.has(kind)) return this.moved(note)
     this.happens(note)
+  }
+  private tells({ actor, kind }: Note): void {
+    if (kind === Saw.SHOWN && this.isUntold) {
+      this.rules.sometimes(TOLD_LATER)
+      this.isUntold = false
+    }
+    if (actor !== this.printer) return
+    this.isUntold = kind === Happened.DIED
+    this.printer = NOBODY
   }
   private changesHands(before: number): void {
     this.calls.delete(before)
@@ -191,8 +204,7 @@ class Story {
     const call = this.calls.get(change.actor)
     const { kind, a } = call?.note ?? {}
     if (change.isUndone) return this.rules.sometimes(TerminalMoment.UNDONE)
-    if (change.by(Saw.OUT) !== 0)
-      this.told.prints(change.actor, change.from(Saw.OUT), kind !== N.WRITES)
+    if (change.by(Saw.OUT) !== 0) this.printer = change.actor
     const isNew = call?.isNew === true
     if (call) call.isNew = false
     this.settings(change, call?.note)
@@ -200,7 +212,7 @@ class Story {
       return this.output.prints(change.actor - FIRST_PROGRAM, change)
     if (kind === N.READS && isNew && change.by(Saw.READ) !== 0)
       return this.owes(change.actor, this.input.read(change, a!))
-    this.looks(change, isNew && kind === N.ASKS ? call!.note : undefined)
+    this.looks(change, call)
   }
   private settings(change: Changed, call: Note | undefined): void {
     const [flags, front] = [change.now(Saw.FLAGS), change.now(Saw.FRONT)]
@@ -226,24 +238,30 @@ class Story {
   private owes(actor: number, runs: readonly Run[]): void {
     this.due.set(actor, (this.due.get(actor) ?? []).concat([runs]))
   }
-  /** The terminal has looked at what was typed. `asks` is what the shell has asked for in the same moment. */
-  private looks(change: Changed, asks: Note | undefined): void {
+  /** The terminal has looked at what was typed, or somebody has thrown it away. */
+  private looks(change: Changed, call: Call | undefined): void {
     const { input, output, ends, rules, looksSince: since = change.step } = this
     if (change.now(Saw.RAW) !== undefined) this.looksSince = undefined
-    const isAsked = asks !== undefined && dropsInput(asks.b, asks.a)
-    const { keys, isUnsure, isUnseen } = input.look(change, isAsked || ends.isShut)
+    const { isShown } = input
+    const isAsked = call !== undefined && this.mayDrop(call)
+    const { keys, isUnsure } = input.look(change, {
+      isShut: ends.isShut,
+      isAsked,
+      hasRoomFor: (some) => output.hasRoomFor(some, isShown),
+    })
+    if (isAsked && change.now(Saw.READ) !== undefined) call.hasDropped = true
     if (ends.isShut) output.abandon()
-    const view = { isShown: input.isShown, isInterrupted: input.isInterruptNext }
-    const show = (some: readonly number[]): Wrong | undefined =>
-      output.isAbandoned ? undefined : output.shows(change, some, view)
-    const wrong = show(keys)
-    const isRight = wrong === undefined || (isUnsure && show([]) === undefined)
-    rules.always(ECHO, isRight || wrong.property !== ECHO, wrong?.cause ?? "", change.where)
-    rules.always(STOPS, isRight || wrong.property !== STOPS, wrong?.cause ?? "", change.where)
-    if (isAsked && (isUnseen || wrong !== undefined)) rules.sometimes(Known.UNSEEN_KEYS)
+    const view = { isShown, isInterrupted: input.isInterruptNext }
+    const wrong = output.isAbandoned ? undefined : output.shows(change, keys, view)
+    rules.always(ECHO, wrong?.property !== ECHO, wrong?.cause ?? "", change.where)
+    rules.always(STOPS, wrong?.property !== STOPS, wrong?.cause ?? "", change.where)
     if (wrong !== undefined || !keys.includes(Key.INTERRUPT)) return
-    ends.interrupt(since, change.step, isUnsure && (!input.isShown || output.isAbandoned))
+    if (isAsked) rules.sometimes(SEEN_FIRST)
+    ends.interrupt(since, change.step, isUnsure)
     input.interrupted(change)
+  }
+  private mayDrop({ note: { kind, a, b }, hasDropped }: Call): boolean {
+    return kind === N.ASKS && dropsInput(b, a) && !hasDropped
   }
 
   // Whoever takes something out
@@ -255,10 +273,15 @@ class Story {
     this.rules.sometimes(TerminalMoment.FLUSHED)
     this.rules.always(
       SCREEN,
-      call?.kind === N.ASKS && dropsOutput(call.b, call.a),
+      (call?.kind === N.ASKS && dropsOutput(call.b, call.a)) || this.hasNoRoomToInterrupt(),
       "output was thrown away, and nobody has asked for that",
       `${b - a} bytes by actor ${actor} at step ${step}`,
     )
+  }
+  /** The key that interrupts does not wait for room. What nobody has seen goes away for it. */
+  private hasNoRoomToInterrupt(): boolean {
+    const { input, output } = this
+    return input.isInterruptNext && !output.hasRoomFor([Key.INTERRUPT], input.isShown)
   }
   /** Once somebody does something else, it has told all that it got. */
   private compare(actor: number): void {
@@ -294,31 +317,19 @@ class Story {
     const { plan, ends, output } = this
     if (ends.isStopped(program)) return "it is stopped"
     if (program === plan.writers.length) return this.whyNotRead()
-    return output.isStopped || this.isKept()
-      ? undefined
-      : `it still has ${output.unprinted(program)} bytes`
+    return output.isStopped ? undefined : `it still has ${output.unprinted(program)} bytes`
   }
   private whyNotRead(): string | undefined {
     const { input } = this
     if (input.isReady) return "there is something to read"
-    // The terminal leaves keys alone that it cannot show for want of room, unless the output is stopped.
-    if (input.unseen === 0 || this.isKept()) return undefined
+    if (input.unseen === 0) return undefined
     return `the terminal has not looked at ${input.unseen} keys`
-  }
-  /** There is no room for more output, and nobody makes any. */
-  private isKept(): boolean {
-    return this.output.isFull && this.isUntold()
-  }
-  private isUntold(): boolean {
-    if (this.told.isMissing) this.rules.sometimes(Known.UNTOLD)
-    return this.told.isMissing
   }
   /** Everybody has left the terminal, and nobody has shut it before. */
   private isComplete(): void {
     const { rules, plan, input, output } = this
     // The page looks until the last program has left. What is typed after that may show or not.
-    const isLost = output.isLeft && !this.isUntold()
-    rules.always(SCREEN, !isLost, "the page never got all that was printed")
+    rules.always(SCREEN, !output.isLeft, "the page never got all that was printed")
     rules.always(GOES_ON, input.unseen === 0, "typed keys were never looked at", `${input.unseen}`)
     const [size, mode, front] = [N.SIZE, N.MODE, N.FRONT].map((kind) => this.last.get(kind)!)
     const asked = plan.sizes.length === 0 ? FIRST_SIZE : sizeOf(plan.sizes.length - 1)

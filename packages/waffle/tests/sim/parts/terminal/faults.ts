@@ -73,6 +73,20 @@ const ofOutput = [
     "    const plain",
   ),
   fault(
+    "output-of-an-ended-writer-never-told",
+    SCREEN,
+    TTY,
+    "    this.line(terminal).save()\n    this.goOn(terminal)\n",
+    "    this.goOn(terminal)\n",
+  ),
+  fault(
+    "output-dropped-by-each-interrupt",
+    SCREEN,
+    LINE,
+    "    if (shows() || !flushes) return\n",
+    "    if (!flushes && shows()) return\n",
+  ),
+  fault(
     "output-dropped-with-the-input",
     SCREEN,
     LINE,
@@ -123,6 +137,21 @@ const ofInput = [
     TTY,
     "    if (request === Ioctl.TCSETSF) this.flush(terminal, Flush.INPUT)\n",
     "    if (request === Ioctl.TCSETSF) this.flush(terminal, Flush.BOTH)\n",
+  ),
+  fault(
+    "keys-dropped-that-nobody-has-looked-at",
+    ECHO,
+    TTY,
+    "    if (what !== Flush.OUTPUT) this.takesKeys(terminal, this.line(terminal))\n",
+    "    if (what !== Flush.OUTPUT) this.put(terminal, T.Rules + L.RawTail, Atomics.load(this.kernel.words, rowOf(terminal) + T.Rules + L.RawHead))\n",
+  ),
+  // Beside what the key that interrupts may throw away for want of room.
+  fault(
+    "keys-before-an-interrupt-always-left-out",
+    INPUT,
+    LINE,
+    "      const signal = this.takeKey(raw)\n",
+    "      const signal = this.keysBeforeSignal() > 0 ? undefined : this.takeKey(raw)\n",
   ),
   fault(
     "all-finished-lines-read-at-once",
