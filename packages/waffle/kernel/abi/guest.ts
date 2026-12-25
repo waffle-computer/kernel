@@ -12,6 +12,11 @@ export interface SharedSize {
   readonly words: Int32Array
   readonly at: number
 }
+/** How many pages a program with a memory of its own counts. The memory may have more, see `worker/prepare.ts`. */
+export interface OwnSize {
+  readonly value: number
+}
+const NO_BYTES = new Uint8Array(0)
 const PAGE = 65536
 
 /**
@@ -59,6 +64,8 @@ export interface GuestMemory {
   readonly view: LentView
   /** Whether `length` bytes at `ptr` are inside the memory. */
   holds(ptr: number, length: number): boolean
+  /** Brings `view` and `bytes` to the size that the program has now, for a call that looks itself where they end. */
+  follow(): void
   /** The path at `ptr`. One that is not all inside the memory is not read at all, also not the part that is there. */
   path(ptr: number, length: number): string | undefined
   /** A copy of the record at `ptr`. */
@@ -97,6 +104,9 @@ const PIECES = new Uint32Array(MOST_PIECES * 2)
  * 4. What is written into a program's memory has been seen by it. So what still has to be checked goes into a buffer of
  *    ours first, or it is copied under the lock.
  *
+ * It ends where the program says that its memory ends. What is behind that belongs to nobody: an address there is as wrong as
+ * one outside, although the memory may go on, because it was made larger ahead or was a larger program's before.
+ *
  * Only the kernel's core, and what moves whole memories, use this class. All other code takes a `GuestMemory`.
  *
  * `isShared` is false when nobody else can run during a call. Only then may a path stay where it is while it is looked up.
@@ -104,32 +114,56 @@ const PIECES = new Uint32Array(MOST_PIECES * 2)
 export class Guest implements GuestMemory {
   memory!: WebAssembly.Memory
   isShared = false
-  private u8 = new Uint8Array(0)
-  private dv = new DataView(new ArrayBuffer(0))
+  private u8: Uint8Array<ArrayBufferLike> = NO_BYTES
+  private dv = new DataView(NO_BYTES.buffer)
   private i32 = new Int32Array(0)
   private size: SharedSize | undefined
+  private counted: OwnSize | undefined
   private seen = 0
 
-  /** Growing detaches the buffer of a private memory. The one of a shared memory stays as it is, so `size` tells. */
-  bind(memory: WebAssembly.Memory, size?: SharedSize): void {
+  /**
+   * Growing detaches the buffer of a private memory. The one of a shared memory stays as it is, so `size` tells. Without a size
+   * all of the memory is the program's.
+   */
+  bind(memory: WebAssembly.Memory, size?: SharedSize, counted?: OwnSize): void {
     this.memory = memory
     this.size = size
+    this.counted = counted
     this.isShared = memory.buffer instanceof SharedArrayBuffer
     this.refresh()
   }
   private refresh(): void {
-    if (this.size) this.seen = Atomics.load(this.size.words, this.size.at)
+    this.seen = this.size ? Atomics.load(this.size.words, this.size.at) : (this.counted?.value ?? 0)
     // An engine may not have told this Worker yet that another one has made the memory larger.
     if (this.memory.buffer.byteLength < this.seen * PAGE) this.memory.grow(0)
-    this.u8 = new Uint8Array(this.memory.buffer)
-    this.dv = new DataView(this.memory.buffer)
-    this.i32 = new Int32Array(this.memory.buffer)
+    const { buffer } = this.memory
+    const bytes = this.size || this.counted ? this.seen * PAGE : buffer.byteLength
+    this.u8 = new Uint8Array(buffer, 0, bytes)
+    this.dv = new DataView(buffer, 0, bytes)
+    this.i32 = new Int32Array(buffer, 0, bytes / Int32Array.BYTES_PER_ELEMENT)
   }
   private get stale(): boolean {
     return (
       this.u8.length === 0 ||
       (this.size !== undefined && this.size.words[this.size.at] !== this.seen)
     )
+  }
+  /**
+   * Looks how large the program is now. One with a memory of its own does not say when it counts more, so whoever finds an address
+   * behind the end asks. When another program or process gets the memory it can count fewer, and then the kernel asks.
+   */
+  follow(): void {
+    if (this.counted && this.counted.value !== this.seen) this.refresh()
+  }
+  /** How many pages the program has now. */
+  pages(): number {
+    this.follow()
+    return this.bytes.length / PAGE
+  }
+  /** All that the memory has, also behind the end of the program. For what empties, saves or counts whole memories. */
+  get all(): Uint8Array<ArrayBufferLike> {
+    if (this.stale) this.refresh()
+    return new Uint8Array(this.memory.buffer)
   }
   get bytes(): Uint8Array<ArrayBufferLike> {
     if (this.stale) this.refresh()
@@ -144,8 +178,13 @@ export class Guest implements GuestMemory {
     return this.i32
   }
 
+  /** `end`, or where the memory ends when that comes first. Ask before `view` or `bytes`: this can replace them. */
+  upTo(end: number): number {
+    if (end > this.bytes.length) this.follow()
+    return Math.min(end, this.bytes.length)
+  }
   holds(ptr: number, length: number): boolean {
-    return ptr + length <= this.bytes.length
+    return this.upTo(ptr + length) === ptr + length
   }
   /** A path as a string of our own. The store refuses what fills `PATH_MAX`, so there is no need to read more than that. */
   path(ptr: number, length: number): string | undefined {
@@ -175,18 +214,17 @@ export class Guest implements GuestMemory {
     return PIECES
   }
   pointers(list: number, most: number): readonly number[] | number {
-    const { view } = this
     const found: number[] = []
     for (let at = list; this.holds(at, POINTER_BYTES); at += POINTER_BYTES) {
-      const pointer = view.getUint32(at, true)
+      const pointer = this.view.getUint32(at, true)
       if (pointer === 0) return found
       if (found.push(pointer) > most) return -E2BIG
     }
     return -EFAULT
   }
   addString(into: Gathered, ptr: number, limit: number): number {
+    const end = this.upTo(ptr + limit)
     const memory = this.bytes
-    const end = Math.min(memory.length, ptr + limit)
     let own = into.bytes
     let at = into.length
     for (let from = ptr; from < end; from++) {
@@ -197,7 +235,7 @@ export class Guest implements GuestMemory {
       into.length = at
       return 0
     }
-    return ptr + limit > memory.length ? -EFAULT : -E2BIG
+    return end < ptr + limit ? -EFAULT : -E2BIG
   }
   isStill32(at: number, expected: number): boolean {
     return Atomics.load(this.words, at / Int32Array.BYTES_PER_ELEMENT) === expected

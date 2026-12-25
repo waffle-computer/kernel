@@ -145,6 +145,7 @@ function besideWorld(
     )
   const beside = core.beside(
     guest.memory,
+    () => guest.pages(),
     imports,
     new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
     { ...NO_WAITS, wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue },

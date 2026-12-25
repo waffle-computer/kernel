@@ -1000,8 +1000,10 @@ export function makeImports<P>(
       return 0
     },
     "runtime_proc.prlimit": prlimit,
-    "runtime_proc.tty_ioctl": (fd: number, request: number, arg: number) =>
-      calls.ioctl(seat.proc, fd, request >>> 0, arg >>> 0, guest.view),
+    "runtime_proc.tty_ioctl": (fd: number, request: number, arg: number) => {
+      guest.follow()
+      return calls.ioctl(seat.proc, fd, request >>> 0, arg >>> 0, guest.view)
+    },
   }
 
   function sizes(block: StringBlock, count: number, size: number): number {

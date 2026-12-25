@@ -5,7 +5,9 @@
  *
  * A run has a memory size of its own. Wasm memory cannot shrink, so a memory that was used before may be larger than the
  * program expects. `memory.size` and `memory.grow` therefore count in a global, and the real memory grows only when it
- * is too small. What lies between the two sizes is zero when a run begins.
+ * is too small. What lies between the two sizes is zero when a run begins, and the kernel takes no address there. A stray
+ * write of the program itself does not trap there, and the program finds it again when it grows that far. Looking for one
+ * at each step would make growing and filling a memory take half as long again.
  *
  * One new function gives every global its first value. Another clears memory, and finds by itself where something was
  * written, so nothing depends on how a program uses its stack.

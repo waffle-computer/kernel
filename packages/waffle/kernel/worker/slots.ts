@@ -189,14 +189,14 @@ function collect(): void {
 }
 
 function putBack({ exports, place: { guest }, program: { first }, resetCopies }: Image): void {
-  const all = guest.bytes.length
+  const { all } = guest
   const used = exports.__waffle_reset() * PAGE
   for (const reset of resetCopies) reset()
   exports.__waffle_clear(0, first.from)
-  guest.bytes.set(first.bytes, first.from)
+  all.set(first.bytes, first.from)
   exports.__waffle_clear(first.from + first.bytes.length, used)
   // A program that keeps to its size left nothing here.
-  if (all > used) exports.__waffle_clear(used, all)
+  if (all.length > used) exports.__waffle_clear(used, all.length)
 }
 
 /** The first byte or global that is not as in an instance that never ran. */

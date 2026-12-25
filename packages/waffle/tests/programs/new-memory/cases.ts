@@ -1,4 +1,7 @@
-/** A program writes behind its own end, where the memory of a larger one before it still is. Nobody after it finds that. */
+/**
+ * A program writes behind its own end, where the memory of a larger one before it still is. Nobody after it finds that, and the
+ * kernel takes no address there.
+ */
 import { type Case, lines } from "../case.ts"
 
 const ZERO = "0 bytes are not zero"
@@ -6,7 +9,21 @@ const SUM = (32 * 33) / 2 + 7
 const after = (next: string): string =>
   `behind-threads leave; behind-threads write 2>/dev/null; ${next}`
 
+const REFUSED = lines("read: EFAULT", "write: EFAULT", "random: EFAULT")
+const TAKEN = lines("read: ok", "write: ok", "random: ok")
+
 const cases: readonly Case[] = [
+  {
+    name: "a program that was larger in an earlier run ends where it says",
+    script: "behind ask; behind ask",
+    out: (lines("begins") + REFUSED + lines(ZERO) + TAKEN).repeat(2),
+  },
+  {
+    name: "a program with threads ends where it says, for each of them",
+    script: "behind-threads leave; behind-threads ask",
+    out: lines("begins") + REFUSED + REFUSED + lines(ZERO) + TAKEN + TAKEN,
+    threads: true,
+  },
   {
     name: "a program with threads grows after one that wrote behind its end",
     script: after("behind-threads look"),

@@ -1,5 +1,6 @@
 /* Programs that leave marks in memory, also behind their own end, and others that look for them. */
 #include "marks.h"
+#include <errno.h>
 #include <string.h>
 #include <sys/wait.h>
 #ifdef __linux__
@@ -39,6 +40,23 @@ static inline void look_after_children(size_t size) {
   in_child(take_and_leave, size);
   in_child(write_behind, size);
   look(size);
+}
+/* The kernel fills a place behind the end no more than on Linux, where nothing is there. Two bytes wait in the pipe. */
+static int ends[2];
+static char *end;
+static inline void begin_to_ask(void) {
+  if (pipe(ends) < 0 || write(ends[1], "ab", 2) != 2) _exit(4);
+  /* The first output may need memory. */
+  puts("begins");
+  end = sbrk(0);
+}
+static inline void said(const char *what, ssize_t result) {
+  printf("%s: %s\n", what, result >= 0 ? "ok" : errno == EFAULT ? "EFAULT" : strerror(errno));
+}
+static inline void ask(void) {
+  said("read", read(ends[0], end, 1));
+  said("write", write(ends[1], end, 1));
+  said("random", getentropy(end + 8, 8));
 }
 static inline int behind(int count, char **words) {
   const char *how = count > 1 ? words[1] : "";

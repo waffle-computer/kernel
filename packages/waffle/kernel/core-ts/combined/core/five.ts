@@ -40,6 +40,7 @@ export const SIGNATURES = { open: "iiiiinxiii", dup: "iii", close: "i", stat: "i
 export const FOLLOW = 1
 export const STAT_BYTES = 96
 export const MASK_BYTES = 8
+const FD_BYTES = 4
 /** `signal_mask` was called by libc itself, which does not want handlers to run in it. */
 export const NO_DISPATCH = 0x100
 export enum DupFlag {
@@ -61,13 +62,15 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
   const { fast } = calls
   /** Another thread may close the directory where a path starts, so the call holds it, see `Fast.base`. */
   const held = (dirfd: number): number => (dirfd < 0 || !seat.proc.threaded ? 0 : calls.fileOf(seat.proc, dirfd) + 1)
+  const masksUpTo = (set: number, old: number): number => guest.upTo(Math.max(set >>> 0, old >>> 0) + MASK_BYTES)
   const over = (length: number, errno: number): number => {
     calls.followed(length)
     return errno
   }
   const open = (dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number => {
-    if (guest.isShared) return over(length >>> 0, fast.openShared(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
-    return over(length >>> 0, fast.open(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
+    const limit = guest.upTo(Math.max((path >>> 0) + (length >>> 0), (out >>> 0) + FD_BYTES))
+    if (guest.isShared) return over(length >>> 0, fast.openShared(seat.proc.slot, guest.view, limit, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
+    return over(length >>> 0, fast.open(seat.proc.slot, guest.view, limit, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
   }
   // Apart from the quick ones, so that only a call that is made in the general way makes a function or a string.
   const openWaiting: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
@@ -83,13 +86,18 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
     dup: (fd, target, flags) => fast.dup(seat.proc.home, fd, target, flags),
     close: (fd) => fast.close(seat.proc.home, fd),
     stat(dirfd, flags, path, length, out, size) {
-      const errno = over(length >>> 0, fast.stat(seat.proc.slot, guest.view, guest.bytes.length, guest.isShared, dirfd, held(dirfd), flags, path >>> 0, length >>> 0, out >>> 0, size))
+      const limit = guest.upTo(Math.max((path >>> 0) + (length >>> 0), (out >>> 0) + STAT_BYTES))
+      const errno = over(length >>> 0, fast.stat(seat.proc.slot, guest.view, limit, guest.isShared, dirfd, held(dirfd), flags, path >>> 0, length >>> 0, out >>> 0, size))
       return isElsewhere(errno) ? statWaiting(dirfd, flags, path >>> 0, length >>> 0, out >>> 0) : errno
     },
     mask(how, set, old) {
-      const result = fast.mask(seat.proc.slot, guest.view, guest.bytes.length, how, set >>> 0, old >>> 0)
+      const limit = masksUpTo(set, old)
+      const result = fast.mask(seat.proc.slot, guest.view, limit, how, set >>> 0, old >>> 0)
       return result === 0 && set !== 0 && calls.gone(seat.proc) ? GONE : result
     },
-    quickMask: (how, set, old) => fast.quickMask(seat.proc.slot, seat.proc.home, guest.view, guest.bytes.length, how, set >>> 0, old >>> 0),
+    quickMask(how, set, old) {
+      const limit = masksUpTo(set, old)
+      return fast.quickMask(seat.proc.slot, seat.proc.home, guest.view, limit, how, set >>> 0, old >>> 0)
+    },
   }
 }

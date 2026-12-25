@@ -6,6 +6,7 @@ fn main() {
         "--global-base=65536",
         "--initial-memory=65536",
         "--export=current",
+        "--export=known",
         "--export=cut_off",
         "-zstack-size=0",
     ];

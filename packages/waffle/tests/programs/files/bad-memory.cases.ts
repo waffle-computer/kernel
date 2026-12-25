@@ -1,54 +1,66 @@
 /** The imports with places that aren't in the memory of the program. Only a WebAssembly program can ask so. */
 import { lines, type ScriptCase } from "../case.ts"
 
+const RESULTS = lines(
+  "make, 1 byte too few for the number: EFAULT",
+  "stat made: ENOENT",
+  "empty, the same: EFAULT",
+  "open, the same: EFAULT",
+  "open, far outside: EFAULT",
+  'data has "abcdef"',
+  "no number was taken: 1",
+  "stat, 63 of 64 bytes: EFAULT",
+)
+const PATHS = lines(
+  "a name that ends with the memory: ok",
+  "one byte more: EFAULT",
+  "far outside: EFAULT",
+  "nothing, behind the end: EFAULT",
+  "nothing, at the end: ENOENT",
+)
+const TARGETS = lines(
+  "a link to a text that ends too late: EFAULT",
+  "lstat link: ENOENT",
+  "a link to a text far outside: EFAULT",
+  "lstat link: ENOENT",
+)
+const OUTPUTS = lines(
+  "readlink, no place for the length: EFAULT",
+  "#######",
+  "readlink, no place for the text: EFAULT",
+  "7",
+)
+
 const cases: readonly ScriptCase[] = [
   {
     name: "without a place for the answer nothing is made, emptied or opened",
     script: "bad-memory results",
-    out: lines(
-      "make, 1 byte too few for the number: EFAULT",
-      "stat made: ENOENT",
-      "empty, the same: EFAULT",
-      "open, the same: EFAULT",
-      "open, far outside: EFAULT",
-      'data has "abcdef"',
-      "no number was taken: 1",
-      "stat, 63 of 64 bytes: EFAULT",
-    ),
+    out: RESULTS,
     fails: { linux: "these are the imports of WebAssembly" },
   },
   {
     name: "a path has to be in the memory to its last byte",
     script: "bad-memory paths",
-    out: lines(
-      "a name that ends with the memory: ok",
-      "one byte more: EFAULT",
-      "far outside: EFAULT",
-      "nothing, behind the end: EFAULT",
-      "nothing, at the end: ENOENT",
-    ),
+    out: PATHS,
     fails: { linux: "these are the imports of WebAssembly" },
   },
   {
     name: "the text of a new link has to be in the memory too",
     script: "bad-memory targets",
-    out: lines(
-      "a link to a text that ends too late: EFAULT",
-      "lstat link: ENOENT",
-      "a link to a text far outside: EFAULT",
-      "lstat link: ENOENT",
-    ),
+    out: TARGETS,
     fails: { linux: "these are the imports of WebAssembly" },
   },
   {
     name: "a refused look at a link leaves the memory alone",
     script: "bad-memory outputs",
-    out: lines(
-      "readlink, no place for the length: EFAULT",
-      "#######",
-      "readlink, no place for the text: EFAULT",
-      "7",
-    ),
+    out: OUTPUTS,
+    fails: { linux: "these are the imports of WebAssembly" },
+  },
+  {
+    // The first one grows. Its instance, which can't shrink, is kept for the next.
+    name: "the memory ends where the program says, also when it had more before",
+    script: "bad-memory leaves; bad-memory paths; bad-memory targets; bad-memory outputs; bad-memory results",
+    out: lines("grown: 1") + PATHS + TARGETS + OUTPUTS + RESULTS,
     fails: { linux: "these are the imports of WebAssembly" },
   },
   {
