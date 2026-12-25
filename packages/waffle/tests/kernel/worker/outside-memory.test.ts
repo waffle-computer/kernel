@@ -11,7 +11,17 @@ import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-c
 import { bootReleased } from "../check.ts"
 import { Kernel, kernelLayout, newMemory, OpenFlag, ROOT_INO } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
-import { build, call, constant, DROP, global, memoryAt, padded, type Shape } from "./module.ts"
+import {
+  build,
+  call,
+  constant,
+  DROP,
+  global,
+  instanceOf,
+  memoryAt,
+  padded,
+  type Shape,
+} from "./module.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 const MIB = 1 << 20
@@ -46,15 +56,18 @@ const SHAPES: Readonly<Record<string, Shape>> = {
     data: [{ bytes: new Uint8Array([1, 2]) }, { at: 8, bytes: new Uint8Array([3]) }],
   },
 }
-/** How many pages the kernel believes that a program begins with, and how many it has. */
-function pagesOf(source: Bytes): readonly [number, number] {
-  const { bytes, first } = admitted(source, rewriteInterruptsOwned, false)
-  const module = new WebAssembly.Module(bytes)
+/** How many pages the kernel believes that a program begins with, how many it has, and how many it may have. */
+function pagesOf(source: Bytes): readonly [number, number, number | undefined] {
+  const prepared = admitted(source, rewriteInterruptsOwned, false)
   const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
-  for (const { module: from, name } of WebAssembly.Module.imports(module))
+  for (const { module: from, name } of WebAssembly.Module.imports(
+    new WebAssembly.Module(prepared.bytes),
+  ))
     (imports[from] ??= {})[name] = () => 0
-  const { memory } = new WebAssembly.Instance(module, imports).exports
-  return [first.pages, (memory as WebAssembly.Memory).buffer.byteLength / PAGE]
+  // The engine takes only a memory that has the maximum of the import too.
+  const { memory } = instanceOf(prepared, imports).exports
+  const pages = (memory as WebAssembly.Memory).buffer.byteLength / PAGE
+  return [prepared.first.pages, pages, prepared.outside?.maximum]
 }
 
 for (const [name, shape] of Object.entries(SHAPES))
@@ -66,9 +79,9 @@ for (const [name, shape] of Object.entries(SHAPES))
       const bytes = padded(source, at)
       if (!bytes || !WebAssembly.validate(bytes)) continue
       valid++
-      const [believed, has] = pagesOf(bytes)
-      if (believed !== shape.pages || has !== shape.pages)
-        wrong.push(`byte ${at}: believes ${believed}, has ${has}`)
+      const [believed, has, most] = pagesOf(bytes)
+      if (believed !== shape.pages || has !== shape.pages || most !== shape.most)
+        wrong.push(`byte ${at}: believes ${believed}, has ${has}, may have ${most}`)
     }
     expect(wrong).toEqual([])
     expect(valid).toBeGreaterThan(10)
@@ -105,6 +118,13 @@ test("an instance whose memory is not as large as it was counted is not used", (
   expect(kernel.memoryHeld()).toBe(0)
   counted.made(9, () => withPages(9))
   expect(kernel.memoryHeld()).toBe(9)
+})
+test("without room no memory is made", () => {
+  const { kernel, budget: counted } = budget(true)
+  let made = 0
+  const make = (): Image => withPages(++made)
+  expect(() => counted.made(LIMITS.pages, make)).toThrow(RangeError)
+  expect([made, kernel.memoryHeld()]).toEqual([0, 0])
 })
 test("the checked build notices when a Worker gives back more than it had", () => {
   const { budget: counted } = budget(true)

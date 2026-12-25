@@ -1,5 +1,8 @@
-// What a packed program asks its host through its own table. The runtime's names for this are in
-// `kernel/worker/first-memory.ts`, which Node can't load without a build because it has enums.
+// What a packed program needs from its host: the memory that it imports, and the answers to what it
+// asks through its own table. The runtime's names for this are in `kernel/worker/first-memory.ts`,
+// which Node can't load without a build because it has enums.
+import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
+import { wasmImports, type WasmLimits } from "./wasm-function-imports.ts"
 
 /** The table's export, and the places in it: `Ask` of the runtime. */
 export const ASK_TABLE = "__waffle_ask"
@@ -22,6 +25,21 @@ const FORWARD = new WebAssembly.Module(
 /** Only a Wasm function can be in a table. */
 const inTable = (answer: (count: number) => number): unknown =>
   new WebAssembly.Instance(FORWARD, { g: { p: answer } }).exports.f
+
+/**
+ * The memory that a host has to give a packed program as `env.memory`, as large as the program says.
+ * Undefined for a program that defines its memory, and for one with a memory that threads share.
+ */
+export function memoryForProgram(bytes: Uint8Array): WebAssembly.Memory | undefined {
+  const limits = memoryLimits(bytes)
+  if (!limits || limits.isShared) return undefined
+  const { initial, maximum } = limits
+  return new WebAssembly.Memory(maximum === undefined ? { initial } : { initial, maximum })
+}
+
+/** Those of the memory that a program imports. */
+export const memoryLimits = (bytes: Uint8Array): WasmLimits | undefined =>
+  wasmImports(bytes, wasmFormat).find(({ limits }) => limits)?.limits
 
 /** The command never pauses, because nobody else waits for its host, and it gets the memory there is. */
 export function answerProgram(ask: WebAssembly.Table, memory: WebAssembly.Memory): void {

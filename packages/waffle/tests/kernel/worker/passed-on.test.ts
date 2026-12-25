@@ -1,24 +1,22 @@
 /**
- * Once a Worker has seven memories, that of a program that has run only once goes to the next new program. Only when memories
- * come from outside.
+ * Once a Worker has seven memories, that of a program that has run only once goes to the next new program. Only with the core
+ * in Rust.
  */
-import { expect } from "bun:test"
-import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
-import { compile } from "../../../kernel/worker/compile.ts"
+import { expect, test } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { MEMORY } from "../../../kernel/worker/memory-budget.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
+import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased } from "../program-tests.ts"
 import { build, call, constant } from "./module.ts"
 
-const admission = { admitter: async () => rewriteInterruptsOwned, outside: true }
+const isInRust = coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
+const [testInRust, testInTypeScript] = isInRust
+  ? [testReleased, test.skip]
+  : [test.skip, testReleased]
 const boot = (more: Parameters<typeof bootReleased>[0] = {}) =>
-  bootReleased({
-    checked: true,
-    compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
-    ...more,
-  })
+  bootReleased({ checked: true, ...more })
 /** So many memories are made before one is handed on. */
 const keeping = (own: number) => ({ kept: { slots: 12, pages: 480, grown: 32, own } })
 type Host = Awaited<ReturnType<typeof boot>>
@@ -33,7 +31,7 @@ async function memories(host: Host, script: string): Promise<{ made: number; pas
 }
 const SIX = "cat /dev/null; seq 1; head /dev/null; tail /dev/null; sort /dev/null; wc /dev/null"
 
-testReleased("the eighth program begins in the memory of the first that has ended", async () => {
+testInRust("the eighth program begins in the memory of the first that has ended", async () => {
   const host = await boot()
   expect(await memories(host, SIX)).toEqual({ made: 7, passedOn: 0 })
   // `bash` needs more than `cat` had, and that is counted as well. The script itself runs in `dash`.
@@ -46,7 +44,11 @@ testReleased("the eighth program begins in the memory of the first that has ende
   // The Worker has none now, so the next ones make theirs.
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
 })
-testReleased("a program that comes back takes nobody's memory, and keeps its own", async () => {
+testInTypeScript("each program has a memory of its own", async () => {
+  const host = await boot(keeping(2))
+  expect(await memories(host, SIX)).toEqual({ made: 7, passedOn: 0 })
+})
+testInRust("a program that comes back takes nobody's memory, and keeps its own", async () => {
   const host = await boot(keeping(2))
   expect(await memories(host, "cat /dev/null")).toEqual({ made: 2, passedOn: 0 })
   expect(await memories(host, "seq 1")).toEqual({ made: 0, passedOn: 1 })

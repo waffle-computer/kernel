@@ -167,7 +167,6 @@ export {
 } from "./core-ts/files/src/store.ts"
 export { type Around, type Beside, type CoreModules, RustCore } from "./core/core.ts"
 export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
-export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
 export { Waiter } from "./core-ts/late/askings.ts"
 export { Proc } from "./core-ts/late/proc.ts"

@@ -13,7 +13,17 @@ import { prepare } from "../../../kernel/worker/prepare.ts"
 import { type SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
 import { OpenFlag } from "../core.ts"
-import { build, call, constant, type Func, I64, type Import, type Shape, wide } from "./module.ts"
+import {
+  build,
+  call,
+  constant,
+  type Func,
+  I64,
+  type Import,
+  instanceOf,
+  type Shape,
+  wide,
+} from "./module.ts"
 
 const PAGE = 65536
 const MIB = 1 << 20
@@ -51,14 +61,13 @@ function asked(call: (bytes: number) => number): WebAssembly.ExportValue {
 const call0 = (): number[] => call(0)
 function pair(): { readonly plain: Moves; readonly stepped: Moves; readonly pauses: number[] } {
   const pauses: number[] = []
-  const load = (bytes: Uint8Array<ArrayBuffer>): Moves =>
-    new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports as unknown as Moves
-  const stepped = load(prepare(MOVES).bytes)
+  const plain = new WebAssembly.Instance(new WebAssembly.Module(MOVES))
+  const stepped = instanceOf(prepare(MOVES)).exports as unknown as Moves
   stepped.__waffle_ask!.set(
     Ask.PAUSE,
     asked((bytes) => pauses.push(bytes)),
   )
-  return { plain: load(MOVES), stepped, pauses }
+  return { plain: plain.exports as unknown as Moves, stepped, pauses }
 }
 function trapOf(work: () => void): string {
   try {
@@ -159,9 +168,8 @@ const withTable = (entries: number): Uint8Array<ArrayBuffer> =>
     table: entries,
   })
 test("the entries of a table count, and there is a limit to them", () => {
-  const { fill, grow, __waffle_ask } = new WebAssembly.Instance(
-    new WebAssembly.Module(prepare(withTable(1000)).bytes),
-  ).exports as unknown as Tables
+  const { fill, grow, __waffle_ask } = instanceOf(prepare(withTable(1000)))
+    .exports as unknown as Tables
   let pauses = 0
   __waffle_ask.set(
     Ask.PAUSE,
@@ -178,19 +186,17 @@ test("the entries of a table count, and there is a limit to them", () => {
 
 // Counted here and not in the kernel by turns: an engine may leave out a call that does nothing, and the time with it.
 test("each call of a function with many locals counts them", () => {
-  const { few, many, __waffle_ask } = new WebAssembly.Instance(
-    new WebAssembly.Module(
-      prepare(
-        build({
-          functions: [
-            { ...withLocals(MANY_LOCALS - 1), export: "few" },
-            { ...withLocals(MOST_LOCALS), export: "many" },
-            { code: [], export: "_start" },
-          ],
-        }),
-        false,
-        true,
-      ).bytes,
+  const { few, many, __waffle_ask } = instanceOf(
+    prepare(
+      build({
+        functions: [
+          { ...withLocals(MANY_LOCALS - 1), export: "few" },
+          { ...withLocals(MOST_LOCALS), export: "many" },
+          { code: [], export: "_start" },
+        ],
+      }),
+      false,
+      true,
     ),
   ).exports as unknown as Record<"few" | "many", () => void> & {
     readonly __waffle_ask: WebAssembly.Table
@@ -243,7 +249,7 @@ function withChecks(source: Uint8Array): Uint8Array {
     return source
   return rewriteInterruptsOwned(new Uint8Array(source))
 }
-/** Only a program with threads imports its memory. */
+/** Before it is prepared, only a program with threads imports its memory. */
 const hasSharedMemory = (source: Uint8Array): boolean =>
   WebAssembly.Module.imports(new WebAssembly.Module(source as Uint8Array<ArrayBuffer>)).some(
     ({ kind }) => kind === "memory",

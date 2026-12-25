@@ -4,11 +4,13 @@ import { WAFFLIFY_REVISION } from "../../../core/wasi/prepared-receipt.ts"
 import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { companionOf, compile, compileNow } from "../../../kernel/worker/compile.ts"
 import { withSection } from "../../../kernel/worker/pack.ts"
+import { prepare } from "../../../kernel/worker/prepare.ts"
 import {
   filesBeside,
   OtherVersion,
   PACK_VERSION,
   packedIn,
+  sectionOf,
   versionProblem,
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
@@ -17,9 +19,11 @@ import { NONE } from "../core.ts"
 import { APART, sha256Of, type ForkList, packed } from "../packed.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
+import { build } from "./module.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 const NUMBER = 0
+const admission = { admitter: async () => (source: Bytes) => source }
 const EMPTY = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const released = (id: string): Promise<Bytes> => Bun.file(`${RELEASE}/${id}.wasm`).bytes()
 
@@ -99,6 +103,86 @@ testReleased("copies that a page makes of a packed program are those of the buil
   }
 })
 
+// Its memory
+
+const [PAGES, MOST] = [40, 200] as const
+const small = (most?: number): Bytes =>
+  build({ functions: [{ export: "_start", code: [] }], pages: PAGES, most })
+/** Whether the engine lets a memory of this size and maximum in. */
+const takes = (module: WebAssembly.Module, limits: WebAssembly.MemoryDescriptor): boolean => {
+  try {
+    new WebAssembly.Instance(module, { env: { memory: new WebAssembly.Memory(limits) } })
+    return true
+  } catch (error) {
+    if (error instanceof WebAssembly.LinkError) return false
+    throw error
+  }
+}
+for (const most of [MOST, undefined])
+  test(`a packed program gets the memory it asks for, ${most ? "with" : "without"} a maximum`, async () => {
+    const source = small(most)
+    const { bytes } = await packed("small", source)
+    const { module, outside } = await compile(NUMBER, bytes, admission)
+    expect(outside).toEqual({ initial: PAGES, maximum: most })
+    expect((await compile(NUMBER, source, admission)).outside).toEqual(outside)
+    expect(compileNow(NUMBER, bytes, undefined).outside).toEqual(outside)
+    expect(takes(module, outside!)).toBe(true)
+    expect(takes(module, { initial: PAGES - 1, maximum: MOST })).toBe(false)
+    expect(takes(module, { initial: PAGES, maximum: MOST + 1 })).toBe(!most)
+  })
+testReleased("the engine gets the file of a packed program as it is", async () => {
+  for (const id of ["cat", "bash"]) {
+    const { bytes } = await packed(id, await released(id))
+    const before = sha256Of(bytes)
+    const { module, outside, first } = await compile(NUMBER, bytes, admission)
+    expect(sha256Of(bytes)).toBe(before)
+    expect(outside!.initial).toBe(first.pages)
+    const [memory] = WebAssembly.Module.imports(module)
+    expect(memory).toEqual({ module: "env", name: "memory", kind: "memory" })
+    expect(WebAssembly.Module.imports(new WebAssembly.Module(bytes))[0]).toEqual(memory)
+  }
+})
+const shared = (): Bytes =>
+  build({
+    functions: [{ export: "_start", code: [] }],
+    pages: PAGES,
+    most: MOST,
+    shared: true,
+  })
+test("a program with threads keeps the import of its shared memory", async () => {
+  const { bytes } = await packed("shared", shared())
+  const program = await compile(NUMBER, bytes, admission)
+  expect([program.shared, program.outside]).toEqual([true, undefined])
+})
+test("a packed program whose memory is not as the build writes it is refused", async () => {
+  const about = packedIn((await packed("small", small(MOST))).bytes)
+  const marked = (module: Bytes, pages: number = PAGES): Bytes => {
+    const [name, content] = sectionOf({ ...about, first: { ...about.first, pages } })
+    return withSection(module, name, new TextEncoder().encode(content))
+  }
+  const { bytes: right } = prepare(small(MOST))
+  expect((await compile(NUMBER, marked(right), admission)).outside!.initial).toBe(PAGES)
+  const call = { module: "a", name: "b", params: [], results: [] }
+  const wrong: Readonly<Record<string, Bytes>> = {
+    "it says that it is smaller": marked(right, PAGES - 1),
+    "it says that it is larger": marked(right, PAGES + 1),
+    "it has a memory itself": marked(small(MOST)),
+    "and imports something else": marked(build({ imports: [call], functions: [{ code: [] }] })),
+    "it is shared": marked(shared()),
+  }
+  for (const [what, bytes] of Object.entries(wrong)) {
+    expect(WebAssembly.validate(bytes), what).toBe(true)
+    await expect(compile(NUMBER, bytes, admission), what).rejects.toThrow("another memory")
+    expect(() => compileNow(NUMBER, bytes, undefined), what).toThrow("another memory")
+  }
+})
+test("nobody gets a memory for an import that only looks like that of the build", async () => {
+  const { bytes } = prepare(small(MOST))
+  expect(WebAssembly.validate(bytes)).toBe(true)
+  for (const id of [NUMBER, NONE])
+    await expect(compile(id, bytes, admission)).rejects.toThrow(WebAssembly.CompileError)
+})
+
 // For which kernel it is
 
 /** The same program as another version of the build would mark it. */
@@ -112,8 +196,6 @@ function markedAs(bytes: Bytes, what: "version" | "tool", number: number): Bytes
     Buffer.from(text.slice(0, at) + to + text.slice(at + from!.length), "latin1"),
   )
 }
-const admission = { admitter: async () => (source: Bytes) => source }
-
 testReleased(
   "a program for another kernel is refused, and the reason says what to do",
   async () => {

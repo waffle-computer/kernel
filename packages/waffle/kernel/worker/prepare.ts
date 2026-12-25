@@ -7,6 +7,9 @@
  * program expects. `memory.size` and `memory.grow` therefore count in a global, and the real memory grows only when it
  * is too small. What lies between the two sizes is zero when a run begins.
  *
+ * The kernel makes the memory and gives it to the instance, because the part of the core beside the program needs it first.
+ * So what the program says about its memory becomes an import. That says the same, and is the first one.
+ *
  * One new function gives every global its first value. Another clears memory, and finds by itself where something was
  * written, so nothing depends on how a program uses its stack.
  *
@@ -34,11 +37,13 @@ import {
   fail,
   FUNCREF,
   get,
+  HAS_MAXIMUM,
   HEADER_BYTES,
   I32,
   i32,
   joined,
   Kind,
+  limits,
   Misc,
   name,
   NOT_CONSTANT,
@@ -63,6 +68,8 @@ import {
   GLOBAL_PREFIX,
   GROW,
   MAIN,
+  MEMORY_IMPORT,
+  type OutsideMemory,
   PAGES,
   RESET,
   SIZE,
@@ -72,7 +79,6 @@ import {
 } from "./first-memory.ts"
 
 const SIZE_CALL_COUNT = 3
-const HAS_MAXIMUM = 1
 /** Before the type of a table whose entries do not begin as null, with a zero behind it. */
 const WITH_FIRST_VALUE = 0x40
 const WITH_FIRST_VALUE_BYTES = 2
@@ -88,6 +94,8 @@ const MOST_FIRST = 1 << 26
 export interface Prepared {
   readonly bytes: Uint8Array<ArrayBuffer>
   readonly first: FirstMemory
+  /** The memory that each instance gets. Undefined when it is shared. */
+  readonly outside: OutsideMemory | undefined
   /** False when a run changes something that the new functions do not put back, so an instance can run it only once. */
   readonly again: boolean
   /** Its memory is shared, and does not belong to its instance. */
@@ -230,14 +238,19 @@ function takeAnyMemory(module: Module, { at, end }: Imported): void {
     module.source.subarray(end, part.end),
   ])
 }
-function limits(cursor: Cursor): {
-  readonly flags: number
-  readonly initial: number
-  readonly most: number | undefined
-} {
-  const flags = cursor.byte()
-  const initial = cursor.u32()
-  return { flags, initial, most: flags & HAS_MAXIMUM ? cursor.u32() : undefined }
+/** Lets the kernel make a memory that the program defines. Its number stays 0, and no other one changes. */
+function importMemory(module: Module, { at, end }: Defined): void {
+  const { source } = module
+  const part = module.part(Section.IMPORT)
+  const cursor = new Cursor(source, part?.from)
+  const count = part ? cursor.u32() : 0
+  const [space, field] = MEMORY_IMPORT
+  module.replace(Section.IMPORT, [
+    new Uint8Array(u32(count + 1).concat(name(space), name(field), Kind.MEMORY)),
+    source.slice(at, end),
+    source.subarray(cursor.at, part?.end ?? cursor.at),
+  ])
+  module.replace(Section.MEMORY, [])
 }
 
 const NO_LOCALS = 0
@@ -620,8 +633,13 @@ function entryOf(module: Module): number | undefined {
   return undefined
 }
 
-/** The code of a program with one memory of its own, and how many pages that has at first. */
-function ownMemory(module: Module): { readonly code: Part; readonly initial: number } {
+/** The memory that a program defines. `at` and `end` are where its limits are. */
+interface Defined extends OutsideMemory {
+  readonly at: number
+  readonly end: number
+}
+/** The code of a program with one memory of its own, and that memory. */
+function ownMemory(module: Module): { readonly code: Part; readonly memory: Defined } {
   const memory = module.part(Section.MEMORY)
   const code = module.part(Section.CODE)
   if (!memory || !code || module.count(Section.MEMORY, Kind.MEMORY) !== 1)
@@ -629,9 +647,10 @@ function ownMemory(module: Module): { readonly code: Part; readonly initial: num
   const cursor = new Cursor(module.source, memory.from)
   // How many memories there are, which a module may write in more than one byte.
   cursor.skip()
-  const { flags, initial } = limits(cursor)
+  const { at } = cursor
+  const { flags, initial, most } = limits(cursor)
   if (flags & ~HAS_MAXIMUM) fail(flags & SHARED ? "a shared memory" : "a memory of another kind")
-  return { code, initial }
+  return { code, memory: { initial, maximum: most, at, end: cursor.at } }
 }
 
 /**
@@ -648,7 +667,9 @@ export function inPieces(source: Uint8Array, checked = false, strict = false): I
   // Its start function, which nothing could stop, runs before the program does.
   if (imported && strict) fail("a program from outside with a memory that threads share")
   if (imported) return prepareShared(module, imported, checked)
-  const { code, initial } = ownMemory(module)
+  const { code, memory } = ownMemory(module)
+  const { initial, maximum } = memory
+  importMemory(module, memory)
   const pages = module.count(Section.GLOBAL, Kind.GLOBAL)
   const type = module.count(Section.TYPE)
   const size = module.count(Section.FUNCTION, Kind.FUNCTION)
@@ -719,6 +740,7 @@ export function inPieces(source: Uint8Array, checked = false, strict = false): I
   return {
     pieces: module.pieces,
     first: first ?? { pages: initial, from: 0, bytes: new Uint8Array(0), length: 0 },
+    outside: { initial, maximum },
     again,
     shared: false,
     long: functions.long,
@@ -832,6 +854,7 @@ function prepareShared(module: Module, imported: Imported, checked: boolean): In
   return {
     pieces: module.pieces,
     first: { pages: imported.initial, from: 0, bytes: new Uint8Array(0), length: 0 },
+    outside: undefined,
     again,
     shared: true,
     long: false,

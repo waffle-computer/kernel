@@ -36,6 +36,14 @@ export enum Ask {
 }
 export const ASK_COUNT = 2
 
+/** The memory that the kernel makes for each instance of a program, in pages. Both numbers are the program's. */
+export interface OutsideMemory {
+  readonly initial: number
+  readonly maximum: number | undefined
+}
+/** The import that gets it. */
+export const MEMORY_IMPORT = ["env", "memory"] as const
+
 /** The memory of an instance that has not run. */
 export interface FirstMemory {
   readonly pages: number

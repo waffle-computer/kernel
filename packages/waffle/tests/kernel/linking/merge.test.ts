@@ -1,6 +1,7 @@
 /** One module of a core and its libraries, run as the engine runs it. */
 import { expect, test } from "bun:test"
 import { mergeLinked } from "../../../kernel/linking/merge.ts"
+import type { OutsideMemory } from "../../../kernel/worker/first-memory.ts"
 import { prepare } from "../../../kernel/worker/prepare.ts"
 import { Section, sections } from "../../../kernel/worker/wasm-code.ts"
 import { source as groupMember } from "../../fixtures/link-initialization.ts"
@@ -19,13 +20,14 @@ const merged = (main = core(), libraries = [library()]): Promise<Merged> =>
     libraries: libraries.map((source, index) => member(`library ${index}`, source)),
     reserve: RESERVE,
   })
-/** Runs it, and answers all numbers that it told. */
-function told(bytes: Merged, times = 1): number[] {
+/** Runs it, and answers all numbers that it told. A prepared program wants its memory from here. */
+function told(bytes: Merged, times = 1, memory?: OutsideMemory): number[] {
   const numbers: number[] = []
   const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
     host: { check: () => {}, tell: (number: number) => void numbers.push(number) },
     other: { ask: (number: number) => number + 1000 },
     runtime_proc: { signal: () => 0 },
+    ...(memory && { env: { memory: new WebAssembly.Memory(memory) } }),
   })
   for (let run = 0; run < times; run++) (exports._start as () => void)()
   return numbers
@@ -72,10 +74,10 @@ test("two libraries have their own memory and table, and one address for each fu
   )
 })
 test("a second start in the same instance is like the first, once the kernel has prepared it", async () => {
-  const { bytes, again } = prepare(await merged())
+  const { bytes, again, outside } = prepare(await merged())
   expect(again).toBe(true)
-  const once = told(bytes)
-  expect(told(bytes, 2)).toEqual(once.concat(once))
+  const once = told(bytes, 1, outside)
+  expect(told(bytes, 2, outside)).toEqual(once.concat(once))
 })
 test("a table with a maximum still has the room that the core may use itself", async () => {
   const module = new WebAssembly.Module(await merged(core({ most: 4 })))

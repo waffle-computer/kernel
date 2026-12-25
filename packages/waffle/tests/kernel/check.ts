@@ -139,7 +139,7 @@ export async function bootWith(
       coreOf: (modules, around) => new CheckedCore(modules, around),
     }),
     compile: (id, source, checked, signal) =>
-      compile(id, source, { admitter, away, outside: core !== undefined }, checked, signal),
+      compile(id, source, { admitter, away }, checked, signal),
     companion: async ({ module, bytes }, file) => {
       const built = isPackedModule(module) && (forkInside(module) ?? (await copiesOf(module, file)))
       const copies = built || companionOf(bytes(), (from) => synthesize(from).bytes)

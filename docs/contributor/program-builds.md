@@ -198,6 +198,20 @@ The end of a file shows both numbers, `version` and `tool`:
 tail -c 600 dist/app.wasm | strings
 ```
 
+A packed program doesn't define its memory. It imports it as `env.memory`, with the size and the maximum that the program
+had before, and the kernel makes one for each instance. `runWasiCommand` in the package's `wasi-command.mjs` does the same.
+If a test makes an instance of a packed file itself, it can get the memory from there:
+
+```js
+const memory = memoryForProgram(bytes)
+const instance = new WebAssembly.Instance(module, {
+  ...imports,
+  ...(memory && { env: { memory } }),
+})
+```
+
+The memory is `undefined` for a program that isn't packed and for one with threads.
+
 In Node and Bun a program can't find these files yet, and its `fork` fails with `EIO`. For a program that runs there, give
 `packing` the option `insideBytes`, the size in bytes up to which all copies are inside `app.wasm`.
 
