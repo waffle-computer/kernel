@@ -268,8 +268,11 @@ export class CombinedCalls implements Calls<Task>, Beside {
    * has begun in, also when it waits and is made again. That is so on Linux too. A process with one thread pays nothing.
    */
   keepCwd(p: Task): number {
-    if (!p.threaded || !this.kernel.hasThreads(p.slot)) return this.kernel.proc(p.home, P.Cwd)
-    return this.keptCwd(p) || this.keepFile(p, AT_CWD) + 1
+    if (!p.threaded) return this.kernel.proc(p.home, P.Cwd)
+    // First what the call has kept: the thread that has left the directory since may have ended.
+    const kept = this.keptCwd(p)
+    if (kept !== 0) return kept
+    return this.kernel.hasThreads(p.slot) ? this.keepFile(p, AT_CWD) + 1 : this.kernel.proc(p.home, P.Cwd)
   }
   /** The one that the call has kept already, or 0. */
   keptCwd(p: Task): number {
@@ -405,6 +408,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
    * see `holding`. Other processes pay nothing for that.
    */
   fileOf(p: Task, fd: number): number {
+    // `AT_CWD` stands for the working directory, but only where a path starts.
+    if (fd < 0) return NONE
     if (!p.threaded) return this.kernel.file(p.home, fd)
     const known = p.uses.find((use) => use.fd === fd)
     return known ? known.file : this.madeFile(p, fd)
@@ -448,7 +453,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     }
   }
   private pickUp(p: Task, fd: number, mark: number): void {
-    const file = this.fileOf(p, fd)
+    const file = fd === AT_CWD ? this.keepCwd(p) - 1 : this.fileOf(p, fd)
     if (file >= 0 && this.kernel.fileWord(file, F.Mark) === mark) return
     this.letGo(p, 0)
     p.uses.push({ fd, file: NONE })

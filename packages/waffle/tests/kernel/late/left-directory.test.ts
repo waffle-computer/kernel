@@ -1,7 +1,16 @@
 /** A lookup that waits for a name goes on in the directory where it began, although another thread leaves that one meanwhile. */
 import { expect, test } from "bun:test"
 import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
-import { type CombinedCalls, P, type Question, ROOT_INO, type Task } from "../core.ts"
+import {
+  type CombinedCalls,
+  NONE,
+  P,
+  type Question,
+  ROOT_INO,
+  StoreErrno,
+  type Task,
+  THREAD_OVER,
+} from "../core.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
 import { thread } from "../compare/case.ts"
 
@@ -31,26 +40,32 @@ function scene(isThreaded: boolean) {
   const world = makeWorld()
   const { calls, files, kernel, seat } = world
   const task = seat.proc
-  if (isThreaded) thread({ kernel, task } as Parameters<typeof thread>[0])
+  const other = isThreaded ? thread({ kernel, task } as Parameters<typeof thread>[0]) : NONE
   for (const path of [BEFORE, AFTER]) files.awaitNames(path)
   const asked: Question[] = []
   files.questions.tell = (question) => void asked.push(question)
-  return { world, calls, task, asked }
+  return { world, calls, task, asked, other }
 }
 const kept = ({ kernel }: World, { slot }: Task): number => kernel.proc(slot, P.Uses)
 const letGo = (calls: CombinedCalls, task: Task, result: number): number =>
   calls.letGo(task, result)
 
-for (const [name, call] of Object.entries(CALLS))
-  test(`${name} finds the name where it began`, async () => {
-    const { world, calls, task, asked } = scene(true)
-    const { files } = world
+const ways = Object.entries(CALLS).flatMap(([name, call]) =>
+  [false, true].map((endsToo) => ({ name, call, endsToo })),
+)
+for (const { name, call, endsToo } of ways)
+  test(`${name} finds the name where it began, after the other thread has left${endsToo ? " and ended" : ""}`, async () => {
+    const { world, calls, task, asked, other } = scene(true)
+    const { files, kernel } = world
     expect(letGo(calls, task, call(world, task))).toBe(BLOCK)
     expect(asked.map((question) => question.name)).toEqual([NAME])
     expect(calls.enter(task.home, ROOT_INO, AFTER)).toBe(0)
+    if (endsToo) kernel.end(other, THREAD_OVER)
+    expect(kernel.hasThreads(task.slot)).toBe(!endsToo)
     await files.put(`${BEFORE}/${NAME}`, new Uint8Array(3), 0o666)
     files.questions.answer(asked[0]!, 0)
     expect(letGo(calls, task, call(world, task))).toBe(0)
+    expect(asked.length).toBe(1)
     expect(kept(world, task)).toBe(0)
     expect(calls.getcwd(task)).toBe(AFTER)
   })
@@ -73,3 +88,30 @@ test("a process with one thread keeps nothing", () => {
   expect(letGo(calls, task, CALLS.stat!(world, task))).toBe(BLOCK)
   expect(kept(world, task)).toBe(0)
 })
+
+for (const isThreaded of [false, true])
+  test(`the number that stands for the working directory is no descriptor, ${isThreaded ? "also" : "not"} with threads`, () => {
+    const { world, calls, task } = scene(isThreaded)
+    const seen: string[] = []
+    const see = (name: string): boolean => seen.push(name) > 0
+    const answers = [
+      calls.fstat(task, AT_CWD, stat),
+      calls.list(task, AT_CWD, 0, see as Parameters<CombinedCalls["list"]>[3]),
+    ].map((answer) => letGo(calls, task, answer))
+    expect(answers).toEqual([-StoreErrno.BADF, -StoreErrno.BADF])
+    expect(seen).toEqual([])
+    expect(kept(world, task)).toBe(0)
+  })
+
+/** A call that has moved some bytes goes on after a handler only in what it began with. */
+for (const isLeft of [false, true])
+  test(`after a handler, a call that has done some of its work ${isLeft ? "has no directory once the process has left it" : "still has its directory"}`, () => {
+    const { world, calls, task } = scene(true)
+    const before = calls.keepCwd(task)
+    const bringBack = calls.putDown(task, true)
+    if (isLeft) calls.enter(task.home, ROOT_INO, AFTER)
+    bringBack()
+    expect(calls.keptCwd(task)).toBe(isLeft ? 0 : before)
+    letGo(calls, task, 0)
+    expect(kept(world, task)).toBe(0)
+  })

@@ -20,6 +20,8 @@ const DONE = 5
 const RAN = 1
 const RESTARTS = RAN | 2
 const CANCELLED = RAN | 4
+/** The C library's `longjmp` throws one of these. */
+const JUMP = new WebAssembly.Tag({ parameters: [] })
 
 interface Handler {
   readonly answers: number
@@ -112,7 +114,7 @@ for (const [way, make] of Object.entries(WAYS)) {
   })
 
   for (const [what, error, steps] of [
-    ["jumps out", new RangeError("a jump"), ["aside", "back", "over"]],
+    ["jumps out", new WebAssembly.Exception(JUMP, []), ["aside", "back", "over"]],
     ["leaves", LEAVE, ["aside"]],
   ] as const)
     test(`${way}: a handler that ${what} ${what === "leaves" ? "touches nothing" : "ends only its own call"}`, async () => {

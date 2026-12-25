@@ -1435,9 +1435,8 @@ example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail be
 The same goes for a repeating `SIGALRM`.
 
 Before a handler runs, the runtime rolls the `exec` back, so a handler may change descriptors, leave
-by `longjmp`, exit, or call `exec` itself. The `exec` then reads its request again. Each `exec` call
-holds on to its own download, so one that a handler calls never ends the download of the call it
-interrupted. If both want the same file, they wait for one download, which stops only when both have let
+by `longjmp`, exit, or call `exec` itself. Each `exec` call holds on to its own download, so one
+that a handler calls never ends the download of the call it interrupted. If both want the same file, they wait for one download, which stops only when both have let
 go. The call lets go of it when it returns, when a handler jumps out of it or exits, and when another
 program replaces the process. When signals keep coming, each one lets the `exec` run longer before its handler, up to a second, so a fast timer cannot
 keep the `exec` from going ahead. In the main thread the four signals above never wait. Another thread sees only its lowest pending

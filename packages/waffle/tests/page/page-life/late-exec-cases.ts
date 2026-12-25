@@ -27,6 +27,9 @@ const OTHERS = [SIGCHLD, SIGALRM, SIGUSR1] as const
 const HANDLED = "handled\n"
 const INTERRUPTED = "interrupted\n"
 const DONE = "tool done\n"
+/** What a program says that goes on after it. */
+const STAYS = "stays\n"
+const STAYING = new TextEncoder().encode(`#!/usr/bin/dash\necho ${STAYS}/usr/bin/sleep 1000\n`)
 const word = (signal: Signal): string => (signal === SIGINT ? INTERRUPTED : HANDLED)
 /** What the handler gives to `_exit`. */
 const EXITED = 5
@@ -153,6 +156,22 @@ export const lateExecCases: readonly PageCase[] = endingCases.concat(otherCases,
       const ended = await waiter.ended()
       await downloads.whenAborted(TOOL)
       return ended.concat([downloads.fates(TOOL), downloads.fates(OTHER)])
+    },
+  },
+  {
+    name: "and that ends while the other program still runs",
+    right: [`${HANDLED}${STAYS}`, [Fate.ABORTED]],
+    async got(place) {
+      const { downloads, waiter } = await waiting(place, {
+        signals: [SIGUSR1],
+        act: Act.RUNS_OTHER,
+      })
+      await waiter.send(SIGUSR1)
+      await downloads.whenAsked(OTHER)
+      await downloads.bring(OTHER, STAYING)
+      await waiter.whenSaid(STAYS)
+      await downloads.whenAborted(TOOL)
+      return [await waiter.kill(), downloads.fates(TOOL)]
     },
   },
   {
