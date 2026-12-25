@@ -27,9 +27,8 @@ pub(super) struct Calls {
 
 impl Calls {
     /// With `finished`, the module is one that the pass has added the fork transform's tables to.
-    /// Calls through those only reach copies of functions. Copies in a companion all have a check.
-    /// Those in the program itself have none, but each such call uses up a saved frame, so they
-    /// make no circle.
+    /// Calls through those only reach copies of functions, and each such call uses up a saved
+    /// frame. So they make no circle.
     pub fn read(bytes: &[u8], finished: bool) -> Result<Calls, InterruptError> {
         let mut scan = Scan {
             finished,

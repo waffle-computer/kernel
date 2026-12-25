@@ -6,6 +6,7 @@ import type { CountedMemory } from "../counted-memory.ts"
 import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
 import type { LastCalls } from "../own/last-calls.ts"
+import type { Mounts } from "../own/mounts/mounts.ts"
 import type { Notices } from "../own/notices.ts"
 import type { PageProcess } from "../own/process.ts"
 import type { PageStore } from "../own/store.ts"
@@ -15,6 +16,7 @@ import type { PageWatches } from "../page-watch.ts"
 import type { LifePlan } from "./life/options.ts"
 import type { Ownership } from "./life/ownership.ts"
 import type { Stages } from "./life/stages.ts"
+import type { Use } from "./use.ts"
 
 /** A system with its Workers. A test may give one without any. */
 export interface Machine {
@@ -49,6 +51,7 @@ export type StartMachine = (
 export interface Started extends Machine {
   readonly process: PageProcess
   readonly store: PageStore
+  readonly mounts: Mounts
   readonly notices: Notices
   /** Not before somebody watches a file: from then on, each change costs a little. */
   readonly openWatches: () => PageWatches
@@ -60,6 +63,7 @@ export interface Page {
   readonly ending: Ending
   readonly life: Life
   readonly supplies: Supplies
+  readonly use: Use
   /** The directories that callers hold open by a number. All groups have the same ones, and the first need of them loads them. */
   readonly directories: () => Promise<Directories>
   /** Settled when the programs that the options name can be found. The first command waits for it. */

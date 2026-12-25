@@ -56,7 +56,8 @@ testReleased("without room for its own copies a program hears that it can't fork
   await goesOn(host)
 })
 testReleased("a parent that finds no room for an instance of its own waits for one", async () => {
-  const host = await bootOne()
+  // If a turn ended before `sleep` begins, the child would ask for an instance first, and be refused in place of the parent.
+  const host = await bootOne({ sliceMs: Infinity })
   let copies = 0
   // The first ones are for its first instance, which its child keeps.
   const { refused } = refuseCopies(() => ++copies > 1)
