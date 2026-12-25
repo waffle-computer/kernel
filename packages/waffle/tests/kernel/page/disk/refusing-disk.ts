@@ -74,23 +74,22 @@ export const GONE = "/gone"
 /** Deletes one of them at a moment that the test has chosen. */
 class LateProgram {
   private readonly w: Int32Array
-  private readonly store: SharedStore
   private hasRefused = false
   private isDone = false
   constructor(
-    memory: SharedArrayBuffer,
+    private readonly memory: SharedArrayBuffer,
     private readonly late: LateFile | undefined,
   ) {
     this.w = new Int32Array(memory)
-    this.store = new SharedStore(memory, layoutOf(SIZES), PAGE_OWNER)
   }
   private isTime(moment: Moment): boolean {
     return !this.isDone && this.late?.moment === moment
   }
   private change(): void {
     this.isDone = true
-    if (this.store.unlink(ROOT_INO, GONE) !== 0)
-      throw new Error("the program could not delete its file")
+    // Not before the volume is mounted.
+    const store = new SharedStore(this.memory, layoutOf(SIZES), PAGE_OWNER)
+    if (store.unlink(ROOT_INO, GONE) !== 0) throw new Error("the program could not delete its file")
   }
   refused(): void {
     this.hasRefused = true
