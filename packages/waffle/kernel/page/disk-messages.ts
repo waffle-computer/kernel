@@ -32,8 +32,19 @@ export interface Patience {
   /** And so long for its file, once it has the volume. */
   readonly handoffTimeoutMs: number
 }
-export interface OwnDiskSetup extends DiskSetup {
+/** What a start needs in the volume beside the names that all of them need. */
+export interface NeededNames {
+  /** A program in each folder into which the page puts some. */
+  readonly programs: readonly string[]
+}
+export interface OwnDiskSetup extends DiskSetup, NeededNames {
   readonly patience: Patience
+}
+
+/** For a Worker that erases a volume that nobody can open any more, and does nothing else. */
+export interface EraseSetup extends Pick<DiskSetup, "name" | "pageLock" | "life">, NeededNames {
+  readonly erase: true
+  readonly handoffTimeoutMs: number
 }
 
 /** What the page answers to `here`. A page that has given this Worker up doesn't, and may have started another one. */
@@ -56,6 +67,7 @@ export type FromDisk =
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
   /** `lostSince`: commits that were saved after this time are missing, in ms since 1970. */
   | { readonly ready: number; readonly lostSince: number | undefined }
+  | { readonly erased: true }
   /** The disk has taken something of the last save. */
   | { readonly moved: true }
   | { readonly trouble: DiskTrouble }
