@@ -33,6 +33,7 @@ import {
   type Cut,
   diskActor,
   End,
+  LAST_LOCK_MS,
   type Letter,
   type Life,
   type LivesPlan,
@@ -67,7 +68,7 @@ const LONGEST_MS = 10
 /** How many files are still to be freed when the page gives up the system. */
 const DELETED = 3
 /** As in `System`. */
-const [LAST_LOCK_MS, SAVE_LIMIT_MS] = [1_000, 10_000] as const
+const SAVE_LIMIT_MS = 10_000
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 const rest = (ms: number): void => {
