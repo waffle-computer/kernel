@@ -11,6 +11,7 @@ export interface Preparing {
   readonly request: SpawnRequest
   /** Of the child. */
   readonly slot: number
+  readonly pid: number
   /** How many of the file actions are done. */
   done: number
 }

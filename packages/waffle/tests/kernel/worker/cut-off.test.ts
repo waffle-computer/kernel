@@ -3,11 +3,24 @@
  * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
  */
 import { expect } from "bun:test"
+import { ENOENT } from "../../../kernel/abi/wire.ts"
 import { DASH, ENV, run, sh } from "../../../kernel/worker/driver.ts"
+import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { afterSteps, Mishap, P, PAGE, ProcState, STEP_PAGES, Waiter } from "../core.ts"
+import {
+  afterSteps,
+  Job,
+  Kernel,
+  Mishap,
+  NONE,
+  P,
+  PAGE,
+  ProcState,
+  STEP_PAGES,
+  Waiter,
+} from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased } from "../program-tests.ts"
 import { catching, EMPTIES, FRESH, MAKES, type Round, ROUNDS, STARTS } from "./catching.ts"
@@ -182,3 +195,126 @@ for (const [name, breakIn] of Object.entries(BREAKS))
     expect([host.kernel.mutex.holder, host.calls.caller]).toEqual([0, undefined])
     expect(host.kernel.audit()).toEqual([])
   })
+
+/** Where the end of a child that can't start breaks down: before anything has happened, in the middle, and at the last step. */
+const UNFINISHED: Readonly<Record<string, (kernel: Kernel, fault: () => never) => void>> = {
+  "it leaves its parent": (kernel, fault) => {
+    const { forgetChild } = kernel
+    kernel.forgetChild = () => {
+      kernel.forgetChild = forgetChild
+      return fault()
+    }
+  },
+  "its Worker counts its programs": (kernel, fault) => {
+    const { setLoad } = kernel
+    kernel.setLoad = () => {
+      kernel.setLoad = setLoad
+      return fault()
+    }
+  },
+  "its row ends": (kernel, fault) => {
+    const { end } = kernel
+    kernel.end = () => {
+      kernel.end = end
+      return fault()
+    }
+  },
+}
+/** The next child finds no directory, and `then` comes before it hears of that. */
+function refuse({ calls }: SuspendHost, then: () => void): void {
+  const { chdir } = calls
+  calls.chdir = () => {
+    calls.chdir = chdir
+    then()
+    return -ENOENT
+  }
+}
+for (const [name, breakIn] of Object.entries(UNFINISHED))
+  testReleased(
+    `a child that can't start is gone also when its end breaks down while ${name}`,
+    async () => {
+      const host = await bootReleased()
+      const { kernel } = host
+      await put(host, STARTS)
+      const before = processes(host)
+      let faults = 0
+      refuse(host, () =>
+        breakIn(kernel, () => {
+          faults++
+          return fault()
+        }),
+      )
+      expect(await runIt(host, () => {})).toEqual(BROKEN)
+      expect([faults, processes(host) - before]).toEqual([1, 0])
+      expect((await sh(host, "echo went on")).out).toBe("went on\n")
+      expect(kernel.audit()).toEqual([])
+    },
+  )
+
+testReleased("whoever has the row of such a child next does not end with it", async () => {
+  const host = await bootReleased()
+  const { kernel } = host
+  await put(host, STARTS)
+  /** The one that runs the command, and is no part of it. */
+  const outside = kernel.freeSlot()
+  let rows: readonly number[] = []
+  const { end } = kernel
+  refuse(host, () => {
+    kernel.end = (slot, status) => {
+      kernel.end = end
+      kernel.end(slot, status)
+      rows = [slot, kernel.fork(outside)]
+      return fault()
+    }
+  })
+  expect(await runIt(host, () => {})).toEqual(BROKEN)
+  const [slot, next] = rows
+  expect(next).toBe(slot!)
+  expect(kernel.proc(next!, P.State)).toBe(ProcState.Running)
+  kernel.end(next!, 0)
+  expect(kernel.audit()).toEqual([])
+})
+
+testReleased(
+  "a child that another Worker has already goes on there without its parent",
+  async () => {
+    const host = await bootReleased({ spread: Spread.BUSY })
+    const { kernel, image } = host
+    await put(host, STARTS)
+    const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
+    other.begin()
+    const dash = image.entries.findIndex(({ name }) => name === "dash")
+    other.addModule(dash, Job.Exec)
+    let child = NONE
+    const { dispatchJob } = kernel
+    kernel.dispatchJob = (slot, job, queue) => {
+      if (!dispatchJob.call(kernel, slot, job, queue)) return false
+      if (job.module !== dash || job.kind !== Job.Exec) return true
+      kernel.dispatchJob = dispatchJob
+      child = slot
+      return fault()
+    }
+    let out = ""
+    const { promise: parentIsOver, resolve } = Promise.withResolvers<void>()
+    const ended = run(host, {
+      argv: [DASH, "-c", `${PROGRAM} & wait $!; echo status $?`],
+      env: ENV,
+      cwd: "/work",
+      stdout: (bytes) => {
+        out += new TextDecoder().decode(bytes)
+        if (out.endsWith("\n") && out.includes("status")) resolve()
+      },
+      stderr: () => {},
+    })
+    await parentIsOver
+    expect(out).toBe("ready\nstatus 1\n")
+    expect([kernel.proc(child, P.State), kernel.proc(child, P.Worker)]).toEqual([
+      ProcState.Ready,
+      other.worker,
+    ])
+    // It has the output of the command, which is over only now.
+    other.end(child, 0)
+    expect(await ended).toEqual({ code: 0, signal: 0 })
+    expect(kernel.audit()).toEqual([])
+  },
+)

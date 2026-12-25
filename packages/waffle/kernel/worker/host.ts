@@ -1625,7 +1625,7 @@ export abstract class Host implements Lifecycle {
     const slot = kernel.fork(p.slot)
     if (slot < 0) return slot
     // Before anything can go wrong: whoever gives up the call has to find the child.
-    p.preparing = { request, slot, done: 0 }
+    p.preparing = { request, slot, pid: kernel.proc(slot, P.Pid), done: 0 }
     const child = this.child(p, slot)
     kernel.setProc(slot, P.Critical, 0)
     for (let signal = 1; signal <= MAX_SIGNAL; signal++)
@@ -1673,11 +1673,18 @@ export abstract class Host implements Lifecycle {
   private childOf({ slot }: Preparing): Task {
     return this.tasks.get(slot) ?? this.adoptTask(slot)
   }
+  /** When this breaks down, `p` still knows the child, and its own end tries again. By then the row can be somebody else's. */
   private giveUp(p: Task, preparing: Preparing): void {
-    const child = this.childOf(preparing)
+    const isOver = this.kernel.find(preparing.pid) !== preparing.slot
+    if (!isOver) this.endUnstarted(this.childOf(preparing))
     p.preparing = undefined
+  }
+  /** The end of a child that has run nothing. One that another Worker has already goes on there. */
+  private endUnstarted(child: Task): void {
+    const { kernel } = this
+    if (kernel.proc(child.slot, P.Worker) !== kernel.worker) return this.forgetTask(child)
     child.over = exited(CANNOT_START + 1)
-    this.kernel.forgetChild(child.slot)
+    kernel.forgetChild(child.slot)
     this.finish(child)
   }
   /** Start the program of a spawned child while its parent's call is still running. */
