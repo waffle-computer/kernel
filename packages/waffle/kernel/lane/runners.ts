@@ -3,7 +3,6 @@ import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { BellOf, Kernel } from "../core.ts"
 import type { CountedMemory } from "../page/counted-memory.ts"
-import { excuse } from "../page/needs-reload.ts"
 import type { AdapterOptions } from "../page/types/programs.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { textOf } from "./adapters.ts"
@@ -21,8 +20,8 @@ export interface RunnersOptions {
   readonly locks: Locks
   /** The names of the programs' own locks begin with its name. Nobody else has such names. */
   readonly pageLock: KeptLock
-  /** This page can start no Worker any more. */
-  readonly onNeedsReload: (error: unknown) => void
+  /** A Worker did not find that lock. Before it looked, the page knew of so many changes. */
+  readonly onOtherLocks: (changes: number) => void
   /** The whole system has ended. */
   readonly ended: AbortSignal
 }
@@ -111,7 +110,7 @@ export class Runners {
   }
   /** Before it takes its port, it says whether it has the same Web Locks as the page. Without them the page could not tell when it is gone. */
   private listen(number: number, { worker, lose }: Running): void {
-    const { pageLock, onNeedsReload } = this.options
+    const { pageLock, onOtherLocks } = this.options
     const { changes } = pageLock
     worker.onmessage = ({ data }: MessageEvent<RunnerLives>) => {
       // Only the first message is from the Worker. The program can send others.
@@ -119,7 +118,7 @@ export class Runners {
       if ("lives" in data) return
       this.end(number)
       lose("has other Web Locks than the page")
-      excuse(pageLock, changes).catch(onNeedsReload)
+      onOtherLocks(changes)
     }
   }
   /** Ends the process, whatever it runs by now. Its Worker goes first, so nothing more can come from there. */

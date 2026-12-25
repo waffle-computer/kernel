@@ -626,8 +626,9 @@ export class System {
       const get = () => import("./lanes.ts")
       const { Lanes } = await loading((load) => load(get, import.meta.url), { startLimit })
       const made = { kernel, bell, make, counted, locks, pageLock, ended: this.ended.signal }
-      const onNeedsReload = (error: unknown): void => this.tellFailure(error)
-      this.lanes ??= new Lanes({ ...made, adapted, spare, spins, onError, onNeedsReload })
+      const onOtherLocks = (changes: number): void =>
+        void excuse(pageLock, changes).catch((error: unknown) => this.tellFailure(error))
+      this.lanes ??= new Lanes({ ...made, adapted, spare, spins, onError, onOtherLocks })
       await this.startNeeded(LANES)
     } catch (error) {
       if (!this.isEnding) this.tellFailedStart(error)
