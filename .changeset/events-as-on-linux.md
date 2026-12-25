@@ -13,3 +13,4 @@ Repairs in how programs wait for events, found while these calls are written onc
 - When `dup2` replaces a descriptor and its Worker is lost in the middle, no file stays open for ever.
 - An `epoll` that watches a socket for errors hears of a reset by the other side, also when that side is watched too.
 - A socket that was watched before its `connect` gets a connection of its own. Before, it could share a buffer with a watch of a socket that was gone, and then its `epoll` said nothing about room.
+- `epoll_wait` tells of a listener of this computer that was shut down, and of room in a local socket that has shut down its writing.

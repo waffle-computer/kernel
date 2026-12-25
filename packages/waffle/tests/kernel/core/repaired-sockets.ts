@@ -231,6 +231,31 @@ export const socketCases: Cases = {
     f.equal("accept", talker.accept(listener), 0)
     f.isWhole(h)
   },
+  "an epoll hears that a listener of this computer was shut down"(f) {
+    for (const [how, told] of [
+      [Shut.READ, "in+end"],
+      [Shut.BOTH, "in+hup+end"],
+    ] as const) {
+      const [h, talker, other] = two(f)
+      const watcher = new Watcher(talker)
+      const listener = talker.listener(addressFor(Domain.UNIX))
+      watcher.watch(listener, Ready.In | Ready.End)
+      onWakes(watcher, () => other.must("shutdown", listener, how))
+      watcher.waits(`${listener} ${told}`)
+      f.isWhole(h)
+    }
+  },
+  "a watch of a local socket that has shut down hears when the other side reads"(f) {
+    const [h, talker, other] = two(f)
+    const watcher = new Watcher(talker)
+    const [one, there] = ends(talker, Domain.UNIX)
+    fill(talker, one)
+    talker.must("shutdown", one, Shut.WRITE)
+    watcher.watch(one, Ready.Out)
+    onWakes(watcher, () => f.equal("receive", other.receive(there, TOO_MUCH), 0))
+    watcher.waits(`${one} out`)
+    f.isWhole(h)
+  },
   ...ofBoth("a watch for room in a pipe that is gone leaves other watches alone", (f, domain) => {
     const h = new Hand(false)
     const talker = new Talker(f, h)
