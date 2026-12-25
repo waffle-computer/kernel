@@ -73,7 +73,7 @@ mkdir -p $to/programs
 echo '{ "programs": [] }' > $to/programs/manifest.json
 ```
 
-- **A classic script always needs `files`.** That is what `esbuild` makes when you name no format. Such a script has no `import.meta.url`, so without `files` the start fails with `Invalid URL`.
+- **A classic script always needs `files`.** That is what `esbuild` makes when you name no format. Such a script has no `import.meta.url`, so without `files` the start fails with a `TypeError` about an invalid URL.
 - **The list of programs has to be there,** also when it is empty. A start with `files` fails without it. A page without `files` has no such list and doesn't ask for one. An entry is `{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }`, and its program lies beside the list as `programs/cat.wasm`. Programs that you [install](install-program-packages.md) aren't in it.
 - **A relative folder** begins at the page's address. For one beside a module, give `new URL("./runtime/", import.meta.url)`. For the root of the site, give `"/"`.
 - **The folder has to be on the page's own origin.** A browser starts no Workers from another one, so `createRuntime()` throws a `TypeError` for a folder on a CDN.
