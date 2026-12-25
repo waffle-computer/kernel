@@ -5,6 +5,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { freeSlot } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import { DentryField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { bucketOf } from "../../../kernel/core-ts/files/src/shared/name-hash.ts"
@@ -18,15 +19,20 @@ import { BUFFER, Program } from "./program.ts"
 import {
   chdir,
   close,
+  dupTo,
+  fchdir,
   flock,
   kill,
+  killGroup,
   link,
   makeFarApart,
   mkdir,
   mkfifo,
   openAs,
+  renumber,
   Rights,
   rmdir,
+  setpgid,
   waits,
 } from "./programs.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
@@ -69,6 +75,12 @@ function hasForgotten(h: Hand): void {
   if (h.durable) forgetName(h, PLACE)
   hasDeleted(h)
 }
+/** The working directory is the last use of one that is gone. */
+function worksInDeleted(h: Hand): void {
+  mkdir(h, PLACE)
+  chdir(h, PLACE)
+  rmdir(h, PLACE)
+}
 /** The process that a signal ends right where somebody sends it: its first thread has left, and the other one has not begun. */
 const doomed = { pid: 0 }
 function hasDoomed(h: Hand): void {
@@ -95,11 +107,7 @@ export const LAST_CLOSES: Readonly<Record<string, Stop>> = {
     several: true,
   },
   "chdir out of a directory that is gone": {
-    prepare: (h) => {
-      mkdir(h, PLACE)
-      chdir(h, PLACE)
-      rmdir(h, PLACE)
-    },
+    prepare: worksInDeleted,
     call: (h) => h.world.calls.chdir(h.task, "/home"),
     several: true,
   },
@@ -126,6 +134,10 @@ function hasLost(h: Hand): void {
 const CLOSES: Readonly<Record<string, (h: Hand, core: HostCalls) => unknown>> = {
   close(h, core) {
     hasDeleted(h)
+    return core.close(h.task.slot, 0)
+  },
+  "close of a file that takes several steps"(h, core) {
+    hasLongDeleted(h)
     return core.close(h.task.slot, 0)
   },
   dup2(h, core) {
@@ -170,6 +182,44 @@ const CLOSES: Readonly<Record<string, (h: Hand, core: HostCalls) => unknown>> = 
     return core.bury(GONE)
   },
 }
+/** The same for the calls that a program makes. */
+const CLOSES_OF_PROGRAMS: Readonly<Record<string, (h: Hand) => number>> = {
+  close(h) {
+    hasDeleted(h)
+    return close(h, 0)
+  },
+  "close of a file that takes several steps"(h) {
+    hasLongDeleted(h)
+    return close(h, 0)
+  },
+  dup2(h) {
+    hasDeleted(h)
+    h.open("/etc")
+    return dupTo(h, 1, 0, DupFlag.EXACT)
+  },
+  fd_renumber(h) {
+    hasDeleted(h)
+    h.open("/etc")
+    return renumber(h, 1, 0)
+  },
+  chdir(h) {
+    worksInDeleted(h)
+    return chdir(h, "/home")
+  },
+  fchdir(h) {
+    worksInDeleted(h)
+    return fchdir(h, h.open("/home"))
+  },
+  kill(h) {
+    hasDoomed(h)
+    return kill(h, doomed.pid, Signal.INT)
+  },
+  "kill of a group"(h) {
+    hasDoomed(h)
+    setpgid(h, doomed.pid, doomed.pid)
+    return killGroup(h, doomed.pid, Signal.INT)
+  },
+}
 /** For `borders.ts`. */
 export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
   "whatever closes the last use of a deleted file, Rust does it and frees the file"(f) {
@@ -180,6 +230,14 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
       const answer = close(h, core)
       f.isTrue(`${name} is in Rust`, answer !== undefined)
       if (typeof answer === "number") f.equal(`${name} answers`, answer, 0)
+      f.equal(`files that wait to be freed after ${name}`, h.world.files.w[Head.DYING]!, 0)
+      f.isWhole(h)
+    }
+  },
+  "whatever call of a program closes the last use of a deleted file, the file is free after it"(f) {
+    for (const [name, close] of Object.entries(CLOSES_OF_PROGRAMS)) {
+      const h = new Hand(false)
+      f.equal(`${name} answers`, close(h), 0)
       f.equal(`files that wait to be freed after ${name}`, h.world.files.w[Head.DYING]!, 0)
       f.isWhole(h)
     }

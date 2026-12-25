@@ -799,7 +799,7 @@ impl Dropped {
             return Err(Refusal::NotHere);
         }
         let handle = row.handle().get().ok_or(Refusal::NotHere)?;
-        // One of `/proc` has no inode to count in, see `ends::drop_computed`.
+        // One of `/proc` has no inode to count in, see `ends::drop_last`.
         let Some(Node::Stored(inode)) = handle.row().node().get() else {
             return Err(Refusal::NotHere);
         };
