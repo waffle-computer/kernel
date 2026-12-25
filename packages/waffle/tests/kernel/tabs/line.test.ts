@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { SiteCleared } from "../../../store/disk/disk-file.ts"
+import { DiskRefusal } from "../../../kernel/page/disk-trouble.ts"
 import { Line, type LineBrowser } from "../../../kernel/tabs/line.ts"
 import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"
 
@@ -50,7 +51,12 @@ test("a file that the browser never opens is an error after a while", async () =
   browser.failures.file = Infinity
   browser.fileError = () => new DOMException("it had changed", "InvalidStateError")
   const opened = Line.with(AT, browser, 50).open(() => {})
-  expect(await opened.catch((error: Error) => error.name)).toBe("InvalidStateError")
+  const refused = await opened.catch((error: unknown) => error)
+  expect(refused).toBeInstanceOf(DiskRefusal)
+  expect((refused as DiskRefusal).trouble).toMatchObject({
+    code: "STORAGE_RESTART_REQUIRED",
+    detail: { name: "InvalidStateError", file: AT.file },
+  })
 })
 
 test("a file that another tab still has is opened as soon as that is over", async () => {
@@ -71,11 +77,21 @@ test("after a clear the lock is given back at once, and nobody looks for the fil
     .catch((error: unknown) => error)
   expect(cleared).toBeInstanceOf(SiteCleared)
   expect(browser.events).toEqual(["lock", "given back"])
-  browser.record = { file: AT.file }
-  browser.failures.file = 1
-  browser.fileError = () => new SiteCleared()
-  const opened = await Line.with(AT, browser)
-    .open(() => {})
-    .catch((error: unknown) => error)
-  expect(opened).toBeInstanceOf(SiteCleared)
 })
+
+test.each([
+  { when: "before the look for its record", record: undefined, failures: 0 },
+  { when: "between that and the opening of its file", record: { file: AT.file }, failures: 1 },
+])(
+  "a waiting tab learns that the site was cleared $when, not that something is broken",
+  async ({ record, failures }) => {
+    const browser = new PlayedLine()
+    browser.record = record
+    browser.failures.file = failures
+    browser.fileError = () => new SiteCleared()
+    const opened = await Line.with(AT, browser)
+      .open(() => {})
+      .catch((error: unknown) => error)
+    expect(opened).toBeInstanceOf(SiteCleared)
+  },
+)

@@ -86,4 +86,6 @@ export const FixedCheck = {
   ROOM: "fixed.room",
   /** What waits for room, or for more flushes, is done soon, also when no program asks for it. */
   SOON: "fixed.soon",
+  /** Nobody hears that something is saved when the browser's last answer about the file is older than a second. */
+  TRUST: "fixed.trust",
 } as const

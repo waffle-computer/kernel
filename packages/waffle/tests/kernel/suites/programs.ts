@@ -12,6 +12,8 @@ import type { TestRun } from "../runner/test-run.ts"
 /** What a program left behind needs a moment to end. */
 const SETTLED_MS = 5000
 const LOOK_MS = 20
+/** Begins a line of errors about something that a machine doesn't always let happen, such as two threads that meet. */
+const UNTESTED = "not tested: "
 
 async function programs(run: TestRun): Promise<void> {
   const chosen = run.choose(withThreads(run, shareOf(run, await findCases(run.plan.wanted))))
@@ -22,7 +24,8 @@ async function programs(run: TestRun): Promise<void> {
   for (const found of chosen) {
     const { name, each } = found
     const known = each.fails?.[run.plan.engine === Engine.Linux ? Engine.Linux : run.plan.kernel]
-    await run.test(name, (time) => check(machine, found, longestFor(known), time), { known })
+    const note = (text: string): void => run.note(`${name}: ${text}`)
+    await run.test(name, (time) => check(machine, found, { known, note, time }), { known })
   }
   const wrong = await machine.audit()
   if (wrong.length > 0)
@@ -30,31 +33,50 @@ async function programs(run: TestRun): Promise<void> {
   await machine.dispose()
 }
 
-/** When the time of the case is over, nothing that it began goes on afterwards. */
+interface Trial {
+  readonly known?: string | undefined
+  readonly note: (text: string) => void
+  readonly time: CaseTime
+}
+/** Answers what is wrong. When the time of the case is over, nothing that it began goes on afterwards. */
 export async function check(
   machine: Machine,
-  { area, shell, each }: FoundCase,
-  limitMs: number,
-  time: CaseTime,
+  found: FoundCase,
+  trial: Trial,
 ): Promise<string | undefined> {
-  // The programs of its own folder come first.
-  const env = { ...each.env, PATH: `${programsOf(area)}:${each.env?.PATH ?? ENV.PATH}` }
-  const own = { limitMs, ...each, env }
-  const problem =
-    ("script" in own
-      ? await runScript(machine, shell, own, time)
-      : await runTerminal(machine, own, time)) ?? (await leftOver(machine, time))
+  const { time } = trial
+  const problem = await wrongIn(machine, found, trial)
   if (problem === undefined || !time.isOver || time.isCut) return problem
   await machine.boot()
   time.cut()
   return problem
+}
+async function wrongIn(
+  machine: Machine,
+  { area, shell, each }: FoundCase,
+  { known, note, time }: Trial,
+): Promise<string | undefined> {
+  // The programs of its own folder come first.
+  const env = { ...each.env, PATH: `${programsOf(area)}:${each.env?.PATH ?? ENV.PATH}` }
+  const own = { limitMs: longestFor(known), ...each, env }
+  if (!("script" in own))
+    return (await runTerminal(machine, own, time)) ?? (await leftOver(machine, time))
+  const { problem, untested } = await runScript(machine, shell, own, time)
+  untested.forEach(note)
+  // It is not right now only because nobody saw it fail.
+  const unseen = known === undefined ? undefined : untested[0]
+  return problem ?? (await leftOver(machine, time)) ?? unseen
+}
+interface Seen {
+  readonly problem: string | undefined
+  readonly untested: readonly string[]
 }
 async function runScript(
   machine: Machine,
   shell: string,
   each: ScriptCase & { readonly limitMs: number },
   time: CaseTime,
-): Promise<string | undefined> {
+): Promise<Seen> {
   const { script, env, input, status = 0, out, files = {}, limitMs } = each
   await machine.begin(files)
   const ran = await machine.run({
@@ -65,7 +87,11 @@ async function runScript(
   })
   // Then the machine has begun anew.
   if (ran.status === HUNG) time.cut()
-  return ran.out === out && ran.status === status ? undefined : difference(each, status, ran)
+  const isRight = ran.out === out && ran.status === status
+  return {
+    problem: isRight ? undefined : difference(each, status, ran),
+    untested: ran.err.split("\n").filter((line) => line.startsWith(UNTESTED)),
+  }
 }
 async function runTerminal(
   machine: Machine,
