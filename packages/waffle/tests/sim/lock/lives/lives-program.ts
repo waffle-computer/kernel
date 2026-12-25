@@ -368,9 +368,9 @@ class Page {
 
 export const subject: Subject<LivesPlan> = {
   sizes: [TABLES_BYTES],
-  setUp([memory]) {
+  setUp([memory], _plan, alone) {
     formatTables(memory!)
-    installProgram(memory!)
+    installProgram(memory!, alone)
   },
   act(context) {
     const { me, plan, beMainThread } = context

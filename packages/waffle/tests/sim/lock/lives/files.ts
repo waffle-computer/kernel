@@ -1,17 +1,17 @@
 /** What Workers do with files beside their changes. Each of these calls takes the lock by itself, some of them several times. */
 import {
   Condemned,
-  Files,
+  type Files,
   HandleField as H,
   newStat,
   nextTurn,
   OpenFlag,
-  PAGE_OWNER,
   ROOT_INO,
   StoreErrno,
 } from "../../../kernel/core.ts"
-import type { Context } from "../../threads.ts"
-import { AT } from "../tables.ts"
+import { fileSceneOf } from "../../parts/file-scene.ts"
+import { PAGES_WORKER } from "../../parts/tables.ts"
+import type { Context, WasmAlone } from "../../threads.ts"
 import { type Life, type LivesPlan, N } from "./plan.ts"
 
 const [PROGRAM, MISSING] = ["/program", "/missing"] as const
@@ -19,13 +19,14 @@ const [PROGRAM, MISSING] = ["/program", "/missing"] as const
 const NAMELESS = 2
 const CONTENTS = new Uint8Array(100).fill(7)
 
-/** The file that Workers bring a program from. */
-export function installProgram(memory: SharedArrayBuffer): void {
-  const files = new Files(memory, AT, PAGE_OWNER + 1)
-  const handle = files.open(ROOT_INO, PROGRAM, OpenFlag.CREAT | OpenFlag.WRITE, 0o755)
-  if (handle <= 0 || files.write(handle, CONTENTS, 0) !== CONTENTS.length)
-    throw new Error("no program")
-  files.close(handle)
+/** The file that Workers bring a program from. A process of the page writes it, and has ended before anybody starts. */
+export function installProgram(memory: SharedArrayBuffer, alone: WasmAlone | undefined): void {
+  const scene = fileSceneOf(memory, PAGES_WORKER, alone)
+  const host = scene.host()
+  const fd = scene.open(host, PROGRAM)
+  scene.write(host, fd, CONTENTS)
+  scene.close(host, fd)
+  scene.end(host)
 }
 /** Whether a call was refused because there is no room, which is no fault. Whoever ended in the middle may still have some. */
 function isFull(result: number): boolean {

@@ -1,24 +1,21 @@
 /** Programs that lock files, and the page, which ends the process of the first one after its Worker has ended. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import {
-  Access,
-  FILE_ACCESS,
-  FileKind,
   type Kernel,
   KernelRows,
   LockKind,
   Locks,
   ModuleRows,
-  OpenFlag,
   P,
   PAGE_OWNER,
-  ROOT_INO,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
 import { useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
+import { fileSceneOf } from "../file-scene.ts"
+import { runsIn } from "../scene.ts"
 import {
   AT,
   formatTables,
@@ -40,26 +37,6 @@ const NAMES = Array.from({ length: 9 }, (_, i) => `/file ${i}`)
 const FIRST = 0
 /** Longer than any program takes. */
 const LONG_MS = 1000
-
-/** Under descriptor 0 every program has the first of the files, and under 1 the last one. Each has opened them for itself. */
-function openFiles({ kernel, files }: Tables, slot: number, inodes: readonly number[]): void {
-  for (const [fd, inode] of inodes.entries())
-    kernel.update(() => {
-      const file = kernel.freeFile(slot)
-      const handle = files.newHandle(inode, OpenFlag.READ | OpenFlag.WRITE, file + 1)
-      const flags = (Access.Read | Access.Write) << FILE_ACCESS
-      kernel.openAs(slot, fd, file, FileKind.Regular, handle, 0, flags, 0)
-    })
-}
-function makeFiles({ files }: Tables): readonly number[] {
-  const inodes = NAMES.map((name) => {
-    const handle = files.open(ROOT_INO, name, OpenFlag.CREAT, 0o644)
-    const inode = files.inoOf(handle)
-    files.close(handle)
-    return inode
-  })
-  return [inodes[FIRST]!, inodes.at(-1)!]
-}
 
 /** Answers 0, or minus an error number. */
 function closeCopy(kernel: Kernel, slot: number, fd: number): number {
@@ -127,16 +104,16 @@ class RowWatch extends CallWatch {
 
 export const subject: Subject<FileLocksPlan> = {
   sizes: [TABLES_BYTES],
-  setUp([memory], { programs }) {
+  setUp([memory], { programs }, alone) {
     formatTables(memory!)
-    const tables = tablesFor(memory!, PAGE_OWNER)
-    const { kernel } = tables
-    const shell = kernel.createHost(PAGES_WORKER)
-    const inodes = makeFiles(tables)
+    const scene = fileSceneOf(memory!, PAGES_WORKER, alone)
+    const shell = scene.host()
+    for (const name of NAMES) scene.close(shell, scene.open(shell, name))
     for (const program of programs.keys()) {
-      const slot = kernel.fork(shell)
-      kernel.setProc(slot, P.Worker, program)
-      openFiles(tables, slot, inodes)
+      const slot = scene.fork(shell)
+      runsIn(memory!, slot, program)
+      // Each has opened them for itself, and has the first one under descriptor 0 and the last one under 1.
+      for (const name of [NAMES[FIRST]!, NAMES.at(-1)!]) scene.open(slot, name)
     }
   },
   act(context) {

@@ -1,31 +1,17 @@
 /** The memory under test, with a terminal in it, and how every actor reaches it. */
-import { FdFlag } from "../../../../kernel/abi/wire.ts"
 import {
-  Access,
   Cc,
   CC_BYTE,
   defaultTermios,
-  Disposition,
-  FILE_ACCESS,
   Iflag,
   type Kernel,
   KernelRows,
   Lflag,
-  Master,
-  P,
-  PAGE_OWNER,
-  Signal,
   Terminals,
   TermiosWord,
 } from "../../../kernel/core.ts"
-import {
-  formatTables,
-  PAGES_WORKER,
-  type Tables as OfPart,
-  tablesFor,
-  tablesForPage,
-} from "../tables.ts"
-import { Mode, SHELLS_GROUP, shellOf, type TerminalPlan } from "./plan.ts"
+import { type Tables as OfPart, tablesFor, tablesForPage } from "../tables.ts"
+import { Mode, SHELLS_GROUP, type TerminalPlan } from "./plan.ts"
 
 const { T, TERMINAL_BASE } = KernelRows
 export interface Tables extends OfPart {
@@ -78,35 +64,3 @@ export function modeOf({ words }: Kernel, { holdsBack }: TerminalPlan): number {
 /** The process that leads a group: its first program, or the shell. */
 export const leaderOf = ({ groups }: TerminalPlan, group: number): number =>
   group === SHELLS_GROUP ? LEADER : slotOf(groups.indexOf(group))
-
-/** The page opens a terminal and a shell in it, which has started the programs. The page keeps nothing open itself. */
-export function furnish(memory: SharedArrayBuffer, plan: TerminalPlan): void {
-  formatTables(memory)
-  const { kernel, terminals } = tablesOf(memory, PAGE_OWNER)
-  const terminal = kernel.update(() => terminals.create(Master.PAGE, ROWS, COLUMNS))
-  kernel.words.set(settingsOf(plan.mode, plan.holdsBack), ROW + T.Termios)
-  const shell = kernel.fork(kernel.createHost(PAGES_WORKER))
-  kernel.setsid(shell)
-  const flags = (Access.Read | Access.Write) << FILE_ACCESS
-  const fd = kernel.update(() => terminals.open(shell, terminal, flags, 0, true))
-  if (terminal !== TERMINAL || shell !== LEADER || fd !== FD) throw new Error("no shell")
-  /** An open file of its own, because its flags say for everybody who has it whether calls may wait. */
-  const neverWait = (slot: number): void => {
-    kernel.close(slot, FD)
-    const own = flags | FdFlag.NONBLOCK
-    if (kernel.update(() => terminals.open(slot, terminal, own, 0, false)) !== FD)
-      throw new Error("no terminal for a program that never waits")
-  }
-  for (const [program, group] of plan.groups.entries()) {
-    const slot = kernel.fork(shell)
-    kernel.setpgid(shell, slot, kernel.proc(leaderOf(plan, group), P.Pid))
-    kernel.setProc(slot, P.Worker, program)
-    if (plan.writers[program]?.polls) neverWait(slot)
-  }
-  // As every shell does it, or it would stop itself.
-  for (const signal of [Signal.INT, Signal.TTIN, Signal.TTOU])
-    kernel.dispose(shell, signal, Disposition.Ignore, false)
-  kernel.setProc(shell, P.Worker, shellOf(plan))
-  const front = kernel.proc(leaderOf(plan, plan.groups[0]!), P.Pid)
-  kernel.update(() => kernel.set(ROW + T.Foreground, front))
-}
