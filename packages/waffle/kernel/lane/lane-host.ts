@@ -455,7 +455,7 @@ export class LaneHost extends Host {
     runner.moving = true
     runner.handling.pop()!.jumped()
   }
-  private failed(runner: Runner, error: unknown): void {
+  private rejected(runner: Runner, error: unknown): void {
     if (error !== JUMPED) return this.leave(runner, error)
     if (!runner.task) return
     endCall(runner.seat!)
@@ -476,7 +476,7 @@ export class LaneHost extends Host {
       .then((result) =>
         result === BLOCK ? this.serve(runner, served, args) : this.done(runner, result),
       )
-      .catch((error: unknown) => this.failed(runner, error))
+      .catch((error: unknown) => this.rejected(runner, error))
   }
   /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
   private done(runner: Runner, result: number): void {
