@@ -179,7 +179,8 @@ export class OwnDisk {
 }
 /**
  * The disk Worker has done its last save, and nothing was refused or came later. Whoever has changed a volume since this page gave it
- * away has found that save there. This page's mount is over then, and the error beside it is the kernel's own.
+ * away has found that save there. This page's mount is over then, and the error beside it is the kernel's own. A save that failed
+ * before that counts as unsaved.
  */
 export function isAllSaved(store: StoreWords): boolean {
   if (fileState(store.w) === FileState.CHANGED) return !hasUnsaved(store)

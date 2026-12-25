@@ -14,6 +14,8 @@ const MOST_MS = 10_000
 
 class RefusingFile extends LoopFile {
   refuses: (() => Error) | undefined
+  /** Whether what it took by then is there after a power cut, nobody knows. */
+  failsToFlush = false
   override write(from: Uint8Array, options: { at: number }): number {
     if (this.refuses) throw this.refuses()
     return super.write(from, options)
@@ -21,6 +23,10 @@ class RefusingFile extends LoopFile {
   override truncate(size: number): void {
     if (this.refuses) throw this.refuses()
     super.truncate(size)
+  }
+  override flush(): void {
+    if (this.failsToFlush) throw broken()
+    super.flush()
   }
 }
 interface LastSave {
@@ -110,19 +116,24 @@ test("a full disk that has taken every save is not to blame for what nobody has 
 
 interface Superseded {
   readonly refuses?: () => Error
+  readonly failsToFlush?: boolean
   readonly writesLater?: boolean
 }
 /** The same words once another page has changed the volume, and this one's disk Worker has asked for it in vain. */
-async function superseded({ refuses, writesLater }: Superseded): Promise<StoreWords> {
+async function superseded({
+  refuses,
+  failsToFlush = false,
+  writesLater,
+}: Superseded): Promise<StoreWords> {
   const file = new RefusingFile()
   let words: StoreWords | undefined
   const day = liveDay(file, function* ({ store, w }) {
     words = store
     put(store, "/last", VALUE)
-    file.refuses = refuses
+    Object.assign(file, { refuses, failsToFlush })
     letGo(w)
     while (fileState(w) !== FileState.CLOSED) yield 1
-    file.refuses = undefined
+    Object.assign(file, { refuses: undefined, failsToFlush: false })
     const { store: other } = mounted(file, SIZES)
     expect(valueOf(other, "/last") === VALUE).toBe(refuses === undefined)
     put(other, "/theirs", 1)
@@ -137,6 +148,7 @@ async function superseded({ refuses, writesLater }: Superseded): Promise<StoreWo
 test.each([
   { what: "everything is saved when somebody else has changed the volume", isSaved: true },
   { what: "what the disk refused before that is not saved", refuses: broken, isSaved: false },
+  { what: "nor is what it could not flush", failsToFlush: true, isSaved: false },
   { what: "nor is what was changed while the volume was away", writesLater: true, isSaved: false },
 ])("$what", async ({ isSaved, ...how }) => {
   const words = await superseded(how)
