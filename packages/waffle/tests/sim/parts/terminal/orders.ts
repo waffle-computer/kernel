@@ -115,7 +115,13 @@ const dropSearch = (plan: TerminalPlan): Search =>
   )
 export const terminalSearches = {
   "every-end-of-a-writer": everyEndOf(terminal, {
-    plans: [ONE, TWO],
+    plans: [ONE],
+    mortal: WRITER,
+    first: WRITER,
+    reaches: [TOLD_LATER],
+  }),
+  "every-end-of-a-writer-while-another-waits": everyEndOf(terminal, {
+    plans: [TWO],
     mortal: WRITER,
     first: WRITER,
     reaches: [TOLD_LATER, TerminalMoment.BROKEN],

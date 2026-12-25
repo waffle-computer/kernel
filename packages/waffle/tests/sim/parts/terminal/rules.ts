@@ -268,7 +268,9 @@ class Story {
 
   private takes({ actor, a, b, step }: Note): void {
     const runs = this.output.leaves(b - a, step)
-    if (actor === PAGE) return this.owes(actor, runs)
+    // The page takes what it shows without the lock. With the lock it looks at keys, as others do.
+    const isShown = actor === PAGE && this.parts.lock.owners.holder !== PAGE
+    if (isShown) return this.owes(actor, runs)
     const call = this.calls.get(actor)?.note
     this.rules.sometimes(TerminalMoment.FLUSHED)
     this.rules.always(
