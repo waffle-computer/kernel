@@ -20,6 +20,7 @@ import {
   Volumes,
   F,
   type LockKind,
+  type MountOptions,
   LockMode,
   Locks,
   NO_END,
@@ -129,8 +130,12 @@ export function thread(p: Program, isBegun = true): number {
 }
 /** Files in this directory are only in memory. */
 export const MEMORY = "/open/d"
-export function mountMemory({ world: { files } }: Program): number {
-  const volume = new Volumes(files).mount(MEMORY)
+export function mountMemory(
+  { world: { files } }: Program,
+  path = MEMORY,
+  options: MountOptions = {},
+): number {
+  const volume = new Volumes(files).mount(path, options)
   if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
   return volume
 }
