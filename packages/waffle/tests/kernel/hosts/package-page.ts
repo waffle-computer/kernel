@@ -53,6 +53,12 @@ const ops = {
       status: exit?.status,
     }
   },
+  /** A program of the app, which the runtime loads when somebody wants it. */
+  offer: (path: string, file: string): Promise<void> =>
+    current().programs.onDemand({
+      name: "offered",
+      programs: [{ path, wasm: new URL(file, location.href) }],
+    }),
   /** Ends the runtime, because a page has one system at a time. */
   async lane(script: string, isNamed: boolean): ReturnType<typeof runInLane> {
     await runtime?.dispose()

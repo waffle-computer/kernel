@@ -5,11 +5,9 @@ import type { EraseSetup, MemorySetup, OwnDiskSetup, TellStage } from "./disk-me
 import type { MakeWorker } from "./first-workers.ts"
 import { excuse } from "./needs-reload.ts"
 import { type DiskHooks, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
-import { sourcesOf, type WorkerSources } from "./sources.ts"
 import { type StartLimit, withSecond } from "./start-limit.ts"
 
-export interface DiskStart extends Pick<DiskHooks, "onGoAhead"> {
-  readonly sources?: Partial<WorkerSources> | undefined
+export interface DiskStart extends Pick<DiskHooks, "source" | "onGoAhead"> {
   readonly makeWorker?: MakeWorker | undefined
   readonly startLimit?: StartLimit
   readonly tellStage?: TellStage
@@ -42,8 +40,7 @@ async function tryStart(
   const whenGone = (over: AbortSignal): Promise<void> =>
     whenReleased(locks ?? navigator.locks, lifeLock(setup.life), over)
   try {
-    const { sources, makeWorker, signal, onGoAhead } = options
-    const { disk: source } = sourcesOf(sources)
+    const { source, makeWorker, signal, onGoAhead } = options
     const hooks = {
       source,
       makeWorker,

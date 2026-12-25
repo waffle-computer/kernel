@@ -9,17 +9,19 @@ import type { EraseSetup } from "../../disk-messages.ts"
 import { NeedsReload } from "../../needs-reload.ts"
 import { programRows } from "../../program-rows.ts"
 import { loading } from "../../runtime-files.ts"
+import { sourcesOf } from "../../sources.ts"
 import { startOwnDisk } from "../../start-own.ts"
 
 /** See `ImagesApi`. */
 export async function eraseCorrupt(
   name: string,
-  { workers }: Pick<RuntimeOptions, "workers"> = {},
+  { files, workers }: Pick<RuntimeOptions, "files" | "workers"> = {},
 ): Promise<void> {
   const file = fileNameOf(name)
+  const { disk: source, manifest } = sourcesOf(files, workers)
   if (!hasVolumes()) throw new VfsErrnoError(Errno.ENOTSUP, "This page has no OPFS volumes")
   // Damage in a folder that this page puts nothing into doesn't stop its starts.
-  const rows = await loading(programRows)
+  const rows = await loading((load) => programRows(load, manifest))
   const pageLock = new KeptLock(navigator.locks, `page-${crypto.randomUUID()}`)
   const setup: EraseSetup = {
     erase: true,
@@ -31,7 +33,7 @@ export async function eraseCorrupt(
   }
   try {
     await pageLock.held
-    const disk = await startOwnDisk(setup, pageLock, { sources: workers })
+    const disk = await startOwnDisk(setup, pageLock, { source })
     await disk.end()
   } catch (error) {
     if (!(error instanceof NeedsReload)) throw error

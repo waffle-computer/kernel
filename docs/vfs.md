@@ -537,6 +537,10 @@ files and nodes of the tree of names, or a part of the log.
   one only if a group is missing in between. The tree is written anew every few MiB of log.
 - **Blocks that were given up** wait for four more flushes before anything is written over them. Some
   browsers don't say in which order a disk writes flushes, so a power cut can undo the last few.
+- **The first save of a tab** also waits for five flushes, because a power cut could still undo what the tab has
+  read. A tab that somebody looks at makes them ahead, once no program has read from the disk for 100 ms. Its
+  first save then has one flush, like any other. A tab that opens in the background makes none until somebody
+  looks at it. After a loss, or when the two records name different trees, only the first save itself makes them.
 - **A checksum** covers every block, also those of files. A read of a damaged block fails with `EIO`.
 
 Whoever changes a volume writes a random number of its own into the record first. A hidden page that gave

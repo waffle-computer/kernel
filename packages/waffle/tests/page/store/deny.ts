@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** Takes from a Worker what a browser may refuse it. It has to run before the Worker's own code. */
-import { type Gate, LAST_WORDS, Trouble } from "./trouble.ts"
+import { type Gate, LARGE_WORDS, LAST_WORDS, Trouble } from "./trouble.ts"
 
 const PAGE = 4096
 const DENIED = "SecurityError"
@@ -28,6 +28,9 @@ function hasPage(bytes: Uint8Array, words: Uint8Array): boolean {
   return false
 }
 const { promise: gate, resolve: setGate } = Promise.withResolvers<Gate>()
+/** The same for whoever cannot wait for it. */
+let given: Gate | undefined
+void gate.then((all) => (given = all))
 /** Only the first call waits. */
 let hasPaused = false
 async function pause(): Promise<void> {
@@ -66,8 +69,6 @@ function fillDisk(): void {
   const words = new TextEncoder().encode(LAST_WORDS)
   let isFull = false
   let areWritten = false
-  let given: Gate | undefined
-  void gate.then((all) => (given = all))
   const refuseIf = (needsRoom: boolean): void => {
     if (isFull && needsRoom && given && Atomics.load(given.room, 0) === 0) throw full()
   }
@@ -99,13 +100,20 @@ const READ_MS = 150
 function slowReads(): void {
   const { read } = FileSystemSyncAccessHandle.prototype
   const never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-  let given: Gate | undefined
-  void gate.then((all) => (given = all))
   FileSystemSyncAccessHandle.prototype.read = function (into, options) {
     // Not at all once `room` is 1.
     Atomics.wait(given?.room ?? never, 0, 0, READ_MS)
     if (given) Atomics.add(given.reads, 0, 1)
     return read.call(this, into, options)
+  }
+}
+function countReads(): void {
+  const { read } = FileSystemSyncAccessHandle.prototype
+  const words = new TextEncoder().encode(LARGE_WORDS)
+  FileSystemSyncAccessHandle.prototype.read = function (into, options) {
+    const length = read.call(this, into, options)
+    if (given && hasPage(into as Uint8Array, words)) Atomics.add(given.reads, 0, 1)
+    return length
   }
 }
 const directories = FileSystemDirectoryHandle.prototype
@@ -140,6 +148,7 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.FULL]: fillDisk,
   [Trouble.NO_GROWTH]: refuseGrowth,
   [Trouble.SLOW]: slowReads,
+  [Trouble.COUNTED]: countReads,
   [Trouble.PAUSE_ROOT]: () => pauseAt(StorageManager.prototype, "getDirectory"),
   [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),

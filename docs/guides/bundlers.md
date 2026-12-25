@@ -1,6 +1,6 @@
 # Bundlers and production headers
 
-Vite apps use the `waffle()` plugin from `@waffle-os/runtime/vite` in development and preview. For `Bun.build`, `esbuild`, or production hosting, configure the cross-origin isolation headers on your server and pass explicit worker URLs when your bundler does not bundle `new Worker(new URL(..., import.meta.url))` from inside `node_modules`.
+The runtime has files of its own: its Workers, and `wafflify.wasm` for `fork`. A Vite app needs only `waffle()` from `@waffle-os/runtime/vite`, which also sends the isolation headers in dev and preview. With another build tool, see [which files you have to serve](#without-vite). In production, your own server sends the headers.
 
 ## Production isolation headers
 
@@ -14,7 +14,7 @@ Opening a page over `file://` fails because local file URLs carry no HTTP header
 
 ### Checking browser support before booting
 
-In Vite or another bundler that rewrites `new Worker(new URL(..., import.meta.url))` inside `node_modules`, call `probeRuntimeSupport()` to run a live module-worker and `SharedArrayBuffer` check:
+In Vite or another bundler that makes files from `new Worker(new URL(..., import.meta.url))` inside `node_modules`, call `probeRuntimeSupport()` to run a live module-worker and `SharedArrayBuffer` check:
 
 ```ts
 import { probeRuntimeSupport } from "@waffle-os/runtime";
@@ -25,7 +25,7 @@ if (!support.worker || !support.sharedArrayBuffer) {
 }
 ```
 
-In manual non-Vite builds such as `Bun.build` or `esbuild`, `probeRuntimeSupport()` cannot load its internal probe worker and returns `{ worker: false, sharedArrayBuffer: false }` even on an isolated page. Check isolation directly on the page instead:
+In builds with `Bun.build` or `esbuild`, `probeRuntimeSupport()` cannot load its internal probe worker and returns `{ worker: false, sharedArrayBuffer: false }` even on an isolated page. Check isolation directly on the page instead:
 
 ```ts
 if (
@@ -37,100 +37,57 @@ if (
 }
 ```
 
-## Non-Vite bundlers
+## Without Vite
 
-When your bundler does not rewrite internal `new Worker(new URL(..., import.meta.url))` calls inside `@waffle-os/runtime`, build Waffle's worker entry points separately and pass their served URLs through `createRuntime({ workers })`.
+`createRuntime()` starts its Workers as `new Worker(new URL("…", import.meta.url), { type: "module" })` and finds `wafflify.wasm` with `new URL("…", import.meta.url)`. A bundler that knows both forms, also for TypeScript inside `node_modules`, makes these files itself. You then set no option and copy nothing. This is tested with Vite only.
 
-| `workers` key | Entry point | When you need it |
+`Bun.build` and `esbuild` leave the addresses as they are, so the page would ask for files that nobody has made. Make the files yourself, put them in one folder, and name it:
+
+```ts
+const runtime = createRuntime({ files: "./runtime/" });
+```
+
+| File in the folder | Made from, in `@waffle-os/runtime` | Loaded |
 | --- | --- | --- |
-| `fs` | `@waffle-os/runtime/workers/fs` | Always. Owns the shared-memory filesystem. |
-| `processOwner` | `@waffle-os/runtime/workers/process-owner` | Owns the process table for command launches. |
-| `preview1` | `@waffle-os/runtime/workers/preview1` | Whenever calling `runtime.run()` or `runtime.spawn()` for WASI commands. |
-| `notification` | `@waffle-os/runtime/workers/notification` | Required alongside `preview1` for every built-in Preview 1 launch. Relays readiness wakeups such as `poll_oneoff`. |
-| `display` | `@waffle-os/runtime/workers/display` | When calling `runtime.display()` for display or WebGPU surfaces. Build with code splitting (`--splitting`) to keep WebGPU replay lazy-loaded. With `waffle()` in Vite, leave this key unset: the runtime's own display Worker loads it lazily. |
+| `worker.js` | `kernel/worker/worker.ts` | At every start. It runs programs. |
+| `disk-worker.js` | `kernel/page/disk-worker.ts` | At a start with saved files, or when files in memory need more room |
+| `admission-worker.js` | `kernel/worker/admission/worker.ts` | For the first large program that no build has prepared |
+| `lane-worker.js` | `kernel/lane/worker.ts` | For the first program that runs JavaScript in its Worker |
+| `runner.js` | `kernel/lane/runner.ts` | For each such program |
+| `wafflify.wasm` | `interrupt/wafflify.wasm`, unchanged | For the first `fork` of a program without its [copies for `fork`](../contributor/program-builds.md#make-the-copies-for-fork-in-the-build) |
+| `programs/manifest.json` | Yours | At every start. It lists the programs that the system begins with. |
 
-Each of the five service keys accepts a URL string, a `URL` or a factory
-that returns a fresh worker. For OPFS, a custom `fs` URL also serves the
-I/O worker at the same URL with the `#opfs-io` fragment. If `fs` is a
-factory, supply a separate `workers.opfsIo` factory. Both can use the
-same bundled `fs` entry.
-
-```ts
-const workers = {
-  fs: () => new Worker("/fs-worker.js", { type: "module" }),
-  opfsIo: () => new Worker("/fs-worker.js#opfs-io", { type: "module" }),
-};
-```
-
-Add the process entries below if this runtime also runs commands. On
-[Node](node-host.md), leave out `workers`.
-
-### Example with `Bun.build`
-
-Create thin worker entry files for the services you use. Running WASI commands requires `fs`, `processOwner`, `preview1` and `notification`.
-
-```ts
-// fs-worker.ts
-import "@waffle-os/runtime/workers/fs";
-```
-
-```ts
-// process-owner-worker.ts
-import "@waffle-os/runtime/workers/process-owner";
-```
-
-```ts
-// preview1-worker.ts
-import "@waffle-os/runtime/workers/preview1";
-```
-
-```ts
-// notification-worker.ts
-import "@waffle-os/runtime/workers/notification";
-```
-
-Pass their served URLs to `createRuntime()`. The program packages on npm [don't run on the current runtime](../status.md). Until newer ones are published, define a package from a program release, as the [quickstart](../getting-started.md) does. Programs from a release load from its URL, so the copy step below is only for packages that bring their own `.wasm` files:
-
-```ts
-// app.ts
-import { createRuntime } from "@waffle-os/runtime";
-import { base } from "@waffle-os/base";
-
-const runtime = createRuntime({
-  programs: { onDemand: [base] },
-  workers: {
-    fs: "/fs-worker.js",
-    processOwner: "/process-owner-worker.js",
-    preview1: "/preview1-worker.js",
-    notification: "/notification-worker.js",
-  },
-});
-```
-
-Bundle the app and worker entries into your static output directory, then copy each program `.wasm` binary from `@waffle-os/base` into `./public/dist/`:
+This builds all of them into `public/runtime/`, and the app beside it:
 
 ```sh
-bun build ./app.ts ./fs-worker.ts ./process-owner-worker.ts ./preview1-worker.ts ./notification-worker.ts --outdir ./public --target browser --splitting
-bun -e '
-import { copyFileSync, mkdirSync } from "node:fs";
-import { basename, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { base } from "@waffle-os/base";
-
-mkdirSync("./public/dist", { recursive: true });
-for (const program of base.programs) {
-  if (!("wasm" in program) || !program.wasm) continue;
-  const source = fileURLToPath(program.wasm);
-  copyFileSync(source, join("./public/dist", basename(source)));
-}
-'
+from=node_modules/@waffle-os/runtime
+to=public/runtime
+bun build app.ts --outdir public --target browser --splitting
+bun build $from/kernel/worker/worker.ts --outfile $to/worker.js --target browser --minify
+bun build $from/kernel/page/disk-worker.ts --outfile $to/disk-worker.js --target browser --minify
+bun build $from/kernel/worker/admission/worker.ts --outfile $to/admission-worker.js --target browser --minify
+bun build $from/kernel/lane/worker.ts --outfile $to/lane-worker.js --target browser --minify
+bun build $from/kernel/lane/runner.ts --outfile $to/runner.js --target browser --minify
+cp $from/interrupt/wafflify.wasm $to/
+mkdir -p $to/programs
+echo '{ "programs": [] }' > $to/programs/manifest.json
 ```
 
-`Bun.build` leaves each package's `new URL("../dist/<name>.wasm", import.meta.url)` expression in the bundle and does not emit the `.wasm` files. Reading `base.programs` resolves each transitive family's `.wasm` file under both hoisted and isolated `node_modules` linkers and copies it into `./public/dist/` so `/dist/<name>.wasm` serves under `./public` with the same isolation headers.
+- **A classic script always needs `files`.** That is what `esbuild` makes when you name no format. Such a script has no `import.meta.url`, so without `files` the start fails with a `TypeError` about an invalid URL.
+- **The list of programs has to be there,** also when it is empty. A start with `files` fails without it. A page without `files` has no such list and doesn't ask for one. An entry is `{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }`, and its program lies beside the list as `programs/cat.wasm`. Programs that you [install](install-program-packages.md) aren't in it.
+- **A relative folder** begins at the page's address. For one beside a module, give `new URL("./runtime/", import.meta.url)`. For the root of the site, give `"/"`.
+- **The folder has to be on the page's own origin.** A browser starts no Workers from another one, so `createRuntime()` throws a `TypeError` for a folder on a CDN.
+- **The names stay the same in every version.** If browsers may keep the files for long, give each version a folder of its own.
+- **Build the folder again with every update** of `@waffle-os/runtime`. The page and its Workers have to be from the same version.
+- **Single Workers** can come from elsewhere, or from a function that makes one: the option `workers` takes `program`, `disk`, `lanes` and `runner`.
+
+On [Node and Bun](node-host.md), leave out `files` and `workers`.
 
 Serve the output with the [isolation headers](#production-isolation-headers).
-A missing script must return an error. Returning the app HTML for a worker
-URL causes a module MIME error.
+
+### When a file is missing
+
+If the program Worker's or the disk Worker's file is missing, the start fails: `filesystem.ready()` and every other call reject with `cannot load`, and the address. Many servers answer an unknown address with the app's page, and the browser refuses to run that as a Worker. The error is the same. [Troubleshooting](../troubleshooting.md#cannot-load-and-the-address-of-a-worker) says what to do. A missing `wafflify.wasm` shows only when [a program forks](../troubleshooting.md#cannot-fork-or-fork-fails-with-eio).
 
 ## Vite plugin options
 
@@ -139,13 +96,11 @@ URL causes a module MIME error.
 - `isolationHeaders: false` disables dev and preview header injection when your proxy sets them.
 - `excludeOptimizeDeps: [...]` appends extra package names to Vite's `optimizeDeps.exclude` list alongside Waffle packages.
 
-`waffle()` also builds each Worker, including your app's own, as one ES module file. Every command and fork child starts a new Worker, as a thread does when its process has no idle one. A split Worker would load its chunks again in stages. The display service that the runtime starts is the exception: it starts once per page and keeps its chunks, so WebGPU replay loads only when a guest opens the GPU. `@waffle-os/runtime/workers/display` builds as one file, so you can also inline it with `?worker&inline`.
+The dev server gives plain files such as `wafflify.wasm` only from folders that it knows. `waffle()` adds the runtime's own folder, so a linked package works, and one in a store that several apps share.
 
-The Worker that runs programs leaves its GPU, audio and media code in three more files: `gpu-guest`, `audio-guest` and `media-guest`, each with a content hash. A program that has or imports one of these devices requests that device's file before it starts. Other programs request none of them. If the file is missing or the request fails, the program does not start, and the runtime keeps working. Deploy the three files with the rest of the build.
+`waffle()` also builds each Worker, including your app's own, as one ES module file. The runtime starts Workers again and again, and a split one would load its chunks in stages each time. The display service that the runtime starts is the exception: it starts once per page and keeps its chunks, so WebGPU replay loads only when a guest opens the GPU. `@waffle-os/runtime/workers/display` builds as one file, so you can also inline it with `?worker&inline`.
 
-A Worker that you inline with `@waffle-os/runtime/workers/preview1?worker&inline` keeps the device code inside, because it has no files beside it. So does a Worker of your own that imports `@waffle-os/runtime/workers/preview1`.
-
-Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a repeated command makes no network requests. Under `no-store` every new Worker downloads its file again, so a command that forks costs two requests. A program that uses a device then costs one more for each device file.
+Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a repeated command makes no network requests. Under `no-store` every new Worker downloads its file again.
 
 See [Troubleshooting](../troubleshooting.md) for startup errors and worker boot failures.
 

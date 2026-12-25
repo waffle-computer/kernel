@@ -26,11 +26,11 @@ import { Zones } from "./zones.ts"
 
 export { furnished } from "./furnished.ts"
 
-/** What a system finds where it runs. A page's server has all that is not given. */
-type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms" | "forkTool">
+/** What a system finds where it runs. */
+type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms">
 
-export const startMachine: StartMachine = ({ workers }, ...rest) =>
-  startSystem({ sources: workers }, ...rest)
+export const startMachine: StartMachine = (_options, onError, life, supplies) =>
+  startSystem({ sources: life.plan.sources }, onError, life, supplies)
 
 /** The same wherever the runtime is. */
 export async function startSystem(
