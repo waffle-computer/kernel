@@ -937,7 +937,7 @@ export class SuspendHost extends Host {
         this.resumed()
         return this.goHome(home, lenders, lender)
       }
-      if (this.whyNoInstance === BLOCK) return void this.moveInWithRoom(program, lenders, lender)
+      if (this.instances.whyNone === BLOCK) return void this.moveInWithRoom(program, lenders, lender)
       this.bury(lender, lenders)
     }
   }
@@ -952,7 +952,7 @@ export class SuspendHost extends Host {
     let home: Image | undefined
     const comesIn = (): boolean => {
       home = this.second(program, proc, pages, true)
-      return home !== undefined || this.whyNoInstance !== BLOCK
+      return home !== undefined || this.instances.whyNone !== BLOCK
     }
     this.resumed()
     while (!this.calls.gone(proc) && this.budget.roomAgain(proc, at, pages, comesIn) === BLOCK)

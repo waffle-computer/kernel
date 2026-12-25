@@ -6,9 +6,9 @@ import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { brokenRules, Kernel, P, Task } from "../core.ts"
-import { type Image, spareMemory } from "../../../kernel/worker/program.ts"
+import { spareMemory } from "../../../kernel/worker/program.ts"
 import type { MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
-import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP, type Shape } from "./module.ts"
 import { liveIn } from "./neighbour.ts"
@@ -268,18 +268,11 @@ testReleased(
 testReleased(
   "a program that comes from another Worker without room asks the others once",
   async () => {
-    class Host extends SuspendHost {
-      comes(pages: number): Image | undefined {
-        const [program] = this.programs.values()
-        return this.second(program!, new Task(0, 1), pages)
-      }
-    }
-    const memory = { pages: 1000, spare: 0, small: 0 }
-    const host = await bootReleased({ Host, memory, diagnostic: () => {} })
-    await sh(host, "clear >/dev/null")
-    host.slots.makeRoom()
+    const memory = { pages: 1000, spare: 0, small: 0, shared: 0 }
+    const host = await bootReleased({ memory, diagnostic: () => {} })
+    const program = await host.programFor("clear")
     const { starved } = host.counters
-    expect((host as Host).comes(memory.pages + 1)).toBeUndefined()
+    expect(host.instances.get(program, new Task(0, 1), memory.pages + 1)).toBeUndefined()
     expect(host.counters.starved - starved).toBe(1)
     isRight(host)
   },
@@ -287,13 +280,6 @@ testReleased(
 
 testReleased("an instance whose first bytes find no room gives its memory back", async () => {
   let refusals = Infinity
-  class Host extends SuspendHost {
-    protected override firstBytes(image: Image): Uint8Array {
-      if (refusals === 0) return super.firstBytes(image)
-      refusals--
-      throw new RangeError("Out of memory")
-    }
-  }
   // Only a program that the build has packed has no bytes with it.
   const { bytes } = await packed(
     "seven",
@@ -313,8 +299,14 @@ testReleased("an instance whose first bytes find no room gives its memory back",
     rows,
     (id) => (id === "seven" ? bytes : `${RELEASE}/${id}.wasm`),
     undefined,
-    { memory: LIMITS, Host, diagnostic: () => {} },
+    { memory: LIMITS, diagnostic: () => {} },
   )
+  const { firstBytes } = host.instances
+  host.instances.firstBytes = (image) => {
+    if (refusals === 0) return firstBytes(image)
+    refusals--
+    throw new RangeError("Out of memory")
+  }
   const { out } = await sh(host, "seven 2>/dev/null; echo $?")
   expect(["126\n", "137\n"]).toContain(out)
   isRight(host)
