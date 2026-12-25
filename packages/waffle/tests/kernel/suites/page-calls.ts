@@ -1,13 +1,14 @@
 /** What the page can ask for, as a product asks for it. The cases stand in `../page/api/GROUP/cases.ts`. */
 import { join } from "node:path"
 import type { PageCases } from "../page/api/browser.ts"
+import { divided, groupOf } from "../runner/divided.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
 import { kernelGuests } from "../runner/kernel-guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
 import { Site } from "../runner/sites.ts"
-import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
+import { MINUTE_MS, ONLY_NEW, PAGES, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 const API = join(import.meta.dir, "../page/api")
@@ -63,6 +64,26 @@ const WITH_RUN = [
 ].map((name) => `linux/${name}`)
 export const olderPrograms = async (): Promise<MainProgram[]> =>
   (await mainPrograms()).filter(({ name }) => WITH_RUN.includes(name))
+/** So many pages, side by side where there is room for them. */
+const PARTS = shares(3)
+/** How long each group takes in the browsers, on average. A number that is wrong only makes one part longer than the others. */
+const SECONDS: Readonly<Record<string, number>> = {
+  life: 112,
+  "page files": 32,
+  terminals: 26,
+  programs: 22,
+  catalog: 21,
+  commands: 18,
+  streams: 15,
+  boot: 14,
+  mounts: 14,
+  network: 13,
+  files: 12,
+  run: 9,
+  images: 6,
+  rooted: 6,
+  observe: 4,
+}
 /** The page's name for `PageCases`. */
 const READY = "pageCases"
 const HANG_MS = 60_000
@@ -81,7 +102,15 @@ async function pageCalls(run: TestRun): Promise<void> {
     name: `run: ${program.name}`,
     work: () => check(tab, program),
   }))
-  for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs))))
+  const all = inPage.concat(programs)
+  const partOf = divided(
+    all.map(({ name }) => groupOf(name)),
+    SECONDS,
+    PARTS.length,
+  )
+  const part = PARTS.indexOf(run.plan.part)
+  const mine = all.filter(({ name }) => partOf.get(groupOf(name)) === part)
+  for (const { name, work } of run.choose(mine))
     await run.test(name, work, {
       limitMs: HANG_MS,
       describe: () => tab.evaluate(describeInPage, undefined),
@@ -110,7 +139,7 @@ const suite: Suite = {
   about: "The page's own calls: commands, files, terminals and the like",
   engines: PAGES,
   kernels: ONLY_NEW,
-  parts: shares(2),
+  parts: PARTS,
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
