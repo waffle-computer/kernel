@@ -3,6 +3,7 @@ import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
 import { kernelLayout, MEMORY_SHARE, PAGE } from "../../core.ts"
+import type { Supplier } from "../../late/pending.ts"
 import { SystemImage } from "../../late/system-image.ts"
 import { packedProblem } from "../../worker/packed.ts"
 import type { LifePlan } from "../api/life/options.ts"
@@ -30,7 +31,14 @@ export async function startSystem(
   supplies: Supplies,
 ): Promise<Machine> {
   const zones = new Zones(life.plan.timezone, supplies)
-  const supplier = { name: zones.name, contents: supplies.contents }
+  const supplier: Supplier = {
+    contents: supplies.contents,
+    name: async (path, signal) => {
+      await zones.name(path)
+      await supplies.name(path, signal)
+    },
+    look: supplies.look,
+  }
   const system = await boot({ ...around, supplier }, onError, life)
   const { kernel, files } = system
   const { plan, signal } = life

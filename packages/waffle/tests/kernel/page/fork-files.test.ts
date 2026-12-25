@@ -14,8 +14,11 @@ import { sha256Of } from "../packed.ts"
 import { SCRATCH } from "../places.ts"
 
 const TOOL = Bun.file(new URL("../../../interrupt/wafflify.wasm", import.meta.url))
+/** For a server that says nothing. */
 const LIMIT_MS = 50
-/** Longer than any test, for those in which nobody may have to wait for the limit. */
+/** The same for a test that has to do something before it is over. */
+const LONG_LIMIT_MS = 500
+/** Longer than any test. A busy computer may need long to load and compile a file, and that is no failure. */
 const NEVER_MS = 600_000
 const silent = (): Promise<Response> => new Promise(() => {})
 const missing = (): Response => new Response("", { status: 404 })
@@ -31,8 +34,9 @@ afterEach(() => server?.stop(true))
 
 type Give = () => Response | Promise<Response>
 /** A page whose server gives these answers in turn. */
-const scene = (...answers: readonly Give[]) => patientScene(LIMIT_MS, ...answers)
-function patientScene(limitMs: number, ...answers: readonly Give[]) {
+const scene = (...answers: readonly Give[]) => limitedScene(NEVER_MS, ...answers)
+/** The limit counts as long as there is still a silent answer to come. */
+function limitedScene(limitMs: number, ...answers: readonly Give[]) {
   const requests: string[] = []
   server = Bun.serve({
     port: 0,
@@ -44,7 +48,9 @@ function patientScene(limitMs: number, ...answers: readonly Give[]) {
   const files = new ForkFiles({
     tool: () => url,
     onError: (error) => told.push(error),
-    limitMs,
+    get limitMs() {
+      return answers.slice(requests.length).includes(silent) ? limitMs : NEVER_MS
+    },
   })
   /** One that can only ask, and that hears of its last request. `takes` may refuse an answer on its way. */
   let last = 0
@@ -96,7 +102,7 @@ for (const [what, answers] of [
   ["says nothing the second time", [busy, silent]],
 ] as const)
   test(`a server that ${what} is given up after one limit`, async () => {
-    const { ask, told, requests } = scene(...answers)
+    const { ask, told, requests } = limitedScene(LIMIT_MS, ...answers)
     expect(await ask().answer).toEqual({ errno: EIO })
     expect(told).toMatchObject([
       { reason: RuntimeFileFailure.UNREACHABLE, cause: { name: "DownloadTimeout" } },
@@ -104,7 +110,7 @@ for (const [what, answers] of [
     expect(requests).toHaveLength(answers.length)
   })
 test("one that stays hears of the failure when another one has left", async () => {
-  const { ask, told, requests } = scene(silent)
+  const { ask, told, requests } = limitedScene(LONG_LIMIT_MS, silent)
   const [leaves, stays] = [ask(), ask()]
   while (requests.length === 0) await Bun.sleep(1)
   leaves.leave()
@@ -117,12 +123,12 @@ for (const [who, leave] of [
   ["its Worker", ({ worker }: Asked, files: ForkFiles) => files.forget(worker)],
 ] as const)
   test(`a request is given up without a word when ${who} is gone`, async () => {
-    const { files, requests, ask, told } = scene(silent, right)
+    const { files, requests, ask, told } = limitedScene(LONG_LIMIT_MS, silent, right)
     const asked = ask()
     while (requests.length === 0) await Bun.sleep(1)
     leave(asked, files)
     // Longer than the limit, which would be an error.
-    await Bun.sleep(LIMIT_MS * 2)
+    await Bun.sleep(LONG_LIMIT_MS + LIMIT_MS)
     expect(told).toEqual([])
     expect(await ask().answer).toHaveProperty("module")
   })
@@ -143,7 +149,7 @@ test("who can't be sent the module hears that there is no memory, and the others
   expect(told).toEqual([])
 })
 test("a Worker that can't be sent anything keeps nobody else from the file, and the page's owner hears of it", async () => {
-  const { ask, requests, told } = patientScene(NEVER_MS, right)
+  const { ask, requests, told } = scene(right)
   const cause = new RangeError("no memory for any message")
   const deaf = (): never => {
     throw cause
@@ -218,8 +224,7 @@ test("copies that never come are told once, and the next one asks again", async 
 
 test("a file that goes on after its end is read no further, and the page closes its connections", async () => {
   const all = [endlessModule(fileOf("new")), endlessModule(fileOf("new"))]
-  const { files, ask, told, at } = patientScene(
-    NEVER_MS,
+  const { files, ask, told, at } = scene(
     ...all.map(
       ({ answer }) =>
         () =>
@@ -243,8 +248,7 @@ for (const [what, status, reason] of [
 ] as const)
   test(`${what} that never ends is no longer read once the load has failed`, async () => {
     const all: readonly Endless[] = [1, 2, 3].map(() => endlessPage(status))
-    const { files, ask, told, at } = patientScene(
-      NEVER_MS,
+    const { files, ask, told, at } = scene(
       ...all.map(
         ({ answer }) =>
           () =>

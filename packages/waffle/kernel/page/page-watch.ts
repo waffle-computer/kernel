@@ -74,12 +74,17 @@ export class PageWatches {
     // Nobody would stop its lookout.
     if (this.isOver) throw canceled()
     if (number < 0) throw new Error(`cannot watch ${path}: ${number}`)
+    this.beginLooking()
+    return () => this.leave(number, watcher)
+  }
+  private beginLooking(): void {
+    // The file may be gone again by now, and then nobody would stop it.
+    if (this.watchers.size === 0) return
     this.lookout ??= new Lookout(
       this.kernel.words,
       INOTIFY_BASE + this.inotify! * Inotify.WORDS + Inotify.PageWake,
       () => this.look(),
     )
-    return () => this.leave(number, watcher)
   }
   /** In the same step in which the tables have named the number, because others who leave it look here whether anybody has it. */
   private enter(number: number, watcher: Watcher): void {
@@ -90,14 +95,26 @@ export class PageWatches {
   private async leave(number: number, watcher: Watcher): Promise<void> {
     const all = this.watchers.get(number)
     if (!all?.delete(watcher) || all.size > 0) return
-    this.watchers.delete(number)
+    this.forget(number)
     await this.files.patient(() => {
       // Somebody may have begun to watch the same file meanwhile.
       if (this.watchers.has(number)) return 0
       return this.kernel.update(() => this.watches.remove(this.inotify!, number))
     })
   }
+  /** With nobody left the page no longer looks. The next watch begins that again. */
+  private forget(number: number): void {
+    this.watchers.delete(number)
+    if (this.watchers.size > 0) return
+    this.lookout?.stop()
+    this.lookout = undefined
+  }
 
+  /** Settled when all that has happened before was handed over. */
+  async flush(): Promise<void> {
+    const isDone = (): boolean => this.isOver || this.inotify === undefined || this.handOver()
+    if (!isDone()) await this.kernel.mutex.again(() => isDone() || undefined)
+  }
   /** The page never waits here: with the lock taken, it asks for it and comes again. */
   private look(): void {
     if (this.isOver || this.handOver() || this.isAsking) return
@@ -157,7 +174,7 @@ export class PageWatches {
     if (!all) return
     if (mask & Bit.IGNORED) {
       this.deliver()
-      this.watchers.delete(number)
+      this.forget(number)
       for (const { onBatch } of all) tell(onBatch, { kind: WatchBatchKind.closed, events: [] })
       return
     }
