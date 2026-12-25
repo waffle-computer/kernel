@@ -8,9 +8,12 @@ import {
 import type { PreviewServer } from "./preview.js"
 import { HttpMethod } from "../browser/net/net-constants.js"
 import { isPreviewFramingHeader, PreviewFrame } from "./preview-protocol.js"
+import { outletOf } from "../core/control/outlet.js"
 import { NodeKinds } from "../core/node-kinds.js"
 
 const DEFAULT_HEAD_TIMEOUT_MS = 180_000
+/** One piece of a body waits for its reader. */
+const AHEAD = 1
 
 export interface PreviewHostOptions {
   port: number
@@ -462,7 +465,7 @@ export function createPreviewHostRelay(
       throw new TypeError("Preview GET/HEAD requests cannot have a body")
     const outcome = Promise.withResolvers<RelayResponse>()
     const transportAbort = new AbortController()
-    let controller!: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>
+    let controller!: ReadableStreamDefaultController<Uint8Array>
     let finished = false
     let resolved = false
     let streamHandedOut = false
@@ -479,6 +482,7 @@ export function createPreviewHostRelay(
     }
     const cleanup = () => {
       finished = true
+      letGo()
       clearHeadTimer()
       resume()
       request.signal.removeEventListener("abort", onRequestAbort)
@@ -497,15 +501,16 @@ export function createPreviewHostRelay(
     const onRequestAbort = () =>
       fail(new Error("Preview request aborted", { cause: request.signal.reason }))
     const retire = () => fail(new Error("Preview host relay closed"))
-    const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
-      start(value) {
-        controller = value
+    const { output, letGo } = outletOf(
+      {
+        start: (value) => void (controller = value),
+        pull: resume,
+        cancel: () => {
+          if (!finished) abortTransport()
+        },
       },
-      pull: resume,
-      cancel() {
-        if (!finished) abortTransport()
-      },
-    })
+      AHEAD,
+    )
     const sink: PreviewSink = {
       head: (head) => {
         if (finished) return
@@ -520,7 +525,7 @@ export function createPreviewHostRelay(
         const bodyless = isBodylessHttpResponse(method, validated.status)
         resolved = true
         streamHandedOut = !bodyless
-        outcome.resolve({ head: validated, body: bodyless ? null : stream })
+        outcome.resolve({ head: validated, body: bodyless ? null : output })
       },
       data: (chunk) => {
         if (finished || !streamHandedOut) return

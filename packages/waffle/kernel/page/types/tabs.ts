@@ -106,7 +106,10 @@ export interface WorkspacePresence {
    * this page is hidden they stand still, and they go on once it is shown.
    */
   readonly view: RuntimeView | undefined
-  /** Dispose this page's runtime, if it started one, and stop taking part. */
+  /**
+   * Dispose this page's runtime, if it started one, and stop taking part. Rejects like the runtime's
+   * `dispose()` when that fails, with `OWNER_LOST` when files were not saved. The page has left even then.
+   */
   leave(): Promise<void>
 }
 
