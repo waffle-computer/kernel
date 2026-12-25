@@ -193,7 +193,7 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         Err(errno) => return finish(Call::Read, 0, errno as i32),
     };
     if total == 0 {
-        return read_nothing(fd, out_there, count, make);
+        return read_nothing(fd, pieces, count, out);
     }
     let mut tries = tries_for(total > READ_AT_ONCE).behind(again::done_before().unwrap_or(0));
     let mut taken: Option<Taken> = None;
@@ -253,14 +253,19 @@ fn settle_taken(
         errno
     })
 }
-/// A read that has nothing to move.
+/// A read that has nothing to move. It gets the numbers of the program, because a closure would lie on a stack in memory here.
 #[inline(never)]
-fn read_nothing(fd: i32, out: Span, count: u32, make: impl FnOnce() -> i32) -> Done {
+fn read_nothing(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
+    let Some(out_there) = Span::of(out, size_of::<u32>() as u32) else {
+        return finish(Call::Read, 0, Errno::EFAULT as i32);
+    };
     let mut tries = tries_for(false);
     let moved = move_nothing(&mut tries, |how| {
         kernel::read_nothing(caller(), fd, count != 1, how)
     });
-    settle(Call::Read, fd, out, tries, moved, make)
+    settle(Call::Read, fd, out_there, tries, moved, || {
+        slow::fd_read(fd, pieces, count, out)
+    })
 }
 /// What the first step of a long read or write of a file has taken for the whole call. The position of the file is behind it.
 #[derive(Clone, Copy)]
