@@ -1593,7 +1593,7 @@ jobs:
     name: Kernel core in Rust
     needs: artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
     env:
       LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules
