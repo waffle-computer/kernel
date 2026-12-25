@@ -99,8 +99,8 @@ export const faults = [
     "broken-call-with-the-lock-of-another-one",
     ALONE,
     KERNEL,
-    "  abandon(): void {\n    if (this.mutex.held()) {\n",
-    "  abandon(): void {\n    if (this.mutex.holder !== 0) {\n",
+    "    if (this.mutex.held() && this.mutex.take()) {\n",
+    "    if (this.mutex.holder !== 0) {\n",
   ),
   fault(
     "others-who-sleep-forgotten",
