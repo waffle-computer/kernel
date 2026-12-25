@@ -81,13 +81,13 @@ class InTypeScript implements TerminalCalls {
     return this.kernel.poll(this.slot, [{ fd: FD, want: Access.Write, revents: 0 }], false)
   }
 }
-/** `writer` is what the program prints, if it does. */
+/** `again` hears that a call has waited for the lock and is made once more. `writer` is what the program prints, if it does. */
 export function terminalCallsFor(
   { kernel, terminals }: Tables,
   slot: number,
-  isInRust: boolean,
+  again: () => void,
   writer?: Writer,
 ): TerminalCalls {
-  if (isInRust) return new AtTerminalInRust(kernel, slot, FD)
+  if (kernel.core) return new AtTerminalInRust(kernel, slot, FD, again)
   return new InTypeScript(kernel, terminals, slot, writer)
 }

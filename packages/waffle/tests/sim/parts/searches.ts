@@ -34,6 +34,7 @@ export const SHORT_LISTS: readonly Name[] = [
   "every-end-of-one-epoll-change",
   "every-turn-of-two-file-locks",
   "a-writer-that-sees-to-the-page",
+  "every-stop-of-a-writer-without-room",
   "keys-after-the-output-is-stopped",
   "keys-while-the-settings-change",
   "keys-while-the-input-is-thrown-away",
@@ -57,4 +58,5 @@ export const ONLY_IN_ORDERS = {
   "every-group-without-a-shell-is-hung-up": "every-end-of-a-shell",
   "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page",
   "newer-size-forgotten": "a-writer-that-sees-to-the-page",
+  "no-second-look-at-the-room": "every-stop-of-a-writer-without-room",
 } satisfies Readonly<Record<string, Name>>

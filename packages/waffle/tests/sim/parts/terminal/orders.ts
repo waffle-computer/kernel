@@ -3,6 +3,7 @@ import { Flush, Signal } from "../../../kernel/core.ts"
 import type { Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { type Search, searchOf } from "../../lock/scripted.ts"
+import { Called } from "../calls.ts"
 import { everyEndOf } from "../every-end.ts"
 import {
   actorFor,
@@ -36,6 +37,7 @@ const ONE: TerminalPlan = {
   mortals: [],
   sizes: [],
 }
+const FULL: TerminalPlan = { ...ONE, writers: [writer(2 * LONG)] }
 const TWO: TerminalPlan = { ...ONE, writers: [writer(LONG), writer(1)], groups: [0, 0] }
 
 /** The page types when the writer has long ended. */
@@ -98,6 +100,18 @@ class HeldUp extends LockOrders<TerminalPlan> {
       yield this.caseWith([], { plan, pauses: [[who, own + 1, BOTH_MS]] })
   }
 }
+/** A writer finds no room. In that try it stands still before each of its accesses, until the page has taken all that was printed. */
+class OutOfRoom extends LockOrders<TerminalPlan> {
+  *all(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    this.look([], { plan })
+    const sleeps = this.noted(WRITER, Called.SLEEPS)!.step
+    const begins = this.allTakes(WRITER).findLast(({ step }) => step < sleeps)!.step
+    for (const { own, step } of this.accessesOf(WRITER, begins)) {
+      if (step > sleeps) return
+      yield this.caseWith([], { plan, pauses: [[WRITER, own, BOTH_MS]] })
+    }
+  }
+}
 /** A program is stopped, and one in another group has not begun when the shell ends. */
 const STOPPED: TerminalPlan = {
   ...ONE,
@@ -135,6 +149,9 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     }),
     "a-writer-that-sees-to-the-page": searchOf(suite, [TerminalMoment.UNDONE], (runner) =>
       new Served(runner, suite, ASKED, PAGE).all(),
+    ),
+    "every-stop-of-a-writer-without-room": searchOf(suite, [TerminalMoment.FULL], (runner) =>
+      new OutOfRoom(runner, suite, FULL, PAGE).all(FULL),
     ),
     "keys-after-the-output-is-stopped": searchOf(suite, [MUTED], (runner) =>
       new HeldUp(runner, suite, MUTES, PAGE).all(MUTES, WRITER),

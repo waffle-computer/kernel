@@ -63,7 +63,7 @@ export function tell(note: Context<TerminalPlan>["note"], what: N, bytes: Uint8A
 function write({ me, note }: Context<TerminalPlan>, tables: Tables, writer: Writer): void {
   const { kernel } = tables
   const slot = slotOf(me - FIRST_PROGRAM)
-  const calls = terminalCallsFor(tables, slot, kernel.core !== undefined, writer)
+  const calls = terminalCallsFor(tables, slot, () => note(N.AGAIN), writer)
   /** One call, and how much of it went in, or an errno when nothing did. */
   const call = (bytes: Uint8Array): number => {
     let [done, isTold] = [0, false]
@@ -109,7 +109,7 @@ function write({ me, note }: Context<TerminalPlan>, tables: Tables, writer: Writ
 function read({ me, plan, note }: Context<TerminalPlan>, tables: Tables): void {
   const { kernel } = tables
   const slot = slotOf(me - FIRST_PROGRAM)
-  const calls = terminalCallsFor(tables, slot, kernel.core !== undefined)
+  const calls = terminalCallsFor(tables, slot, () => note(N.AGAIN))
   const into = new Uint8Array(READ_BYTES)
   /** One call, and how many letters it got, or `undefined` when that was nothing. */
   const call = (): number | undefined => {
@@ -169,7 +169,7 @@ function rest(kernel: Kernel, slot: number, ms: number): void {
 /** Asks for groups and settings. In the end it brings the reader to the front, lets all go on, and waits for them. */
 function lead({ plan, note }: Context<TerminalPlan>, tables: Tables): void {
   const { kernel } = tables
-  const calls = terminalCallsFor(tables, LEADER, kernel.core !== undefined)
+  const calls = terminalCallsFor(tables, LEADER, () => note(N.AGAIN))
   const groups = Array.from(new Set(plan.groups))
   const pidOf = (group: number): number => kernel.proc(leaderOf(plan, group), P.Pid)
   const pids = new Map([SHELLS_GROUP].concat(groups).map((group) => [group, pidOf(group)]))

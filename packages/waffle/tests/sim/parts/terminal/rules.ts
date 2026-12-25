@@ -58,6 +58,8 @@ class Story {
   private readonly output: Output
   private readonly ends: Ends
   private readonly calls = new Map<number, Call>()
+  /** The last call of each actor, also when it has given the lock back since. */
+  private readonly begun = new Map<number, Note>()
   /** Whoever has printed something that counts, and has done nothing since. The page hears of that next. */
   private printer = NOBODY
   /** That one has ended there, so the page has not heard of it. */
@@ -99,9 +101,14 @@ class Story {
     if (kind === N.RUN) return void this.got.get(actor)?.push({ writer: a, first: b, length: d })
     this.compare(actor)
     this.ends.add(note)
-    if (CALLS.has(kind)) this.calls.set(actor, { note, isNew: true, hasDropped: false })
+    if (CALLS.has(kind)) this.begins(note)
+    if (kind === N.AGAIN) this.begins(this.begun.get(actor)!)
     if (MOVES.has(kind)) return this.moved(note)
     this.happens(note)
+  }
+  private begins(note: Note): void {
+    this.begun.set(note.actor, note)
+    this.calls.set(note.actor, { note, isNew: true, hasDropped: false })
   }
   private tells({ actor, kind }: Note): void {
     if (kind === Saw.SHOWN && this.isUntold) {
@@ -290,11 +297,13 @@ class Story {
     const got = this.got.get(actor)
     if (got === undefined) return
     this.got.delete(actor)
-    const due = this.due.get(actor)?.shift()
-    const [should, has] = [joined(due ?? []), joined(got)].map(textOf)
+    const due = this.due.get(actor) ?? []
+    // The page may take a long output in several bites, and shows them together. A reader says of each step what it got.
+    const taken = due.splice(0, actor === PAGE ? due.length : 1)
+    const [should, has] = [joined(taken.flat()), joined(got)].map(textOf)
     this.rules.always(
       actor === PAGE ? SCREEN : INPUT,
-      due !== undefined && should === has,
+      taken.length > 0 && should === has,
       actor === PAGE ? "the page shows other bytes than it should" : "the reader got other bytes",
       `${has} instead of ${should}`,
     )

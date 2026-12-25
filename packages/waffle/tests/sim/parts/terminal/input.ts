@@ -104,7 +104,7 @@ export class Input {
       `${letters.length} letters and ${added} more to read, ${change.where}`,
     )
     this.add(letters.slice(0, Math.max(0, added)))
-    if (added < 0) this.held.length += added
+    if (added < 0) this.held.length = Math.max(0, this.held.length + added)
     if (change.now(Saw.READ) !== undefined) this.drop(change, isShut || fate.isAsked)
     this.fit(change)
     const isUnseen = isShut && letters.length > 0 && added <= 0
