@@ -103,10 +103,12 @@ function endCall<P>(seat: Seat<P>): void {
  * An exception that leaves a signal handler, such as that of `siglongjmp`, ends the call that ran the handler. The program can
  * catch it and go on, and its next call must not find what this one had noted. Nothing catches `LEAVE`.
  */
-function endThrown<P>(seat: Seat<P>, error: unknown): never {
-  if (error === LEAVE) throw error
+export function endLeft<P>(seat: Seat<P>): void {
   endCall(seat)
   for (const note of seat.notes) note.leave?.()
+}
+function endThrown<P>(seat: Seat<P>, error: unknown): never {
+  if (error !== LEAVE) endLeft(seat)
   throw error
 }
 /** A call that seldom waits ends in its wait. */
