@@ -34,7 +34,6 @@ import {
 } from "../core.ts"
 import { jumpOut } from "../still-waits.ts"
 import { stopClock, WORKER } from "../world.ts"
-import { Flock } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
@@ -131,16 +130,16 @@ function leastOf(program: Program, master: number): number | string {
   const answer = program.ioctl(master, Ioctl.TCGETS)
   return answer === 0 ? program.bytes[OUT + CC_BYTE + Cc.MIN]! : `errno ${answer}`
 }
-/** A program that a signal could end at once, with a file whose end is for TypeScript. So is each call that may send one. */
-function endsInTypeScript(h: Hand): void {
-  const { kernel, seat } = h.world
+/**
+ * A program that a signal could end at once, with the last use of a deleted file, whose end is for TypeScript. So is each call that
+ * may send one.
+ */
+function endsInTypeScript(f: Findings, h: Hand): void {
+  const { kernel } = h.world
   const program = new Program(h)
   const task = (program.by = childOf(h, h.task, WORKER))
-  const { proc } = seat
-  seat.proc = task
-  const locked = h.open("/open/locked", { flags: Open.CREAT, write: true })
-  seat.proc = proc
-  program.flock(locked, Flock.EXCLUSIVE)
+  f.equal("open", program.open("/open/a", Rights.READ), 0)
+  h.unlink("/open/a")
   thread(h, task, true)
   kernel.end(task.slot, THREAD_OVER)
 }
@@ -556,7 +555,7 @@ const cases: Readonly<Record<string, Case>> = {
       const [otherMaster, other] = one.terminal(PtyFlag.NOCTTY)
       byChild(h, writer)
       byChild(h, typist)
-      endsInTypeScript(h)
+      endsInTypeScript(f, h)
       const second = (two.by = secondThread(h))
       one.ioctl(slave, Ioctl.TCSETS, raw(1, 0, Lflag.ECHO))
       one.ioctl(other, Ioctl.TCSETS, raw(2, 0))
