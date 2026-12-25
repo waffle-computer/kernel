@@ -62,6 +62,7 @@ export type Pick = (stream: string, options: number) => number
 const Fate = { LOST: 0, KEPT: 1, BY_SECTOR: 2, COUNT: 3 } as const
 
 const EMPTY_SECTOR = new Uint8Array(SECTOR)
+const isEmpty = (bytes: Uint8Array): boolean => bytes.every((byte) => byte === 0)
 
 /** As much as a mount reads at once. Most of that was never written, and goes to new memory. */
 const ZEROS = new Uint8Array(1 << 20)
@@ -90,6 +91,8 @@ export class Medium {
   private settled: Sectors = new Map()
   private settledSize = 0
   private wholeRoots = new WholeRoots()
+  /** Sectors that some write has brought, here or in a copy, whatever became of it. */
+  private touched = new Set<number>()
   /** A whole root record has been on this disk for certain once: no power cut could take it any more, or one had left it. */
   private hadRoot = false
 
@@ -118,6 +121,7 @@ export class Medium {
     other.settled = new Map(this.settled)
     other.settledSize = this.settledSize
     other.wholeRoots = this.wholeRoots
+    other.touched = this.touched
     other.hadRoot = this.hadRoot
     return other
   }
@@ -140,7 +144,7 @@ export class Medium {
     if (from.length === 0) return
     if (at + from.length > this.cachedSize) this.resize(at + from.length)
     const sectors: Sectors = new Map()
-    for (let done = 0; done < from.length;) {
+    for (let done = this.needless(from, at); done < from.length;) {
       const number = Math.floor((at + done) / SECTOR)
       const within = (at + done) % SECTOR
       const count = Math.min(SECTOR - within, from.length - done)
@@ -152,8 +156,22 @@ export class Medium {
     if (from.length === ROOT_BYTES && ROOT_SECTORS.some((root) => root * SECTOR === at))
       this.wantRoot(from)
     this.takeForgotten(sectors)
-    for (const [number, sector] of sectors) this.cached.set(number, sector)
+    for (const [number, sector] of sectors) {
+      this.cached.set(number, sector)
+      this.touched.add(number)
+    }
     this.unsaved.push({ kind: EventKind.WRITE, sectors, size: this.cachedSize })
+  }
+  /**
+   * So many bytes of a write change nothing, whether they arrive or not: zeros where nothing ever was. The store sets room aside
+   * with many of them. The last sector stays, because it can make the file longer.
+   */
+  private needless(from: Uint8Array, at: number): number {
+    if (at % SECTOR !== 0 || from.length % SECTOR !== 0) return 0
+    const first = at / SECTOR
+    const count = from.length / SECTOR
+    for (let index = 0; index < count; index++) if (this.touched.has(first + index)) return 0
+    return isEmpty(from) ? from.length - SECTOR : 0
   }
 
   /** The system writes whole pages, so a write next to a forgotten sector saves that one too. */
