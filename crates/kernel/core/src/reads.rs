@@ -94,7 +94,7 @@ fn read_at_place(
         let copied = if me.is_alone() {
             Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)
         } else {
-            lock::with(outside, me.worker, |locked| {
+            lock::with_hot(outside, me.worker, |locked| {
                 let file = opened(me, fd, step)?;
                 if !file.row().kind().is(FileKind::Regular) {
                     return Err(Halt::Refused(Refusal::NotHere));

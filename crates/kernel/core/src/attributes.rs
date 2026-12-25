@@ -33,7 +33,7 @@ fn fstat(outside: &mut Outside, me: Caller, fd: i32) -> Result<&'static Found, R
     {
         return Ok(told);
     }
-    lock::with(outside, me.worker, |_| {
+    lock::with_hot(outside, me.worker, |_| {
         tell(me, fd)?.ok_or(Refusal::NotHere)
     })
 }
