@@ -338,9 +338,7 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
   const core = h.world.kernel.core as RustCore
   const broken = newBroken()
   const pages = (): number => memory.buffer.byteLength / WASM_PAGE
-  core
-    .beside(memory, pages, imports, budget, waits as unknown as Waits, broken)
-    .enter(h.task.slot)
+  core.beside(memory, pages, imports, budget, waits as unknown as Waits, broken).enter(h.task.slot)
   const bare = (whole: string): Bare => {
     const [from, name] = whole.split(".") as [string, string]
     const call = imports[from]![name] as unknown as (...args: readonly unknown[]) => number
