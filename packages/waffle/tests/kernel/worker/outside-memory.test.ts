@@ -311,6 +311,8 @@ testReleased(
       { first: ends({ table }), next: ends({ table, pages: 3 }), last: ends({ pages: 5 }) },
       {
         compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+        // Otherwise the first few would each get a memory of their own.
+        kept: { slots: 12, pages: 480, grown: 32, own: 0 },
       },
     )
     const { kernel, slots } = host
