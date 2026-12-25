@@ -40,12 +40,8 @@ import { ADDED_GUESTS, GUESTS, PROGRAMS, RELEASE, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./cases/proc-cases.ts"
 import { STARTER_CASES } from "./cases/starter-cases.ts"
 import { SuspendHost } from "../../kernel/worker/suspend-host.ts"
-import {
-  installImage,
-  loadImage,
-  type ProgramRow,
-  SystemImage,
-} from "../../kernel/late/system-image.ts"
+import { installImage, loadImage, SystemImage } from "../../kernel/late/system-image.ts"
+import type { ProgramRow } from "../../kernel/late/start-names.ts"
 import { VFORK_CASES } from "./cases/vfork-cases.ts"
 
 /** A disk may be slow, and that is no hang. */
