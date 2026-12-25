@@ -279,9 +279,11 @@ wrote is lost then. It stays in memory, and the runtime tries again:
   every 30 seconds. So the data is also saved when room comes from elsewhere.
 - What programs change meanwhile stays in the memory of the tab, and grows with each change until the disk
   takes a save.
-- `dispose()` goes on trying for `filesystem.shutdownTimeoutMs`, or until the page is hidden or left and gives
-  the volume to others. It also stops as soon as it hears that the site's data was cleared. Then it reports
-  that it could not save everything. What is left is gone, as it is when the tab closes first.
+- `dispose()` goes on trying until shortly before `filesystem.shutdownTimeoutMs` is over, or until the page is
+  hidden or left and gives the volume to others. The last second of that time, or the last quarter of a
+  limit below four seconds, is for closing the volume. It also stops as soon as it hears that the site's
+  data was cleared. Then it reports that it could not save everything. What is left is gone, as it is when
+  the tab closes first.
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there
