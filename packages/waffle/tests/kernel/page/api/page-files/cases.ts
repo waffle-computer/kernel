@@ -117,19 +117,20 @@ export const pageFilesCases: readonly PageCase[] = [
     },
   },
   {
-    name: "a disk Worker that ends by itself during the start fails that start, and nothing was lost",
-    right: [true, "failed", [], false, true, undefined, "kept", {}],
+    name: "a disk Worker that ends without a word during the start fails that start, and nothing was lost",
+    right: [true, "failed", [], false, true, undefined, [], "kept", {}],
     async got(place) {
       await place.runtime.dispose()
       await withRuntime(inVolume("files-lost-early"), (runtime) => write(runtime, "kept"))
       const said: unknown[] = []
       const left = await leftBy(async () => {
-        const options = inVolume("files-lost-early", { workers: { disk: endsAtStart } })
+        const { disk, complaints } = heardOf(endsAtStart)
+        const options = inVolume("files-lost-early", { workers: { disk } })
         const { runtime, losses } = watched(options)
         said.push(await fails(runtime.filesystem.ready()), statusOf(runtime), losses)
         said.push(runtime.filesystem.ownershipLost)
         said.push(await fails(runtime.filesystem.readText(FILE)))
-        said.push(await codeOf(runtime.dispose()), await saved("files-lost-early"))
+        said.push(await codeOf(runtime.dispose()), complaints, await saved("files-lost-early"))
       })
       return said.concat(left)
     },
@@ -198,6 +199,19 @@ export const pageFilesCases: readonly PageCase[] = [
     },
   },
 ]
+/** The Workers of `make`, and what they say of an error. One that only ends says nothing. */
+function heardOf(make: () => Worker): { disk: () => Worker; complaints: string[] } {
+  const complaints: string[] = []
+  const disk = (): Worker => {
+    const worker = make()
+    worker.addEventListener("error", ({ message }) => void complaints.push(message))
+    worker.addEventListener("message", ({ data }) => {
+      if ("trouble" in data) complaints.push(data.trouble.message)
+    })
+    return worker
+  }
+  return { disk, complaints }
+}
 /** What a terminal gives until it ends. */
 async function restOf(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
   let text = ""

@@ -98,8 +98,14 @@ test.failing(
     await filesystem.ready()
     life!.ownership.lose({ reason: OwnerLossReason.Fault, message: "the disk is gone" })
     expect(filesystem.ownershipLost).toBe(true)
-    const read = await reasonOf(filesystem.readFile("/etc/file"))
-    expect([filesystem.state.status, read]).toMatchObject(["failed", { code: "OWNER_LOST" }])
+    const calls = [
+      filesystem.readFile("/tmp/file"),
+      filesystem.writeFile("/tmp/file", "late"),
+      filesystem.sync(),
+    ]
+    const lost = calls.map(() => ({ code: "OWNER_LOST" }))
+    expect(filesystem.state.status).toBe("failed")
+    expect(await Promise.all(calls.map(reasonOf))).toMatchObject(lost)
   },
 )
 // It only says that not all files were saved.

@@ -77,10 +77,10 @@ test("a request whose save failed is never called saved, and the next page knows
     root.replaceFile("a", bytesOf(BODY), { operation, durability })
   const { version } = await ask(Durability.VISIBLE)
   const said = spyOn(console, "error").mockImplementation(() => {})
+  onTestFinished(() => said.mockRestore())
   file.isBroken = true
   expect(await errnoOf(root.sync())).toBe(Errno.EIO)
   expect(said).toHaveBeenCalled()
-  said.mockRestore()
   // Working again changes nothing: nobody knows what the disk has.
   file.isBroken = false
   expect(await errnoOf(ask(Durability.DURABLE))).toBe(Errno.EIO)
@@ -101,6 +101,22 @@ test("a request whose save failed is never called saved, and the next page knows
   expect(await read(again, "a")).toBe("other bytes")
 })
 
+test.each([
+  ["another name", "b"],
+  ["the same name", "a"],
+])("while a stage is asked for, a second request with it for %s is refused", async (_, second) => {
+  const { filesystem } = await start()
+  const root = await filesystem.root("/work")
+  const stage = await stageOf(root, BODY)
+  const [won, refused] = await Promise.allSettled([
+    root.replaceFile("a", stage, visible("first")),
+    root.replaceFile(second, stage, visible("second")),
+  ])
+  expect(won.status).toBe("fulfilled")
+  expect(refused).toMatchObject({ status: "rejected", reason: { errno: Errno.EINVAL } })
+  expect(await names(root, ".")).toEqual(["a"])
+  expect(await read(root, "a")).toBe(BODY)
+})
 test("a repeat changes nothing, so a watch hears only of the first request", async () => {
   const { filesystem } = await start({ disk: Disk.CALM })
   await filesystem.mkdirp("/work/in")
