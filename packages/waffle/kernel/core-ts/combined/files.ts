@@ -513,10 +513,8 @@ export class Files extends SharedStore implements Handles {
   }
   private nodeStep(dir: number, path: string, type: number, mode: number, attach: (ino: number) => number): number {
     this.begin()
-    const parent = this.placeFor(dir, path)
+    const parent = this.placeForOther(dir, path)
     if (parent < 0) return this.abort(parent)
-    // A slash at the end asks for a directory.
-    if (this.paths.who[Who.SLASH_BEHIND] !== 0) return this.abort(-Errno.NOENT)
     const ino = this.add(parent, type, mode)
     const row = ino < 0 ? ino : attach(ino)
     if (row < 0) return this.abort(row)

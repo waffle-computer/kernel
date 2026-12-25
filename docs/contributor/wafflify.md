@@ -63,7 +63,7 @@ has two builds:
 
 - `wafflify.wasm` synthesizes the rewind companion of a prepared program. A
   page loads it the first time a program forks that came
-  [without its copies](program-builds.md#make-the-copies-for-fork-in-the-build).
+  [without its copies](program-builds.md#make-the-copies-for-fork-in-the-build), or whose files of copies don't load.
 - `wafflify-prepare.wasm` also prepares programs and returns either a receipt
   or a diagnostic, and it can write a companion with some of the copies only.
   Build tools and tests load it. Add `--features prepare` to build it.
@@ -169,6 +169,9 @@ Receipts record `source` and `output` byte counts and SHA-256
 digests, the interrupt `profile`, `fork` set to `"continuation"` or `null`,
 and `functions` runs mapping output indices to source indices. The receipt
 revision and the continuation ABI revision (2) are separate numbers.
+
+A receipt can also have `copies`: the absolute addresses of the files that the build has made for `fork`. The generated
+`<name>-prepared.ts` [has them](program-builds.md#make-the-copies-for-fork-in-the-build), and the JSON files have not.
 
 Use `prepared` in a program descriptor or supply trusted `preparedReceipts`
 for [filesystem executables](../guides/configure-program-loading.md#run-an-executable-file).
