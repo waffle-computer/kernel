@@ -5,17 +5,21 @@
 //! are all directories on the way to it, which others cannot change. That is so for `/bin`, for example, when it leads to
 //! `/usr/bin`. Behind any other link the page is the programs' user, because it can lead to what belongs to the system.
 //!
-//! The page has looked at the same path before, without the lock, and decided what it wants. The call then has to find the same:
+//! The page has looked at the same path before, with [`Path::seen`], and decided what it wants. The call then has to find the same:
 //! the same file, unchanged, in the same directory, or nothing there as before. Otherwise it changes nothing and says `EAGAIN`, and
 //! the page looks once more.
 use crate::entries::may_change;
-use crate::leaf::{Last, child_with, last_name, searched, without_slashes};
+use crate::leaf::{Last, child_by, last_name, searched, without_slashes};
+use crate::missed::{Missed, missing_here};
 use crate::names::may_take;
-use crate::path::{Miss, Rule, SLASH, Walk, Who, above, count_link, lay_out_link, size_of_link};
+use crate::path::{
+    Miss, Name, Rule, SLASH, Walk, Who, above, count_link, lay_out_link, missing, size_of_link,
+};
 use crate::rights::{expect, is_only_roots, is_planted, is_roots};
 use crate::stat::{Head64, Question};
 use abi::layout::{ActsAs, Errno, FileType, path_how, store};
 use abi::{Refusal, Small};
+use ground::bytes::Bytes;
 use ground::ids::{InodeId, Node};
 use ground::packed::Packed;
 use ground::tables::area::{Area, Asked, Side};
@@ -34,6 +38,7 @@ impl How {
 struct Rooted {
     top: InodeId,
     how: How,
+    looks: bool,
 }
 impl Rule for Rooted {
     #[inline(always)]
@@ -70,6 +75,14 @@ impl Rule for Rooted {
             Ok(who)
         } else {
             Ok(Who::PROGRAMS)
+        }
+    }
+    #[inline(always)]
+    fn missing(self, area: &Area, directory: InodeId, name: Name) -> Refusal {
+        if self.looks {
+            missing_here(area, directory, name)
+        } else {
+            missing(area, directory, name)
         }
     }
 }
@@ -147,30 +160,50 @@ fn resolve(
     acts: ActsAs,
     bytes: u32,
 ) -> Packed<Result<u32, Refusal>> {
-    let named = Path { area, asked }
-        .end(bytes)
-        .and_then(|end| end.named(area, asked, acts));
+    let path = Path {
+        area,
+        asked,
+        looks: false,
+    };
+    let named = path.end(bytes).and_then(|end| end.named(area, asked, acts));
     Packed::new(named.map(Named::small))
 }
-/// What a path ends in. Its last name is still where it was read, and a directory that has no name there is `.`.
+/// What a path ends in.
 #[derive(Clone, Copy)]
-struct End {
-    directory: InodeId,
-    found: Option<InodeId>,
-    /// Where the name begins, and how long it is. 0 for the directory itself.
-    from: u32,
-    bytes: u32,
-    who: Who,
+pub struct End {
+    pub directory: InodeId,
+    pub found: Option<InodeId>,
+    /// Where it was read. A directory that has no name there has an empty one.
+    pub name: &'static Bytes,
+    pub who: Who,
+    /// The path itself says this name, and no link.
+    pub is_own_name: bool,
+    /// Something behind the name asks for a directory.
+    pub has_slash: bool,
+    /// The name is not the last one of the path. It is missing, so the path goes no further.
+    pub is_short: bool,
 }
 #[derive(Clone, Copy)]
-struct Path {
+pub struct Path {
     area: &'static Area,
     asked: &'static Asked,
+    /// The page only looks. It wants to know which name is missing, and brings none for that.
+    looks: bool,
 }
 impl Path {
+    /// What the page finds at a path that is laid out, before it decides what to do there.
+    #[inline(always)]
+    pub fn seen(area: &'static Area, asked: &'static Asked, bytes: u32) -> Result<End, Refusal> {
+        let path = Path {
+            area,
+            asked,
+            looks: true,
+        };
+        path.end(bytes)
+    }
     #[inline(always)]
     fn end(self, own: u32) -> Result<End, Refusal> {
-        let Path { area, asked } = self;
+        let Path { area, asked, looks } = self;
         let how = How(asked.how().get());
         let Some(Node::Stored(top)) = asked.from().get() else {
             return Err(Refusal::NotHere);
@@ -178,7 +211,7 @@ impl Path {
         if how.has(path_how::KEEPS_NAME) && !head().moved().is(asked.moved().get()) {
             return Err(Errno::EAGAIN.into());
         }
-        let rule = Rooted { top, how };
+        let rule = Rooted { top, how, looks };
         let path = area.path(Side::First);
         let (mut start, mut bytes) = (top, own);
         let mut who = if how.has(path_how::AS_USER) {
@@ -186,31 +219,62 @@ impl Path {
         } else {
             Who::ROOT
         };
+        let mut is_own_name = true;
+        let mut has_slash = false;
         loop {
             let end = without_slashes(path, bytes);
             let from = last_name(path, end);
+            has_slash |= bytes > 0 && path.byte(bytes - 1) == SLASH;
             let mut parent = start;
             if from > 1 {
+                if looks {
+                    Missed::forget(area);
+                }
                 let mut walk = Walk::new(area, who, rule);
                 let led = walk.follow_stored(Node::Stored(start), from - 1, true);
-                parent = led.map_err(|miss| match miss {
-                    Miss::Refused(refusal) => refusal,
-                    // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds. And no page works
-                    // in `/proc` this way.
-                    Miss::Torn | Miss::UnderLock => Refusal::NotHere,
-                })?;
                 who = walk.who;
+                parent = match led {
+                    Ok(parent) => parent,
+                    Err(Miss::Refused(refusal)) => {
+                        let missed = match refusal {
+                            Refusal::Errno(Errno::ENOENT) if looks => Missed::of(area),
+                            _ => None,
+                        };
+                        let missed = missed.ok_or(refusal)?;
+                        return Ok(End {
+                            directory: missed.directory,
+                            found: None,
+                            name: missed.name.text,
+                            who,
+                            is_own_name: is_own_name && !missed.is_in_link,
+                            has_slash,
+                            is_short: true,
+                        });
+                    }
+                    // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.
+                    Err(Miss::Torn) => return Err(Refusal::NotHere),
+                    // No page works in `/proc` this way.
+                    Err(Miss::UnderLock) => return Err(Errno::EXDEV.into()),
+                };
             }
             let Node::Stored(directory) = searched(parent, who)? else {
-                return Err(Refusal::NotHere);
+                return Err(Errno::EXDEV.into());
             };
             let name = path.part(from, end - from);
+            let there = End {
+                directory,
+                found: None,
+                name,
+                who,
+                is_own_name,
+                has_slash,
+                is_short: false,
+            };
             let itself = |directory| End {
                 directory,
                 found: Some(directory),
-                from: 0,
-                bytes: 0,
-                who,
+                name: path.part(0, 0),
+                ..there
             };
             let found = match Last::of(name) {
                 Last::Nothing | Last::Here => return Ok(itself(directory)),
@@ -218,19 +282,16 @@ impl Path {
                     let above = rule.above(directory).map_err(|_| Refusal::NotHere)?;
                     return Ok(itself(above));
                 }
-                Last::Name(name) => child_with(area, directory, name)?,
-            };
-            let there = End {
-                directory,
-                found,
-                from,
-                bytes: name.len(),
-                who,
+                Last::Name(name) => child_by(rule, area, directory, name)?,
             };
             let Some(child) = found else {
                 return Ok(there);
             };
-            rule.enter(child)?;
+            let there = End { found, ..there };
+            if let Err(errno) = rule.enter(child) {
+                let is_taken = how.has(path_how::TAKES_NAME);
+                return Err(if is_taken { Errno::EBUSY } else { errno }.into());
+            }
             let is_link = child.row().mode().get().is(FileType::Link);
             if !is_link || !how.has(path_how::FOLLOWED) {
                 return Ok(there);
@@ -239,6 +300,7 @@ impl Path {
             who = rule.behind(who, directory, child)?;
             bytes = size_of_link(child).ok_or(Refusal::NotHere)?;
             lay_out_link(area, Side::First, child, bytes);
+            is_own_name = false;
             start = if path.byte(0) == SLASH {
                 rule.top(true)?
             } else {
@@ -248,6 +310,14 @@ impl Path {
     }
 }
 impl End {
+    /// Whether the page may change the names in the directory as it wants to: give this one away, or a file to it.
+    #[inline(always)]
+    pub fn may_change_name(self) -> Result<(), Errno> {
+        match self.found {
+            Some(file) => may_take(self.who, self.directory, file),
+            None => may_change(self.who, self.directory.row()),
+        }
+    }
     /// Looks whether that is what the page has seen, and for whom it acts there. Then it lays the name out.
     #[inline(always)]
     fn named(
@@ -259,9 +329,9 @@ impl End {
         let End {
             directory,
             found,
-            from,
-            bytes,
+            name,
             who,
+            ..
         } = self;
         self.is_as_seen(asked)?;
         let by_programs = match acts {
@@ -271,10 +341,7 @@ impl End {
                 if who == Who::ROOT {
                     return Err(Errno::EAGAIN.into());
                 }
-                match found {
-                    Some(file) => may_take(who, directory, file)?,
-                    None => may_change(who, directory.row())?,
-                }
+                self.may_change_name()?;
                 false
             }
             ActsAs::File if found.is_some_and(|file| is_planted(directory, file)) => {
@@ -289,13 +356,13 @@ impl End {
         };
         asked.led().put(Some(directory));
         let path = area.path(Side::First);
-        if bytes == 0 {
+        if name.is_empty() {
             path.put_byte(0, b'.');
         } else {
-            path.take(path.part(from, bytes));
+            path.take(name);
         }
         Ok(Named {
-            bytes: bytes.max(1),
+            bytes: name.len().max(1),
             by_programs,
         })
     }

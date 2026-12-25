@@ -4,6 +4,7 @@
 //! was printed. Everything else changes under it.
 use super::files::WaitList;
 use super::processes::{Pid, Uid};
+use super::store::Mode;
 use crate::abi::layout::{
     Flow, Master, kernel, new_termios, pty, ring, terminal, terminal_call as call, terminal_line,
     termios,
@@ -65,6 +66,8 @@ row! {
         /// The thread whose `read` has waited longest. Others get nothing until that is over, whoever wakes first. On Linux a `read`
         /// has `atomic_read_lock` for that.
         reader: Word<OrZero<Slot>> = READER;
+        /// The core in TypeScript, which makes some terminals before this one can, leaves it empty.
+        mode: Word<Mode> = MODE;
     }
 }
 impl TerminalId {

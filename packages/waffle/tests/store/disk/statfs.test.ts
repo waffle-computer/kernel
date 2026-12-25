@@ -112,6 +112,7 @@ test("when the browser refuses a larger file, the disk is as large as the file i
 class QuotaFile extends MemoryFile implements OpenFile {
   readonly isLost = false
   asked = 0
+  isSiteKept = async (): Promise<boolean> => true
   isCurrent = async (): Promise<boolean> => true
   reopen = async (): Promise<boolean> => true
   bytesLeft(): Promise<number> {
@@ -179,6 +180,7 @@ class SlowFile extends MemoryFile implements OpenFile {
   readonly isLost = false
   readonly answer = Promise.withResolvers<number | undefined>()
   asked = 0
+  isSiteKept = async (): Promise<boolean> => true
   isCurrent = async (): Promise<boolean> => true
   reopen = async (): Promise<boolean> => true
   bytesLeft(): Promise<number | undefined> {

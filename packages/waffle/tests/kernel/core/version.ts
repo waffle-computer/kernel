@@ -4,6 +4,8 @@ import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/source.ts"
+import { makePart } from "../../../kernel/core/making-in-rust.ts"
+import { type Order, partsOf } from "../../../kernel/core/making.ts"
 import { compileCore } from "../../../kernel/core/load.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
@@ -11,6 +13,7 @@ import {
   type CombinedCalls,
   fiveCalls,
   type FiveCalls,
+  G,
   Head,
   type KernelLayout,
   PAGE_OWNER,
@@ -47,6 +50,8 @@ export const memories = new WeakMap<SharedArrayBuffer, WebAssembly.Memory>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
 const typescript = { ...answering }
+/** How often a lost Worker had the lock, and what was undone then. They are for the reports, and no part of what a call has left. */
+export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
 /** From now on this core answers. With lanes, the tables have the room for their calls too. */
 export async function chooseCore(
   chosen: string | undefined,
@@ -65,6 +70,15 @@ export async function chooseCore(
     memories.set(words, tables)
     return words
   }
+  answering.maker =
+    ({ kernel }) =>
+    (order) =>
+      madeInRust(kernel.core as RustCore, order)
+  answering.takeOver = ({ kernel, words }, gone) => {
+    const before = COUNTS.map((count) => words[count]!)
+    ;(kernel.core as RustCore).takeOver(gone)
+    for (const [i, count] of COUNTS.entries()) words[count] = before[i]!
+  }
   answering.five = (calls, seat, guest, step) =>
     besideWorld(
       { ...modules, tables: memories.get(calls.kernel.memory)! },
@@ -74,6 +88,13 @@ export async function chooseCore(
       guest,
       step,
     )
+}
+export function madeInRust(core: RustCore, order: Order): number {
+  for (const part of partsOf([order])) {
+    const { answer } = makePart(core, part)
+    if (answer !== 0) return answer
+  }
+  return 0
 }
 /** The five calls never wait in Rust, and there is no program here whose signal handlers could run. Each world adds its pause. */
 const never = (): never => {

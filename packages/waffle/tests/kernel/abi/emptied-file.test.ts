@@ -26,19 +26,8 @@ import {
 import { Core, coreNamed } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore } from "../core/version.ts"
-import {
-  answering,
-  AT_CWD,
-  broken,
-  copyOf,
-  makeWorld,
-  newWorker,
-  OTHER,
-  restore,
-  tablesOf,
-  WORKER,
-  type World,
-} from "../world.ts"
+import { copyOf, restore, tablesOf } from "../compared-tables.ts"
+import { answering, AT_CWD, broken, makeWorld, newWorker, OTHER, WORKER, type World } from "../world.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
@@ -130,9 +119,9 @@ function prepare(files: Files): readonly Known[] {
     size: files.size(handle),
   }))
 }
-/** Does each of `acts` when `files` takes the lock for the time that `turns` has at its place. Answers how often it took the lock. */
+/** Does each of `acts` when `world` takes the lock for the time that `turns` has at its place. Answers how often it took the lock. */
 function atTurns(
-  files: World["files"],
+  world: World,
   turns: readonly number[],
   acts: readonly (() => void)[],
 ): () => number {
@@ -140,11 +129,11 @@ function atTurns(
   const come = (): void => {
     taken++
     acts.filter((_, at) => turns[at] === taken).forEach((act) => act())
-    files.meanwhile = come
+    world.meanwhile = come
   }
-  files.meanwhile = come
+  world.meanwhile = come
   return () => {
-    files.meanwhile = undefined
+    world.meanwhile = undefined
     return taken
   }
 }
@@ -161,7 +150,7 @@ function newScene(isShared = false): { world: World; other: World } {
   const other = newWorker(kernel.memory, at, OTHER, tasks)
   if (!isShared) return { world, other }
   guest.bind(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }))
-  return { world: { ...world, five: answering.five(calls, seat, guest) }, other }
+  return { world: world.with({ five: answering.five(calls, seat, guest) }), other }
 }
 function handleOf({ kernel, seat: { proc } }: World, fd: number): number {
   return kernel.handleOf(kernel.file(proc.slot, fd))
@@ -172,7 +161,7 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
   const { world, other } = newScene(isShared)
   const { files, five } = world
   prepare(files).forEach(({ handle }) => files.close(handle))
-  const alone = atTurns(files, [], [])
+  const alone = atTurns(world, [], [])
   const first = opens(world)
   const turns = alone()
   five.close(first)
@@ -182,7 +171,7 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
     const known = prepare(files)
     other.files.actFor(0, 0)
     const done = atTurns(
-      files,
+      world,
       order,
       moves.map((move) => () => expect(move(other.files)).toBe(0)),
     )
@@ -316,7 +305,7 @@ testInTypeScript(
     for (let turn = 1; !isOver; turn++) {
       const [long, next] = prepare(files) as [Known, Known]
       const { lock } = other.files
-      const done = atTurns(files, [turn], [() => void lock.take()])
+      const done = atTurns(world, [turn], [() => void lock.take()])
       files.lock.mayPark = false
       let opened = 0
       try {
@@ -363,7 +352,7 @@ function installedMeanwhile(act: (others: Files, ino: number) => void): Installe
     const ino = files.inodeOf(kept)
     expect(files.fillContents(ino, OLD, BROUGHT)).toBe(0)
     others.actFor(0, 0)
-    const done = atTurns(files, [turn], [() => act(others, ino)])
+    const done = atTurns(world, [turn], [() => act(others, ino)])
     expect(files.imageFile(LOG, NEW, NEW_SIZE)).toBe(0)
     isOver = done() < turn
     met.push({ source: files.sourceOf(ino), size: files.size(kept) })

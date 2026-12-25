@@ -4,7 +4,7 @@ use crate::asks::missed;
 use crate::needs::Need;
 use crate::proc::{self, Lead};
 use abi::Refusal;
-use abi::layout::{Errno, FileType, may, mode_flag, store};
+use abi::layout::{Errno, FileType, may, mode_bit, mode_flag, store};
 use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
 use ground::Cut;
 use ground::bytes::Bytes;
@@ -83,16 +83,68 @@ impl Who {
 }
 #[inline(never)]
 fn is_allowed(uid: Uid, gid: Gid, row: &Inode, mode: Mode, want: u32) -> bool {
-    const OWNER: u32 = 6;
-    const GROUP: u32 = 3;
-    let bits = if row.uid().is(uid) {
-        mode.bits() >> OWNER
-    } else if row.gid().is(gid) {
-        mode.bits() >> GROUP
-    } else {
-        mode.bits()
+    let rights = Rights {
+        mode,
+        ..Rights::of(row)
     };
-    bits & want == want
+    rights.have(Who { uid, gid }, want)
+}
+/// Whom a file belongs to, and what its mode lets them and others do.
+#[derive(Clone, Copy)]
+pub struct Rights {
+    pub uid: Uid,
+    pub gid: Gid,
+    pub mode: Mode,
+}
+impl Rights {
+    #[inline(always)]
+    pub fn of(row: &Inode) -> Rights {
+        Rights {
+            uid: row.uid().get(),
+            gid: row.gid().get(),
+            mode: row.mode().get(),
+        }
+    }
+    /// Whether they have all of `want` for this user. Nobody is root here.
+    #[inline(always)]
+    fn have(self, who: Who, want: u32) -> bool {
+        const OWNER: u32 = 6;
+        const GROUP: u32 = 3;
+        let bits = if self.uid == who.uid {
+            self.mode.bits() >> OWNER
+        } else if self.gid == who.gid {
+            self.mode.bits() >> GROUP
+        } else {
+            self.mode.bits()
+        };
+        bits & want == want
+    }
+    /// The mode with other permissions, which only the owner and root can give a file.
+    #[inline(always)]
+    pub fn permitting(self, who: Who, permissions: u32) -> Result<Mode, Errno> {
+        let is_root = who.uid == Uid::ROOT;
+        if !is_root && self.uid != who.uid {
+            return Err(Errno::EPERM);
+        }
+        // Nobody runs a file as a group that its owner isn't in.
+        let is_member = is_root || self.gid == who.gid;
+        let refused = if is_member { 0 } else { mode_bit::SET_GROUP };
+        Ok(self.mode.permitting(permissions & !refused))
+    }
+    /// What `access` says to this user. `wanted` has bits as `layout::may` has them, and others that don't count here.
+    #[inline(always)]
+    pub fn let_use(self, who: Who, wanted: i32) -> Result<(), Refusal> {
+        const ANY_RUN: u32 = 0o111;
+        const EVERY: i32 = may::READ | may::WRITE | may::SEARCH;
+        // Root runs a file only when its mode lets somebody run it.
+        let runs = wanted & may::SEARCH != 0 && !self.mode.is(FileType::Dir);
+        let is_for_nobody = runs && self.mode.bits() & ANY_RUN == 0;
+        let has_all = who.uid == Uid::ROOT || self.have(who, (wanted & EVERY) as u32);
+        if is_for_nobody || !has_all {
+            return Err(Errno::EACCES.into());
+        }
+        Ok(())
+    }
 }
 
 /// A name in the path, with the hash that the tables use.
@@ -145,14 +197,14 @@ impl<'path> Name<'path> {
         if bytes <= Entry::NAME_BYTES {
             same(row.name().part(0, bytes), self.text)
         } else {
-            is_long_name(row, self.text)
+            is_in_pieces(row.pieces().get(), self.text)
         }
     }
 }
-/// Whether a name of over 28 bytes, which is in rows of its own, has these bytes.
+/// Whether a text that is in rows of its own, from `first` on, begins with these bytes. A name of over 28 bytes is such a one.
 #[inline(never)]
-fn is_long_name(row: &Entry, text: &Bytes) -> bool {
-    let mut next = row.pieces().get();
+pub fn is_in_pieces(first: Option<EntryId>, text: &Bytes) -> bool {
+    let mut next = first;
     let mut done = 0;
     while done < text.len() {
         let Some(piece) = next.map(EntryId::piece) else {
@@ -174,7 +226,7 @@ fn mix(x: u32) -> u32 {
 }
 /// Whether two pieces of the same length have the same bytes.
 #[inline(always)]
-fn same(a: &Bytes, b: &Bytes) -> bool {
+pub fn same(a: &Bytes, b: &Bytes) -> bool {
     let bytes = a.len();
     if bytes < WORD {
         return a.last_word(0) == b.last_word(0);
@@ -217,6 +269,11 @@ pub trait Rule: Copy {
     fn enter(self, child: InodeId) -> Result<(), Errno>;
     /// Who goes on behind a link in the directory `from`.
     fn behind(self, who: Who, from: InodeId, link: InodeId) -> Result<Who, Errno>;
+    /// Why this name is missing in `directory`.
+    #[inline(always)]
+    fn missing(self, area: &Area, directory: InodeId, name: Name) -> Refusal {
+        missing(area, directory, name)
+    }
 }
 /// That of programs.
 #[derive(Clone, Copy)]
@@ -331,9 +388,8 @@ impl<'held, R: Rule> Walk<'held, R> {
         let mut place = 0;
         loop {
             let (path, end) = self.reading(bytes)?;
-            // A link that somebody else changes meanwhile may have become shorter.
             if place >= end {
-                return Err(Miss::Torn);
+                return Err(self.ends_early());
             }
             if place == 0 && path.byte(0) == SLASH {
                 at = Node::Stored(self.rule.top(self.text.is_some())?);
@@ -363,6 +419,15 @@ impl<'held, R: Rule> Walk<'held, R> {
                 None if self.waiting == 0 => return Ok(found),
                 None => self.go_back(),
             };
+        }
+    }
+    /// Why a text has no more, though it had when the walk began with it. A link that somebody else changes meanwhile may have become
+    /// shorter. A process that has another program by now, or none, no longer has the one that this was about.
+    #[inline(always)]
+    fn ends_early(&self) -> Miss {
+        match self.text {
+            Some(Node::Computed(_)) => Errno::ENOENT.into(),
+            Some(Node::Stored(_)) | None => Miss::Torn,
         }
     }
     /// Whether a link is the last name of the whole path.
@@ -412,7 +477,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             let name = Name::new(name);
             let Some(entry) = name.find(at)? else {
                 if !mode.has(mode_flag::NAMES_COMPUTED) {
-                    return Err(missing(self.area, at, name).into());
+                    return Err(self.rule.missing(self.area, at, name).into());
                 }
                 return Ok(Reached::At {
                     at: Node::Computed(ProcId::TOP),
@@ -482,7 +547,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             }
             Node::Computed(link) => {
                 let Looks { quiet, process } = self.looks.ok_or(Miss::UnderLock)?;
-                let lead = proc::lead(quiet, self.area, self.who.uid, process, link);
+                let lead = proc::lead(quiet, self.area, self.who, process, link);
                 if let Lead::To(node) = lead.unpack()? {
                     self.name = proc::opened_by(quiet, link);
                     return Ok((node, rest));
@@ -543,18 +608,36 @@ pub fn walk_all(
     bytes: u32,
     follow: bool,
 ) -> Packed<Result<Goal, Refusal>> {
-    let mut walk = Walk::new(area, Who { uid, gid }, Everywhere);
+    let who = Who { uid, gid };
+    Packed::new(walk_by(
+        Everywhere, quiet, area, looks, who, start, bytes, follow,
+    ))
+}
+/// The same by another rule.
+#[inline(always)]
+#[expect(clippy::too_many_arguments, reason = "as those of `walk_all`")]
+pub fn walk_by<R: Rule>(
+    rule: R,
+    quiet: Quiet,
+    area: &'static Area,
+    looks: Slot,
+    who: Who,
+    start: Node,
+    bytes: u32,
+    follow: bool,
+) -> Result<Goal, Refusal> {
+    let mut walk = Walk::new(area, who, rule);
     walk.looks = Some(Looks {
         quiet,
         process: looks,
     });
     let walked = walk.follow(start, bytes, follow);
     let goal = walked.map(|node| Goal::new(node, walk.name));
-    Packed::new(goal.map_err(|miss| match miss {
+    goal.map_err(|miss| match miss {
         Miss::Refused(refusal) => refusal,
         // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.
         Miss::Torn | Miss::UnderLock => Refusal::NotHere,
-    }))
+    })
 }
 /// Another path begins, which may have as many links as the one before.
 #[inline(always)]

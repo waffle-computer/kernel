@@ -2,16 +2,10 @@
  * Runs the same calls on two versions of the kernel's core, and compares what a program, the page and other Workers can see
  * of them. The first version is the measure, so nobody writes down what is right.
  */
-import {
-  clearListHints,
-  copyInto,
-  copyOf,
-  differences,
-  nextDifference,
-  type Tables,
-} from "../world.ts"
+import { clearListHints, copyInto, copyOf, differences, nextDifference, type Tables } from "../compared-tables.ts"
 import type { Case } from "./case.ts"
 import { Ended } from "./program.ts"
+import { withOwnEnd } from "../how-it-ends.ts"
 import { comparable, Side, type Version } from "./side.ts"
 
 /** So much is said about one difference. */
@@ -134,8 +128,12 @@ function brokenAt(side: Side, step: number): string[] {
  * Both are stopped at each of their steps. Whatever the second one leaves must be something that the first one can leave
  * too: the tables before the call, those after it, or one of a few between when the call is several changes.
  */
-async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case): Promise<Compared> {
+async function compareStops(
+  sides: readonly [Side, Side],
+  { isInPieces, ends }: Case,
+): Promise<Compared> {
   const [one, two] = sides
+  const { pid } = two.program.task
   const [name, other] = sides.map(({ version }) => version.name)
   const bad: string[] = []
   const known: Left[] = []
@@ -149,12 +147,21 @@ async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case):
     return bad.length === 0
   })
   if (bad.length > 0) return { text: "", bad }
+  const allowed =
+    ends === undefined
+      ? known
+      : known.concat(
+          known.map(({ tables, onTerminals }) => ({
+            tables: withOwnEnd(tables, pid, ends),
+            onTerminals,
+          })),
+        )
   const others = await stopEverywhere(two, (step) => {
     bad.push(...brokenAt(two, step))
     const left = leftBy(two, room)
     room = left.tables
-    if (isInPieces || known.some((state) => isSame(left, state))) return bad.length === 0
-    const all = known.map((state) => differencesAfter(left, state))
+    if (isInPieces || allowed.some((state) => isSame(left, state))) return bad.length === 0
+    const all = allowed.map((state) => differencesAfter(left, state))
     const nearest = all.reduce((least, some) => (some.length < least.length ? some : least))
     bad.push(`${other} stopped at step ${step} leaves what ${name} never does`)
     bad.push(...nearest.slice(0, MOST_TOLD))

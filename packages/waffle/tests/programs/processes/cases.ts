@@ -717,6 +717,22 @@ const proc: readonly Case[] = [
     ),
   },
   {
+    name: "/proc says which file a program is, however it was started",
+    script: "program-path",
+    out: lines(
+      ...[
+        "by its name",
+        "by a link",
+        "by /proc/self/exe",
+        "by a descriptor that closes with exec",
+      ].flatMap((way) => [way, "  itself: /work/program", "  others: /work/program"]),
+      "by the descriptor of a file without a name",
+      "  itself: deleted",
+      "  others: deleted",
+    ),
+    fails: { typescript: "it keeps the path by which the program was started" },
+  },
+  {
     name: "a program's name can't add a line to its status",
     script: `name=$(printf 'a\\nUid:\\t0\\\\b'); nodes link /tests/processes/self "$name"; "./$name" | tail -n 4`,
     out: lines("comm: a", "Uid:\t0\\b", "status: a\\nUid:\t0\\\\b", "Uid lines: 1"),

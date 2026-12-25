@@ -12,7 +12,7 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Disposition, Errno, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
-import { AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
@@ -159,6 +159,32 @@ function waitsAlone(
   f.isWhole(h)
   return { h, reader }
 }
+/** How many steps a read of an empty pipe makes until it sleeps, after one that a handler has left while it slept, or without that. */
+function stepsUntilAsleep(f: Findings, isAfterLeft: boolean): number {
+  const h = new Hand(false)
+  const { kernel, at, tasks } = h.world
+  let steps = 0
+  h.with(newWorker(kernel.memory, at, WORKER, tasks, () => void steps++))
+  const program = new Program(h)
+  const { onPark } = program
+  program.pipe()
+  program.list([BUFFER, 5])
+  handles(h, program, () => {
+    throw JUMP
+  })
+  if (isAfterLeft) {
+    program.onPark = () => void kernel.kill(h.task.pid, Signal.INT)
+    f.isTrue(
+      "the handler jumped",
+      isLeft(() => program.read(0)),
+    )
+  }
+  program.onPark = onPark
+  steps = 0
+  f.equal("the read sleeps", program.read(0), undefined)
+  f.isWhole(h)
+  return steps
+}
 const startsProgram = (f: Findings, { task: { slot }, world }: Hand): void =>
   f.equal("the program is kept", keepProgram(world, slot), 0)
 /** What a write of `LONG` new bytes to `fd` says, and how many of them come out of `from`. */
@@ -173,7 +199,7 @@ function writesOn(
   writer.list([BUFFER, LONG])
   f.equal("the next write", writer.write(fd), 0)
   f.equal("its count", writer.moved, LONG)
-  h.world.calls.setFlags(reader.by!, from, FdFlag.NONBLOCK)
+  h.world.by.setFlags(reader.by!, from, FdFlag.NONBLOCK)
   reader.fill(0)
   reader.list([BUFFER, PIPE_BYTES])
   f.equal("bytes that came through the pipe", reader.read(from) === 0 ? reader.moved : 0, LONG)
@@ -254,12 +280,13 @@ function breakDown(f: Findings, call: Broken["call"]): void {
 
 /** Calls that change the files. Each is cut off before every one of its steps. */
 const CUT: Readonly<Record<string, (h: Hand) => unknown>> = {
-  "makes a directory": ({ task, world: { calls } }) =>
-    calls.mkdir(task, AT_CWD, "/open/more", 0o755),
-  "removes a file": ({ task, world: { calls } }) => calls.unlink(task, AT_CWD, "/open/b"),
-  "moves a directory": ({ task, world: { calls } }) =>
-    calls.rename(task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
+  "makes a directory": ({ task, world: { by } }) => by.mkdir(task, AT_CWD, "/open/more", 0o755),
+  "removes a file": ({ task, world: { by } }) => by.unlink(task, AT_CWD, "/open/b"),
+  "moves a directory": ({ task, world: { by } }) =>
+    by.rename(task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
 }
+const cutOff = (name: string): string =>
+  `a call that ${name} is cut off, and somebody has typed Ctrl-C meanwhile`
 /** Each of them has more steps than this. */
 const FEWEST_STEPS = 40
 const LEADER = 2
@@ -300,13 +327,14 @@ function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): 
   f.isTrue(`step ${step}: the signal has ended the other process`, isGone)
   h.with(other)
   f.isWhole(h)
-  f.equal("another Worker's change", other.calls.mkdir(h.task, AT_CWD, "/open/another", 0o755), 0)
+  f.equal("another Worker's change", other.by.mkdir(h.task, AT_CWD, "/open/another", 0o755), 0)
   f.isWhole(h)
   return true
 }
 
 /** Its call keeps the file when it begins, and has no other thread any more when it waits. */
 const ALONE = "the other thread ends in the middle of a long write"
+const LEFT_WAIT = "a read was left while it slept, and the next one sleeps as soon as it has looked"
 const SEND = "a send of a long datagram broke down, and another program sends one"
 
 const cases: Readonly<Record<string, Case>> = {
@@ -340,7 +368,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   ...Object.fromEntries(
     Object.entries(CUT).map(([name, call]): [string, Case] => [
-      `a call that ${name} is cut off, and somebody has typed Ctrl-C meanwhile`,
+      cutOff(name),
       (f) => {
         let step = 0
         while (f.wrong.length === 0 && cutWhileTyping(f, call, step)) step++
@@ -409,7 +437,7 @@ const cases: Readonly<Record<string, Case>> = {
     writer.pipe()
     jumpOut(f, h, writer, reader)
     const drain = (fd: number): number => {
-      h.world.calls.setFlags(h.task, fd, FdFlag.NONBLOCK)
+      h.world.by.setFlags(h.task, fd, FdFlag.NONBLOCK)
       reader.list([BUFFER, PIPE_BYTES])
       return reader.read(fd) === 0 ? reader.moved! : 0
     }
@@ -505,6 +533,10 @@ const cases: Readonly<Record<string, Case>> = {
     calls.write = write
     f.equal("bytes in the file of the other process", sizeOf() - before, 0)
   },
+  // With what the one before has noted it would not sleep the first time, but look once more.
+  [LEFT_WAIT](f) {
+    f.equal("steps before it sleeps", stepsUntilAsleep(f, true), stepsUntilAsleep(f, false))
+  },
   "a write was left, and a short one to a file follows"(f) {
     const h = new Hand(false)
     const [writer, reader] = [new Program(h), new Program(h)]
@@ -530,7 +562,12 @@ const NEEDS_RUST: ReadonlySet<string> = new Set(
       Object.entries(BROKEN).some(([call, { needsRust }]) => needsRust && name.startsWith(call)),
   ),
 )
+/** Only the build for tests can be cut off at any step. */
+const NEEDS_STEPS: ReadonlySet<string> = new Set([LEFT_WAIT].concat(Object.keys(CUT).map(cutOff)))
 stopClock()
 await chooseCore(chosen, coreFile)
 const isRust = chosen === Core.RUST || chosen === Core.CHECKED
-await runCases(cases, (name) => !isRust && NEEDS_RUST.has(name))
+await runCases(
+  cases,
+  (name) => (!isRust && NEEDS_RUST.has(name)) || (!answering.isStepped && NEEDS_STEPS.has(name)),
+)

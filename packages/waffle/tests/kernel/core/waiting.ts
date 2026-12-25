@@ -28,8 +28,7 @@ import { FROM_THREAD, LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls
 import { DupFlag, NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { FD_CLOEXEC, FD_FILE, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { FIRST_VOLUME, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import {
@@ -52,6 +51,7 @@ import {
 } from "../core.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { AT_CWD, OTHER, stopClock, WORKER, type World } from "../world.ts"
+import { allSaved } from "../compare/case.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
@@ -198,7 +198,7 @@ function replacesEarly(f: Findings, naps: boolean, isThreaded: boolean): void {
   if (isThreaded) secondThread(h)
   const handled = handlesEarly(h, reader, naps, () => {
     f.equal("a file that the thread keeps in the handler", kept(h), 0)
-    f.equal("the other pipe for the descriptor", h.world.calls.dup(h.task, 2, 0, true, false), 0)
+    f.equal("the other pipe for the descriptor", h.world.by.dup(h.task, 2, 0, true, false), 0)
     writes(f, writer, 3, NEW)
   })
   reads(f, reader, 0, NEW)
@@ -230,9 +230,14 @@ function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void 
   f.isTrue(`${name} was never made`, taken > 0)
 }
 const SAVED = "/open/saved"
+const SAVES: Readonly<Record<string, (program: Program, fd: number) => number | undefined>> = {
+  fd_sync: (program, fd) => program.sync(fd),
+  fd_datasync: (program, fd) => program.datasync(fd),
+  sync: (program) => program.syncAll(),
+}
 /** Opens a new file. A write to it is over when the disk has the bytes. */
-function opensSaving({ task, world: { calls } }: Hand, flag: number, path = SAVED): number {
-  return calls.open(task, AT_CWD, path, true, Open.CREAT, Access.WRITE, flag, 0o644)
+function opensSaving({ task, world: { by } }: Hand, flag: number, path = SAVED): number {
+  return by.open(task, AT_CWD, path, true, Open.CREAT, Access.WRITE, flag, 0o644)
 }
 /** What the disk Worker says to all who have asked so far. */
 function answersSaves(f: Findings, { world: { files } }: Hand, errno = 0): void {
@@ -438,7 +443,7 @@ function coldInPlaceOfAnother(
   const waits = onFirstWait(program, () => {
     f.isTrue("the thread keeps no file while it waits", kept(h) !== 0)
     f.isTrue("nobody has asked for the page", file.isAsked)
-    f.equal("the other file", h.world.calls.dup(other, two, one, true, false), one)
+    f.equal("the other file", h.world.by.dup(other, two, one, true, false), one)
     file.answer()
   })
   return { program, one, two, file, waits }
@@ -453,7 +458,7 @@ const cases: Readonly<Record<string, Case>> = {
     const other = (writer.by = secondThread(h))
     const waits = onFirstWait(reader, () => {
       f.isTrue("the thread keeps no file while it waits", kept(h) !== 0)
-      f.equal("the other pipe for the descriptor", h.world.calls.dup(other, 2, 0, true, false), 0)
+      f.equal("the other pipe for the descriptor", h.world.by.dup(other, 2, 0, true, false), 0)
       writes(f, writer, 3, NEW)
       writes(f, writer, 1, OLD)
     })
@@ -470,7 +475,7 @@ const cases: Readonly<Record<string, Case>> = {
     reader.pipe()
     const other = (writer.by = secondThread(h))
     onFirstWait(reader, () => {
-      f.equal("close", h.world.calls.close(other, 0), 0)
+      f.equal("close", h.world.by.close(other, 0), 0)
       writes(f, writer, 1, OLD)
     })
     reads(f, reader, 0, OLD, LITTLE)
@@ -486,7 +491,7 @@ const cases: Readonly<Record<string, Case>> = {
     const other = (writer.by = secondThread(h))
     const handled = handles(h, reader, RAN_AND_RESTARTS, () => {
       f.equal("a file that the thread keeps in the handler", kept(h), 0)
-      f.equal("the other pipe for the descriptor", h.world.calls.dup(other, 2, 0, true, false), 0)
+      f.equal("the other pipe for the descriptor", h.world.by.dup(other, 2, 0, true, false), 0)
       writes(f, writer, 3, NEW)
     })
     onFirstWait(reader, () => send(h))
@@ -504,7 +509,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const reader = new Program(h)
     reader.pipe()
-    handlesEarly(h, reader, true, () => f.equal("close", h.world.calls.close(h.task, 0), 0))
+    handlesEarly(h, reader, true, () => f.equal("close", h.world.by.close(h.task, 0), 0))
     reader.list([BUFFER, LITTLE])
     f.equal("read", reader.read(0), Errno.BADF)
     f.isWhole(h)
@@ -635,9 +640,9 @@ const cases: Readonly<Record<string, Case>> = {
     let found: number | undefined
     const handled = handles(h, reader, RAN, () => {
       const outside = reader.bytes.slice()
-      h.world.calls.setFlags(h.task, 0, FdFlag.NONBLOCK)
+      h.world.by.setFlags(h.task, 0, FdFlag.NONBLOCK)
       found = reader.read(0)
-      h.world.calls.setFlags(h.task, 0, 0)
+      h.world.by.setFlags(h.task, 0, 0)
       reader.bytes.set(outside)
     })
     const waits = onFirstWait(reader, () => {
@@ -768,16 +773,11 @@ const cases: Readonly<Record<string, Case>> = {
     }
   },
   "a call that saves waits for the disk, and a handler without SA_RESTART does not end it"(f) {
-    const ways = {
-      fd_sync: (program: Program, fd: number) => program.sync(fd),
-      fd_datasync: (program: Program, fd: number) => program.datasync(fd),
-      sync: (program: Program) => program.syncAll(),
-    } as const
-    for (const [name, save] of Object.entries(ways))
+    for (const [name, save] of Object.entries(SAVES))
       for (const errno of [0, Errno.IO]) {
         const h = new Hand(true)
         const program = new Program(h)
-        const { w } = h.world.files
+        const { store: w } = h.world
         const fd = h.open("/open/saved", { flags: Open.CREAT, write: true })
         writes(f, program, fd, OLD)
         const handled = handles(h, program, RAN)
@@ -801,11 +801,40 @@ const cases: Readonly<Record<string, Case>> = {
         isInRust(f, h, name)
       }
   },
+  // The browser may have cleared the site's data, and then what was saved is gone.
+  "a call that saves waits while nobody knows whether the file is still the site's, although everything is saved"(
+    f,
+  ) {
+    for (const [name, save] of Object.entries(SAVES)) {
+      const h = new Hand(true)
+      const program = new Program(h)
+      const { store: w } = h.world
+      const fd = h.open(SAVED, { flags: Open.CREAT, write: true })
+      allSaved(h)
+      let waits = 0
+      program.onPark = () => {
+        waits++
+        w[Head.DOUBTS_SETTLED] = w[Head.FILE_DOUBTS]!
+        w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+        h.world.kernel.wakeDiskWaiters()
+      }
+      const waitsAfter = (doubts: number): number => {
+        waits = 0
+        w[Head.FILE_DOUBTS]! += doubts
+        f.equal(`${name} after ${doubts} doubts`, save(program, fd), 0)
+        return waits
+      }
+      // The third one finds a doubt that was looked into, and then another.
+      f.equal(`${name}, its waits`, [0, 1, 2, 0].map(waitsAfter).join(), "0,1,1,0")
+      f.isWhole(h)
+      isInRust(f, h, name)
+    }
+  },
   // Nobody wakes a call for what was over before it could wait.
   "the disk has saved everything before a call can wait for that"(f) {
     const h = new Hand(true)
     const program = new Program(h)
-    const { w } = h.world.files
+    const { store: w } = h.world
     const fd = h.open("/open/saved", { flags: Open.CREAT, write: true })
     writes(f, program, fd, OLD)
     w[Head.SYNC_DONE] = w[Head.SYNC_WANT]! + 1
@@ -872,7 +901,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a write with O_SYNC to a file in memory does not wait"(f) {
     const h = new Hand(true)
     const program = new Program(h)
-    f.isTrue("a volume in memory", new Volumes(h.world.files).mount("/open/d") > FIRST_VOLUME)
+    h.world.root.mount("/open/d")
     const inMemory = opensSaving(h, FdFlag.SYNC, "/open/d/file")
     program.list([BUFFER, LITTLE])
     f.equal("a file in memory", program.write(inMemory), 0)
@@ -898,7 +927,7 @@ const cases: Readonly<Record<string, Case>> = {
     look = () => program.size
     has("stat", 0, () => program.stat("/etc/passwd"))
     f.equal("the size that the handler finds", found, bytes)
-    look = () => h.world.calls.close(h.task, 5)
+    look = () => h.world.by.close(h.task, 5)
     has("dup", 5, () => program.dup(1, 5))
     f.equal("close of the copy in the handler", found, 0)
     look = () => undefined
@@ -1314,7 +1343,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("looks at the clock", looks, 4)
     // The bytes that a call moves count too, so this one is over its turn in the middle.
     const fd = h.open(FILES.old, { flags: Open.CREAT, write: true })
-    f.equal("a file", h.world.calls.truncate(h.task, fd, 2 * PIPE_BYTES), 0)
+    f.equal("a file", h.world.by.truncate(h.task, fd, 2 * PIPE_BYTES), 0)
     budget.value = 2
     program.list([BUFFER, PIPE_BYTES], [BUFFER, PIPE_BYTES])
     f.equal("a long read", program.read(fd), 0)
@@ -1876,14 +1905,14 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "other threads don't see a FIFO that is being opened"(f) {
     const h = new Hand(false)
-    const { kernel, calls } = h.world
+    const { kernel, by } = h.world
     makeFifo(h.world)
     const [program, second, other] = [new Program(h), new Program(h), new Program(h)]
     other.by = childOf(h, h.task, WORKER)
     second.by = secondThread(h)
     let child = -1
     onFirstWait(program, () => {
-      f.equal("a descriptor to close", calls.close(second.by!, 0), -Errno.BADF)
+      f.equal("a descriptor to close", by.close(second.by!, 0), -Errno.BADF)
       f.equal("another file", second.open(LOCKED, Rights.READ), 0)
       f.equal("gets the first descriptor", second.opened, 0)
       child = kernel.fork(second.by!.slot)
@@ -2307,8 +2336,8 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "another thread closes the descriptor while a lock on bytes waits"(f) {
     const ways = {
-      close: (h: Hand, helper: Task) => h.world.calls.close(helper, 0),
-      "another file there": (h: Hand, helper: Task) => h.world.calls.dup(helper, 1, 0, true, false),
+      close: (h: Hand, helper: Task) => h.world.by.close(helper, 0),
+      "another file there": (h: Hand, helper: Task) => h.world.by.dup(helper, 1, 0, true, false),
     } as const
     for (const [way, closes] of Object.entries(ways)) {
       const h = new Hand(false)
@@ -2351,7 +2380,7 @@ const cases: Readonly<Record<string, Case>> = {
       const helper = secondThread(h)
       f.equal(`${what}: the other has it`, takes(other, 0), 0)
       onFirstWait(program, () => {
-        f.equal(`${what}: dup`, h.world.calls.dup(helper, 1, 0, true, false), 0)
+        f.equal(`${what}: dup`, h.world.by.dup(helper, 1, 0, true, false), 0)
         f.equal(`${what}: unlock`, gives(other), 0)
       })
       f.equal(`${what}: the wait`, waits(program), 0)
@@ -2611,7 +2640,7 @@ const cases: Readonly<Record<string, Case>> = {
       `${Ready.Out} of 1`,
     )
     // The children have the writing end too.
-    for (const child of [forBytes, forRoom]) h.world.calls.close(child, 1)
+    for (const child of [forBytes, forRoom]) h.world.by.close(child, 1)
     sleeps(forBytes, reads_)
     wokenBy("the end of the writer", () => h.world.five.close(1), forBytes)
     f.equal("news of the end", textOf(watching.told(reads_)), `${Ready.Hup} of 0`)

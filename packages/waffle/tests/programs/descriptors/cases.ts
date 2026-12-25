@@ -645,7 +645,9 @@ const cases: readonly Case[] = first.concat(
         "exited with 0",
         "the other side says ptmx: 1",
       ),
-      fails: { new: "`stat` and `fstat` have different inodes, and `/dev/tty` says `/dev/pts/N`" },
+      fails: {
+        typescript: "`stat` and `fstat` have different inodes, and `/dev/tty` says `/dev/pts/N`",
+      },
     },
     {
       name: "`cwd` and `root` of a process",

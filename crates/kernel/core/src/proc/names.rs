@@ -2,6 +2,7 @@
 use super::{About, Subject, has_ended, shapes};
 use crate::calls::Behind;
 use crate::commands::{copy_path, steady};
+use crate::path::Who;
 use abi::layout::{Errno, FileType, ProcEntry, may, open_flag};
 use ground::Cut;
 use ground::bytes::Bytes;
@@ -199,22 +200,22 @@ pub enum Lead {
     /// To what the path says that `copy_exe` copies.
     Path,
 }
-/// `looks` is the process that asks, and `uid` its user. Where the links of a process lead is only for its owner.
+/// `looks` is the process that asks, and `who` its user. Where the links of a process lead is only for its owner.
 #[inline(never)]
 pub fn lead(
     quiet: Quiet,
     area: &Area,
-    uid: Uid,
+    who: Who,
     looks: Slot,
     link: ProcId,
 ) -> Packed<Result<Lead, Errno>> {
-    Packed::new(find_lead(quiet, area, uid, looks, link))
+    Packed::new(find_lead(quiet, area, who, looks, link))
 }
 #[inline(always)]
 fn find_lead(
     quiet: Quiet,
     area: &Area,
-    uid: Uid,
+    who: Who,
     looks: Slot,
     link: ProcId,
 ) -> Result<Lead, Errno> {
@@ -223,7 +224,7 @@ fn find_lead(
         return own(looks).map(|own| Lead::To(Node::Computed(own)));
     }
     let home = subject.home(quiet).ok_or(Errno::ENOENT)?;
-    if !may_look(uid, home) {
+    if !may_look(who, home) {
         return Err(Errno::EACCES);
     }
     let node = match subject.about {
@@ -251,9 +252,11 @@ fn own(looks: Slot) -> Result<ProcId, Errno> {
     let own = Subject::process(looks.row().pid().get());
     own.file().ok_or(Errno::ENOENT)
 }
+/// As on Linux, where the rules of `ptrace` say this: the group has to be the same too. Root may look everywhere.
 #[inline(always)]
-pub fn may_look(uid: Uid, home: Slot) -> bool {
-    uid == Uid::ROOT || home.row().uid().is(uid)
+pub fn may_look(who: Who, home: Slot) -> bool {
+    let row = home.row();
+    who.uid == Uid::ROOT || row.uid().is(who.uid) && row.gid().is(who.gid)
 }
 /// The file of the store or of `/proc` behind an open file.
 #[inline(always)]
@@ -263,11 +266,16 @@ pub fn node_of(file: FileId) -> Option<Node> {
 /// By which name the file was opened that a link of `/proc` leads to.
 #[inline(never)]
 pub fn opened_by(quiet: Quiet, link: ProcId) -> OpenedBy {
-    let open = Subject::of(link).and_then(|subject| match subject.about {
+    open_file(quiet, link).map_or(OpenedBy::UNKNOWN, name_of)
+}
+/// The open file that a link is about.
+#[inline(always)]
+pub fn open_file(quiet: Quiet, link: ProcId) -> Option<FileId> {
+    let subject = Subject::of(link)?;
+    match subject.about {
         About::Open(fd) => open_as(subject.home(quiet)?, fd),
         About::Entry(_) => None,
-    });
-    open.map_or(OpenedBy::UNKNOWN, name_of)
+    }
 }
 /// By which name an open file was opened. A directory has only one.
 #[inline(always)]

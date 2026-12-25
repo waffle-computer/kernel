@@ -11,10 +11,10 @@ afterEach(() => {
 })
 
 function setUp() {
-  const { calls } = makeWorld()
-  const { kernel } = calls
+  const world = makeWorld()
+  const { kernel } = world
   const { events, epolls, timers } = addedTo(kernel)
-  const { slot } = newTask(calls, USERS[0]!)
+  const { slot } = newTask(world, USERS[0]!)
   const count = new Uint8Array(8)
   const newEvent = (): number => events.create(slot, 0, false, true, false)
   const newEpoll = (): number => epolls.create(slot, false)
