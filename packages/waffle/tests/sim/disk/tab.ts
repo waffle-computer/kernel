@@ -459,6 +459,8 @@ export class Tab {
   /** Try some power cuts here and now, each on a copy. Before a flush, most is at stake. */
   private probe(): void {
     if (this.device.isOver || this.device.isMounting) return
+    // One before this has tried all that such a power cut could do.
+    if (this.session.medium.isIdle) return
     if (this.session.loose > 0) {
       this.probeLoosely()
       return

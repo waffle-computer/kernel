@@ -162,6 +162,21 @@ test("zeros where nothing ever was make the file longer, and others take away wh
   expect([byteAt(medium, 0), byteAt(medium, 2 * BLOCK)]).toEqual([0, 0])
 })
 
+test("only new zeros leave nothing for a power cut to try", () => {
+  const medium = savedMedium(1)
+  const zeros = new Uint8Array(BLOCK)
+  medium.resize(3 * BLOCK)
+  medium.write(zeros, BLOCK)
+  // The file could lose its new length.
+  expect(medium.isIdle).toBe(false)
+  medium.flush()
+  expect(medium.isIdle).toBe(false)
+  medium.write(zeros, 2 * BLOCK)
+  expect(medium.isIdle).toBe(true)
+  medium.write(zeros, 0)
+  expect(medium.isIdle).toBe(false)
+})
+
 test("a copy goes its own way", () => {
   const medium = savedMedium(1)
   medium.write(filled(2), 0)

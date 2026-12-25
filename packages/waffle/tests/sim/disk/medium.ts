@@ -18,6 +18,8 @@ interface UnsavedWrite {
   readonly sectors: Sectors
   /** The file's length then. */
   readonly size: number
+  /** Only zeros where nothing ever was. */
+  readonly isIdle: boolean
 }
 interface UnsavedResize {
   readonly kind: typeof EventKind.RESIZE
@@ -62,13 +64,14 @@ export type Pick = (stream: string, options: number) => number
 const Fate = { LOST: 0, KEPT: 1, BY_SECTOR: 2, COUNT: 3 } as const
 
 const EMPTY_SECTOR = new Uint8Array(SECTOR)
-const isEmpty = (bytes: Uint8Array): boolean => bytes.every((byte) => byte === 0)
 
 /** As much as a mount reads at once. Most of that was never written, and goes to new memory. */
 const ZEROS = new Uint8Array(1 << 20)
+const isEmpty = (bytes: Uint8Array): boolean =>
+  Buffer.compare(bytes, ZEROS.subarray(0, bytes.length)) === 0
 /** New memory is only looked at. The system would have to find real pages for zeros written there, which took half of all time. */
 function clear(bytes: Uint8Array): void {
-  if (bytes.length === ZEROS.length && Buffer.compare(bytes, ZEROS) === 0) return
+  if (bytes.length === ZEROS.length && isEmpty(bytes)) return
   bytes.fill(0)
 }
 
@@ -144,7 +147,8 @@ export class Medium {
     if (from.length === 0) return
     if (at + from.length > this.cachedSize) this.resize(at + from.length)
     const sectors: Sectors = new Map()
-    for (let done = this.needless(from, at); done < from.length;) {
+    const needless = this.needless(from, at)
+    for (let done = needless; done < from.length;) {
       const number = Math.floor((at + done) / SECTOR)
       const within = (at + done) % SECTOR
       const count = Math.min(SECTOR - within, from.length - done)
@@ -160,7 +164,13 @@ export class Medium {
       this.cached.set(number, sector)
       this.touched.add(number)
     }
-    this.unsaved.push({ kind: EventKind.WRITE, sectors, size: this.cachedSize })
+    const isIdle = needless > 0
+    this.unsaved.push({ kind: EventKind.WRITE, sectors, size: this.cachedSize, isIdle })
+  }
+  /** No program could tell whether what no flush has covered yet arrives, or only by the file's length. */
+  get isIdle(): boolean {
+    const isSo = (event: Unsaved): boolean => event.kind === EventKind.WRITE && event.isIdle
+    return this.unsaved.length > 0 && this.unsaved.every(isSo)
   }
   /**
    * So many bytes of a write change nothing, whether they arrive or not: zeros where nothing ever was. The store sets room aside
