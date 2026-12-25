@@ -30,8 +30,28 @@ const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
 const EXITED = { kind: "exited", code: 0, status: 0 }
 const CONNECTIONS = 100
-/** So often `images` connects, with all of its programs. */
-const CONNECTIONS_OF_IMAGES = 7
+/** Every connection that `images` makes: a letter for each process, which program of it that is, and what it says. */
+const OF_IMAGES = [
+  ["A", 1, "the first program, its child, and the one after it"],
+  ["B", "none", "a child before exec"],
+  ["B", 1, "the program of that child"],
+  ["C", 1, "a spawned program"],
+  ["A", 1, "another thread"],
+  ["A", 2, "the second program"],
+  ["A", 3, "the third program"],
+] as const
+interface FromImages {
+  readonly pid: number
+  readonly image: number | undefined
+  readonly text: string
+}
+/** The same of those that a service has met. It may hear of two that connect at once in another order. */
+function rowsOf(met: FromImages[]): unknown[] {
+  const place = (text: string): number => OF_IMAGES.findIndex(([, , one]) => one === text)
+  met.sort((one, two) => place(one.text) - place(two.text))
+  const processes = Array.from(new Set(met.map(({ pid }) => pid)))
+  return met.map(({ pid, image, text }) => ["ABC"[processes.indexOf(pid)], image ?? "none", text])
+}
 /** Several times what a connection holds. */
 const BYTES = 300_000
 /** One program with a slow page. */
@@ -180,32 +200,21 @@ export const networkCases: readonly PageCase[] = [
   },
   {
     name: "a service hears which program of a process has connected, whoever uses the connection later",
-    right: [
-      ["A", 1, "the first program, its child, and the one after it"],
-      ["B", "none", "a child before exec"],
-      ["B", 1, "the program of that child"],
-      ["C", 1, "a spawned program"],
-      ["A", 1, "another thread"],
-      ["A", 2, "the second program"],
-      ["A", 3, "the third program"],
-    ],
+    right: OF_IMAGES,
     async got(place) {
       const listener = await listen(place)
-      const processes: number[] = []
-      const seen: Promise<unknown>[] = []
+      const seen: Promise<FromImages>[] = []
       const everyone = Promise.withResolvers<void>()
       new Service(listener.port, (client, { pid }, image) => {
-        if (!processes.includes(pid)) processes.push(pid)
-        const letter = "ABC"[processes.indexOf(pid)]
-        seen.push(client.text().then((text) => [letter, image ?? "none", text]))
-        if (seen.length === CONNECTIONS_OF_IMAGES) everyone.resolve()
+        seen.push(client.text().then((text) => ({ pid, image, text })))
+        if (seen.length === OF_IMAGES.length) everyone.resolve()
       })
       try {
         const { exit } = await place.runtime.run(IMAGES, [PATH], { env: ENV })
         if (exit?.kind !== EXITED.kind || exit.code !== 0) return exit
         // The last program may end before the service has met it.
         await everyone.promise
-        return await Promise.all(seen)
+        return rowsOf(await Promise.all(seen))
       } finally {
         await end(listener)
       }
