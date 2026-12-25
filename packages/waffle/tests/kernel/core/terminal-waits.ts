@@ -564,6 +564,30 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
     }
   },
+  "settings that waited are those that the program asked for"(f) {
+    const h = new Hand(false)
+    const [one, writer, looker] = [new Program(h), new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    byChild(h, writer)
+    byChild(h, looker)
+    one.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
+    onWaits(writer, () => {
+      const waits = onWaits(one, () => {
+        // Until then the settings were where these bytes go.
+        f.equal("bytes for the looker", looker.readText(master, 20_000).length, 20_000)
+        jumpOut(writer.place.seat)
+      })
+      f.equal("TCSETSW", one.ioctl(slave, Ioctl.TCSETSW, raw(5, 7)), 0)
+      f.equal("its waits", waits(), 1)
+      throw new Asleep("its handler has jumped out")
+    })
+    writer.list([BUFFER, OUT_RING + 100])
+    f.equal("a long write", writer.write(slave), undefined)
+    f.equal("the least count", leastOf(one, slave), 5)
+    f.equal("the time limit", one.bytes[OUT + CC_BYTE + Cc.TIME], 7)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
   "an exception ends a long write, and others may print once the thread uses a terminal"(f) {
     const h = new Hand(false)
     const [one, two] = [new Program(h), new Program(h)]
