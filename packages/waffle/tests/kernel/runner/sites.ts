@@ -26,6 +26,8 @@ export const Site = {
   Package: "package",
   /** Each call of the page, with the same Workers. */
   Calls: "calls",
+  /** It shows a page of a server inside, with the Workers that the package ships. */
+  Preview: "preview",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -78,6 +80,7 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
     // One that has a graphics card in every browser.
     "card-worker.js": join(HOSTS, "../page/api/windows/display-worker.ts"),
   }),
+  [Site.Preview]: () => ({ ...SHIPPED, "page.js": join(HOSTS, "../preview/page.ts") }),
   [Site.Package]: () => SHIPPED,
 }
 

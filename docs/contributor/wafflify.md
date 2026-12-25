@@ -62,10 +62,11 @@ runs in a private Wasm instance that owns the input and output buffers. It
 has two builds:
 
 - `wafflify.wasm` synthesizes the rewind companion of a prepared program. A
-  page loads it the first time such a program forks.
+  page loads it the first time a program forks that came
+  [without its copies](program-builds.md#make-the-copies-for-fork-in-the-build).
 - `wafflify-prepare.wasm` also prepares programs and returns either a receipt
-  or a diagnostic. Build tools and tests load it. Add `--features prepare` to
-  build it.
+  or a diagnostic, and it can write a companion with some of the copies only.
+  Build tools and tests load it. Add `--features prepare` to build it.
 
 The companion build leaves out `wafflify`'s `full-checks` feature. Every
 operator of the program it reads still goes through `wasmparser`'s own rules, but
@@ -162,7 +163,7 @@ requires the production thresholds, interval, policy and transform settings.
 
 ## Ship the receipt with the program
 
-Revision 8 receipts record `source` and `output` byte counts and SHA-256
+Receipts record `source` and `output` byte counts and SHA-256
 digests, the interrupt `profile`, `fork` set to `"continuation"` or `null`,
 and `functions` runs mapping output indices to source indices. The receipt
 revision and the continuation ABI revision (2) are separate numbers.

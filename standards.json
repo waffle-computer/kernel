@@ -301,6 +301,8 @@
           "kernel/worker/{worker,admission-worker}.ts",
           "kernel/lane/{runner,worker}.ts",
           "kernel/page/disk-worker.ts",
+          // The program tools load it by path, as a part of the runtime.
+          "kernel/worker/pack.ts",
           // A part of the kernel that nothing starts yet: several tabs on one workspace. It goes when its caller comes.
           "kernel/tabs/{disk-worker,follow-page,news,record,tab,view}.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.
@@ -308,6 +310,8 @@
           // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
           "tests/kernel/run.ts",
           "tests/kernel/runner/{part,fork-copies}.ts",
+          // Started by hand, when a recipe needs a new list of functions.
+          "tests/kernel/runner/fork-functions.ts",
           "tests/kernel/hosts/{adapter,core-page,new-page}.ts",
           "tests/kernel/page/api/windows/display-worker.ts",
           // The core's tests that CI starts by path, or somebody by hand: with other sizes than in the suites, in V8, and to time
