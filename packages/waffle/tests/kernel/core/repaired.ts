@@ -450,24 +450,27 @@ const cases: Cases = {
   "the name of a terminal leads nowhere without its master, and to an error while that is locked"(
     f,
   ) {
-    const h = new Hand(false)
-    const program = new Program(h)
-    const name = "/open/terminal"
-    // It leads a session, so it gets the terminal, and hears of the end of that.
-    h.world.kernel.dispose(h.task.slot, Rare.HUP, Disposition.Ignore, false)
-    f.equal(`make ${name}`, h.world.files.device(name, PTY_MAJOR), 0)
-    const opened = (when: string, want: number): void => f.equal(when, h.open(name), want)
-    opened("before there is one", -Errno.NOENT)
-    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
-    opened("with its master", slave + 1)
-    const lock = (isLocked: number): number | undefined =>
-      program.ioctl(master, Ioctl.TIOCSPTLCK, new Uint8Array([isLocked, 0, 0, 0]))
-    f.equal("lock it", lock(1), 0)
-    opened("while it is locked", -Errno.IO)
-    f.equal("unlock it", lock(0), 0)
-    f.equal("close the master", program.close(master), 0)
-    opened("without its master, with the other side open", -Errno.NOENT)
-    f.isWhole(h)
+    for (const isLocked of [false, true]) {
+      const h = new Hand(false)
+      const program = new Program(h)
+      const name = "/open/terminal"
+      const opens = (when: string, want: number): void =>
+        f.equal(`${when}, locked in the end: ${isLocked}`, h.open(name), want)
+      // It leads a session, so it gets the terminal, and hears of the end of that.
+      h.world.kernel.dispose(h.task.slot, Rare.HUP, Disposition.Ignore, false)
+      f.equal(`make ${name}`, h.world.files.device(name, PTY_MAJOR), 0)
+      opens("before there is one", -Errno.NOENT)
+      const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+      opens("with its master", slave + 1)
+      const lock = (byte: number): number | undefined =>
+        program.ioctl(master, Ioctl.TIOCSPTLCK, new Uint8Array([byte, 0, 0, 0]))
+      f.equal("lock it", lock(1), 0)
+      opens("while it is locked", -Errno.IO)
+      if (!isLocked) f.equal("unlock it", lock(0), 0)
+      f.equal("close the master", program.close(master), 0)
+      opens("without its master, with the other side open", -Errno.NOENT)
+      f.isWhole(h)
+    }
   },
   "a flag or a mode without a meaning is refused, and nothing changes"(f) {
     const h = new Hand(false)
