@@ -135,7 +135,7 @@ impl Order {
         }
         let head = list.part(0, order::WORDS);
         let kind = Making::from_number(head.word(order::KIND) as i32).ok_or(Errno::EINVAL)?;
-        let (path, text) = (head.word(order::PATH_BYTES), head.word(order::TEXT_BYTES));
+        let (path, text) = (head.word(order::PATH_LENGTH), head.word(order::TEXT_LENGTH));
         can_be_path(path)?;
         let room = list.len() - order::WORDS;
         if path > room || text > room - path {
@@ -190,7 +190,7 @@ impl Order {
     }
     #[inline(always)]
     fn size(self) -> f64 {
-        f64::from_bits(self.head.long(order::SIZE))
+        f64::from_bits(self.head.long(order::FILE_SIZE))
     }
     #[inline(always)]
     fn owner(self) -> Option<Who> {

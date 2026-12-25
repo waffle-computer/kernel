@@ -641,16 +641,16 @@ function brokenLists(): void {
   const wrongs: readonly (readonly [what: string, errno: number, order: Order, change: Change])[] =
     [
       ["another kind", INVAL, good, (head) => (head[ORDER.KIND] = 99)],
-      ["no path", NOENT, good, (head) => (head[ORDER.PATH_BYTES] = 0)],
-      ["a path that is too long", NAMETOOLONG, good, (head) => (head[ORDER.PATH_BYTES] = 4096)],
-      ["a path that goes on behind it", INVAL, good, (head) => (head[ORDER.PATH_BYTES] = 200)],
-      ["a text that goes on behind it", INVAL, link, (head) => (head[ORDER.TEXT_BYTES] = 200)],
-      ["a text without an end", INVAL, link, (head) => (head[ORDER.TEXT_BYTES] = -1)],
-      ["a link without a text", INVAL, link, (head) => (head[ORDER.TEXT_BYTES] = 0)],
-      ["a directory with a text", INVAL, good, (head) => (head[ORDER.TEXT_BYTES] = 1)],
-      ["a source of another length", INVAL, later, (head) => (head[ORDER.TEXT_BYTES] = 31)],
+      ["no path", NOENT, good, (head) => (head[ORDER.PATH_LENGTH] = 0)],
+      ["a path that is too long", NAMETOOLONG, good, (head) => (head[ORDER.PATH_LENGTH] = 4096)],
+      ["a path that goes on behind it", INVAL, good, (head) => (head[ORDER.PATH_LENGTH] = 200)],
+      ["a text that goes on behind it", INVAL, link, (head) => (head[ORDER.TEXT_LENGTH] = 200)],
+      ["a text without an end", INVAL, link, (head) => (head[ORDER.TEXT_LENGTH] = -1)],
+      ["a link without a text", INVAL, link, (head) => (head[ORDER.TEXT_LENGTH] = 0)],
+      ["a directory with a text", INVAL, good, (head) => (head[ORDER.TEXT_LENGTH] = 1)],
+      ["a source of another length", INVAL, later, (head) => (head[ORDER.TEXT_LENGTH] = 31)],
       ["a file that is too large", FBIG, large, () => {}],
-      ["a size below 0", INVAL, later, (head) => (head[ORDER.SIZE + 1] = -1)],
+      ["a size below 0", INVAL, later, (head) => (head[ORDER.FILE_SIZE + 1] = -1)],
     ]
   for (const [what, errno, order, change] of wrongs) {
     const { world } = new Hand(false)

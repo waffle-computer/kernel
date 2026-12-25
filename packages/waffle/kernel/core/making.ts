@@ -50,13 +50,13 @@ export const ORDER = {
   HOW: 1,
   /** Only permissions. */
   MODE: 2,
-  PATH_BYTES: 3,
+  PATH_LENGTH: 3,
   /** Where a link leads, the bytes of a file, or what stands for them. */
-  TEXT_BYTES: 4,
+  TEXT_LENGTH: 4,
   /** The number of a device, or how many pages the files of a volume may fill. */
   VALUE: 5,
   /** The size of a file whose bytes come later, eight bytes. */
-  SIZE: 6,
+  FILE_SIZE: 6,
   UID: 6,
   GID: 7,
   WORDS: 8,
@@ -216,10 +216,10 @@ function encoded(order: Order): Uint8Array {
   put(ORDER.KIND, order.kind)
   put(ORDER.HOW, how)
   put(ORDER.MODE, mode)
-  put(ORDER.PATH_BYTES, path.length)
-  put(ORDER.TEXT_BYTES, text.length)
+  put(ORDER.PATH_LENGTH, path.length)
+  put(ORDER.TEXT_LENGTH, text.length)
   put(ORDER.VALUE, value)
-  if (size !== undefined) head.setFloat64(ORDER.SIZE * WORD_BYTES, size, true)
+  if (size !== undefined) head.setFloat64(ORDER.FILE_SIZE * WORD_BYTES, size, true)
   if (owner) {
     put(ORDER.UID, owner.uid)
     put(ORDER.GID, owner.gid)
