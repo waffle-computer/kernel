@@ -86,6 +86,7 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   handles: (() => {}) as WebAssembly.ImportValue,
   broken_pipe: never,
   progress: never,
+  go_on_from: never,
 }
 
 /** A test may look at every pause, see `store-check.ts`. */
