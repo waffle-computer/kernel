@@ -93,6 +93,8 @@ interface AtOnce {
 /** V8 and JavaScriptCore throw a `RangeError`, and Firefox an error of its own. */
 const isOutOfStack = (error: unknown): boolean =>
   /call stack|too much recursion/.test(String(error))
+/** Nobody has asked the lock's next holder for anything. */
+const NO_NOTES = 0
 const ALL_TERMINALS = -1
 
 export class RustCore extends HostCalls {
@@ -156,7 +158,7 @@ export class RustCore extends HostCalls {
   }
   /** The page has done something without the lock, and somebody may have to go on from there. */
   lookAfter(): void {
-    if (Atomics.load(this.words, G.Notes) !== 0) this.notes()
+    if (Atomics.load(this.words, G.Notes) !== NO_NOTES) this.notes()
   }
   /**
    * The page or a call has left a note about a terminal, and nobody has the lock. When somebody has taken it by now, they do this

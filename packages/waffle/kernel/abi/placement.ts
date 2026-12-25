@@ -356,15 +356,16 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (isLeft || !calls.deliverable(seat.proc)) {
-          const runsFirst = endsWait(calls, seat.proc)
+        const sleeps = isLeft || !calls.deliverable(seat.proc)
+        const runsFirst = sleeps && endsWait(calls, seat.proc)
+        if (sleeps) {
           await rest(seat.proc)
           isLeft = false
-          // A call that was woken looks again before any handler runs, as on Linux. So it gets what it was woken for.
-          if (!runsFirst || !calls.deliverable(seat.proc)) {
-            result = spec.call(a, b, c, d, e)
-            continue
-          }
+        }
+        // A call that was woken looks again before any handler runs, as on Linux. So it gets what it was woken for.
+        if (sleeps && (!runsFirst || !calls.deliverable(seat.proc))) {
+          result = spec.call(a, b, c, d, e)
+          continue
         }
         const ran = await handlers(seat)
         isLeft = !(ran & RAN) && calls.deliverable(seat.proc)
@@ -614,15 +615,16 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (isLeft || !calls.deliverable(seat.proc)) {
-          const runsFirst = endsWait(calls, seat.proc)
+        const sleeps = isLeft || !calls.deliverable(seat.proc)
+        const runsFirst = sleeps && endsWait(calls, seat.proc)
+        if (sleeps) {
           sleep(seat.proc)
           isLeft = false
-          // A call that was woken looks again before any handler runs, as on Linux. So it gets what it was woken for.
-          if (!runsFirst || !calls.deliverable(seat.proc)) {
-            result = spec.call(a, b, c, d, e)
-            continue
-          }
+        }
+        // A call that was woken looks again before any handler runs, as on Linux. So it gets what it was woken for.
+        if (sleeps && (!runsFirst || !calls.deliverable(seat.proc))) {
+          result = spec.call(a, b, c, d, e)
+          continue
         }
         const ran = handlers(seat)
         isLeft = !(ran & RAN) && calls.deliverable(seat.proc)
