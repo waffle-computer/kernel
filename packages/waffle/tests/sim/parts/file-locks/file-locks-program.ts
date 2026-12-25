@@ -127,6 +127,11 @@ class RowWatch extends CallWatch {
     const word = address - LOCK_BASE
     if (word >= 0 && word < MAX_LOCKS * Lock.WORDS) this.watching.note(Saw.ROW, word, now)
   }
+  /** Whoever undoes a change writes each word with an atomic store. */
+  override changed(address: number, old: number, now: number): void {
+    super.changed(address, old, now)
+    this.stored(address, old, now)
+  }
 }
 
 export const subject: Subject<FileLocksPlan> = {

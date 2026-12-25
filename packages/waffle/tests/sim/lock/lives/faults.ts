@@ -14,8 +14,9 @@ export const faults = [
     "looked-at-then-taken-over",
     ALONE,
     LOCK,
-    "    if (replaceOwner(this.words, gone, this.mine | LOCK_WAITERS, this.chaos) === 0) return false\n",
-    `    if (this.holder !== gone) return false
+    "    const lost = replaceOwner(this.words, gone, this.mine | LOCK_WAITERS, this.chaos)\n    if (lost === 0) return false\n",
+    `    const lost = gone
+    if (this.holder !== gone) return false
     this.chaos?.()
     Atomics.store(this.words, Head.LOCK, this.mine | LOCK_WAITERS)
 `,
@@ -98,23 +99,23 @@ export const faults = [
     "broken-call-with-the-lock-of-another-one",
     ALONE,
     KERNEL,
-    "  abandon(): void {\n    if (this.mutex.held()) {\n",
-    "  abandon(): void {\n    if (this.mutex.holder !== 0) {\n",
+    "    if (this.mutex.held() && this.mutex.take()) {\n",
+    "    if (this.mutex.holder !== 0) {\n",
   ),
   fault(
     "others-who-sleep-forgotten",
     WOKEN,
     LOCK,
-    "return Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) === seen",
-    "return Atomics.compareExchange(w, Head.LOCK, seen, this.mine) === seen",
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) !== seen)",
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine) !== seen)",
   ),
   // Beside the exception for whoever was told to stop and sleeps on without waking the next one.
   fault(
     "freed-for-a-stopped-one-and-nobody-told",
     WOKEN,
     LOCK,
-    "  if (replaceOwner(w, number, 0, chaos) === 0) return false\n  Atomics.notify(w, Head.LOCK, 1)\n",
-    "  if (replaceOwner(w, number, 0, chaos) === 0) return false\n",
+    "  if (seen !== 0) Atomics.notify(w, Head.LOCK, 1)\n",
+    "",
   ),
   fault(
     "number-free-with-its-mark",
