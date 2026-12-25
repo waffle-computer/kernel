@@ -4,8 +4,10 @@ import type { PageCases } from "../page/api/browser.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
 import { kernelGuests } from "../runner/kernel-guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
-import { When } from "../runner/names.ts"
+import { Kernel, When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
+import { planned } from "../runner/plan.ts"
+import { ran } from "../runner/ran.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -126,6 +128,12 @@ const suite: Suite = {
   when: When.Change,
   site: () => Site.Calls,
   guests: async () => GUESTS.concat((await olderPrograms()).map(({ guest }) => guest)),
+  build: (folder) =>
+    ran([
+      process.execPath,
+      join(import.meta.dir, "../runner/shell-package.ts"),
+      planned.programs(folder, Kernel.New),
+    ]),
   run: pageCalls,
 }
 export default suite
