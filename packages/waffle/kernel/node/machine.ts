@@ -7,7 +7,7 @@ import { type ImageData, loadImage } from "../late/system-image.ts"
 import type { Life, StartMachine } from "../page/api/page.ts"
 import { startSystem } from "../page/own/machine.ts"
 import { LockTable, locksFrom } from "./locks.ts"
-import { FORK_TOOL, PROGRAM } from "./places.ts"
+import { DISK, FORK_TOOL, PROGRAM } from "./places.ts"
 import { Threads } from "./threads.ts"
 
 /** Whoever makes a runtime installs what it is to run. */
@@ -29,7 +29,7 @@ export const startWithPrograms =
       if (left > 0) onError(new Error(stillThere(left)))
     }
     const around = {
-      sources: { program: () => threads.start(nextModule()) },
+      sources: { program: () => threads.start(nextModule()), disk: () => threads.start(DISK) },
       locks: locksFrom(ask),
       firstPrograms,
       forkTool: FORK_TOOL,
