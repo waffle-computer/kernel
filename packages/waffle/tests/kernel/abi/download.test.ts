@@ -51,12 +51,8 @@ function kernelWith(handlers: readonly (readonly Handler[])[]) {
   return { calls, comes, dispatch, waited: () => waits }
 }
 type Run = (call: WebAssembly.ImportValue) => Promise<unknown>
-const WAYS: Readonly<
-  Record<
-    string,
-    (calls: Calls<Nobody>, wait: () => void) => { placement: Placement<Nobody>; run: Run }
-  >
-> = {
+type Way = (calls: Calls<Nobody>, wait: () => void) => { placement: Placement<Nobody>; run: Run }
+const WAYS: Readonly<Record<string, Way>> = {
   "a stack that is put aside": (calls, wait) => ({
     placement: jspiPlacement(calls, async () => wait()),
     run: (call) => Jspi.promising(call)(),
@@ -112,25 +108,48 @@ for (const [way, make] of Object.entries(WAYS)) {
     expect(await run(placement.blocking(seat, download(waited)))).toBe(DONE)
     expect(looks).toBeGreaterThan(0)
   })
+}
 
-  for (const [what, error, steps] of [
-    ["jumps out", new WebAssembly.Exception(JUMP, []), ["aside", "back", "over"]],
-    ["leaves", LEAVE, ["aside"]],
-  ] as const)
-    test(`${way}: a handler that ${what} ${what === "leaves" ? "touches nothing" : "ends only its own call"}`, async () => {
-      const { calls, comes, waited } = kernelWith([[other(RAN)]])
-      const { placement, run } = make(calls, comes)
-      const seat: Seat<Nobody> = newSeat<Nobody>({})
-      const seen: string[] = []
-      seat.notes.push({
-        putAside: () => (seen.push("aside"), () => void seen.push("back")),
-        forget: () => void seen.push("over"),
-      })
-      seat.dispatch = () => {
-        throw error
-      }
-      const thrown = await run(placement.blocking(seat, download(waited))).catch((caught) => caught)
-      expect(thrown).toBe(error)
-      expect(seen).toEqual([...steps])
-    })
+type ImportOf = (
+  placement: Placement<Nobody>,
+  seat: Seat<Nobody>,
+  spec: BlockingImport,
+) => WebAssembly.ImportValue
+const KINDS: Readonly<Record<string, ImportOf>> = {
+  "a call": (placement, seat, spec) => placement.blocking(seat, spec),
+  "a wait within a call": (placement, seat, { call, restart }) =>
+    placement.plain(seat, call as WebAssembly.ImportValue, "", { restart, interrupted: () => CUT }),
+}
+/** What becomes of a note when a handler throws this. */
+async function noted(way: Way, importOf: ImportOf, error: unknown): Promise<string[]> {
+  const { calls, comes, waited } = kernelWith([[other(RAN)]])
+  const { placement, run } = way(calls, comes)
+  const seat: Seat<Nobody> = newSeat<Nobody>({})
+  const seen: string[] = []
+  seat.notes.push({
+    putAside: () => (seen.push("aside"), () => void seen.push("back")),
+    forget: () => void seen.push("over"),
+    leave: () => void seen.push("left"),
+  })
+  seat.dispatch = () => {
+    throw error
+  }
+  const thrown = await run(importOf(placement, seat, download(waited))).catch((caught) => caught)
+  expect(thrown).toBe(error)
+  return seen
+}
+for (const [kind, importOf] of Object.entries(KINDS)) {
+  test.each(Object.entries(WAYS))(
+    `%s: a handler that jumps out of ${kind} ends that and nothing else`,
+    async (_, way) => {
+      const jump = new WebAssembly.Exception(JUMP, [])
+      expect(await noted(way, importOf, jump)).toEqual(["aside", "back", "over", "left"])
+    },
+  )
+  test.each(Object.entries(WAYS))(
+    `%s: a handler during ${kind} that ends the program touches nothing`,
+    async (_, way) => {
+      expect(await noted(way, importOf, LEAVE)).toEqual(["aside"])
+    },
+  )
 }

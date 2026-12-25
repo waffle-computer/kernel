@@ -347,7 +347,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     } catch (error) {
       // A handler that jumps out ends this call and none that is further out.
       if (error !== LEAVE) bringBack()
-      return endThrown(seat, error)
+      throw error
     }
     bringBack()
     return first === 0 && !seat.dispatch ? NOBODY : first
@@ -453,7 +453,11 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
       // As above, it looks again first.
       return BLOCK
     }
-    return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+    try {
+      return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+    } catch (error) {
+      return endThrown(seat, error)
+    }
   }
   return { rest, finish, whole, again }
 }
@@ -615,7 +619,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     } catch (error) {
       // As above.
       if (error !== LEAVE) bringBack()
-      return endThrown(seat, error)
+      throw error
     }
     bringBack()
     return first === 0 && !seat.dispatch ? NOBODY : first
@@ -699,7 +703,11 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       sleep(proc)
       return BLOCK
     }
-    return repeats(waits.restart, handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+    try {
+      return repeats(waits.restart, handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+    } catch (error) {
+      return endThrown(seat, error)
+    }
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
   return {
