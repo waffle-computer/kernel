@@ -3,7 +3,7 @@
  * give it back. How a program waits is the business of `suspend-host.ts` and `lane/lane-host.ts`.
  */
 import { BLOCK, type ExecRequest, GONE, type SpawnRequest } from "../abi/calls.ts"
-import { candidates } from "../abi/exec-request.ts"
+import { candidates, HEAD_BYTES } from "../abi/exec-request.ts"
 import { causeOf, clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ENOEXEC, ENOMEM, SignalMode } from "../abi/wire.ts"
@@ -49,7 +49,7 @@ import {
 } from "../core.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
-import { compileNow, forkInside, isMadeFor } from "./compile.ts"
+import { compileNow } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
 import { forkErrno } from "./fork-errno.ts"
 import { stepped } from "./stepped.ts"
@@ -57,6 +57,7 @@ import {
   adopt,
   arenaOf,
   type Compiled,
+  type CompiledFile,
   copyMemory,
   dropLarge,
   engine,
@@ -82,10 +83,11 @@ import {
   wholeFrom,
 } from "./program.ts"
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
-import { keyOf, type Lent, ProgramFile } from "./program-file.ts"
-import { SCRIPT_LINE, Starting } from "./starting.ts"
+import { compileAhead, isWasm, keyOf, type Lent, ProgramFile, worked } from "./program-file.ts"
+import { Starting } from "./starting.ts"
 import { MemoryBudget, ROOM_TRIES } from "./memory-budget.ts"
-import { type Counters, type HostOptions, Spread } from "./options.ts"
+import { type Copies, type Counters, type HostOptions, Spread } from "./options.ts"
+import { forkInside, OtherVersion } from "./packed.ts"
 import { Slots } from "./slots.ts"
 import { traced } from "./traced.ts"
 import type { SystemImage } from "../late/system-image.ts"
@@ -103,8 +105,7 @@ const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
 
 const MANY_LOOKS = 100
 /** What another Worker must have to go on with a process of `program` that this one has captured. */
-export const resumeJob = ({ companions }: Program): Job =>
-  companions.length > 1 ? Job.ResumeWhole : Job.Resume
+export const resumeJob = ({ isWhole }: Program): Job => (isWhole ? Job.ResumeWhole : Job.Resume)
 const usualCore = (modules: CoreModules, around: Around): RustCore => new RustCore(modules, around)
 export const mapOf = (program: Program): ForkMap =>
   (program.forkMap ??= new ForkMap(program.module!))
@@ -207,7 +208,17 @@ export abstract class Host implements Lifecycle {
     if (!program.module) {
       this.ready(program, compiled)
       this.askJobs()
-    } else if (compiled.companions) this.canFork(program, compiled.companions)
+    } else this.learnCopies(program, compiled)
+  }
+  /** Another Worker compiled the program in a file. */
+  learnFile({ key, compiled }: CompiledFile): void {
+    const program = this.programIn(key)
+    if (compiled.id === NONE) {
+      if (!program.module) this.ready(program, compiled)
+      return
+    }
+    this.learn(compiled)
+    program.same = this.programOf(compiled.id)
   }
   /** Another Worker, or the page, made a shared memory. */
   learnMemory(known: KnownMemory): void {
@@ -244,7 +255,7 @@ export abstract class Host implements Lifecycle {
   private ready(program: Program, compiled: Compiled): void {
     adopt(program, compiled)
     if (program.id !== NONE) this.kernel.addModule(program.id, Job.Exec)
-    if (compiled.companions) this.canFork(program, compiled.companions)
+    this.learnCopies(program, compiled)
     this.wakeWaiting(program)
   }
   private wakeWaiting(program: Program): void {
@@ -328,12 +339,16 @@ export abstract class Host implements Lifecycle {
     this.loadWith(program, async (signal) => this.identify(program, bytes.slice(), signal))
   }
   /** The same for a program from a file, for which nothing is under way. */
-  private loadFile(program: Program, lent: Lent): void {
-    this.loadWith(program, (signal) =>
-      this.identify(program, lent.bytes, signal).finally(() => lent.back()),
-    )
+  private loadFile(program: Program, lent: Lent, fail?: (error: unknown) => void): void {
+    const make = (signal: AbortSignal): Promise<Made> =>
+      this.identify(program, lent.bytes, signal).finally(() => lent.back())
+    this.loadWith(program, make, fail)
   }
-  private loadWith(program: Program, make: (signal: AbortSignal) => Promise<Made>): void {
+  private loadWith(
+    program: Program,
+    make: (signal: AbortSignal) => Promise<Made>,
+    fail = (error: unknown): void => this.refuse(program, error),
+  ): void {
     void this.workOn(
       program,
       make,
@@ -341,7 +356,7 @@ export abstract class Host implements Lifecycle {
         if (is !== program) program.same = is
         if (compiled) this.compiled(is, compiled)
       },
-      (error) => this.refuse(program, error),
+      fail,
     ).then(() => this.prepareFork(program.same ?? program))
   }
   /** Finds out what a file is, and compiles it. Nobody else changes `source`, so what is compiled is what was compared. */
@@ -370,6 +385,7 @@ export abstract class Host implements Lifecycle {
   /** Not when the program is wrong but when there was no memory or no Worker for it, it may work the next time. */
   private refuse(program: Program, error: unknown): void {
     this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
+    if (error instanceof OtherVersion) this.options.complain?.(error.message)
     program.failure = reasonOf(error)
   }
   /** Tells why a program cannot run. */
@@ -412,11 +428,20 @@ export abstract class Host implements Lifecycle {
     const program = this.programOf(id)
     if (program.module) return Promise.resolve()
     this.load(program, this.image.bytesOf(id))
-    return new Promise((resolve) => {
-      const look = (): void =>
-        void (program.module || !program.work ? resolve() : setTimeout(look, 1))
-      look()
-    })
+    return worked(program)
+  }
+  /** The other Workers hear of the program in this file, if it could be compiled. */
+  async compileAhead(path: string): Promise<void> {
+    const { files, budget } = this
+    const programIn = (key: string): Program => this.programIn(key)
+    const load = (program: Program, lent: Lent): void =>
+      this.loadFile(program, lent, (error) => {
+        this.refuse(program, error)
+        // A start would end by this one, and the next time it may work. So whoever waits here finds no failure, and tries again.
+        this.failureOf(program)
+      })
+    const file = await compileAhead({ files, budget, programIn, load }, path)
+    if (file) this.options.shareFile?.(file)
   }
   /** `BLOCK` while the program is compiled, for a host whose programs can suspend. */
   protected abstract await(p: Task, program: Program, bytes: () => Uint8Array): number
@@ -821,21 +846,25 @@ export abstract class Host implements Lifecycle {
     const file = program.companions.length
     void this.workOn(
       program,
-      (signal) => this.options.companion(this.sourceOf(program), program.module!, file, signal),
-      (companion) => this.madeCompanion(program, companion, file),
+      (signal) =>
+        this.options.companion(
+          { id: program.id, module: program.module!, bytes: () => this.bytesOf(program) },
+          file,
+          signal,
+        ),
+      (copies) => this.gotCopies(program, copies, file),
       (error) => this.noCompanion(program, error),
     )
   }
   /** Only a program with a number can fork. */
-  protected sourceOf({ id, source }: Program): Uint8Array<ArrayBuffer> {
+  private bytesOf({ id, source }: Program): Uint8Array<ArrayBuffer> {
     return (source ?? this.image.bytesOf(id)).slice()
   }
-  protected madeCompanion(program: Program, companion: WebAssembly.Module, file: number): void {
-    if (!isMadeFor(program.module!, companion))
-      throw new Error("the copies of its functions are from another build")
+  private gotCopies(program: Program, { module: copies, hasAll }: Copies, file: number): void {
     // Another Worker may have been faster.
     if (program.companions.length > file) return
-    this.canFork(program, program.companions.concat(companion))
+    const all = program.companions.concat(copies)
+    this.canFork(program, all, hasAll ? all.length : program.fork!.files)
     const { id, module, first, again, shared, long, fork, outside, companions, source } = program
     if (id === NONE) return
     this.options.share?.({
@@ -860,9 +889,23 @@ export abstract class Host implements Lifecycle {
       if (p) program.forkFailures.set(p, errno)
     }
   }
-  private canFork(program: Program, companions: readonly WebAssembly.Module[]): void {
-    if (companions.length <= program.companions.length) return
+  /** Takes the copies that another Worker has. Instances here may have some already, and these keep their places. */
+  private learnCopies(program: Program, { companions = [], fork }: Compiled): void {
+    const { companions: own, isWhole } = program
+    if (isWhole || !fork || companions.length === 0) return
+    if (companions.length > own.length) return this.canFork(program, companions, fork.files)
+    // The other one has made all of them, instead of the part that is here.
+    if (companions.length === fork.files)
+      this.canFork(program, own.concat(companions), own.length + companions.length)
+  }
+  /** `files`: with so many modules it has all copies. */
+  private canFork(
+    program: Program,
+    companions: readonly WebAssembly.Module[],
+    files: number,
+  ): void {
     program.companions = companions
+    program.fork = { ...program.fork!, files }
     if (program.isWhole) program.source = undefined
     if (!program.isWhole) program.copies = new Set(companions.flatMap(copiesIn))
     if (program.id === NONE) return
@@ -1090,7 +1133,7 @@ export abstract class Host implements Lifecycle {
   private examine(p: Task, start: Starting, file: ProgramFile): number {
     if (file.isPending) return this.arrived(p, start, file)
     const { slot } = this.calls.caller ?? p
-    const head = file.read(SCRIPT_LINE, slot)
+    const head = file.read(HEAD_BYTES, slot)
     if (typeof head === "number") return head
     if (!isWasm(head)) return start.interpret(head)
     const settled = this.settled(file.key)
@@ -1637,13 +1680,3 @@ function reasonOf(error: unknown): number {
 }
 /** Nothing is under way for it. */
 const isSettled = ({ work }: Program): boolean => work === undefined
-
-function isWasm(bytes: Uint8Array): boolean {
-  return (
-    bytes.length >= 8 &&
-    bytes[0] === 0 &&
-    bytes[1] === 0x61 &&
-    bytes[2] === 0x73 &&
-    bytes[3] === 0x6d
-  )
-}

@@ -7,6 +7,7 @@ import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
 import { catalogCases } from "./catalog/cases.ts"
+import { copiesCases } from "./catalog/copies-cases.ts"
 import { partsCases } from "./catalog/parts-cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
@@ -19,6 +20,7 @@ import { lostCases } from "./life/lost-cases.ts"
 import { nameCases } from "./life/names-cases.ts"
 import { mountCases } from "./mounts/cases.ts"
 import { networkCases } from "./network/cases.ts"
+import { outsideCases } from "../../../page/network/cases.ts"
 import { observeCases } from "./observe/cases.ts"
 import { pageFilesCases } from "./page-files/cases.ts"
 import { signalCases } from "./page-files/signal-cases.ts"
@@ -30,7 +32,7 @@ import "./tabs/in-page.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   boot: bootCases.concat(bootEndCases),
-  catalog: catalogCases.concat(partsCases),
+  catalog: catalogCases.concat(partsCases, copiesCases),
   commands: commandCases,
   files: filesCases,
   images: imagesCases,
@@ -39,6 +41,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   life: lifeCases.concat(endCases, lostCases, nameCases),
   mounts: mountCases,
   network: networkCases,
+  outside: outsideCases,
   observe: observeCases,
   "page files": pageFilesCases.concat(signalCases),
   programs: programCases,
@@ -72,7 +75,9 @@ async function locks(): Promise<(string | undefined)[]> {
 }
 
 const pageCases = {
-  names: (): string[] => Array.from(all.keys()),
+  /** The names, each with the reason why the kernel fails it. */
+  names: (): [name: string, fails: string | undefined][] =>
+    Array.from(all, ([name, { fails }]) => [name, fails]),
   /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!

@@ -497,9 +497,8 @@ export class Kernel {
    * ours, and the next call finishes the job. A fast call does not catch what cuts it off, so the host comes here for it.
    */
   abandon(): void {
-    if (this.mutex.held()) {
-      // It may have been cut short before it noted its work.
-      this.mutex.noteWork(this.mutex.owner)
+    // A Worker that was told to stop may have won the lock just before the throw. Then `take` only gives it back.
+    if (this.mutex.held() && this.mutex.take()) {
       this.mend()
       this.mutex.drop()
     }
@@ -646,12 +645,12 @@ export class Kernel {
     this.wakeEveryone()
   }
 
-  /** The number of a process of `worker` that was told to end and is still there, or `NONE`. Only a hint. */
+  /** The number of a process of `worker` that has to end and is still there, or `NONE`. A stopped one only ends once it goes on. Only a hint. */
   dyingIn(worker: number): number {
     const { words } = this
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = rowOf(slot)
-      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && words[row + P.Kill] !== 0) return words[row + P.Pid]!
+      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && this.isEnding(slot)) return words[row + P.Pid]!
     }
     return NONE
   }

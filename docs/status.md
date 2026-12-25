@@ -36,7 +36,8 @@ pages here still describe the release. Install it from npm to use what they show
 | `boot()` with its console, further terminals, `result` and `forceStop()`                                                                     | The option `graphics` of `boot()`                                                           |
 | Whole files by path: every `filesystem` call except those on the right                                                                       | `mounts.bind()`, `noexec`, `maxBytes` of the root, and `detach` of a mount in use           |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
-| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory and memory groups in a program: these imports answer `ENOSYS`                 |
+| Programs of a core and libraries, with [`linkedSource()`](guides/link-libraries.md)                                                          |                                                                                             |
 | Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for several tabs          |                                                                                             |
 | `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `generation` of a local listener                               |
 | `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                             |
@@ -71,16 +72,16 @@ On a page, `createRuntime()` loads these from the root of the site. The option `
 Worker: `program`, `disk`, `lanes` or `runner`. No package entry has the Workers yet, and the
 Vite plugin doesn't build them. In a clone of this repository, bundle each source for the browser.
 
-| File                                                  | Made from                                                                                                                                                |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/worker.js`                                          | `packages/waffle/kernel/worker/worker.ts`                                                                                                                |
-| `/disk-worker.js`                                     | `packages/waffle/kernel/page/disk-worker.ts`                                                                                                             |
-| `/admission-worker.js`                                | `packages/waffle/kernel/worker/admission-worker.ts`, which checks large programs                                                                         |
-| `/lane-worker.js`                                     | `packages/waffle/kernel/lane/worker.ts`, only for programs that run JavaScript in their Worker                                                           |
-| `/runner.js`                                          | `packages/waffle/kernel/lane/runner.ts`, one for each such program                                                                                       |
-| `/wafflify.wasm`                                      | `packages/waffle/interrupt/wafflify.wasm`, which programs need for `fork`                                                                                |
-| `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }`                                                   |
-| `/programs/<name>.fork.wasm` and `.fork-rest.wasm`    | The copies of functions that the program needs for `fork`, if its [build made them](contributor/program-builds.md#make-the-copies-for-fork-in-the-build) |
+| File                                                  | Made from                                                                                                                                                                                          |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/worker.js`                                          | `packages/waffle/kernel/worker/worker.ts`                                                                                                                                                          |
+| `/disk-worker.js`                                     | `packages/waffle/kernel/page/disk-worker.ts`                                                                                                                                                       |
+| `/admission-worker.js`                                | `packages/waffle/kernel/worker/admission/worker.ts`, which checks large programs                                                                                                                   |
+| `/lane-worker.js`                                     | `packages/waffle/kernel/lane/worker.ts`, only for programs that run JavaScript in their Worker                                                                                                     |
+| `/runner.js`                                          | `packages/waffle/kernel/lane/runner.ts`, one for each such program                                                                                                                                 |
+| `/wafflify.wasm`                                      | `packages/waffle/interrupt/wafflify.wasm`, which programs need for `fork`                                                                                                                          |
+| `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }`                                                                                             |
+| `/programs/<name>.fork.wasm` and `.fork-rest.wasm`    | The copies of functions that the program needs for `fork`, if its [build made them](contributor/program-builds.md#make-the-copies-for-fork-in-the-build). The program's row names them in `copies` |
 
 The site of the test suite `package` in
 [`sites.ts`](../packages/waffle/tests/kernel/runner/sites.ts) serves them this way.

@@ -4,12 +4,14 @@
  */
 import { expect, test } from "bun:test"
 import {
+  Condemned,
   DISK_OWNER,
   Files,
   G,
   Head,
   Kernel,
   LOCK_WAITERS,
+  LockMisused,
   PAGE_OWNER,
   SharedStore,
   kernelLayout,
@@ -39,6 +41,14 @@ function scene() {
     return worker
   }
   return { page, files, start, other: start(OTHER), gone: start(GONE) }
+}
+function thrownBy(work: () => void): unknown {
+  try {
+    work()
+  } catch (error) {
+    return error
+  }
+  return undefined
 }
 /** What happens the next time that somebody has looked at `kernel`'s lock and has not yet acted on it. */
 function meanwhile({ mutex }: Kernel | { mutex: Files["lock"] }, happens: () => void): void {
@@ -113,6 +123,37 @@ test("a Worker waits for the lock of one that is gone, and the number belongs to
   expect(page.audit()).toEqual([])
 })
 
+// It may win the lock once more, and be cut off before it looks whether it may keep it.
+test.each([
+  ["what a host does after a throw", (worker: Kernel): void => worker.abandon()],
+  ["its next change", (worker: Kernel): void => worker.lock()],
+] as const)(
+  "a Worker that was told to stop is cut off with the lock, and goes on with %s: it changes nothing",
+  (_, goOn) => {
+    const { page, other, gone } = scene()
+    endWithTheLock(page, gone)
+    let before = 0
+    meanwhile(gone, () => (before = beginChange(other)))
+    expect(() => goOn(gone)).toThrow(Condemned)
+    endChange(other, before)
+    expect(page.mutex.holder).toBe(0)
+    expect(page.audit()).toEqual([])
+  },
+)
+
+test("a Worker that was told to stop has waited for the lock without sleeping: it changes nothing", async () => {
+  const { page, other, gone } = scene()
+  endWithTheLock(page, gone)
+  let before = 0
+  meanwhile(gone, () => (before = beginChange(other)))
+  let isChanged = false
+  const waited = gone.mutex.whenTaken(() => void (isChanged = true))
+  endChange(other, before)
+  await expect(waited).rejects.toThrow(Condemned)
+  expect(isChanged).toBe(false)
+  expect(page.mutex.holder).toBe(0)
+})
+
 test("a number can be used again and again, and each Worker that has it is told apart", async () => {
   const { page, start, gone } = scene()
   let before: Kernel = gone
@@ -175,6 +216,28 @@ test("two at work: the second one is found as soon as it begins", () => {
   pretend(all, 0)
   expect(() => gone.lock()).toThrow("4 has the lock, and 3 is at work under it")
   expect(files.w[Head.UNDO]).toBe(1)
+})
+
+test("two at work: the message says what became of the first one, and who took the lock from it", () => {
+  const { page, start, other } = scene()
+  const early = start(GONE + 1)
+  page.condemn(GONE + 1)
+  void page.recover(GONE + 1)
+  void page.revive(GONE + 1)
+  const late = start(GONE + 1)
+  beginChange(late)
+  // As if the first one, which was thought to be gone, gave back what it took for its own.
+  early.mutex.releaseFor(early.mutex.owner)
+  const error = thrownBy(() => other.lock())
+  expect(error).toBeInstanceOf(LockMisused)
+  const [what, first, now, lost, ...stacks] = String(error).split("\n")
+  expect(what).toBe("Error: lock misused: 3 has the lock, and 5 is at work under it")
+  expect(first).toMatch(/^5 in turn 1 began \d+ ms ago, and the undo log has 1 entries$/)
+  expect(now).toMatch(/^5 in turn 1 is not told to stop, and somebody was last told so \d+ ms ago$/)
+  expect(lost).toMatch(/^5 in turn 1 was the last to lose the lock, to 5 in turn 0, \d+ ms ago$/)
+  const found = stacks.findIndex((line) => line.startsWith("now: "))
+  expect(stacks.slice(0, found).join("\n")).toContain("releaseFor")
+  expect(stacks.slice(found).join("\n")).toContain("thrownBy")
 })
 
 test("a lock that was taken from somebody at work is found when that one gives it back, also when it has it again by then", () => {

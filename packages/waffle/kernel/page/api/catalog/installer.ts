@@ -7,10 +7,11 @@ import {
   type ProgramPackage,
   ProgramRollbackError,
 } from "../../types/programs.ts"
+import { readCopies } from "../../../../core/wasi/prepared-receipt.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { tell } from "../../own/callbacks.ts"
 import { refuse } from "../not-built.ts"
-import type { Page } from "../page.ts"
+import type { Machine, Page } from "../page.ts"
 import { directoryOf, pathsOf } from "./definition.ts"
 import { loadOf } from "./loads.ts"
 import { Payload, type PayloadParts } from "./payload.ts"
@@ -25,8 +26,10 @@ export interface Entry {
   readonly paths: readonly [string, ...string[]]
   readonly interpreter: string | undefined
   readonly payload: Payload
+  /** While a Worker compiles it. All who want that wait for the same one. */
+  compiling?: Promise<void>
 }
-interface Parts extends PayloadParts {
+interface Parts extends PayloadParts, Pick<Machine, "compileAhead"> {
   readonly users: Users
 }
 /** One call. */
@@ -41,6 +44,8 @@ interface Installed {
 export interface Registered {
   /** Settled when a command can find it, or when that failed. */
   readonly placed: Promise<void>
+  /** Loads and compiles it, unless it was released, or the runtime has ended or lost its files. */
+  readonly preload: () => Promise<void>
   readonly release: () => void
 }
 type Collect = (error: unknown) => void
@@ -54,9 +59,10 @@ export class Installer {
 
   constructor(private readonly page: Page) {
     this.parts = page.started.then((started) => {
-      const { files, image, store, bring } = started
+      const { files, image, store, bring, placeCopies, packedProblem, compileAhead } = started
       const users = new Users(started)
-      return { files, image, store, bring, places: new Places(files, image), users }
+      const places = new Places(files, image)
+      return { image, store, bring, placeCopies, packedProblem, compileAhead, places, users }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
@@ -116,13 +122,20 @@ export class Installer {
       if (onLoad) tell(onLoad, program, { kind: ProgramLoadKind.ERROR, error })
       gone ??= take()
     })
-    return { placed, release }
+    const preload = async (): Promise<void> => {
+      const { ending, life } = this.page
+      if (ending.hasBegun || life.ownership.isLost) return
+      // Another program may have its path by now.
+      if (this.owners.get(program.path) === entries[0]) await this.preload(program.path)
+    }
+    return { placed, preload, release }
   }
-  /** Loads the program at `path`, and what runs it if that was installed too. */
+  /** Loads and compiles the program at `path`, and what runs it if that was installed too. */
   async preload(path: string): Promise<void> {
     const entry = this.owners.get(path)
     if (!entry) throw new Error(`Program is not installed: ${path}`)
-    await settleAll(this.chainOf(entry).map(({ payload }) => payload.preload()))
+    const { compileAhead } = await this.parts
+    await settleAll(this.chainOf(entry).map((each) => preloadOne(each, compileAhead)))
   }
   /** The runtime ends, and no program runs any more. What was installed stays in a saved volume, but nothing goes on for it. */
   async close(): Promise<void> {
@@ -164,13 +177,13 @@ export class Installer {
   }
   private planOf(program: PackageProgram, onLoad: InstallProgramsOptions["onLoad"]) {
     refuse(program, LATER_IN_PROGRAM)
-    const { path, aliases = [], script, prepared } = program
+    const { path, aliases = [], script } = program
     return {
       paths: [path, ...aliases] as const,
       load: loadOf(program),
       interpreter: script?.interpreter,
       // The page may change its own one later. This throws a `TypeError` when it isn't plain data.
-      receipt: copyOf(prepared),
+      receipt: receiptOf(program),
       onLoad: onLoad && ((state: Parameters<typeof onLoad>[1]) => onLoad(program, state)),
     }
   }
@@ -243,6 +256,14 @@ export class Installer {
   }
 }
 
+async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): Promise<void> {
+  const [path] = entry.paths
+  await entry.payload.preload()
+  // A script has nothing to compile.
+  if (entry.interpreter !== undefined) return
+  entry.compiling ??= compileAhead(path).finally(() => (entry.compiling = undefined))
+  await entry.compiling
+}
 const cancelled = (): Error => new Error("Program installation was cancelled")
 const directoriesOf = (paths: readonly string[]): readonly string[] =>
   Array.from(new Set(paths.map(directoryOf)))
@@ -258,6 +279,12 @@ function copyOf(receipt: unknown): unknown {
   } catch (cause) {
     throw new TypeError("A prepared program's receipt must be plain data", { cause })
   }
+}
+/** A relative address would be one of the page, and not of the package, so it is a mistake in the package. */
+function receiptOf({ prepared }: PackageProgram): unknown {
+  const receipt = copyOf(prepared) as PackageProgram["prepared"]
+  if (receipt?.copies !== undefined) readCopies(receipt.copies)
+  return receipt
 }
 /** Waits for all, and then fails if one did. */
 async function settleAll(all: readonly Promise<void>[]): Promise<void> {
