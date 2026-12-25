@@ -19,8 +19,10 @@ export const PROGRAM_CASES = join(PACKAGE, "tests/programs")
 export const BUILT = join(REPOSITORY, ".build")
 const DOWNLOADS = 8
 
+let released: Promise<string> | undefined
 /** The released programs, which are downloaded once for a checkout. `WAFFLE_TEST_PROGRAMS` names others. */
-export async function releasedPrograms(): Promise<string> {
+export const releasedPrograms = (): Promise<string> => (released ??= findReleased())
+async function findReleased(): Promise<string> {
   const given = process.env.WAFFLE_TEST_PROGRAMS
   if (given) return given
   const folder = join(BUILT, "test-programs", SMOKE_RELEASE.tag)
@@ -71,8 +73,13 @@ async function download(folder: string): Promise<void> {
   const rows = programs.map(({ id, path, aliases }) => ({ id, path, aliases }))
   await Bun.write(join(early, RECEIPTS), JSON.stringify(receipts))
   await Bun.write(join(early, MANIFEST), JSON.stringify({ programs: rows }))
-  await rm(folder, { recursive: true, force: true })
-  await rename(early, folder)
+  try {
+    await rename(early, folder)
+  } catch (error) {
+    // Another process was faster, and somebody may read there already.
+    if (!existsSync(join(folder, MANIFEST))) throw error
+    await rm(early, { recursive: true, force: true })
+  }
 }
 
 /** A file of another project, at one commit. */
