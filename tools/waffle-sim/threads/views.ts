@@ -143,6 +143,17 @@ const spanOf = (from: number, to: number, length: number): readonly [from: numbe
   const first = placeOf(from, length)
   return [first, Math.max(placeOf(to, length), first)]
 }
+/** The same copy, but the watch hears of each word that it changes, as it does after `a[i] = b`. */
+function told(target: Whole, at: number, part: Part): Part {
+  const [id, address] = [target.$id!, addressOf(target, at)]
+  if (target.$scale !== 1 || !realm.watch?.stored || realm.isQuiet(id, address)) return part
+  return (from, to) => {
+    const old = Array.from({ length: to - from }, (_, i) => target[at + from + i]!)
+    part(from, to)
+    for (const [i, word] of old.entries())
+      realm.stored(id, address + from + i, word, target[at + from + i]!)
+  }
+}
 /** What `target.set(source, offset)` does when one of them or both are shared. */
 function copyInto(target: Whole, source: ArrayLike<number>, offset: number): void {
   const from = source as Partial<Mark>
@@ -153,7 +164,13 @@ function copyInto(target: Whole, source: ArrayLike<number>, offset: number): voi
   const values = isView ? (source as Int32Array) : Int32Array.from(source)
   const part: Part = (a, b) => setMany.call(target, subarray.call(values, a, b), offset + a)
   if (target.$id !== undefined)
-    return copyMany(Op.WRITE_MANY, target.$id, addressOf(target, offset), source.length, part)
+    return copyMany(
+      Op.WRITE_MANY,
+      target.$id,
+      addressOf(target, offset),
+      source.length,
+      told(target, offset, part),
+    )
   if (from.$id !== undefined)
     return copyMany(Op.READ_MANY, from.$id, from.$first!, source.length, part)
   setMany.call(target, source, offset)
@@ -176,9 +193,9 @@ function marked(Base: Constructor): Constructor {
     override fill(value: number, from = 0, to = this.length): this {
       if (this.$id === undefined) return fill.call(this, value, from, to) as this
       const [first, last] = spanOf(from, to, this.length)
-      copyMany(Op.WRITE_MANY, this.$id, addressOf(this, first), last - first, (a, b) => {
-        fill.call(this, value, first + a, first + b)
-      })
+      const part: Part = (a, b) => void fill.call(this, value, first + a, first + b)
+      const all = told(this, first, part)
+      copyMany(Op.WRITE_MANY, this.$id, addressOf(this, first), last - first, all)
       return this
     }
     override slice(from = 0, to = this.length): Int32Array<ArrayBuffer> {

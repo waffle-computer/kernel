@@ -215,6 +215,9 @@ const first: Readonly<Record<Scene, Play>> = {
     words[1]! += 1
     Atomics.store(words, 2, 5)
     words.set([6], 1)
+    words.fill(6, 0, 3)
+    words.copyWithin(4, 2, 4)
+    new Uint8Array(words.buffer).fill(1)
   },
   async [Scene.QUEUES]({ note }, words) {
     const { port1, port2 } = new MessageChannel()
