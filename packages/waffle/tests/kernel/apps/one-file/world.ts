@@ -179,7 +179,7 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
   if (isApart) hosts.push(beside(host, { compile: compileChecked }, Host, WatchedFiles))
   const scene = await sceneOf(host)
   const other = new OtherProcess(scene)
-  await whole(() => other.mkdir("/work"))
+  // Every system begins with the folder above it.
   await whole(() => other.mkdir("/work/x"))
   for (const [name, bytes] of STARTERS)
     await whole(() => other.write(`/work/${name}`, Open.CREAT, bytes, RUNNABLE))
