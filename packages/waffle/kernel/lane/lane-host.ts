@@ -38,7 +38,7 @@ import type { HostOptions } from "../worker/options.ts"
 import { makePlace, type Program } from "../worker/program.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { Turns } from "../worker/turns.ts"
-import { WorkerStarts } from "../page/worker-starts.ts"
+import { WorkerStarts } from "../worker-starts.ts"
 import {
   Bell,
   Flag,

@@ -9,7 +9,7 @@ import {
   type Starter,
   startWhenNeeded,
 } from "../../../kernel/page/memory-files.ts"
-import { WorkerStarts } from "../../../kernel/page/worker-starts.ts"
+import { WorkerStarts } from "../../../kernel/worker-starts.ts"
 import {
   check,
   Files,

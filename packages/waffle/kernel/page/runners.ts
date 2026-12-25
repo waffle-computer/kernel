@@ -2,11 +2,17 @@
 import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import type { BellOf } from "../core.ts"
-import { excuse } from "../page/needs-reload.ts"
-import { type StartLimit, within } from "../page/start-limit.ts"
+import { excuse } from "./needs-reload.ts"
+import { type StartLimit, within } from "./start-limit.ts"
 import { tellClock } from "../worker/page-clock.ts"
-import { Bell, L, Reply, Turn } from "./layout.ts"
-import type { RunnerInit, RunnerLives, RunnerLost, RunnerSetup, ToLaneWorker } from "./messages.ts"
+import { Bell, L, Reply, Turn } from "../lane/layout.ts"
+import type {
+  RunnerInit,
+  RunnerLives,
+  RunnerLost,
+  RunnerSetup,
+  ToLaneWorker,
+} from "../lane/messages.ts"
 
 interface Running {
   readonly worker: Worker
