@@ -211,13 +211,15 @@ function forgetNames(h: Hand, path: string): () => void {
   tell(1)
   return () => tell(0)
 }
-/** This open file leads to none, as in tables that are wrong. TypeScript says what it finds. Answers what gives it back. */
-function takeOpened({ task, world: { files, kernel } }: Hand, fd: number): () => void {
+/** The file behind `fd` is of no kind, as in tables that are wrong. TypeScript says what it finds. Answers what gives that back. */
+function takeKind({ task, world: { files, kernel } }: Hand, fd: number): () => void {
+  const { w, at } = files
   const handle = kernel.fileWord(kernel.file(task.home, fd), F.Target)
-  const inode = files.at.handle + handle * HandleField.WORDS + HandleField.INODE
-  const ino = files.w[inode]!
-  files.w[inode] = 0
-  return () => void (files.w[inode] = ino)
+  const ino = w[at.handle + handle * HandleField.WORDS + HandleField.INODE]!
+  const mode = at.inode + ino * InodeField.WORDS + InodeField.MODE
+  const before = w[mode]!
+  w[mode] = 0
+  return () => void (w[mode] = before)
 }
 /** This name leads to no file, as in tables that are wrong. TypeScript says what it finds. Answers what puts the file back. */
 function takeFile(h: Hand, path: string): () => void {
@@ -824,7 +826,7 @@ const cases: Cases = {
     const file = new ColdFile(lanes.h, LONG, 3)
     const reading = first.read(fd, all.length, BUFFER * 2)
     await lanes.settle()
-    const giveBack = takeOpened(lanes.h, fd)
+    const giveBack = takeKind(lanes.h, fd)
     file.answer()
     f.equal("read", await lanes.through(reading), 0)
     f.equal("its count", first.out, STEP)
