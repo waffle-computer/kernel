@@ -30,28 +30,25 @@ const threadWith = (path: string, work: string): string => `
   const from = () => openSync(${JSON.stringify(path)}, "r")
   ${work}`
 
-/** What the first file gets that is opened in a new table. */
-const FIRST_TICKET = 1
-/**
- * Moves on by one until the end, and answers how often. Until the file is there it tries again. It is in the code of the thread too, so
- * it may use nothing from here.
- */
+/** Moves on by one until the end, and answers how often. It is in the code of the thread too, so it may use nothing from here. */
 function moves(open: OpenFiles, ticket: number): number {
   const end = 200_000
   let count = 0
-  for (let at: number | undefined = 0; at === undefined || at < end;) {
-    at = open.move(ticket, (_, position) => position + 1)
-    if (at !== undefined) count++
-  }
+  for (let at = 0; at < end; count++) at = open.move(ticket, (_, position) => position + 1)!
   return count
 }
 
+const newTable = (): Table => new Table(new SharedArrayBuffer(TABLE_BYTES))
+
 class Scene {
-  readonly table = new Table(new SharedArrayBuffer(TABLE_BYTES))
-  readonly threads = new ForThreads(this.table, computer)
+  readonly threads: ForThreads
   private readonly worker: HostWorker
   private readonly said: Promise<unknown>
-  constructor(code: string) {
+  constructor(
+    code: string,
+    readonly table = newTable(),
+  ) {
+    this.threads = new ForThreads(table, computer)
     const stop = (): Promise<void> | undefined => this.threads.stop(THREAD)
     this.worker = new HostWorker(moduleOf(code), new LockTable().ask, stop)
     const said = Promise.withResolvers<unknown>()
@@ -108,7 +105,7 @@ export const endingCases: readonly PageCase[] = [
     right: [-EACCES, true],
     got: () =>
       inTree(async (tree) => {
-        const open = filesOf(new Table(new SharedArrayBuffer(TABLE_BYTES)))
+        const open = filesOf(newTable())
         let said = 0
         for (let i = 0; i < MANY; i++) said = open.openOwn(() => -EACCES)
         const ticket = open.openOwn(() => openSync(tree.at("file"), "r"))
@@ -127,10 +124,13 @@ export const endingCases: readonly PageCase[] = [
   {
     name: "ending: what a thread was about to close is closed with the thread",
     right: [0, []],
-    got: withThread("open.closeLater(open.openOwn(from)); postMessage(0)", async (scene, tree) => {
-      await scene.over()
-      return [scene.table.left().length, openIn(tree)]
-    }),
+    got: withThread(
+      "open.closeLater(open.open(from, false, (ticket) => ticket)); postMessage(0)",
+      async (scene, tree) => {
+        await scene.over()
+        return [scene.table.left().length, openIn(tree)]
+      },
+    ),
   },
   {
     name: "ending: threads that move on in one open file do so one after the other",
@@ -138,18 +138,17 @@ export const endingCases: readonly PageCase[] = [
     got: () =>
       inTree(async (tree) => {
         const path = tree.at("file")
-        const scene = new Scene(threadWith(path, `postMessage((${moves})(open, ${FIRST_TICKET}))`))
-        const { others } = scene
-        const ticket = others.open(
-          () => openSync(path, "r"),
-          false,
-          (ticket) => ticket,
-        )
-        const now = (): number => others.move(ticket, (_, position) => position)!
+        const table = newTable()
+        const open = filesOf(table)
+        const ticket = open.openOwn(() => openSync(path, "r"))
+        const scene = new Scene(threadWith(path, `postMessage((${moves})(open, ${ticket}))`), table)
+        const now = (): number => open.move(ticket, (_, position) => position)!
         while (now() === 0) await sleep(1)
-        const own = moves(others, ticket)
-        const lost = now() - own - ((await scene.over()) as number)
-        others.close(ticket)
+        const own = moves(open, ticket)
+        // The thread may move once more after the last one here.
+        const others = (await scene.over()) as number
+        const lost = now() - own - others
+        open.close(ticket)
         return lost
       }),
   },

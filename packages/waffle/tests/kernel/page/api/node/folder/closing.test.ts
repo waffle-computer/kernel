@@ -6,7 +6,7 @@ import { Folders } from "../../../../../../kernel/node/folder/folders.ts"
 import type { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
 import { folderOnPage } from "../../../../../../kernel/node/folder/install.ts"
 import { TOP } from "../../../../../../kernel/node/folder/table.ts"
-import { Word } from "../../../../../../kernel/node/folder/turn.ts"
+import { Said, Word } from "../../../../../../kernel/node/folder/turn.ts"
 import { MountKind } from "../../../../../../kernel/page/api/mounts/options.ts"
 import { makeWorld } from "../../../../world.ts"
 import { sleep } from "../../case.ts"
@@ -53,13 +53,13 @@ test("a folder is unmounted once its threads have closed the files of the progra
   expect(isClosed).toBe(false)
   // The thread is in a call now, which has freed the row and not closed the file yet.
   const turn = table.turnAt(THREAD)
-  Atomics.store(turn, Word.IS_BUSY, 1)
+  Atomics.store(turn, Word.IS_BUSY, Said.YES)
   table.drop(table.ticketOf(row))
   table.leave(row)
   await sleep(SOON_MS)
   expect(isClosed).toBe(false)
   computer.close(file)
-  Atomics.store(turn, Word.IS_BUSY, 0)
+  Atomics.store(turn, Word.IS_BUSY, Said.NO)
   await closed
   expect(openIn(tree)).toEqual([])
 })

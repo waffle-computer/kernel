@@ -7,6 +7,8 @@ import { Condemned } from "../../core.ts"
 
 export const Word = { IS_BUSY: 0, IS_ENDED: 1 } as const
 export const TURN_WORDS = 2
+/** What a word says. A thread begins with `NO` in both. */
+export const Said = { NO: 0, YES: 1 } as const
 const LOOK_MS = 1
 
 /** For the thread. */
@@ -34,27 +36,27 @@ export class Turn {
   }
   private begin(): boolean {
     // One of the two sees what the other one has said.
-    Atomics.store(this.words, Word.IS_BUSY, 1)
+    Atomics.store(this.words, Word.IS_BUSY, Said.YES)
     this.isIn = true
-    return Atomics.load(this.words, Word.IS_ENDED) === 0
+    return Atomics.load(this.words, Word.IS_ENDED) === Said.NO
   }
   private end(): void {
     this.isIn = false
-    Atomics.store(this.words, Word.IS_BUSY, 0)
+    Atomics.store(this.words, Word.IS_BUSY, Said.NO)
   }
 }
 
 // For whoever ends it
 
 /** Another thread gets these words. */
-export const beginTurns = (words: Int32Array): void => void words.fill(0)
+export const beginTurns = (words: Int32Array): void => void words.fill(Said.NO)
 /** Tells the thread to begin no other call. True when it is in none either. */
 export function tellToStop(words: Int32Array): boolean {
-  Atomics.store(words, Word.IS_ENDED, 1)
+  Atomics.store(words, Word.IS_ENDED, Said.YES)
   return isOut(words)
 }
 /** Whether the thread is in no call of the computer now. */
-export const isOut = (words: Int32Array): boolean => Atomics.load(words, Word.IS_BUSY) === 0
+export const isOut = (words: Int32Array): boolean => Atomics.load(words, Word.IS_BUSY) === Said.NO
 /** Settled once `isSo` answers true, or when that takes too long: the computer may never answer. */
 export async function whenSo(isSo: () => boolean, limitMs: number): Promise<void> {
   const until = performance.now() + limitMs
