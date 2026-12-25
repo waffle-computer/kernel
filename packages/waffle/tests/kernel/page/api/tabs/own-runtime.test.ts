@@ -1,6 +1,7 @@
 /** What a tab does with its own runtime: when it starts, parks, comes back, loses its volume, fails and ends. */
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { Fate, type VolumeNews } from "../../../../../kernel/page/api/life/volume-news.ts"
+import type { PresenceState } from "../../../../../kernel/page/types/tabs.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { LOCK, PlayedSite, quiet, until } from "./played-site.ts"
 
@@ -324,7 +325,7 @@ test("an app that tells no stages leads once its start has answered", async () =
   going.resolve()
   await a.leads()
 })
-test.each([
+test.each<[string, boolean, PresenceState["role"]]>([
   ["is parked", false, "parked"],
   ["leads", true, "leader"],
 ])(
