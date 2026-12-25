@@ -25,7 +25,6 @@ export interface SmokeCatalogProgram {
   readonly id: string
   readonly path: string
   readonly aliases: readonly string[]
-  readonly argv0?: string
   readonly wasm: string
   readonly prepared: PreparedReceipt
 }

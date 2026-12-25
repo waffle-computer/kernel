@@ -4,8 +4,8 @@ import { type PackageProgram, ProgramConflictError } from "../../types/programs.
 import { refuse } from "../not-built.ts"
 import { pathsOf } from "./definition.ts"
 
-/** Programs with a Worker of their own need lanes, and `argv0` a word of the kernel's. */
-const LATER_IN_PROGRAM = ["launch", "argv0"] as const
+/** Programs with a Worker of their own need lanes. */
+const LATER_IN_PROGRAM = ["launch"] as const
 
 export interface ProgramPlan {
   readonly program: PackageProgram

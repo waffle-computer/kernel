@@ -6,4 +6,4 @@ The new kernel installs programs: the `programs` option, `runtime.programs`, `in
 
 A program with a `prepared` receipt runs as its build made it, and can fork and have threads. Every released program is such a program. The option `preparedReceipts` does the same for programs that the page writes into files itself.
 
-`registerProgram()` now creates the file by itself, and releasing the program removes it. Adapters, launchers, `argv0` and `memoryGroups` throw `NotBuiltYet` for now.
+`registerProgram()` now creates the file by itself, and releasing the program removes it. Adapters, launchers and `memoryGroups` throw `NotBuiltYet` for now.
