@@ -1234,50 +1234,44 @@ const cases: Readonly<Record<string, Case>> = {
     compare("without the reader")
     f.isWhole(h)
   },
-  "the page's epoll says the same as TypeScript's"(f) {
+  "the page's epoll says what Linux says"(f) {
     const h = new Hand(false)
     const page = pageOf(h.world, pageProcess(h.world))
     const { kernel } = page.world
-    const { epolls } = eventsOf(page.world)
     page.pipe()
     const mine = page.events.epoll()!
-    const theirs = epolls.create(page.slot, true)
-    works(mine, theirs)
+    works(mine)
     const edge = EpollBit.ET
-    for (const [how, fd, events] of [
-      [Ctl.ADD, READ, Ready.In | Ready.End | edge],
-      [Ctl.ADD, READ, Ready.In],
-      [Ctl.MOD, WRITE, Ready.Out],
-      [Ctl.ADD, WRITE, Ready.Out | edge],
-      [Ctl.MOD, WRITE, Ready.Out | EpollBit.ONESHOT],
-      [Ctl.ADD, 50, Ready.In],
-      [Ctl.DEL, 50, 0],
-      [9, READ, Ready.In],
-    ] as const) {
-      const want = epolls.control(page.slot, theirs, how, fd, events, fd, 0)
+    for (const [how, fd, events, want] of [
+      [Ctl.ADD, READ, Ready.In | Ready.End | edge, 0],
+      [Ctl.ADD, READ, Ready.In, -Errno.EXIST],
+      [Ctl.MOD, WRITE, Ready.Out, -Errno.NOENT],
+      [Ctl.ADD, WRITE, Ready.Out | edge, 0],
+      [Ctl.MOD, WRITE, Ready.Out | EpollBit.ONESHOT, 0],
+      [Ctl.ADD, 50, Ready.In, -Errno.BADF],
+      [Ctl.DEL, 50, 0, -Errno.BADF],
+      [9, READ, Ready.In, -Errno.INVAL],
+    ] as const)
       f.equal(`control ${how} of ${fd}`, page.events.control(mine, how, fd, events), want)
-    }
-    /** What both tell, until nothing is left. Then the page is woken by the next change. */
-    const compare = (when: string, isSomething = true): void => {
-      const [got, want]: string[][] = [[], []]
-      const tell = (fd: number, events: number): void => void got!.push(`${fd}: ${events}`)
+    /** What it tells until nothing is left. Then the page is woken by the next change. */
+    const tells = (when: string, ...want: readonly (readonly [fd: number, events: number])[]) => {
+      const got: string[] = []
+      const tell = (fd: number, events: number): void => void got.push(`${fd}: ${events}`)
       let count = page.events.wait(mine, 1, tell)
       while (count! > 0) count = page.events.wait(mine, 1, tell)
       f.equal(`the last answer ${when}`, count, BLOCK)
-      epolls.wait(page.slot, theirs, 8, true, (_, events, fd) => want!.push(`${fd}: ${events}`))
-      f.equal(when, got!.join(), want!.join())
-      f.equal(`something ${when}`, want!.length > 0, isSomething)
+      f.equal(when, got.join(), want.map(([fd, events]) => `${fd}: ${events}`).join())
     }
-    compare("at the beginning")
-    compare("without a change", false)
+    tells("at the beginning", [WRITE, Ready.Out])
+    tells("without a change")
     const wakes = kernel.proc(page.slot, P.Wake)
     page.write(WRITE, 100)
     f.isTrue("nobody woke the page", kernel.proc(page.slot, P.Wake) !== wakes)
-    compare("after a write")
+    tells("after a write", [READ, Ready.In])
     page.close(WRITE)
-    compare("at the end")
+    tells("at the end", [READ, Ready.In | Ready.Hup])
     f.isWhole(h)
-    f.equal("the rows of epoll", epolls.audit().join("; "), "")
+    f.equal("the rows of epoll", eventsOf(page.world).epolls.audit().join("; "), "")
   },
   "many news of an epoll come in more than one call"(f) {
     const h = new Hand(false)
@@ -1306,8 +1300,14 @@ const cases: Readonly<Record<string, Case>> = {
     for (const [path, mask] of WATCHED) both.add(path, mask)
     f.equal("before anything has happened", both.inRust.take(new Uint8Array(BYTES_AT_ONCE)), 0)
     const before = both.wakes
-    works(-mkdir(h, "/open/more"), h.open("/open/more/file", { flags: Open.CREAT, write: true }))
-    works(-writes(h, 0, 100), -renames(h, "/open/a", "/open/more/a"), -unlink(h, "/open/b"))
+    works(-mkdir(h, "/open/more"))
+    const file = h.open("/open/more/file", { flags: Open.CREAT, write: true })
+    works(
+      file,
+      -writes(h, file, 100),
+      -renames(h, "/open/a", "/open/more/a"),
+      -unlink(h, "/open/b"),
+    )
     f.isTrue("nobody woke the page", both.wakes !== before)
     both.compare("changes")
     for (const number of [1, 2, 2, 50]) both.remove(number)
