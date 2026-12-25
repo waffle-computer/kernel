@@ -1,5 +1,6 @@
 /** Program packages (coreutils, sed, python, ...) for a page's runtime. */
-export { defineProgramPackage, installPrograms } from "../kernel/page/api/index.js"
+export { defineProgramPackage, installPrograms, linkedSource } from "../kernel/page/api/index.js"
+export type { LinkedMember, LinkedProgram } from "../kernel/linking/linked-source.js"
 export {
   ProgramConflictError,
   ProgramRollbackError,

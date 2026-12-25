@@ -1,5 +1,6 @@
 /** Disk Workers that go wrong in a way that the test chooses. */
-import { MARK, volumeLock } from "../life/tools.ts"
+import { volumeLock } from "../life/in-page.ts"
+import { MARK } from "../life/tools.ts"
 
 const CHANNEL = "played-disk"
 /** How long `fullForAWhile` has no room. */
