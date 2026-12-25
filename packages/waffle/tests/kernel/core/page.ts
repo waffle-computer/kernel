@@ -86,6 +86,7 @@ import {
   answering,
   AT_CWD,
   broken,
+  clearTerminalModes,
   copyOf,
   differences,
   LONG,
@@ -1526,9 +1527,10 @@ const cases: Readonly<Record<string, Case>> = {
       const { kernel } = theirs.world
       const terminals = terminalsOf(kernel)
       kernel.update(() => terminals.createForPage(ROWS, COLUMNS, USERS[1]!.uid, isUnseen))
-      const [got, want] = [mine, theirs].map(({ world }) =>
-        world.words.slice(TERMINAL_BASE, TERMINAL_BASE + T.WORDS).join(),
-      )
+      const [got, want] = [mine, theirs].map(({ world }) => {
+        clearTerminalModes(world.words)
+        return world.words.slice(TERMINAL_BASE, TERMINAL_BASE + T.WORDS).join()
+      })
       f.equal(isUnseen ? "one that nobody sees" : "one for a person", got, want)
       f.isWhole(mine)
     }

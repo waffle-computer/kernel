@@ -1,5 +1,5 @@
 //! Opening both sides of a terminal, and what is left of it when they close.
-use super::names::{TerminalName, console, has_master};
+use super::names::{TerminalName, console, has_master, usual_mode};
 use super::notes::show_page;
 use super::sessions::{NOBODY, control, leads, own};
 use crate::calls::{Caller, begin};
@@ -188,6 +188,7 @@ pub fn new_terminal(
     locked.fill(new.field(Terminal::block), block);
     locked.fill(new.field(Terminal::master), master);
     locked.fill(new.field(Terminal::owner), owner);
+    locked.fill(new.field(Terminal::mode), usual_mode());
     locked.set(terminal.row().is_used(), true);
     Ok(terminal)
 }

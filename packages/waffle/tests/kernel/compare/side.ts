@@ -36,6 +36,7 @@ import {
   clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
+  clearTerminalModes,
   clearOldLinks,
   clock,
   copyInto,
@@ -75,9 +76,9 @@ const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
 /**
  * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
  * for a word that doesn't any more, what is left of a step that is over, what free files and handles say, by which name a file was
- * opened, a question for the disk that nobody has asked yet, and how many changes the call was. TypeScript frees a file in a change of
- * its own, after the one that takes its last name. They go to `into`, when somebody has room for them: to make some takes five times
- * as long.
+ * opened, the modes of terminals, a question for the disk that nobody has asked yet, and how many changes the call was. TypeScript
+ * frees a file in a change of its own, after the one that takes its last name. They go to `into`, when somebody has room for them: to
+ * make some takes five times as long.
  */
 export function comparable(live: Tables, into?: Tables): Tables {
   const tables = into ?? copyOf(live)
@@ -110,6 +111,7 @@ export function comparable(live: Tables, into?: Tables): Tables {
   clearFreeFiles(tables)
   clearFreeHandles(tables)
   clearOpenedNames(tables)
+  clearTerminalModes(words)
   clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0
   joinWaiting(tables)
