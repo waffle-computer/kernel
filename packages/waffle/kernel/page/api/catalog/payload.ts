@@ -52,6 +52,8 @@ export class Payload {
   private bytes: Uint8Array | undefined
   private loading: Promise<void> | undefined
   private isLoaded = false
+  /** Its last preload was refused, although its bytes may be there. */
+  private isRefused = false
   private readonly closing = new AbortController()
   private readonly forget = new Map<Contents, () => void>()
   /** How to take the adapter from each of the files again. */
@@ -80,6 +82,13 @@ export class Payload {
     const [path] = this.plan.paths
     const { places } = await this.parts
     if (!(await places.isOurs(path))) throw replaced(path)
+    if (this.isRefused) this.tell({ kind: ProgramLoadKind.LOADED })
+    this.isRefused = false
+  }
+  /** It could not run, whatever its own bytes are. The next preload tries again. */
+  refuse(error: Error): void {
+    this.isRefused = true
+    this.tell({ kind: ProgramLoadKind.ERROR, error })
   }
   /** Loads nothing any more, and tells a load that goes on to stop. */
   readonly stop = (): void => this.closing.abort(uninstalled())
@@ -95,7 +104,7 @@ export class Payload {
 
   private async run(): Promise<void> {
     const { signal } = this.closing
-    this.isLoaded = false
+    this.isLoaded = this.isRefused = false
     this.tell({ kind: ProgramLoadKind.PREPARING })
     try {
       // Side by side with the download.
@@ -234,6 +243,6 @@ export class Payload {
     tell(this.plan.onLoad, Object.freeze(state))
   }
 }
-const uninstalled = (): Error => new Error("Program is being uninstalled")
+const uninstalled = (): Error => new DOMException("Program is being uninstalled", "AbortError")
 const replaced = (path: string): ProgramConflictError =>
   new ProgramConflictError(path, "somebody has replaced its file")
