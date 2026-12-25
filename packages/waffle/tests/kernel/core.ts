@@ -76,7 +76,7 @@ export {
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
 export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
 export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.ts"
-export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
+export { LOCK_MISUSED, LockMisused, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { after as afterSteps, Mishap } from "../../../../lab/combined/core/mishap.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
