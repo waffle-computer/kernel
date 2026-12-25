@@ -5,10 +5,10 @@ import {
   EADDRINUSE, EAFNOSUPPORT, EALREADY, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINPROGRESS, EINTR, EINVAL, ENAMETOOLONG, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest,
 } from "../abi/wire.ts"
 import {
-  INET4_BYTES, INET6_BYTES, IPV6_V6ONLY, LINGER_BYTES, LONGEST_ADDRESS, Message, OptionLevel, Protocol, RING_BYTES, SocketOption, TCP_NODELAY, TIME_BYTES, TypeFlag,
+  INET4_BYTES, INET6_BYTES, IPV6_V6ONLY, LINGER_BYTES, LONGEST_ADDRESS, Message, OptionLevel, Protocol, RING_BYTES, SocketOption, TCP_NODELAY, TIMEVAL_BYTES, TypeFlag,
 } from "../../abi/socket-wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
-import { newStat, ROOT_INO } from "../files/src/store.ts"
+import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
 import { F, P } from "../combined/kernel/layout.ts"
 import type { AddedImport } from "../combined/modules.ts"
 import type { Task } from "../combined/task.ts"
@@ -16,8 +16,6 @@ import { Kind } from "./kernel/kinds.ts"
 import { type Address, Domain, newAddress, newReceived, Option, type Sockets, SocketState, SocketType } from "./kernel/sockets.ts"
 import { Socket as K } from "./kernel/rows.ts"
 
-/** The Preview 1 type of a socket, which is also its type in the store. */
-const SOCKET_NODE = 6
 const NONBLOCK_FILE = 4
 const LOOPBACK4 = 127
 const SLASH = 47
@@ -97,7 +95,7 @@ function limited(p: Task, result: number): number {
 const wasHandled = (p: Task): boolean => someHaveLimits && ends.get(p) === HANDLED && ends.delete(p)
 /** Reads a `timeval` as milliseconds, or answers -1. */
 function readLimit(view: DataView, at: number, length: number): number {
-  if (length !== TIME_BYTES) return -1
+  if (length !== TIMEVAL_BYTES) return -1
   const seconds = Number(view.getBigInt64(at, true))
   const micros = Number(view.getBigInt64(at + 8, true))
   if (seconds < 0 || micros < 0 || micros >= 1e6) return -1
@@ -106,7 +104,7 @@ function readLimit(view: DataView, at: number, length: number): number {
 
 export function addSocketCalls(calls: CombinedCalls, sockets: Sockets): void {
   calls.added[Kind.SOCKET] = {
-    type: SOCKET_NODE,
+    type: FileType.SOCKET,
     isWhole: true,
     unread: (file) => sockets.unread(file),
     read(p, file, into, nonblock) {
@@ -162,7 +160,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     if (!isPath()) return 0
     const errno = files.waited(files.stat(cwd(), pathOf(), true, found))
     if (errno < 0) return code(errno)
-    if (found.type !== (SOCKET_NODE as number)) return ECONNREFUSED
+    if (found.type !== FileType.SOCKET) return ECONNREFUSED
     address.inode = files.identityOf(found.row)
     address.named = found.aux
     return 0
@@ -230,7 +228,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     // The file and the name of the socket are one change, so no program finds one without the other.
     const socket = sockets.socketOf(file)
     const mode = 0o777 & ~kernel.proc(seat.proc.home, P.Umask)
-    const errno = files.waited(files.node(cwd(), pathOf(), SOCKET_NODE, mode, (ino) => {
+    const errno = files.waited(files.node(cwd(), pathOf(), FileType.SOCKET, mode, (ino) => {
       address.inode = files.identityOf(ino)
       return sockets.bindWithin(socket, address) || socket + 1
     }))
@@ -319,12 +317,17 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     return 0
   }
   function receiveOne(file: number, into: Uint8Array, flags: number, peek: boolean): number {
-    received.length = 0
+    received.length = received.port = 0
     const n = sockets.receive(seat.proc.slot, file, waits(file, flags, K.ReceiveLimit), into, peek, received)
     if (n < 0) return code(n)
     store(more.out, flags & Message.TRUNC ? received.length : n)
     store(more.outFlags, received.length > n ? Message.TRUNC : 0)
     store(more.outCount, 0)
+    // The socket receives no more. Whoever sends has a port.
+    if (!received.port) {
+      if (more.length) store(more.length, 0)
+      return 0
+    }
     const domain: Domain = sockets.get(sockets.socketOf(file), K.Domain)
     return writeAddress(more.address, more.length, domain, received.port, new Uint8Array(0))
   }

@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 784094537;
+pub const VERSION: i32 = -675059279;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -571,6 +571,7 @@ crate::numbered! { FileType
     Char = 2,
     Dir = 3,
     File = 4,
+    Socket = 6,
     Link = 7,
 }
 pub mod open_flag {
@@ -847,9 +848,10 @@ pub mod socket {
     pub const PEER: u32 = 72;
     pub const RECEIVE_LIMIT: u32 = 76;
     pub const SEND_LIMIT: u32 = 80;
-    pub const WAIT: u32 = 84;
-    pub const NAME: u32 = 216;
-    pub const WORDS: u32 = 324;
+    pub const LINGER: u32 = 84;
+    pub const WAIT: u32 = 88;
+    pub const NAME: u32 = 220;
+    pub const WORDS: u32 = 328;
 }
 pub mod network {
     pub const NUMBER: u32 = 0;
@@ -860,9 +862,7 @@ pub mod network {
 pub mod datagram {
     pub const LENGTH: u32 = 0;
     pub const DOMAIN: u32 = 4;
-    pub const PORT: u32 = 8;
-    pub const PID: u32 = 12;
-    pub const WORDS: u32 = 16;
+    pub const WORDS: u32 = 8;
 }
 pub mod lock {
     pub const KIND: u32 = 0;
@@ -992,6 +992,10 @@ pub mod socket_mark {
     pub const ANY: i32 = 256;
     pub const FRESH: i32 = 512;
     pub const GATEWAY: i32 = 1024;
+    pub const HEARS_IPV4: i32 = 2048;
+    pub const HEARS_IPV6: i32 = 4096;
+    pub const HEARS_LOCAL: i32 = 8192;
+    pub const PEER_IPV4: i32 = 16384;
 }
 pub mod shut {
     pub const READ: i32 = 1;
@@ -1020,18 +1024,21 @@ crate::numbered! { Life
     Gone = 3,
 }
 pub mod feature {
-    pub const APP_BASE: i32 = 341328;
+    pub const APP_BASE: i32 = 342352;
+    pub const DATAGRAM_PID_BIT: i32 = 4;
+    pub const DATAGRAM_PORT_BIT: i32 = 16;
     pub const EPOLL_BASE: i32 = 205040;
     pub const EVENT_BASE: i32 = 191280;
-    pub const FIFO_BASE: i32 = 327544;
+    pub const FIFO_BASE: i32 = 328568;
     pub const FIRST_FREE_PORT: i32 = 32768;
-    pub const INOTIFY_BASE: i32 = 329784;
+    pub const INOTIFY_BASE: i32 = 330808;
     pub const LAST_PORT: i32 = 65535;
     pub const LINKS: i32 = 2;
-    pub const LOCK_BASE: i32 = 321136;
+    pub const LOCK_BASE: i32 = 322160;
     pub const LOCK_LISTS: i32 = 8;
-    pub const LOCK_WAIT_BASE: i32 = 325232;
+    pub const LOCK_WAIT_BASE: i32 = 326256;
     pub const LONGEST_DATAGRAM: i32 = 65507;
+    pub const LONGEST_DATAGRAM6: i32 = 65527;
     pub const MAX_APPS: i32 = 256;
     pub const MAX_EPOLLS: i32 = 64;
     pub const MAX_EVENTS: i32 = 128;
@@ -1044,16 +1051,16 @@ pub mod feature {
     pub const MAX_TIMERS: i32 = 64;
     pub const MAX_WATCHES: i32 = 2048;
     pub const MAX_WATCH_BLOCKS: i32 = 8;
-    pub const NETWORK_BASE: i32 = 341316;
-    pub const PROCESS_FILES_OPEN: i32 = 347664;
-    pub const PROCESS_FILE_BASE: i32 = 345424;
+    pub const NETWORK_BASE: i32 = 342340;
+    pub const PROCESS_FILES_OPEN: i32 = 348688;
+    pub const PROCESS_FILE_BASE: i32 = 346448;
     pub const SIGNAL_BASE: i32 = 202800;
     pub const SOCKET_BASE: i32 = 238192;
     pub const TIMER_BASE: i32 = 200240;
-    pub const WATCHING_BASE: i32 = 341048;
+    pub const WATCHING_BASE: i32 = 342072;
     pub const WATCH_BASE: i32 = 207472;
     pub const WATCH_LISTS: i32 = 256;
-    pub const WATCH_LIST_BASE: i32 = 341060;
+    pub const WATCH_LIST_BASE: i32 = 342084;
 }
 pub mod region {
     pub const MAX_MEMORY_MAPS: i32 = 1024;
@@ -1062,19 +1069,19 @@ pub mod region {
     pub const MAX_PROCESS_TIMERS: i32 = 128;
     pub const MAX_QUEUED_SIGNALS: i32 = 512;
     pub const MAX_SEMAPHORES: i32 = 256;
-    pub const MEMORY_MAP_BASE: i32 = 376352;
+    pub const MEMORY_MAP_BASE: i32 = 377376;
     pub const MEMORY_MAP_WORDS: i32 = 16;
-    pub const MEMORY_OBJECT_BASE: i32 = 359968;
+    pub const MEMORY_OBJECT_BASE: i32 = 360992;
     pub const MEMORY_OBJECT_WORDS: i32 = 16;
-    pub const PORT_BASE: i32 = 398880;
+    pub const PORT_BASE: i32 = 399904;
     pub const PORT_WORDS: i32 = 8;
-    pub const PROCESS_TIMER_BASE: i32 = 396832;
+    pub const PROCESS_TIMER_BASE: i32 = 397856;
     pub const PROCESS_TIMER_WORDS: i32 = 16;
-    pub const QUEUED_SIGNAL_BASE: i32 = 392736;
+    pub const QUEUED_SIGNAL_BASE: i32 = 393760;
     pub const QUEUED_SIGNAL_WORDS: i32 = 8;
-    pub const SEMAPHORE_BASE: i32 = 347680;
+    pub const SEMAPHORE_BASE: i32 = 348704;
     pub const SEMAPHORE_WORDS: i32 = 48;
-    pub const UNUSED_BASE: i32 = 400928;
+    pub const UNUSED_BASE: i32 = 401952;
 }
 crate::numbered! { Device
     Null = 259,
@@ -1325,9 +1332,10 @@ pub mod socket_wire {
     pub const IPV6_V6ONLY: i32 = 26;
     pub const LINGER_BYTES: i32 = 8;
     pub const LONGEST_ADDRESS: i32 = 4097;
+    pub const NO_DOMAIN: i32 = 0;
     pub const RING_BYTES: i32 = 65536;
     pub const TCP_NODELAY: i32 = 1;
-    pub const TIME_BYTES: i32 = 16;
+    pub const TIMEVAL_BYTES: i32 = 16;
 }
 pub mod wire {
     pub const CHANGEABLE_FLAGS: i32 = 5;

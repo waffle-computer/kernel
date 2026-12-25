@@ -254,6 +254,11 @@ impl Failure {
     pub const fn number(self) -> i32 {
         self.0
     }
+    /// One that a function has passed on as a number.
+    #[inline(always)]
+    pub const fn of(errno: i32) -> Failure {
+        Failure(errno)
+    }
     /// What JavaScript answers for a wait: 0 to go on, or the errno with which the call ends.
     #[inline(always)]
     pub const fn from_wait(errno: i32) -> Result<(), Failure> {

@@ -19,7 +19,7 @@ impl Step {
     }
     /// The call has begun already, so the file that its thread keeps is its own.
     #[inline(always)]
-    fn goes_on(self) -> bool {
+    pub fn goes_on(self) -> bool {
         self.0 & (step::LATER | step::AGAIN) != 0
     }
     #[inline(always)]
@@ -40,6 +40,16 @@ impl Step {
     #[inline(always)]
     pub fn is_split(self) -> bool {
         self.0 & step::SPLIT != 0
+    }
+    /// What it reads stays there for the next call.
+    #[inline(always)]
+    pub fn is_peek(self) -> bool {
+        self.0 & step::PEEK != 0
+    }
+    /// It waits until it has everything, also when it has moved some already.
+    #[inline(always)]
+    pub fn wants_all(self) -> bool {
+        self.0 & step::ALL != 0
     }
     /// Its bytes have to go out together.
     #[inline(always)]

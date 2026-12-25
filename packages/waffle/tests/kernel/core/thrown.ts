@@ -4,14 +4,18 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
-import { P, THREAD_OVER } from "../core.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Errno, THREAD_OVER } from "../core.ts"
 import { keepProgram, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
 import { BUFFER, Program } from "./program.ts"
+import { inet } from "./socket-steps.ts"
+import { kept, keptToo, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
 /** More than one step of the module. */
@@ -52,7 +56,6 @@ const countOf = (program: Program, byte: number): number =>
   program.bytes
     .subarray(BUFFER, BUFFER + LONG)
     .reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
-const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
 /** A process with two threads and the pipe 0 and 1. Answers the row of the other thread. */
 function begin(h: Hand, program: Program): number {
   program.pipe()
@@ -148,6 +151,27 @@ function throwBeforeParts(f: Findings, bytes: number): void {
 }
 
 const cases: Readonly<Record<string, Case>> = {
+  "a send of a long datagram threw, and the next one follows"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const HERE = inet(5000)
+    const to = talker.socket(Domain.INET4, SocketType.DGRAM)
+    const from = talker.socket(Domain.INET4, SocketType.DGRAM)
+    talker.bind(to, HERE)
+    // In TypeScript the whole datagram is one copy.
+    cutCopy(chosen === Core.TYPESCRIPT ? 1 : 2)
+    f.equal(
+      "the send threw",
+      isThrown(() => void talker.sendTo(from, HERE, FOREIGN, LONG)),
+      true,
+    )
+    f.equal("the next send", talker.sendTo(from, HERE, OWN, LONG), 0)
+    f.equal("how much of it went", talker.told, LONG)
+    talker.receives(to, OWN, LONG)
+    f.equal("a second one", talker.receive(to, LONG, Message.DONTWAIT), Errno.AGAIN)
+    f.equal("files that the thread still keeps", kept(h) + keptToo(h), 0)
+    f.isWhole(h)
+  },
   "a read of a pipe threw, the other thread ended, and a read of a file follows"(f) {
     const h = new Hand(false)
     const program = new Program(h)

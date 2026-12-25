@@ -8,6 +8,7 @@ import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../core.ts"
 import { AT_CWD } from "../world.ts"
+import { SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
 import { answersAt, type Asked, putQuestions } from "./polling.ts"
 
 export const WASI = "wasi_snapshot_preview1"
@@ -34,6 +35,7 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "path_rename"],
   [WASI, "fd_close"],
   [FS, "path_filestat_ext"],
+  [FS, "path_open_mode"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
   [PROC, "claim_signal"],
@@ -51,6 +53,7 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   ["wasi", "thread-spawn"],
   ...EVENTFUL.map((name) => [PROC, name] as const),
   ...WATCHING.map((name) => [FS, name] as const),
+  ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
 ]
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
@@ -170,6 +173,11 @@ export class Program {
   protected putPath(path: string): number {
     return new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT)).written
   }
+  open(path: string, flags: number, rights: bigint): number | undefined {
+    const { written } = new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT))
+    const how = [flags, rights, 0n, 0, 0o666] as const
+    return this.call(FS, "path_open_mode", AT_CWD, FOLLOW, PATH, written, ...how, OUT)
+  }
   stat(path: string): number | undefined {
     const written = this.putPath(path)
     this.view.setBigInt64(STAT_SIZE, -1n, true)
@@ -256,6 +264,10 @@ export class Program {
   /** What the last `poll` heard. */
   get heard(): string {
     return answersAt(this.view, ANSWERS, this.moved ?? 0).join(", ")
+  }
+  /** A call of `runtime_net`, with the places of `socket-steps.ts` for what it needs in the memory. */
+  net(name: SocketName, ...args: readonly number[]): number | undefined {
+    return this.call(SOCKET_IMPORTS[name][0], name, ...args)
   }
   waitid(kind: number, id: number, options: number): number | undefined {
     return this.call(PROC, "waitid", kind, id, options, OUT)

@@ -1,7 +1,7 @@
 //! Changes of names: `mkdir`, `symlink`, `link`, `rename`, `unlink` and `rmdir`. Each is one change under the lock, so nobody sees a
 //! file with two names during a `rename`, or with none.
 use crate::calls::{Caller, Given, begin};
-use crate::create::{Maker, NewFile, put_link_text};
+use crate::create::make_named;
 use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
 use crate::files::find;
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
@@ -187,7 +187,7 @@ impl Aside {
 /// The directory for a new name and the name, which nobody has there yet. The path is laid out already. Only the name of a new
 /// directory may have a slash behind it.
 #[inline(always)]
-fn new_name(
+pub fn new_name(
     quiet: Quiet,
     question: Question,
     of_directory: bool,
@@ -230,18 +230,19 @@ fn make_directory(
     edit(outside, me.worker, |edit| {
         let question = given.by(me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit.quiet(), question, true)?;
-        let new = NewFile::plan(edit.quiet(), question.who, parent, name, 0)?;
-        new.make(
+        let mode = mode & FROM_MODE & !me.process.umask().get();
+        make_named(
             edit,
-            Maker {
-                kind: FileType::Dir,
-                who: question.who,
-                permissions: mode & FROM_MODE & !me.process.umask().get(),
-                ms,
-            },
-        );
-        Ok(())
+            me.number(),
+            question.start,
+            question.bytes,
+            FileType::Dir,
+            mode,
+            0,
+            ms,
+        )
+        .unpack()
+        .map(|_| ())
     })
 }
 #[inline(always)]
@@ -254,16 +255,18 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
     edit(outside, me.worker, |edit| {
         let question = given.by(me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit.quiet(), question, false)?;
-        let new = NewFile::plan(edit.quiet(), question.who, parent, name, text.bytes)?;
-        let maker = Maker {
-            kind: FileType::Link,
-            who: question.who,
-            permissions: EVERYTHING,
+        make_named(
+            edit,
+            me.number(),
+            question.start,
+            question.bytes,
+            FileType::Link,
+            EVERYTHING,
+            text.bytes,
             ms,
-        };
-        put_link_text(edit, new.make(edit, maker), text.text());
-        Ok(())
+        )
+        .unpack()
+        .map(|_| ())
     })
 }
 /// Another name for a file. A link gets one itself.

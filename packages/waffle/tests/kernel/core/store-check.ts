@@ -116,6 +116,9 @@ const FILLS_BYTES: Reasons = {
   "writes::copy_in":
     "a page that no file named before, or the only one of a write, which may be cut short",
   "writes::clear_past_end": "bytes past the end of a file, which mean nothing",
+  "sockets::datagrams::put_down": "the same",
+  "sockets::datagrams::put_word": "the same",
+  "sockets::names::set_name": "the name of a socket that has none until its length says so",
 }
 const OF_GROUND = /^(word|bytes|free|rows|undo|change|edit|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */

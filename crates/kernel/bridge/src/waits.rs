@@ -58,8 +58,8 @@ mod state {
     /// Every handler ends it, and not only one without `SA_RESTART`.
     pub const ENDS: u32 = 1 << 11;
     pub const IS_FOR_CHILD: u32 = 1 << 12;
-    /// The kernel has told a limit, which is in `until` since then.
-    pub const IS_LIMITED: u32 = 1 << 13;
+    /// The call has begun to wait. Its limit counts as it was then, and is in `until` since.
+    pub const HAS_WAITED: u32 = 1 << 13;
     /// From here on is how often it has waited for the disk.
     pub const ONE_LOAD: u32 = 1 << 16;
 }
@@ -220,11 +220,12 @@ fn late(until: f64) -> u32 {
 fn sooner(until: f64) -> f64 {
     until.min(host::of_shared(kernel::look_at(caller())))
 }
-/// When the call stops waiting, now that a try has `said` this. A limit begins with the first wait for which the kernel tells one.
+/// When the call stops waiting, now that a try has `said` this. A limit begins with the first wait, and a call that has waited
+/// before stays with what it had then.
 #[inline(never)]
 fn until_of(until: f64, state: u32, said: i32) -> f64 {
     let is_limited = said == answer::LIMITED || said == answer::LIMITED_ONCE;
-    if !is_limited || state & state::IS_LIMITED != 0 {
+    if !is_limited || state & state::HAS_WAITED != 0 {
         return until;
     }
     until.min(host::now() + kernel::limit(caller()).0)
@@ -259,7 +260,7 @@ const AGAIN: i32 = 0;
 /// A try was not the end of its call. Waits until the next one may be. Once for all calls that can wait.
 #[inline(never)]
 fn go_on(state: u32, until: f64, reply: Reply) -> Next {
-    let ends = match state & state::ENDS {
+    let ends = |state: u32| match state & state::ENDS {
         0 => Handled::Restarts,
         _ => Handled::Ends,
     };
@@ -269,12 +270,13 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
         Err(StopOf::Refused(RefusalOf::Errno(failure))) => Next::new(state, failure.number()),
         // Everything below waits, for the lock too.
         Err(_) if ends_here(state) => Next::new(state, Failure::from(Errno::EINTR).number()),
-        Err(StopOf::NotYet(seen)) => wait(state, until, until, seen, ends),
-        Err(StopOf::LookAt(seen)) => wait(state, until, sooner(until), seen, ends),
-        Err(StopOf::Limited(seen)) => wait(state | state::IS_LIMITED, until, until, seen, ends),
-        Err(StopOf::LimitedOnce(seen)) => {
-            let state = state | state::IS_LIMITED | state::ENDS;
+        Err(StopOf::LookAt(seen)) => wait(state, until, sooner(until), seen, ends(state)),
+        Err(StopOf::LimitedOnce(seen)) if state & state::HAS_WAITED == 0 => {
+            let state = state | state::HAS_WAITED | state::ENDS;
             wait(state, until, until, seen, Handled::Ends)
+        }
+        Err(StopOf::NotYet(seen) | StopOf::Limited(seen) | StopOf::LimitedOnce(seen)) => {
+            wait(state | state::HAS_WAITED, until, until, seen, ends(state))
         }
         Err(StopOf::FromDisk(_)) if state / state::ONE_LOAD == MOST_LOADS => {
             Next::new(state, answer::NOT_HERE)

@@ -12,9 +12,10 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { P, type Task } from "../core.ts"
 import { AT_CWD, type World } from "../world.ts"
 import { type Asked, putQuestions } from "./polling.ts"
+import { putAddress, SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
 import "./sockets.ts"
 
-const GUEST_PAGES = 2
+const GUEST_PAGES = 3
 const [IOVS, OUT, QUESTIONS, ANSWERS, BUFFER] = [0, 256, 1024, 2048, 4096] as const
 /** Where the signals are that a call asks for, and a time that is over at once. */
 const [SIGNALS, NO_TIME] = [320, 328] as const
@@ -26,7 +27,6 @@ export const INFINITE = 0xffff_ffff_ffff_ffffn
 const TEXTS = [65536, 65536 + 8192] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
-const NET = "runtime_net"
 const WAIT = "__waffle_wait32"
 const FOR_EVER = -1n
 const WANTED = [
@@ -46,7 +46,6 @@ const WANTED = [
   [PROC, "waitid"],
   [WASI, "poll_oneoff"],
   [WASI, "fd_close"],
-  [NET, "socketpair"],
   [PROC, "kill"],
   [PROC, "kill_group"],
   [PROC, "setpgid"],
@@ -58,6 +57,7 @@ const WANTED = [
   [PROC, "thread_exit"],
   // A program that can have threads keeps the files of its calls.
   ["wasi", "thread-spawn"],
+  ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
 ] as const
 
 /** The process `task` is the only one left of app number `app`, which the process `owner` has started. */
@@ -178,7 +178,21 @@ export const close = (h: Hand, fd: number): number => made(h, WASI, "fd_close", 
 /** The two descriptors are the first that are free. With `quick` they close with `exec`, and no call waits for them. */
 export function socketPair(h: Hand, quick = false): number {
   const ways = quick ? TypeFlag.CLOEXEC | TypeFlag.NONBLOCK : 0
-  return made(h, NET, "socketpair", Domain.UNIX, SocketType.STREAM | ways, 0, OUT)
+  return net(h, "socketpair", Domain.UNIX, SocketType.STREAM | ways, 0, OUT)
+}
+/** A call of `runtime_net`, with `address` where `socket-steps.ts` puts one. */
+export function net(h: Hand, name: SocketName, ...args: number[]): number {
+  return made(h, SOCKET_IMPORTS[name][0], name, ...args)
+}
+export function netWith(
+  h: Hand,
+  name: SocketName,
+  fd: number,
+  address: Uint8Array,
+  ...before: number[]
+): number {
+  const there = putAddress(placeOf(h.world).memory!, address)
+  return net(h, name, fd, ...before, ...there, ...(before.length > 0 ? [OUT] : []))
 }
 export const kill = (h: Hand, pid: number, signal: number): number =>
   made(h, PROC, "kill", pid, signal)

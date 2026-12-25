@@ -111,8 +111,10 @@ export enum Socket {
   /** How many milliseconds a call waits at most, or 0 for as long as it takes. */
   ReceiveLimit = 19,
   SendLimit = 20,
+  /** The seconds of `SO_LINGER` plus one, or 0 when it is off. No close waits here, so it is only told. The core in TypeScript never sets it. */
+  Linger = 21,
   /** Who waits for a connection, or for room among those that wait. */
-  Wait = 21,
+  Wait = 22,
   Name = Wait + LIST_WORDS,
   WORDS = Name + 27,
 }
@@ -132,16 +134,17 @@ export const FIRST_FREE_PORT = 32768
 export const LAST_PORT = 65535
 /** What stands before each datagram where it waits to be read. Its bytes follow, and then as many as a whole word needs. */
 export enum Datagram {
-  /** How many bytes it has. */
+  /** How many bytes it has, and from this bit on the port that it came from. */
   Length = 0,
-  /** The domain and the port that it came from, and the process that sent it. */
+  /** The domain that it came by, and from this bit on the process that sent it. */
   Domain = 1,
-  Port = 2,
-  Pid = 3,
-  WORDS = 4,
+  WORDS = 2,
 }
-/** As for UDP over IPv4. */
+export const DATAGRAM_PORT_BIT = 16
+export const DATAGRAM_PID_BIT = 4
+/** By IPv4, and by IPv6, whose own head doesn't count. */
 export const LONGEST_DATAGRAM = 65507
+export const LONGEST_DATAGRAM6 = 65527
 export enum Lock {
   /** Its `LockKind`, or 0. */
   Kind = 0,

@@ -20,6 +20,7 @@ mod groups;
 mod host;
 mod kill;
 mod limits;
+mod messages;
 mod names;
 mod notices;
 mod paths;

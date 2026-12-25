@@ -55,7 +55,7 @@ fn read_to_stage(
             Behind::Event => events::read(outside, caller, fd, bytes, step).unpack(),
             Behind::Timer => timers::read(outside, caller, fd, bytes, step).unpack(),
             Behind::Signals => signal_files::read(outside, caller, fd, bytes, step).unpack(),
-            Behind::Socket => sockets::read(outside, caller, fd, bytes, step).unpack(),
+            Behind::Socket => sockets::read(outside, caller, fd, bytes, step, 0).unpack(),
             Behind::Watching => notices::read(outside, caller, fd, bytes, step).unpack(),
             Behind::Epoll | Behind::Process => Err(Errno::EINVAL.into()),
             _ => pipes::read(outside, me, fd, bytes, step),

@@ -124,7 +124,7 @@ pub fn take_out(me: Locked, pipe: PipeId, there: u32, bytes: u32) -> u32 {
     let (first, rest) = parts(pipe, row.tail().get(), count);
     stage.take(first);
     stage.part(first.len(), rest.len()).take(rest);
-    me.add(row.tail(), count as i32);
+    me.add_hot(row.tail(), count as i32);
     let room = row.bytes().get() - there;
     let need = row.need().get();
     // Only when it was too little before. Whoever watches for changes hears of each one once.
@@ -180,7 +180,7 @@ pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> 
     let (first, rest) = parts(pipe, row.head().get(), count);
     first.take(stage.part(0, first.len()));
     rest.take(stage.part(first.len(), rest.len()));
-    me.add(row.head(), count as i32);
+    me.add_hot(row.head(), count as i32);
     wake_waiters(me, row.read_wait());
     Some(count)
 }
@@ -339,12 +339,15 @@ fn new_pipe(me: Locked, count: u32) -> Option<PipeId> {
 pub fn new_pipe_within(me: Locked) -> Option<PipeId> {
     new_pipe(me, PipeId::count() - kept_rows::PIPES as u32)
 }
+/// An `epoll` may still watch a socket for room in a pipe that both of its sides have left. The pipe isn't free until that watch is
+/// gone, or the watch would later take those with it that have come to the same list for another pipe.
 #[inline(always)]
 fn free_pipe(quiet: Quiet, count: u32) -> Option<Fresh<PipeId>> {
     let hint = global::pipe_hint().get().index();
+    let is_unwatched = |pipe: PipeId| pipe.row().write_wait().watch.get().is_none();
     (0..count)
         .map(|index| PipeId::at((hint + index) % count))
-        .find_map(|pipe| Fresh::of(quiet, pipe))
+        .find_map(|pipe| Fresh::of(quiet, pipe).filter(|_| is_unwatched(pipe)))
 }
 #[inline(always)]
 fn new_end(

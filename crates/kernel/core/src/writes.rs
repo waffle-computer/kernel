@@ -40,6 +40,7 @@ fn write_from_stage(
 ) -> Result<u32, Stop> {
     let row = opened(me, fd, step)?.row();
     let kind = row.kind().get();
+    // As a `match`, this makes the compiler want a stack for the writing of files.
     if kind != Some(FileKind::Regular) && kind != Some(FileKind::Device) {
         let bytes = bytes.min(STAGE_BYTES);
         return match Behind::of(kind) {

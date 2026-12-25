@@ -7,8 +7,9 @@ import { Head } from "../../../packages/waffle/kernel/core-ts/files/src/shared/l
 import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { Network, NETWORK_BASE } from "../../../packages/waffle/kernel/core-ts/terminals/kernel/rows.ts"
 import { Hand } from "./cases.ts"
-import { allWritten, AT_CWD, broken, clock, copyOf, differences, LONG, newWorker, OTHER, putBack, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
+import { AFTER_SOCKETS, allWritten, AT_CWD, broken, clock, copyOf, differences, LONG, newWorker, OTHER, putBack, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
 
 class Stopped extends Error {}
 const [ROOT, OWNER, GROUP, STRANGER] = [0, 1, 2, 3] as const
@@ -33,7 +34,9 @@ export interface Stop {
 }
 const isPage = (text: string): boolean => /^page \d/.test(text)
 const WAKE_WORDS = [W.Wake, W.Woken, W.Woken + 1].map((field) => OTHER * W.WORDS + field)
-const WAKES = new RegExp(`^(process \\d+, word ${P.Wake}|workers and blocks 0, word (${WAKE_WORDS.join("|")})): `)
+/** The page sleeps on this word until somebody begins or ends to listen. */
+const LISTENERS = NETWORK_BASE + Network.Listeners - AFTER_SOCKETS
+const WAKES = new RegExp(`^(process \\d+, word ${P.Wake}|workers and blocks 0, word (${WAKE_WORDS.join("|")})|after the sockets 0, word ${LISTENERS}): `)
 const isWake = (text: string): boolean => WAKES.test(text)
 /** First the change, then the file that nobody has any more is freed, in steps. */
 const AND_FREED = true

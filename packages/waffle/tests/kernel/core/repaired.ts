@@ -36,6 +36,7 @@ import {
 } from "./programs.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
+import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
@@ -500,7 +501,8 @@ const cases: Cases = {
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-await runCases(chosen === Core.TYPESCRIPT ? turned(cases) : cases, () => false)
+const all = { ...cases, ...socketCases }
+await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */
 function turned(all: Cases): Cases {

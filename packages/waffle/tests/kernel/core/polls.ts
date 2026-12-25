@@ -3,7 +3,6 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/polls.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Sub } from "../../../kernel/abi/poll-wire.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
@@ -14,7 +13,7 @@ import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
-import { type Asked, atMoment, forErrors, inTime, toRead, toWrite } from "./polling.ts"
+import { type Asked, atMoment, forEnd, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
 import { socketPair } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
@@ -448,7 +447,7 @@ const cases: Readonly<Record<string, Case>> = {
       Array.from({ length: 10 }, (_, i) => `${i * 100 + 99} in`).join(", "),
       ...many.slice(1),
     )
-    const mixed = [toRead(0), { tag: Sub.FD_RDHUP, about: 0 }, inTime(Clock.MONOTONIC, 0)]
+    const mixed = [toRead(0), forEnd(0), inTime(Clock.MONOTONIC, 0)]
     asks(f, program, "of all kinds", "1 in", ...mixed)
     f.isWhole(h)
   },

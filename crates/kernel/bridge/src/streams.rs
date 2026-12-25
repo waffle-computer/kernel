@@ -4,10 +4,12 @@
 //!
 //! What a call has moved stays so. So when a step fails, a call that has moved something ends with that. When a step is not for
 //! this module, the import that was there before goes on behind what is moved already.
+use crate::messages;
 use crate::program::{Pieces, Span};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, host};
+use abi::Reply;
 use abi::layout::{Errno, area, kernel as limits, step, wire};
 
 mod kernel {
@@ -36,20 +38,32 @@ mod slow {
 const COUNT_BYTES: u32 = size_of::<u64>() as u32;
 
 /// The longest read that is over after one step, whatever that brings.
-const READ_AT_ONCE: u32 = area::STAGE_BYTES;
+pub const READ_AT_ONCE: u32 = area::STAGE_BYTES;
 /// The same for a write. A longer one goes out in parts when a pipe has too little room, even if it fits onto the stage.
-const WRITE_AT_ONCE: u32 = limits::PIPE_BUF as u32;
+pub const WRITE_AT_ONCE: u32 = limits::PIPE_BUF as u32;
 
 /// The tries of a call that moves bytes. `is_long` says that it can take several steps.
 #[inline(always)]
-fn tries_for(is_long: bool) -> Tries {
+pub fn tries_for(is_long: bool) -> Tries {
     let length = if is_long { step::MORE } else { step::WHOLE };
     Tries::new(Handled::Restarts).saying(length)
 }
 /// How a call ended, and how many bytes it has moved by then. Without an end the import that was there before goes on with it.
-struct Moved {
-    bytes: u32,
-    end: Here<()>,
+pub struct Moved {
+    pub bytes: u32,
+    pub end: Here<()>,
+}
+impl Moved {
+    /// Nothing came of it here, so any other way to make the call can begin anew.
+    #[inline(always)]
+    fn is_for_others(&self) -> bool {
+        self.bytes == 0 && self.end.is_none()
+    }
+    /// Nobody can read what the call writes.
+    #[inline(always)]
+    pub fn is_broken(&self) -> bool {
+        matches!(self.end, Some(Err(failure)) if failure.is(Errno::EPIPE))
+    }
 }
 /// Tells the program what came of its call. When that isn't over, the import that was there before goes on behind what is moved
 /// already.
@@ -101,7 +115,13 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         return read_nothing(fd, pieces, count, out);
     };
     let mut tries = tries_for(total > READ_AT_ONCE);
-    let moved = read_pieces(&mut tries, fd, list, total);
+    let mut moved = read_pieces(&mut tries, list, total, EndsWith::Less, |_, wanted, how| {
+        kernel::read(caller(), fd, wanted, how)
+    });
+    if moved.is_for_others() {
+        tries.let_go();
+        moved = messages::moved(messages::read_one(fd, pieces, count));
+    }
     settle(Call::Read, fd, out_there, tries, moved, make)
 }
 /// What is left of a read that has nothing to move, or that this module can't make. `read` for no bytes asks the file all the same,
@@ -131,12 +151,27 @@ fn read_nothing(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         make,
     )
 }
+/// When a read is over that has not filled everything yet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EndsWith {
+    /// A step has brought less than it could.
+    Less,
+    /// A step has brought nothing.
+    Nothing,
+}
+/// `read` makes a step of the call: it hears how much is done, how much is still wanted, and what the try says about itself.
 #[inline(always)]
-fn read_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Moved {
+pub fn read_pieces(
+    tries: &mut Tries,
+    mut pieces: Pieces,
+    total: u32,
+    ends_with: EndsWith,
+    mut read: impl FnMut(u32, u32, u32) -> Reply,
+) -> Moved {
     let mut done = 0;
     let end = loop {
         let wanted = total - done;
-        let came = match tries.after(kernel::read(caller(), fd, wanted, tries.how())) {
+        let came = match tries.after(read(done, wanted, tries.how())) {
             Tried::Done(came) => came,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),
@@ -148,7 +183,9 @@ fn read_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Mo
             // Another thread has changed the list. What had no place is lost, and the call says so if nothing had one.
             break Some(Err(Errno::EFAULT.into()));
         }
-        if came < wanted.min(area::STAGE_BYTES) || done == total {
+        let is_less = came < wanted.min(area::STAGE_BYTES);
+        let is_end = came == 0 || is_less && ends_with == EndsWith::Less;
+        if is_end || done == total {
             break Some(Ok(()));
         }
         tries.has_done_a_part(done);
@@ -163,19 +200,28 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         return elsewhere(Call::Write, 0, 0, make);
     };
     let mut tries = tries_for(total > WRITE_AT_ONCE);
-    let moved = write_pieces(&mut tries, fd, list, total);
+    let mut moved = write_pieces(&mut tries, fd, list, total);
+    if moved.is_for_others() {
+        tries.let_go();
+        moved = messages::moved(messages::write_one(fd, pieces, count));
+    }
+    if moved.is_broken() {
+        // The handler makes calls of its own, and it may jump away.
+        tries.let_go();
+        moved.end = Some(host::broken_pipe());
+    }
     settle(Call::Write, fd, out_there, tries, moved, make)
 }
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 #[inline(always)]
-fn write_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Moved {
+pub fn write_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Moved {
     let mut done = 0;
     let end = loop {
         // Others use the stage while this one waits, so the bytes go there each time.
         let mut ahead = pieces;
         let left = total - done;
         let staged = ahead.gather(left.min(area::STAGE_BYTES));
-        if staged == 0 {
+        if staged == 0 && total > 0 {
             break if done == 0 { None } else { Some(Ok(())) };
         }
         let wanted = if staged == area::STAGE_BYTES {
@@ -192,11 +238,6 @@ fn write_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> M
         let gone = match tries.after(kernel::write(caller(), fd, wanted, how)) {
             Tried::Done(gone) => gone,
             Tried::Again => continue,
-            Tried::Failed(failure) if failure.is(Errno::EPIPE) => {
-                // The handler makes calls of its own, and it may jump away.
-                tries.let_go();
-                break Some(host::broken_pipe());
-            }
             Tried::Failed(failure) => break Some(Err(failure)),
             Tried::NotHere => break None,
         };

@@ -1,20 +1,20 @@
 //! The bytes of a connection. They go through its pipes, and this knows what else there is to say: an error of the connection, a
 //! side that has shut down, and the time limits of a socket.
-use crate::calls::Caller;
+use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
-use crate::pipes::{PIPE_BUF, ask_for_room, held, put_in, take_out};
-use crate::waits::{give_up_after, wait_if_it_may, wake_waiters};
+use crate::pipes::{PIPE_BUF, ask_for_room, held, parts, put_in, take_out};
+use crate::sockets::{told, wait};
+use crate::waits::wake_waiters;
 use abi::layout::{Domain, Errno, FileKind, SocketState, SocketType};
-use abi::times::{Handled, Limit, Milliseconds};
-use abi::{Refusal, Stop};
-use ground::ids::FileId;
+use abi::{Refusal, Reply, Stop};
+use ground::ids::{FileId, PipeId};
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
-use ground::tables::files::WaitList;
+use ground::tables::area::STAGE_BYTES;
 use ground::tables::sockets::{Shut, Socket};
-use ground::word::Word;
 
-/// Up to `bytes` onto the stage. What has come is there to be read, whatever happened afterwards.
+/// Up to `bytes` onto the stage. What has come is there to be read, whatever happened afterwards. A call that only looks begins
+/// `from` bytes behind what it would read.
 ///
 /// A function of its own, as `write` is, so the reads of files stay small.
 #[inline(never)]
@@ -24,26 +24,38 @@ pub fn read(
     fd: i32,
     bytes: u32,
     step: Step,
+    from: u32,
 ) -> Packed<Result<u32, Stop>> {
     let me = Caller::of(caller);
-    Packed::new(lock::with(outside, me.worker, |locked| {
-        read_within(locked, me, fd, bytes, step)
+    Packed::new(lock::with_hot(outside, me.worker, |locked| {
+        read_within(locked, me, fd, bytes, step, from)
     }))
 }
 #[inline(always)]
-fn read_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
+fn read_within(
+    locked: Locked,
+    me: Caller,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+    from: u32,
+) -> Result<u32, Stop> {
     let file = opened(me, fd, step)?;
     let socket = stream(file)?;
     let pipe = socket.incoming().get();
     if let Some(pipe) = pipe {
         let there = held(pipe.row());
+        if step.is_peek() && there > 0 {
+            keep(locked, me, file, step);
+            return Ok(look_at(locked, pipe, there, bytes, from));
+        }
         if there > 0 {
             keep(locked, me, file, step);
             return Ok(take_out(locked, pipe, there, bytes));
         }
     }
     // The call ends with what it has, and the next one hears of an error.
-    if step.is_later() {
+    if step.is_later() && (!step.wants_all() || socket.error().get().is_some()) {
         return Ok(0);
     }
     // Whoever has seen the end of the stream already does not hear of a reset that came later.
@@ -55,12 +67,47 @@ fn read_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> R
     if socket.shut().get().has(Shut::READ) {
         return Ok(0);
     }
-    let row = pipe.ok_or(Errno::ENOTCONN)?.row();
+    let Some(pipe) = pipe else {
+        let is_unix = socket.domain().is(Domain::Unix);
+        return Err(if is_unix {
+            Errno::EINVAL
+        } else {
+            Errno::ENOTCONN
+        }
+        .into());
+    };
+    let row = pipe.row();
     if row.writers().is(0) {
         return Ok(0);
     }
     let list = row.read_wait();
     Err(wait(locked, me, file, step, list, socket.receive_limit()))
+}
+
+/// As `take_out`, and all of it stays in the pipe. Of a call with several steps, a later one brings nothing when somebody else has
+/// read meanwhile.
+#[inline(always)]
+fn look_at(me: Locked, pipe: PipeId, there: u32, bytes: u32, from: u32) -> u32 {
+    let tail = pipe.row().tail().get();
+    let area = me.worker().area();
+    if from > 0 && area.position().get() != tail as f64 {
+        return 0;
+    }
+    area.position().put(tail as f64);
+    let count = there.saturating_sub(from).min(bytes).min(STAGE_BYTES);
+    let (first, rest) = parts(pipe, tail.wrapping_add(from), count);
+    area.stage().take(first);
+    area.stage().part(first.len(), rest.len()).take(rest);
+    count
+}
+
+/// The same for `recv`, which may leave everything where it is.
+#[unsafe(no_mangle)]
+pub extern "C" fn peek(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) -> Reply {
+    let (_, mut outside) = begin(caller);
+    read(&mut outside, caller, fd, bytes, Step(how), from)
+        .unpack()
+        .into()
 }
 
 /// The first `bytes` of the stage go to the other side, or as many as there is room for.
@@ -73,7 +120,7 @@ pub fn write(
     step: Step,
 ) -> Packed<Result<u32, Stop>> {
     let me = Caller::of(caller);
-    Packed::new(lock::with(outside, me.worker, |locked| {
+    Packed::new(lock::with_hot(outside, me.worker, |locked| {
         write_within(locked, me, fd, bytes, step)
     }))
 }
@@ -88,12 +135,18 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
     let is_unix = socket.domain().is(Domain::Unix);
     let to = socket.outgoing().get();
     let is_alone = to.is_some_and(|pipe| pipe.row().readers().is(0));
+    // A local socket says at once that it is broken. Only a call that has waited, or has sent a part, looks for an error first.
     if let Some(error) = socket.error().get()
-        && !is_unix
+        && (!is_unix || step.goes_on())
     {
+        let is_part = step.is_later() && !is_unix;
         // The first bytes of this call had nobody to read them, and the rest goes the same way.
-        if step.is_later() && is_alone && error == Errno::EPIPE {
+        if is_part && is_alone && error == Errno::EPIPE {
             return Ok(bytes);
+        }
+        // The call ends with what went, and the next one hears of the error.
+        if is_part {
+            return Err(error.into());
         }
         return Err(told(locked, socket, error).into());
     }
@@ -151,38 +204,5 @@ fn stream(file: FileId) -> Result<&'static Socket, Refusal> {
         Ok(socket)
     } else {
         Err(Refusal::NotHere)
-    }
-}
-/// An error of the connection is told once. That stays so, although the call fails with it.
-#[inline(always)]
-fn told(me: Locked, socket: &Socket, error: Errno) -> Errno {
-    me.set(socket.error(), None);
-    me.savepoint();
-    error
-}
-/// The call goes on when somebody wakes this list, and gives up when the limit of the socket is over. As on Linux every handler
-/// ends a call with a limit.
-#[inline(always)]
-fn wait(
-    me: Locked,
-    caller: Caller,
-    file: FileId,
-    step: Step,
-    list: &WaitList,
-    limit: &Word<u32>,
-) -> Stop {
-    if step.is_late() {
-        return Errno::EAGAIN.into();
-    }
-    let limit = match limit.get() {
-        0 => None,
-        time => Some(Limit {
-            time: Milliseconds(time as f64),
-            handled: Handled::Ends,
-        }),
-    };
-    match wait_if_it_may(me, caller, file, list) {
-        Ok(seen) => give_up_after(caller, seen, limit),
-        Err(errno) => errno.into(),
     }
 }

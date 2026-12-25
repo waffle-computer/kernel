@@ -18,6 +18,13 @@ import {
   WaitOption,
 } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import {
+  BLOCK_BASE,
+  I as Pipe,
+  MOST_BLOCKS,
+  MOST_PIPES,
+  PIPE_BASE,
+} from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Flag, TIMER_BYTES, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -72,6 +79,10 @@ import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
 import { watchStep } from "./watch-step.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { argumentsFor, Forgotten, forgetLingers, remind } from "./left-out.ts"
+import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
+import "./sockets.ts"
 
 const WORKERS = [1, 2] as const
 const PROCESSES = 32
@@ -112,7 +123,12 @@ const IMPORTS = {
   stat: ["runtime_fs", "path_filestat_ext", "iiiiii"],
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
-  poll: [WASI, "poll_oneoff", "iiii"],
+  mkdir: ["runtime_fs", "path_create_directory_mode", "iiii"],
+  rmdir: [WASI, "path_remove_directory", "iii"],
+  unlink: [WASI, "path_unlink_file", "iii"],
+  symlink: [WASI, "path_symlink", "iiiii"],
+  link: [WASI, "path_link", "iiiiiii"],
+  rename: [WASI, "path_rename", "iiiiii"],
   eventfd: [PROC, "eventfd", "ii"],
   timer: [PROC, "timerfd_create", "ii"],
   set: [PROC, "timerfd_settime", "iiii"],
@@ -121,45 +137,46 @@ const IMPORTS = {
   epoll: [PROC, "epoll_create1", "i"],
   watch: [PROC, "epoll_ctl", "iiii"],
   news: [PROC, "epoll_pwait", "iiiIii"],
-  mkdir: ["runtime_fs", "path_create_directory_mode", "iiii"],
-  rmdir: [WASI, "path_remove_directory", "iii"],
-  unlink: [WASI, "path_unlink_file", "iii"],
-  symlink: [WASI, "path_symlink", "iiiii"],
-  link: [WASI, "path_link", "iiiiiii"],
-  rename: [WASI, "path_rename", "iiiiii"],
   inotify: ["runtime_fs", "inotify_init1", "i"],
   observe: ["runtime_fs", "inotify_add_watch", "iiii"],
   forget: ["runtime_fs", "inotify_rm_watch", "ii"],
   follow: [PROC, "pidfd_open", "ii"],
+  poll: [WASI, "poll_oneoff", "iiii"],
+  ...SOCKET_IMPORTS,
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
 type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
 /** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
-const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
-  "close",
-  "open",
-  "pipe",
-  "dup",
-  "eventfd",
-  "timer",
-  "set",
-  "signalfd",
-  "epoll",
-  "watch",
-  "pid",
-  "parent",
-  "group",
-  "session",
-  "setpgid",
-  "setsid",
-  "thread",
-  "inotify",
-  "observe",
-  "forget",
-  "follow",
-])
+const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(
+  (
+    [
+      "close",
+      "open",
+      "pipe",
+      "dup",
+      "eventfd",
+      "timer",
+      "set",
+      "signalfd",
+      "epoll",
+      "watch",
+      "pid",
+      "parent",
+      "group",
+      "session",
+      "setpgid",
+      "setsid",
+      "thread",
+      "inotify",
+      "observe",
+      "forget",
+      "follow",
+    ] as readonly Name[]
+  ).concat(NEVER_WAIT),
+)
+const SENDS: ReadonlySet<Name> = new Set(["write", "send", "sendto", "sendmsg"])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
@@ -212,6 +229,8 @@ interface Runner {
   readonly settle: () => Promise<number>
   /** A call that is not over. */
   busy: boolean
+  /** And has waited. */
+  hasWaited: boolean
   /** Which that was, or the last one. */
   doing?: Name
   args: readonly number[]
@@ -231,6 +250,10 @@ export class Side {
   readonly waiting = new Map<number, () => void>()
   readonly woken = new Set<number>()
   readonly wrong: string[] = []
+  /** Somebody's send has waited and is over since the last look. */
+  hasSentLate = false
+  /** Of the core in TypeScript, when its programs talk. */
+  readonly forgotten?: Forgotten
   readonly tables: Tables
   /** The memories that its programs have now. */
   private readonly lent = new Set<WebAssembly.Memory>()
@@ -251,6 +274,7 @@ export class Side {
     // The first one gets another number by that.
     kernel.beFirst(0)
     for (const slot of slots) this.add(new Task(slot, kernel.proc(slot, P.Pid)), first)
+    if (habits.talks && !kernel.core) this.forgotten = new Forgotten(kernel)
   }
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }
@@ -302,6 +326,7 @@ export class Side {
       place,
       worker,
       busy: false,
+      hasWaited: false,
       args: [],
       said: "",
       hasFailed: false,
@@ -340,6 +365,7 @@ export class Side {
     if (kernel.proc(slot, P.Wake) !== kernel.parkedAt)
       this.wrong.push(`${slot} waits for a word that has moved`)
     this.woken.delete(slot)
+    this.runners.get(slot)!.hasWaited = true
     this.standStill(slot)
     return new Promise((resolve) => void this.waiting.set(slot, resolve))
   }
@@ -366,18 +392,25 @@ export class Side {
   /** Make a call, up to where it waits. */
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
+    const { kernel } = runner.worker
+    const own = this.habits.talks
+      ? argumentsFor(kernel, slot, runner.place.memory!, name, args)
+      : args
+    if (!own) return void (runner.said = "left out")
     runner.busy = true
+    runner.hasWaited = false
     runner.doing = name
     runner.args = args
     runner.said = ""
     const given = Array.from(IMPORTS[name][2], (type, i) =>
-      type === "I" ? BigInt(args[i]!) : args[i]!,
+      type === "I" ? BigInt(own[i]!) : own[i]!,
     )
     const over = (said: string): void => {
       runner.busy = false
+      this.hasSentLate ||= runner.hasWaited && SENDS.has(name)
       runner.said = said
     }
-    const isOver = runner.worker.kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
+    const isOver = kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
     const call = runner.calls[name](...(given as number[]))
     const whole = isOver ? call : call.then((result) => runner.settle().then(() => result))
     whole.then(
@@ -399,6 +432,7 @@ export class Side {
   /** Everybody who was woken goes on, one after the other, until nobody can. */
   async goOn(): Promise<void> {
     for (let turn = 0; turn < MOST_TURNS; turn++) {
+      this.forgotten?.wake()
       for (const { kernel } of this.workers) kernel.takeWoken((slot) => void this.woken.add(slot))
       const slot = Array.from(this.waiting.keys())
         .filter((slot) => this.woken.has(slot))
@@ -569,10 +603,25 @@ export class Side {
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.Demand]) words[word] = 0
+    if (this.habits.talks) {
+      forgetBlocks(words)
+      forgetLingers(words)
+      // When several listeners end at once, Rust tells the page once.
+      words[NETWORK_BASE + Network.Listeners] = 0
+    }
     joinWaiting(tables)
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     return tables
   }
+}
+
+/** Rust collects a large datagram in a pipe of its own, so others get other blocks meanwhile. Whether each has one stays. */
+function forgetBlocks(words: Int32Array): void {
+  for (let pipe = 0; pipe < MOST_PIPES; pipe++) {
+    const word = PIPE_BASE + pipe * Pipe.WORDS + Pipe.Block
+    words[word] = Math.min(words[word]!, 0)
+  }
+  words.fill(0, BLOCK_BASE, BLOCK_BASE + MOST_BLOCKS)
 }
 
 // ---- What the programs do ----
@@ -650,6 +699,8 @@ export interface Habits {
   readonly hasHandlers: boolean
   /** They also have events, timers, signals and epolls, and watch files. */
   readonly watches: boolean
+  /** Most of what they do is with sockets. */
+  readonly talks: boolean
   /** What changes is noted for a disk Worker, though there is none. */
   readonly isDurable: boolean
   /** Another volume, and how many pages it may have. */
@@ -666,6 +717,7 @@ const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 2 === 1,
   hasHandlers: seed % 4 < 2,
   watches: seed % 3 === 0,
+  talks: seed % 5 < 2,
   isDurable: false,
 })
 type Pieces = readonly (readonly [at: number, length: number])[]
@@ -705,10 +757,10 @@ function piecesToWrite(
 /** After a piece that it could fill, the TypeScript core looks for more, and stays on the list of those who wait. */
 const piecesToRead = (dice: Dice): Pieces => piecesFrom(dice, [dice.of(LENGTHS)])
 /** Up to four descriptors, and sometimes a clock that is due at once or never. */
-function questionsFrom(dice: Dice, anyFd: () => number): readonly Asked[] {
+function questionsFrom(dice: Dice): readonly Asked[] {
   const asked: Asked[] = Array.from({ length: 1 + dice.below(4) }, () => ({
     tag: dice.of([Sub.FD_READ, Sub.FD_READ, Sub.FD_WRITE, Sub.FD_STATE]),
-    about: anyFd(),
+    about: anyFd(dice),
   }))
   const seconds = dice.of([undefined, NO_TIME, LONG_TIME])
   if (seconds !== undefined)
@@ -791,6 +843,19 @@ function eventStep(dice: Dice, fd: number, pid: number, given: Given): Step {
         OUT,
       ])
     }
+  }
+}
+const anyFd = (dice: Dice): number => (dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(9))
+/** `slot` makes a call for sockets. */
+function talkStep(dice: Dice, { habits }: Side, slot: number, index: number): Step {
+  const most = habits.hasHandlers ? PIPE_BUF : Infinity
+  const { name, args, prepare } = socketStep(dice, anyFd(dice), most, index)
+  return {
+    text: `${name}(${args.join()})`,
+    run: (at) => {
+      prepare?.(at.runners.get(slot)!.place.memory!)
+      return at.call(slot, name, args)
+    },
   }
 }
 type Call = (name: Name, ...args: number[]) => Step
@@ -916,8 +981,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     ({ task: { slot: other } }) => other !== 0,
   )
   const pidOf = ({ task }: Runner): number => task.pid
-  const anyFd = (): number => (dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(9))
-  const fd = anyFd()
+  const fd = anyFd(dice)
   const call: Call = (name, ...args) => ({
     text: `${name}(${args.join()})`,
     run: (at) => at.call(slot, name, args),
@@ -1070,7 +1134,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     case 27:
     case 28:
     case 29: {
-      const asked = questionsFrom(dice, anyFd)
+      const asked = questionsFrom(dice)
       return {
         text: `poll(${asked.map(({ tag, about, ms }) => `${Sub[tag]} ${ms ?? about}`).join(", ")})`,
         run: (at) => {
@@ -1097,13 +1161,15 @@ const stopAt = (slot: number): Step => ({
   run: (at) => at.standStill(slot),
 })
 
-function isSame(one: Place, two: Place): boolean {
+/** The first place where the memories of a program differ, with what is there on both sides. */
+function firstDifference(one: Place, two: Place): string | undefined {
   const [a, b] = [one, two].map(({ memory }) => new BigInt64Array(memory!.buffer)) as [
     BigInt64Array,
     BigInt64Array,
   ]
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
+  for (let i = 0; i < a.length; i++)
+    if (a[i] !== b[i]) return `at ${i * 8}: ${a[i]!.toString(16)} and ${b[i]!.toString(16)}`
+  return undefined
 }
 function compareSteps(
   sides: readonly [Side, Side],
@@ -1129,13 +1195,14 @@ function compareSteps(
       .join(),
   ) as [string, string]
   if (moved !== movedToo) wrong.push(`woken were ${moved || "none"} and ${movedToo || "none"}`)
-  for (const [slot, { place }] of one.runners) {
+  for (const [slot, { place, doing, args }] of one.runners) {
     const other = two.runners.get(slot)?.place
-    if (other && !isSame(place, other)) wrong.push(`the memory of ${slot} differs`)
+    const differs = other && firstDifference(place, other)
+    if (differs) wrong.push(`the memory of ${slot} after ${doing}(${args.join()}), ${differs}`)
   }
   if (!tables) return wrong
   return wrong.concat(
-    differences(one.comparable(), two.comparable()),
+    differences(one.comparable(), two.comparable(), one.habits.talks),
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
         .concat(eventsOf(first!).epolls.audit(), eventsOf(first!).files.audit())
@@ -1206,7 +1273,8 @@ async function run(
     } else {
       const stops = stopping.length > 0 && (free.length === 0 || dice.rarely(4))
       const slot = dice.of(stops ? stopping : free)
-      const step = stops ? stopAt(slot) : running(slot, stepOf(dice, typescript, slot, i))
+      const makes = habits.talks && !dice.rarely(3) ? talkStep : stepOf
+      const step = stops ? stopAt(slot) : running(slot, makes(dice, typescript, slot, i))
       const answers: Answer[] = []
       for (const side of sides) answers.push(await step.run(side))
       said.push(
@@ -1218,6 +1286,9 @@ async function run(
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])
     }
     for (const side of sides) await side.goOn()
+    if (typescript.hasSentLate) remind(typescript.workers[0]!.kernel, rust.workers[0]!.kernel)
+    typescript.hasSentLate = false
+    typescript.forgotten?.look()
     const wrong = compareSteps(sides, before, i >= from && (i % every === 0 || i === steps - 1))
     if (wrong.length > 0)
       return result(

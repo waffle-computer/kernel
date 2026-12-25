@@ -6,7 +6,7 @@ import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.
 import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FileKind, I, NONE, P, PIPE_BASE, WANT_END } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { Kind, NONBLOCK } from "./kinds.ts"
-import { Datagram, FIRST_FREE_PORT, LAST_PORT, LONGEST_DATAGRAM, MAX_SOCKETS, Network, NETWORK_BASE, Socket as K, SOCKET_BASE } from "./rows.ts"
+import { Datagram, DATAGRAM_PID_BIT, DATAGRAM_PORT_BIT, FIRST_FREE_PORT, LAST_PORT, LONGEST_DATAGRAM, MAX_SOCKETS, Network, NETWORK_BASE, Socket as K, SOCKET_BASE } from "./rows.ts"
 
 export enum SocketState {
   FREE = 0,
@@ -86,7 +86,21 @@ export enum Option {
   FRESH = 1 << 9,
   /** A listener for connections to other computers. */
   GATEWAY = 1 << 10,
+  /** Who finds it by its port or its name: those who speak IPv4 and IPv6, and those on this computer who know a name. */
+  HEARS_IPV4 = 1 << 11,
+  HEARS_IPV6 = 1 << 12,
+  HEARS_LOCAL = 1 << 13,
+  /** It talks to its peer by IPv4. */
+  PEER_IPV4 = 1 << 14,
 }
+const HEARD: Readonly<Record<Domain, number>> = {
+  [Domain.INET4]: Option.HEARS_IPV4,
+  [Domain.INET6]: Option.HEARS_IPV4 | Option.HEARS_IPV6,
+  [Domain.UNIX]: Option.HEARS_LOCAL,
+}
+const ANYBODY = Option.HEARS_IPV4 | Option.HEARS_IPV6 | Option.HEARS_LOCAL
+/** What the socket of a new connection doesn't get from its listener. Its name is the listener's, so nobody finds it by that. */
+const OF_LISTENER = Option.ANY | Option.GATEWAY | Option.HEARS_LOCAL
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const RECORD_BYTES = Datagram.WORDS * 4
 const EVEN = 3
@@ -94,6 +108,20 @@ const LONGEST_NAME = 108
 
 const rowOf = (socket: number): number => SOCKET_BASE + socket * K.WORDS
 const isInternet = (domain: number): boolean => domain !== (Domain.UNIX as number)
+/** Whether whoever uses this address speaks IPv4. A socket for IPv6 can have one too: `::ffff:127.0.0.1`. */
+const isIpv4 = ({ domain, host }: Address): boolean => domain === Domain.INET4 || (domain === Domain.INET6 && host[10] === 0xff && host[11] === 0xff && host.subarray(0, 10).every((byte) => byte === 0))
+const withBit = (options: number, bit: Option, on: boolean): number => (on ? options | bit : options & ~bit)
+/** Which sockets hear whoever uses this address. */
+function heardBy(address: Address): Option {
+  if (!isInternet(address.domain)) return Option.HEARS_LOCAL
+  return isIpv4(address) ? Option.HEARS_IPV4 : Option.HEARS_IPV6
+}
+/** The bits of a socket that gets this address. `::` is for both families, and any other one leaves its own. */
+function bitsAt(options: number, address: Address): number {
+  if (!isInternet(address.domain) || (address.isAny && !isIpv4(address))) return withBit(options, Option.ANY, address.isAny)
+  const other = isIpv4(address) ? Option.HEARS_IPV6 : Option.HEARS_IPV4
+  return withBit(options & ~other, Option.ANY, address.isAny)
+}
 export interface Received {
   /** Of the whole datagram. */
   length: number
@@ -130,6 +158,7 @@ export class Sockets implements FileType {
       words.fill(0, row + 1, row + K.WORDS)
       words[row + K.Domain] = domain
       words[row + K.Type] = type
+      words[row + K.Options] = HEARD[domain]
       this.kernel.set(row, SocketState.NEW)
       if (type === SocketType.STREAM) return socket
       const pipe = this.kernel.newPipe()
@@ -230,21 +259,22 @@ export class Sockets implements FileType {
 
   // Names
 
-  /** The socket that has this name or port, in a state that can be talked to. */
-  private find(address: Address, type: SocketType): number {
+  /** The socket that has this name or port, in a state that can be talked to. With `heard` it has to have one of these bits. */
+  private find(address: Address, type: SocketType, heard = ANYBODY): number {
     const { words } = this.kernel
     if (address.inode) return address.named && this.get(address.named - 1, K.Inode) === address.inode ? address.named - 1 : NONE
     for (let socket = 0; socket < MAX_SOCKETS; socket++) {
       const row = rowOf(socket)
       if (!words[row] || words[row + K.Type] !== type || isInternet(words[row + K.Domain]!) !== isInternet(address.domain)) continue
+      if (!(words[row + K.Options]! & heard)) continue
       if (type === SocketType.STREAM && (words[row] === SocketState.CONNECTED || words[row] === SocketState.CONNECTING)) continue
       if (isInternet(address.domain) ? words[row + K.Port] === address.port && address.port !== 0 : this.hasName(row, address.name)) return socket
     }
     return NONE
   }
-  private atPort(port: number, type: SocketType): number {
+  private atPort(port: number, type: SocketType, heard?: Option): number {
     this.to.port = port
-    return this.find(this.to, type)
+    return this.find(this.to, type, heard)
   }
   private hasName(row: number, name: Uint8Array): boolean {
     const { words, bytes } = this.kernel
@@ -286,7 +316,7 @@ export class Sockets implements FileType {
     }
     if (!address.isLocal) return -NetErrno.ADDRNOTAVAIL
     this.put(socket, K.Port, address.port || this.freePort(type))
-    if (address.isAny) this.put(socket, K.Options, this.get(socket, K.Options) | Option.ANY)
+    this.put(socket, K.Options, bitsAt(this.get(socket, K.Options), address))
     return 0
   }
   bind(file: number, address: Address): number {
@@ -295,8 +325,8 @@ export class Sockets implements FileType {
   setOption(file: number, option: Option, on: boolean): void {
     this.kernel.update(() => {
       const socket = this.socketOf(file)
-      const others = this.get(socket, K.Options) & ~option
-      this.put(socket, K.Options, on ? others | option : others)
+      const options = withBit(this.get(socket, K.Options), option, on)
+      this.put(socket, K.Options, option === Option.V6ONLY ? withBit(options, Option.HEARS_IPV4, !on) : options)
     })
   }
   setLimit(file: number, limit: K.ReceiveLimit | K.SendLimit, ms: number): void {
@@ -395,7 +425,7 @@ export class Sockets implements FileType {
       if (type === SocketType.DGRAM && !address.isLocal) return -NetErrno.NETUNREACH
       if (type === SocketType.DGRAM) {
         this.havePort(socket, type, address.port)
-        this.put(socket, K.PeerPort, address.port)
+        this.talkTo(socket, address)
         return 0
       }
       const state: SocketState = this.get(socket, K.State)
@@ -404,7 +434,7 @@ export class Sockets implements FileType {
       if (state === SocketState.REFUSED) return this.hearOfRefusal(file, socket)
       if (state !== SocketState.NEW) return -Errno.INVAL
       const isOut = !address.isLocal
-      const listener = isOut ? this.gatewayOf(slot) : this.find(address, type)
+      const listener = isOut ? this.gatewayOf(slot) : this.find(address, type, heardBy(address))
       if (isOut && listener === NONE) return -NetErrno.NETUNREACH
       if (listener === NONE || this.get(listener, K.State) !== SocketState.LISTENING) return this.refuse(socket, nonblock)
       const list = rowOf(listener) + K.Wait
@@ -416,9 +446,9 @@ export class Sockets implements FileType {
       }
       if (isInternet(address.domain)) this.havePort(socket, type, address.port)
       for (const field of [K.Port, K.ReceiveLimit, K.SendLimit]) this.put(child, field, this.get(listener, field))
-      this.put(child, K.Options, this.get(listener, K.Options) & ~(Option.ANY | Option.GATEWAY))
+      this.put(child, K.Options, withBit(this.get(listener, K.Options) & ~OF_LISTENER, Option.PEER_IPV4, isIpv4(address)))
       this.put(child, K.PeerPort, this.get(socket, K.Port))
-      this.put(socket, K.PeerPort, address.port)
+      this.talkTo(socket, address)
       this.setName(child, isOut ? address.host : this.nameOf(listener))
       this.enqueue(listener, child)
       kernel.wakeWaiters(list)
@@ -430,6 +460,10 @@ export class Sockets implements FileType {
       this.put(socket, K.State, SocketState.CONNECTING)
       return nonblock ? -NetErrno.INPROGRESS : kernel.waitOn(slot, rowOf(socket) + K.Wait)
     })
+  }
+  private talkTo(socket: number, address: Address): void {
+    this.put(socket, K.PeerPort, address.port)
+    this.put(socket, K.Options, withBit(this.get(socket, K.Options), Option.PEER_IPV4, isIpv4(address)))
   }
   /** The first `connect` that finds the connection made has made it, as on Linux. */
   private hearOfConnection(socket: number): number {
@@ -562,17 +596,18 @@ export class Sockets implements FileType {
       if (!port) return -NetErrno.DESTADDRREQ
       if (address && !address.isLocal) return -NetErrno.NETUNREACH
       this.havePort(socket, SocketType.DGRAM, port)
-      const target = this.atPort(port, SocketType.DGRAM)
+      const byIpv4 = address ? isIpv4(address) : (this.get(socket, K.Options) & Option.PEER_IPV4) !== 0
+      const target = this.atPort(port, SocketType.DGRAM, byIpv4 ? Option.HEARS_IPV4 : Option.HEARS_IPV6)
       if (target === NONE) {
         if (port === this.get(socket, K.PeerPort)) this.put(socket, K.Error, NetErrno.CONNREFUSED)
         return from.length
       }
       const only = this.get(target, K.PeerPort)
-      if (!only || only === this.get(socket, K.Port)) this.record(target, socket, kernel.proc(kernel.homeOf(slot), P.Pid), from)
+      if (!only || only === this.get(socket, K.Port)) this.record(target, socket, kernel.proc(kernel.homeOf(slot), P.Pid), from, byIpv4)
       return from.length
     })
   }
-  private record(target: number, source: number, pid: number, from: Uint8Array): void {
+  private record(target: number, source: number, pid: number, from: Uint8Array, byIpv4: boolean): void {
     const { kernel } = this
     const { words } = kernel
     const pipe = this.get(target, K.In) - 1
@@ -583,10 +618,8 @@ export class Sockets implements FileType {
     // One that finds no room is lost, as on every network.
     if (words[row + I.Bytes]! - held < bytes) return
     const head = words[row + I.Head]!
-    record[Datagram.Length] = from.length
-    record[Datagram.Domain] = this.get(source, K.Domain)
-    record[Datagram.Port] = this.get(source, K.Port)
-    record[Datagram.Pid] = pid
+    record[Datagram.Length] = from.length | (this.get(source, K.Port) << DATAGRAM_PORT_BIT)
+    record[Datagram.Domain] = (byIpv4 ? Domain.INET4 : Domain.INET6) | (pid << DATAGRAM_PID_BIT)
     this.copyIn(pipe, head, new Uint8Array(record.buffer))
     this.copyIn(pipe, (head + RECORD_BYTES) | 0, from)
     kernel.set(row + I.Head, (head + bytes) | 0)
@@ -607,13 +640,14 @@ export class Sockets implements FileType {
       }
       const tail = kernel.words[row + I.Tail]!
       this.copyOut(pipe, tail, new Uint8Array(record.buffer))
-      const [length, domain, port, pid] = record as unknown as readonly [number, Domain, number, number]
+      const [first, second] = record as unknown as readonly [number, number]
+      const length = first & ((1 << DATAGRAM_PORT_BIT) - 1)
       const count = Math.min(length, into.length)
       this.copyOut(pipe, (tail + RECORD_BYTES) | 0, into.subarray(0, count))
       out.length = length
-      out.domain = domain
-      out.port = port
-      out.pid = pid
+      out.domain = second & ((1 << DATAGRAM_PID_BIT) - 1)
+      out.port = first >>> DATAGRAM_PORT_BIT
+      out.pid = second >>> DATAGRAM_PID_BIT
       if (!peek) kernel.set(row + I.Tail, (tail + RECORD_BYTES + ((length + EVEN) & ~EVEN)) | 0)
       return count
     })

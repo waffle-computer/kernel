@@ -185,6 +185,7 @@ impl Opening {
                         kind: FileType::File,
                         who: question.who,
                         permissions,
+                        aux: 0,
                         ms,
                     },
                 );
@@ -255,6 +256,10 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
     if !only_name && !who.may(row, mode, wanted.permission()) {
         return Err(Errno::EACCES.into());
     }
+    // Whoever wants to talk to a socket connects to it.
+    if kind == Some(FileType::Socket) && !only_name {
+        return Err(Errno::ENXIO.into());
+    }
     let is_plain = match kind {
         Some(FileType::Dir) => true,
         Some(FileType::Char) => is_plain_device(row.aux().get()),
@@ -263,7 +268,9 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
         Some(FileType::File) => {
             row.aux().is(0) && !(wanted.has(flag::TRUNC) && is_long(row.size().get()))
         }
-        Some(FileType::Link | FileType::Fifo | FileType::Unknown) | None => false,
+        Some(FileType::Link | FileType::Fifo | FileType::Socket | FileType::Unknown) | None => {
+            false
+        }
     };
     if is_plain {
         Ok(())
@@ -285,9 +292,10 @@ fn kind_of(kind: Option<FileType>) -> FileKind {
         Some(FileType::Dir) => FileKind::Directory,
         Some(FileType::Char) => FileKind::Device,
         // `may_open` lets no other through, but for `O_PATH`, which needs only the name.
-        Some(FileType::File | FileType::Link | FileType::Fifo | FileType::Unknown) | None => {
-            FileKind::Regular
-        }
+        Some(
+            FileType::File | FileType::Link | FileType::Fifo | FileType::Socket | FileType::Unknown,
+        )
+        | None => FileKind::Regular,
     }
 }
 

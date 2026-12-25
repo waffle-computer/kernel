@@ -53,6 +53,11 @@ impl Caller {
             worker: owner_of(caller),
         }
     }
+    /// The number that `of` makes one of. For a function that is not inlined, because all of this would need a stack there.
+    #[inline(always)]
+    pub fn number(self) -> u32 {
+        self.slot.index() | self.worker.index() << caller::SLOT_BITS
+    }
     #[inline(always)]
     pub fn area(self) -> &'static Area {
         self.worker.area()

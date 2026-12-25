@@ -347,6 +347,7 @@ const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 4 === 1,
   hasHandlers: false,
   watches: false,
+  talks: false,
   isDurable: seed % 2 === 0,
   ...(seed % 3 === 0 ? { volume: VOLUMES[(seed / 3) % VOLUMES.length] } : {}),
 })

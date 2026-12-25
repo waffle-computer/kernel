@@ -47,6 +47,8 @@ export enum SocketOption {
 }
 export const TCP_NODELAY = 1
 export const IPV6_V6ONLY = 26
+/** The domain of no address. With it a datagram socket lets go of its peer in `connect`. */
+export const NO_DOMAIN = 0
 /** An address begins with its domain. A port follows with its high byte first, and then the host. */
 export const INET4_BYTES = 7
 export const INET6_BYTES = 23
@@ -55,6 +57,6 @@ export const LONGEST_ADDRESS = 1 + PATH_MAX
 /** The two numbers of `struct linger`. */
 export const LINGER_BYTES = 8
 /** A time limit: seconds and microseconds. */
-export const TIME_BYTES = 16
+export const TIMEVAL_BYTES = 16
 /** What `SO_SNDBUF` and `SO_RCVBUF` say. */
 export const RING_BYTES = 65536

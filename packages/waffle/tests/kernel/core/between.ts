@@ -1,6 +1,7 @@
 /**
  * Somebody else changes a file, or reads on in it, at every step of a read, and reads it at every step of a write. The bytes must
- * come from one state of the file, and of two processes with one position no two may get the same bytes. It takes the build that pauses before loads too. The
+ * come from one state of the file, and of two processes with one position no two may get the same bytes. The number of a socket
+ * that another thread gives to a second one always stands for a socket. It takes the build that pauses before loads too. The
  * TypeScript has no such pauses.
  */
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
@@ -18,7 +19,9 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
+import { Findings } from "./findings.ts"
 import { bytesOf, read, write } from "./programs.ts"
+import { secondThread, Talker } from "./talker.ts"
 
 const PATH = "/open/read"
 const [OWN, SPARE] = [0, 1] as const
@@ -196,9 +199,25 @@ function readWhileWritten(bad: string[]): string {
   return `read while somebody writes: ${seen.length} times`
 }
 
+/** From some step on the number of a socket stands for another one. Each is a socket, so nobody may hear that there is none. */
+function sendWhileReplaced(bad: string[]): string {
+  const h = new Hand(false)
+  const talker = new Talker(new Findings(), h)
+  const [own] = talker.pair()
+  const [next] = talker.pair()
+  const helper = secondThread(h)
+  const act = (other: Hand): void => {
+    if (other.world.calls.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
+  }
+  return atEachStep("send while another thread puts a socket there", h, OWN, act, (step) => {
+    const errno = new Talker(talker.f, h).send(own, step & 0xff)
+    if (errno !== 0) bad.push(`send, at step ${step}: errno ${errno}`)
+  })
+}
+
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
-  said.push(readWhileWritten(bad))
+  said.push(readWhileWritten(bad), sendWhileReplaced(bad))
   return { text: said.join("\n"), bad }
 }

@@ -24,6 +24,7 @@ import {
   Locks,
   NO_END,
 } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { repair, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
@@ -96,10 +97,15 @@ import {
   write,
 } from "./programs.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
-import { eventsOf } from "./eventful.ts"
-import { SOCKET_ENDS, SOCKET_STOPS, SOCKETS_KEEP_FIRST } from "./stopped-sockets.ts"
 import { HOST_STOPS } from "./stopped-hosts.ts"
 import { addFifos } from "./fifos.ts"
+import { eventsOf } from "./eventful.ts"
+import {
+  SOCKET_ENDS,
+  SOCKET_STOPS,
+  SOCKETS_KEEP_FIRST,
+  SOCKETS_ONLY_IN_RUST,
+} from "./stopped-sockets.ts"
 import { Timing } from "./timers.ts"
 import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
 import { Watching } from "./watching.ts"
@@ -1287,6 +1293,7 @@ function comparable(live: Tables): Tables {
     G.WordsUndone,
   ])
     words[word] = 0
+  words[NETWORK_BASE + Network.Listeners] = 0
   return copy
 }
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
@@ -1440,8 +1447,9 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   for (const name of Object.keys(single).filter(isMine)) {
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
+    const quiet = stop.quiet ?? (!isInRust && SOCKETS_ONLY_IN_RUST.includes(name))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, { ...stop, several }, durable, (world) =>
+      const tried = tryAll(name, { ...stop, several, quiet }, durable, (world) =>
         eventsOf(world).epolls.audit().concat(eventsOf(world).files.audit()),
       )
       said.push(

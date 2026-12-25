@@ -47,6 +47,8 @@ row! {
         /// How many milliseconds a call waits at most, or 0 for as long as it takes.
         receive_limit: Word<u32> = RECEIVE_LIMIT;
         send_limit: Word<u32> = SEND_LIMIT;
+        /// The seconds of `SO_LINGER` plus one, or 0 when it is off. No close waits here, so it is only told.
+        linger: Word<u32> = LINGER;
         /// Who waits for a connection, or for a place among those that wait for `accept`.
         wait: WaitList = WAIT;
     }
@@ -118,6 +120,7 @@ impl Shut {
 pub struct Marks(i32);
 crate::abi::stored_as! { Marks: i32, Marks, |marks: Marks| marks.0; }
 impl Marks {
+    pub const NONE: Marks = Marks(0);
     /// Closing it is a reset, whatever is in its pipes.
     pub const RESET: Marks = Marks(socket_mark::RESET);
     /// It was bound to every address.
@@ -126,6 +129,25 @@ impl Marks {
     pub const FRESH: Marks = Marks(socket_mark::FRESH);
     /// It listens for connections to other computers.
     pub const GATEWAY: Marks = Marks(socket_mark::GATEWAY);
+    /// What the socket of a new connection doesn't get from its listener. Its name is the listener's, so nobody finds it by that.
+    pub const OF_LISTENER: Marks =
+        Marks(socket_mark::ANY | socket_mark::GATEWAY | socket_mark::HEARS_LOCAL);
+    // Who finds it by its port or its name.
+    pub const HEARS_LOCAL: Marks = Marks(socket_mark::HEARS_LOCAL);
+    pub const HEARS_IPV4: Marks = Marks(socket_mark::HEARS_IPV4);
+    pub const HEARS_IPV6: Marks = Marks(socket_mark::HEARS_IPV6);
+    pub const HEARS_IP: Marks = Marks(socket_mark::HEARS_IPV4 | socket_mark::HEARS_IPV6);
+    /// It talks to its peer by IPv4. One for IPv6 can do that too, and calls the other side `::ffff:127.0.0.1` then.
+    pub const PEER_IPV4: Marks = Marks(socket_mark::PEER_IPV4);
+    /// Those who find a new socket of this domain.
+    #[inline(always)]
+    pub fn heard_by(domain: Domain) -> Marks {
+        match domain {
+            Domain::Inet4 => Marks::HEARS_IPV4,
+            Domain::Inet6 => Marks::HEARS_IP,
+            Domain::Unix => Marks::HEARS_LOCAL,
+        }
+    }
     // What a program has asked for and can ask about.
     pub const REUSEADDR: Marks = Marks(socket_mark::REUSEADDR);
     pub const KEEPALIVE: Marks = Marks(socket_mark::KEEPALIVE);
@@ -143,6 +165,16 @@ impl Marks {
     #[inline(always)]
     pub fn without(self, other: Marks) -> Marks {
         Marks(self.0 & !other.0)
+    }
+    #[inline(always)]
+    pub fn only(self, other: Marks) -> Marks {
+        Marks(self.0 & other.0)
+    }
+    /// With those in `other`, or without them.
+    #[inline(always)]
+    pub fn set_to(self, other: Marks, is_on: bool) -> Marks {
+        let rest = self.without(other);
+        if is_on { rest.and(other) } else { rest }
     }
 }
 

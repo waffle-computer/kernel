@@ -33,6 +33,7 @@ import {
 import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
+import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
 import { EVENT_CALLS, eventCosts } from "./event-costs.ts"
 import { eventsOf } from "./eventful.ts"
 import { Rounds } from "./rounds.ts"
@@ -64,7 +65,8 @@ const WANTED = [
   ["wasi", "thread-spawn"],
   ...EVENT_CALLS,
 ] as const
-type Name = (typeof WANTED)[number][1]
+const ALL_WANTED = [...WANTED, ...FOR_SOCKETS]
+type Name = (typeof WANTED)[number][1] | SocketName
 
 const KIB = 1024
 const FILE_BYTES = 256 * KIB
@@ -89,14 +91,14 @@ const sharedMemory = (): WebAssembly.Memory =>
   new WebAssembly.Memory({ initial: PROGRAM_PAGES, maximum: PROGRAM_PAGES, shared: true })
 const [FIRST_PLACE, ALIGNED] = [1024, 64]
 /** A program of a process. What its calls need in its memory gets a place there. */
-class Program {
+export class Program {
   private next = FIRST_PLACE
   private readonly place
   readonly memory: WebAssembly.Memory
   constructor(calls: CombinedCalls, task: Task, onPark: () => void, shared?: WebAssembly.Memory) {
     this.place = makePlace(
       {
-        wanted: WANTED.map(([module, name]) => ({ module, name })),
+        wanted: ALL_WANTED.map(([module, name]) => ({ module, name })),
         outside: { initial: PROGRAM_PAGES, maximum: PROGRAM_PAGES },
       },
       calls,
@@ -131,7 +133,7 @@ class Program {
     return list
   }
   call(name: Name, ...args: Made["args"]): Made {
-    const [module] = WANTED.find(([, its]) => its === name)!
+    const [module] = ALL_WANTED.find(([, its]) => its === name)!
     return { call: this.place.imports[module]![name]!, args }
   }
   /** Wakes one thread that waits for a word, as `memory.atomic.notify` does. */
@@ -271,6 +273,7 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
     "pipe, 4 KiB from an odd place": throughOwnPipe(program, 4 * KIB, 1),
     "pipe, 8 KiB there and back": throughOwnPipe(program, 8 * KIB),
     "pipe, 8 KiB with two threads": throughOwnPipe(threaded, 8 * KIB),
+    ...socketCosts(program),
     // Without what an engine needs to put a program aside.
     "pipe, a read that waits and is woken": { calls: [moved("fd_read", from, 1)] },
     "sleep for no time": {
