@@ -103,7 +103,7 @@ const WAYS: readonly Way[] = [SHORT_WAY, { first: 0, second: BYTES }].concat(
 /** As in `crates/kernel/abi/src/lib.rs`. */
 const TO_SAVE = 1 << 31
 const NOT_HERE = BigInt(Answer.NOT_HERE) << 32n
-/** Where a list begins that has some names, and whose next step fails. */
+/** Where a list begins that has some names, and whose next step needs more than the disk can bring. */
 const [SOME_NAMES, NO_MORE] = [1001n, 1002n]
 
 const around = (place: number): number[] => [place - 1, place, place + 1]
@@ -234,7 +234,7 @@ class Room {
   /**
    * The kernel's, but a call that may have several steps gets only a part of each one out, as into a pipe that is nearly full or a
    * file on a full disk. Without the limit a list may have gigabytes, and all of those go at once. The names of a directory come in
-   * several steps too, and the second one fails when the list begins at `SOME_NAMES`.
+   * several steps too, and the disk has none for the second one when the list begins at `SOME_NAMES`.
    */
   private writes(): Imports[string] {
     type Made = (...args: Args) => bigint
@@ -248,8 +248,9 @@ class Room {
     const calls = {
       list: (caller: number, fd: number, from: bigint, room: number) => {
         if (from === SOME_NAMES) return (NO_MORE << 32n) | BigInt(BYTES)
-        return from === NO_MORE ? BigInt(-Errno.IO) : list(caller, fd, from, room)
+        return from === NO_MORE ? BigInt(Answer.NEEDS) : list(caller, fd, from, room)
       },
+      ask_disk: () => BigInt(-Errno.IO),
       write: (caller: number, fd: number, at: number, bytes: number, how: number) =>
         how & Step.MORE ? BigInt(some(bytes)) : write(caller, fd, at, bytes, how),
       take_pages: (_caller: number, _fd: number, _at: number, bytes: number) =>
@@ -548,7 +549,7 @@ class Room {
     this.apart.value = 0
     return this.now
   }
-  /** A list whose second step fails. The program gets the names of the first one, and how many bytes they have. */
+  /** A list whose second step the disk can't bring. The program gets the names of the first one, and how many bytes they have. */
   private cutShort(call: string, { args }: Right): string {
     const out = args.length - 1
     this.now = `${call}: argument ${out} when the list is cut short`
