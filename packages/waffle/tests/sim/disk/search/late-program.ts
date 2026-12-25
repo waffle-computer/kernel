@@ -375,6 +375,6 @@ class LateHistory {
   }
 }
 
-export function play(input: LateInput, referee: Referee): Finding | undefined {
+export function play(input: LateInput, referee: Referee): Promise<Finding | undefined> {
   return findingOf(() => new LateHistory(input, referee).play())
 }
