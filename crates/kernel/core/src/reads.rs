@@ -24,6 +24,7 @@ use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place};
 use ground::word::Word;
 
+/// So often a read looks at a file that somebody else is changing. Then it takes the lock, which that one needs too.
 const TRIES: u32 = 64;
 /// See `rest`. No call has so many bytes left.
 pub const NO_FILE: u32 = u32::MAX;
@@ -149,8 +150,9 @@ fn read_at_place(
     if !file.row().flags().get().may_read() {
         return Err(Refusal::NotHere.into());
     }
-    for _ in 0..TRIES {
-        let copied = if me.is_alone() && !is_heard(told::READ) {
+    let mut tries = 0;
+    loop {
+        let copied = if tries < TRIES && me.is_alone() && !is_heard(told::READ) {
             Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)
         } else {
             lock::with_hot(outside, me.worker, |locked| {
@@ -168,14 +170,13 @@ fn read_at_place(
         match copied {
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal.into()),
-            Err(Halt::Torn) => {}
+            Err(Halt::Torn) => tries += 1,
             Err(Halt::Cold(page)) => {
                 let count = pages_from(page, position, bytes);
                 return Err(ask_for(outside, me, fd, step, page, count));
             }
         }
     }
-    Err(Refusal::NotHere.into())
 }
 /// The same for a file that this Worker has open without a descriptor, so nobody else closes it. For pages that are only on disk
 /// this says [`Refusal::Needs`].
@@ -222,12 +223,13 @@ fn read_file(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    for _ in 0..TRIES {
+    let mut tries = 0;
+    loop {
         let file = opened(me, fd, step)?;
         // Another thread may close it at any moment, and then the row is somebody else's. And whoever watches files has to hear of
         // the read, which is a change of the tables.
         let is_alone = me.is_alone() && file.row().refs().is(1) && !is_heard(told::READ);
-        let copied = if is_alone {
+        let copied = if tries < TRIES && is_alone {
             Reader::of(file)?.step_alone(me, bytes)
         } else {
             step_shared(outside, me, fd, bytes, step)
@@ -235,14 +237,13 @@ fn read_file(
         match copied {
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal.into()),
-            Err(Halt::Torn) => {}
+            Err(Halt::Torn) => tries += 1,
             Err(Halt::Cold(page)) => {
                 let count = pages_from(page, Reader::of(file)?.position.get(), bytes);
                 return Err(ask_for(outside, me, fd, step, page, count));
             }
         }
     }
-    Err(Refusal::NotHere.into())
 }
 
 /// On so many pages is what a read of `bytes` from `position` on wants, from the page `first` on.

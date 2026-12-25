@@ -40,7 +40,7 @@ import { AT_CWD, newWorker, stopClock, WORKER, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, hearOf, runCases } from "./findings.ts"
+import { type Cases, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import {
   access,
   bytesOf,
@@ -72,7 +72,7 @@ import {
   truncate,
   unlink,
 } from "./programs.ts"
-import { Program } from "./program.ts"
+import { BUFFER, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
 import { inet, putAddress, unix } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
@@ -80,6 +80,10 @@ import { chooseCore } from "./version.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
 const PAGE_BYTES = 4096
+const WASM_PAGE = 65_536
+const FEW_BYTES = 100
+/** More than one step of a call waits for room. */
+const MANY_WAITS = 65
 /** A call never asks so often. */
 const MOST_PARKS = 5000
 /** For all files of a system that saves nothing. */
@@ -850,6 +854,86 @@ const cases: Cases = {
     cold.cold("a text that has left", (h) => readlink(h, "/many/3/100"), 0)
     f.isWhole(h)
   },
+  // As on Linux: a program hears of a part only when the disk is full or can't be read.
+  "one write and one read of more than memory holds go on until all is done"(f) {
+    for (const { pages, words, waits } of [
+      { pages: 128, words: 3_000_000, waits: MANY_WAITS },
+      { pages: 4096, words: 10_000_000, waits: 1 },
+    ]) {
+      const bytes = words * Uint32Array.BYTES_PER_ELEMENT
+      const what = `${bytes} bytes with ${pages} pages`
+      const cold = new Cold(f, { pages })
+      const { h } = cold
+      const fd = cold.try(() => make(h, "/open/long"))
+      // The long write begins in the middle of a page.
+      cold.gives("a few bytes", () => fill(h, fd, FEW_BYTES), 0)
+      const program = new Program(h, Math.ceil((BUFFER + bytes) / WASM_PAGE))
+      let parks = 0
+      program.onPark = () => {
+        if (++parks > MOST_PARKS) throw new Error("it asks for ever")
+        cold.serve()
+      }
+      const numbers = new Uint32Array(program.bytes.buffer, BUFFER, words)
+      for (let i = 0; i < words; i++) numbers[i] = i
+      program.list([BUFFER, bytes])
+      f.equal(`${what}: write`, program.write(fd), 0)
+      f.equal(`${what}: its count`, program.moved, bytes)
+      f.isTrue(`${what}: it waited ${parks} times for room`, parks >= waits)
+      numbers.fill(0)
+      cold.near.forget()
+      parks = 0
+      f.equal(`${what}: read`, program.readAt(fd, FEW_BYTES), 0)
+      f.equal(`${what}: the count of the read`, program.moved, bytes)
+      f.isTrue(`${what}: it waited ${parks} times for the disk`, parks >= waits)
+      f.equal(
+        `${what}: the first wrong number`,
+        numbers.findIndex((each, i) => each !== i),
+        -1,
+      )
+      isInRust(f, h, "fd_write", "fd_pread")
+      f.isWhole(h)
+    }
+  },
+  // Its first step has less than a page for its first bytes, and two pages more because others can move its place meanwhile.
+  "a long write from the middle of a page takes the pages that are left"(f) {
+    const [WORDS, OTHER_FD] = [200 * 1024, 9]
+    const bytes = WORDS * Uint32Array.BYTES_PER_ELEMENT
+    // From one with which it has to wait to one with which it needs only one step.
+    for (let left = 300; left < 700; left += 25) {
+      const cold = new Cold(f, { pages: 4096 })
+      const { h, words } = cold
+      const what = `with ${left} pages`
+      const fd = cold.try(() => make(h, "/open/long"))
+      cold.gives(`${what}: a few bytes`, () => fill(h, fd, FEW_BYTES), 0)
+      f.equal("dup", h.world.calls.dup(h.task, fd, OTHER_FD, true, false), OTHER_FD)
+      const program = new Program(h, Math.ceil((BUFFER + bytes) / WASM_PAGE))
+      const numbers = new Uint32Array(program.bytes.buffer, BUFFER, WORDS)
+      for (let i = 0; i < WORDS; i++) numbers[i] = i
+      program.list([BUFFER, bytes])
+      let taken = words[Head.PAGES_LEFT]! - left
+      const giveBack = (): void => {
+        words[Head.PAGES_LEFT]! += taken
+        taken = 0
+      }
+      program.onPark = () => {
+        giveBack()
+        cold.serve()
+      }
+      words[Head.PAGES_LEFT] = left
+      f.equal(`${what}: write`, program.write(fd), 0)
+      f.equal(`${what}: its count`, program.moved, bytes)
+      giveBack()
+      numbers.fill(0)
+      f.equal(`${what}: read`, program.readAt(fd, FEW_BYTES), 0)
+      f.equal(
+        `${what}: the first wrong number`,
+        numbers.findIndex((each, i) => each !== i),
+        -1,
+      )
+      isInRust(f, h, "fd_write", "fd_pread")
+      f.isWhole(h)
+    }
+  },
   // Nobody saves that before the write is over.
   "a write that finds no room does not wait for what it has changed itself"(f) {
     const cold = new Cold(f, {}, FEW_PAGES)
@@ -1156,6 +1240,9 @@ const cases: Cases = {
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  // The one in TypeScript ends with a part after so many waits.
+  "one write and one read of more than memory holds go on until all is done",
+  "a long write from the middle of a page takes the pages that are left",
   "after any number of renames on a full disk, a file in a directory that has left memory can be deleted",
 ])
 /** The build that a page gets doesn't tell its steps. */

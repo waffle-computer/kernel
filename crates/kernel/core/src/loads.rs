@@ -11,8 +11,9 @@ use abi::{Refusal, Seen, Stop};
 use ground::ids::InodeId;
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
+use ground::tables::area::STAGE_BYTES;
 use ground::tables::global;
-use ground::tables::store::{Load, head};
+use ground::tables::store::{Load, PAGE_BYTES, head};
 
 /// Why a step that changes a file has not been made, as the part beside the program hears it. When the disk has to bring something
 /// first, the thread keeps the open file, because the same step is made again then.
@@ -38,7 +39,8 @@ fn keep_file(outside: &mut Outside, caller: u32, fd: i32, step: Step) -> Result<
     })
 }
 
-/// Has the disk Worker bring `count` pages of a file from `first` on. Answers how the call waits for that, or why it cannot.
+/// Has the disk Worker bring `count` pages of a file from `first` on, or fewer when others push them out of memory. Answers how the
+/// call waits for that, or why it cannot.
 #[inline(always)]
 pub fn ask_for(
     outside: &mut Outside,
@@ -95,6 +97,11 @@ fn ask(
         return Err(Errno::EIO.into());
     }
     if state != Some(LoadState::Asked) {
+        let count = if was_in_vain(row, reader.inode, first) {
+            count.min(PAGES_OF_STEP)
+        } else {
+            count
+        };
         put_question(row, Some(reader.inode), first, count);
         // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
         if is_disk_gone() {
@@ -103,6 +110,14 @@ fn ask(
     }
     hold(locked, me, file);
     Ok(wait_on(locked, me.slot, global::disk_wait()))
+}
+/// So many pages one step of a read needs at once.
+const PAGES_OF_STEP: u32 = STAGE_BYTES / PAGE_BYTES + 1;
+/// Whether the disk has brought this page for this call already, and it had to leave before the call saw it.
+#[inline(always)]
+fn was_in_vain(row: &Load, inode: InodeId, page: u32) -> bool {
+    let is_its_own = row.state().load() == Some(LoadState::Done) && row.inode().is(Some(inode));
+    is_its_own && page.wrapping_sub(row.first().get()) < row.count().get()
 }
 /// Whether an earlier try of this call has asked the same, and the disk could not bring it.
 #[inline(always)]

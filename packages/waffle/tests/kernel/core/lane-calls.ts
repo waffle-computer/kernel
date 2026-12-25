@@ -25,7 +25,7 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import { FILE_ACCESS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { DentryField as D } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { DentryField as D, LOAD_ROOM } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
@@ -40,6 +40,7 @@ import type { Args } from "../../../kernel/lane/room.ts"
 import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
+  Change,
   Errno,
   F,
   FILE_BASE,
@@ -59,7 +60,16 @@ import { AT_CWD, OTHER, WORKER } from "../world.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { answerAll, type Case, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
+import {
+  answerAll,
+  askedFor,
+  type Case,
+  type Cases,
+  ColdFile,
+  type Findings,
+  hearOf,
+  runCases,
+} from "./findings.ts"
 import { Program } from "./program.ts"
 import { makeFarApart, moved, socketPair } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
@@ -94,8 +104,8 @@ const PIECE_BYTES = 8
 /** Where a `filestat` has the size. */
 const SIZE_AT = 32
 const NO_FILE = 77
-/** As in `crates/kernel/bridge/src/waits.rs`. */
-const MOST_LOADS = 32
+/** More often than a page that a call needs goes out of memory again before the call sees it. */
+const MANY_LOADS = 100
 const PIPE_BYTES = 65536
 /** So much a terminal keeps that nobody has seen yet. */
 const SCREEN_BYTES = 32_768
@@ -106,8 +116,12 @@ const READS = 1 << FILE_ACCESS
 const PAGE = 4096
 const WASM_PAGE = 65536
 const [LONG, SAVED] = ["/open/long", "/open/saved"]
+/** A write of so many takes two steps. */
+const LONG_PAGES = 20
+/** One step of a read, 8 KiB, has bytes of no more than so many, wherever it begins. */
+const STEP_PAGES = 3
 /** The calls of the kernel that tell when the module makes them. */
-const WATCHED = ["truncate", "write", "write_pages"]
+const WATCHED = ["read", "read_at", "take_pages", "truncate", "write", "write_pages"]
 /** What a dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const [RAN, RAN_AND_RESTARTS] = [1, 1 | 2]
 const HANG_MS = 10_000
@@ -410,8 +424,8 @@ const leftOf = (lanes: Lanes, { seat }: Behind): string =>
     .map((field) => lanes.h.world.kernel.proc(seat.proc.slot, field))
     .join()
 /** `/open/long`, whose read takes several steps. */
-function longFile({ h }: Lanes): Uint8Array {
-  const all = counted(5 * PAGE)
+function longFile({ h }: Lanes, pages = 5): Uint8Array {
+  const all = counted(pages * PAGE)
   h.world.files.putNow(LONG, all, 0o666)
   return all
 }
@@ -1026,25 +1040,148 @@ const cases: Cases = {
     f.equal("calls in TypeScript", lanes.missed.join(), "")
     f.isWhole(lanes.h)
   },
-  // Its page goes out of memory each time, so it would wait for ever.
-  async "a read that asks the disk in vain gives up"(f) {
+  // As on Linux, where a read of a file never ends for that.
+  async "a read goes on however often its page goes out of memory again"(f) {
+    for (const [what, index, bytes] of [
+      ["its first page", 0, 100],
+      ["a page in the middle", 3, 5 * PAGE],
+    ] as const) {
+      const { lanes, first } = two(new Lanes(true))
+      const all = longFile(lanes)
+      await first.open(LONG, RIGHT_READ)
+      const file = new ColdFile(lanes.h, LONG, index)
+      const reading = first.read(first.out, bytes, BUFFER * 2)
+      let asked = 0
+      await lanes.settle()
+      for (; asked < MANY_LOADS && file.isAsked; asked++) {
+        file.answerInVain()
+        await lanes.settle()
+      }
+      f.equal(`${what}: how often it asks`, asked, MANY_LOADS)
+      file.answer()
+      f.equal(`${what}: read`, await lanes.through(reading), 0)
+      f.equal(`${what}: its count`, first.out, bytes)
+      const got = first.bytes.slice(BUFFER * 2, BUFFER * 2 + bytes)
+      f.isTrue(`${what}: what it got`, isSame(got, all.subarray(0, bytes)))
+      f.equal(`${what}: calls in TypeScript`, lanes.missed.join(), "")
+      f.isWhole(lanes.h)
+    }
+  },
+  // So that a few programs that read a lot don't push each other's pages out for ever.
+  async "a read whose page went out of memory again asks for no more than a step needs"(f) {
     const { lanes, first } = two(new Lanes(true))
-    longFile(lanes)
+    const all = longFile(lanes, LONG_PAGES)
     await first.open(LONG, RIGHT_READ)
     const file = new ColdFile(lanes.h, LONG)
-    const reading = first.read(first.out, 100)
-    let asked = 0
-    while (lanes.missed.length === 0 && asked < 2 * MOST_LOADS) {
-      await lanes.settle()
-      if (file.isAsked) asked++
-      file.answerInVain()
-      await lanes.settle()
-    }
-    f.equal("how often it asks", asked, MOST_LOADS)
-    f.equal("TypeScript reads page by page then", await lanes.through(reading), ENOSYS)
-    f.equal("calls in TypeScript", lanes.missed.join(), `${WASI}.fd_read`)
+    const reading = first.read(first.out, all.length, BUFFER * 2)
+    await lanes.settle()
+    f.equal("pages at first", file.count, LONG_PAGES)
+    file.answerInVain()
+    await lanes.settle()
+    f.isTrue("it asks again", file.isAsked)
+    f.equal("pages then", file.count, STEP_PAGES)
     file.answer()
+    f.equal("read", await lanes.through(reading), 0)
+    f.equal("its count", first.out, all.length)
     f.isWhole(lanes.h)
+  },
+  // Every look at the file sees somebody in the middle of a change, unless that one can't have the lock.
+  async "a read goes on while somebody writes its file all the time"(f) {
+    for (const [what, name] of [
+      ["from its first step on", "read"],
+      ["from its second step on", "read_at"],
+    ] as const) {
+      const { lanes, first } = two(new Lanes(true))
+      const all = longFile(lanes)
+      await first.open(LONG, RIGHT_READ)
+      const { w, at } = lanes.h.world.files
+      const seq = at.inode + lanes.h.look(LONG).ino * InodeField.WORDS + InodeField.SEQ
+      const before = w[seq]!
+      lanes.onCall = (call) => {
+        if (call === name) w[seq] = before | 1
+      }
+      const reading = lanes.through(first.read(first.out, all.length, BUFFER * 2))
+      f.equal(`${what}: read`, await reading, 0)
+      f.equal(`${what}: somebody writes`, w[seq], before | 1)
+      w[seq] = before
+      f.equal(`${what}: its count`, first.out, all.length)
+      const got = first.bytes.slice(BUFFER * 2, BUFFER * 2 + all.length)
+      f.isTrue(`${what}: what it got`, isSame(got, all))
+      f.equal(`${what}: calls in TypeScript`, lanes.missed.join(), "")
+      f.isWhole(lanes.h)
+    }
+  },
+  async "a read goes on when somebody begins to watch its file"(f) {
+    const { lanes, first } = two(new Lanes(true))
+    const all = longFile(lanes)
+    await first.open(LONG, RIGHT_READ)
+    lanes.onCall = (call) => {
+      if (call === "read_at") hearOf(lanes.h, Change.READ)
+    }
+    f.equal("read", await lanes.through(first.read(first.out, all.length, BUFFER * 2)), 0)
+    hearOf(lanes.h, 0)
+    f.equal("its count", first.out, all.length)
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  // The first step has moved the position over all of it by then.
+  async "a write waits for pages when others have them before its next step"(f) {
+    const { lanes, first } = two(new Lanes(true))
+    const { h } = lanes
+    const all = counted(LONG_PAGES * PAGE)
+    f.equal("open", await first.open(SAVED, RIGHT_WRITE, Open.CREAT), 0)
+    const fd = first.out
+    const { w } = h.world.files
+    let [steps, taken] = [0, 0]
+    lanes.onCall = (call) => {
+      if (call !== "take_pages" || ++steps !== 2) return
+      taken = w[Head.PAGES_LEFT]! - 1
+      w[Head.PAGES_LEFT] = 1
+    }
+    const writing = first.write(fd, all)
+    await lanes.settle()
+    f.isTrue("others have the pages", taken > 0)
+    f.equal("it waits for room", askedFor(h), LOAD_ROOM)
+    w[Head.PAGES_LEFT]! += taken
+    answerAll(h)
+    f.equal("write", await lanes.through(writing), 0)
+    f.equal("its count", first.out, all.length)
+    f.equal("open to read", await first.open(SAVED, RIGHT_READ), 0)
+    f.equal("read", await lanes.through(first.read(first.out, all.length, BUFFER * 2)), 0)
+    const got = first.bytes.slice(BUFFER * 2, BUFFER * 2 + all.length)
+    f.isTrue("the file has its bytes", isSame(got, all))
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(h)
+  },
+  // Else a full system would have a write of many steps with one page each.
+  async "a write takes all pages that its next step needs, or waits for them"(f) {
+    const MOST_LEFT = 100
+    let waits = 0
+    for (let left = 1; left <= MOST_LEFT; left++) {
+      const { lanes, first } = two(new Lanes(true))
+      const { h } = lanes
+      const all = counted(LONG_PAGES * PAGE)
+      await first.open(SAVED, RIGHT_WRITE, Open.CREAT)
+      const { w } = h.world.files
+      let [steps, taken] = [0, 0]
+      lanes.onCall = (call) => {
+        if (call !== "take_pages" || ++steps !== 2) return
+        taken = w[Head.PAGES_LEFT]! - left
+        w[Head.PAGES_LEFT] = left
+      }
+      const writing = first.write(first.out, all)
+      await lanes.settle()
+      const hasWaited = askedFor(h) === LOAD_ROOM
+      w[Head.PAGES_LEFT]! += taken
+      if (hasWaited) answerAll(h)
+      f.equal(`with ${left} pages: write`, await lanes.through(writing), 0)
+      f.equal(`with ${left} pages: its count`, first.out, all.length)
+      f.equal(`with ${left} pages: its steps`, steps, hasWaited ? 3 : 2)
+      f.isWhole(h)
+      if (!hasWaited) break
+      waits++
+    }
+    f.isTrue(`it waited with up to ${waits} pages`, waits > 0 && waits < MOST_LEFT)
   },
   // JavaScript makes a call from its start, so it can't go on with this one.
   async "a read that can't go on here ends with its part"(f) {
@@ -1229,7 +1366,7 @@ const cases: Cases = {
     const pieces = first.list([BUFFER + 1, one], [BUFFER + PIPE_BYTES, other])
     f.equal("write", await lanes.through(first.call(WASI, "fd_write", fd, ...pieces, OUT)), 0)
     f.equal("its count", first.out, all.length)
-    f.equal("how it went", Array.from(pages).join(), "write_pages")
+    f.equal("how it went", Array.from(pages).join(), "take_pages,write_pages")
     disturb()
     const reading = first.call(WASI, "fd_pread", fd, ...first.list([BUFFER, all.length]), 0n, OUT)
     f.equal("read", await lanes.through(reading), 0)
