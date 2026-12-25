@@ -41,6 +41,18 @@ export interface Step {
   readonly method: string
   readonly time: number
 }
+
+export const volumeLock = (volume: string): string => `volume:${volume}`
+/** Somebody else has the volume until the answer is called. */
+export async function ownVolume(name: string): Promise<() => void> {
+  const taken = Promise.withResolvers<() => void>()
+  void navigator.locks.request(
+    volumeLock(name),
+    () => new Promise<void>((resolve) => taken.resolve(resolve)),
+  )
+  return taken.promise
+}
+
 interface Beside {
   readonly life: LifeOfPage
   /** One that this makes ends with that page. */
@@ -60,6 +72,7 @@ export async function openBeside(): Promise<Beside> {
 let left: WeakRef<LifeOfPage> | undefined
 
 let runtime: Runtime | undefined
+let giveBack = (): void => {}
 const live = (): Runtime => {
   if (!runtime) throw new Error("nothing was begun")
   return runtime
@@ -144,6 +157,11 @@ const inPage = {
   },
   end: (): Promise<string | undefined> => codeOf(live().dispose()),
   heldLocks,
+  /** As if another page had it. */
+  async takeVolume(name: string): Promise<void> {
+    giveBack = await ownVolume(name)
+  },
+  giveVolume: (): void => giveBack(),
   storageTrouble,
   /** Another page has a runtime with a program that sleeps, and is closed. */
   async leaveOther(): Promise<void> {

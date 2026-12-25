@@ -85,6 +85,9 @@ const end = (): Promise<string | undefined> => (globalThis as unknown as InPage)
 const locks = (): Promise<string[]> => (globalThis as unknown as InPage).life.heldLocks()
 const type = (text: string): void => void ((globalThis as unknown as InPage).kept = text)
 const typed = (): string | undefined => (globalThis as unknown as InPage).kept
+const takeVolume = (name: string): Promise<void> =>
+  (globalThis as unknown as InPage).life.takeVolume(name)
+const giveVolume = (): void => (globalThis as unknown as InPage).life.giveVolume()
 const loop = (): void => (globalThis as unknown as InPage).life.loop()
 const killed = (script: string): Promise<unknown> =>
   (globalThis as unknown as InPage).life.killed(script)
@@ -160,11 +163,14 @@ async function held(
     over.resolve()
   }
 }
+/** As the browser says. A Worker that nobody has told anything holds no lock. */
+const noWorkerIsLeft = ({ page }: TestPage): Promise<void> =>
+  untilObserved(() => Promise.resolve(page.workers().length === 0), "a browser without Workers")
 const startIsHeld =
   (path: string) =>
-  (bench: Bench): Promise<string | undefined> =>
-    held(bench, path, 1, async () => {
-      const { tab, server } = bench
+  async (bench: Bench): Promise<string | undefined> => {
+    const { tab, server } = bench
+    const wrong = await held(bench, path, 1, async () => {
       const starting = tab.evaluate(begin, SAVED)
       await server.whenAsked(path, 1)
       const ended = await tab.evaluate(end, undefined)
@@ -175,6 +181,23 @@ const startIsHeld =
       )
       return unlike([await starting, ended], ["Runtime is disposed", undefined])
     })
+    // Only now, because Firefox has a Worker that was ended on its list until the script comes.
+    await noWorkerIsLeft(tab)
+    return wrong
+  }
+/** The start says so at once, and keeps nothing for it. */
+async function volumeIsTaken({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(takeVolume, SAVED.filesystem.name)
+  const why = await tab.evaluate(begin, SAVED)
+  await noWorkerIsLeft(tab)
+  const ended = await tab.evaluate(end, undefined)
+  await tab.evaluate(giveVolume, undefined)
+  const again = await tab.evaluate(begin, SAVED)
+  return unlike(
+    [why, ended, again, await tab.evaluate(end, undefined)],
+    ["WORKSPACE_BUSY", undefined, undefined, undefined],
+  )
+}
 const secondIsHeld = (bench: Bench): Promise<string | undefined> =>
   held(bench, PROGRAMS, 2, async () => {
     const { tab, server } = bench
@@ -408,6 +431,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       }),
   )
   .concat(
+    {
+      name: "a runtime ends while its page still loads what starts the Workers",
+      work: startIsHeld(MACHINE),
+    },
+    { name: "a start that is refused because another page has the volume", work: volumeIsTaken },
     { name: "a program is killed while the second Worker doesn't come", work: secondIsHeld },
     { name: "a second Worker that fails once is asked for again", work: secondFailsOnce },
     { name: "a first Worker for programs that stays silent", work: firstIsSilent(PROGRAMS) },

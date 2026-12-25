@@ -22,6 +22,7 @@ import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater as begunLater } from "../start-later.ts"
 import { PAGE_OWNER } from "../../../core.ts"
+import { PlayedWorker } from "../../played.ts"
 import { machineOf } from "./machine.ts"
 
 const NO_PROCESS = "no room for the page's process"
@@ -49,12 +50,40 @@ function startLater(options: RuntimeOptions = {}) {
   return { runtime, life: life!, resolve, reject }
 }
 
+/** The page starts these for programs. */
+function playedWorkers() {
+  const made: PlayedWorker[] = []
+  const program = (): Worker => {
+    const worker = new PlayedWorker()
+    made.push(worker)
+    return worker as unknown as Worker
+  }
+  return { workers: { program }, made }
+}
+
 test("files in memory open and are ready, and that is told before the first call is answered", async () => {
   const stages: unknown[] = []
   const { runtime } = make({ onStartupStage: (stage) => stages.push(stage) })
   expect(stages).toEqual(["opening"])
   await runtime.filesystem.ready()
   expect(stages).toEqual(["opening", "ready"])
+})
+test("a page that can't share memory is told so each time, with nothing started and the page still free", async () => {
+  let starts = 0
+  const start = (): Promise<Machine> => {
+    starts++
+    return Promise.resolve(machineOf())
+  }
+  const tryIt = (hasSharedMemory: boolean) => createRuntime({}, start, undefined, hasSharedMemory)
+  const refusal = "Page runtime requires SharedArrayBuffer and cross-origin isolation"
+  expect(() => tryIt(false)).toThrow(refusal)
+  expect(() => tryIt(false)).toThrow(refusal)
+  expect(starts).toBe(0)
+  expect(runtimeAvailability().state).toBe("free")
+  const runtime = tryIt(true)
+  ends.push(() => runtime.dispose())
+  await runtime.filesystem.ready()
+  expect(starts).toBe(1)
 })
 test("a start that fails says why, to each call and as its last stage", async () => {
   const stages: unknown[][] = []
@@ -231,8 +260,9 @@ test("wrong words about it throw, and nothing has begun", () => {
   expect(runtimeAvailability().state).toBe("free")
 })
 test("a server that never sends what starts the Workers ends the start, and names who has asked for it", async () => {
+  const { workers, made } = playedWorkers()
   const runtime = createRuntime(
-    {},
+    { workers },
     startWith(() => new Promise(() => {}), { limitMs: 40 }),
   )
   ends.push(() => runtime.dispose())
@@ -242,11 +272,13 @@ test("a server that never sends what starts the Workers ends the start, and name
     reason: "unreachable",
     cause: { message: "nothing came from the server for 0.04 s" },
   })
+  expect(made.map(({ isEnded }) => isEnded)).toEqual([true])
 })
 test("a runtime ends while its page still loads what starts the Workers, and that starts nothing then", async () => {
   const loading = Promise.withResolvers<Awaited<ReturnType<Parameters<typeof startWith>[0]>>>()
+  const { workers, made } = playedWorkers()
   const runtime = createRuntime(
-    {},
+    { workers },
     startWith(() => loading.promise),
   )
   const waiting = reasonOf(runtime.filesystem.ready())
@@ -261,6 +293,7 @@ test("a runtime ends while its page still loads what starts the Workers, and tha
   })
   await Bun.sleep(1)
   expect(starts).toBe(0)
+  expect(made.map(({ isEnded }) => isEnded)).toEqual([true])
 })
 /** A runtime whose Workers have started, and whose page still loads the rest of its code. */
 function beginWith(load: Surroundings["load"], startLimit?: Surroundings["startLimit"]) {

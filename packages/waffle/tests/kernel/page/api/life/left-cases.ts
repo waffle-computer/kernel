@@ -2,7 +2,7 @@
 import { Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import type { RuntimeStartupStage } from "../../../../../vfs/shared/startup-stage.ts"
 import type { PageCase } from "../case.ts"
-import { sh } from "./in-page.ts"
+import { ownVolume, sh, volumeLock } from "./in-page.ts"
 import {
   encoder,
   Eyes,
@@ -11,10 +11,8 @@ import {
   isVolumeFree,
   leftBy,
   MARK,
-  ownVolume,
   slowDisk,
   until,
-  volumeLock,
   whenDiskHangs,
   withRuntime,
 } from "./tools.ts"

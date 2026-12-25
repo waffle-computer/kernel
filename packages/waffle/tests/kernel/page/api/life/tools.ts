@@ -7,7 +7,7 @@ import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/a
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { SITE_SIGN } from "../../../../../store/disk/site-sign.ts"
 import { sleep } from "../case.ts"
-import { heldLocks, sh } from "./in-page.ts"
+import { heldLocks, sh, volumeLock } from "./in-page.ts"
 
 const LOOK_MS = 10
 export const SETTLE_MS = 10_000
@@ -18,7 +18,6 @@ export const MARK = "please go wrong here"
 export const TICKS = "/tmp/ticks"
 const SLOW_MS = 300
 export const encoder = new TextEncoder()
-export const volumeLock = (volume: string): string => `volume:${volume}`
 
 /** Counts the page's timers that are still to come. */
 export class Timers {
@@ -118,15 +117,6 @@ export const inVolume = (name: string, more: RuntimeOptions = {}): RuntimeOption
   ...more,
   filesystem: { storage: "opfs", name, ...more.filesystem },
 })
-/** Somebody else has the volume until the answer is called. */
-export async function ownVolume(name: string): Promise<() => void> {
-  const taken = Promise.withResolvers<() => void>()
-  void navigator.locks.request(
-    volumeLock(name),
-    () => new Promise<void>((resolve) => taken.resolve(resolve)),
-  )
-  return taken.promise
-}
 /** The real disk Worker, with something changed before it opens a file. It belongs to the page whose `Made` this is. */
 function changedDisk(change: string, Made = Worker): Worker {
   const script = `
