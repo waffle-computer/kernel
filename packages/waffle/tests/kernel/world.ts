@@ -24,6 +24,7 @@ import {
   Device,
   Files,
   Kernel,
+  Kind,
   Locks,
   COMMAND_BASE,
   COMMAND_WORDS,
@@ -536,6 +537,10 @@ const hasNoProcess = (table: Int32Array, row: number): boolean =>
 /** What is behind the name of a socket. */
 const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
   field >= Socket.Name + Math.ceil(table[row + Socket.NameLength]! / WORD_BYTES)
+/** `Own` says who made these, or whom a FIFO has met. In the row of any other file it is what the last one has left there. */
+const WITH_OWN: readonly number[] = [FileKind.PipeRead, FileKind.PipeWrite, Kind.SOCKET, Kind.FIFO]
+const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean =>
+  field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
@@ -623,6 +628,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       words: F.WORDS,
       idle: [F.Refs, F.Flags, F.Target, F.Aux, F.Own],
       isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
+      isUnused: isLeftByAnother,
     },
     {
       name: "pipe",
