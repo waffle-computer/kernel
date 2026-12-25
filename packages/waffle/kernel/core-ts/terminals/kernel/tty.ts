@@ -3,14 +3,15 @@
  * without ever waiting for the lock: it leaves a note, and whoever has the lock next carries it out, which is
  * nearly always the page itself.
  */
-import { signalGroup, isGroupIn, isOrphaned } from "../../combined/kernel/jobs.ts"
+import { CONSOLE_TERMINAL } from "../../../devices/number.ts"
+import { signalGroup, isOrphaned, sessionOfGroup } from "../../combined/kernel/jobs.ts"
 import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
 import {
   Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, G, Kept, LIST_WORDS, MAX_FILES, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
 } from "../../combined/kernel/layout.ts"
 import { Kind } from "./kinds.ts"
 import { L, Line, NOTHING, RINGS } from "./line.ts"
-import { Cc, defaultTermios, Flush, Ioctl, Lflag, TermiosWord } from "./termios.ts"
+import { Cc, defaultTermios, FlowCall, Flush, Ioctl, Lflag, Oflag, PtyFlag, TermiosWord } from "./termios.ts"
 
 /**
  * Words of a terminal's row after those of its rules. Each says its value: Bun compiles one file at a time, and a member
@@ -51,7 +52,12 @@ export enum Y {
    * has no such thing: a terminal there has input until it hangs up, and then it is no terminal any more.
    */
   InputOver = Writer + 1,
-  END = InputOver + 1,
+  /**
+   * The thread whose `read` has waited longest, counted the same. Others get nothing until that is over, whoever wakes first. On
+   * Linux a `read` has `atomic_read_lock` for that.
+   */
+  Reader = InputOver + 1,
+  END = Reader + 1,
 }
 if ((Y.END as number) > T.WORDS) throw new RangeError("a terminal's row is too small")
 export enum Master {
@@ -65,10 +71,44 @@ export interface ReadState {
   until: number
   /** The arrivals that it has seen, for a limit between two bytes. */
   arrived: number
-  waits: boolean
 }
-export const newRead = (): ReadState => ({ until: Infinity, arrived: 0, waits: false })
+export const newRead = (): ReadState => ({ until: Infinity, arrived: -1 })
+/**
+ * What `P.TtyCall` says of a thread. A `read` that waits keeps what it has begun with until it is over, as on Linux, whatever new
+ * settings say and whoever comes into the foreground: so many bytes at least, or 0 for a line, and the longest time between two of
+ * them in tenths of a second.
+ */
+export enum TtyCall {
+  NO_CALL = 0,
+  WRITES = 1,
+  READS = 2,
+  KIND = 3,
+  LEAST_SHIFT = 2,
+  TENTHS_SHIFT = 10,
+}
+const BYTE = 0xff
+const leastOf = (call: number): number => (call >> TtyCall.LEAST_SHIFT) & BYTE
+const tenthsOf = (call: number): number => (call >> TtyCall.TENTHS_SHIFT) & BYTE
+/** What a `read` that begins now keeps. */
+function readFrom(line: Line): number {
+  if (line.isLineMode) return TtyCall.READS
+  const least = line.key(Cc.MIN)
+  // Without a least count the time runs from the start, so any byte ends it.
+  if (least === 0) return TtyCall.READS | (1 << TtyCall.LEAST_SHIFT)
+  return TtyCall.READS | (least << TtyCall.LEAST_SHIFT) | (line.key(Cc.TIME) << TtyCall.TENTHS_SHIFT)
+}
 
+const PTY_FLAGS = PtyFlag.CLOEXEC | PtyFlag.NONBLOCK | PtyFlag.NOCTTY | PtyFlag.RDONLY | PtyFlag.WRONLY
+const NONBLOCK = 4
+/** The flags of a new open file and of its descriptor, as `posix_openpt` and `TIOCGPTPEER` ask for them. Nothing when they ask for something else. */
+export function asAsked(flags: number): { readonly flags: number; readonly fdFlags: number } | undefined {
+  if (flags & ~PTY_FLAGS || (flags & PtyFlag.RDONLY && flags & PtyFlag.WRONLY)) return undefined
+  const read = flags & PtyFlag.WRONLY ? 0 : Access.Read
+  const write = flags & PtyFlag.RDONLY ? 0 : Access.Write
+  return { flags: ((read | write) << FILE_ACCESS) | (flags & PtyFlag.NONBLOCK ? NONBLOCK : 0), fdFlags: flags & PtyFlag.CLOEXEC ? FD_CLOEXEC : 0 }
+}
+/** Requests that only the foreground may make, besides that for another foreground. */
+const CHANGES: ReadonlySet<number> = new Set([Ioctl.TCSETS, Ioctl.TCSETSW, Ioctl.TCSETSF, Ioctl.TCFLSH, Ioctl.TCSBRK, Ioctl.TCXONC])
 /** So many typed bytes go through the rules before others may have the lock. */
 const DRAIN_BUDGET = 512
 /** A blocked writer goes on when there is this much room, so that it is not woken for each byte somebody reads. */
@@ -95,8 +135,12 @@ export class Terminals implements FileType {
     kernel.mutex.onDropped = () => this.serveNotes()
     kernel.onRecovered = () => this.noteAll()
     kernel.onLeaderEnd = (slot) => this.leaderEnds(slot)
-    kernel.giveTerminal = (slot, terminal) => (this.isOpen(terminal) ? this.takeControl(slot, terminal, false) : -Errno.NOTTY)
-    kernel.onAway = (slot) => this.writerLeft(slot)
+    kernel.refusesTerminal = (terminal) => {
+      if (!this.isOpen(terminal)) return -Errno.NOTTY
+      return this.get(terminal, Y.Session) === 0 ? 0 : -Errno.PERM
+    }
+    kernel.giveTerminal = (slot, terminal) => this.control(slot, terminal)
+    kernel.onAway = (slot) => this.callLeft(slot)
   }
 
   // Rows
@@ -122,15 +166,15 @@ export class Terminals implements FileType {
     this.blocks[terminal] = block
     return line
   }
-  /** A new terminal, or an errno. */
   ownerOf(terminal: number): number {
     return this.get(terminal, Y.Owner)
   }
-  create(master: Master, rows: number, columns: number, owner = 0): number {
+  /** A new terminal, or an errno. It gets the lowest free number, but none below `first`. */
+  create(master: Master, rows: number, columns: number, owner = 0, first = 0): number {
     const { kernel } = this
     const { words } = kernel
     const end = master === Master.PAGE ? MAX_TERMINALS : MAX_TERMINALS - Kept.Terminals
-    for (let terminal = 0; terminal < end; terminal++) {
+    for (let terminal = first; terminal < end; terminal++) {
       const row = rowOf(terminal)
       if (words[row + T.State]) continue
       const block = kernel.allocate(1, MODULE_TAG + terminal, master === Master.PAGE)
@@ -147,6 +191,24 @@ export class Terminals implements FileType {
       return terminal
     }
     return -Errno.NOSPC
+  }
+  /**
+   * One that the page holds. An unseen one shows output as it was written, and its input is over from the start.
+   *
+   * In a booted system no other one that is seen gets the number of the console, also when that was closed. `/dev/console` would lead
+   * to it.
+   */
+  createForPage(rows: number, columns: number, owner: number, isUnseen: boolean): number {
+    const sparesConsole = !isUnseen && this.kernel.words[G.First] !== 0
+    const made = this.create(Master.PAGE, rows, columns, owner, sparesConsole ? CONSOLE_TERMINAL + 1 : 0)
+    if (made < 0 || !isUnseen) return made
+    this.turnOff(made, TermiosWord.OFLAG, Oflag.OPOST)
+    this.turnOff(made, TermiosWord.LFLAG, Lflag.ECHO)
+    this.put(made, Y.InputOver, 1)
+    return made
+  }
+  private turnOff(terminal: number, word: TermiosWord, flag: number): void {
+    this.put(terminal, T.Termios + word, this.get(terminal, T.Termios + word) & ~flag)
   }
   /** Nobody types, and nobody has it open. A `hangUp` whose signal ends the leader at once finds it free already. */
   private freeIfUnused(terminal: number): void {
@@ -242,15 +304,15 @@ export class Terminals implements FileType {
     const leader = kernel.find(this.get(terminal, Y.Session))
     const group = this.get(terminal, T.Foreground)
     this.release(terminal)
-    if (leader !== NONE) {
-      // The group in the foreground hears of it when the leader ends. Until then the leader's row keeps it, below zero.
-      kernel.set(procRow(leader) + P.Terminal, -group)
-      kernel.sendLocked(leader, Signal.HUP)
-      kernel.sendLocked(leader, Signal.CONT)
-    }
     kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
     kernel.wakeWaiters(rowOf(terminal) + Y.RoomWait)
     this.freeIfUnused(terminal)
+    if (leader === NONE) return
+    // The group in the foreground hears of it when the leader ends. Until then the leader's row keeps it, below zero.
+    kernel.set(procRow(leader) + P.Terminal, -group)
+    // These come last. The leader may end right here, and take its last side of this terminal with it.
+    kernel.sendLocked(leader, Signal.HUP)
+    kernel.sendLocked(leader, Signal.CONT)
   }
 
   /**
@@ -279,37 +341,72 @@ export class Terminals implements FileType {
   read(slot: number, file: number, nonblocking: boolean, into: Uint8Array, state: ReadState): number {
     return this.kernel.update(() => {
       const terminal = this.kernel.fileWord(file, F.Target)
-      if (this.get(terminal, Y.Master) === Master.NOBODY) return this.readHungUp(terminal, into, state)
-      const held = this.background(slot, terminal, Signal.TTIN, -Errno.IO)
-      if (held !== 0) return held
-      const line = this.line(terminal)
-      const count = line.read(into, performance.now() >= state.until, nonblocking)
-      if (count !== NOTHING) {
-        this.goOn(terminal)
-        return count
-      }
-      if (this.get(terminal, Y.InputOver)) return 0
-      if (nonblocking) return -Errno.AGAIN
-      this.setLimit(line, state)
+      const begun = this.readOf(slot)
+      const count = this.get(terminal, Y.Master) === Master.NOBODY ? this.readHungUp(slot, terminal, into, begun !== 0) : this.readOn(slot, terminal, begun, nonblocking, into, state)
+      if (count !== NOTHING) return this.endRead(slot, terminal, count)
+      if (nonblocking) return this.endRead(slot, terminal, -Errno.AGAIN)
+      if (this.get(terminal, Y.Reader) === 0) this.put(terminal, Y.Reader, slot + 1)
       return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)
     })
   }
+  private readOn(slot: number, terminal: number, begun: number, nonblocking: boolean, into: Uint8Array, state: ReadState): number {
+    // Woken all the same, it must not get before the others again.
+    if (begun === 0 && this.kernel.isStopped(slot)) return this.kernel.block(slot)
+    const held = begun === 0 ? this.background(slot, terminal, Signal.TTIN, -Errno.IO) : 0
+    if (held !== 0) return held
+    const line = this.line(terminal)
+    const read = begun || readFrom(line)
+    if (begun === 0 && !line.isLineMode && line.key(Cc.MIN) === 0) state.until = performance.now() + line.key(Cc.TIME) * TENTH_MS
+    const isOver = performance.now() >= state.until || this.get(terminal, Y.InputOver) !== 0
+    const count = this.isFirst(slot, terminal) ? line.read(into, nonblocking || isOver ? 1 : leastOf(read)) : NOTHING
+    if (count !== NOTHING) {
+      this.goOn(terminal)
+      return count
+    }
+    if (isOver) return 0
+    if (nonblocking) return NOTHING
+    if (read !== begun) this.kernel.set(procRow(slot) + P.TtyCall, read)
+    if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))
+    return NOTHING
+  }
+  private callOf(slot: number): TtyCall {
+    return this.kernel.proc(slot, P.TtyCall)
+  }
+  /** What a `read` of this thread has begun with, or 0. A process that was stopped begins it anew. */
+  private readOf(slot: number): number {
+    const call = this.kernel.proc(slot, P.TtyCall)
+    return (call & TtyCall.KIND) === (TtyCall.READS as number) ? call : 0
+  }
+  private endRead(slot: number, terminal: number, result: number): number {
+    if (this.readOf(slot) === 0) return result
+    this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NO_CALL)
+    if (this.get(terminal, Y.Reader) !== slot + 1) return result
+    this.put(terminal, Y.Reader, 0)
+    // Of what is left after some bytes, `goOn` has told the others.
+    if (result <= 0) this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
+    return result
+  }
+  /** Its `read` is over without an answer, or a handler runs in the middle of it. */
+  forgetRead(slot: number): void {
+    if (this.readOf(slot) !== 0) this.kernel.update(() => this.callLeft(slot))
+  }
+  /** Whether nobody else has waited longer. */
+  private isFirst(slot: number, terminal: number): boolean {
+    const reader = this.get(terminal, Y.Reader)
+    return reader === 0 || reader === slot + 1
+  }
   /** A read that was waiting gets what there is, or an error. A new one gets the end of the file. */
-  private readHungUp(terminal: number, into: Uint8Array, state: ReadState): number {
-    if (!state.waits) return 0
-    const count = this.line(terminal).readLast(into)
+  private readHungUp(slot: number, terminal: number, into: Uint8Array, waits: boolean): number {
+    if (!waits) return 0
+    const count = this.isFirst(slot, terminal) ? this.line(terminal).read(into, 1) : NOTHING
     return count === NOTHING ? -Errno.IO : count
   }
-  private setLimit(line: Line, state: ReadState): void {
+  /** The time runs only between bytes, and each begins it anew. */
+  private setLimit(line: Line, state: ReadState, tenths: number): void {
     const { arrived } = line
-    const time = line.isLineMode ? 0 : line.key(Cc.TIME)
-    const isFresh = !state.waits || state.arrived !== arrived
-    state.waits = true
+    if (line.readable === 0) state.until = Infinity
+    else if (state.arrived !== arrived) state.until = performance.now() + tenths * TENTH_MS
     state.arrived = arrived
-    if (time === 0) state.until = Infinity
-    // With a least count the time runs only between bytes. Without one it runs from the start of the read.
-    else if (line.key(Cc.MIN) > 0) state.until = line.readable === 0 ? Infinity : isFresh ? performance.now() + time * TENTH_MS : state.until
-    else if (state.until === Infinity) state.until = performance.now() + time * TENTH_MS
   }
   /** One step of a program's `write`. Until its last one, nobody else can write there. `goesOn` says that `from` isn't all of it. */
   write(slot: number, file: number, nonblocking: boolean, from: Uint8Array, goesOn: boolean): number {
@@ -328,8 +425,8 @@ export class Terminals implements FileType {
       const writer = this.get(terminal, Y.Writer)
       if (writer !== 0 && writer !== slot + 1) return nonblocking ? -Errno.AGAIN : kernel.waitOn(slot, row + Y.RoomWait)
       const count = this.line(terminal).write(from) || (nonblocking ? 0 : this.writeLate(terminal, from, Math.min(from.length * 2, WRITER_ROOM)))
-      if (count === from.length && !goesOn) this.passOn(terminal)
-      else if (count > 0 || !nonblocking) this.put(terminal, Y.Writer, slot + 1)
+      if (count === from.length && !goesOn) this.giveTurn(slot, terminal)
+      else if (writer === 0 && (count > 0 || !nonblocking)) this.takeTurn(slot, terminal)
       if (count > 0) {
         this.show(terminal)
         return count
@@ -344,12 +441,29 @@ export class Terminals implements FileType {
   /** Its `write` ends here, with whatever it has written. */
   endWrite(slot: number, terminal: number): void {
     this.kernel.update(() => {
-      if (this.isWriting(slot, terminal)) this.passOn(terminal)
+      if (this.isWriting(slot, terminal)) this.giveTurn(slot, terminal)
     })
   }
-  /** The thread doesn't go on with its call: it has left, or its process is stopped. On Linux that ends the `write` too. */
-  private writerLeft(slot: number): void {
-    for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) if (this.isWriting(slot, terminal)) this.passOn(terminal)
+  /** The row of the thread says so too. Then nobody has to look at every terminal when a thread ends. */
+  private takeTurn(slot: number, terminal: number): void {
+    this.put(terminal, Y.Writer, slot + 1)
+    this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.WRITES)
+  }
+  private giveTurn(slot: number, terminal: number): void {
+    this.passOn(terminal)
+    if (this.callOf(slot) !== TtyCall.NO_CALL) this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NO_CALL)
+  }
+  /** The thread doesn't go on with its call: it has left, or its process is stopped. On Linux that ends the `write` too, and a `read` begins anew. */
+  private callLeft(slot: number): void {
+    if (this.callOf(slot) === TtyCall.NO_CALL) return
+    this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NO_CALL)
+    for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
+      if (this.isWriting(slot, terminal)) this.passOn(terminal)
+      if (this.get(terminal, Y.Reader) !== slot + 1) continue
+      // There may be something to read that the others had to leave.
+      this.put(terminal, Y.Reader, 0)
+      this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
+    }
   }
   private passOn(terminal: number): void {
     if (this.get(terminal, Y.Writer) === 0) return
@@ -396,11 +510,21 @@ export class Terminals implements FileType {
   goOn(terminal: number): void {
     const line = this.line(terminal)
     const { arrived } = line
-    const isDone = line.waiting === 0 || line.drain(DRAIN_BUDGET)
-    if (!isDone) this.note(terminal)
+    if (!this.takesKeys(terminal, line)) this.note(terminal)
     if (line.arrived !== arrived || line.hasInput) this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
     if (this.get(terminal, Y.Master) === Master.PROGRAM) this.kernel.wakeWaiters(rowOf(terminal) + Y.MasterWait)
     this.show(terminal)
+  }
+  /** The rules take typed keys. Answers whether that is all for now. A page that had more than there was room for goes on typing. */
+  private takesKeys(terminal: number, line: Line): boolean {
+    if (line.waiting === 0) return true
+    const { words } = this.kernel
+    const row = rowOf(terminal) + T.Rules
+    const tail = words[row + L.RawTail]!
+    const isDone = line.drain(DRAIN_BUDGET)
+    const isFull = ((Atomics.load(words, row + L.RawHead) - tail) | 0) >= RINGS.raw
+    if (isFull && words[row + L.RawTail] !== tail) this.showPage(terminal)
+    return isDone
   }
   /** Tells whoever looks that there is output, and writers that there is room. */
   private show(terminal: number): void {
@@ -466,6 +590,8 @@ export class Terminals implements FileType {
       this.kernel.savepoint()
       Atomics.compareExchange(this.kernel.words, row + Y.AskedSize, size, 0)
     }
+    // Somebody may have ended before they could say up to where the output may be read.
+    this.line(terminal).save()
     this.goOn(terminal)
     if (Atomics.load(this.kernel.words, row + Y.AskedEnd) && this.get(terminal, Y.Master) !== Master.NOBODY) this.hangUp(terminal)
   }
@@ -546,14 +672,22 @@ export class Terminals implements FileType {
       case Ioctl.TIOCGPGRP:
         view.setInt32(arg, this.get(terminal, T.Foreground), true)
         return 0
+      case Ioctl.TIOCGSID:
+        if (this.get(terminal, Y.Session) === 0) return -Errno.NOTTY
+        view.setInt32(arg, this.get(terminal, Y.Session), true)
+        return 0
       case Ioctl.FIONREAD:
         view.setInt32(arg, this.line(terminal).visible, true)
         return 0
+      // It would be about what is typed, and that never stops here.
+      case Ioctl.TCXONC:
+        return arg >= FlowCall.STOP && arg <= FlowCall.SEND_START ? 0 : -Errno.INVAL
     }
     return this.settings(slot, terminal, request, arg, view)
   }
   openPeer(slot: number, terminal: number, flags: number): number {
-    return this.open(slot, terminal, ((Access.Read | Access.Write) << FILE_ACCESS) | (flags & 2 ? 4 : 0), flags & 1 ? FD_CLOEXEC : 0, !(flags & 4))
+    const how = asAsked(flags)
+    return how ? this.open(slot, terminal, how.flags, how.fdFlags, !(flags & PtyFlag.NOCTTY)) : -Errno.INVAL
   }
   private slaveIoctl(slot: number, terminal: number, request: number, arg: number, view: DataView): number {
     const home = this.kernel.homeOf(slot)
@@ -568,7 +702,7 @@ export class Terminals implements FileType {
         view.setInt32(arg, this.get(terminal, Y.Session), true)
         return 0
       case Ioctl.TIOCSPGRP:
-        return isOwn ? this.setForeground(slot, terminal, view.getInt32(arg, true)) : -Errno.NOTTY
+        return isOwn ? this.setForeground(slot, terminal, view, arg) : -Errno.NOTTY
       case Ioctl.TIOCSCTTY:
         return this.takeControl(home, terminal, isOwn)
       case Ioctl.TIOCNOTTY:
@@ -579,12 +713,15 @@ export class Terminals implements FileType {
     }
     return this.settings(slot, terminal, request, arg, view)
   }
-  private setForeground(slot: number, terminal: number, group: number): number {
-    if (group <= 0) return -Errno.INVAL
+  private setForeground(slot: number, terminal: number, view: DataView, arg: number): number {
     const held = this.mayChange(slot, terminal)
-    if (held !== 0) return held
-    const session = this.kernel.proc(this.kernel.homeOf(slot), P.Session)
-    if (this.get(terminal, Y.Session) !== session || !isGroupIn(this.kernel, group, session)) return -Errno.PERM
+    // Nobody looks after the caller's group, and for that Linux has another error here than for all other requests.
+    if (held !== 0) return held === -Errno.IO ? -Errno.NOTTY : held
+    const group = view.getInt32(arg, true)
+    if (group < 0) return -Errno.INVAL
+    const session = sessionOfGroup(this.kernel, group)
+    if (session === 0) return -Errno.SRCH
+    if (session !== this.kernel.proc(this.kernel.homeOf(slot), P.Session)) return -Errno.PERM
     this.put(terminal, T.Foreground, group)
     // Somebody may have been waiting for a line that is theirs only now, or no longer.
     this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
@@ -623,36 +760,61 @@ export class Terminals implements FileType {
         view.setUint16(arg + 4, words[row + Y.WidthPixels]!, true)
         view.setUint16(arg + 6, words[row + Y.HeightPixels]!, true)
         return 0
-    }
-    const held = this.mayChange(slot, terminal)
-    if (held !== 0) return held
-    switch (request) {
       case Ioctl.TIOCSWINSZ:
         this.resize(terminal, view.getUint16(arg, true), view.getUint16(arg + 2, true), view.getUint16(arg + 4, true), view.getUint16(arg + 6, true))
         return 0
+    }
+    if (!CHANGES.has(request)) return -Errno.NOTTY
+    const held = this.mayChange(slot, terminal)
+    if (held !== 0) return held
+    switch (request) {
       case Ioctl.TCSETS:
       case Ioctl.TCSETSW:
       case Ioctl.TCSETSF:
-        return this.setTermios(terminal, request, Int32Array.from({ length: TermiosWord.WORDS }, (_, i) => view.getInt32(arg + i * 4, true)))
+        return this.setTermios(slot, terminal, request, Int32Array.from({ length: TermiosWord.WORDS }, (_, i) => view.getInt32(arg + i * 4, true)))
       case Ioctl.TCFLSH:
         if (arg < Flush.INPUT || arg > Flush.BOTH) return -Errno.INVAL
-        this.line(terminal).flush(arg)
+        this.flush(terminal, arg)
         this.goOn(terminal)
         return 0
       case Ioctl.TCSBRK:
         // Output counts as sent once it is in the ring, as for every pseudo-terminal on Linux.
         return 0
       case Ioctl.TCXONC:
-        return arg >= 0 && arg <= 3 ? 0 : -Errno.INVAL
+        return this.changeFlow(slot, terminal, arg)
     }
     return -Errno.NOTTY
   }
-  private setTermios(terminal: number, request: number, next: Int32Array): number {
+  /** A `write` that has begun goes on with the settings that it began with, so whoever waits for output waits for the end of that. */
+  private afterWriter(slot: number, terminal: number): number {
+    const isFree = this.get(terminal, Y.Writer) === 0 || this.isWriting(slot, terminal)
+    return isFree ? 0 : this.kernel.waitOn(slot, rowOf(terminal) + Y.RoomWait)
+  }
+  /** `tcflow`. */
+  private changeFlow(slot: number, terminal: number, call: number): number {
+    if (call < FlowCall.STOP || call > FlowCall.SEND_START) return -Errno.INVAL
+    const sends = call === FlowCall.SEND_STOP || call === FlowCall.SEND_START
+    const held = sends ? this.afterWriter(slot, terminal) : 0
+    if (held !== 0) return held
     const line = this.line(terminal)
-    if (request === Ioctl.TCSETSF) line.flush(Flush.INPUT)
-    line.setTermios(next)
+    if (call === FlowCall.STOP) line.hold()
+    else if (call === FlowCall.START) line.letGo()
+    else line.send(call === FlowCall.SEND_STOP ? Cc.STOP : Cc.START)
     this.goOn(terminal)
     return 0
+  }
+  private setTermios(slot: number, terminal: number, request: number, next: Int32Array): number {
+    const held = request === Ioctl.TCSETS ? 0 : this.afterWriter(slot, terminal)
+    if (held !== 0) return held
+    if (request === Ioctl.TCSETSF) this.flush(terminal, Flush.INPUT)
+    this.line(terminal).setTermios(next)
+    this.goOn(terminal)
+    return 0
+  }
+  /** Keys that were typed before have their effect first, because one of them may be a Ctrl-C. Those that no rule has seen by then stay. */
+  private flush(terminal: number, what: Flush): void {
+    if (what !== Flush.OUTPUT) this.takesKeys(terminal, this.line(terminal))
+    this.line(terminal).flush(what)
   }
 
   /** What is wrong with the rows, for tests. The lock is held or nothing runs. */
@@ -669,6 +831,10 @@ export class Terminals implements FileType {
       if (this.get(terminal, Y.Slaves) !== open[terminal]) wrong.push(`terminal ${terminal}: ${this.get(terminal, Y.Slaves)} files noted, ${open[terminal]} open`)
       const writer = this.get(terminal, Y.Writer) - 1
       if (writer >= 0 && (words[procRow(writer) + P.State] !== ProcState.Running || this.kernel.isStopped(writer))) wrong.push(`terminal ${terminal}: row ${writer} holds up all others who write`)
+      if (writer >= 0 && this.callOf(writer) !== TtyCall.WRITES) wrong.push(`terminal ${terminal}: row ${writer} doesn't say that it writes`)
+      const reader = this.get(terminal, Y.Reader) - 1
+      if (reader >= 0 && (words[procRow(reader) + P.State] !== ProcState.Running || this.kernel.isStopped(reader))) wrong.push(`terminal ${terminal}: row ${reader} holds up all others who read`)
+      if (reader >= 0 && this.readOf(reader) === 0) wrong.push(`terminal ${terminal}: row ${reader} doesn't say that it reads`)
       const line = this.line(terminal)
       if (line.waiting < 0 || line.visible < 0 || line.room < 0 || line.readable < 0) wrong.push(`terminal ${terminal}: waiting ${line.waiting}, visible ${line.visible}, room ${line.room}, readable ${line.readable}`)
     }

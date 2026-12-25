@@ -6,16 +6,20 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
+import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { Disposition, Master, P, ProcState, Signal, type Task, THREAD_OVER } from "../core.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Disposition, Errno, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
 import { AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { BUFFER, isLeft, JUMP, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
+import { inet } from "./socket-steps.ts"
+import { kept, keptToo, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
 
@@ -63,7 +67,6 @@ const countOf = (program: Program, byte: number): number =>
   program.bytes
     .subarray(BUFFER, BUFFER + LONG)
     .reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
-const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
 /** Runs `handler` for each signal that comes. */
 function handles(
   { task: { slot }, world: { kernel } }: Hand,
@@ -211,15 +214,24 @@ const BROKEN: Readonly<Record<string, Broken>> = {
     },
   },
 }
+/** The host ends these threads of a process that broke down. */
+function bury(f: Findings, h: Hand, ...threads: readonly number[]): void {
+  const { kernel } = h.world
+  ;(kernel.core as RustCore | undefined)?.abandon()
+  kernel.abandon()
+  f.equal("the lock", kernel.mutex.holder, 0)
+  for (const slot of threads.slice(1)) kernel.end(slot, THREAD_OVER)
+  kernel.end(threads[0]!, 0)
+  f.isWhole(h)
+}
 /** A process with two threads breaks down in `call`. The host ends it, and another one of this Worker makes its calls. */
 function breakDown(f: Findings, call: Broken["call"]): void {
   const h = new Hand(false)
-  const { kernel } = h.world
   const [doomed, next] = [new Program(h), new Program(h)]
   next.pipe()
   const file = fileOf(h, next, OWN)
   const epoll = new Watching(h).create()
-  const victim: Task = childOf(h, h.task, WORKER)
+  const victim = childOf(h, h.task, WORKER)
   const other = thread(h, victim, true)
   victim.threaded = true
   doomed.by = victim
@@ -230,12 +242,7 @@ function breakDown(f: Findings, call: Broken["call"]): void {
     "it broke down",
     isThrown(() => call(h, doomed, epoll)),
   )
-  ;(kernel.core as RustCore | undefined)?.abandon()
-  kernel.abandon()
-  f.equal("the lock", kernel.mutex.holder, 0)
-  kernel.end(other, THREAD_OVER)
-  kernel.end(victim.slot, 0)
-  f.isWhole(h)
+  bury(f, h, victim.slot, other)
   next.fill(0)
   next.list([BUFFER, LONG])
   f.equal("a read of the file", next.read(file), 0)
@@ -265,8 +272,7 @@ function leaderOf(h: Hand): number {
   const terminal = kernel.update(() => terminals.create(Master.PAGE, 24, 80))
   for (const field of [P.Session, P.Group]) kernel.setProc(slot, field, pid)
   kernel.setProc(slot, P.IsPage, 0)
-  if (kernel.update(() => kernel.giveTerminal!(slot, terminal)) !== 0)
-    throw new Error("it has no terminal")
+  kernel.update(() => kernel.giveTerminal!(slot, terminal))
   thread(h, h.task, false)
   kernel.end(slot, THREAD_OVER)
   return terminal
@@ -300,6 +306,7 @@ function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): 
 
 /** Its call keeps the file when it begins, and has no other thread any more when it waits. */
 const ALONE = "the other thread ends in the middle of a long write"
+const SEND = "a send of a long datagram broke down, and another program sends one"
 
 const cases: Readonly<Record<string, Case>> = {
   ...Object.fromEntries(
@@ -308,6 +315,28 @@ const cases: Readonly<Record<string, Case>> = {
       (f) => breakDown(f, call),
     ]),
   ),
+  [SEND](f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const HERE = inet(5000)
+    const to = talker.socket(Domain.INET4, SocketType.DGRAM)
+    const from = talker.socket(Domain.INET4, SocketType.DGRAM)
+    talker.bind(to, HERE)
+    const victim = childOf(h, h.task, WORKER)
+    const doomed = new Talker(f, h, victim)
+    cutCopy()
+    f.isTrue(
+      "it broke down",
+      isThrown(() => void doomed.sendTo(from, HERE, OWN, LONG)),
+    )
+    bury(f, h, victim.slot)
+    f.equal("the next send", talker.sendTo(from, HERE, THIRD, LONG), 0)
+    f.equal("how much of it went", talker.told, LONG)
+    talker.receives(to, THIRD, LONG)
+    f.equal("a second one", talker.receive(to, LONG, Message.DONTWAIT), Errno.AGAIN)
+    f.equal("files that the thread still keeps", kept(h) + keptToo(h), 0)
+    f.isWhole(h)
+  },
   ...Object.fromEntries(
     Object.entries(CUT).map(([name, call]): [string, Case] => [
       `a call that ${name} is cut off, and somebody has typed Ctrl-C meanwhile`,
@@ -495,6 +524,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set(
   Object.keys(cases).filter(
     (name) =>
       name === ROW_IS_TAKEN ||
+      name === SEND ||
       name.startsWith(ALONE) ||
       Object.entries(BROKEN).some(([call, { needsRust }]) => needsRust && name.startsWith(call)),
   ),

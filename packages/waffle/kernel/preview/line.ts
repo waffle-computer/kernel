@@ -1,7 +1,7 @@
 /** One connection from the page to a server in here, for code that is called back instead of waiting. */
 import type { ConnectionSink } from "../../preview/connection.ts"
 import { tell } from "../page/own/callbacks.ts"
-import { Errno, NetErrno, Option, Shut, Socket } from "../core.ts"
+import { Errno, NetErrno, Shut } from "../core.ts"
 import { type Connection, type Outside, type Server, SocketError } from "../sockets/outside.ts"
 
 enum State {
@@ -139,10 +139,7 @@ export class Line {
   }
   /** The kernel tells of a reset once. When a write has heard of it, whoever reads finds a plain end, and this throws it. */
   private async wasReset(connection: Connection): Promise<void> {
-    const { sockets } = this.outside
-    const shut = await this.outside.on(connection, (file) =>
-      sockets.get(sockets.socketOf(file), Socket.Shut),
-    )
+    const { shut } = await this.outside.factsOf(connection)
     if ((shut & Shut.READ) === 0) return
     // No write waits any longer.
     const lost = await this.sending.catch((error: unknown) => error)
@@ -164,11 +161,7 @@ export class Line {
     const { connection, outside, signal } = this
     signal?.removeEventListener("abort", this.cancel)
     // Nobody has to hear of it when the runtime has ended first.
-    if (connection) void letGo(outside, connection, isLost).catch(() => {})
+    if (!connection) return
+    void (isLost ? outside.reset(connection) : connection.close()).catch(() => {})
   }
-}
-async function letGo(outside: Outside, connection: Connection, isLost: boolean): Promise<void> {
-  if (isLost)
-    await outside.on(connection, (file) => outside.sockets.setOption(file, Option.RESET, true))
-  await connection.close()
 }

@@ -243,6 +243,7 @@ export const BESIDE_DISK: Subject = {
     hasThreads: seed % 2 === 1,
     hasHandlers: false,
     watches: false,
+    talks: false,
     isDurable: true,
   }),
   choose: FILES.choose,

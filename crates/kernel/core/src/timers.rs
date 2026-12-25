@@ -2,6 +2,7 @@
 //! the last look, and whoever waits looks again when it is due.
 use crate::calls::Caller;
 use crate::held::{Step, opened};
+use crate::ready::{Now, Unsaid, is_ready_at};
 use crate::waits::{look_again_at, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind};
 use abi::times::{Milliseconds, Moment};
@@ -46,6 +47,19 @@ pub fn read(
         Ok(COUNT_BYTES)
     });
     Packed::new(read)
+}
+/// Whether there is something to read. When there isn't, whoever asks hears when the next time comes.
+#[inline(always)]
+pub fn is_due(me: Locked, timer: &Timer, now: Now) -> Result<bool, Unsaid> {
+    // One that is off or was due already is the same at any time.
+    if timer.due().get().is_some() {
+        catch_up(me, timer, now.moment()?);
+    }
+    let is_due = timer.ticks().get() > 0;
+    if !is_due {
+        is_ready_at(me, timer.due().get());
+    }
+    Ok(is_due)
 }
 /// Counts the times that have come. The first who comes by does it, and tells the others.
 #[inline(always)]
