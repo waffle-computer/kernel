@@ -5,7 +5,6 @@ import { fastSearches } from "./fast/orders.ts"
 import { fileLockSearches } from "./file-locks/orders.ts"
 import { maskSearches } from "./mask/orders.ts"
 import { pipeSearches } from "./pipe/orders.ts"
-import { terminalSearches } from "./terminal/orders.ts"
 
 export const partSearches: Readonly<Record<string, Search>> = {
   ...maskSearches,
@@ -13,5 +12,4 @@ export const partSearches: Readonly<Record<string, Search>> = {
   ...pipeSearches,
   ...epollSearches,
   ...fileLockSearches,
-  ...terminalSearches,
 }

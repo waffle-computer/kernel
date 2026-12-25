@@ -133,10 +133,6 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   program before each access of every change.
 - `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
   have. `file-locks/orders.ts` ends one of them before each access of every change.
-- `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
-  types, and signals. Its checks work out from the terminal's row what the page has to show and what the
-  reader has to get. `terminal/properties.ts` lists what is wrong there and not repaired yet.
-  `terminal/orders.ts` ends a writer before each access of its calls, also while it does the page's work.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables.

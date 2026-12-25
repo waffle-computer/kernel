@@ -47,15 +47,13 @@ export const usedRows = (
     (word) => word !== 0,
   ).length
 
-/** Sleeps after a call that has to wait, until its process is called or the time is over. */
-export function untilWoken(kernel: Kernel, slot: number, until = Infinity): void {
+/** Sleeps after a call that has to wait, until its process is called. */
+export function untilWoken(kernel: Kernel, slot: number): void {
   const seen = kernel.parkedAt
   for (;;) {
     const wake = kernel.workerWake
     if (kernel.proc(slot, P.Wake) !== seen) return
-    const left = until - performance.now()
-    if (left <= 0) return
-    kernel.sleep(wake, left)
+    kernel.sleep(wake)
   }
 }
 /** Makes a call again whenever something has happened, until there is an answer. */

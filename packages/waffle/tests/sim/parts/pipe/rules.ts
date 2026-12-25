@@ -44,7 +44,7 @@ const sum = (numbers: readonly number[]): number => numbers.reduce((all, one) =>
 class Story {
   readonly parts: PartRules
   /** What stands in the pipe, in the order in which it went in. */
-  readonly stream = new Queue<Run>()
+  readonly stream = new Queue()
   /** Bytes that each writer has put in. */
   private readonly sent: number[]
   /** What a writer asks one call to write. */
