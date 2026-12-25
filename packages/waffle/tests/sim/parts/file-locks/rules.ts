@@ -110,6 +110,7 @@ class Story {
     if (program) this.hears(program, note)
     if (kind === Called.CHANGED) this.calls(a)
     if (kind === Saw.ROW) this.rows.add(note)
+    if (kind === (Seen.LOCK as number) && note.b === 0) this.rows.settle()
     if (kind === N.OWNS)
       program!.owners[a] = { kind: program!.held.kind, number: note.b, inode: note.d }
     // From here on the page does what is left of its call.
