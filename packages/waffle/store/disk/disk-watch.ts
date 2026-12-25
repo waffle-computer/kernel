@@ -2,7 +2,14 @@ import { loseDisk, type Layout, SiteState } from "../../kernel/core.ts"
 import { answerOf } from "../database.ts"
 import { patiently } from "../patience.ts"
 import { tellSite } from "./disk-hold.ts"
-import { type GiveBack, holdLock, isTaken, whenReleased } from "./web-locks.ts"
+import {
+  type GiveBack,
+  haveSameHolder,
+  holdLock,
+  insist,
+  isTaken,
+  whenReleased,
+} from "./web-locks.ts"
 
 const volumeLock = (volume: string): string => `volume:${volume}`
 /** The Web Lock that a disk Worker holds as long as it lives. `life` is a random text that the page has given it. */
@@ -20,6 +27,12 @@ export const holdVolume = (volume: string, signal?: AbortSignal): Promise<GiveBa
   holdLock(navigator.locks, volumeLock(volume), signal)
 export const isVolumeTaken = (volume: string): Promise<boolean> =>
   isTaken(navigator.locks, volumeLock(volume))
+/** Whether the disk Worker with this `life` has the volume. */
+export const isVolumeWith = (
+  volume: string,
+  life: string,
+  locks: Pick<LockManager, "query"> = navigator.locks,
+): Promise<boolean> => insist(() => haveSameHolder(locks, volumeLock(volume), lifeLock(life)))
 /** Resolves when nobody has the volume. Whoever waits stands in line for it, and holds up those behind while its page is frozen. */
 export const whenVolumeFree = (volume: string, signal: AbortSignal): Promise<void> =>
   whenReleased(navigator.locks, volumeLock(volume), signal)
@@ -34,11 +47,7 @@ export async function freeVolume(
   life: string,
   locks: Pick<LockManager, "query" | "request"> = navigator.locks,
 ): Promise<void> {
-  const { held = [] } = await locks.query()
-  const holderOf = (name: string): string | undefined =>
-    held.find((lock) => lock.name === name)?.clientId
-  const holder = holderOf(volumeLock(volume))
-  if (holder === undefined || holder !== holderOf(lifeLock(life))) return
+  if (!(await haveSameHolder(locks, volumeLock(volume), lifeLock(life)))) return
   await locks.request(volumeLock(volume), { steal: true }, () => undefined)
 }
 
