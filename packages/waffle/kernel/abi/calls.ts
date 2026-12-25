@@ -13,6 +13,8 @@ import type { LentBytes, LentView } from "./guest.ts"
 
 export const BLOCK = -0x10000
 export const GONE = -0x10001
+/** `RLIM_INFINITY`. */
+export const NO_LIMIT = 0xffffffffffffffffn
 
 /** Filled in by `stat` and `fstat`. One record is reused for every call. */
 export class Stat {
@@ -209,9 +211,9 @@ export interface Calls<P> {
   /** 0 when the program may unwind for `fork`, which the kernel then finds as it returns. */
   forkReserve(p: P): number
   forkResume(p: P): number
-  /** `which` is a Linux resource. Returns the pair as numbers, `Infinity` for no limit. */
-  getLimit(p: P, which: number): readonly [number, number]
-  setLimit(p: P, which: number, soft: number, hard: number): number
+  /** `which` is a Linux resource. Answers its soft and its hard limit, each with all of its 64 bits. See `NO_LIMIT`. */
+  getLimit(p: P, which: number): readonly [bigint, bigint]
+  setLimit(p: P, which: number, soft: bigint, hard: bigint): number
 
   signal(p: P, signal: number, mode: number): number
   signalMask(p: P): bigint

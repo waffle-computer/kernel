@@ -109,7 +109,7 @@ export class Task {
   /** How long it has run, in milliseconds, and since when it runs now. */
   ran = 0
   since = 0
-  readonly limits = new Map<number, readonly [number, number]>()
+  readonly limits = new Map<number, readonly [bigint, bigint]>()
 
   /** When it has to look again, for either. */
   get until(): number {

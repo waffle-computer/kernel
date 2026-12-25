@@ -84,6 +84,8 @@ export function printSurprise({ job, name, problem, known }: JobResult): void {
   console.log(`WRONG  ${name} — ${titleOf(job)}\n  ${problem.trimEnd().replaceAll("\n", "\n  ")}`)
 }
 
+/** So many names are read, and more are only a number. */
+const FEW_NAMES = 20
 const SECOND_MS = 1000
 export const seconds = (ms: number): string => `${(ms / SECOND_MS).toFixed(1)} s`
 
@@ -103,5 +105,12 @@ export function printSummary(
     console.log(
       `${verdict}  ${title}: ${right} of ${all.length} right${more}, ${seconds(times.get(title) ?? 0)}`,
     )
+    printCut(all.filter(({ isCut }) => isCut).map(({ name }) => name))
   }
+}
+/** Those that were ended early may be right by now, only slowly. Nobody would hear of it otherwise. */
+function printCut(names: readonly string[]): void {
+  if (names.length === 0) return
+  const list = names.length > FEW_NAMES ? "" : `:\n    ${names.join("\n    ")}`
+  console.log(`  ${names.length} of those known to fail cut off by --known-seconds${list}`)
 }
