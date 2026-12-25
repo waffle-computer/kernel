@@ -51,6 +51,7 @@ import {
   WOULD_BLOCK,
 } from "../core.ts"
 import { answering, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
@@ -63,10 +64,17 @@ import {
   identityOf,
   joinApp,
   list,
+  open,
   pipe,
+  resize,
+  Rights,
+  save,
+  seek,
   setLimits,
   stat,
+  toldOf,
   truncate,
+  write,
 } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { epollsOf, Watching } from "./watching.ts"
@@ -625,6 +633,22 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`stat by the name of ${fd}`, stat(h, `/proc/self/fd/${fd}`), 0)
       f.equal(`what the name of ${fd} leads to`, identityOf(h), opened)
     }
+    f.isWhole(h)
+  },
+  "a descriptor of a FIFO tells what its name does, and has no place and no size of its own"(f) {
+    const h = new Hand(false)
+    makeFifo(h.world)
+    pipe(h)
+    const fd = open(h, FIFO, Rights.BOTH)
+    f.isTrue("open", fd > 0)
+    write(h, fd, 1)
+    f.equal("stat", stat(h, FIFO), 0)
+    const named = toldOf(h)
+    f.equal("fstat", fstat(h, fd), 0)
+    f.equal("what it tells", toldOf(h), named)
+    f.equal("lseek", seek(h, fd, 0), Errno.SPIPE)
+    f.equal("fsync", save(h, fd), Errno.INVAL)
+    f.equal("ftruncate", resize(h, fd, 0), Errno.INVAL)
     f.isWhole(h)
   },
   // An `epoll` is still made in TypeScript, and the limit may have been set in Rust.
