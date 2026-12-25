@@ -10,12 +10,17 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["second-module", Core.CHECKED],
   // It builds the core with faults in it, and asks for none of the builds.
   ["refused", Core.CHECKED],
+  // It builds the part for lanes, with and without its limit.
+  ["lane-room", Core.RUST],
+  ["lane-calls", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
   ["meeting", Core.CHECKED],
   ["waiting", Core.CHECKED],
   ["waiting", Core.RUST],
   ["waiting", Core.TYPESCRIPT],
+  ["memory-groups", Core.CHECKED],
+  ["memory-groups", Core.RUST],
   ["page", Core.CHECKED],
   ["page", Core.RUST],
   // Random programs beside a Worker that saves what they change.
