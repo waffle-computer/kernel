@@ -123,7 +123,7 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SETTLES,
   },
   {
-    // Neither in the last save nor in line, which would be excused.
+    // With its file open, and not in the last save. The rest would be excused.
     name: "parks-with-the-volume",
     file: PARKING,
     find: "    this.isAway = true\n    letGo(this.w)\n",

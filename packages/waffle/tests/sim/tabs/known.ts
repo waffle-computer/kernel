@@ -17,6 +17,11 @@ export const Known = {
    */
   STOPPED_IN_LINE: "known.a-stopped-tab-gets-the-volume",
   /**
+   * The same, but its disk Worker has the lock already and can't open the file yet, because the browser hasn't freed the last
+   * owner's. It goes on trying for up to eight seconds, although the tab is hidden, and keeps the lock meanwhile.
+   */
+  STOPPED_WHILE_OPENING: "known.a-stopped-tab-has-the-lock-and-no-file",
+  /**
    * Somebody goes to another site in a tab whose runtime has the volume and is still starting. A page that isn't a phone's gives
    * the volume up only once its runtime has started. So the browser keeps the page together with the volume, and nobody else can
    * have it until the browser drops the page.
@@ -49,7 +54,9 @@ export const Known = {
   FOLLOWS_THE_LAST: "known.a-follower-takes-the-last-leader-for-the-next",
   /**
    * A phone's tab is hidden while its runtime starts, so that start is given up, and the browser ends its disk Worker in the same
-   * moment. The page still waits for that one's last save until the time for it is over. So long it says that it leads.
+   * moment. The page still waits for that one's last save until the time for it is over. So long it says that it leads. When the
+   * browser has stopped the tab for so long that the time is over anyway, the page ends that Worker itself, and still waits for up
+   * to two seconds.
    */
   WAITS_FOR_THE_DEAD: "known.a-start-that-is-given-up-waits-for-a-dead-worker",
   /**

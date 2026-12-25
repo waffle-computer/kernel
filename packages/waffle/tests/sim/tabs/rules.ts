@@ -15,6 +15,8 @@ export const LOOK_MS = 20
 const LAG_MS = 300
 /** An end waits so long for a last save that never comes. */
 const SAVE_MS = 10_000
+/** A page waits so long for the locks of a Worker that it has ended itself. */
+const ENDING_MS = 2000
 /** So long a file that the browser refuses is asked for again. See `Known.CLEARED_WHILE_OPENING`. */
 const OPENING_MS = 8000
 /** A page that comes back waits so long for whoever has the volume, and once more if nobody has it at that moment. */
@@ -83,9 +85,9 @@ const REASONS: Readonly<Record<Over, Reasons>> = {
 }
 
 /** How long a page may say that it leads without the volume. */
-function limitOf(hasHurried: boolean, waitsForDead: boolean): number {
-  if (waitsForDead) return SAVE_MS + LAG_MS
-  return hasHurried ? 2 * RETURN_MS + LAG_MS : LAG_MS
+function limitOf(tab: Tab, waitsForDead: boolean): number {
+  if (waitsForDead) return LAG_MS + (tab.hasCrashed ? SAVE_MS : ENDING_MS)
+  return tab.hasHurried ? 2 * RETURN_MS + LAG_MS : LAG_MS
 }
 
 export class Rules {
@@ -207,6 +209,7 @@ export class Rules {
     const givesUp = tab.kind.parks || tab.isKept
     const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving
     if (isWrong && tab.stoppedInLine) return this.reach(Known.STOPPED_IN_LINE)
+    if (isWrong && tab.stoppedOpening) return this.reach(Known.STOPPED_WHILE_OPENING)
     if (isWrong && tab.isKept && tab.leftStarting && !tab.kind.parks)
       return this.reach(Known.KEPT_WHILE_STARTING)
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
@@ -219,12 +222,13 @@ export class Rules {
     const cause = "a page leads after a clear"
     this.within(Rule.OLD_ENDS, tab, staysOld, CLEARED_MS + openingMs, cause)
     const hasNone = tab.leads && !isOld(tab) && !tab.holder
-    if (!hasNone) tab.hasHurried = this.site.now - tab.hurriedAt <= LAST_SAVE_MS
     const lasted = this.count(Rule.LEADS_WITH_VOLUME, tab, hasNone)
+    // At the first look without the volume, or before.
+    if (lasted <= LOOK_MS) tab.hasHurried = this.site.now - tab.hurriedAt <= LAST_SAVE_MS
     if (tab.hasHurried && lasted > LAG_MS) this.reach(Known.TWO_LEAD)
     const waitsForDead = this.waitsForDead(tab)
     if (waitsForDead && lasted > LAG_MS) this.reach(Known.WAITS_FOR_THE_DEAD)
-    const limit = limitOf(tab.hasHurried, waitsForDead)
+    const limit = limitOf(tab, waitsForDead)
     this.check(
       Rule.LEADS_WITH_VOLUME,
       lasted <= limit,
@@ -256,10 +260,10 @@ export class Rules {
     const limitMs = SETTLE_MS + openingMs + (this.hasOldRival(tab) ? HANDOFF_MS : 0)
     this.within(Rule.SETTLES, tab, !isSettled, limitMs, `a seen tab stays ${state.role}`)
   }
-  /** Its start was given up, and the disk Worker was ended by the browser. See `Known.WAITS_FOR_THE_DEAD`. */
+  /** Its start was given up, and its disk Worker was ended by the browser or by the page. See `Known.WAITS_FOR_THE_DEAD`. */
   private waitsForDead(tab: Tab): boolean {
     const isGivenUp = tab.isStarting && tab.wasHidden && tab.kind.parks
-    return isGivenUp && tab.leads && tab.hasCrashed && !tab.holder
+    return isGivenUp && tab.leads && !tab.holder && (tab.hasCrashed || tab.isDiskEnding)
   }
   /** In the eyes of `tab`: after a clear, Chromium has other locks for new pages. */
   private holderFor(tab: Tab): Tab | undefined {

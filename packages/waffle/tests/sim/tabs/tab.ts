@@ -86,6 +86,8 @@ export class Tab {
    */
   stoppedSaving = false
   stoppedInLine = false
+  /** The same for one that had the lock, but not its file. See `Known.STOPPED_WHILE_OPENING`. */
+  stoppedOpening = false
   /** It was left while its runtime was starting. See `Known.KEPT_WHILE_STARTING`. */
   leftStarting = false
   /** The site's data went while it was opening the volume's file, for the first time or once more. See `Known.CLEARED_WHILE_OPENING`. */
@@ -157,6 +159,10 @@ export class Tab {
   /** Whether a disk Worker does. */
   get isDiskInLine(): boolean {
     return this.page.workers.some((worker) => !worker.isEnding && isQueued(worker))
+  }
+  /** The page has ended a disk Worker, and the browser lets it go on for a moment. */
+  get isDiskEnding(): boolean {
+    return this.page.workers.some(({ actor, isEnding }) => isEnding && actor.alive)
   }
   /** So many changes its programs have made. */
   get changes(): number {

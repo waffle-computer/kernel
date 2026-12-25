@@ -92,6 +92,16 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
     tabs: [DESKTOP],
     steps: [step(Act.CLEAR, 0, 2 * REST_MS, 2)],
   },
+  // Both are hidden, and the second one has written last. Both are seen again. The first one gets its volume, finds that out, and its
+  // Worker is ended, which takes a while. The second one has the lock then, but can't open the file. It is hidden and stopped.
+  [Known.STOPPED_WHILE_OPENING]: phone(
+    step(Act.HIDE, 0, 1500),
+    step(Act.WRITE, 1, 1500),
+    step(Act.HIDE, 1, 1500),
+    step(Act.SHOW, 0, 20),
+    step(Act.SHOW, 1, 300),
+    step(Act.SUSPEND, 1, REST_MS),
+  ),
   // The first tab has given its volume to the second one. It asks for it, and is hidden and stopped before it has it.
   [Known.STOPPED_IN_LINE]: phone(
     step(Act.HIDE, 0, 1500),

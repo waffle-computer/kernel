@@ -251,6 +251,7 @@ export class Site {
     if (this.isCalm || !tab.isOpen || tab.page.isStopped || tab.isLeaving) return
     tab.stoppedSaving = tab.isSaving
     tab.stoppedInLine = tab.words !== undefined && tab.isDiskInLine
+    tab.stoppedOpening = tab.words !== undefined && tab.holder !== undefined && !tab.isFileOpen
     if (tab.stoppedSaving) this.world.sometimes(Witness.LEFT_TOO_SOON)
     this.browser.stop(tab.page)
   }
