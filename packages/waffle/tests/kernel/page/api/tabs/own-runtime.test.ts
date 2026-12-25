@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from 
 import { Fate, type VolumeNews } from "../../../../../kernel/page/api/life/volume-news.ts"
 import type { PresenceState } from "../../../../../kernel/page/types/tabs.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
-import { LOCK, type PlayedRuntime, PlayedSite, quiet, until } from "./played-site.ts"
+import { IMPATIENT, LOCK, type PlayedRuntime, PlayedSite, quiet, until } from "./played-site.ts"
 
 const sites: PlayedSite[] = []
 function site(): PlayedSite {
@@ -87,7 +87,7 @@ test("a start that its page gives up because it is hidden is made again when it 
   const all = site()
   const holder = all.locks.as("someone", () => all.locks.request(LOCK, () => new Promise(() => {})))
   holder.catch(() => {})
-  const a = all.open("a", { parks: true, silenceMs: 1e6 })
+  const a = all.open("a", { ...IMPATIENT, parks: true, silenceMs: 1e6 })
   await until(() => a.runtimes.length === 1, "the start")
   a.hide()
   await until(() => a.runtimes[0]!.isGone, "it was given up")
@@ -117,7 +117,7 @@ test("a start that gets in line while its page is hidden leaves it until the pag
   const holder = all.open("holder")
   await holder.leads()
   holder.freeze()
-  const a = all.open("a")
+  const a = all.open("a", IMPATIENT)
   const { promise, resolve } = Promise.withResolvers<void>()
   a.before = () => promise
   await until(() => a.starts === 1, "the start")

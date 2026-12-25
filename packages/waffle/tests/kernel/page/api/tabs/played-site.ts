@@ -23,6 +23,7 @@ import {
 } from "../../../../../kernel/page/api/tabs/messages.ts"
 import { Presence } from "../../../../../kernel/page/api/tabs/presence.ts"
 import {
+  type Channel,
   holdUntil,
   type Surroundings,
   type ViewLinks,
@@ -46,9 +47,15 @@ const VOLUME = "shared"
 export const LOCK = `volume:${VOLUME}`
 /** Long enough for every step here that waits for nothing. */
 const HANG_MS = 5000
-const ANSWER_MS = 30
 const SILENCE_MS = 60
-/** So long a runtime that comes back waits for its volume. */
+/**
+ * A tab waits for a leader's answer however late it comes, because on a busy machine it does come late. A tab that did not would start
+ * once more, which is right, but not what the test is about.
+ */
+const PATIENT_MS = 1e6
+/** For a tab whose leader is silent. */
+export const IMPATIENT = { answerMs: 30 } as const
+/** So often a runtime that comes back looks whether somebody else has its volume. */
 const RETURN_MS = 10
 
 /** Until it is so. Nothing here takes long, so a test that waits for this for long is wrong. */
@@ -60,7 +67,7 @@ export async function until(isSo: () => boolean, what: string): Promise<void> {
   }
 }
 /** Everything that was about to happen by itself has happened, also what waits for an answer. */
-export const quiet = (): Promise<void> => Bun.sleep(ANSWER_MS + SILENCE_MS + 20)
+export const quiet = (): Promise<void> => Bun.sleep(IMPATIENT.answerMs + SILENCE_MS + 20)
 
 export interface TabOptions {
   readonly isHidden?: boolean
@@ -135,6 +142,8 @@ export class PlayedTab implements ChannelPeer {
   slowLocks: Promise<void> | undefined
   /** How often it has asked its leader for terminals. */
   views = 0
+  /** The kind of each message that has reached it. */
+  readonly heard: string[] = []
   private readonly hearers = new Set<(news: VolumeNews) => void>()
 
   constructor(
@@ -150,13 +159,19 @@ export class PlayedTab implements ChannelPeer {
   private links(): ViewLinks {
     const locks = this.locks.manager(this.name) as Locks
     return {
-      open: (viewer, hear) => this.site.channels.open(this, viewName(VOLUME, viewer), hear),
+      open: (viewer, hear) => this.openChannel(viewName(VOLUME, viewer), hear),
       hold: (viewer, signal) => holdUntil(locks, viewName(VOLUME, viewer), signal),
       whenGone: (viewer, signal) => whenReleased(locks, viewName(VOLUME, viewer), signal),
     }
   }
+  private openChannel<Said>(name: string, hear: (data: unknown) => void): Channel<Said> {
+    return this.site.channels.open(this, name, (data) => {
+      this.heard.push((data as { readonly kind: string }).kind)
+      hear(data)
+    })
+  }
   private around(): Surroundings {
-    const { name, site, locks, view, options } = this
+    const { name, locks, view, options } = this
     const manager = locks.manager(name)
     const mine = manager as Locks
     return {
@@ -173,7 +188,7 @@ export class PlayedTab implements ChannelPeer {
       },
       links: this.links(),
       view,
-      openChannel: (hear) => site.channels.open(this, channelName(VOLUME), hear),
+      openChannel: (hear) => this.openChannel(channelName(VOLUME), hear),
       runtimeAvailability: () => this.owner(),
       hearOfVolume: (listener) => {
         this.hearers.add(listener)
@@ -182,7 +197,7 @@ export class PlayedTab implements ChannelPeer {
       newId: () => `${name}-${++this.views}`,
       id: name,
       revision: options.revision ?? REVISION,
-      answerMs: options.answerMs ?? ANSWER_MS,
+      answerMs: options.answerMs ?? PATIENT_MS,
       silenceMs: options.silenceMs ?? SILENCE_MS,
     }
   }
@@ -334,6 +349,10 @@ export class PlayedRuntime implements LeaderRuntime {
     this.asDisk(() => this.locks.request(LOCK, { signal }, keep)).catch(reject)
     return promise
   }
+  private get hasSuccessor(): boolean {
+    const all = this.tab.site.tabs.flatMap(({ runtimes }) => runtimes)
+    return all.some((other) => other !== this && other.hasVolume)
+  }
   private letGo(): void {
     this.giveBack?.()
     this.giveBack = undefined
@@ -352,12 +371,12 @@ export class PlayedRuntime implements LeaderRuntime {
   async show(): Promise<void> {
     if (!this.isOpen || this.hasVolume || this.isEnding) return
     const late = new AbortController()
-    const timer = setTimeout(() => late.abort(), RETURN_MS)
+    const timer = setInterval(() => void (this.hasSuccessor && late.abort()), RETURN_MS)
     const isBack = await this.take(late.signal).then(
       () => this.tab.site.writer === this,
       () => false,
     )
-    clearTimeout(timer)
+    clearInterval(timer)
     if (isBack) this.tab.tell({ fate: Fate.Back })
     else this.lose(OwnerLossReason.Superseded)
   }

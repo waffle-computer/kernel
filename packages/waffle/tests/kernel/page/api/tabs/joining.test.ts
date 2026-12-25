@@ -1,7 +1,7 @@
 /** Which of several tabs runs a workspace, and what the others know of it. */
 import { afterEach, expect, test } from "bun:test"
 import { RuntimeStartupStage as Stage } from "../../../../../vfs/shared/startup-stage.ts"
-import { LOCK, PlayedSite, type PlayedTab, quiet, until } from "./played-site.ts"
+import { IMPATIENT, LOCK, PlayedSite, type PlayedTab, quiet, until } from "./played-site.ts"
 
 const sites: PlayedSite[] = []
 function site(): PlayedSite {
@@ -14,7 +14,7 @@ afterEach(async () => {
 })
 
 test("a tab that is alone starts at once and leads", async () => {
-  const a = site().open("a", { answerMs: 1e6 })
+  const a = site().open("a")
   expect(a.presence.state).toEqual({ role: "joining" })
   await a.leads()
   expect(a.presence.state).toEqual({ role: "leader", leaderId: "a" })
@@ -30,6 +30,17 @@ test("a second tab starts nothing and follows the first", async () => {
   await quiet()
   expect([b.starts, b.story]).toEqual([0, ["follower"]])
   expect(b.presence.lease).toBeUndefined()
+})
+test("a tab that has its answer no longer waits for one", async () => {
+  const all = site()
+  const a = all.open("a")
+  await a.leads()
+  const b = all.open("b", IMPATIENT)
+  await b.follows(a)
+  // One, when the answer came late.
+  const { starts } = b
+  await quiet()
+  expect([b.role, b.starts]).toEqual(["follower", starts])
 })
 test("a tab hears that the leader is still starting, and when it is ready", async () => {
   const all = site()
@@ -126,7 +137,7 @@ test("of two answers that a tab hears before it knows whether the lock is taken,
   const locks = Promise.withResolvers<void>()
   b.slowLocks = locks.promise
   all.channels.release(b)
-  await quiet()
+  await until(() => b.heard.length === 2, "both answers")
   expect(b.role).toBe("joining")
   locks.resolve()
   await b.follows(a)
@@ -164,7 +175,7 @@ test("a tab that waits behind a silent one says so, and leads when that one is c
   const a = all.open("a")
   await a.leads()
   a.freeze()
-  const b = all.open("b")
+  const b = all.open("b", IMPATIENT)
   await b.waits("suspended-leader")
   expect(b.story).toEqual(["starting", "starting suspended-leader"])
   a.close()
@@ -176,7 +187,7 @@ test("a leader that its browser lets go on is followed again", async () => {
   const a = all.open("a")
   await a.leads()
   a.freeze()
-  const b = all.open("b")
+  const b = all.open("b", IMPATIENT)
   await b.waits("suspended-leader")
   a.thaw()
   await b.follows(a)
@@ -187,7 +198,7 @@ test("a tab that is hidden while its runtime waits in line leaves the line until
   const a = all.open("a")
   await a.leads()
   a.freeze()
-  const b = all.open("b")
+  const b = all.open("b", IMPATIENT)
   await b.waits("suspended-leader")
   b.hide()
   expect(b.role).toBe("joining")
@@ -252,7 +263,7 @@ test("a late word of the last leader does not hide that of the next one", async 
   const all = site()
   const { a, b, c } = await afterBusyLeader(all)
   const { promise, resolve } = Promise.withResolvers<void>()
-  const d = all.open("d", { isHidden: true, answerMs: 1e6 })
+  const d = all.open("d", { isHidden: true })
   d.slowLocks = promise
   await until(() => b.answers > 1, "the word of the next one")
   const { answers } = a

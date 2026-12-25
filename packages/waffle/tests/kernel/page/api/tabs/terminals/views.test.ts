@@ -115,6 +115,7 @@ test("a tab that closes a terminal leaves it to the others, and gets it anew wit
   first.close()
   terminal.print("on\n")
   await local.sees("on\n")
+  await until(() => a.heard.includes(ViewerSays.Leave), "the leader knows it")
   grant(a, true, shared)
   await has(b, 1)
   expect(only(b)).not.toBe(first)
