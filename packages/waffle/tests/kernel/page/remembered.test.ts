@@ -180,6 +180,10 @@ test("when few numbers are left, the programs that a page has vouched for last g
   while (vouched.count < FOREIGN - 3)
     vouched.add(new Int32Array(SOURCE_WORDS).fill(vouched.count), 1)
   late.resolve(await Promise.all([1, 3, 2].map((day) => rowOf(`day ${day}`, { day }))))
+  while (vouched.isLooking) await Bun.sleep(1)
+  expect(vouched.count).toBe(FOREIGN - 1)
+  // The page's own programs come before all of them.
+  expect(vouched.add(new Int32Array(SOURCE_WORDS).fill(FOREIGN), 1)).toBe(FOREIGN - 1)
   const numbers = await Promise.all([1, 2, 3].map((day) => numberOf(`day ${day}`)))
-  expect(numbers).toEqual([NONE, FOREIGN - 1, FOREIGN - 2])
+  expect(numbers).toEqual([NONE, NONE, FOREIGN - 2])
 })
