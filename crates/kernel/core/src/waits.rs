@@ -89,7 +89,7 @@ pub fn look_again_at(me: Caller, seen: Seen, moment: Option<Moment>) -> Stop {
 #[inline(always)]
 #[allow(
     dead_code,
-    reason = "sockets and terminals have limits, and both are still in TypeScript"
+    reason = "sockets have limits, and they are still in TypeScript"
 )]
 pub fn give_up_after(me: Caller, seen: Seen, limit: Option<Limit>) -> Stop {
     let Some(limit) = limit else {

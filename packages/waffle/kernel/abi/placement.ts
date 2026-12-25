@@ -250,7 +250,8 @@ function isCut<P>(
 }
 /**
  * Whether handlers run before a call that waits now looks again. As on Linux, it usually looks first, and gets what it was woken
- * for. But a stop ends its wait, and once the program goes on, the handlers that are due come first.
+ * for. If the program is stopped before the call sleeps, as by a read from the background, the handlers that are due come first
+ * once it goes on. A stop that finds the call asleep changes nothing here: it looks first, where on Linux each stop ends the wait.
  */
 const endsWait = <P>(calls: Calls<P>, proc: P): boolean => calls.isStopped?.(proc) === true
 /** Whether a signal changes nothing for a call that waits: nobody takes it, and the call goes on for every one. */

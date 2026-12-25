@@ -884,8 +884,8 @@ the usual hangup behavior.
 Clearing `IXON` or receiving START releases held echo before later writes. With `IXANY` set,
 ordinary unquoted input also resumes output, including an ignored CR. Signal keys are looked
 for before CR/LF mapping, as on Linux, and before the ordinary restart. A signal resumes output even
-without `IXANY`. If the signal echo cannot fit, Waffle releases the held bytes intact and
-retries the queued key when space returns. An intervening remap or input flush still applies.
+without `IXANY`. It is sent at once, also when its echo doesn't fit: without `NOFLSH` the output that
+the master has not read then makes way for the echo, and with `NOFLSH` the key is not echoed then.
 
 Waffle keeps the earliest complete echoes that fit. Once a stopped feedback operation would
 overflow the ring, Waffle omits that entire echo and further feedback until restart. Input
@@ -905,8 +905,10 @@ Job control on controlling terminals follows POSIX semantics:
   `VSUSP` byte (0x1a) echoes as `^Z`, and DEL configured as a signal byte echoes as `^?`.
   With `ECHOCTL` clear, the terminal echoes the byte itself. It adds no newline.
 - `NOFLSH` preserves unread input, the line under edit and pending echo. With `NOFLSH` clear,
-  a signal discards all three. The signal key itself still follows the echo settings. Slave
-  output and bytes already available to the master stay readable.
+  a signal discards all three. The signal key itself still follows the echo settings. Bytes already
+  available to the master, slave output among them, stay readable if the echo of the key fits behind
+  them. Otherwise the signal discards them too, and the master reads the echo next. Linux discards
+  unread slave output whether the echo fits or not.
 - While output is running, Waffle commits pending echo at the end of each input pass.
   A single write can span several such passes, and one pass can process several writes.
   Within a pass, Waffle also commits after a complete input operation brings pending echo
