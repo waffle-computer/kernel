@@ -93,7 +93,13 @@ export {
   setPathTimes,
   truncatePath,
 } from "./core-ts/combined/more-calls.ts"
-export { type Preparing, type Rounds, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
+export {
+  ForRoom,
+  type Preparing,
+  type Rounds,
+  Task,
+  type ThreadEntry,
+} from "./core-ts/combined/task.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {

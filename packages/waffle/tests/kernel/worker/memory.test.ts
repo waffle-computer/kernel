@@ -152,7 +152,7 @@ testReleased(
 )
 
 testReleased("a shell forks when what its Worker only keeps is in the way", async () => {
-  const memory = { pages: 1 << 17, spare: 0, small: 0 }
+  const memory = { ...LIMITS, pages: 1 << 17, spare: 0 }
   const host = await bootReleased({ memory, diagnostic: () => {} })
   const { kernel, counters } = host
   // Whoever has run twice keeps its memory.
@@ -185,7 +185,7 @@ function keeping({ kernel: { memory, at } }: SuspendHost, pages: number) {
 }
 /** Room for as many as `GROWS` makes a shell, and half of one more. */
 async function roomFor(shells: number, sliceMs?: number) {
-  const memory = { pages: 1 << 17, spare: 0, small: 0 }
+  const memory = { ...LIMITS, pages: 1 << 17, spare: 0 }
   const host = await bootReleased({ memory, sliceMs, diagnostic: () => {} })
   const { out } = await sh(host, `${GROWS}; (:); read pages rest </proc/$$/statm; echo $pages`)
   const size = Number(out)
@@ -232,7 +232,7 @@ testReleased("a parent stays where it is while its child waits for room itself",
 })
 testReleased("nor does an exec that waits for room for the bytes of its program", async () => {
   const long: Shape = { ...growOnce(1), customs: [["filler", new Uint8Array(64 << 16)]] }
-  const host = await withPrograms({ long }, { pages: 1000, spare: 0, small: 0 })
+  const host = await withPrograms({ long }, { ...LIMITS, pages: 1000, spare: 0 })
   // Enough for a shell alone.
   using other = keeping(host, 840)
   const { status, err } = await sh(host, "exec /work/long")
@@ -242,7 +242,7 @@ testReleased("nor does an exec that waits for room for the bytes of its program"
 testReleased("nor does the start of a program that waits for room for its memory", async () => {
   const host = await withPrograms(
     { large: { ...growOnce(1), pages: 600 } },
-    { pages: 1200, spare: 0, small: 0 },
+    { ...LIMITS, pages: 1200, spare: 0 },
   )
   using other = keeping(host, 800)
   const { out, err } = await sh(host, "/work/large; echo $?")

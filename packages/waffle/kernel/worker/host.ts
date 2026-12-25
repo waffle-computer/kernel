@@ -686,7 +686,8 @@ export abstract class Host implements Lifecycle {
     const failure = this.takeForkFailure(program, p)
     const isCovered = this.coversCallers(program, p)
     if (!isCovered) return failure === 0 ? this.awaitCompanion(p, program) : -failure
-    const errno = this.lendsMemory(p) ? 0 : this.budget.roomFor(p, p, pagesOf(image))
+    const pages = pagesOf(image) + program.tables
+    const errno = this.lendsMemory(p) ? 0 : this.budget.roomFor(p, p, pages)
     if (errno !== 0) return errno
     return this.getsCopies(image) ? 0 : -ENOMEM
   }
@@ -837,6 +838,7 @@ export abstract class Host implements Lifecycle {
     if (image.number !== NONE) this.kernel.passMemory(parent.home, slot)
     parent.image = undefined
     parent.lentIn = this.counters.turns
+    parent.waitsBelow = 0
     image.lenders.push(saved)
     this.occupy(image, child)
     rewind(image, saved.arena, child.entry, this.entrance)

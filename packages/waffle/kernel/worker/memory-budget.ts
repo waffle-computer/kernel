@@ -4,7 +4,7 @@
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
 import { ENOMEM } from "../abi/wire.ts"
-import type { Kernel, Rounds, Task } from "../core.ts"
+import { ForRoom, type Kernel, type Rounds, type Task } from "../core.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "./program.ts"
 
 /** In pages of 64 KiB. */
@@ -202,18 +202,21 @@ export class MemoryBudget {
     at.rounds = undefined
     if (this.isHopeless(pages, most)) return -ENOMEM
     if (isRoom()) return 0
-    if (rounds && performance.now() < rounds.until) return this.waitFor(p, at, rounds)
-    if (rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)) return -ENOMEM
+    if (rounds && performance.now() < rounds.until)
+      return this.waitFor(p, at, rounds, ForRoom.GOES_ON)
+    // Also what this Worker keeps only since the last round.
     this.giveUp()
     if (isRoom()) return 0
+    if (rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)) return -ENOMEM
     kernel.starve()
     const left = (rounds?.left ?? ROOM_TRIES) - 1
     const until = performance.now() + ROOM_WAIT_MS
-    return this.waitFor(p, at, { held: kernel.memoryHeld(), until, left })
+    const next = { held: kernel.memoryHeld(), until, left }
+    return this.waitFor(p, at, next, rounds ? ForRoom.GOES_ON : ForRoom.BEGINS)
   }
-  private waitFor(p: Task, at: Waiting, rounds: Rounds): number {
+  private waitFor(p: Task, at: Waiting, rounds: Rounds, needsRoom: ForRoom): number {
     at.rounds = rounds
-    p.needsRoom = true
+    p.needsRoom = needsRoom
     p.deadline = rounds.until
     return this.kernel.blockUntil(p.slot)
   }

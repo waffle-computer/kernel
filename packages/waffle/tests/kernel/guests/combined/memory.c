@@ -109,6 +109,30 @@ static int handle(void) {
   signal(SIGUSR1, insists);
   return raise(SIGUSR1);
 }
+/* Asks for the program in `file`, or for a fork, again and again. */
+static int nags(char *file) {
+  for (;;) {
+    if (file) execl(file, file, NULL);
+    else if (fork() == 0) _exit(0);
+  }
+}
+/* So does each of its children, but only once. */
+static int heirs(char *file) {
+  for (;;) {
+    pid_t child = fork();
+    if (child == 0) _exit(execl(file, file, NULL));
+    if (child < 0 || waitpid(child, NULL, 0) != child) return 1;
+  }
+}
+/* Its child begins in the memory of the parent, who rests a moment and wants to end it then. */
+static int outlast(int (*asks)(char *), char *file) {
+  int status = 0;
+  pid_t child = fork();
+  if (child == 0) _exit(asks(file));
+  usleep(1000);
+  if (child < 0 || kill(child, SIGKILL) || waitpid(child, &status, 0) != child) return 1;
+  return puts(WIFSIGNALED(status) ? "ended it" : "it ended before") < 0;
+}
 /* Each child goes on for its parent. It rests a moment, so the parent needs a memory of its own. The last one sees a file `stop`. */
 static int chain(void) {
   for (int forks = 0; forks < MANY || access("stop", F_OK);) {
@@ -153,5 +177,7 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "insist")) return insist(argc > 3 ? argv[3] : NULL, 0);
   if (!strcmp(what, "handle")) return handle();
   if (!strcmp(what, "chain")) return chain();
+  if (!strcmp(what, "nags")) return outlast(nags, argc > 3 ? argv[3] : NULL);
+  if (!strcmp(what, "heirs")) return outlast(heirs, argv[3]);
   return 64;
 }

@@ -28,7 +28,7 @@ import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
-import type { Task } from "./task.ts"
+import { ForRoom, type Task } from "./task.ts"
 
 /** What `kill` calls all processes but the caller and number 1. */
 const EVERYBODY = -1
@@ -230,7 +230,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
       proc.deadline = Infinity
       proc.callers = undefined
       proc.rounds = undefined
-      proc.needsRoom = false
+      proc.needsRoom = ForRoom.NO
     }
     return {
       putAside: () => {

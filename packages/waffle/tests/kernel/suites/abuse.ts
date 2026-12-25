@@ -89,6 +89,18 @@ async function restsBetween(page: KernelPage, file: string, enough: number): Pro
   )
   return Number(out)
 }
+/** `long` has 200 MiB, and only a few bytes of that are anywhere. */
+const LONG = "cp x long; dd if=/dev/null of=long bs=1M seek=200 count=0 2>/dev/null"
+/** A child asks for room again and again in the memory of its parent, who has it back soon enough to end the child. */
+async function outlasts(page: KernelPage, way: string, script: string): Promise<string | undefined> {
+  await bootLittle(page, way)
+  await page.sh(`${NEW}; ${LONG}`)
+  const { out, err, status } = await page.sh(script)
+  const wrong = await page.call<readonly string[]>("pageAudit")
+  await page.boot(WAYS[way])
+  if (out === "ended it\n" && wrong.length === 0) return undefined
+  return JSON.stringify({ out, err, status, wrong })
+}
 /** The one who asks begins where the shell does. Everybody else goes on, and a kill ends it. */
 async function insists(
   page: KernelPage,
@@ -96,10 +108,7 @@ async function insists(
   { script, says, rests }: Insisting,
 ): Promise<string | undefined> {
   await bootLittle(page, way)
-  // `long` has 200 MiB, and only a few bytes of that are anywhere.
-  await page.sh(
-    `${NEW}; cp x long; ${print(ends(MOST))} >x; dd if=/dev/null of=long bs=1M seek=200 count=0 2>/dev/null`,
-  )
+  await page.sh(`${NEW}; ${LONG}; ${print(ends(MOST))} >x`)
   const asking = page.sh(`echo $$ >pid; ${script}`)
   const rested = await restsBetween(page, "said", rests)
   const { out, err } = await page.sh("kill -9 $(cat pid); head -n 1 said")
@@ -172,6 +181,15 @@ const INSISTS: Readonly<Record<string, Insisting>> = {
     rests: MORE_RESTS,
   },
 }
+/** There is room for a parent, its child and one more of so many pages, but not for a child of the child. */
+const NAGS = 1060
+/** Four of so many have room, but `long` never does. */
+const HEIRS = 500
+const OUTLASTS: Readonly<Record<string, string>> = {
+  "keeps asking for a fork": `memory nags ${NAGS}`,
+  "keeps asking for an exec": `memory nags ${HEIRS} ./long`,
+  "has children that ask for an exec": `memory heirs ${HEIRS} ./long`,
+}
 /** 100,000 pieces of data, as many as engines allow. All are the same, so the shell can make ten times as many of them at once. */
 function pieces(): string {
   const [all, one] = [100_000, 100].map((count) =>
@@ -241,6 +259,12 @@ async function abuse(run: TestRun): Promise<void> {
       Object.entries(INSISTS).map(([what, insisting]) => [
         `a shell beside one that keeps asking for ${what}`,
         (page) => insists(page, part, insisting),
+      ]),
+    ),
+    ...Object.fromEntries(
+      Object.entries(OUTLASTS).map(([what, script]) => [
+        `the parent of one that ${what} without room`,
+        (page) => outlasts(page, part, script),
       ]),
     ),
     "a shell beside forks whose parents find no room": (page) => follows(page, part),

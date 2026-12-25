@@ -16,6 +16,7 @@ import {
   alarmOf,
   type Files,
   Condemned,
+  ForRoom,
   type Kernel,
   HOME,
   Job,
@@ -341,10 +342,11 @@ export class SuspendHost extends Host {
     this.current = undefined
     const seen = this.kernel.parkedAt
     const { image, yielding, needsRoom } = p
-    p.needsRoom = false
-    // While its child waits, the parent can go on. It needs an instance of its own for that, and must not end for want of room.
+    p.needsRoom = ForRoom.NO
+    // While its child waits, the parent can go on. It needs an instance of its own for that.
     const isFirstTurn = yielding && !this.computing.has(p) && this.mayBeThrough(p)
-    if (image && image.lenders.length > 0 && !isFirstTurn && !needsRoom) {
+    const waitsAlone = needsRoom === ForRoom.NO || !this.waitTogether(image, needsRoom)
+    if (image && image.lenders.length > 0 && !isFirstTurn && waitsAlone) {
       tryStack(FRAMES_AHEAD)
       this.split(image, yielding)
     }
@@ -372,6 +374,16 @@ export class SuspendHost extends Host {
       if (this.listener.called || this.kernel.queued > 0) tryStack(FRAMES_AHEAD)
       this.look()
     })
+  }
+  /**
+   * Whether the parents that lent `image` wait as well when its program needs room. They would need room themselves, and end
+   * without it. But nobody may hold them by asking again and again, so they do that for one call only.
+   */
+  private waitTogether(image: Image | undefined, needsRoom: ForRoom): boolean {
+    if (!image) return false
+    const parents = image.lenders.map(({ proc }) => proc)
+    if (needsRoom === ForRoom.BEGINS) for (const parent of parents) parent.waitsBelow++
+    return parents.every(({ waitsBelow }) => waitsBelow <= 1)
   }
   /** Its stack was full in the middle of `pause`. It ends, so it will not wait any more. */
   private comeBack(p: Task): void {
@@ -955,7 +967,8 @@ export class SuspendHost extends Host {
       return home !== undefined || this.instances.whyNone !== BLOCK
     }
     this.resumed()
-    while (!this.calls.gone(proc) && this.budget.roomAgain(proc, at, pages, comesIn) === BLOCK)
+    const all = pages + program.tables
+    while (!this.calls.gone(proc) && this.budget.roomAgain(proc, at, all, comesIn) === BLOCK)
       await this.pause(proc)
     if (home) return this.goHome(home, lenders, first)
     this.suspended()

@@ -4,7 +4,7 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { MemoryBudget, NoRoom, ROOM_TRIES } from "../../../kernel/worker/memory-budget.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
-import { Kernel, kernelLayout, newMemory, Task } from "../core.ts"
+import { ForRoom, Kernel, kernelLayout, newMemory, Task } from "../core.ts"
 
 /** There is room for two that are large, but not beside what somebody keeps or for a third one. */
 const [ALL, LARGE, KEPT] = [150, 60, 40]
@@ -44,7 +44,7 @@ function scene(shared = 0) {
   mine.kernel.countMemory(LARGE)
   const fork = (): number => {
     p.deadline = Infinity
-    p.needsRoom = false
+    p.needsRoom = ForRoom.NO
     return budget.roomFor(p, p, LARGE)
   }
   return { mine, other, budget, p, fork }
@@ -65,8 +65,9 @@ const keeps = (one: Worker): void => {
   one.kernel.countMemory(KEPT)
 }
 const waits = ({ p, fork }: Scene): void => {
+  const isFirst = p.rounds === undefined
   expect(fork()).toBe(BLOCK)
-  expect(p.needsRoom).toBe(true)
+  expect(p.needsRoom).toBe(isFirst ? ForRoom.BEGINS : ForRoom.GOES_ON)
   expect(p.deadline).toBeLessThan(Infinity)
 }
 const untilOver = ({ p }: Scene): Promise<void> =>
@@ -100,9 +101,20 @@ test("it hears that there is no room once nobody has given up anything", async (
   waits(all)
   await untilOver(all)
   expect(fork()).toBe(-ENOMEM)
-  expect([mine.asked, p.rounds]).toEqual([1, undefined])
+  expect([mine.asked, p.rounds]).toEqual([2, undefined])
   // Its next fork asks anew.
   waits(all)
+})
+test("what its own Worker keeps only since it asked is given up as well", async () => {
+  const all = scene()
+  const { mine, other, fork } = all
+  // A program that runs, and ends while the fork waits.
+  mine.kernel.countMemory(KEPT)
+  waits(all)
+  mine.kept = KEPT
+  await untilOver(all)
+  expect(fork()).toBe(0)
+  expect([mine.asked, other.asked]).toEqual([2, 0])
 })
 test("as long as the others give up something it asks again, but not for ever", async () => {
   const all = scene()
@@ -114,7 +126,7 @@ test("as long as the others give up something it asks again, but not for ever", 
     other.kernel.countMemory(-1)
   }
   expect(fork()).toBe(-ENOMEM)
-  expect(mine.asked).toBe(ROOM_TRIES)
+  expect(mine.asked).toBe(ROOM_TRIES + 1)
 })
 test("what is larger than all together may have is refused at once", () => {
   const { mine, budget, p } = scene()

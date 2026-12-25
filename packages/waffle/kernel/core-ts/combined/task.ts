@@ -28,6 +28,14 @@ export interface Rounds {
   readonly left: number
 }
 
+/** Whether a process that waits next does so for room in memory. A call may wait several times for that. */
+export enum ForRoom {
+  NO,
+  /** It is the first time in this call. */
+  BEGINS,
+  GOES_ON,
+}
+
 export class Task {
   argv = NO_STRINGS
   environ = NO_STRINGS
@@ -43,14 +51,15 @@ export class Task {
   borrowed = false
   /** The turn of its Worker in which it last lent its instance to a child. */
   lentIn = 0
+  /** In how many calls of those that run there somebody has waited for room since then. */
+  waitsBelow = 0
   /** A call of its was cut short by a signal that the C library had put off, and may be made again. */
   restarts = false
   /** The functions on its stack when it asked to fork, until that is answered. `undefined` when nobody has looked, see `Callers`. */
   callers: { readonly functions: Callers } | undefined
   /** Of its `fork`, while that waits for room. */
   rounds: Rounds | undefined
-  /** What it waits for next is room in memory. */
-  needsRoom = false
+  needsRoom = ForRoom.NO
   /** What `fork` returns in this process. */
   forkResult = 0
 
