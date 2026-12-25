@@ -81,11 +81,13 @@ interface Tables {
   /** With the core in Rust. */
   readonly pair?: PairInRust | undefined
 }
-/** `inside` runs in the middle of the change. */
+const nothing = (): void => {}
+/** `inside` runs in the middle of the change, and `done` when it is whole. */
 function change(
   kernel: Kernel,
   { note, atRisk }: Context<LivesPlan>,
-  inside: () => void = () => {},
+  inside: () => void = nothing,
+  done: () => void = nothing,
 ): void {
   kernel.lock()
   const { words } = kernel
@@ -99,6 +101,7 @@ function change(
   kernel.chaos = () => {
     kernel.chaos = undefined
     note(N.DONE)
+    done()
   }
   kernel.commit()
 }
@@ -109,17 +112,23 @@ function changeAlone({ kernel, pair }: Tables, context: Context<LivesPlan>): voi
 }
 class Halfway extends Error {}
 /** Each of its changes, which may close files that nobody names. In Rust one that is refused comes before each of the others. */
-function nextChange(tables: Tables, context: Context<LivesPlan>, frees = false): void {
+function nextChange(
+  tables: Tables,
+  context: Context<LivesPlan>,
+  frees = false,
+  done?: () => void,
+): void {
   const { kernel, files, pair } = tables
   if (!frees || !files) {
     pair?.refuse()
     return changeAlone(tables, context)
   }
   const handles = openNameless(files, context.me)
-  change(kernel, context, () => {
+  const close = (): void => {
     for (const handle of handles) files.release(handle)
     context.note(N.FREES)
-  })
+  }
+  change(kernel, context, close, done)
 }
 /**
  * The one that breaks down. One that closes files may do so while it still opens them. In Rust every other one of the rest is one
@@ -131,7 +140,10 @@ function changeUntilCut(
   context: Context<LivesPlan>,
   frees: boolean | undefined,
 ): void {
-  if (frees) return nextChange(tables, context, frees)
+  if (frees)
+    return nextChange(tables, context, frees, () => {
+      if (cut.whenDone) context.cutOff(cut.steps)
+    })
   if (tables.pair && cut.change % 2 === 1) return tables.pair.refuse()
   changeAlone(tables, context)
 }
@@ -152,7 +164,7 @@ function cutChange(
 ): void {
   const { kernel } = tables
   const { plan, cutOff, wasCutOff, wasEnded } = context
-  cutOff(cut.steps)
+  if (!cut.whenDone) cutOff(cut.steps)
   try {
     changeUntilCut(tables, cut, context, frees)
   } catch (error) {
@@ -187,7 +199,7 @@ async function work(context: Context<LivesPlan>): Promise<void> {
   kernel.begin()
   // Both at once, so that somebody waits for either when it fails. Bun's test runner ends a thread for an error that nobody hears.
   await Promise.all([
-    life.loads && bringPrograms(files, life.loads, context),
+    life.loads && bringPrograms(files, life, context),
     changeAll({ kernel, files, pair }, life, context),
   ])
 }

@@ -165,24 +165,59 @@ export class FreesAfterStop extends GoesOn {
   }
 }
 
-/** It only brings programs. So it waits for the lock in its event loop, and not in a change. */
-const loads: Partial<Life> = { times: 0, loads: 20 }
-/** The heir has the lock when the victim opens its program. When the lock is free again, the page is first, and tells the victim to stop. */
-export class LoadsAfterStop extends GoesOn {
-  constructor(runner: ThreadRunner<LivesPlan>, suite: ThreadSuite<LivesPlan>, whole: LivesPlan) {
-    const lives = whole.lives.with(0, [{ ...whole.lives[0]![0]!, ...loads }]).with(1, [busyHeir])
-    super(runner, suite, { ...whole, lives })
+/** Its only call breaks down when so many accesses were made after the change. Then one of its files is still to be freed. */
+const seeks = (steps: number): Partial<Life> => ({
+  times: 1,
+  frees: true,
+  loads: 20,
+  seeks: true,
+  cut: { change: 0, steps, whenDone: true },
+})
+/** More than it makes. */
+const UNCUT = 1 << 20
+/**
+ * The victim still has a file to free after a call that broke down, and does that in a later turn, once it has looked for a program
+ * in vain. It hears that it has to stop when it takes the lock for that.
+ */
+class SeeksAfterStop extends GoesOn {
+  constructor(
+    runner: ThreadRunner<LivesPlan>,
+    suite: ThreadSuite<LivesPlan>,
+    whole: LivesPlan,
+    steps: number,
+  ) {
+    const life = { ...whole.lives[0]![0]!, ...seeks(steps) }
+    super(runner, suite, { ...whole, lives: whole.lives.with(0, [life]).with(1, [busyHeir]) })
   }
-  protected override pageComes(): Script {
+  private victimsTurn(): Script {
     const heirFirst: Script = [[VICTIM, 1, HEIR]]
     this.look(heirFirst)
     const ready = this.heirWhenReady()
-    const has = this.takes(HEIR, ready.step)!
-    const waits = heirFirst.concat([[HEIR, has.own + 1, VICTIM]])
-    this.look(waits)
-    return waits.concat([[HEIR, this.givesBack(HEIR, has.step)!.own + 1, PAGE]])
+    return heirFirst.concat([[HEIR, this.givesBack(HEIR, ready.step)!.own + 1, VICTIM]])
+  }
+  /** From when its change is done until it takes the lock again to free the second file. */
+  stepsUntilItFrees(): number {
+    this.look(this.victimsTurn())
+    const done = this.noted(VICTIM, N.DONE)!.step
+    const before = this.accessesOf(VICTIM).findLast(({ step }) => step <= done)!
+    return this.takes(VICTIM, this.givesBack(VICTIM, done)!.step)!.own - before.own - 1
+  }
+  /** The page comes when the victim has just given the lock back because there is no such program. */
+  protected override pageComes(): Script {
+    const begins = this.victimsTurn()
+    this.look(begins)
+    const sought = this.givesBack(VICTIM, this.noted(VICTIM, N.TIDIED)!.step)!
+    return begins.concat([[VICTIM, sought.own + 1, PAGE]])
   }
   override *all(): Generator<Case<LivesPlan>> {
     for (const script of this.victimGoesOn(this.pageComes())) yield* this.stopped(script)
   }
+}
+export function seeksAfterStop(
+  runner: ThreadRunner<LivesPlan>,
+  suite: ThreadSuite<LivesPlan>,
+  whole: LivesPlan,
+): Iterable<Case<LivesPlan>> {
+  const steps = new SeeksAfterStop(runner, suite, whole, UNCUT).stepsUntilItFrees()
+  return new SeeksAfterStop(runner, suite, whole, steps).all()
 }
