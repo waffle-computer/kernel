@@ -8,6 +8,7 @@ import {
 } from "../../vfs/runtime-error.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import type { DiskTrouble } from "./disk-messages.ts"
+import type { ChangesLostError } from "./types/files.ts"
 
 export function errorOf(trouble: DiskTrouble): Error {
   const { message } = trouble
@@ -16,6 +17,20 @@ export function errorOf(trouble: DiskTrouble): Error {
   if (code === Code.UnsupportedFormat) return new UnsupportedFormatError(message)
   if (code === Code.StorageUnavailable) return new StorageUnavailableError(message, { detail })
   return new VfsError(code, OPFS_VFS, message, { detail })
+}
+/** A page was closed, or loaded again, before its last changes were saved. */
+export class ChangesLost extends Error implements ChangesLostError {
+  override readonly name = "ChangesLostError"
+  constructor(
+    readonly workspace: string,
+    readonly since: number,
+    readonly until: number,
+  ) {
+    const from = since === 0 ? "its changes" : `changes after ${new Date(since).toISOString()}`
+    super(
+      `workspace "${workspace}": a page that was closed at ${new Date(until).toISOString()} had not saved ${from}`,
+    )
+  }
 }
 /** Changes that had been saved are not there any more. The volume goes on without them. */
 export class SavesLost extends Error {

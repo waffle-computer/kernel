@@ -116,13 +116,14 @@ async function begin(
     life.signal.throwIfAborted()
     if (life.plan.volume !== undefined) tellOfVolume({ fate: Fate.Starting, life: life.name })
     const machine = await start(options, onError, life, supplies)
-    parking?.opened(machine.files.w)
+    parking?.opened(machine)
     const started = await orStopped(machine, { ending, life }, async () => {
       vouchForAll(machine, life.plan.receipts)
       // What has started the machine has this in the same file.
       const { furnished } = await import("../../own/machine.ts")
       return furnished(machine, life, onError)
     })
+    machine.lostChanges?.started()
     life.tellStage(Stage.Ready)
     return started
   } catch (cause) {

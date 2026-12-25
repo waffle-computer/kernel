@@ -64,7 +64,7 @@ class Tab {
     this.store = new SharedStore(this.memory, this.at, 1)
     this.w = new Int32Array(this.memory)
     const parking = new Parking(this.eyes, "auto")
-    parking.opened(this.w)
+    parking.opened({ files: this.store })
     ends.push(
       () => parking.stop(),
       hearOfVolume(({ fate }) => this.story.push(fate)),

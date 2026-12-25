@@ -21,6 +21,7 @@ import { NeedsReload } from "../needs-reload.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { AsRoot } from "./as-root.ts"
 import { furnish } from "./furnish.ts"
+import { LostChanges } from "./lost-changes.ts"
 import type { Supplies } from "./supplies.ts"
 import { Zones } from "./zones.ts"
 
@@ -51,9 +52,12 @@ export async function startSystem(
   const system = await boot({ ...around, supplier }, onError, life)
   const { kernel, files } = system
   const { plan, signal } = life
+  // Before this page changes anything itself.
+  const lostChanges = lostChangesOf(system, life, onError)
   try {
     await furnish(new AsRoot(files), { zones, machineId: plan.machineId, signal, onError })
   } catch (error) {
+    lostChanges?.end()
     await system.stop().catch(onError)
     throw error
   }
@@ -67,9 +71,22 @@ export async function startSystem(
     compileAhead: (path) => system.compileAhead(path),
     placeCopies: (...given) => system.forkFiles.place(...given),
     packedProblem,
-    // Whoever has lost the volume was told of it, and has nothing left to save.
-    stop: async () => (await system.stop()) || system.loss !== undefined,
+    lostChanges,
+    stop: async () => {
+      lostChanges?.end()
+      // Whoever has lost the volume was told of it, and has nothing left to save.
+      return (await system.stop()) || system.loss !== undefined
+    },
   }
+}
+/** Only a saved volume can have less than its last page. */
+function lostChangesOf(
+  { files, found }: System,
+  { name: life, plan: { volume } }: Life,
+  onError: (error: unknown) => void,
+): LostChanges | undefined {
+  if (!found || volume === undefined) return undefined
+  return new LostChanges({ files, found, volume, life, onError })
 }
 async function boot(
   given: Surroundings & Pick<SystemOptions, "supplier">,

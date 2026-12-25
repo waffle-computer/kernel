@@ -42,6 +42,10 @@ function wake(w: Int32Array): void {
   Atomics.notify(w, Head.DISK_WAKE)
 }
 
+/** In `Head.DISK_GONE`: the disk Worker lives. */
+const HERE = 0
+export const isDiskGone = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_GONE) !== HERE
+
 export function setFileState(w: Int32Array, state: FileState): void {
   Atomics.store(w, Head.FILE_STATE, state)
   Atomics.notify(w, Head.FILE_STATE)

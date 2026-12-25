@@ -9,12 +9,14 @@ import {
   doubtFile,
   fileState,
   isComingBack,
+  isDiskGone,
   letGo,
   takeBack,
 } from "../../../../store/disk/disk-hold.ts"
 import { FileState, Head } from "../../../core.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
 import { leaveVolume } from "../../leave.ts"
+import type { Machine } from "../page.ts"
 import { Park } from "./options.ts"
 import { Fate, tellOfVolume } from "./volume-news.ts"
 
@@ -40,17 +42,18 @@ export interface PageView {
   /** Answers how to end it. */
   listen(listener: (sight: Sight) => void): () => void
 }
+/** What a machine with a volume tells of it. */
+type OpenVolume = Pick<Machine, "lostChanges"> & { readonly files: Pick<Machine["files"], "w"> }
 const HIDDEN_START = "The page was hidden while its persistent filesystem was opening"
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
-/** In `Head.DISK_GONE`: the disk Worker lives. */
-const HERE = 0
 
 export class Parking {
   private readonly start = new AbortController()
   private readonly stopListening: () => void
   private readonly parksWhenHidden: boolean
   private w: Int32Array | undefined
+  private lostChanges: Machine["lostChanges"]
   private isAway = false
   private isEnding = false
   private isOver = false
@@ -68,9 +71,10 @@ export class Parking {
   get gaveUp(): AbortSignal {
     return this.start.signal
   }
-  /** The page has the volume, and `w` are the words of its files. */
-  opened(w: Int32Array): void {
-    this.w = w
+  /** The page has the volume. */
+  opened({ files, lostChanges }: OpenVolume): void {
+    this.w = files.w
+    this.lostChanges = lostChanges
   }
   /** The runtime ends. Only a page that is left still hurries its disk Worker: to take the volume back now would keep the end from its own. */
   end(isLost: boolean): void {
@@ -111,20 +115,23 @@ export class Parking {
     if (!this.w) return this.giveUp()
     this.isAway = true
     leaveVolume(this.w, this.view.lastSaveMs)
+    this.lostChanges?.left()
     tellOfVolume({ fate: Fate.Away })
   }
   private comeBack(): void {
     if (!this.w || !this.isAway) return
     this.isAway = false
+    this.lostChanges?.back()
     takeBack(this.w)
     void this.tellBack(this.w)
   }
   /** If somebody else has the volume, or has written to it, the runtime hears of a loss instead. */
   private async tellBack(w: Int32Array): Promise<void> {
-    const isGone = (): boolean => this.isOver || Atomics.load(w, Head.DISK_GONE) !== HERE
+    const isGone = (): boolean => this.isOver || isDiskGone(w)
     while (isComingBack(w) && !isGone())
       await changeOrLook(w, Head.FILE_STATE, fileState(w), LOOK_MS)
     if (this.isAway || this.isEnding || fileState(w) !== FileState.OPEN) return
+    this.lostChanges?.reopened()
     tellOfVolume({ fate: Fate.Back })
   }
   private doubt(): void {

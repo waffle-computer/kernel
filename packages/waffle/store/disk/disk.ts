@@ -67,6 +67,8 @@ export interface Volume {
   /** Files and folders that no name leads to, with all that is in them. They go in steps, see `Sweep`. */
   readonly nameless: readonly number[]
   readonly isNew: boolean
+  /** The time of the latest change that the file has, as `Index.latest`. The mount itself may have changed something since. */
+  readonly latest: bigint
   /** What is missing, and what is kept of the commits after that. */
   readonly loss: Loss | undefined
   readonly kept: Kept

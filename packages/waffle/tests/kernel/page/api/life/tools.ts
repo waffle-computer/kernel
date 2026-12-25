@@ -143,6 +143,12 @@ export const hangingDisk = (Made = Worker): Worker =>
     }`,
     Made,
   )
+/** Never comes back from its first write, so nothing is ever saved. */
+export const deadDisk = (): Worker =>
+  changedDisk(`
+    prototype.write = () => {
+      for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
+    }`)
 /** Needs this long to write the marked text, and says when it begins. */
 export const slowDisk = (): Worker =>
   changedDisk(`

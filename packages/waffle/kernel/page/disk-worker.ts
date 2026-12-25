@@ -20,7 +20,7 @@ import type {
   OwnDiskSetup,
   TellStage,
 } from "./disk-messages.ts"
-import { mountVolume } from "./disk-mount.ts"
+import { foundIn, mountVolume } from "./disk-mount.ts"
 import { openOwn, takeAgain } from "./disk-open.ts"
 import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
@@ -66,7 +66,7 @@ async function serveVolume(setup: OwnDiskSetup, kernel: Kernel): Promise<void> {
   if (checkpointAt) disk.checkpointAt = checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
-  post({ ready: performance.now() - started, lostSince: lostSince(w) })
+  post({ ready: performance.now() - started, lostSince: lostSince(w), found: foundIn(disk) })
   const take = (signal: AbortSignal): Promise<GiveBack> => takeAgain(name, signal)
   await keepSaving({ memory, at, kernel, disk, file, giveBack, take })
 }

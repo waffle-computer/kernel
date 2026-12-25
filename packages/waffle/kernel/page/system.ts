@@ -45,6 +45,7 @@ import {
   Busy,
   type DiskSetup,
   type DiskTrouble,
+  type FoundVolume,
   type MemorySetup,
   type Patience,
   type TellStage,
@@ -306,6 +307,10 @@ export class System {
 
   get disk(): Worker | undefined {
     return this.own?.worker ?? this.brought
+  }
+  /** The volume as it was before this page has changed anything. Undefined for files in memory. */
+  get found(): FoundVolume | undefined {
+    return this.own?.found
   }
 
   static async boot(options: SystemOptions): Promise<System> {

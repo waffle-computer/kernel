@@ -281,7 +281,7 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 - What programs change meanwhile stays in the memory of the tab, and grows with each change until the disk
   takes a save.
 - `dispose()` tries once more and then reports what it could not save. That is gone, as it is when the
-  tab closes first.
+  tab closes first, and [the next page is told](#when-a-page-is-closed-before-everything-is-saved).
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there
@@ -305,8 +305,47 @@ still there, and Firefox 163 opens them again.
 ## When a page is closed before everything is saved
 
 A page that is closed or loaded again saves what has changed, and waits up to a quarter of a second for
-it. When the disk needs longer, the last changes can be lost, and nobody is told yet. To be sure that
-something is saved, wait for `runtime.filesystem.sync()`.
+it. When the disk needs longer, the last changes can be lost, and that page can't tell anybody any more.
+So the next page with the same workspace does. The runtime's `onError` gets an error with the name
+`ChangesLostError`:
+
+```ts
+import { createRuntime, type ChangesLostError } from "@waffle-os/runtime"
+
+const isLoss = (error: unknown): error is ChangesLostError =>
+  error instanceof Error && error.name === "ChangesLostError"
+
+const runtime = createRuntime({
+  filesystem: { storage: "opfs", name: "notes" },
+  onError(error) {
+    if (!isLoss(error)) return console.error(error)
+    const since = error.since === 0 ? "the start" : new Date(error.since).toLocaleTimeString()
+    showWarning(`Changes in ${error.workspace} since ${since} were not saved.`)
+  },
+})
+```
+
+| Field       | What it says                                                                                        |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `workspace` | The name of the workspace                                                                           |
+| `since`     | Everything that was changed until then is there. `0` when nothing was saved before, or nobody knows |
+| `until`     | When the page was closed                                                                            |
+
+Both times are in milliseconds since 1970. One page is told, once. In a [joined workspace](#workspace-presence)
+that is the leader. A page that has the workspace already hears it too: a hidden tab with a full disk can
+[give its storage up](#park-a-hidden-page) with changes that are only in its memory, and be closed later.
+While somebody can still go back to the old page, it has its changes, and nobody is told.
+
+A closed page with unsaved changes leaves a note in `localStorage`, under a key that begins with
+`waffle-unsaved:`. The next one compares it with what is on the disk, so a save that ends after the page
+was closed is no loss. Nobody is told:
+
+- when the page crashes, or the browser ends it while it is hidden, because it can't leave a note then
+- when the browser gives the page no `localStorage`, or that is full, or the app clears it
+- when Firefox itself ends within some seconds after the page, because it writes `localStorage` to the
+  disk later
+
+To be sure that something is saved, wait for `runtime.filesystem.sync()`.
 
 ## Without storage
 
@@ -367,8 +406,8 @@ A full disk does not stop a park. The page tries to save once more and then give
 that another owner never waits for room. What could not be saved stays in the page's memory, and so does
 what a program changes once the park's last save has begun. It is saved when the page has its storage
 back. It is lost when another owner has written to the workspace by then, or when the page ends first.
-`dispose()` and `presence.leave()` say so. A page that is simply closed or loaded again can't, and
-nothing tells the next page yet.
+`dispose()` and `presence.leave()` say so. After a page that is simply closed or loaded again,
+[the next page is told](#when-a-page-is-closed-before-everything-is-saved).
 
 A page that becomes visible while the park still saves keeps its storage. One that hides again before
 it has its storage back stops asking for it, so another tab can have it.

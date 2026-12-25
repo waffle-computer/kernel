@@ -49,8 +49,7 @@ const saved = (park?: Park): RuntimeOptions => ({
   filesystem: { storage: "opfs" },
   workspaceOwnership: { park },
 })
-async function running(eyes: Eyes, options: RuntimeOptions) {
-  const machine = machineOf()
+async function running(eyes: Eyes, options: RuntimeOptions, machine = machineOf()) {
   const runtime = createRuntime(options, () => Promise.resolve(machine), eyes)
   ends.push(() => runtime.dispose())
   await runtime.filesystem.ready()
@@ -122,6 +121,66 @@ test("a window that is used again looks whether its site was cleared", async () 
   const before = Atomics.load(w, Head.FILE_DOUBTS)
   eyes.see(Sight.Focused)
   expect(Atomics.load(w, Head.FILE_DOUBTS)).toBe(before + 1)
+})
+/** Writes down what it is called for, and whether the page has let go of its file by then. */
+function withNotes(): { readonly machine: Machine; readonly calls: string[] } {
+  const machine = machineOf()
+  const calls: string[] = []
+  const note = (what: string) => (): void => {
+    const isAway = Atomics.load(machine.files.w, Head.DISK_HOLD) === DiskHold.LET_GO
+    calls.push(isAway ? `${what}, without its file` : what)
+  }
+  const lostChanges = {
+    started: note("started"),
+    left: note("left"),
+    back: note("back"),
+    reopened: note("reopened"),
+  }
+  return { machine: { ...machine, lostChanges }, calls }
+}
+test("a page that is left notes what it has not saved after it has waited for that, and takes the note back when somebody goes back", async () => {
+  const eyes = new Eyes()
+  const { machine, calls } = withNotes()
+  await running(eyes, saved(), machine)
+  expect(calls).toEqual(["started"])
+  setFileState(machine.files.w, FileState.CLOSING)
+  eyes.see(Sight.Left)
+  eyes.see(Sight.Restored)
+  expect(calls).toEqual(["started", "left, without its file", "back, without its file"])
+})
+test("a hidden page notes nothing, because it is still there, and notes it when it is closed", async () => {
+  const eyes = new Eyes()
+  const { machine, calls } = withNotes()
+  await running(eyes, saved("hidden"), machine)
+  setFileState(machine.files.w, FileState.CLOSING)
+  eyes.see(Sight.Hidden)
+  expect(calls).toEqual(["started"])
+  eyes.see(Sight.Left)
+  expect(calls).toEqual(["started", "left, without its file"])
+})
+test("a page looks for the notes of others once its file is open again, and not before", async () => {
+  const story = news()
+  const eyes = new Eyes()
+  const { machine, calls } = withNotes()
+  await running(eyes, saved("hidden"), machine)
+  eyes.see(Sight.Hidden)
+  setFileState(machine.files.w, FileState.CLOSED)
+  eyes.see(Sight.Visible)
+  await quiet()
+  expect(calls).toEqual(["started", "back, without its file"])
+  setFileState(machine.files.w, FileState.OPEN)
+  await until(() => story.includes(Fate.Back), "the volume is back")
+  expect(calls).toEqual(["started", "back, without its file", "reopened"])
+})
+test("a page that is left while its runtime ends notes what is not saved", async () => {
+  const eyes = new Eyes()
+  const { machine, calls } = withNotes()
+  const { runtime } = await running(eyes, saved(), machine)
+  setFileState(machine.files.w, FileState.CLOSING)
+  const ending = runtime.dispose()
+  eyes.see(Sight.Left)
+  await ending
+  expect(calls).toEqual(["started", "left, without its file"])
 })
 test("files in memory are nothing to give away, so nobody listens", async () => {
   const eyes = new Eyes()
