@@ -2,7 +2,6 @@ import {
   StoreErrno as Errno,
   isDirty,
   loseDisk,
-  DiskHold,
   DiskState,
   FileState,
   Head,
@@ -18,7 +17,7 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
-import { fileState, setFileState, siteState } from "./disk-hold.ts"
+import { hearLetGo, isClosed, isHeard, isLetGo, setFileState, siteState } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
 
 /** Commit once programs have been quiet this long, as today. */
@@ -31,6 +30,8 @@ const ASK_EVERY_MS = 1000
 const LOOK_MS = 5
 /** WebKit loses some wake-ups of `Atomics.waitAsync`, so look this often whether programs have changed something. */
 const LOOK_FOR_CHANGES_MS = 250
+/** And this often in line for the lock, whether the page is hidden again. A phone may stop it a moment later. */
+const LOOK_IN_LINE_MS = 50
 /** A browser that has not said by then how much room there is does not say it at all. */
 const ROOM_MS = 5000
 /** A clear can take seconds. A page that knows no more by then may never know: perhaps its databases are what fails. */
@@ -47,7 +48,8 @@ export type DiskSleep = (wake: number, limitMs: number) => void
 export interface OpenFile extends DiskFile {
   readonly isLost: boolean
   isCurrent(): Promise<boolean>
-  reopen(): Promise<boolean>
+  /** The signal ends the wait for a browser that doesn't give the file yet. */
+  reopen(signal?: AbortSignal): Promise<boolean>
   /** How much more the site may store, or `undefined` when nobody knows. */
   bytesLeft?(): Promise<number | undefined>
 }
@@ -61,8 +63,8 @@ export interface DiskJob {
   readonly sleep?: DiskSleep
   /** Wait this long at most for a page that does not know whether the site's data was cleared. */
   readonly unsureMostMs?: number
-  /** The volume's lock: take it, which can take as long as another tab lives, or give it back. */
-  takeLock(): Promise<void>
+  /** The volume's lock: take it, which can take as long as another tab lives, or give it back. The signal ends the wait. */
+  takeLock(signal: AbortSignal): Promise<void>
   giveLockBack(): Promise<void>
   /**
    * Hears as soon as something stands in the way of saving what programs change: the error of a disk that does not take it, or 0
@@ -124,7 +126,7 @@ class DiskLoop {
   }
   private tellUnsaved(): void {
     const { w, disk, onUnsaved } = this.job
-    const isLate = fileState(w) === FileState.CLOSED && isDirty(w)
+    const isLate = isClosed(w) && isDirty(w)
     const refusal = disk.isRefused || isLate ? disk.refusal : undefined
     const hasFailed = Atomics.load(w, Head.FAILED) !== Flag.DOWN
     if (refusal === this.refusal && hasFailed === this.hadFailed) return
@@ -171,7 +173,7 @@ class DiskLoop {
   }
 
   private get isGivenUp(): boolean {
-    return Atomics.load(this.job.w, Head.DISK_HOLD) === DiskHold.LET_GO
+    return isLetGo(this.job.w)
   }
   private async workOrLetGo(wake: number): Promise<void> {
     if (this.isGivenUp) await this.letGo()
@@ -369,24 +371,34 @@ class DiskLoop {
    */
   private async letGo(): Promise<void> {
     const { w, disk, file, giveLockBack } = this.job
+    hearLetGo(w)
     await this.commit(true)
     if (file.isLost) return
+    // A page that ends or is left lets go once more. What it has changed during this save goes into another one, with the next turn.
+    if (!isHeard(w)) return
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
+    // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has
+    // to wait, or this Worker sees that the file has to stay.
+    if (!isHeard(w)) return setFileState(w, FileState.OPEN)
     file.close()
     await giveLockBack()
     setFileState(w, FileState.CLOSED)
+    do await this.untilWanted()
+    while (!(await this.takeFileBack()))
+    Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
+    // What the disk did not take before is tried at once, not only when the next try would be due.
+    if (disk.isRefused) await this.commit()
+  }
+  private async untilWanted(): Promise<void> {
+    const { w } = this.job
     for (;;) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
-      if (!this.isGivenUp) break
+      if (!this.isGivenUp) return
       this.listenForChange()
       if (siteState(w) === SiteState.UNSURE) await this.restInReach(wake)
       else this.rest(wake, Infinity)
     }
-    await this.takeFileBack()
-    Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
-    // What the disk did not take before is tried at once, not only when the next try would be due.
-    if (disk.isRefused) await this.commit()
   }
   /**
    * Sleep without the file, but so that the browser reaches this Worker. Firefox finishes a clear of the site's data only when each
@@ -402,20 +414,67 @@ class DiskLoop {
     Atomics.store(w, Head.DISK_IDLE, DiskState.IDLE)
     if (isDirty(w)) Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
   }
-  /** The lock can take as long as somebody looks at another tab. Meanwhile programs go on, and the page can end at any moment. */
-  private async takeFileBack(): Promise<void> {
-    const { w, takeLock, onUnsaved } = this.job
-    const isBack = takeLock()
-      .then(() => this.openAgain())
-      .then(() => true)
-    while (onUnsaved) {
+  /**
+   * False if the file is given up once more before it is open. Then this Worker leaves the line, or gives the lock back. The browser
+   * may stop it at any moment, and would still give it the lock when its turn comes. Then nobody else could have the volume.
+   */
+  private async takeFileBack(): Promise<boolean> {
+    const { w } = this.job
+    const over = new AbortController()
+    // Said first, looked second, as in `letGo`: a page that is left waits for this Worker only if it sees this.
+    setFileState(w, FileState.RETURNING)
+    const opening = this.isGivenUp ? undefined : this.openInLine(over.signal)
+    const isThere = opening && (await this.unlessLetGo(opening))
+    const found = isThere ?? (await this.leaveLine(over, opening))
+    if (found === undefined) return false
+    this.goOn(found)
+    return true
+  }
+  /** Whether the file is still there, once it is open. Undefined if it was given up before, and then the lock is free again. */
+  private async openInLine(signal: AbortSignal): Promise<boolean | undefined> {
+    const { file, takeLock, giveLockBack } = this.job
+    await takeLock(signal)
+    try {
+      // The browser can keep the file for a while from whoever has the lock: it has just ended the Worker that had it open.
+      if (!this.isGivenUp) return await file.reopen(signal)
+    } catch (error) {
+      await giveLockBack()
+      throw error
+    }
+    await giveLockBack()
+    return undefined
+  }
+  /**
+   * What `opening` answers, but undefined as soon as the file is given up. The lock can take as long as somebody looks at another
+   * tab. Meanwhile programs go on, and the page can end at any moment.
+   */
+  private async unlessLetGo(opening: Promise<boolean | undefined>): Promise<boolean | undefined> {
+    const { w } = this.job
+    const opened = opening.then((isThere) => ({ isThere }))
+    // It counts once it is waited for.
+    opened.catch(() => {})
+    for (;;) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
+      if (this.isGivenUp) return undefined
       this.listenForChange()
       this.tellUnsaved()
-      if (this.refusal !== undefined) break
-      if (await Promise.race([isBack, this.wokenOrLate(wake)])) return
+      const answer = await Promise.race([opened, this.wokenOrLate(wake, LOOK_IN_LINE_MS)])
+      if (answer) return answer.isThere
     }
-    await isBack
+  }
+  /** The file may have opened in the same moment. Then the next turn saves and closes it. Otherwise undefined. */
+  private async leaveLine(
+    over: AbortController,
+    opening: Promise<boolean | undefined> | undefined,
+  ): Promise<boolean | undefined> {
+    over.abort()
+    // Why it did not open is told when somebody wants the file again.
+    const isOut = opening?.catch(() => undefined)
+    // WebKit answers only when the page has time, and a page that is left has none before it knows this.
+    const isThere = await Promise.race([isOut, after(LOOK_MS)])
+    if (isThere !== undefined) return isThere
+    setFileState(this.job.w, FileState.CLOSED)
+    return isOut
   }
   /** Like a sleep, but the browser's answers and the page's messages reach this Worker. */
   private async wokenOrLate(wake: number, mostMs = LOOK_FOR_CHANGES_MS): Promise<false> {
@@ -426,9 +485,12 @@ class DiskLoop {
   }
 
   private async openAgain(): Promise<void> {
-    const { w, disk, file } = this.job
-    if (!(await file.reopen()))
-      throw new MountOver(FileState.CLEARED, "the volume is not there any more")
+    this.goOn(await this.job.file.reopen())
+  }
+  /** The file is open again, unless it is not there any more. */
+  private goOn(isThere: boolean): void {
+    const { w, disk } = this.job
+    if (!isThere) throw new MountOver(FileState.CLEARED, "the volume is not there any more")
     if (!disk.isStillMine())
       throw new MountOver(
         FileState.CHANGED,
@@ -442,7 +504,8 @@ class DiskLoop {
   }
 }
 
-const after = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+const after = (ms: number): Promise<undefined> =>
+  new Promise((resolve) => setTimeout(resolve, ms, undefined))
 
 /** Milliseconds until a commit is due. */
 function timeLeft(w: Int32Array, unsaved: boolean, calm: Calm): number {
