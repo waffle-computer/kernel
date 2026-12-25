@@ -15,7 +15,6 @@ import {
 import {
   alarmOf,
   type Files,
-  Condemned,
   type Kernel,
   HOME,
   Job,
@@ -158,7 +157,7 @@ export class SuspendHost extends Host {
     try {
       step()
     } catch (error) {
-      if (error instanceof Condemned) this.stop()
+      if (this.kernel.mutex.isRetired) this.stop()
       else if (this.inLine > 0) this.askTurn()
       throw error
     }
@@ -605,7 +604,6 @@ export class SuspendHost extends Host {
       const errno = await this.repeat(p, () => this.calls.workIn(p, cwd, unfinished))
       return errno < 0 ? errno : await this.repeat(p, () => this.exec(p, request))
     } catch (error) {
-      if (error instanceof Condemned) throw error
       return this.brokenOff(error)
     }
   }
@@ -738,12 +736,8 @@ export class SuspendHost extends Host {
     try {
       return step()
     } catch (error) {
-      return this.broke(image, error)
+      return this.left(image, error)
     }
-  }
-  private broke(image: Image, error: unknown): Image | undefined {
-    if (error instanceof Condemned) throw error
-    return this.left(image, error)
   }
   private runOne(image: Image): Image | undefined {
     const p = image.place.seat.proc
@@ -834,7 +828,7 @@ export class SuspendHost extends Host {
   private inTurns(image: Image, fork: Promise<Image | undefined>): undefined {
     void fork.then(
       (next) => this.go(next),
-      (error: unknown) => this.go(this.broke(image, error)),
+      (error: unknown) => this.go(this.left(image, error)),
     )
   }
   /**

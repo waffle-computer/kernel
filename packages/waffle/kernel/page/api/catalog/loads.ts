@@ -6,7 +6,7 @@ import {
 import { ExecutableFormatError } from "../../../../proc/start-errno.ts"
 import type { PackageProgram } from "../../types/programs.ts"
 import { hexOf } from "../../../late/source.ts"
-import { unlessAborted } from "../../own/aborts.ts"
+import { unlessAborted } from "../../../late/aborts.ts"
 import { downloadOf } from "./download.ts"
 import type { Contents } from "./places.ts"
 

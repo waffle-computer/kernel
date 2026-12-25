@@ -109,8 +109,8 @@ async function stopEverywhere(side: Side, look: (step: number) => boolean): Prom
     if (!look(step) || isOver) return step
   }
 }
-function leftBy({ live }: Side): Tables {
-  const tables = comparable(live)
+function leftBy({ live }: Side, room?: Tables): Tables {
+  const tables = comparable(live, room)
   clearListHints(tables)
   return tables
 }
@@ -128,16 +128,20 @@ async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case):
   const [name, other] = sides.map(({ version }) => version.name)
   const bad: string[] = []
   const known: Tables[] = []
+  let room: Tables | undefined
   const steps = await stopEverywhere(one, (step) => {
     bad.push(...brokenAt(one, step))
-    const left = leftBy(one)
-    if (!known.some((state) => isSame(left, state))) known.push(left)
+    const left = leftBy(one, room)
+    const isNew = !known.some((state) => isSame(left, state))
+    if (isNew) known.push(left)
+    room = isNew ? undefined : left
     return bad.length === 0
   })
   if (bad.length > 0) return { text: "", bad }
   const others = await stopEverywhere(two, (step) => {
     bad.push(...brokenAt(two, step))
-    const left = leftBy(two)
+    const left = leftBy(two, room)
+    room = left
     if (isInPieces || known.some((state) => isSame(left, state))) return bad.length === 0
     const all = known.map((state) => differences(left, state, true))
     const nearest = all.reduce((least, some) => (some.length < least.length ? some : least))

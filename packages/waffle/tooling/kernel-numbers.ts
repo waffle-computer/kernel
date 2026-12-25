@@ -12,6 +12,8 @@
 import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, ASKED, KEPT, PROGRAM } from "../kernel/core/area.ts"
 import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
+import * as groups from "../kernel/core/memory-groups.ts"
+import { WINDOW_BYTES } from "../kernel/lane/layout.ts"
 import {
   ActsAs,
   Answer,
@@ -175,8 +177,8 @@ const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
   Object.fromEntries(Object.entries(file).filter(([, value]) => Number.isInteger(value)))
 
 const processes: readonly Numbers[] = [
-  fields("global", kernel.G),
-  fields("proc", kernel.P),
+  fields("global", { ...kernel.G, ...groups.GroupsHead }),
+  fields("proc", { ...kernel.P, ...groups.MemberField }),
   fields("file", kernel.F, [
     ["Aux", "Uid"],
     ["Own", "Gid"],
@@ -208,6 +210,10 @@ const processes: readonly Numbers[] = [
   values("signal", kernel.Signal),
   values("kept_rows", kernel.Kept),
   values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, MODULE_TAG }),
+  states("GroupRowKind", groups.GroupRowKind),
+  fields("group_row", groups.GroupRow, groups.SHARED_GROUP_WORDS),
+  states("Pinned", groups.Pinned),
+  values("group", constantsOf(groups)),
 ]
 const files: readonly Numbers[] = [
   fields("head", store.Head),
@@ -329,6 +335,7 @@ const core: readonly Numbers[] = [
   states("ActsAs", ActsAs),
   unsigned("path_how", PathHow),
   unsigned("area", AREA),
+  unsigned("lane", { WINDOW_BYTES }),
   fields("kept", KEPT),
   fields("asked", ASKED),
   fields("program", PROGRAM),

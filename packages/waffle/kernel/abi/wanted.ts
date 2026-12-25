@@ -1,4 +1,4 @@
-import type { GuestImport } from "../abi/imports.ts"
+import type { GuestImport } from "./imports.ts"
 
 /**
  * The calls that a program can make, in its own order. The memory that it imports is none of them. Both ends of a lane number the

@@ -13,56 +13,72 @@ mod kernel {
 
 // `current` says who is calling: the process's row, and its Worker's number above that. The host sets it when a process enters
 // the instance. A program gets functions from this module and never the global.
-//
-// `budget` is how many more calls the programs of this Worker may make before the next look at the clock, as the host counts
-// them. `masks` is the same for changes of the signal mask, which the host counts apart.
-global_asm!(
-    ".globaltype current, i32",
-    ".globl current",
-    "current:",
-    ".globaltype budget, i32",
-    ".import_module budget, turns",
-    ".import_name budget, budget",
-    ".globaltype masks, i32",
-    "masks:",
-);
-// Every call of a program ends here when it breaks down, as by a full stack: `scripts/kernel-module.ts` puts a `catch` around
-// each exported function that comes to this. A program could catch the exception and go on although the call is only half done,
-// but it cannot catch a trap. The host finds the exception in `broken` when the program has left.
-global_asm!(
-    ".globaltype broken, externref",
-    ".import_module broken, turns",
-    ".import_name broken, broken",
-    ".globl cut_off",
-    ".type cut_off, @function",
-    "cut_off:",
-    ".functype cut_off (externref) -> ()",
-    "local.get 0",
-    "global.set broken",
-    "unreachable",
-    "end_function",
-);
-macro_rules! global {
-    ($get:ident $name:literal) => {
-        #[inline(always)]
-        fn $get() -> i32 {
-            let value: i32;
-            // SAFETY: the global is made or imported above with this type. This leaves the operand stack as it was.
-            unsafe { asm!(concat!("global.get ", $name), "local.set {}", out(local) value, options(readonly, nostack)) };
-            value
-        }
-    };
-    ($get:ident $set:ident $name:literal) => {
-        global!($get $name);
-        #[inline(always)]
-        fn $set(value: i32) {
-            // SAFETY: as above, and it can be changed.
-            unsafe { asm!("local.get {}", concat!("global.set ", $name), in(local) value, options(nostack)) };
-        }
-    };
+global_asm!(".globaltype current, i32", ".globl current", "current:");
+
+#[cfg(not(feature = "lane"))]
+mod counts {
+    use core::arch::{asm, global_asm};
+
+    // `budget` is how many more calls the programs of this Worker may make before the next look at the clock, as the host counts
+    // them. `masks` is the same for changes of the signal mask, which the host counts apart.
+    global_asm!(
+        ".globaltype budget, i32",
+        ".import_module budget, turns",
+        ".import_name budget, budget",
+        ".globaltype masks, i32",
+        "masks:",
+    );
+    // Every call of a program ends here when it breaks down, as by a full stack: `scripts/kernel-module.ts` puts a `catch` around
+    // each exported function that comes to this. A program could catch the exception and go on although the call is only half done,
+    // but it cannot catch a trap. The host finds the exception in `broken` when the program has left.
+    global_asm!(
+        ".globaltype broken, externref",
+        ".import_module broken, turns",
+        ".import_name broken, broken",
+        ".globl cut_off",
+        ".type cut_off, @function",
+        "cut_off:",
+        ".functype cut_off (externref) -> ()",
+        "local.get 0",
+        "global.set broken",
+        "unreachable",
+        "end_function",
+    );
+    macro_rules! global {
+        ($get:ident $set:ident $name:literal) => {
+            #[inline(always)]
+            pub fn $get() -> i32 {
+                let value: i32;
+                // SAFETY: the global is made or imported above with this type. This leaves the operand stack as it was.
+                unsafe { asm!(concat!("global.get ", $name), "local.set {}", out(local) value, options(readonly, nostack)) };
+                value
+            }
+            #[inline(always)]
+            pub fn $set(value: i32) {
+                // SAFETY: as above, and it can be changed.
+                unsafe { asm!("local.get {}", concat!("global.set ", $name), in(local) value, options(nostack)) };
+            }
+        };
+    }
+    global!(budget set_budget "budget");
+    global!(masks set_masks "masks");
 }
-global!(budget set_budget "budget");
-global!(masks set_masks "masks");
+/// A program behind a lane has a Worker of its own, so nobody waits for its turn. Nothing is counted, and it is never time to look at
+/// the clock. It can't catch what is thrown here either, so these calls need no net. And they must not have one: JavaScript has to
+/// get back the exception that ends a call when a handler jumps out of it.
+#[cfg(feature = "lane")]
+mod counts {
+    pub fn budget() -> i32 {
+        i32::MAX
+    }
+    pub fn set_budget(_: i32) {}
+    pub fn masks() -> i32 {
+        0
+    }
+    pub fn set_masks(_: i32) {}
+}
+use counts::{budget, masks, set_budget, set_masks};
+
 /// Who is calling, as each call of the kernel begins.
 #[inline(always)]
 pub fn caller() -> u32 {
@@ -103,6 +119,26 @@ const BYTES_PER_CALL_BITS: u32 = 14;
 pub fn spend(bytes: u32) {
     set_budget(budget() - (bytes >> BYTES_PER_CALL_BITS) as i32);
 }
+#[cfg(feature = "lane")]
+pub use stack::is_apart;
+#[cfg(feature = "lane")]
+mod stack {
+    use core::arch::{asm, global_asm};
+
+    // Not 0 while a call goes on that is on a stack of its own, which can wait. JavaScript sets it whenever a call begins or goes on.
+    global_asm!(".globaltype apart, i32", ".globl apart", "apart:");
+
+    /// JavaScript does not hear at once when such a call returns. For any other call it stands right behind.
+    #[inline(always)]
+    pub fn is_apart() -> bool {
+        let value: i32;
+        // SAFETY: the global is made above with this type. This leaves the operand stack as it was.
+        unsafe {
+            asm!("global.get apart", "local.set {}", out(local) value, options(readonly, nostack))
+        };
+        value != 0
+    }
+}
 /// Whether a call that has moved so many bytes has to look at the clock before it moves more. It has not spent them yet.
 #[inline(always)]
 pub fn is_used_up_by(bytes: u32) -> bool {
@@ -116,6 +152,16 @@ pub fn is_used_up_by(bytes: u32) -> bool {
 #[repr(transparent)]
 #[must_use]
 pub struct Done(i32);
+impl Done {
+    #[inline(always)]
+    fn with(result: i32) -> Done {
+        #[cfg(feature = "lane")]
+        if is_apart() {
+            host::over(result);
+        }
+        Done(result)
+    }
+}
 /// Ends a call that needed no JavaScript, with its result.
 #[inline(always)]
 pub fn finish(call: Call, path_bytes: u32, result: i32) -> Done {
@@ -135,12 +181,12 @@ pub fn returns(result: i32) -> Done {
     if kernel::is_called(caller()) {
         host::run_handlers();
     }
-    Done(result)
+    Done::with(result)
 }
 /// The end of a call with which the program says that no handler may run now, because it is about to call one, or has just done so.
 #[inline(always)]
 pub fn returns_quietly(result: i32) -> Done {
-    Done(result)
+    Done::with(result)
 }
 /// The same as [`turns`] for a change of the signal mask.
 #[inline(always)]
@@ -155,6 +201,10 @@ pub fn mask_turns() {
 
 /// The calls, by the numbers that a test counts them with.
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    feature = "lane",
+    expect(dead_code, reason = "without the calls of `futexes`")
+)]
 pub enum Call {
     Open = 0,
     OpenPrivately = 1,

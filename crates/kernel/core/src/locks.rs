@@ -202,7 +202,8 @@ pub extern "C" fn unlock_ranges(caller: u32, inode: i32) -> Answer {
     })
     .into()
 }
-/// As `opened`, but this has nothing that TypeScript must do for a descriptor that is not open. A mere name can't be locked.
+/// As `opened`, but this has nothing that TypeScript must do for a descriptor that is not open. So no lock that has waited goes on in
+/// TypeScript, where its descriptor may mean another file by now. A mere name can't be locked.
 #[inline(always)]
 fn file_of(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
     let file = opened(me, fd, step).or(Err(Errno::EBADF))?;

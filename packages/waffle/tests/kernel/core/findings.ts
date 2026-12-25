@@ -69,6 +69,10 @@ export class ColdFile {
   /** The disk brings the page, and wakes whoever is on the list by then. */
   answer(): void {
     this.w[this.page] = this.kept
+    this.answerInVain()
+  }
+  /** The page has to make room for another one before the call sees it. */
+  answerInVain(): void {
     this.w[this.question + LoadField.STATE] = LoadState.DONE
     this.h.world.kernel.wakeDiskWaiters()
   }

@@ -26,7 +26,6 @@ const TITLES: Readonly<Record<Part, string>> = {
 /** And what is only wrong as long as the calls run in TypeScript. */
 const TYPESCRIPT_FAILS: Partial<Record<Part, string>> = {
   chmod: "fchmodat changes the file behind a link that it should not follow",
-  access: "access asks for no modes but for running a file",
 }
 const FAILS: Partial<Record<Part, string>> = {
   "open-slash":

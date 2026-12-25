@@ -23,6 +23,7 @@ import {
   clearFreeHandles,
   clearOldLinks,
   clock,
+  copyInto,
   copyOf,
   joinWaiting,
   makeWorld,
@@ -54,10 +55,12 @@ const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.Wor
 /**
  * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
  * for a word that doesn't any more, what free files and handles say, a question for the disk that nobody has asked yet, and how many
- * changes the call was. TypeScript frees a file in a change of its own, after the one that takes its last name.
+ * changes the call was. TypeScript frees a file in a change of its own, after the one that takes its last name. They go to `into`,
+ * when somebody has room for them: to make some takes five times as long.
  */
-export function comparable(live: Tables): Tables {
-  const tables = copyOf(live)
+export function comparable(live: Tables, into?: Tables): Tables {
+  const tables = into ?? copyOf(live)
+  if (into) copyInto(into, live)
   const { kernel: words, at } = tables
   for (let slot = 0; slot < at.processes; slot++) {
     const row = PROC_BASE + slot * P.WORDS

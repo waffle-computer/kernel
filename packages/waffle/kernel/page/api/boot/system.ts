@@ -1,6 +1,6 @@
 /** A booted system: its process number 1, its terminals and its end. */
 import { G, type Kernel, NONE, Over } from "../../../core.ts"
-import { unlessAborted } from "../../own/aborts.ts"
+import { unlessAborted } from "../../../late/aborts.ts"
 import { AsRoot } from "../../own/as-root.ts"
 import { makeConsole } from "../../own/console.ts"
 import { LOCK_LIMIT_MS } from "../../own/lock-limit.ts"

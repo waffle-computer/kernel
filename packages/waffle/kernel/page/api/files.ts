@@ -1,6 +1,5 @@
 /** The plain file calls of the page, on the whole file tree. See `own/store.ts` for whom they act. */
 import { NONE } from "../../core.ts"
-import type { Elsewhere } from "../own/files/contents.ts"
 import {
   checkLimit,
   checkMode,
@@ -9,9 +8,8 @@ import {
   type WriteOrder,
   writeOrder,
 } from "./files/options.ts"
-import { contentPending, isPending } from "../own/late/elsewhere.ts"
-import type { Supplies } from "../own/supplies.ts"
-import { unlessAborted } from "../own/aborts.ts"
+import { toStore } from "../own/files/paths.ts"
+import { bringLate, isPending } from "../own/late/elsewhere.ts"
 import { FilesState } from "./files/state.ts"
 import { entryOf, resolvedOf, statOf, syncResults } from "./files/views.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
@@ -37,6 +35,7 @@ export type FilesApi = Pick<
   | "writeFileDurable"
 >
 const decoder = new TextDecoder()
+const NEVER = new AbortController().signal
 
 export function filesOf(page: Page): FilesApi {
   const { ending, started, options } = page
@@ -62,11 +61,19 @@ export function filesOf(page: Page): FilesApi {
     checkLimit(asked)
     const { signal, maxBytes } = asked
     signal?.throwIfAborted()
-    const all = await running()
-    signal?.throwIfAborted()
-    const found = await all.store.contents.read(path, maxBytes)
-    signal?.throwIfAborted()
-    return found && "source" in found ? fromElsewhere(all, page.supplies, found, signal) : found
+    for (;;) {
+      const all = await running()
+      signal?.throwIfAborted()
+      const found = await all.store.contents.read(path, maxBytes)
+      signal?.throwIfAborted()
+      if (!found || !("source" in found)) return found
+      const { image, files, bring } = all
+      const index = image.find(found.source)
+      // Nobody puts those into the store before somebody writes to the file.
+      if (index !== NONE) return new Uint8Array(image.bytesOf(index))
+      const { supplies } = page
+      await bringLate({ bring, files, supplies }, found, toStore(path), signal ?? NEVER)
+    }
   }
   const write = async (path: string, order: WriteOrder): Promise<void> => {
     const { contents, saving } = (await running()).store
@@ -128,18 +135,4 @@ export function filesOf(page: Page): FilesApi {
     },
     vfs,
   }
-}
-const NEVER = new AbortController().signal
-/** The files of the system image are not in the store until somebody writes to them, and those of a package until somebody opens them. */
-async function fromElsewhere(
-  { files, image }: Started,
-  supplies: Supplies,
-  { source }: Elsewhere,
-  signal: AbortSignal = NEVER,
-): Promise<Uint8Array<ArrayBuffer>> {
-  const index = image.find(source)
-  if (index !== NONE) return new Uint8Array(image.bytesOf(index))
-  const bring = supplies.bringOf(source)
-  if (!bring) throw contentPending(files.isDurable)
-  return new Uint8Array(await unlessAborted(bring(source, signal), signal))
 }

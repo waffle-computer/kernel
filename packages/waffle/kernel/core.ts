@@ -174,7 +174,14 @@ export {
   Time,
   newStat,
 } from "./core-ts/files/src/store.ts"
-export { type Around, type Beside, type CoreModules, RustCore } from "./core/core.ts"
+export {
+  type Around,
+  type Beside,
+  type CoreModules,
+  type Imports,
+  offeredBy,
+  RustCore,
+} from "./core/core.ts"
 export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
 export { PageCore } from "./core/page.ts"
 export { type FileFacts, FilesInRust } from "./core/files-in-rust.ts"
@@ -184,6 +191,8 @@ export { LONGEST_PATH } from "./core/area.ts"
 export { PipesInRust } from "./core/pipes-in-rust.ts"
 export type { PipePair } from "./core/host-calls.ts"
 export { LocksInRust, type RangeRequest } from "./core/locks-in-rust.ts"
+export { Answer } from "./core/shared-numbers.ts"
+export { laneRoomOf } from "./core/tables.ts"
 export { waitsOf } from "./core/waits.ts"
 export { Waiter } from "./core-ts/late/askings.ts"
 export { Proc } from "./core-ts/late/proc.ts"

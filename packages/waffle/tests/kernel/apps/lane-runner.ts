@@ -8,7 +8,7 @@ import type { RunnerInit } from "../../../kernel/lane/messages.ts"
 import { ALWAYS } from "../../../kernel/lane/shapes.ts"
 import { Ask } from "../../../kernel/worker/first-memory.ts"
 import { takePageClock } from "../../../kernel/worker/page-clock.ts"
-import { wantedBy } from "../../../kernel/worker/wanted.ts"
+import { wantedBy } from "../../../kernel/abi/wanted.ts"
 
 interface Exports {
   readonly memory: WebAssembly.Memory

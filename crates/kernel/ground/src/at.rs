@@ -28,4 +28,5 @@ told! {
     inode_count dentry_count handle_count page_count
     processes pipes blocks mask_words rings block_bytes
     page_table page_area
+    group_rows group_row_count
 }

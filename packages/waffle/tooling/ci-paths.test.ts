@@ -1850,6 +1850,28 @@ test("the kernel's tests have the programs that they start, with both cores", ()
   ])
 })
 
+test("both halves of the job for the kernel's core build it, and each of its checks runs in one of them", () => {
+  const { strategy } = kernelCoreJob
+  expect(record(record(strategy).matrix).include).toEqual([
+    { half: "calls", name: "calls" },
+    { half: "programs", name: "programs" },
+  ])
+  const stepsOf = (half: string) =>
+    kernelCoreSteps.filter((step) => step.if === `matrix.half == '${half}'`)
+  const commandsOf = (steps: typeof kernelCoreSteps): string =>
+    steps.map((step) => stringField(step.run)).join("\n")
+  const inBoth = commandsOf(kernelCoreSteps.filter((step) => step.if === undefined))
+  expect(inBoth).toContain("scripts/build-kernel.ts")
+  // What asks which lines had a test comes after all that have come to some, on the same machine.
+  const calls = commandsOf(stepsOf("calls"))
+  expect(calls.indexOf("core/listed.ts")).toBeGreaterThan(
+    calls.indexOf("run.ts contract,core-scripts,compare bun"),
+  )
+  const programs = commandsOf(stepsOf("programs"))
+  for (const check of ["cargo fmt", "cargo clippy", "LAB_CORE=rust ", "LAB_CORE=rust-checked "])
+    expect(programs, check).toContain(check)
+})
+
 /** One pattern at a time, because Bun finds nothing for braces that have a slash in them. */
 function testsOfKernel(files: string): string[] {
   const pattern = `packages/waffle/tests/kernel/${files}.ts`

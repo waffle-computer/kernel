@@ -1,6 +1,6 @@
 /** Whether the runtime still has its volume, and when its files can be used. */
 import type { OwnerLoss } from "../../../../vfs/runtime-error.ts"
-import { unlessAborted } from "../../own/aborts.ts"
+import { unlessAborted } from "../../../late/aborts.ts"
 import { tell } from "../../own/callbacks.ts"
 import type { RuntimeFilesystem } from "../../types/files.ts"
 import type { Page } from "../page.ts"

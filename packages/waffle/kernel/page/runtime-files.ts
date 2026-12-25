@@ -1,5 +1,5 @@
 /** The runtime's own files, as the page's server gives them. */
-import { unlessAborted } from "./own/aborts.ts"
+import { unlessAborted } from "../late/aborts.ts"
 import { StartClock, type StartLimit, TookTooLong } from "./start-limit.ts"
 import {
   RuntimeFileError,

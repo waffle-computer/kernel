@@ -24,7 +24,7 @@ import {
 } from "./first-memory.ts"
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
 import { host } from "./host-calls.ts"
-import { wantedBy } from "./wanted.ts"
+import { wantedBy } from "../abi/wanted.ts"
 
 const COMPANION = ContinuationAbi.companion
 export const Mode = ContinuationAbi.modes

@@ -3,6 +3,7 @@
 import { admission } from "../worker/admission/office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
+import { tellFailures } from "../worker/failures.ts"
 import { takeForkFile } from "../worker/fork-files.ts"
 import { join, Refusal, type WorkerSetup } from "../worker/join.ts"
 import { SystemImage } from "../late/system-image.ts"
@@ -48,8 +49,4 @@ onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if (host) take(data)
   else early.push(data)
 }
-// The page hears of errors but not of these, and would wait for ever if this Worker failed while it started.
-addEventListener("unhandledrejection", (event) => {
-  event.preventDefault()
-  reportError((event as PromiseRejectionEvent).reason)
-})
+tellFailures()

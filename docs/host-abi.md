@@ -1084,10 +1084,11 @@ flag finds the link, unless a trailing slash follows it, and fails as it does on
 the open file. A stat without the follow flag reports the link itself, devfs's or procfs's
 (below), or `ENOENT` (44) where the filesystem has no entry at the name; a trailing slash makes it
 follow. `runtime_fs.path_access` of a descriptor name checks what a path to the descriptor's inode
-needs, as Linux's `access("/proc/self/fd/N")` does, not the descriptor's access mode. A pipe, socket
-or terminal end has no inode: it is the caller's own, mode `0600`, so only `X_OK` fails, with
-`EACCES` (2). `/dev/null` is the null device for `path_access` and `path_filestat_get` only where
-the filesystem has no entry there. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
+needs, as Linux's `access("/proc/self/fd/N")` does, not the descriptor's access mode. For a pipe, a
+socket or a terminal it asks the mode and the owner that `fd_filestat_ext` shows: a pipe has mode
+`0600` and belongs to whoever made it, so `X_OK` fails with `EACCES` (2), and a socket has `0777`.
+`/dev/null` is the null device for `path_access` and `path_filestat_get` only where the filesystem
+has no entry there. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
 `fd_filestat_get` reports for an opened `/dev/null`, with or without the follow flag: a character
 device (filetype 2) numbered 1:3 with mode `0666`, size 0 and one fixed inode on the device
 number of the runtime's own files, described with [file identity](#file-identity). When the
