@@ -35,8 +35,10 @@ import { HandleLost, VolumeFile, type SiteStorage } from "../../../store/disk/di
 import { fileState, letGo, lostSince, takeBack } from "../../../store/disk/disk-hold.ts"
 import { runDisk, type DiskSleep, type OpenFile } from "../../../store/disk/disk-loop.ts"
 import { rescueLater, rescueVolume } from "../../../store/disk/rescue.ts"
+import { Index } from "../../../store/disk/index.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
+import { Tree } from "../../../store/disk/tree.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import type { Elsewhere } from "./picture.ts"
 
@@ -604,8 +606,19 @@ export function mount(options: MountOptions): Volume {
 }
 
 /** The first words of a piece of the log, as `segment-log.ts` writes them. */
-const CHUNK = { SUM: 0, MAGIC: 1, VOLUME: 2, GROUP: 3, BYTES: 5, HEAD: 9 } as const
+const CHUNK = {
+  SUM: 0,
+  MAGIC: 1,
+  VOLUME: 2,
+  GROUP: 3,
+  PIECE: 4,
+  BYTES: 5,
+  FLAGS: 6,
+  HEAD: 9,
+} as const
 const CHUNK_MAGIC = 0x4b4e_4843
+/** The commit ends with this piece. */
+const IS_LAST = 1
 
 let room = new Int32Array(0)
 /** The whole file, always in the same memory. A search looks at some thousand of them in a row. */
@@ -644,6 +657,35 @@ function pieces(file: OpenFile, root: Int32Array): Piece[] {
 export function logPieces(file: OpenFile): readonly Piece[] {
   const [root] = readRoots(file)
   return root ? pieces(file, root) : []
+}
+
+/** The records of a commit, or undefined when it is not there as one whole piece. */
+function recordsOf(file: OpenFile, root: Int32Array, group: number): Int32Array | undefined {
+  const [piece, other] = pieces(file, root).filter((one) => one.group === group)
+  if (!piece || other) return undefined
+  const words = wordsOf(file).subarray((piece.first * PAGE) / 4)
+  if (words[CHUNK.PIECE] !== 0 || (words[CHUNK.FLAGS]! & IS_LAST) === 0) return undefined
+  return words.slice(CHUNK.HEAD, CHUNK.HEAD + words[CHUNK.BYTES]! / 4)
+}
+/**
+ * The files, by their numbers, that lack a page which this commit has written for them. None when a root record leads to a
+ * tree with the commit in it, because no mount has to look at its pages then. A commit in several pieces is not looked at
+ * either, so nothing is claimed or excused for it.
+ */
+export function filesHurtIn(file: OpenFile, group: number): ReadonlySet<number> {
+  const hurt = new Set<number>()
+  const roots = readRoots(file)
+  if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return hurt
+  const records = recordsOf(file, roots[0]!, group)
+  if (!records) return hurt
+  const index = new Index(Tree.inMemory())
+  index.apply(records, { placed: () => {}, freed: () => {} })
+  const words = wordsOf(file)
+  index.eachBlock((number, _page, block, sum) => {
+    const [from, to] = [(block * PAGE) / 4, ((block + 1) * PAGE) / 4]
+    if (to > words.length || checksum(words, from, to, block) !== sum) hurt.add(number)
+  })
+  return hurt
 }
 
 /** Something is in it beside root records. */
