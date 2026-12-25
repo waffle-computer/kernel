@@ -12,6 +12,7 @@ interface Offered {
   js_ready(fd: number): number
   js_spawn(path: number, out: number): number
   js_kill(pid: number, signal: number): number
+  js_timer(ms: number): number
   js_wait(pid: number): number
   js_now(): number
 }
@@ -21,6 +22,8 @@ const O_RDONLY = 0x04000000
 export default function scripts(guest: GuestMemory, lane: LaneCalls): Adapter {
   let c: Offered
   let script: unknown
+  // The realm is closed before the script runs.
+  const closeWorker = close.bind(globalThis)
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
   const put = (bytes: Uint8Array): number => {
@@ -36,6 +39,8 @@ export default function scripts(guest: GuestMemory, lane: LaneCalls): Adapter {
   }
   const text = (from: number, length: number): string => decoder.decode(copyOf(from, length))
   const os = {
+    /** As the browser can do it for want of memory. */
+    closeWorker,
     read(path: string): string {
       const fd = c.js_open(put(encoder.encode(path)), O_RDONLY)
       if (fd < 0) throw new Error(`cannot open ${path}`)
@@ -62,6 +67,8 @@ export default function scripts(guest: GuestMemory, lane: LaneCalls): Adapter {
       return { pid, fd: copyOf(out, 4).getInt32(0, true) }
     },
     isReady: (fd: number): boolean => c.js_ready(fd) > 0,
+    /** A descriptor that is ready after so long. */
+    timer: (ms: number): number => c.js_timer(ms),
     heard: (): number => Atomics.load(lane.news, 0),
     /** Until there is news after `heard`, while timers and other promises go on. */
     news: async (heard: number): Promise<unknown> =>

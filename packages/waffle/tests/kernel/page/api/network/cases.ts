@@ -4,10 +4,13 @@ import type {
   RuntimeNetwork,
 } from "../../../../../kernel/page/types/network.ts"
 import { DASH, ENV, type PageCase, type Place, textOf } from "../case.ts"
+import type { NetConnect } from "../../../../../browser/net/outbound.ts"
+import { Names } from "./names.ts"
 import { type Client, Service } from "./service.ts"
 
 const DIALS = "/usr/bin/dials"
 const ADDRESSES = "/usr/bin/addresses"
+const CREW = "/usr/bin/crew"
 const HOSTS = "/etc/hosts"
 const LOCALHOST = ["::1", "127.0.0.1"]
 /** Those that a program can reach here come first. */
@@ -16,11 +19,12 @@ const IN_ORDER = [
   "127.0.0.1",
   "0.0.0.0",
   "::",
-  "::ffff:127.0.0.2",
+  "::ffff:0.0.0.0",
   "fe80::5",
   "2001:db8::1",
   "192.0.2.5",
 ]
+const FAR = "203.0.113.7"
 const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
 const EXITED = { kind: "exited", code: 0, status: 0 }
@@ -41,6 +45,11 @@ async function listen({ runtime }: Place): Promise<RuntimeLocalListener> {
     release()
   }
 }
+/** The runtime answers at the port for as long as somebody has the other end, so whoever had it closes that too. */
+async function end(listener: RuntimeLocalListener, port = listener.port): Promise<void> {
+  await listener.close()
+  port.close()
+}
 /** What the program prints while `serve` answers it. */
 async function served(
   place: Place,
@@ -57,7 +66,7 @@ async function served(
     await Promise.all(work)
     return [textOf(stdout.bytes), exit]
   } finally {
-    await listener.close()
+    await end(listener, port)
   }
 }
 async function echo(client: Client): Promise<void> {
@@ -73,6 +82,16 @@ async function download(client: Client): Promise<void> {
   await client.close()
 }
 
+/** Another computer that sends everything back, and the names that lead to it. */
+function farAway(asked: unknown[]) {
+  const connect: NetConnect = async (target) => {
+    asked.push(target)
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>()
+    return { readable, writable, remote: { address: FAR, family: "IPv4", port: target.port } }
+  }
+  return { connect, resolve: new Names({ "far.test": { A: [FAR] } }).way.resolve! }
+}
+
 /** The next time that a server comes or goes. */
 const change = (network: RuntimeNetwork): Promise<void> =>
   new Promise((resolve) => {
@@ -86,17 +105,20 @@ function answerTo(network: RuntimeNetwork, port: number, question: string): Prom
   const { route } = network.getListenerSnapshot().find((one) => one.route.port === port)!
   return new Promise((resolve) => {
     let answer = ""
-    const line = network.resolveListener(route)!.connect({
-      data(bytes) {
-        answer += textOf(bytes)
-        if (answer !== question) return
-        line!.close()
-        resolve(answer)
+    const line = network.resolveListener(route)!.connect(
+      {
+        data(bytes) {
+          answer += textOf(bytes)
+          if (answer !== question) return
+          line!.close()
+          resolve(answer)
+        },
+        end: () => resolve(`${answer}, and the end`),
+        error: resolve,
       },
-      end: () => resolve(`${answer}, and the end`),
-      error: resolve,
-    })
-    line!.write(encoder.encode(question))
+      {},
+    )
+    void line!.write(encoder.encode(question))
   })
 }
 
@@ -107,7 +129,7 @@ export const networkCases: readonly PageCase[] = [
     async got(place) {
       let answer: unknown
       // The first call starts what stays until the end.
-      await (await listen(place)).close()
+      await end(await listen(place))
       const left = await place.left(async () => {
         const args = ["many", PATH, `${CONNECTIONS}`, `${BYTES}`]
         answer = await served(place, echo, args)
@@ -148,7 +170,9 @@ export const networkCases: readonly PageCase[] = [
         const { stdout, exit } = await place.runtime.run(DIALS, ["ask", PATH, "x"], { env: ENV })
         return [textOf(stdout.bytes), exit]
       }
-      return [await ask(), await ask()]
+      const answers = [await ask(), await ask()]
+      await end(listener)
+      return answers
     },
   },
   {
@@ -190,6 +214,37 @@ export const networkCases: readonly PageCase[] = [
       } finally {
         await filesystem.writeFile(HOSTS, own ?? "")
       }
+    },
+  },
+  {
+    name: "each thread of a command reaches another computer, and so does a program that a thread starts",
+    right: [
+      "main asks: found",
+      "main: x",
+      "thread asks: found",
+      "thread: x",
+      "child of a thread: x",
+      "main again: x",
+      "",
+    ].join("\n"),
+    async got({ runtime }) {
+      const { stdout } = await runtime.run(CREW, [], { env: ENV, networkEgress: farAway([]) })
+      return textOf(stdout.bytes)
+    },
+  },
+  {
+    name: "a command's child reaches another computer by its name, and the next command doesn't",
+    right: {
+      out: `far.test: 1, the last is ${FAR}\nnames: right\nover\n`,
+      asked: [{ host: FAR, port: 443, names: ["far.test"] }],
+      next: "far.test: Try again\nnames: right\n",
+    },
+    async got(place) {
+      const asked: unknown[] = []
+      const script = "names reach far.test 443; echo over"
+      const { out } = await place.sh(script, { networkEgress: farAway(asked) })
+      const { out: next } = await place.sh("names reach far.test 443")
+      return { out, asked, next }
     },
   },
 ]

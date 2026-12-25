@@ -27,6 +27,8 @@ export class ServerList {
   private told = NOBODY
   private readonly callbacks = new Listeners<[]>()
   private listening = 0
+  /** One for each listener, because its closed connections count together, whoever has asked for the way. */
+  private readonly ways = new WeakMap<RuntimeNetworkListenerHandle, RuntimeNetworkListenerRoute>()
   private stopWatch = (): void => {}
   private isOver = false
 
@@ -92,11 +94,15 @@ export class ServerList {
       ({ route }) => route.generation === generation && route.port === port,
     )
     if (!found) return undefined
+    const known = this.ways.get(found.route)
+    if (known) return known
     const route = routeTo(this.outside, { port, number: generation, family: found.family })
-    return Object.freeze({
+    const way = Object.freeze({
       request: (...given) => !this.isOver && route.request(...given),
-      connect: (sink) => (this.isOver ? null : route.connect(sink)),
+      connect: (...given) => (this.isOver ? null : route.connect(...given)),
     } satisfies RuntimeNetworkListenerRoute)
+    this.ways.set(found.route, way)
+    return way
   }
 
   /** There are no servers from now on, whatever programs still do. Those who listen hear of that. */

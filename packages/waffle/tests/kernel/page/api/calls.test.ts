@@ -6,15 +6,14 @@ import { makeRuntime } from "./fake-worker.ts"
 
 const { NotBuiltYet } = entry
 const { runtime } = makeRuntime({})
-const { mounts } = runtime
+const { filesystem, mounts } = runtime
 afterAll(() => runtime.dispose())
 
 const later: Record<string, () => unknown> = {
   audio: () => runtime.audio(),
   display: () => runtime.display(),
   media: () => runtime.media(),
-  "mounts.list": () => mounts.list(),
-  shareTerminal: () => entry.shareTerminal({} as never),
+  "mounts.bind": async () => mounts.bind(await filesystem.root("/"), "/x", { readOnly: true }),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {
   const error = await Promise.resolve()
@@ -31,9 +30,4 @@ test("an option that would do nothing is refused at once", async () => {
     { memoryGroups: {} },
   ]
   for (const options of refused) expect(() => entry.createRuntime(options)).toThrow(NotBuiltYet)
-})
-test("there is no runtime without a page yet", async () => {
-  const host = entry.createRuntime()
-  await expect(host.run("/bin/x")).rejects.toThrow(NotBuiltYet)
-  await host.dispose()
 })

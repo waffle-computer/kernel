@@ -3,10 +3,12 @@ import type { RuntimeOptions } from "../../../runtime.ts"
 import type { FileWatches, Kernel } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
+import type { MakeWorker } from "../first-workers.ts"
 import type { Lanes } from "../lanes.ts"
 import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
 import type { LastCalls } from "../own/last-calls.ts"
+import type { Mounts } from "../own/mounts/mounts.ts"
 import type { Notices } from "../own/notices.ts"
 import type { PageProcess } from "../own/process.ts"
 import type { PageStore } from "../own/store.ts"
@@ -24,8 +26,25 @@ export interface Machine {
   readonly files: PageFiles
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
-  /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */
-  readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
+  /**
+   * Puts the contents into a file that waits for them: `bytes`, or what the page finds. 0, also when it had them already, or
+   * -errno.
+   */
+  readonly bring: (
+    ino: number,
+    source: Int32Array,
+    signal: AbortSignal,
+    given?: { readonly bytes: Uint8Array },
+  ) => Promise<number>
+  /** Compiles the program at `path` before anybody starts it. Never rejects. */
+  readonly compileAhead: (path: string) => Promise<void>
+  /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
+  readonly placeCopies: (program: number, addresses: readonly string[]) => void
+  /** Why a program can't run here, or not with these addresses. It is here because only a page that runs programs loads the code for that. */
+  readonly packedProblem: (
+    program: Uint8Array,
+    addresses: readonly string[] | undefined,
+  ) => string | undefined
   /** Starts what programs with an adapter need, unless it is there. */
   readonly openLanes: () => Promise<Pick<Lanes, "adapt">>
   /** Answers whether all files were saved. */
@@ -42,6 +61,8 @@ export interface Life extends Stages {
   readonly ending: AbortSignal
   /** Aborted when nobody waits for the start any more. It then ends what it has begun, and rejects with the reason. */
   readonly signal: AbortSignal
+  /** Gives those that have begun already. Without it, each one begins when it is wanted. */
+  readonly makeWorker?: MakeWorker
 }
 /** `onError` hears of what no call can answer with. `supplies` knows the contents of files that come later. */
 export type StartMachine = (
@@ -53,9 +74,12 @@ export type StartMachine = (
 export interface Started extends Machine {
   readonly process: PageProcess
   readonly store: PageStore
+  readonly mounts: Mounts
   readonly notices: Notices
   /** Not before somebody watches a file: from then on, each change costs a little. */
   readonly openWatches: () => PageWatches
+  /** Settled when whoever watches files has heard of all that has happened to them before this call. */
+  readonly tellWatchers: () => Promise<void>
 }
 export interface Page {
   readonly options: RuntimeOptions

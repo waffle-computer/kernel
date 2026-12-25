@@ -3,6 +3,7 @@ import {
   readPreparedReceipt,
   type PreparedReceipt,
 } from "../../../../core/wasi/prepared-receipt.ts"
+import { ExecutableFormatError } from "../../../../proc/start-errno.ts"
 import type { PackageProgram } from "../../types/programs.ts"
 import { hexOf } from "../../../late/source.ts"
 import { unlessAborted } from "../../own/aborts.ts"
@@ -51,16 +52,23 @@ function scriptOf(path: string, { interpreter, source }: Script): Load {
 }
 
 /** The kernel would refuse it too, but by then the bytes would be in the file for good. */
-export class NotRunnable extends Error {
+export class NotRunnable extends ExecutableFormatError {
   constructor(path: string, what: string, options?: ErrorOptions) {
     super(`Program ${path} ${what}`, options)
   }
 }
-export function check(path: string, bytes: Uint8Array, is: Contents, receipt: unknown): void {
-  if (receipt !== undefined) compare(path, is, receipt)
-  if (isScript(bytes)) return
+/** Answers the receipt when there is one, and the bytes are what it says. */
+export function check(
+  path: string,
+  bytes: Uint8Array,
+  is: Contents,
+  given: unknown,
+): PreparedReceipt | undefined {
+  const receipt = given === undefined ? undefined : compare(path, is, given)
+  if (isScript(bytes)) return receipt
   if (!startsWith(bytes, WASM)) throw new NotRunnable(path, "is neither WebAssembly nor a script")
   if (!isWhole(bytes)) throw new NotRunnable(path, "is cut off")
+  return receipt
 }
 export const isScript = (bytes: Uint8Array): boolean => startsWith(bytes, SCRIPT)
 const startsWith = (bytes: Uint8Array, magic: readonly number[]): boolean =>
@@ -82,10 +90,12 @@ function endOfSection(bytes: Uint8Array, from: number): number {
   }
   return Infinity
 }
-function compare(path: string, { source, size }: Contents, receipt: unknown): void {
-  const { output } = readReceipt(path, receipt)
+function compare(path: string, { source, size }: Contents, given: unknown): PreparedReceipt {
+  const receipt = readReceipt(path, given)
+  const { output } = receipt
   if (output.bytes !== size || output.sha256 !== hexOf(source))
     throw new NotRunnable(path, "is not what its receipt says")
+  return receipt
 }
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : "")
 function readReceipt(path: string, receipt: unknown): PreparedReceipt {

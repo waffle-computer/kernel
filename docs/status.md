@@ -25,26 +25,28 @@ runtime no longer has.
 The process and file code of release 0.0.212 has been removed, and `createRuntime()` starts the
 kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. The other
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
-`mounts.mount is not built yet`.
+`mounts.bind is not built yet`.
 
-| Works now                                                                                                                                    | Not built yet                                                                               |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                                                                                   | A runtime in Node or Bun, see below                                                         |
-| Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                               |
-| `run()` and commands with input, output and error streams                                                                                    |                                                                                             |
-| `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                             |
-| `boot()` with its console, further terminals, `result` and `forceStop()`                                                                     | The option `graphics` of `boot()`                                                           |
-| Whole files by path: every `filesystem` call except those on the right                                                                       | Every `mounts` call                                                                         |
-| `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
-| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
-| Files in memory or OPFS, `workspaces.eraseCorrupt()`, and `joinWorkspace()` for tabs that share a workspace                                  | Terminals of another tab: `shareTerminal()` and `lease.serve()`                             |
-| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `generation` of a local listener                               |
-| `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                             |
-| `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           | Ways out of a command to other computers                                                    |
-|                                                                                                                                              | Windows, graphics and sound                                                                 |
-| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Launchers of program packages, `argv0`, and the option `memoryGroups`                       |
-| Programs that bring JavaScript of their own: [`registerAdapter()`](guides/program-adapters.md)                                               |                                                                                             |
-| `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told    |
+| Works now                                                                                                                                    | Not built yet                                                                            |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()`                                                     | Folders of the computer as mounts in Node and Bun                                        |
+| Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                            |
+| `run()` and commands with input, output and error streams                                                                                    |                                                                                          |
+| `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                          |
+| `boot()` with its console, further terminals, `result` and `forceStop()`                                                                     | The option `graphics` of `boot()`                                                        |
+| Whole files by path: every `filesystem` call except those on the right                                                                       | `mounts.bind()`, `noexec`, `maxBytes` of the root, and `detach` of a mount in use        |
+| `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks, replaced files and files that wait for their contents          | `replaceContent` and `watch` of a rooted folder                                          |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory and memory groups in a program: these imports answer `ENOSYS`              |
+| Programs of a core and libraries, with [`linkedSource()`](guides/link-libraries.md)                                                          |                                                                                          |
+| Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for several tabs          |                                                                                          |
+| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `generation` of a local listener                            |
+| `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                          |
+| `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           |                                                                                          |
+| Option `networkEgress` of a command: its programs reach other computers over TCP and find their names                                        | Datagrams to other computers                                                             |
+|                                                                                                                                              | Windows, graphics and sound                                                              |
+| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Launchers of program packages, `argv0`, and the option `memoryGroups`                    |
+| Programs that bring JavaScript of their own, on a page: [`registerAdapter()`](guides/program-adapters.md)                                    |                                                                                          |
+| `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
 
@@ -53,9 +55,8 @@ These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/previe
 
 `./testing/filesystem` works in Bun and Node.
 
-In Bun, `createRuntime()` returns a runtime, but its calls reject with
-`a runtime without a page is not built yet`. In Node, importing `@waffle-os/runtime` already fails
-with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript source is exported.
+In Node and Bun, `createRuntime()` needs no option, and starts without any program.
+[Run Waffle on Node or Bun](guides/node-host.md) says what differs from a page. Folders of the computer can't be mounted yet.
 
 ### Booted systems
 
@@ -68,20 +69,20 @@ Two things differ from the release:
 
 ### Files the app has to serve
 
-`createRuntime()` loads these from the root of the site. The option `workers` names another place for a
+On a page, `createRuntime()` loads these from the root of the site. The option `workers` names another place for a
 Worker: `program`, `disk`, `lanes` or `runner`. No package entry has the Workers yet, and the
 Vite plugin doesn't build them. In a clone of this repository, bundle each source for the browser.
 
-| File                                                  | Made from                                                                                                                                                |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/worker.js`                                          | `packages/waffle/kernel/worker/worker.ts`                                                                                                                |
-| `/disk-worker.js`                                     | `packages/waffle/kernel/page/disk-worker.ts`                                                                                                             |
-| `/admission-worker.js`                                | `packages/waffle/kernel/worker/admission-worker.ts`, which checks large programs                                                                         |
-| `/lane-worker.js`                                     | `packages/waffle/kernel/lane/worker.ts`, only for programs that run JavaScript in their Worker                                                           |
-| `/runner.js`                                          | `packages/waffle/kernel/lane/runner.ts`, one for each such program                                                                                       |
-| `/wafflify.wasm`                                      | `packages/waffle/interrupt/wafflify.wasm`, which programs need for `fork`                                                                                |
-| `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }`                                                   |
-| `/programs/<name>.fork.wasm` and `.fork-rest.wasm`    | The copies of functions that the program needs for `fork`, if its [build made them](contributor/program-builds.md#make-the-copies-for-fork-in-the-build) |
+| File                                                  | Made from                                                                                                                                                                                          |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/worker.js`                                          | `packages/waffle/kernel/worker/worker.ts`                                                                                                                                                          |
+| `/disk-worker.js`                                     | `packages/waffle/kernel/page/disk-worker.ts`                                                                                                                                                       |
+| `/admission-worker.js`                                | `packages/waffle/kernel/worker/admission/worker.ts`, which checks large programs                                                                                                                   |
+| `/lane-worker.js`                                     | `packages/waffle/kernel/lane/worker.ts`, only for programs that run JavaScript in their Worker                                                                                                     |
+| `/runner.js`                                          | `packages/waffle/kernel/lane/runner.ts`, one for each such program                                                                                                                                 |
+| `/wafflify.wasm`                                      | `packages/waffle/interrupt/wafflify.wasm`, which programs need for `fork`                                                                                                                          |
+| `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }`                                                                                             |
+| `/programs/<name>.fork.wasm` and `.fork-rest.wasm`    | The copies of functions that the program needs for `fork`, if its [build made them](contributor/program-builds.md#make-the-copies-for-fork-in-the-build). The program's row names them in `copies` |
 
 Your server has to send [a header of its own](guides/program-adapters.md#send-this-header-with-the-runner) with
 `/runner.js`. Without it, a program's own JavaScript can make requests as the page's user.

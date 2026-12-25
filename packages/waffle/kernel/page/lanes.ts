@@ -4,19 +4,14 @@
  */
 import type { NumberedAdapter, PageAdapter } from "../lane/adapters.ts"
 import type { RefusedStart, RunnerInit, RunnerNews, ToLaneWorker } from "../lane/messages.ts"
-import { Runners } from "../lane/runners.ts"
 import type { Adapted, AdaptedFile } from "../late/adapted.ts"
-import { type BellOf, type Kernel, LANES } from "../core.ts"
+import { type Kernel, LANES } from "../core.ts"
 import type { WorkerSetup } from "../worker/join.ts"
-import type { CountedMemory } from "./counted-memory.ts"
+import { Runners, type RunnersOptions } from "./runners.ts"
 
-export interface LanesOptions {
+export interface LanesOptions extends RunnersOptions {
   readonly kernel: Kernel
-  readonly bell: BellOf
   readonly adapted: Adapted
-  /** Makes the Worker for one program. */
-  readonly make: () => Worker
-  readonly counted: CountedMemory | undefined
   /** How many Workers wait for a program. */
   readonly spare?: number | undefined
   /** Tries before an end of a lane goes to sleep. */
@@ -32,7 +27,7 @@ export class Lanes {
   private worker: Worker | undefined
 
   constructor(private readonly options: LanesOptions) {
-    this.runners = new Runners(options.bell, options.make, options.counted)
+    this.runners = new Runners(options)
   }
 
   /** Programs start from this file with the adapter from now on, as long as it has the contents that it has. Answers how to take that back, or nothing when there is no room. */
@@ -64,9 +59,9 @@ export class Lanes {
     else this.tellRefused(data.refused)
   }
   private start(from: Worker, { wanted, init }: { wanted: number; init: RunnerInit }): void {
-    // The browser gives no Worker for a program.
+    // There is no Worker for a program, or none any more.
     this.runners.start(wanted, init, (lost) => {
-      if (from === this.worker) this.send({ lost })
+      if (from === this.worker) this.send(lost)
     })
   }
   private send(message: ToLaneWorker): void {

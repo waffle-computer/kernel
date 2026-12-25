@@ -1,5 +1,7 @@
 /** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { makeLane } from "../../../kernel/lane/layout.ts"
+import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { HOME, Kernel, LANES, newStat, P, ProcState, ROOT_INO } from "../core.ts"
@@ -8,6 +10,8 @@ import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played
 const SECOND = 1
 /** So long nothing happens by itself. */
 const QUIET_MS = 20
+/** So long the page waits for the first word of a Worker. */
+const SILENT_MS = 100
 const READY = { data: { ready: true } }
 
 let restore = (): void => {}
@@ -50,7 +54,7 @@ async function boot({
     warm: 2,
     workers: 2,
     locks,
-    sources: { program, lanes: program },
+    sources: { program, lanes: program, runner: program },
     onError: (error) => failures.push(String(error)),
     ...options,
   })
@@ -109,6 +113,47 @@ test("the Worker that answers lanes is started again when the browser ends it", 
     failures: [lost(LANES)],
     numbers: [HOME, SECOND, LANES],
   })
+})
+test("a program's Worker with other locks than the page asks for a reload once, and then the page makes none", async () => {
+  const reloads: string[] = []
+  await boot({
+    withLanes: true,
+    onNeedsReload: ({ message }) => reloads.push(message),
+  })
+  const others = workers.length
+  const want = (wanted: number): void => {
+    const init = {
+      lane: makeLane(system.bell!.words.buffer as SharedArrayBuffer),
+      port: new MessageChannel().port2,
+    }
+    workers[2]!.onmessage!({ data: { wanted, init } })
+  }
+  for (const wanted of [0, 1]) want(wanted)
+  for (const runner of workers.slice(others)) runner.onmessage!({ data: { otherLocks: true } })
+  await until(() => reloads.length > 0)
+  want(2)
+  await Bun.sleep(QUIET_MS)
+  expect(reloads).toEqual([new NeedsReload().message])
+  expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
+  expect(failures).toEqual([])
+})
+test("a program's Worker that ends before it says a word is given up, and the next one may take longer", async () => {
+  await boot({ withLanes: true, startLimit: { limitMs: SILENT_MS } })
+  const [lanes, others] = [workers[2]!, workers.length]
+  const answers = spyOn(lanes, "postMessage")
+  const lane = makeLane(system.bell!.words.buffer as SharedArrayBuffer)
+  const tookMs: number[] = []
+  for (const wanted of [0, 1]) {
+    const from = performance.now()
+    lanes.onmessage!({ data: { wanted, init: { lane, port: new MessageChannel().port2 } } })
+    workers[others + wanted]!.vanish()
+    await until(() => answers.mock.calls.length > wanted)
+    tookMs.push(performance.now() - from)
+  }
+  expect(answers.mock.calls).toEqual([0, 1].map((lost) => [{ lost, hasLived: false }]))
+  expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
+  // A timer may be a little early.
+  expect(tookMs.map((ms, i) => ms >= SILENT_MS * 2 ** i * 0.8)).toEqual([true, true])
 })
 test("a Worker that the page ends is not reported, nor are those of a system that ends", async () => {
   await boot()

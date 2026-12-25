@@ -16,11 +16,12 @@ export const CATALOG_OPTIONS = ["memoryGroups"] as const
 /** By a runtime's `programs`, because a runtime can be wrapped in another object. */
 const installers = new WeakMap<object, Installer>()
 
-export function catalogOf(page: Page): CatalogApi {
+/** `isInPage`: not in Node or Bun. */
+export function catalogOf(page: Page, isInPage: boolean): CatalogApi {
   const { programs = {} } = page.options
   refuse(programs, ["launcher"])
   const installer = new Installer(page)
-  const adapters = new Adapters(page.ending)
+  const adapters = new Adapters(page.ending, isInPage)
   const collection = new Collection(page, installer, programs)
   page.installed = collection.installed
   installers.set(collection.view, installer)
