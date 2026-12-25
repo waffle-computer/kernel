@@ -526,6 +526,8 @@ export abstract class Host implements Lifecycle {
       this.budget.fit(image, pages)
       return image
     } catch (error) {
+      // Kept, it would count, and be given up in each round as if that had helped.
+      image.spoiled = true
       this.slots.give(image)
       throw error
     }

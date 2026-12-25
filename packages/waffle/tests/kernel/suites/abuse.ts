@@ -32,8 +32,8 @@ const RUNS = 30
 /** Room for one program of so many pages, but not for two, and some for small ones. */
 const LITTLE = { pages: 4096, spare: 512, small: 256 }
 const HALF = 2000
-/** They take much longer than the limit when each of them has to wait until one that asks has been refused. */
-const MANY_RUNS = 200
+/** So many short rests end at some time before a program is refused once more. In a Worker that stops while it waits one or two would. */
+const RESTS = 5
 /**
  * Whoever grows by this holds half as much again. There is room for that and for one saved copy of this size beside some shells,
  * but not for two copies.
@@ -43,7 +43,7 @@ const THIRD = 1250
 const MOST = LITTLE.pages - LITTLE.spare
 const KILLED = 137
 interface Insisting {
-  /** What asks for more than there is room for, until somebody ends it, and what it says on the first refusal. */
+  /** What asks for more than there is room for, until somebody ends it, and what it says on each refusal. */
   readonly script: string
   readonly says: string
 }
@@ -75,6 +75,13 @@ async function bootLittle(page: KernelPage, way: string): Promise<void> {
   const { host, ...options } = WAYS[way]!
   await page.boot({ ...options, host: { ...host, memory: LITTLE } })
 }
+/** How many short rests of another program end, at most, between two lines that `file` gets. */
+async function restsBetween(page: KernelPage, file: string): Promise<number> {
+  const { out } = await page.sh(
+    `until [ -s ${file} ]; do clear; done >/dev/null; memory rests ${file} ${RESTS}`,
+  )
+  return Number(out)
+}
 /** The one who asks begins where the shell does. Everybody else goes on, and a kill ends it. */
 async function insists(
   page: KernelPage,
@@ -86,30 +93,27 @@ async function insists(
   await page.sh(
     `${NEW}; cp x long; ${print(ends(MOST))} >x; dd if=/dev/null of=long bs=1M seek=200 count=0 2>/dev/null`,
   )
-  const [{ status }, { out, err }] = await Promise.all([
-    page.sh(`echo $$ >pid; ${script}`),
-    page.sh(
-      `until [ -s said ]; do clear; done >/dev/null; for i in $(seq ${MANY_RUNS}); do clear; done >/dev/null; kill -9 $(cat pid); head -n 1 said`,
-    ),
-  ])
+  const asking = page.sh(`echo $$ >pid; ${script}`)
+  const rests = await restsBetween(page, "said")
+  const { out, err } = await page.sh("kill -9 $(cat pid); head -n 1 said")
+  const { status } = await asking
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  if (out === `${says}\n` && status === KILLED && wrong.length === 0) return undefined
-  return JSON.stringify({ out, err, status, wrong })
+  const isRight = out === `${says}\n` && status === KILLED && rests >= RESTS
+  if (isRight && wrong.length === 0) return undefined
+  return JSON.stringify({ out, err, status, rests, wrong })
 }
 /** Each of these forks leaves a parent without room, which ends by that. A shell and the last child go on. */
 async function follows(page: KernelPage, way: string): Promise<string | undefined> {
   await bootLittle(page, way)
-  const [{ out }, shell] = await Promise.all([
-    page.sh(`memory chain ${THIRD} 2>/dev/null | cat`),
-    page.sh(
-      `until [ -e begun ]; do clear; done >/dev/null; for i in $(seq ${MANY_RUNS}); do clear; done >/dev/null; >stop`,
-    ),
-  ])
+  const chain = page.sh(`memory chain ${THIRD} 2>/dev/null | cat >forks; tail -n 1 forks`)
+  const rests = await restsBetween(page, "forks")
+  await page.sh(">stop")
+  const { out } = await chain
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  if (out === "the last one\n" && shell.status === 0 && wrong.length === 0) return undefined
-  return JSON.stringify({ out, shell, wrong })
+  if (out === "the last one\n" && rests >= RESTS && wrong.length === 0) return undefined
+  return JSON.stringify({ out, rests, wrong })
 }
 const OTHER_WORKER = 1
 const BROKEN = 1

@@ -5,7 +5,7 @@ import { packed } from "../packed.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { brokenRules, Kernel, P } from "../core.ts"
+import { brokenRules, Kernel, P, Task } from "../core.ts"
 import { type Image, spareMemory } from "../../../kernel/worker/program.ts"
 import type { MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -263,6 +263,23 @@ testReleased(
     isRight(host)
   },
 )
+
+testReleased("a program that comes from another Worker without room asks the others once", async () => {
+  class Host extends SuspendHost {
+    comes(pages: number): Image | undefined {
+      const [program] = this.programs.values()
+      return this.second(program!, new Task(0, 1), pages)
+    }
+  }
+  const memory = { pages: 1000, spare: 0, small: 0 }
+  const host = await bootReleased({ Host, memory, diagnostic: () => {} })
+  await sh(host, "clear >/dev/null")
+  host.slots.makeRoom()
+  const { starved } = host.counters
+  expect((host as Host).comes(memory.pages + 1)).toBeUndefined()
+  expect(host.counters.starved - starved).toBe(1)
+  isRight(host)
+})
 
 testReleased("an instance whose first bytes find no room gives its memory back", async () => {
   let refusals = Infinity

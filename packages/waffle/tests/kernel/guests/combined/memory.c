@@ -1,17 +1,19 @@
 /* What a program finds in its memory, and what one leaves behind that keeps to no rule. */
 #include <errno.h>
-#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { PAGE = 65536, DIRT = 0xa5, NEAR = 4096, TOO_MANY = 60000, WORDS = 1024, MANY = 20 };
+enum { PAGE = 65536, DIRT = 0xa5, NEAR = 4096, TOO_MANY = 60000, WORDS = 1024, MANY = 20, LINES = 100 };
+enum { ENTER_VFORK = 0x406, EXIT_VFORK = 7 };
 extern unsigned char __stack_high, __data_end;
 _Noreturn void leave(int) __attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit")));
+int32_t __waffle_rp_signal(int32_t, int32_t) __attribute__((import_module("runtime_proc"), import_name("signal")));
 
 static uint32_t given[WORDS] = {0x600d, 0x600d}, empty[WORDS];
 
@@ -79,15 +81,21 @@ static int beyond(size_t pages) {
   spoil(end, end + pages * PAGE);
   leave(4);
 }
-/* Asks for the program in `file`, or for a fork, until somebody ends it. Says once why it gets none. */
+/* A `vfork` of which the kernel hears before it is asked for room. With today's C library it is a `fork`. */
+static pid_t borrow(void) {
+  __waffle_rp_signal(0, ENTER_VFORK);
+  pid_t child = vfork();
+  if (child != 0) __waffle_rp_signal(0, EXIT_VFORK);
+  return child;
+}
+/* Asks for the program in `file`, or for a fork, until somebody ends it. Says each time why it gets none. */
 static int insist(char *file, int borrows) {
-  for (int refused = 0;; refused++) {
+  for (;;) {
     pid_t child = -1;
     if (file) execl(file, file, NULL);
-    else child = borrows ? vfork() : fork();
+    else child = borrows ? borrow() : fork();
     if (child == 0) _exit(0);
     if (child > 0) return puts("there was room") < 0;
-    if (refused > 0) continue;
     puts(strerror(errno));
     fflush(stdout);
   }
@@ -101,16 +109,34 @@ static int handle(void) {
   signal(SIGUSR1, insists);
   return raise(SIGUSR1);
 }
-/* Each child goes on for its parent. It rests a moment, so the parent needs a memory of its own. The first one makes a file
-   `begun`, and the last one sees a file `stop`. */
+/* Each child goes on for its parent. It rests a moment, so the parent needs a memory of its own. The last one sees a file `stop`. */
 static int chain(void) {
   for (int forks = 0; forks < MANY || access("stop", F_OK);) {
     pid_t child = fork();
     if (child > 0) return waitpid(child, NULL, 0) != child;
-    if (child == 0 && forks++ == 0) close(creat("begun", 0644));
+    if (child == 0) {
+      forks++;
+      puts("forked");
+      fflush(stdout);
+    }
     usleep(1000);
   }
   return puts("the last one") < 0;
+}
+/* Others write lines to `file`. Tells how many short rests end between two of them, at most. So many are `enough`. */
+static int rests(const char *file, int enough) {
+  struct stat is = {0};
+  int most = 0, rested = 0;
+  for (int lines = 0; most < enough && lines < LINES;) {
+    off_t was = is.st_size;
+    usleep(1);
+    if (stat(file, &is)) return 1;
+    int isNew = is.st_size != was;
+    lines += isNew;
+    rested = isNew ? 0 : rested + 1;
+    if (rested > most) most = rested;
+  }
+  return printf("%d\n", most) < 0;
 }
 
 int main(int argc, char **argv) {
@@ -122,6 +148,7 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "clean")) return clean();
   if (!strcmp(what, "stray")) return stray(arg);
   if (!strcmp(what, "beyond")) return beyond((size_t)atol(arg));
+  if (!strcmp(what, "rests")) return rests(arg, argc > 3 ? atoi(argv[3]) : 1);
   if (strcmp(grow((size_t)atol(arg)), "zeros")) return 2;
   if (!strcmp(what, "insist")) return insist(argc > 3 ? argv[3] : NULL, 0);
   if (!strcmp(what, "handle")) return handle();
