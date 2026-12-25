@@ -75,6 +75,9 @@ const NEEDS: readonly Need[] = [
 export const isThreaded = (text: string): boolean =>
   /<pthread\.h>|<threads\.h>|<semaphore\.h>/.test(text)
 
+/** Whether it asks the kernel for everything itself, as an engine does whose own modules nobody prepares. */
+const isEngine = (text: string): boolean => text.includes('#include "asks.h"')
+
 export interface Built {
   readonly guest: Guest
   readonly receipt: unknown
@@ -126,9 +129,10 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     const core = await Bun.file(raw).bytes()
     const made = libraries.length > 0 ? await linked(core, libraries) : core
     const profile = target === THREADS ? InterruptProfile.Supervised : InterruptProfile.Ordinary
-    const { bytes, receipt } = guest.isUnprepared
-      ? { bytes: made, receipt: undefined }
-      : await prepare(made, profile)
+    const { bytes, receipt } =
+      (guest.isUnprepared ?? isEngine(text))
+        ? { bytes: made, receipt: undefined }
+        : await prepare(made, profile)
     await Bun.write(join(out, `${guest.name}.wasm`), bytes)
     return { guest, receipt }
   })
