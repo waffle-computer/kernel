@@ -1,7 +1,7 @@
 /** What holds for the lock whoever uses it, from what the simulator saw. */
 import { LOCK_WAITERS } from "../../kernel/core.ts"
 import { Happened, type Note, type Rules } from "../threads.ts"
-import { NOBODY, Owners } from "./owners.ts"
+import { Owners } from "./owners.ts"
 import { LockProperty } from "./properties.ts"
 import { Sleepers } from "./sleepers.ts"
 import { For, MICROSECONDS, Seen } from "./watch.ts"
@@ -54,9 +54,9 @@ export class LockRules {
   }
   private missed(note: Note): void {
     const missed = this.sleepers.missed(note)
-    const isFree = this.owners.holder === NOBODY
-    const ofLock = isFree ? "the lock was free" : "the lock is with one that is gone"
-    const what = missed === For.LOCK ? ofLock : "somebody had a turn"
+    // Whoever had it is gone. The page may learn of that only with its next look, and then it frees the lock and wakes somebody.
+    if (missed === For.LOCK && this.owners.isGone(this.owners.holder)) return
+    const what = missed === For.LOCK ? "the lock was free" : "somebody had a turn"
     const detail = `actor ${note.actor} at step ${note.step}`
     this.rules.always(LockProperty.WOKEN, missed === undefined, `nobody said that ${what}`, detail)
   }

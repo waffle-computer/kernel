@@ -12,6 +12,7 @@ export function searchNamed(name: string): Search {
 /** Hardly any seed comes to these faults. Which search finds each. */
 export const ONLY_IN_ORDERS: Readonly<Record<string, string>> = {
   "mark-taken-back-counts-as-a-turn": "mark-taken-back",
+  "new-mark-taken-back-at-once": "page-gives-up-twice",
   "looked-at-then-taken-over": "last-win",
   "freed-for-a-stopped-one-and-nobody-told": "last-win",
 }
