@@ -5,14 +5,14 @@ import { DiskRefusal } from "../../../kernel/page/disk-trouble.ts"
 import { Line, type LineBrowser } from "../../../kernel/tabs/line.ts"
 import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"
 
-const AT = { volume: "v", file: "volume-1", life: "a" }
+const AT = { volume: "v", file: "volume-1", madeAt: 0, life: "a" }
 const gone = (): Error => new DOMException("the storage is gone", "UnknownError")
 
 class PlayedLine implements LineBrowser<string> {
   /** So many times each of them fails. */
   failures = { records: 0, find: 0, file: 0 }
   fileError: () => Error = gone
-  record: VolumeRecord | undefined = { file: AT.file }
+  record: VolumeRecord | undefined = AT
   /** What the file was opened with. */
   sign: SiteSign | undefined
   opens = 0
@@ -36,7 +36,7 @@ class PlayedLine implements LineBrowser<string> {
         if (isEnded || this.fails("find")) throw gone()
         return this.record
       },
-      findOrMake: async () => ({ file: AT.file }),
+      findOrMake: async () => AT,
       forget: async () => {},
       close: () => {},
     }
@@ -91,8 +91,14 @@ test("the volume's record is the sign that its file is still the site's", async 
   browser.ends()
   expect([await sign.isUnbroken(), await sign.isKept(), browser.opens]).toEqual([false, true, 2])
   browser.ends()
-  browser.record = { file: "volume-2" }
+  browser.record = { ...AT, file: "volume-2" }
   expect(await sign.isKept()).toBe(false)
+})
+
+test("a record that was made just now is no such sign yet", async () => {
+  const browser = new PlayedLine()
+  await Line.with({ ...AT, madeAt: Date.now() }, browser).open(() => {})
+  expect([await browser.sign!.isUnbroken(), await browser.sign!.isKept()]).toEqual([false, true])
 })
 
 test("after a clear the lock is given back at once, and nobody looks for the file again", async () => {

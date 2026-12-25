@@ -1,7 +1,7 @@
 import { loseDisk, type Layout } from "../../kernel/core.ts"
 import { LIMIT_MS, patiently } from "../patience.ts"
 import { doubtFile } from "./disk-hold.ts"
-import { type Databases, openSign } from "./site-sign.ts"
+import { type Databases, openSign, readSign, type Sign, youthLeft } from "./site-sign.ts"
 import { type GiveBack, holdLock, isTaken, whenReleased } from "./web-locks.ts"
 
 const volumeLock = (volume: string): string => `volume:${volume}`
@@ -61,13 +61,28 @@ export function watchDisk(
   )
 }
 
-/** A database is there within milliseconds, unless a clear is under way. */
+/**
+ * Has the disk Worker look now, and once more when a clear that may have been under way as the site's sign was made is over. The page
+ * may have ended by then, and nothing here keeps its memory.
+ */
+export function doubtUntilOld(w: Int32Array, sign: Pick<Sign, "madeAt">): void {
+  doubtFile(w)
+  const ms = youthLeft(sign)
+  if (ms === 0) return
+  const words = new WeakRef(w)
+  setTimeout(() => {
+    const still = words.deref()
+    if (still) doubtFile(still)
+  }, ms)
+}
+/** The page has its sign within milliseconds, unless a clear is under way. */
 const LATE_MS = 500
 /**
  * For the page: tell the disk Worker when the site's data may have been cleared. The browser ends the connections to databases
  * then, and their holders hear of it within milliseconds. The disk Worker has a connection too, but hears nothing while it sleeps.
  * What the sign meant it finds out itself, see `SiteSign`. Firefox doesn't even finish a clear before that Worker has woken up.
- * The page begins with this only once the volume is open. What came before that, nobody has told the Worker, so it looks once then.
+ * The page begins with this only once the volume is open. What came before that, nobody has told the Worker, so it looks once then,
+ * and once more when the sign is old enough to be trusted, see `youthLeft`.
  *
  * Nobody may ask for the site's folder here. Fails if databases fail. Ends with the signal.
  */
@@ -76,11 +91,17 @@ export async function watchSite(
   signal: AbortSignal,
   databases: Databases = indexedDB,
 ): Promise<void> {
-  const open = async (): Promise<void> => {
+  const open = async (): Promise<Sign> => {
     // Firefox opens none while it clears, and goes on with that only once the disk Worker has woken up.
     const late = setTimeout(doubtFile, LATE_MS, w)
     const database = await openSign(databases).finally(() => clearTimeout(late))
     const end = (): void => database.close()
+    // If this connection ends already now, that is a sign like any other.
+    const sign = await readSign(database).catch((error: unknown) => {
+      end()
+      doubtFile(w)
+      throw error
+    })
     database.onclose = () => {
       signal.removeEventListener("abort", end)
       // It fails only once the page has ended.
@@ -89,12 +110,12 @@ export async function watchSite(
     // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
     if (signal.aborted) end()
     else signal.addEventListener("abort", end)
+    return sign
   }
-  const openAgain = (limitMs = LIMIT_MS): Promise<void> => {
+  const openAgain = (limitMs = LIMIT_MS): Promise<Sign> => {
     doubtFile(w)
     return patiently(open, { limitMs, isAnswer: () => signal.aborted })
   }
   // A clear ends a look that is under way.
-  await open().catch(() => openAgain())
-  doubtFile(w)
+  doubtUntilOld(w, await open().catch(() => openAgain()))
 }

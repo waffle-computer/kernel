@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Head, layoutOf } from "../../kernel/core.ts"
 import { freeVolume, watchSite } from "../../../store/disk/disk-watch.ts"
-import { PlayedDatabases } from "./played-databases.ts"
+import { oldSign, PlayedDatabases } from "./played-databases.ts"
 
 const tables = (): Int32Array =>
   new Int32Array(
@@ -39,11 +39,37 @@ test("the disk Worker hears once that the page looks from now on, and then each 
     databases.failures = 2
     databases.ends()
     expect(doubts(w)).toBe(count)
-    while (databases.connected === 0) await Bun.sleep(1)
+    while (databases.connected === 0 || databases.unfinished > 0) await Bun.sleep(1)
     expect([databases.connected, doubts(w)]).toEqual([1, count])
   }
   page.abort()
   expect(databases.connected).toBe(0)
+})
+
+test("a connection that ends before the page has read what is in it is a sign too", async () => {
+  const databases = new PlayedDatabases()
+  const page = new AbortController()
+  const w = tables()
+  const watching = watchSite(w, page.signal, databases)
+  while (databases.unfinished === 0) await Promise.resolve()
+  databases.ends()
+  await watching
+  // For the end, for the next look, and after that one.
+  expect([databases.connected, doubts(w)]).toEqual([1, 3])
+  page.abort()
+})
+
+test("while a clear may still take the new sign away without a word, the disk Worker looks once more when that is over", async () => {
+  const databases = new PlayedDatabases()
+  databases.sign = { ...oldSign("young"), madeAt: Date.now() - 19_950 }
+  const page = new AbortController()
+  const w = tables()
+  await watchSite(w, page.signal, databases)
+  expect(doubts(w)).toBe(1)
+  while (doubts(w) === 1) await Bun.sleep(5)
+  await Bun.sleep(50)
+  expect(doubts(w)).toBe(2)
+  page.abort()
 })
 
 test("a first look that fails is a sign too, and there is another once the next one works", async () => {

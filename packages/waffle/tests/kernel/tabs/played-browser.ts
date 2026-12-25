@@ -17,7 +17,7 @@ import { DiskNews, type FromDisk, type ToDisk } from "../../../kernel/tabs/news.
 import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"
 import { Tab, type TabBrowser, type TabOptions, type TabSystem } from "../../../kernel/tabs/tab.ts"
 
-const RECORD: VolumeRecord = { file: "volume-1" }
+const RECORD: VolumeRecord = { file: "volume-1", madeAt: 0 }
 /** Of the store, only its first words and what was changed last are looked at here. */
 const SIZES: StoreSizes = { inodes: 8, dentries: 8, handles: 8, pages: 8 }
 /** The played system looks at none of it. */

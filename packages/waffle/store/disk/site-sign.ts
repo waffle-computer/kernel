@@ -13,69 +13,78 @@ import { patiently } from "../patience.ts"
 /** A clear can end the look at a start, and then the next one works at once. A page whose databases always fail starts this much later. */
 const FIRST_LOOK_MS = 500
 /** A clear can take seconds. If nothing is known by then, databases are what fails. */
-const LOOK_MOST_MS = 20_000
+const CLEAR_MOST_MS = 20_000
+
+/** What tells this site's data from that after a clear. */
+export interface Sign {
+  /** Random. */
+  readonly text: string
+  /** `Date.now()` when it was made. */
+  readonly madeAt: number
+}
+/**
+ * How long this sign is not to be trusted yet, or 0. A clear deletes the databases first. Whoever starts before it is over makes a new
+ * sign beside the old file, and in Chromium the end of the clear takes both away without ending a connection.
+ */
+export const youthLeft = ({ madeAt }: Pick<Sign, "madeAt">): number =>
+  Math.min(Math.max(0, madeAt + CLEAR_MOST_MS - Date.now()), CLEAR_MOST_MS)
 
 /** A connection to a database that goes with the site's files. */
 export interface SignBook {
-  /** It was not there before. So whatever else the site has may be from before a clear that is still under way. */
-  readonly isNew?: boolean
-  /** What tells this site's data from that after a clear. Fails once the browser has ended the connection. */
-  read(): Promise<unknown>
+  /** Fails once the browser has ended the connection. */
+  read(): Promise<Sign | undefined>
   close(): void
 }
 export type OpenBook = () => Promise<SignBook>
 
-/** A database of its own with a random text in it. */
+/** A database of its own. */
 export const SITE_SIGN = "site-sign"
 export type Databases = Pick<IDBFactory, "open">
-/** Makes it where there is none, and says so. */
-export function openSign(databases: Databases, onNew = (): void => {}): Promise<IDBDatabase> {
+/** Makes it where there is none. */
+export function openSign(databases: Databases): Promise<IDBDatabase> {
   const opening = databases.open(SITE_SIGN)
   opening.onupgradeneeded = () => {
-    opening.result.createObjectStore(SITE_SIGN).put(crypto.randomUUID(), SITE_SIGN)
-    onNew()
+    const sign: Sign = { text: crypto.randomUUID(), madeAt: Date.now() }
+    opening.result.createObjectStore(SITE_SIGN).put(sign, SITE_SIGN)
   }
   return answerOf(opening)
 }
+export const readSign = async (database: IDBDatabase): Promise<Sign> =>
+  (await readKey(database, SITE_SIGN, SITE_SIGN)) as Sign
 const bookIn =
   (databases: Databases): OpenBook =>
   async () => {
-    let isNew = false
-    const database = await openSign(databases, () => (isNew = true))
-    return {
-      isNew,
-      read: () => readKey(database, SITE_SIGN, SITE_SIGN),
-      close: () => database.close(),
-    }
+    const database = await openSign(databases)
+    return { read: () => readSign(database), close: () => database.close() }
   }
 
 export class SiteSign {
   /** Nothing can be found out here any more, so the folder has to tell. */
   private isBlind = false
+  /** The sign was old enough when this connection was opened. */
+  private isOld: boolean
   private looking: Promise<boolean> | undefined
-  /** `text` is what `book` said before the volume's file was opened, so that no clear can come between. */
+  /** `sign` is what `book` said before the volume's file was opened, so that no clear can come between. */
   constructor(
     private readonly open: OpenBook,
     private book: SignBook,
-    private readonly text: unknown,
-    private readonly mostMs = LOOK_MOST_MS,
-  ) {}
+    private readonly sign: Sign,
+    private readonly mostMs = CLEAR_MOST_MS,
+  ) {
+    this.isOld = youthLeft(sign) === 0
+  }
   /** Nothing where there are no databases, or where they always fail. */
   static async find(databases: Databases = globalThis.indexedDB): Promise<SiteSign | undefined> {
     const open = bookIn(databases)
     const found = await readWithin(FIRST_LOOK_MS, open)
-    return found && new SiteSign(open, found.book, found.text)
+    return found?.sign && new SiteSign(open, found.book, found.sign)
   }
 
-  /** Nobody had looked here before this start, or everything was cleared since. */
-  get isNew(): boolean {
-    return this.book.isNew ?? false
-  }
   /** Nothing was cleared and nothing has started again, as of some moment after the call. False if that can't be said. */
   async isUnbroken(): Promise<boolean> {
-    if (this.isBlind) return false
+    if (this.isBlind || !this.isOld) return false
     const reading = this.book.read().then(
-      (text) => text === this.text,
+      (sign) => sign?.text === this.sign.text,
       () => false,
     )
     const isSame = await within(this.mostMs, reading)
@@ -88,23 +97,25 @@ export class SiteSign {
     return (this.looking ??= this.lookAgain())
   }
   private async lookAgain(): Promise<boolean> {
+    const isOld = youthLeft(this.sign) === 0
     const found = await readWithin(this.mostMs, this.open)
     this.looking = undefined
     this.isBlind = found === undefined
     if (!found) return true
     this.book.close()
     this.book = found.book
-    return found.text === this.text
+    this.isOld = isOld
+    return found.sign?.text === this.sign.text
   }
 }
 interface Found {
   readonly book: SignBook
-  readonly text: unknown
+  readonly sign: Sign | undefined
 }
 async function readBook(open: OpenBook): Promise<Found> {
   const book = await open()
   try {
-    return { book, text: await book.read() }
+    return { book, sign: await book.read() }
   } catch (error) {
     book.close()
     throw error

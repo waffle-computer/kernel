@@ -1,8 +1,12 @@
-import { expect, test } from "bun:test"
-import { type SignBook, SiteSign } from "../../../store/disk/site-sign.ts"
-import { PlayedDatabases } from "./played-databases.ts"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
+import { type SignBook, SiteSign, youthLeft } from "../../../store/disk/site-sign.ts"
+import { oldSign, PlayedDatabases } from "./played-databases.ts"
 
 const NEVER = new Promise<never>(() => {})
+/** By then a clear is over that was under way before. */
+const CLEAR_MOST_MS = 20_000
+afterEach(() => void setSystemTime())
+const later = (ms: number): void => void setSystemTime(Date.now() + ms)
 
 const found = async (databases: PlayedDatabases): Promise<SiteSign> => {
   const sign = await SiteSign.find(databases)
@@ -15,7 +19,7 @@ const says = async (sign: SiteSign): Promise<boolean[]> => [
   await sign.isKept(),
 ]
 
-test("while nothing happens, all looks go through one connection, also for a visitor who was never here", async () => {
+test("while nothing happens, all looks go through one connection", async () => {
   const databases = new PlayedDatabases()
   const sign = await found(databases)
   for (let i = 0; i < 3; i++) {
@@ -26,10 +30,40 @@ test("while nothing happens, all looks go through one connection, also for a vis
   expect([databases.opens, databases.connected]).toEqual([1, 1])
 })
 
-test("a sign is new for the visitor who makes it, and not for the next one", async () => {
+test("a sign that was made just now is not trusted until a clear from before it must be over, and then after one more look", async () => {
   const databases = new PlayedDatabases()
-  const [first, second] = [await found(databases), await found(databases)]
-  expect([first.isNew, second.isNew]).toEqual([true, false])
+  databases.sign = undefined
+  // Whoever comes a moment later finds it, and knows no more about it than the one who made it.
+  const signs = [await found(databases), await found(databases)]
+  for (const sign of signs)
+    for (const ms of [0, CLEAR_MOST_MS - 1000]) {
+      later(ms)
+      expect(await says(sign)).toEqual([false, true])
+      expect(await says(sign)).toEqual([false, true])
+      setSystemTime()
+    }
+  later(CLEAR_MOST_MS)
+  for (const sign of signs) {
+    expect(await says(sign)).toEqual([false, true])
+    expect(await says(sign)).toEqual([true, true])
+  }
+  expect([databases.connected, databases.unfinished]).toEqual([2, 0])
+})
+test.each([0, CLEAR_MOST_MS])(
+  "a sign that a clear takes away at its end, without ending a connection, is missed %i ms later",
+  async (ms) => {
+    const databases = new PlayedDatabases()
+    databases.sign = undefined
+    const sign = await found(databases)
+    databases.sign = undefined
+    later(ms)
+    expect(await says(sign)).toEqual([false, false])
+    expect(await says(sign)).toEqual([false, false])
+  },
+)
+test("a clock that was set back keeps no sign young for longer than a clear can take", () => {
+  expect(youthLeft({ madeAt: Date.now() + 1e9 })).toBe(CLEAR_MOST_MS)
+  expect(youthLeft({ madeAt: 0 })).toBe(0)
 })
 
 test("a restart of the browser's storage is no clear, and only the first look sees it", async () => {
@@ -44,12 +78,12 @@ test("a restart of the browser's storage is no clear, and only the first look se
 
 test.each([
   { what: "nobody came after it", next: undefined },
-  { what: "a new page came at once", next: "made by a new page" },
+  { what: "a new page came at once", next: oldSign("made by a new page") },
 ])("a clear is seen for ever, also when $what", async ({ next }) => {
   const databases = new PlayedDatabases()
   const sign = await found(databases)
   databases.clears()
-  databases.text = next
+  databases.sign = next
   expect(await says(sign)).toEqual([false, false])
   expect(await says(sign)).toEqual([false, false])
 })
@@ -107,7 +141,7 @@ test.each([
       return work()
     }
     const book: SignBook = { read: () => counted(read), close: () => {} }
-    const sign = new SiteSign(() => counted(open), book, "text", MOST_MS)
+    const sign = new SiteSign(() => counted(open), book, oldSign("one"), MOST_MS)
     expect(await sign.isKept()).toBe(true)
     const before = calls
     expect(await says(sign)).toEqual([false, true])
@@ -122,14 +156,14 @@ test("when a connection stays silent, nobody waits for another one as well", asy
     opens++
     return book
   }
-  expect(await new SiteSign(open, book, "text", MOST_MS).isKept()).toBe(true)
+  expect(await new SiteSign(open, book, oldSign("one"), MOST_MS).isKept()).toBe(true)
   expect(opens).toBe(0)
 })
 
 test("when the text is another one although nothing has ended, there is still only one connection", async () => {
   const databases = new PlayedDatabases()
   const sign = await found(databases)
-  databases.text = "somebody has deleted the first one"
+  databases.sign = oldSign("somebody has deleted the first one")
   expect(await says(sign)).toEqual([false, false])
   expect(databases.connected).toBe(1)
 })

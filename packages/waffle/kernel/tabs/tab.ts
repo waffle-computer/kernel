@@ -8,7 +8,7 @@ import type { DiskSetup } from "../page/disk-messages.ts"
 import { sourcesOf } from "../page/sources.ts"
 import { System, type SystemOptions } from "../page/system.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
-import { lifeLock } from "../../store/disk/disk-watch.ts"
+import { doubtUntilOld, lifeLock } from "../../store/disk/disk-watch.ts"
 import type { StoreWords } from "../../store/disk/unsaved.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
 import { FileState, Head } from "../core.ts"
@@ -210,7 +210,7 @@ export class Tab<S extends TabSystem = System> {
   private getInLine(): void {
     this.endDisk()
     this.become(TabState.FOLLOWING)
-    const line = { volume: this.volume, file: this.record.file }
+    const line = { ...this.record, volume: this.volume }
     const disk = new DiskLink(this.browser, line, this.failures, (news) => this.hear(disk, news))
     this.disk = disk
   }
@@ -259,7 +259,7 @@ export class Tab<S extends TabSystem = System> {
       this.system = system
       this.losses.begin(system.files)
       // What happened to the site's data before this, nobody has told its disk Worker.
-      doubtFile(system.files.w)
+      doubtUntilOld(system.files.w, this.record)
       void this.watchFile(system)
     } catch (error) {
       if (this.disk === disk) this.startAgain(`the start failed: ${String(error)}`)

@@ -7,6 +7,8 @@ import { answerOf, finished, readKey } from "../../store/database.ts"
 export interface VolumeRecord {
   /** Random, so that a tab from before a clear can never open or make the file of one from after it. */
   readonly file: string
+  /** `Date.now()` when it was made, see `youthLeft`. */
+  readonly madeAt: number
 }
 const DATABASE = "volumes"
 const STORE = "volumes"
@@ -36,7 +38,7 @@ export class Records {
     const store = transaction.objectStore(STORE)
     const known = (await answerOf(store.get(volume))) as VolumeRecord | undefined
     if (known) return known
-    const made: VolumeRecord = { file: `volume-${crypto.randomUUID()}` }
+    const made: VolumeRecord = { file: `volume-${crypto.randomUUID()}`, madeAt: Date.now() }
     store.put(made, volume)
     await finished(transaction)
     return made

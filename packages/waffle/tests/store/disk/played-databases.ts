@@ -1,3 +1,8 @@
+import type { Sign } from "../../../store/disk/site-sign.ts"
+
+/** Made so long ago that no clear from then can still be under way. */
+export const oldSign = (text: string): Sign => ({ text, madeAt: 0 })
+
 class Connection extends EventTarget {
   onclose = (): void => {}
 }
@@ -5,7 +10,7 @@ class Connection extends EventTarget {
 /** What the browser has for the one database with the site's sign. It answers when the test lets it. */
 export class PlayedDatabases {
   /** What is in the database, or nothing while there is none. */
-  text: unknown
+  sign: Sign | undefined = oldSign("first")
   /** So many requests fail. */
   failures = 0
   opens = 0
@@ -33,7 +38,7 @@ export class PlayedDatabases {
     }
   }
   clears(): void {
-    this.text = undefined
+    this.sign = undefined
     this.ends()
   }
   /** Settled when `work` was done, unless the request fails. */
@@ -52,7 +57,7 @@ export class PlayedDatabases {
     }
     const succeed = (result: T): void => {
       request.result = result
-      if (this.text === undefined) request.onupgradeneeded()
+      if (this.sign === undefined) request.onupgradeneeded()
       request.onsuccess()
     }
     const fail = (error: unknown): void => {
@@ -65,7 +70,7 @@ export class PlayedDatabases {
   private connect(): IDBDatabase {
     const connection = Object.assign(new Connection(), {
       close: () => void this.connections.delete(connection),
-      createObjectStore: () => ({ put: (text: unknown) => void (this.text = text) }),
+      createObjectStore: () => ({ put: (sign: Sign) => void (this.sign = sign) }),
       transaction: () => {
         if (this.connections.has(connection)) return this.transaction()
         throw new DOMException("the connection has ended", "InvalidStateError")
@@ -76,7 +81,7 @@ export class PlayedDatabases {
   }
   /** For one request. As in a browser it isn't over yet when that is answered. */
   private transaction(): IDBTransaction {
-    const reading = this.request(() => this.text)
+    const reading = this.request(() => this.sign)
     const transaction = {
       error: null as unknown,
       oncomplete: () => {},

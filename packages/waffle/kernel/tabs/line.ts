@@ -67,12 +67,16 @@ export class Line<F = VolumeFile> {
   }
   /** The volume's record goes with the site's files, and names one that no other volume ever has. */
   private signIn(known: RecordBook): SiteSign {
-    const { volume, file } = this.at
+    const { volume, file, madeAt } = this.at
     const bookOf = (records: RecordBook): SignBook => ({
-      read: async () => (await records.find(volume))?.file,
+      async read() {
+        const record = await records.find(volume)
+        return record && { text: record.file, madeAt: record.madeAt }
+      },
       close: () => records.close(),
     })
-    return new SiteSign(async () => bookOf(await this.browser.openRecords()), bookOf(known), file)
+    const open = async (): Promise<SignBook> => bookOf(await this.browser.openRecords())
+    return new SiteSign(open, bookOf(known), { text: file, madeAt })
   }
   /**
    * Wait behind the leading tab. The record comes before the file: after a clear, a look for the old file would make some

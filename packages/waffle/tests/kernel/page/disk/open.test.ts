@@ -15,7 +15,7 @@ import {
   SiteCleared,
   type SiteStorage,
 } from "../../../../store/disk/disk-file.ts"
-import { type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
+import { type Sign, type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 
 const NEVER = 60_000
@@ -173,11 +173,14 @@ test("the file is opened only once the browser has answered about the site's sig
   await opening
   expect(site.opened).toBe(1)
 })
-const book = (read: () => Promise<string>): SignBook => ({ read, close: () => {} })
-const ended = async (): Promise<string> => Promise.reject(new Named(LOST))
+const signOf = (text: string): Sign => ({ text, madeAt: 0 })
+const book = (read: () => Promise<Sign>): SignBook => ({ read, close: () => {} })
+const ended = async (): Promise<never> => Promise.reject(new Named(LOST))
 /** The site's sign after the browser has ended the connection to it, with this text in the database now. */
 const signWith = (text: string): Promise<SiteSign> =>
-  Promise.resolve(new SiteSign(async () => book(async () => text), book(ended), "first"))
+  Promise.resolve(
+    new SiteSign(async () => book(async () => signOf(text)), book(ended), signOf("first")),
+  )
 test.each([
   { step: "the site's folder", site: noRoot(new Named("NotFoundError")) },
   { step: "the file", site: new Site([LOST, LOST]) },
