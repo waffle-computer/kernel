@@ -67,7 +67,8 @@ export interface GuestMemory {
   copyTo(into: Uint8Array, at: number, ptr: number, length: number): boolean
   /**
    * The address and the length of each piece of a list for `readv` or `writev`, at most `MOST_PIECES`. The next call gets the
-   * same array, so nobody may keep it.
+   * same array, so nobody may keep it. An empty piece, and a list of none, may have any address, as on Linux. The address of
+   * such a piece is 0 here.
    */
   pieces(list: number, count: number): Uint32Array | undefined
   /** The addresses in a list that ends with a null pointer, without that one. Or a negative errno. */
@@ -163,16 +164,21 @@ export class Guest implements GuestMemory {
     return true
   }
   pieces(list: number, count: number): Uint32Array | undefined {
-    if (!this.holds(list, count * PIECE_BYTES)) return undefined
+    if (count > 0 && !this.holds(list, count * PIECE_BYTES)) return undefined
     const { view } = this
-    for (let i = 0; i < count * 2; i++) PIECES[i] = view.getUint32(list + i * POINTER_BYTES, true)
+    for (let i = 0; i < count; i++) {
+      const at = list + i * PIECE_BYTES
+      const length = view.getUint32(at + POINTER_BYTES, true)
+      PIECES[i * 2] = length > 0 ? view.getUint32(at, true) : 0
+      PIECES[i * 2 + 1] = length
+    }
     return PIECES
   }
   pointers(list: number, most: number): readonly number[] | number {
-    const { view } = this
     const found: number[] = []
     for (let at = list; this.holds(at, POINTER_BYTES); at += POINTER_BYTES) {
-      const pointer = view.getUint32(at, true)
+      // Another thread may just have made the memory larger, so a view from before the loop can be too short.
+      const pointer = this.view.getUint32(at, true)
       if (pointer === 0) return found
       if (found.push(pointer) > most) return -E2BIG
     }

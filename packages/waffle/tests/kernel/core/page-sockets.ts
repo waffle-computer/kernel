@@ -22,6 +22,8 @@ import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker } from "./talker.ts"
 
 const PORT = 5000
+/** How often the program has begun a new one. */
+const IMAGE = 7
 const GATEWAY = 7
 const FAR = inet(80, [93, 184, 216, 34])
 const HERE = { domain: Domain.INET4, port: PORT }
@@ -36,6 +38,8 @@ const SIZES = [1, BYTES_AT_ONCE, BYTES_AT_ONCE + 1, 40_000] as const
 /** More than a connection has room for. */
 export const TOO_MUCH = 100_000
 const LITTLE = 100
+/** Takes several steps to write. To read it, the page copies it itself. */
+const LONG = 40_000
 /** More than somebody lets wait who asks for a queue of one. */
 const MANY = 5
 
@@ -254,20 +258,21 @@ export const PAGE_SOCKET_CASES: Cases = {
     kernel.setProc(slot, P.Uid, 1000)
     kernel.setProc(slot, P.Gid, 100)
     kernel.setProc(slot, P.Gateway, GATEWAY)
+    kernel.setProc(slot, P.Executed, IMAGE)
     const listener = meeting.listens()
     f.equal("nobody yet", page.accept(listener), -Errno.AGAIN)
     f.equal("the program's connect", program.connect(program.socket(), inet(PORT)), 0)
     const fd = here(page.accept(listener))
     const whoOf = (): string => {
-      const { pid, uid, gid, gateway } = meeting.look(fd)
-      return [pid, uid, gid, gateway].join()
+      const { pid, image, uid, gid, gateway } = meeting.look(fd)
+      return [pid, image, uid, gid, gateway].join()
     }
-    const known = [pid, 1000, 100, GATEWAY].join()
+    const known = [pid, IMAGE, 1000, 100, GATEWAY].join()
     f.equal("who it is", whoOf(), known)
     f.equal("whether it is gone before", meeting.look(fd).isGone, false)
     kernel.end(slot, 0)
     const isThere = kernel.find(pid) !== NONE
-    f.equal("who it was", whoOf(), isThere ? known : [pid, NOBODY, NOBODY, 0].join())
+    f.equal("who it was", whoOf(), isThere ? known : [pid, IMAGE, NOBODY, NOBODY, 0].join())
     f.equal("whether it is gone", meeting.look(fd).isGone, true)
   },
   "datagrams come whole or cut, with whoever sent them"(f) {
@@ -418,6 +423,8 @@ export const PAGE_SOCKET_CASES: Cases = {
 export interface SocketStop {
   prepare(page: SocketsInRust, h: Hand): void
   call(page: SocketsInRust, h: Hand): unknown
+  /** It takes the lock several times, and leaves what is done by then. */
+  readonly several?: boolean
 }
 /** Descriptor 0 of the program is the server. */
 const dial = (page: SocketsInRust, h: Hand): number | undefined =>
@@ -453,6 +460,18 @@ export const PAGE_SOCKET_STOPS: Readonly<Record<string, SocketStop>> = {
       net(h, "send", 1, BUFFER, 100, 0, RESULT)
     },
     call: (page) => page.read(0, 100),
+  },
+  "write much into a connection": {
+    prepare: connected,
+    call: (page) => page.write(0, pattern(LONG)),
+    several: true,
+  },
+  "read much from a connection": {
+    prepare(page, h) {
+      connected(page, h)
+      net(h, "send", 1, BUFFER, LONG, 0, RESULT)
+    },
+    call: (page) => page.read(0, LONG),
   },
   "receive a datagram": {
     prepare(page, h) {

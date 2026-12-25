@@ -69,13 +69,13 @@ test.failing(
     await source.close()
   },
 )
-test.failing("a path doesn't leave its mount", async () => {
+test("a path doesn't leave its mount", async () => {
   const page = start()
   const root = await page.filesystem.root("/")
-  expect(await codeOf(root.stat("tmp/file"))).toBe("EXDEV")
+  expect(await codeOf(root.stat("run/file"))).toBe("EXDEV")
   await root.close()
 })
-test.failing("mounts are made at the start, at paths that are bytes too", async () => {
+test("mounts are made at the start, at paths that are bytes too", async () => {
   const paths = [RAW, "/mnt/café", LOOK_ALIKE]
   const page = start({
     mounts: [
@@ -117,11 +117,11 @@ test.failing(
     expect(await codeOf(file.write(new Uint8Array(2 * LIMIT), { offset: 4n }))).toBe("ENOSPC")
     expect((await file.stat()).size).toBe(4n)
     expect(await filesystem.readText("/file")).toBe("kept")
-    // `/tmp` is another file system with the same limit.
+    // `/dev/shm` is another file system with the same limit.
     const most = new Uint8Array(0.6 * LIMIT)
-    expect(await codeOf(filesystem.writeFile("/tmp/most", most))).toBe("ok")
+    expect(await codeOf(filesystem.writeFile("/dev/shm/most", most))).toBe("ok")
     expect(await codeOf(filesystem.writeFile("/more", most))).toBe("ENOSPC")
-    await filesystem.remove("/tmp/most")
+    await filesystem.remove("/dev/shm/most")
     expect(await codeOf(filesystem.writeFile("/more", most))).toBe("ok")
     await file.close()
     await root.close()

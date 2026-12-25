@@ -11,7 +11,7 @@ pub mod locks;
 pub mod questions;
 pub mod stored;
 pub mod times;
-use layout::{Errno, answer, open};
+use layout::{Errno, answer, open, open_has};
 
 /// One of several states or kinds, which has a number between the modules and in the tables.
 pub trait Numbered: Copy + 'static {
@@ -99,7 +99,7 @@ pub const fn makes_directory(flags: i32) -> bool {
     const BOTH: i32 = open::CREAT | open::DIRECTORY;
     flags & (BOTH | open::PATH) == BOTH
 }
-/// Why a call ends without its result. With an [`Errno`] this is one register: the last two are numbers that no errno has.
+/// Why a call ends without its result. With an [`Errno`] this is one register: the others are numbers that no errno has.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RefusalOf<E> {
     /// The program is told so.
@@ -109,6 +109,9 @@ pub enum RefusalOf<E> {
     /// Somebody else has the lock for longer than it takes to look a few times, or this Worker has a change open that a trap cut
     /// short, or it was told to stop. JavaScript waits, repairs or leaves, and then the call is made again.
     Busy,
+    /// The disk Worker has to bring something first: names, pages or room. The Worker's area says what, and the call is made again
+    /// when that is there.
+    Needs,
 }
 pub type Refusal = RefusalOf<Errno>;
 impl From<Errno> for Refusal {
@@ -124,6 +127,7 @@ impl Refusal {
             Refusal::Errno(errno) => -(errno as i32),
             Refusal::NotHere => answer::NOT_HERE,
             Refusal::Busy => answer::BUSY,
+            Refusal::Needs => answer::NEEDS,
         }
     }
 }
@@ -199,6 +203,7 @@ impl Answer {
         match self.0 {
             0.. => Ok(self.0 as u32),
             answer::BUSY => Err(RefusalOf::Busy),
+            answer::NEEDS => Err(RefusalOf::Needs),
             answer::NOT_HERE => Err(RefusalOf::NotHere),
             _ => Err(RefusalOf::Errno(Failure(self.0.wrapping_neg()))),
         }
@@ -216,10 +221,6 @@ impl<T: Small> From<Result<T, Refusal>> for Answer {
         result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
     }
 }
-/// `open` answers this for a FIFO, and one more when the descriptor is to close with `exec`. There is none before `finish_open` has
-/// made it. No descriptor is as large.
-pub const HALF_OPEN: u32 = 1 << 16;
-const _: () = assert!(HALF_OPEN >= layout::kernel::MAX_FDS as u32);
 /// `mknod` finds this in the mode when it is to make a FIFO and not a directory. No permission has this bit.
 pub const MAKE_FIFO: u32 = 1 << 16;
 
@@ -366,5 +367,56 @@ impl<E: Into<Stop>> From<Result<u32, E>> for Reply {
     }
 }
 
+/// Beside the count of a write: the program hears of these bytes only once the disk has them, as `O_SYNC` and `O_DSYNC` want it.
+pub const TO_SAVE: u32 = 1 << 31;
+
+/// What the kernel's `open` has made.
+#[derive(Clone, Copy)]
+pub enum Opened {
+    /// The new descriptor. With `open_how::FOR_CALL` there is none, and this is 0.
+    At(u32),
+    /// The same, but `O_TRUNC` has taken only a part of a long file away. The kernel's `truncate` goes on with it.
+    TooLong(u32),
+    /// It is on a FIFO, and the thread keeps it. The kernel's `finish_open` gives it a descriptor, which closes with `exec` or not.
+    Half { closes_with_exec: bool },
+}
+const _: () = assert!(open_has::HALF >= layout::kernel::MAX_FDS as u32);
+impl Opened {
+    #[inline(always)]
+    pub fn from_small(small: u32) -> Opened {
+        if small >= open_has::TOO_LONG {
+            return Opened::TooLong(small - open_has::TOO_LONG);
+        }
+        if small >= open_has::HALF {
+            let closes_with_exec = small != open_has::HALF;
+            return Opened::Half { closes_with_exec };
+        }
+        Opened::At(small)
+    }
+}
+impl Small for Opened {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        match self {
+            Opened::At(fd) => fd,
+            Opened::TooLong(fd) => open_has::TOO_LONG + fd,
+            Opened::Half { closes_with_exec } => open_has::HALF + closes_with_exec as u32,
+        }
+    }
+}
+/// The bit of a call's number that says to follow a link at the end of the path. It is above whatever else the number says.
+pub mod follow {
+    use crate::layout::{may, store};
+    /// Of `chmod`, above the permissions.
+    pub const WITH_MODE: i32 = store::PERMISSIONS + 1;
+    /// Of `access`, above what somebody wants to do with the file.
+    pub const WITH_RIGHTS: i32 = (may::READ | may::WRITE | may::SEARCH) + 1;
+}
+/// What the kernel answers to one step of a call when there is more to do.
+pub const MORE: u32 = true as u32;
+
 /// Bytes cross between two modules in registers, so many at a time.
 pub const REGISTERS: u32 = 64;
+/// Beside the length of a path that has all of its bytes on the stage. Then those in registers mean nothing. The part beside the
+/// program can't load 64 bytes at once when the program's memory ends before that.
+pub const ON_STAGE: u32 = 1 << 31;

@@ -1,10 +1,11 @@
 /** Starts of programs, with somebody else who does something at one of their steps. */
 import { expect } from "bun:test"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
+import { RustCore } from "../../../../kernel/core/core.ts"
+import { admit } from "../../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
-import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
 import { bootWith } from "../../check.ts"
 import {
   appCount,
@@ -18,6 +19,8 @@ import {
   signaled,
   startErrnoOf,
 } from "../../core.ts"
+import { Core, coreNamed } from "../../core/builds.ts"
+import { CheckedCore } from "../../core/checked.ts"
 import { type Page, pageOn } from "../page.ts"
 import { type Change, clear, put, RUNNABLE } from "./changes.ts"
 import { ending, execs, LARGE, LOOKED_AT, ONE, OTHER, spawns, SYSTEM, TWO } from "./programs.ts"
@@ -63,6 +66,47 @@ class WatchedFiles extends Files {
     return super.close(handle)
   }
 }
+type AnyRustCore = new (...given: Parameters<NonNullable<HostOptions["coreOf"]>>) => RustCore
+/** Its steps are the calls for a start. What one of them does in Rust is a change of its own, or only a look. */
+const watched = (OfBuild: AnyRustCore): AnyRustCore =>
+  class extends OfBuild {
+    override findProgram(
+      ...given: Parameters<RustCore["findProgram"]>
+    ): ReturnType<RustCore["findProgram"]> {
+      between()
+      return super.findProgram(...given)
+    }
+    override openProgram(
+      ...given: Parameters<RustCore["openProgram"]>
+    ): ReturnType<RustCore["openProgram"]> {
+      between()
+      return super.openProgram(...given)
+    }
+    override openedProgram(
+      ...given: Parameters<RustCore["openedProgram"]>
+    ): ReturnType<RustCore["openedProgram"]> {
+      between()
+      return super.openedProgram(...given)
+    }
+    override readProgram(
+      ...given: Parameters<RustCore["readProgram"]>
+    ): ReturnType<RustCore["readProgram"]> {
+      between()
+      return super.readProgram(...given)
+    }
+    override forgetProgram(
+      ...given: Parameters<RustCore["forgetProgram"]>
+    ): ReturnType<RustCore["forgetProgram"]> {
+      between()
+      return super.forgetProgram(...given)
+    }
+  }
+function watchedCore(): Pick<HostOptions, "coreOf"> {
+  const core = coreNamed(process.env.LAB_CORE)
+  if (core === Core.TYPESCRIPT) return {}
+  const Watched = watched(core === Core.CHECKED ? CheckedCore : RustCore)
+  return { coreOf: (modules, around) => new Watched(modules, around) }
+}
 /** Lets another Worker start every program, and starts what others give it. */
 export class ApartHost extends SuspendHost {
   protected override mustLeave(): boolean {
@@ -71,7 +115,7 @@ export class ApartHost extends SuspendHost {
 }
 /** A second Worker beside that of `host`. It starts whatever that one doesn't. */
 export function beside(
-  { kernel: { memory, at }, image }: SuspendHost,
+  { files, kernel: { memory, at }, image }: SuspendHost,
   options: Pick<HostOptions, "compile" | "checked">,
   Host = SuspendHost,
   OwnFiles = Files,
@@ -80,6 +124,8 @@ export function beside(
     spread: Spread.NONE,
     askTurn: (turn) => void setImmediate(turn),
     companion: () => Promise.reject(new Error("nobody forks")),
+    // Both Workers have the same page.
+    want: (question) => files.questions.tell?.(question),
     ...options,
   })
   host.open()
@@ -104,7 +150,7 @@ export interface Options extends NonNullable<Parameters<typeof bootWith>[3]> {
   readonly isApart?: boolean
 }
 const SOURCES = [ending(SYSTEM), ONE, TWO].map((bytes) => Buffer.from(bytes))
-const ADMISSION = { admitter: async () => rewriteInterruptsOwned }
+const ADMISSION = { admitter: async () => admit }
 export const compileChecked: HostOptions["compile"] = async (id, source, checked, signal) => {
   between()
   const compiled = await compile(id, source, ADMISSION, checked, signal)
@@ -131,7 +177,13 @@ export interface World extends Page {
 }
 export async function world({ isApart = false, ...options }: Options = {}): Promise<World> {
   const Host = isApart ? ApartHost : SuspendHost
-  const host = await boot({ Files: WatchedFiles, Host, compile: compileChecked, ...options })
+  const host = await boot({
+    Files: WatchedFiles,
+    Host,
+    compile: compileChecked,
+    ...watchedCore(),
+    ...options,
+  })
   const { files, kernel } = host
   const { memory, at } = kernel
   const hosts = [host]

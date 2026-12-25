@@ -5,9 +5,10 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
-import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import {
   BYTES_AT_ONCE,
   FROM_ROOT,
@@ -33,6 +34,7 @@ import {
   Head,
   I as Pipe,
   InodeField,
+  leftInMemory,
   LoadField,
   LoadState,
   LOCK_WAITERS,
@@ -46,6 +48,7 @@ import {
   PAGE_OWNER,
   PIPE_BASE,
   PIPE_BUF,
+  ROOM_TRIES,
   ROOT_INO,
   type StoreStat,
   Task,
@@ -64,7 +67,9 @@ import {
   tablesOf,
   USERS,
   type World,
+  worldOn,
 } from "../world.ts"
+import { NearDisk } from "../late/near-disk.ts"
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
 import { PAGE_PIPE_CASES } from "./page-pipes.ts"
@@ -74,33 +79,10 @@ import { chooseCore } from "./version.ts"
 
 /** More calls of a program that the page can make. */
 interface Calls extends PageCalls {
-  readonly runtime_fs: PageCalls["runtime_fs"] & {
-    path_open_mode(
-      directory: number,
-      follow: number,
-      path: number,
-      pathBytes: number,
-      flags: number,
-      rights: bigint,
-      inheriting: bigint,
-      fdFlags: number,
-      mode: number,
-      out: number,
-    ): number
-  }
   readonly runtime_proc: { pipe2(out: number, flags: number): number }
-  readonly wasi_snapshot_preview1: {
+  readonly wasi_snapshot_preview1: PageCalls["wasi_snapshot_preview1"] & {
     fd_read(fd: number, pieces: number, count: number, out: number): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
-    fd_close(fd: number): number
-    path_rename(
-      from: number,
-      path: number,
-      pathBytes: number,
-      to: number,
-      otherPath: number,
-      otherBytes: number,
-    ): number
   }
 }
 const [RIGHT_READ, RIGHT_WRITE] = [0x2n, 0x40n]
@@ -321,13 +303,16 @@ const before =
     makeSlot(h)
     act(pageOf(h.world, slot), h)
   }
-const ofSockets = Object.entries(PAGE_SOCKET_STOPS).map(([name, { prepare, call }]) => {
-  const stop: Stop = {
-    prepare: before(({ sockets }, h) => prepare(sockets, h)),
-    call: (h) => call(new Page(h.world, slot).sockets, h),
-  }
-  return [name, stop] as const
-})
+const ofSockets = Object.entries(PAGE_SOCKET_STOPS).map(
+  ([name, { prepare, call, several = false }]) => {
+    const stop: Stop = {
+      several,
+      prepare: before(({ sockets }, h) => prepare(sockets, h)),
+      call: (h) => call(new Page(h.world, slot).sockets, h),
+    }
+    return [name, stop] as const
+  },
+)
 const stops: Readonly<Record<string, Stop>> = {
   ...Object.fromEntries(ofSockets),
   stat: {
@@ -347,6 +332,18 @@ const stops: Readonly<Record<string, Stop>> = {
   close: {
     prepare: before((page) => page.open("/etc/passwd")),
     call: onPage((page) => page.close(0)),
+  },
+  "write, read and cut a file": {
+    prepare: makeSlot,
+    call: onPage(({ files }) => {
+      const flags = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
+      const handle = files.open("/open/much", flags, MODE, { acts: ActsAs.Itself })!
+      files.write(handle, new Uint8Array(3 * BYTES_AT_ONCE).fill(7), 0)
+      files.read(handle, new Uint8Array(BYTES_AT_ONCE), 100)
+      files.truncate(handle, 1)
+      files.close(handle)
+    }),
+    several: true,
   },
   rename: { prepare: makeSlot, call: onPage((page) => page.rename("/open/a", "/open/c")) },
   pipe: { prepare: makeSlot, call: onPage((page) => page.pipe()) },
@@ -422,7 +419,7 @@ const NEEDS_STEPS = new Set([
 
 /** The exception of a full stack, or whatever else ends a call of the page and leaves the page alive. */
 class Cut extends Error {}
-/** Cuts a call at every step. Then the same page makes its next one, and that puts everything right. */
+/** Cuts a call at every step. Then everything is right at once, and the same page makes its next one. */
 function goOnAfterEach(
   equal: (what: string, got: unknown, want: unknown) => void,
   { prepare, call, several = false, wakes = false }: Stop,
@@ -451,8 +448,6 @@ function goOnAfterEach(
       if (!(error instanceof Cut)) throw error
     }
     left = Infinity
-    // Of a process that has no such descriptor, so it only needs the lock.
-    equal(`the next call after step ${steps}`, page.close(50), -Errno.BADF)
     equal(`the lock after step ${steps}`, h.world.words[h.world.at.base + Head.LOCK], 0)
     equal(`the tables after step ${steps}`, broken(h.world).slice(0, 3).join("; "), "")
     // How much was ever taken back is counted, and stays.
@@ -460,8 +455,93 @@ function goOnAfterEach(
     const [notOld, notDone] = [old, done].map((tables) =>
       differences(live, tables, true).filter((text) => !wakes || !isWake(text)),
     )
-    if (several || notOld!.length === 0 || notDone!.length === 0) continue
-    equal(`the change after step ${steps}`, notOld!.concat("or", notDone!).join("; "), "")
+    const isWhole = several || notOld!.length === 0 || notDone!.length === 0
+    if (!isWhole)
+      equal(`the change after step ${steps}`, notOld!.concat("or", notDone!).join("; "), "")
+    // Of a process that has no such descriptor, so it only needs the lock.
+    equal(`the next call after step ${steps}`, page.close(50), -Errno.BADF)
+  }
+}
+
+/** A call of the page needs less than that from the disk. */
+const MOST_ANSWERS = 20
+
+/** The page on a system whose files are on a disk that has forgotten all names, and what a look at one of them needs. */
+class ColdPage {
+  readonly h: Hand
+  readonly other: World
+  readonly near: NearDisk
+  /** On the way of the look: directories of which nobody knows the names. Others stay known, because a program is in them. */
+  readonly forgotten: number
+  readonly page: Page
+  private readonly state: number
+  constructor(most?: number) {
+    const disks: NearDisk[] = []
+    const world = worldOn(
+      (memory, at) => void disks.push(new NearDisk(memory, at, false, undefined, most)),
+    )
+    this.near = disks[0]!
+    this.h = new Hand(false).with(world)
+    this.other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
+    this.page = pageOf(world, pageProcess(world))
+    const row = FIRST_PROCESS_LOAD + this.page.slot
+    this.state = Head.LOADS + row * LoadField.WORDS + LoadField.STATE
+    const { files } = world
+    files.actFor(0, 0)
+    const rows = ["/", "/home", "/home/u", "/home/u/pub"].map((path) => {
+      const stat = newStat()
+      files.stat(ROOT_INO, path, true, stat)
+      return files.at.inode + stat.row * InodeField.WORDS
+    })
+    this.near.forget()
+    // Whatever is below the first one is gone with its names.
+    const first = rows.findIndex((row) => files.w[row + InodeField.ABSENT] !== 0)
+    this.forgotten = first < 0 ? 0 : rows.length - first
+  }
+  look(): number | undefined {
+    return this.step(() => this.page.files.stat("/home/u/pub/deep", true, newStat()))
+  }
+  /** What the page makes again until none of its calls has to wait, as `PageFiles.patient` does. */
+  step<T>(work: () => T): T {
+    const result = work()
+    if (result !== BLOCK) this.page.files.over()
+    return result
+  }
+  /** The same, when the disk brings whatever it needs. */
+  brought<T>(work: () => T): T {
+    for (let answers = 0; answers < MOST_ANSWERS; answers++) {
+      const result = this.step(work)
+      if (result !== BLOCK) return result
+      this.near.disk.serveLoads()
+    }
+    throw new Error("The disk has brought all of it, and the page still waits.")
+  }
+  /** A new file that the page may write to. */
+  makes(name: string): number {
+    const { files } = this.page
+    const flags = OpenFlag.CREAT | OpenFlag.WRITE
+    const handle = this.brought(() => files.open(name, flags, MODE, { acts: ActsAs.Itself }))
+    if (handle === undefined || handle < 0) throw new Error(`Could not make ${name}: ${handle}`)
+    return handle
+  }
+  get words(): Int32Array {
+    return this.h.world.files.w
+  }
+  get question(): number {
+    return this.words[this.state]!
+  }
+  /** The disk has no room for more, until it is asked to save again. */
+  fillUp(): void {
+    const { words } = this
+    this.near.disk.commit()
+    words[Head.FULL] = Errno.NOSPC
+    words[Head.FULL_AT] = words[Head.CHANGES]! - 1
+  }
+  /** What the disk says about it, without bringing anything. */
+  answer(errno: number): void {
+    const { words } = this
+    words[this.state - LoadField.STATE + LoadField.ERRNO] = errno
+    words[this.state] = LoadState.DONE
   }
 }
 
@@ -471,6 +551,9 @@ const processesOf = ({ kernel, at }: World): number =>
     (state) => state !== 0,
   ).length
 
+const PAGE = 4096
+/** For all files of a system that saves nothing. */
+const FEW_PAGES = 100
 const [NAME, OF_SYSTEM] = ["/open/a", "/etc/shadow"]
 /** One of `USERS`, who may change what is in `/open`. */
 const STRANGER = 3
@@ -596,6 +679,29 @@ const cases: Readonly<Record<string, Case>> = {
     now += 60_000
     f.equal("a look with the core", look(), 0)
     f.equal("processes with the page's", processesOf(h.world), before + 1)
+    f.isWhole(h)
+  },
+  "the page's process begins in the root directory, which its programs find at the fourth descriptor"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const { calls, kernel } = h.world
+    const slot = pageProcess(h.world)
+    const task = new Task(slot, kernel.proc(slot, P.Pid), slot)
+    f.equal("it begins", kernel.core?.settleIn(slot), 0)
+    const kept = [0, 1, 2, 3, 4].map((fd) => calls.preopen(task, fd))
+    f.equal("the names of its descriptors", kept.join(), ",,,/,")
+    f.equal("where it works", calls.getcwd(task), "/")
+    const [root, seen] = [new Stat(), new Stat()]
+    f.equal("stat of the root", calls.stat(task, AT_CWD, "/", true, root), 0)
+    f.equal("fstat", calls.fstat(task, 3, seen), 0)
+    f.equal("the directory", seen.ino, root.ino)
+    f.equal("a path from there", calls.stat(task, 3, "etc/passwd", true, seen), 0)
+    f.equal(
+      "a list",
+      calls.list(task, 3, 0, () => true),
+      0,
+    )
     f.isWhole(h)
   },
   "without room for the page's process it is TypeScript that answers"(f) {
@@ -771,7 +877,8 @@ const cases: Readonly<Record<string, Case>> = {
     w[map] = kept
     w[question + LoadField.STATE] = LoadState.DONE
     f.equal("the read afterwards", page.read(fd), 100)
-    f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
+    page.files.over()
+    f.equal("the question after that step", w[question + LoadField.STATE], LoadState.NONE)
     f.isWhole(h)
   },
   "a lock that somebody has is there for the page when they give it back"(f) {
@@ -843,6 +950,143 @@ const cases: Readonly<Record<string, Case>> = {
       same(`${name}: changes under the page's lock`)
     }
     f.isWhole(h)
+  },
+  "names that are only on the disk are a reason to wait"(f) {
+    const cold = new ColdPage()
+    f.equal("the first look", cold.look(), BLOCK)
+    f.equal("the question", cold.question, LoadState.ASKED)
+    f.equal("a look before the answer", cold.look(), BLOCK)
+    let answers = 0
+    do cold.near.disk.serveLoads()
+    while (++answers < 10 && cold.look() === BLOCK)
+    f.isTrue("nearly all names are only on the disk", cold.forgotten > 2)
+    f.equal("answers", answers, cold.forgotten)
+    f.equal("a look afterwards", cold.look(), 0)
+    f.equal("the question afterwards", cold.question, LoadState.NONE)
+    f.isWhole(cold.h)
+  },
+  "names that the disk can't bring are an error, once for each question"(f) {
+    const cold = new ColdPage()
+    f.equal("the first look", cold.look(), BLOCK)
+    cold.answer(-Errno.IO)
+    f.equal("the look after the answer", cold.look(), -Errno.IO)
+    f.equal("the question afterwards", cold.question, LoadState.NONE)
+    f.equal("a new look", cold.look(), BLOCK)
+    f.equal("its question", cold.question, LoadState.ASKED)
+  },
+  // It goes away to wait, and makes the call from its start again. So the core counts for it.
+  "the page asks for room only so often"(f) {
+    const cold = new ColdPage(FEW_PAGES)
+    const { files } = cold.page
+    const handle = cold.makes("/open/much")
+    let end = 0
+    for (; leftInMemory(cold.words) > 1; end += PAGE) {
+      const count = cold.brought(() => files.write(handle, new Uint8Array(PAGE), end))
+      if (count !== PAGE) throw new Error(`No room after ${end} bytes: ${count}`)
+    }
+    /** Each answer is `errno`, and saves nothing. The page looks once more before it comes, and that is no new question. */
+    const write = (bytes: number, errno: number): { answer: number | undefined; asked: number } => {
+      const from = new Uint8Array(bytes)
+      const again = (): number | undefined => cold.step(() => files.write(handle, from, end))
+      for (let asked = 0; ; asked++) {
+        const answer = again()
+        if (answer !== BLOCK || asked > 2 * ROOM_TRIES) return { answer, asked }
+        f.equal(`${bytes} bytes, before the answer`, again(), BLOCK)
+        cold.answer(errno)
+      }
+    }
+    for (const bytes of [BYTES_AT_ONCE, 3 * BYTES_AT_ONCE]) {
+      const helpless = write(bytes, 0)
+      f.equal(`${bytes} bytes`, helpless.answer, -Errno.NOSPC)
+      f.equal(`${bytes} bytes: so often it asked`, helpless.asked, ROOM_TRIES)
+      const refused = write(bytes, -Errno.IO)
+      f.equal(`${bytes} bytes that the disk refuses`, refused.answer, -Errno.IO)
+      f.equal(`${bytes} bytes: it asked again`, refused.asked, 1)
+    }
+    f.isWhole(cold.h)
+  },
+  "the page asks once for a save, however often it looks"(f) {
+    const cold = new ColdPage()
+    const { files } = cold.page
+    const { words } = cold
+    const handle = cold.makes("/open/much")
+    const write = (): number | undefined =>
+      cold.step(() => files.write(handle, new Uint8Array(PAGE), 0))
+    const waits = (what: string): void => {
+      cold.fillUp()
+      const before = words[Head.SYNC_WANT]!
+      let looks = 0
+      while (looks < 2 * ROOM_TRIES && write() === BLOCK) looks++
+      f.equal(`${what}: looks`, looks, 2 * ROOM_TRIES)
+      f.equal(`${what}: saves that it asked for`, words[Head.SYNC_WANT]! - before, 1)
+    }
+    waits("with room afterwards")
+    cold.near.disk.commit()
+    f.equal("the write", write(), PAGE)
+    waits("with a disk that fails")
+    words[Head.SYNC_ERRNO] = Errno.IO
+    words[Head.SYNC_DONE] = words[Head.SYNC_WANT]!
+    f.equal("the write that the disk fails", write(), -Errno.IO)
+    words[Head.SYNC_ERRNO] = 0
+    waits("once more")
+    f.isWhole(cold.h)
+  },
+  async "a step of the page hears what the disk can't bring, whichever of its calls has asked"(f) {
+    /** Counts what `patient` hears of. */
+    class Counting extends PageFiles {
+      get asks(): number {
+        return this.asked
+      }
+    }
+    const cold = new ColdPage()
+    const { files: rust, core } = cold.page
+    const { kernel, at } = cold.h.world
+    const files = new Counting(kernel.memory, at, new LastCalls(0), rust)
+    // Nobody has anything in these directories in use, so their names can leave.
+    const [FIRST, DIRECTORY] = ["/home/u/pub/deep", "/home/u/pub/more"]
+    const SECOND = `${DIRECTORY}/file`
+    f.equal(
+      "the directory",
+      cold.brought(() => rust.mkdir(DIRECTORY, 0o755, { acts: ActsAs.Itself })),
+      0,
+    )
+    rust.close(cold.makes(SECOND))
+    cold.near.forget()
+    let questions = 0
+    /** Asks for the names above, and then for those in the directory. `errno` is what the disk says to that. */
+    const look = (errno: number) => (): number => {
+      const first = rust.stat(FIRST, false, newStat())!
+      const result = first === 0 ? rust.stat(SECOND, false, newStat())! : first
+      if (result !== BLOCK) return result
+      questions++
+      if (first === BLOCK || errno === 0) cold.near.disk.serveLoads()
+      else cold.answer(errno)
+      return BLOCK
+    }
+    f.equal("the look that the disk fails", await files.patient(look(-Errno.IO)), -Errno.IO)
+    f.isTrue("it had to ask for both", questions > 1)
+    f.equal("questions that it knows of", files.asks, questions)
+    f.equal("the question afterwards", cold.question, LoadState.NONE)
+    f.equal("how often it has asked, for the next step", core.asked, 0)
+    f.equal("the next look", await files.patient(look(0)), 0)
+    f.isWhole(cold.h)
+  },
+  "a question that somebody with the lock kept from waiting is answered too"(f) {
+    const cold = new ColdPage()
+    const { mutex } = cold.other.kernel
+    mutex.take()
+    let error: unknown
+    try {
+      cold.look()
+    } catch (thrown) {
+      error = thrown
+    }
+    mutex.drop()
+    f.equal("what it throws", (error as Error | undefined)?.constructor.name, "LockTaken")
+    f.equal("the question", cold.question, LoadState.ASKED)
+    cold.answer(-Errno.IO)
+    f.equal("the look after the answer", cold.look(), -Errno.IO)
+    f.equal("the question afterwards", cold.question, LoadState.NONE)
   },
   "two processes of the page have files of their own"(f) {
     const h = new Hand(false)

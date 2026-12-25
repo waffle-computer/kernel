@@ -24,7 +24,7 @@ import {
   Locks,
   NO_END,
 } from "../core.ts"
-import { AT_CWD } from "../world.ts"
+import { allWritten, AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
 
 export interface Case {
@@ -148,6 +148,12 @@ export function freezePages({ world: { files } }: Program): void {
   w[Head.DIRTY_PAGES] = END
   w[Head.DIRTY_PAGE_COUNT] = 0
   w[Head.PAGE_AGAIN] = 0
+}
+/** As right after the disk Worker has saved everything. */
+export function allSaved(p: Program): void {
+  freezePages(p)
+  allWritten(p.world)
+  p.world.files.w[Head.MARKED] = 1
 }
 /** Locks all of an open file, for the process or for whoever has that file. */
 export function lockAll(p: Program, slot: number, fd: number, kind: LockKind): void {

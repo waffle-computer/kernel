@@ -3,6 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/talks.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import {
   LINGER_BYTES,
   Message,
@@ -21,13 +22,13 @@ import {
   Shut,
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, F, P, Signal } from "../core.ts"
+import { Errno, F, P, Signal, Task } from "../core.ts"
 import { answering, newWorker, OTHER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
-import { childOf } from "./relatives.ts"
+import { childOf, thread } from "./relatives.ts"
 import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, OUT } from "./program.ts"
 import {
@@ -53,6 +54,8 @@ const [PORT, OTHER_PORT] = [5000, 5001] as const
 const FAR = inet(PORT, [10, 0, 0, 1])
 const LIMIT_MS = 20
 const LONG_MS = 100_000
+/** The end of `::ffff:127.0.0.1`. */
+const MAPPED = [0xff, 0xff, 127, 0, 0, 1] as const
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
@@ -111,13 +114,46 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const server = new Talker(f, h)
     const listener = server.listener(unix("\0there"))
-    const client = anotherProcess(server)
+    const child = anotherProcess(server)
+    const { kernel } = h.world
+    const { pid, slot } = child.program.by!
+    const IMAGE = 7
+    kernel.setProc(slot, P.Executed, IMAGE)
+    // One of its threads connects. Which program it is stands in the row of the process.
+    const other = thread(child.h, child.program.by!, true)
+    const client = new Talker(f, child.h, new Task(other, pid, slot, kernel.proc(other, P.Thread)))
     const fd = client.socket(Domain.UNIX)
     f.equal("connect", client.connect(fd, unix("\0there")), 0)
     f.equal("accept", server.accept(listener), 0)
-    const { pid } = client.program.by!
-    f.equal("the process", server.option(server.told, SocketOption.PEERCRED), pid)
+    const accepted = server.told
+    f.equal("the process", server.option(accepted, SocketOption.PEERCRED), pid)
+    const sockets = socketsOf(kernel)
+    const socket = sockets.socketOf(kernel.file(h.task.slot, accepted))
+    f.equal("its program", sockets.get(socket, Socket.PeerImage), IMAGE)
     f.isWhole(h)
+    isInRust(f, h, "accept4", "getsockopt")
+    isInRust(f, child.h, "socket", "connect")
+  },
+  "the port of the kernel's name server is not for programs"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const bind = (domain: Domain, type: SocketType, address: Uint8Array): number | undefined =>
+      talker.net(
+        "bind",
+        talker.socket(domain, type),
+        ...putAddress(talker.program.place.memory!, address),
+      )
+    for (const type of [SocketType.STREAM, SocketType.DGRAM])
+      for (const [what, domain, address] of [
+        ["everywhere", Domain.INET4, inet(DNS_PORT, [0, 0, 0, 0])],
+        ["here", Domain.INET4, inet(DNS_PORT)],
+        ["here by IPv6", Domain.INET6, inet6(DNS_PORT)],
+        ["here, an IPv4 address in the form of IPv6", Domain.INET6, inet6(DNS_PORT, MAPPED)],
+      ] as const)
+        f.equal(`${what}, ${type}`, bind(domain, type, address), Errno.ACCES)
+    f.equal("the next port", bind(Domain.INET4, SocketType.STREAM, inet(DNS_PORT + 1)), 0)
+    f.isWhole(h)
+    isInRust(f, h, "bind")
   },
   "a pipe and a socket belong to whoever makes them, and a connection to whoever accepts it"(f) {
     const h = new Hand(false)
@@ -332,8 +368,9 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "connect", "getsockopt")
   },
+  // A thread is asked, and the way out is in the row of its process.
   "another computer answers"(f) {
-    const [h, client, gate] = two(f)
+    const [h, gate, client] = two(f)
     const { kernel } = h.world
     const sockets = socketsOf(kernel)
     const listener = gate.socket()
@@ -361,6 +398,39 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("and the next", client.connect(quick, FAR), NetErrno.ISCONN)
     f.isWhole(h)
     isInRust(f, h, "connect", "accept4", "getpeername")
+  },
+  "an address of this computer is one in the form of IPv6 too, and never goes to the gateway"(f) {
+    const [h, talker, gate] = two(f)
+    const { kernel } = h.world
+    const gateway = gate.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    const number = socketsOf(kernel).openGateway(kernel.file(h.task.slot, gateway))
+    kernel.setProc(h.task.slot, P.Gateway, number)
+    const listener = talker.listener(inet(PORT), 8)
+    const there = talker.socket(Domain.INET4, SocketType.DGRAM)
+    talker.bind(there, inet(PORT))
+    const quick = (): number => talker.socket(Domain.INET6, SocketType.STREAM | TypeFlag.NONBLOCK)
+    for (const host of [
+      [0, 0, 0, 0],
+      [127, 0, 0, 1],
+      [127, 9, 9, 9],
+    ]) {
+      const to = (port: number): Uint8Array => inet6(port, [0xff, 0xff, ...host])
+      f.equal(`connect to ${host.join(".")}`, talker.connect(quick(), to(PORT)), 0)
+      f.equal(`accept from ${host.join(".")}`, talker.accept(listener), 0)
+      const lost = quick()
+      f.equal(
+        `connect to nobody at ${host}`,
+        talker.connect(lost, to(OTHER_PORT)),
+        NetErrno.INPROGRESS,
+      )
+      f.equal("what became of that", talker.option(lost, SocketOption.ERROR), NetErrno.CONNREFUSED)
+      const sender = talker.socket(Domain.INET6, SocketType.DGRAM)
+      f.equal(`send to ${host.join(".")}`, talker.sendTo(sender, to(PORT), ONE), 0)
+      talker.receives(there, ONE, 100)
+    }
+    f.equal("what came to the gateway", gate.accept(gateway), Errno.AGAIN)
+    f.isWhole(h)
+    isInRust(f, h, "connect", "accept4", "sendto")
   },
   "a connect with a time limit gives up, and the connection still comes"(f) {
     const [h, client, gate] = two(f)

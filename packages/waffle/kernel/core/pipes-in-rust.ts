@@ -41,8 +41,12 @@ export class PipesInRust {
    * `EAGAIN` in place of `BLOCK`, and nobody wakes the process.
    */
   read(fd: number, most: number, how = 0): Uint8Array<ArrayBuffer> | number | undefined {
+    return this.whole((rust) => this.readFrom(rust, fd, most, how | Step.IN_PLACE))
+  }
+  /** A call that is cut off gives the lock back. */
+  private whole<T>(call: (rust: RustCore) => T): T | undefined {
     const { ready } = this.core
-    return ready && this.readFrom(ready, fd, most, how | Step.IN_PLACE)
+    return ready?.whole(() => call(ready))
   }
   private readFrom(
     rust: RustCore,
@@ -90,16 +94,17 @@ export class PipesInRust {
 
   /** How many of these bytes found room. When the other side of a connection is closed, all of them are lost, and the next write says so. */
   write(fd: number, from: Uint8Array): number | undefined {
-    const { ready } = this.core
-    if (!ready) return undefined
-    const most = ready.stage.length
-    const first = this.writeStep(ready, fd, from, 0)
+    return this.whole((rust) => this.writeTo(rust, fd, from))
+  }
+  private writeTo(rust: RustCore, fd: number, from: Uint8Array): number | undefined {
+    const most = rust.stage.length
+    const first = this.writeStep(rust, fd, from, 0)
     if (first !== most) return first
     let done = first
     // What has gone counts, whatever the next step says, also when somebody else has the lock by then.
     unlessTaken(() => {
       for (let count = most; count === most && done < from.length; done += count)
-        count = Math.max(0, this.writeStep(ready, fd, from, done) ?? 0)
+        count = Math.max(0, this.writeStep(rust, fd, from, done) ?? 0)
     })
     return done
   }

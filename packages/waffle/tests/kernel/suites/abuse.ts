@@ -7,14 +7,22 @@ import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { build, call, constant, memoryAt, padded } from "../worker/module.ts"
+import { print } from "./script-cases.ts"
 
 const FOUR = { workers: 4, warm: 4 }
+const TWO_WORKERS = "two Workers"
 const WAYS: Readonly<Record<string, BootOptions>> = {
   one: { host: { spread: "none" } },
   usual: {},
   busy: { ...FOUR, host: { spread: "busy" } },
   /** As `busy`, but a busy program goes on to the end of its slice. */
   "busy-whole": { ...FOUR, host: { spread: "busy", wakeSliceMs: 4 } },
+  /** What a program does to those of the other Worker. Its turns are so long that only its calls take the lock. */
+  [TWO_WORKERS]: {
+    workers: 2,
+    warm: 2,
+    host: { spread: "none", sliceMs: MINUTE_MS, sharedSliceMs: MINUTE_MS, wakeSliceMs: MINUTE_MS },
+  },
 }
 const LIMIT_MS = 45_000
 const INTERRUPT = 2
@@ -45,6 +53,21 @@ async function beside(page: KernelPage, guest: string): Promise<string | undefin
   const { runsMs } = await page.call<Neighbour>("neighbour", guest, RUNS)
   return runsMs.length === RUNS ? undefined : `only ${runsMs.length} of ${RUNS} commands ran`
 }
+const OTHER_WORKER = 1
+const BROKEN = 1
+const LONG_AFTER_MS = 500
+const MOST_WAIT_MS = 15_000
+/** The call of a program breaks down with the lock. The program can't go on, and a shell in the first Worker gets the lock. */
+async function besideBroken(page: KernelPage): Promise<string | undefined> {
+  const ended = page.call<{ code: number }>("on", OTHER_WORKER, "brokenCall")
+  await Promise.race([ended, Bun.sleep(LONG_AFTER_MS)])
+  const shell = page.sh(": >beside && echo went on")
+  const answer = await Promise.race([shell, Bun.sleep(MOST_WAIT_MS)])
+  if (!answer) return "the shell still waits for the lock"
+  if (answer.out !== "went on\n") return `the shell printed ${JSON.stringify(answer.out)}`
+  const { code } = await ended
+  return code === BROKEN ? undefined : `the program ended with ${code}`
+}
 /** Ends at once. */
 const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] = []) =>
   build({
@@ -55,8 +78,6 @@ const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] 
   })
 /** Too much for an instance to be kept: 100 MiB. */
 const LARGE = ends(1600)
-const print = (bytes: Uint8Array): string =>
-  `printf '${Array.from(bytes, (byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("")}'`
 /** The image has no `chmod`, but a copy may run like what it was copied from. */
 const NEW = "cp /usr/bin/clear x"
 const TEN = Array(10).fill("p").join(" ")
@@ -91,6 +112,19 @@ async function outside(page: KernelPage): Promise<string> {
   if (held < 0) wrong.push(`programs have ${held} pages`)
   return wrong.concat(await page.call<readonly string[]>("pageAudit")).join("\n")
 }
+/**
+ * More programs that compute than one turn of their Worker has room for. The first that is through says who has come to a quarter
+ * of the way by then.
+ */
+const CROWD = [1, 2, 3, 4, 5, 6, 7, 8]
+const COUNT = `for n in ${CROWD.join(" ")}; do (
+i=0; while [ $i -lt 40000 ]; do i=$((i+1)); [ $i -ne 10000 ] || : >on$n; done
+(set -C; : >first) 2>/dev/null && echo on*) & done; wait; rm on* first`
+async function crowd(page: KernelPage): Promise<string | undefined> {
+  const { out, err } = await page.sh(COUNT)
+  const all = CROWD.map((n) => `on${n}`).join(" ")
+  return out === `${all}\n` ? undefined : `only these got on: ${JSON.stringify(out)} ${err}`
+}
 async function afterwards(page: KernelPage): Promise<string> {
   const { out } = await page.sh("clear >/dev/null; echo alive")
   const { processes } = await page.call<{ processes: number }>("counts")
@@ -104,7 +138,7 @@ async function afterwards(page: KernelPage): Promise<string> {
 }
 async function abuse(run: TestRun): Promise<void> {
   const { part } = run.plan
-  const tests: Readonly<Record<string, (page: KernelPage) => Promise<unknown>>> = {
+  const usual: Readonly<Record<string, (page: KernelPage) => Promise<unknown>>> = {
     "faults and Ctrl-C": faults,
     ...Object.fromEntries(
       NEIGHBOURS.map((guest) => [`a shell beside ${guest}`, (page) => beside(page, guest)]),
@@ -113,6 +147,13 @@ async function abuse(run: TestRun): Promise<void> {
       MIB.map((mib) => [`a program that grows to ${mib} MiB`, (page) => page.call("grow", mib)]),
     ),
     "programs that no compiler made": outside,
+    // With more Workers it would also be up to the computer.
+    ...(part === "one" && { "many programs that compute": crowd }),
+  }
+  const tests = {
+    ...(part === TWO_WORKERS
+      ? { "a shell beside a program whose call breaks down": besideBroken }
+      : usual),
     "the kernel afterwards": afterwards,
   }
   const chosen = run.choose(

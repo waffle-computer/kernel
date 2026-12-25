@@ -2,7 +2,9 @@
  * What the part beside a program does between the steps of a datagram, where others can come in. The kernel here is a list of
  * answers. `LAB_CORE_MODULES=DIRECTORY bun packages/waffle/tests/kernel/core/messages.ts`.
  */
+import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { THROWN } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { bridgesAlone, withTheRest } from "./files.ts"
 
@@ -158,6 +160,7 @@ function played({ call, steps, errno, count, byte, port }: Scene): readonly stri
       socket_type: () => SocketType.DGRAM,
       read: () => BigInt(Answer.NOT_HERE) << 32n,
       write: () => BigInt(Answer.NOT_HERE) << 32n,
+      take_pages: () => BigInt(Answer.NOT_HERE) << 32n,
       send: (_caller: number, _fd: number, wanted: number, how: number) =>
         step(wanted, how, undefined),
       receive: (_caller: number, _fd: number, wanted: number, how: number, from: number) =>
@@ -182,7 +185,11 @@ function played({ call, steps, errno, count, byte, port }: Scene): readonly stri
         void bytes.set(stage.subarray(offset, offset + count), to),
     },
     slow: { "runtime_net.recvfrom": () => SAID_ELSEWHERE },
-    turns: { budget: new WebAssembly.Global({ value: "i32", mutable: true }, BUDGET) },
+    turns: {
+      budget: new WebAssembly.Global({ value: "i32", mutable: true }, BUDGET),
+      broken: newBroken(),
+      [THROWN[1]]: JS_TAG,
+    },
   } as unknown as Imports
   const { exports } = new WebAssembly.Instance(module, withTheRest(module, offered))
   view.setUint32(LENGTH, 8, true)

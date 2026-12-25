@@ -36,12 +36,14 @@ import {
 } from "../core.ts"
 import { ECANCELED } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
-import { IpFamily } from "../../browser/net/net-constants.ts"
+import { IpFamily, IPV4_BYTES } from "../../browser/net/net-constants.ts"
+import { unmapped } from "../../browser/net/own-address.ts"
 import type { PageCore } from "../core/page.ts"
 import type { SocketLook } from "../core/host-calls.ts"
 import { type Arrived, type Here, SocketsInRust } from "../core/sockets-in-rust.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
+import { letGo, MOST_STALL_MS, opened, relay } from "./far-side.ts"
 import type { Listening } from "./listening.ts"
 
 const CHUNK = 65536
@@ -50,8 +52,17 @@ const MOST_NEWS = 64
 /** So long a listener waits after a table was full, and each time twice as long. */
 const FIRST_PAUSE_MS = 5
 const LAST_PAUSE_MS = 1_000
+/** So often somebody who waits for another computer looks whether the program is still there. */
+const LOOK_MS = 1_000
+/** The same for the sender of a message. Nothing else says that it is gone. */
+const LOOK_FOR_SENDER_MS = 250
 /** A table is full, until somebody closes something. */
-const FULL: ReadonlySet<number> = new Set([Errno.MFILE, Errno.NFILE, Errno.NOMEM, Errno.NOSPC])
+export const FULL: ReadonlySet<number> = new Set([
+  Errno.MFILE,
+  Errno.NFILE,
+  Errno.NOMEM,
+  Errno.NOSPC,
+])
 /** The user that Linux names when it doesn't know one. */
 const NOBODY = 65_534
 /** What a connection is watched for. Whether there is room, whoever waits for that asks itself. */
@@ -118,6 +129,20 @@ export class Connection {
     await this.outside.watch(this, Ctl.MOD, Ready.Out)
     while (!(await this.outside.factsOf(this)).isGone) await this.news()
   }
+  /** Whether the other side is still there when `work` is over. The answer comes sooner when it leaves. Nobody may read meanwhile. */
+  async outlasts(work: Promise<unknown>): Promise<boolean> {
+    let isOver = false
+    const over = (): void => {
+      isOver = true
+      this.tell()
+    }
+    work.then(over, over)
+    for (;;) {
+      await this.newsWithin(LOOK_MS)
+      if (isOver) return true
+      if ((await this.outside.factsOf(this)).isGone) return false
+    }
+  }
   async close(): Promise<void> {
     await this.outside.close(this)
   }
@@ -136,8 +161,8 @@ export type Sender = Here
 /** A server in here, as `listeningIn` finds it. Its number is never used again, so it tells it from one that has the port later. */
 export type Server = Omit<Listening, "address">
 
-/** The process at the other end, as it is now. */
-export type Peer = Pick<SocketLook, "pid" | "uid" | "gid">
+/** The process at the other end. Its user and group are those that it has now. `image` stays what it was. */
+export type Peer = Pick<SocketLook, "pid" | "uid" | "gid" | "image">
 /** One call: in Rust, or with the open file in TypeScript when Rust answers nothing. Both take the lock by themselves. */
 type InRust<T> = (rust: SocketsInRust) => T | undefined
 type InTypeScript<T> = (file: number) => Settled<T>
@@ -151,12 +176,20 @@ export interface KnownNames {
 export type NamesLoader = () => Promise<Pick<typeof import("./names.ts"), "serveNames">>
 const loadNames: NamesLoader = () => import("./names.ts")
 
+interface Gateway {
+  readonly way: NetworkEgress
+  /** It gets the connections that programs make to other computers. */
+  readonly listener: Connection
+}
+
 /** Of one wait for the lock that begins now: whether it has lasted too long. A Worker may keep the lock for good. */
 export type Patience = () => () => boolean
 const endless: Patience = () => () => false
 export interface OutsideOptions {
   readonly load?: NamesLoader
   readonly patience?: Patience
+  /** See `MOST_STALL_MS`. */
+  readonly mostStall?: number
   /** The page's calls in Rust. A Worker has none, nor has a system whose core is in TypeScript. */
   readonly core?: PageCore | undefined
 }
@@ -167,7 +200,9 @@ export class Outside {
   /** Who waits for anything that wakes the process, as for room in a pipe. */
   private woken: (() => void)[] = []
   /** Who can reach other computers, by the numbers that programs have. */
-  private readonly ways = new Map<number, NetworkEgress>()
+  private readonly ways = new Map<number, Gateway>()
+  /** One for each thing that page code does for a program, to end it. */
+  private readonly underWay = new Set<AbortController>()
   private names: KnownNames | undefined
   /** After a failure the next gateway begins again. */
   private readonly startNames: () => Promise<KnownNames>
@@ -184,6 +219,7 @@ export class Outside {
     private readonly epoll: number,
     load: NamesLoader,
     private readonly patience: Patience,
+    private readonly mostStall: number,
     private readonly rust: SocketsInRust | undefined,
   ) {
     this.startNames = memoizeLoad(() => load().then(({ serveNames }) => serveNames(this)))
@@ -199,7 +235,7 @@ export class Outside {
   }
   static async start(
     kernel: Kernel,
-    { load = loadNames, patience = endless, core }: OutsideOptions = {},
+    { load = loadNames, patience = endless, mostStall = MOST_STALL_MS, core }: OutsideOptions = {},
   ): Promise<Outside> {
     const { sockets, epolls } = addedTo(kernel)
     const slot = await answered(whenFree(kernel, patience, () => kernel.createHost(kernel.worker)))
@@ -213,12 +249,13 @@ export class Outside {
     )
     if (epoll < 0) throw new SocketError(-epoll)
     const rust = core && new SocketsInRust(core, slot)
-    return new Outside(kernel, sockets, epolls, slot, epoll, load, patience, rust)
+    return new Outside(kernel, sockets, epolls, slot, epoll, load, patience, mostStall, rust)
   }
   /** Every connection that it holds is lost. */
   async stop(): Promise<void> {
     if (this.isStopped) return
     this.isStopped = true
+    for (const each of this.underWay) each.abort()
     this.lookout.stop()
     const all = Array.from(this.open.values())
     this.open.clear()
@@ -246,14 +283,18 @@ export class Outside {
     inRust: InRust<T>,
     work: InTypeScript<T>,
   ): Promise<T> {
-    const { kernel, patience, rust, slot } = this
+    const { rust } = this
     const answer = rust && (await this.call(() => this.asked(connection, rust, inRust)))
     if (answer) return answer.answer
-    // In TypeScript, a call may look first and make its change then. So it has the lock from the beginning.
-    const whole = this.unlessStopped(() => {
+    return this.locked(() => {
       this.mustBeOpen(connection)
-      return { answer: work(kernel.file(slot, connection.fd)) }
+      return work(this.kernel.file(this.slot, connection.fd))
     })
+  }
+  /** In TypeScript, a call may look first and make its change then. So it has the lock from the beginning. */
+  private async locked<T>(work: UnderLock<T>): Promise<T> {
+    const { kernel, patience } = this
+    const whole = this.unlessStopped(() => ({ answer: work() }))
     return (await answered(kernel.whenTaken(whole, undefined, patience()))) as T
   }
   /** Nothing when TypeScript has to make the call. */
@@ -456,6 +497,7 @@ export class Outside {
       pid,
       uid: of(P.Uid, NOBODY),
       gid: of(P.Gid, NOBODY),
+      image: sockets.get(socket, K.PeerImage),
       gateway: of(P.Gateway, 0),
       port: sockets.get(socket, K.Port),
       host: sockets.nameOf(socket).slice(),
@@ -535,7 +577,7 @@ export class Outside {
     const binding = this.must(
       socket,
       (rust) => rust.bind(socket.fd, port),
-      (file) => this.sockets.bind(file, { ...newAddress(), port }),
+      (file) => this.sockets.bind(file, { ...newAddress(), port }, false),
     )
     return this.kept(socket, binding)
   }
@@ -559,7 +601,7 @@ export class Outside {
       )
       if (typeof came !== "number") {
         const { domain, port, bytes, isWhole, gateway } = came
-        return { domain, port, bytes, isWhole, way: this.ways.get(gateway) }
+        return { domain, port, bytes, isWhole, way: this.ways.get(gateway)?.way }
       }
       if (came !== -Errno.AGAIN) throw new SocketError(-came)
       await socket.news()
@@ -580,6 +622,14 @@ export class Outside {
       isWhole: length === count,
       gateway,
     }
+  }
+  /** Whether the socket that sent a message is still there when `work` is over. The answer comes sooner when it is closed. */
+  async outlasts({ port }: Sender, work: Promise<unknown>): Promise<boolean> {
+    while (!(await endsWithin(work, LOOK_FOR_SENDER_MS))) {
+      const isThere = await this.locked(() => this.sockets.atPort(port, SocketType.DGRAM) !== NONE)
+      if (!isThere) return false
+    }
+    return true
   }
   /** Nobody hears of it when the message is lost. */
   async send(socket: Connection, bytes: Uint8Array, { domain, port }: Sender): Promise<void> {
@@ -646,24 +696,44 @@ export class Outside {
       (rust) => rust.openGateway(listener.fd),
       (file) => this.sockets.openGateway(file),
     )
-    this.ways.set(number, way)
-    void this.acceptAll(listener, (inner) => void this.carry(inner, way).catch(ignore)).catch(
-      ignore,
-    )
+    this.ways.set(number, { way, listener })
+    const take = (inner: Connection): void =>
+      void this.endable((abort) => this.carry(inner, way, abort)).catch(ignore)
+    void this.acceptAll(listener, take).catch(ignore)
     return number
+  }
+  /** Nobody makes new connections through it any more. Those that are there go on. */
+  async closeGateway(number: number): Promise<void> {
+    const gateway = this.ways.get(number)
+    this.ways.delete(number)
+    if (gateway) await this.close(gateway.listener)
   }
   /** The way of the program at the other end, if it has one and is still there. */
   async wayOfPeer(connection: Connection): Promise<NetworkEgress | undefined> {
-    return this.ways.get((await this.factsOf(connection)).gateway)
+    return this.ways.get((await this.factsOf(connection)).gateway)?.way
   }
-  /** Who has connected. The kernel remembers only the number, so of one that has ended already nobody knows the user. */
+  /** Who has connected. Of the process the kernel remembers only the number, so of one that has ended already nobody knows the user. */
   async peerOf(connection: Connection): Promise<Peer> {
-    const { pid, uid, gid } = await this.factsOf(connection)
-    return { pid, uid, gid }
+    const { pid, uid, gid, image } = await this.factsOf(connection)
+    return { pid, uid, gid, image }
+  }
+  /** Does something for a program, with a controller that ends it. `stop` uses that too. */
+  async endable<T>(work: (abort: AbortController) => Promise<T>): Promise<T> {
+    const abort = new AbortController()
+    if (this.isStopped) abort.abort()
+    this.underWay.add(abort)
+    try {
+      return await work(abort)
+    } finally {
+      this.underWay.delete(abort)
+    }
   }
   /** One connection to another computer, from the program's `connect` to its end. Whatever breaks it is a reset for both sides. */
-  private async carry(inner: Connection, way: NetworkEgress): Promise<void> {
-    const abort = new AbortController()
+  private async carry(
+    inner: Connection,
+    way: NetworkEgress,
+    abort: AbortController,
+  ): Promise<void> {
     // Before it is connected the program can send nothing, so all there may be to read is that it has given up.
     const first = inner.read()
     let isOpen = false
@@ -672,7 +742,7 @@ export class Outside {
     try {
       const outer = await this.reach(inner, way, abort.signal)
       isOpen = true
-      if (outer) await relay(inner, outer, first)
+      if (outer) await relay(inner, outer, first, abort, this.mostStall)
     } finally {
       await inner.close()
       abort.abort()
@@ -690,7 +760,8 @@ export class Outside {
     let outer: NetOutboundStream | undefined
     let errno = way.connect ? 0 : NetErrno.NETUNREACH
     try {
-      outer = await way.connect?.(names ? { ...target, names } : target, signal)
+      if (way.connect)
+        outer = await opened(way.connect, names ? { ...target, names } : target, signal)
     } catch (error) {
       errno = netErrorErrno((error as { code?: string } | undefined)?.code)
     }
@@ -706,6 +777,17 @@ export class Outside {
   }
 }
 
+/** Whether `work` is over after this time, in whichever way. The answer comes as soon as it is. */
+function endsWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  const timer = setTimeout(() => resolve(false), ms)
+  const over = (): void => {
+    clearTimeout(timer)
+    resolve(true)
+  }
+  work.then(over, over)
+  return promise
+}
 /** Makes a call that takes the lock by itself, as soon as nobody else has that. Nothing when it took too long. */
 function whenFree<T>(
   kernel: Kernel,
@@ -724,43 +806,10 @@ async function answered<T>(change: Promise<{ readonly answer: T } | undefined>):
 function unlessFull(error: unknown): undefined {
   if (!(error instanceof SocketError) || !FULL.has(error.errno)) throw error
 }
-function letGo({ readable, writable }: NetOutboundStream): void {
-  void readable.cancel().catch(ignore)
-  void writable.abort().catch(ignore)
-}
-/** Carries bytes in both directions until both are over, or the program has closed its socket. Throws when either breaks. */
-async function relay(
-  inner: Connection,
-  { readable, writable }: NetOutboundStream,
-  first: Promise<Uint8Array | undefined>,
-): Promise<void> {
-  const [reader, writer] = [readable.getReader(), writable.getWriter()]
-  const send = async (): Promise<void> => {
-    for (let bytes = await first; bytes; bytes = await inner.read()) await writer.write(bytes)
-    await writer.close()
-  }
-  const receive = async (): Promise<void> => {
-    for (let next = await reader.read(); !next.done; next = await reader.read())
-      await inner.write(next.value)
-    await inner.finish()
-  }
-  const [sent, received] = [send(), receive()]
-  try {
-    await Promise.all([sent, Promise.race([received, sent.then(() => inner.gone())])])
-  } finally {
-    received.catch(ignore)
-    void reader.cancel().catch(ignore)
-    void writer.abort().catch(ignore)
-  }
-}
 /** An address in the way that people write it. One of the old kind stays one when a program wraps it into a new one. */
 export function hostText(host: Uint8Array): string {
-  const isMapped =
-    host.length === 16 &&
-    host.subarray(0, 10).every((byte) => byte === 0) &&
-    host[10] === 0xff &&
-    host[11] === 0xff
-  if (host.length === 4 || isMapped) return host.subarray(-4).join(".")
+  const plain = unmapped(host)
+  if (plain.length === IPV4_BYTES) return plain.join(".")
   const view = new DataView(host.buffer, host.byteOffset, host.byteLength)
   const groups = Array.from({ length: host.length / 2 }, (_, i) =>
     view.getUint16(i * 2).toString(16),

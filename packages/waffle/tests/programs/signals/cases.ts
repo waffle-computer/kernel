@@ -102,7 +102,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     script: "pending order",
     out: lines("the lowest first, and each once: 2 13 15"),
   },
-  // docs/host-abi.md: `claim_signal` takes the lowest. Linux takes SIGSEGV and its like first, and a thread's own signals.
+  // docs/host-abi.md: `claim_signal` takes the lowest. Linux takes SIGSEGV and its like first.
   {
     name: "a signal for a fault waits its turn when it has a handler",
     script: "pending faults",
@@ -110,16 +110,16 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     fails: { linux: "it takes signals for faults first" },
   },
   {
-    name: "what the first thread sent itself waits its turn among what the process got",
+    name: "what the first thread sent itself comes before what the process got",
     script: "pending own",
-    out: lines("the second one to itself: 1 15"),
-    fails: { linux: "it takes a thread's own signals first" },
+    out: lines("the second one to itself: 15 1"),
+    fails: { typescript: "it takes the lowest number, whoever got it" },
   },
   {
     name: "the same signal waits once for the thread and once for the process",
     script: "pending two-sets",
     out: lines("one for the thread and one for the process: 10 10"),
-    fails: { new: "with one thread it keeps only one of both" },
+    fails: { typescript: "with one thread it keeps only one of both" },
   },
   {
     name: "ignoring a signal drops it although it is blocked",
@@ -143,7 +143,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     out: lines(
       ...QUIET.flatMap((each) => [`${each} after its default is back: pending 0`, "then: nothing"]),
     ),
-    fails: { new: KEEPS },
+    fails: { typescript: KEEPS },
   },
   {
     name: "a default that ends the program keeps what waits",
@@ -190,14 +190,14 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "a thread's own signal ends the program before one of the process",
     script: "watch routing own 31 15",
     out: lines(`both sent:${WAIT([31, 15])}`, endedBy(15)),
-    fails: { new: "it takes a SIGSYS of the process first" },
+    fails: { typescript: "it takes a SIGSYS of the process first" },
   },
   {
     // With one thread the new kernel counts both as sent to the process, so only this case shows the order alone.
     name: "the same beside a second thread",
     script: "watch routing own-of-two 31 15",
     out: lines(`both sent:${WAIT([31, 15])}`, endedBy(15)),
-    fails: { new: "it takes a SIGSYS of the process first" },
+    fails: { typescript: "it takes a SIGSYS of the process first" },
   },
   {
     name: "a signal that every thread blocks waits, and acts when one lets it through",
@@ -223,7 +223,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "a fatal signal let through with a stop waits for SIGCONT",
     script: "watch routing thread 24 20",
     out: lines(`blocked by both:${WAIT([24, 20])}`, "stopped by 20", "ended by 24"),
-    fails: { new: WITH_THREADS },
+    fails: { typescript: WITH_THREADS },
   },
   {
     name: "of two stops let through together the lower one stops, and SIGCONT drops the other",
@@ -250,7 +250,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "a stopped process whose parent leaves goes on, and the signal that waited ends it",
     script: "watch -l routing held 24 20",
     out: lines(`blocked by both:${WAIT([24, 20])}`, "stopped by 20", "ended by 24"),
-    fails: { new: WITH_THREADS },
+    fails: { typescript: WITH_THREADS },
   },
   {
     name: "a stopped process whose parent leaves goes on, and the signal that waited runs its handler",
@@ -436,7 +436,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "a wait in a second thread takes its own signal first, then the one of the process",
     script: "routing own-wait 10 12",
     out: lines("it takes 12", "it takes 10", "then EAGAIN", "it goes on"),
-    fails: { new: "it takes the lowest number, whoever got it" },
+    fails: { typescript: "it takes the lowest number, whoever got it" },
   },
   {
     name: "a wait in a second thread takes only its own signal, not the one of the first",
@@ -577,7 +577,7 @@ for mode in separate shared exec-process timers withdrawn ignored; do echo $mode
     name: "what pthread_kill sent to the only thread goes when a later one starts a program",
     script: "$(command -v main-pending) exec-thread",
     out: lines("after pending 0", "after delivered 0"),
-    fails: { new: ONLY_THREAD },
+    fails: { typescript: ONLY_THREAD },
   },
   {
     name: "SIGPIPE and raise name the program itself as the sender",
@@ -679,7 +679,7 @@ do echo $mode; watch $guest $mode; done`,
       "chld after default 0",
       "handled 1",
     ),
-    fails: { new: KEEPS },
+    fails: { typescript: KEEPS },
   },
   {
     name: "the first signal without a name of its own",
@@ -705,6 +705,15 @@ do echo $mode; watch $guest $mode; done`,
     script: "realtime queue",
     out: lines("40 and 41 with the values 1 to 3 give 40=1 41=1"),
     fails: { new: "signals 33 to 64 are missing", linux: "all of them wait" },
+  },
+  {
+    name: "a signal ends a sleep of any length, and what is left is never negative",
+    script: "long-sleep",
+    out: lines(
+      "a hundred years: EINTR, what is left is right",
+      "a thousand years: EINTR, what is left is right",
+      "the most seconds that there are: EINTR, what is left is right",
+    ),
   },
   {
     name: "a file that is no program",

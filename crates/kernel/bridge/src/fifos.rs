@@ -1,9 +1,11 @@
-//! The second half of an `open` that is on a FIFO: it waits until somebody has opened the other end.
+//! What an `open` still has to do when it has opened something: on a FIFO it waits until somebody has opened the other end, and
+//! `O_TRUNC` takes a long file away in several steps.
+use crate::positions;
 use crate::turns::caller;
 use crate::waits::{Handled, Tries};
 use crate::{Here, or_negative};
 use abi::layout::step;
-use abi::{Answer, HALF_OPEN, RefusalOf};
+use abi::{Answer, Opened, RefusalOf};
 
 mod kernel {
     use abi::Reply;
@@ -18,14 +20,22 @@ mod kernel {
 #[inline(always)]
 pub fn whole(mut open: impl FnMut() -> Here<u32>) -> Here<u32> {
     loop {
-        let opened = open()?;
-        let Ok(half @ HALF_OPEN..) = opened else {
-            return Some(opened);
+        let opened = match open()? {
+            Ok(opened) => Opened::from_small(opened),
+            Err(failure) => return Some(Err(failure)),
         };
-        match finish(half - HALF_OPEN).result() {
+        let closes_with_exec = match opened {
+            Opened::At(fd) => return Some(Ok(fd)),
+            Opened::TooLong(fd) => {
+                positions::empty(fd as i32);
+                return Some(Ok(fd));
+            }
+            Opened::Half { closes_with_exec } => closes_with_exec,
+        };
+        match finish(closes_with_exec as u32).result() {
             Ok(fd) => return Some(Ok(fd)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
-            Err(RefusalOf::NotHere | RefusalOf::Busy) => {}
+            Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::Needs) => {}
         }
     }
 }

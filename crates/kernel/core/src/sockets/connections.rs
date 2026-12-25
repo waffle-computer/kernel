@@ -13,7 +13,6 @@ use abi::layout::{Domain, Errno, SocketState, SocketType, socket_wire};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::ids::{FileId, SocketId};
 use ground::lock::{self, Locked};
-use ground::tables::processes::Pid;
 use ground::tables::sockets::{Marks, Network, Shut, Socket};
 
 /// Others may connect from now on, and so many of them wait until somebody accepts them.
@@ -202,8 +201,8 @@ impl Try {
         if is_out {
             names::set_name(me, row, host);
         }
-        connect_to(me, socket, child, back, forth, Pid(0));
-        connect_to(me, child, socket, forth, back, self.me.process.pid().get());
+        connect_to(me, socket, child, back, forth, None);
+        connect_to(me, child, socket, forth, back, Some(self.me.process));
         if !address.is_unix() {
             have_port(me, row, kind_of(row), address.port());
         }
@@ -333,7 +332,7 @@ fn gateway_with(number: i32) -> Option<SocketId> {
 }
 #[inline(always)]
 fn gateway_of(me: Caller) -> Option<SocketId> {
-    match me.thread.gateway().get() {
+    match me.process.gateway().get() {
         0 => None,
         number => gateway_with(number),
     }

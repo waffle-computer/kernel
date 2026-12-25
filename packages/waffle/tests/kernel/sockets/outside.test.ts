@@ -21,8 +21,7 @@ import {
   SocketType,
 } from "../core.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
-import { DNS_PORT } from "../../../kernel/sockets/names.ts"
-import { IpFamily } from "../../../browser/net/net-constants.ts"
+import { DNS_PORT, IpFamily } from "../../../browser/net/net-constants.ts"
 import { BYTES_AT_ONCE, type PageCore } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
@@ -267,7 +266,8 @@ test("a name server that finds its port taken gives its sockets back, and the ne
     program,
     sockets.open(program, Domain.INET4, SocketType.STREAM, true, true),
   )
-  expect(sockets.bind(taken, { ...newAddress(), port: DNS_PORT })).toBe(0)
+  // Only the kernel's own servers can take it.
+  expect(sockets.bind(taken, { ...newAddress(), port: DNS_PORT }, false)).toBe(0)
   const outside = await Outside.start(page, { core })
   const way = { resolve: () => Promise.reject(new Error("nobody asks")) }
   await expect(outside.gateway(way)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)

@@ -100,6 +100,7 @@ pub extern "C" fn look_at_socket(caller: u32, fd: i32) -> Answer {
         stage.put_word(socket_facts::UID, uid as u32);
         stage.put_word(socket_facts::GID, gid as u32);
         stage.put_word(socket_facts::GATEWAY, gateway as u32);
+        stage.put_word(socket_facts::IMAGE, row.peer_image().get());
         stage.put_word(socket_facts::PORT, row.port().get());
         stage.put_word(socket_facts::HOST_BYTES, host.len());
         stage.part(socket_facts::HOST, host.len()).take(host);

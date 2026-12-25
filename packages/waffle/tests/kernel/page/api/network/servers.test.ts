@@ -103,6 +103,50 @@ test("a child that keeps the port of a server is the owner after the server's en
   // It is still the same listener.
   expect(network.getListenerSnapshot()[0]!.route).toBe(before!.route)
 })
+test("a server that changes hands during a look stays in the list", async () => {
+  const { network, program, ports } = await world()
+  // The look comes to the child first.
+  const [child, server] = [program(), program()]
+  const listener = server.listen(PORT)
+  const before = network.getListenerSnapshot()
+  const { fdHigh } = Kernel.prototype
+  let isHandedOn = false
+  const spy = spyOn(Kernel.prototype, "fdHigh").mockImplementation(function (this: Kernel, slot) {
+    if (slot === server.slot && !isHandedOn) {
+      isHandedOn = true
+      child.share(listener)
+      server.end()
+    }
+    return fdHigh.call(this, slot)
+  })
+  const during = network.getListenerSnapshot()
+  spy.mockRestore()
+  expect(isHandedOn).toBe(true)
+  expect(during).toBe(before)
+  expect(ports()).toEqual([[PORT, child.pid]])
+})
+test("a look never gives one server the port of another one that had its row", async () => {
+  const { worker, program } = await world()
+  const { sockets } = addedTo(worker)
+  const server = program()
+  const first = server.listen(PORT)
+  const { get } = sockets
+  let isReplaced = false
+  const spy = spyOn(sockets, "get").mockImplementation((socket, word) => {
+    const value = get.call(sockets, socket, word)
+    if (word === Socket.Port && !isReplaced) {
+      isReplaced = true
+      first.close()
+      server.listen(PORT + 1)
+    }
+    return value
+  })
+  const during = listeningIn(sockets)
+  spy.mockRestore()
+  expect(isReplaced).toBe(true)
+  expect(during).toEqual([])
+  expect(listeningIn(sockets).map(({ port }) => port)).toEqual([PORT + 1])
+})
 test("whoever listens hears of each change until it stops, whatever others do", async () => {
   const { network, program, ports } = await world()
   const seen: unknown[] = []
@@ -172,16 +216,16 @@ test("a route leads to one listener, and to nobody once that is closed", async (
   const { route } = network.getListenerSnapshot()[0]!
   const way = network.resolveListener(structuredClone(route))!
   const heard: string[] = []
-  const line = way.connect({ ...sink, data: (bytes) => void heard.push(textOf(bytes)) })!
+  const line = way.connect({ ...sink, data: (bytes) => void heard.push(textOf(bytes)) }, {})!
   const peer = await first.accept()
-  line.write(bytesOf("question"))
+  void line.write(bytesOf("question"))
   await peer.start("question")
   peer.send(bytesOf("answer"))
   await until(() => heard.join("") === "answer")
   line.close()
   first.close()
   server.listen(PORT)
-  expect(way.connect(sink)).toBeNull()
+  expect(way.connect(sink, {})).toBeNull()
   expect(way.request(GET, { ...sink, head() {} })).toBe(false)
   expect(network.resolveListener(route)).toBeUndefined()
   const { route: next } = network.getListenerSnapshot()[0]!
@@ -200,7 +244,7 @@ test("the end of the runtime ends the list and every way at once, and says so", 
   const over = runtime.dispose()
   expect(network.getListenerSnapshot()).toEqual([])
   expect(network.resolveListener(route)).toBeUndefined()
-  expect(way.connect(sink)).toBeNull()
+  expect(way.connect(sink, {})).toBeNull()
   expect(way.request(GET, { ...sink, head() {} })).toBe(false)
   expect(() => network.subscribeListeners(() => {})).toThrow("Runtime is disposed")
   await over
@@ -238,7 +282,7 @@ test("a listener has the address and the family that it was bound to, and one wi
   expect(all.length).toBe(4)
   // The page reaches each of them, whatever its family.
   for (const { route } of all) {
-    network.resolveListener(route)!.connect(sink)
+    network.resolveListener(route)!.connect(sink, {})
     const file = files.get(route.port)!
     await until(() => sockets.accept(slot, file, false, true, true) >= 0)
   }

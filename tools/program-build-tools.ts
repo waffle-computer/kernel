@@ -274,6 +274,16 @@ export const wasiSjljCompileFlags = [
   "-wasm-use-legacy-eh=false",
 ] as const
 
+/**
+ * LLVM keeps the locals of a function that calls nothing below the stack pointer, where a signal
+ * handler could write over them. The dispatcher in libc steps over 240 bytes, but `alloca` and arrays
+ * of variable length can take more. clang ignores `-mno-red-zone` for WebAssembly.
+ */
+export const STACK_COMPILE_FLAGS = ["-Xclang", "-disable-red-zone"] as const
+
+/** The same for the code of Rust. Its prebuilt standard library needs at most 32 bytes there. */
+const RUST_STACK_FLAGS = ["-C", "no-redzone=yes"] as const
+
 /** The same backend options for code that LTO generates at link time, and libc's setjmp. */
 export const wasiSjljLinkFlags = [
   "-Wl,-mllvm,-wasm-enable-sjlj",
@@ -297,7 +307,7 @@ function commandFlags(
   objects: readonly string[],
 ) {
   const threaded = target === WASI_THREADS_TARGET
-  const cFlags = Array.from<string>(wasiSjljCompileFlags)
+  const cFlags = Array.from<string>(wasiSjljCompileFlags).concat(STACK_COMPILE_FLAGS)
   if (threaded) cFlags.push(PTHREAD)
   if (options.forkProfile === true) {
     assert.ok(!threaded, "Phase 1 fork is unsupported on the threads target")
@@ -383,6 +393,7 @@ export function wasiBuildConfiguration(recipe: WasiBuildRecipe, options: WasiBui
     "-C",
     `link-arg=-Wl,--max-memory=${PROGRAM_MAX_MEMORY_BYTES}`,
   ]
+    .concat(RUST_STACK_FLAGS)
     .concat(
       objects.flatMap((object) => [
         "-C",
@@ -909,11 +920,12 @@ export interface StageProgramOptions {
 
 /** The files `stageProgram` publishes for `<base>.wasm` under these options, the program
  * included. The tests of the preparation and the packing check the list against what staging
- * writes. A packed program can have files of copies, as many as its operation's `packed.copies`. */
+ * writes. `copies` is the number of files that a packed program has for `fork`, as many as its operation's
+ * `packed.copies`. Any other program has none. */
 export function stagedProgramFiles(
   base: string,
-  options: Pick<StageProgramOptions, "emitSymbols" | "emitReferences" | "prepare"> = {},
-  copies = 0,
+  options: Pick<StageProgramOptions, "emitSymbols" | "emitReferences" | "prepare">,
+  copies: number,
 ): readonly string[] {
   const symbols = options.emitSymbols ? [`${base}-symbols.json`] : []
   if (options.emitSymbols && options.emitReferences !== false) symbols.push(`${base}-symbols.ts`)
@@ -1561,6 +1573,7 @@ function verifyProfile(
   bytes: Uint8Array,
   module: WebAssembly.Module,
   names: Map<string, number>,
+  disassemble: Disassemble,
   mode?: ProfileVerification,
 ) {
   const imports = WebAssembly.Module.imports(module)
@@ -1578,14 +1591,26 @@ function verifyProfile(
   if (mode === VerificationMode.None) return verifyNoLibcProfileImports(path, module)
   if (routes.length) verifyRouteType(path, bytes)
   if (mode !== VerificationMode.Shared) return
-  const resolver =
-    names.has("__wasilibc_resolve_paths") ||
-    names.has("__wasilibc_absolutize") ||
-    names.has("chdir") ||
-    names.has("fchdir")
-  // libc leaves paths to the kernel when this hook is linked. Without it they resolve in libc.
-  if (resolver)
-    verifyRequiredImports(path, imports, [`${WasmImportModule.RuntimeFs}.${GETCWD_IMPORT}`])
+  verifyRequiredImports(path, imports, kernelPathImports(names, disassemble))
+}
+
+/**
+ * What a program with these functions of libc imports when it is linked with `waffle-process.o`.
+ * Without that object its `chdir` and its paths would stay inside libc.
+ */
+function kernelPathImports(names: Map<string, number>, disassemble: Disassemble): string[] {
+  const required = ["chdir", "fchdir"].filter((name) => names.has(name))
+  if (names.has("__wasilibc_absolutize") || resolvesPathsInLibc(names, disassemble))
+    required.push(GETCWD_IMPORT)
+  return required.map((name) => `${WasmImportModule.RuntimeFs}.${name}`)
+}
+
+/** The version that `waffle-process.o` brings calls nothing. The other one searches the preopens. */
+function resolvesPathsInLibc(names: Map<string, number>, disassemble: Disassemble): boolean {
+  const resolver = "__wasilibc_resolve_paths"
+  if (!names.has(resolver)) return false
+  const code = disassemble(resolver)
+  return !code.includes(`<${resolver}>:`) || /\scall(_indirect)?\s/.test(code)
 }
 
 /** The one `runtime_proc` import `__waffle_abort` needs: RAISE, then ABORT. */
@@ -1648,8 +1673,11 @@ export function verifyWasiGuest(path: string, options: WasiGuestVerification = {
       (entry) => entry.module === WasmImportModule.WasiPreview1 && entry.name === "fd_prestat_get",
     )
   if (hasScanner) verifyPatchedScanner(path, disassemble, names)
-  else verifyMissingScanner(path, module, names, options.filesystemAdapter)
-  verifyProfile(path, bytes, module, names, options.profile)
+  // With the shared profile the kernel resolves paths, so a program needs no scanner for them.
+  // Without names nothing shows that it has the profile.
+  else if (options.profile !== VerificationMode.Shared || names.size === 0)
+    verifyMissingScanner(path, module, names, options.filesystemAdapter)
+  verifyProfile(path, bytes, module, names, disassemble, options.profile)
   verifyRequiredImports(path, imports, options.requiredImports)
   // A Waffle command link resolves abort's SIGABRT hook whenever abort is linked.
   const commandAbort = options.profile === VerificationMode.Shared && names.has("abort")

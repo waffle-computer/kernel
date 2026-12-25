@@ -29,7 +29,8 @@ const ROOT_FD: u32 = 3;
 ///
 /// What it runs is in blocks that the caller has reserved, and they are the caller's still when this fails. `input`, `output` and
 /// `errors` are the caller's descriptors that the program gets as 0, 1 and 2, or -1 for one that is closed. A `terminal` belongs to
-/// its session then, or -1 for none, and that is for TypeScript. When it `is_first`, it is process number 1 of its system.
+/// its session then, or -1 for none, and that is for TypeScript. Its connections to other computers leave by the `gateway`, and with
+/// 0 there are none. When it `is_first`, it is process number 1 of its system.
 #[unsafe(no_mangle)]
 pub extern "C" fn start_for(
     caller: u32,
@@ -39,6 +40,7 @@ pub extern "C" fn start_for(
     uid: i32,
     gid: i32,
     terminal: i32,
+    gateway: i32,
     input: i32,
     output: i32,
     errors: i32,
@@ -64,7 +66,7 @@ pub extern "C" fn start_for(
         let slot = begin_leader(locked, new, Some(me.slot));
         locked.fill(new.field(Process::uid), Uid(uid));
         locked.fill(new.field(Process::gid), Gid(gid));
-        locked.fill_from(new.field(Process::gateway), me.process.gateway());
+        locked.fill(new.field(Process::gateway), gateway);
         let directory = me.process.cwd().get();
         locked.fill(new.field(Process::cwd), directory);
         refer(locked, directory);

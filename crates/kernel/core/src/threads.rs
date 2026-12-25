@@ -2,6 +2,7 @@
 use crate::calls::{Caller, begin};
 use crate::jobs::{Request, place, set_job};
 use crate::limits;
+use crate::memories::memory_of;
 use crate::processes::{begin_row, free_slot, is_at_limit};
 use crate::signals::{pass_on, send_to_thread, stands_still, threads_of, wake_threads};
 use abi::layout::{ChildNews, Errno, Job, kernel};
@@ -85,13 +86,22 @@ impl Small for Number {
         self.0 as u32
     }
 }
-/// Another thread for the process of the caller. A Worker that has nothing to do gets it, or it waits in the queue.
+/// Another thread for the process of the caller. A Worker that has nothing to do gets it, or it waits in the queue. `version` says
+/// which contents of its file the process runs, when that is where its program is. Those are the two words of that time.
 #[unsafe(no_mangle)]
-pub extern "C" fn spawn_thread(caller: u32, program: u32, argument: i32, now: Moment) -> Answer {
+pub extern "C" fn spawn_thread(
+    caller: u32,
+    program: u32,
+    argument: i32,
+    version_low: u32,
+    version_high: i32,
+    now: Moment,
+) -> Answer {
     let (me, mut outside) = begin(caller);
+    let version = (version_high as i64) << u32::BITS | version_low as i64;
     lock::with(&mut outside, me.worker, |locked| {
-        let (slot, number) = make_thread(locked, me)?;
-        let memory = me.process.memory().get();
+        let (slot, number) = make_thread(locked, me, version)?;
+        let memory = memory_of(me.thread).get();
         let job = Request {
             kind: Job::Thread,
             program: Some(ProgramId::at(program)),
@@ -122,7 +132,7 @@ fn threads_beside(quiet: Quiet, home: Slot) -> u32 {
         .count() as u32
 }
 #[inline(always)]
-fn make_thread(me: Locked, caller: Caller) -> Result<(Slot, i32), Errno> {
+fn make_thread(me: Locked, caller: Caller, version: i64) -> Result<(Slot, i32), Errno> {
     let (own, process) = (caller.thread, caller.process);
     let new = free_slot(me.quiet(), false).ok_or(Errno::EAGAIN)?;
     let is_full = has_all_threads(me.quiet(), own.home().get())
@@ -143,6 +153,7 @@ fn make_thread(me: Locked, caller: Caller) -> Result<(Slot, i32), Errno> {
     me.fill(new.field(Process::umask), kernel::FIRST_UMASK as u32);
     me.fill_from(new.field(Process::home), own.home());
     me.fill(new.field(Process::thread), number);
+    me.fill(new.field(Process::version), version);
     me.fill_from(new.field(Process::blocked), own.blocked());
     me.fill_from(new.field(Process::next_thread), process.next_thread());
     me.set(process.next_thread(), Some(slot));

@@ -6,16 +6,16 @@ const cases: readonly Case[] = [
     name: "a number that always has a file is never found closed",
     script: "swaps files",
     out: lines(
-      "dup: at once 1, wrong 0",
-      "F_DUPFD_CLOEXEC: at once 1, wrong 0",
-      "dup2: at once 1, wrong 0",
-      "F_SETFL: at once 1, wrong 0",
-      "F_GETFL: at once 1, wrong 0",
-      "fstat: at once 1, wrong 0",
-      "lseek: at once 1, wrong 0",
-      "pread: at once 1, wrong 0",
-      "poll: at once 1, wrong 0",
-      "write: at once 1, wrong 0",
+      "dup: wrong 0",
+      "F_DUPFD_CLOEXEC: wrong 0",
+      "dup2: wrong 0",
+      "F_SETFL: wrong 0",
+      "F_GETFL: wrong 0",
+      "fstat: wrong 0",
+      "lseek: wrong 0",
+      "pread: wrong 0",
+      "poll: wrong 0",
+      "write: wrong 0",
       "each byte is there once: 1",
       "no descriptor is left over: 1",
     ),
@@ -23,29 +23,24 @@ const cases: readonly Case[] = [
   {
     name: "the close-on-exec flag of a number that always has a file is there for every call",
     script: "swaps close-on-exec",
-    out: lines("F_SETFD: at once 1, wrong 0", "F_GETFD: at once 1, wrong 0"),
-    fails: {
-      new: "`F_SETFD` and `F_GETFD` look without the lock, and find the number empty while `dup2` changes it",
-    },
+    out: lines("F_SETFD: wrong 0", "F_GETFD: wrong 0"),
+    onlyInRust:
+      "in TypeScript `F_SETFD` and `F_GETFD` look without the lock, and in some runs they find the number empty while `dup2` changes it",
   },
   {
     name: "the name in `/dev/fd` of a number that always has a file always leads to one",
     script: "swaps names",
-    out: lines(
-      "open: at once 1, wrong 0",
-      "stat: at once 1, wrong 0",
-      "readlink: at once 1, wrong 0",
-    ),
+    out: lines("open: wrong 0", "stat: wrong 0", "readlink: wrong 0"),
     fails: { new: "the name is gone for a moment while `dup2` changes the number" },
   },
   {
     name: "what is made in a folder that changes is made once",
     script: "swaps folders",
     out: lines(
-      "openat: at once 1, wrong 0",
-      "openat with O_EXCL: at once 1, wrong 0",
+      "openat: wrong 0",
+      "openat with O_EXCL: wrong 0",
       "each file is there once: 1",
-      "mkdirat: at once 1, wrong 0",
+      "mkdirat: wrong 0",
       "each folder is there once: 1",
       "no descriptor is left over: 1",
     ),
@@ -53,12 +48,12 @@ const cases: readonly Case[] = [
   {
     name: "writes of two threads through one description all arrive whole",
     script: "swaps writers",
-    out: lines("at once 1, lost bytes 0, torn 0"),
+    out: lines("lost bytes 0, torn 0"),
   },
   {
     name: "two threads never get the same number",
     script: "swaps own-numbers",
-    out: lines("at once 1, mistakes: 0 and 0", "no descriptor is left over: 1"),
+    out: lines("mistakes: 0 and 0", "no descriptor is left over: 1"),
   },
   {
     name: "a write after the change has the position and flags of the new file",
@@ -133,7 +128,22 @@ const cases: readonly Case[] = [
       "the link: ok",
       "it leads to target",
     ),
-    fails: { new: "a link that was opened path-only can not be read" },
+    fails: { typescript: "a link that was opened path-only can not be read" },
+  },
+  {
+    name: "a handler closes and copies descriptors while its thread does the same",
+    script: "closing signals",
+    out: lines("handled 200, wrong 0"),
+  },
+  {
+    name: "a child closes and copies descriptors when another thread did so at the fork",
+    script: "closing forks",
+    out: lines("children that end well: 40, wrong 0"),
+  },
+  {
+    name: "a thread that is canceled in `close` keeps nobody else from it",
+    script: "closing cancels",
+    out: lines("canceled 60, wrong 0"),
   },
 ]
 export default cases

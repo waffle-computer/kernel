@@ -6,8 +6,8 @@ use crate::names::unwatched;
 use crate::path::Who;
 use crate::pipes::held;
 use crate::stat::{Head64, is_terminal, read_row};
-use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device};
-use abi::{Answer, Refusal};
+use abi::layout::{Errno, FileType, file_system, may, mode_bit, set_time, terminal_device};
+use abi::{Answer, Refusal, follow};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
@@ -33,7 +33,7 @@ fn fstat(outside: &mut Outside, me: Caller, fd: i32) -> Result<&'static Found, R
     {
         return Ok(told);
     }
-    lock::with(outside, me.worker, |_| {
+    lock::with_hot(outside, me.worker, |_| {
         tell(me, fd)?.ok_or(Refusal::NotHere)
     })
 }
@@ -130,8 +130,8 @@ pub extern "C" fn chmod(
     c: v128,
     d: v128,
 ) -> Answer {
-    const FOLLOW: u32 = store::PERMISSIONS as u32 + 1;
-    let given = Given::new(directory, mode & FOLLOW != 0, bytes, Head64(a, b, c, d));
+    let follows = mode & follow::WITH_MODE as u32 != 0;
+    let given = Given::new(directory, follows, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
@@ -180,7 +180,10 @@ fn set_mode(
         return Err(Errno::EPERM.into());
     }
     let old = row.mode().get();
-    let new = old.permitting(permissions);
+    // Nobody runs a file as a group that its owner isn't in.
+    let is_member = who.uid == Uid::ROOT || row.gid().is(who.gid);
+    let refused = if is_member { 0 } else { mode_bit::SET_GROUP };
+    let new = old.permitting(permissions & !refused);
     if old.is(FileType::Dir) && (old.bits() ^ new.bits()) & SEARCH != 0 {
         edit.open_names(Names::Stay, inode, inode);
     } else {
@@ -192,7 +195,7 @@ fn set_mode(
     Ok(())
 }
 #[inline(always)]
-fn owns(who: Who, row: &Inode) -> bool {
+pub fn owns(who: Who, row: &Inode) -> bool {
     who.uid == Uid::ROOT || row.uid().is(who.uid)
 }
 
@@ -207,6 +210,27 @@ struct NewTimes {
     modified: i64,
 }
 impl NewTimes {
+    const READ: i32 = set_time::ATIME | set_time::ATIME_NOW;
+    const WRITTEN: i32 = set_time::MTIME | set_time::MTIME_NOW;
+    /// Or the answer of a call that need not even look at the file: no time can be a given one and the present one at once, and when
+    /// both stay as they are, Linux asks nothing else.
+    #[inline(always)]
+    fn new(which: i32, accessed: i64, modified: i64) -> Result<NewTimes, Answer> {
+        let is_clear = which & !(Self::READ | Self::WRITTEN) == 0
+            && which & Self::READ != Self::READ
+            && which & Self::WRITTEN != Self::WRITTEN;
+        if !is_clear {
+            return Err(Refusal::from(Errno::EINVAL).into());
+        }
+        if which == 0 {
+            return Err(Answer::DONE);
+        }
+        Ok(NewTimes {
+            which,
+            accessed,
+            modified,
+        })
+    }
     #[inline(always)]
     fn has(self, what: i32) -> bool {
         self.which & what != 0
@@ -241,10 +265,9 @@ pub extern "C" fn set_times(
     accessed: i64,
     modified: i64,
 ) -> Answer {
-    let new = NewTimes {
-        which,
-        accessed,
-        modified,
+    let new = match NewTimes::new(which, accessed, modified) {
+        Ok(new) => new,
+        Err(answer) => return answer,
     };
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
@@ -279,10 +302,9 @@ pub extern "C" fn set_times_at(
     accessed: i64,
     modified: i64,
 ) -> Answer {
-    let new = NewTimes {
-        which,
-        accessed,
-        modified,
+    let new = match NewTimes::new(which, accessed, modified) {
+        Ok(new) => new,
+        Err(answer) => return answer,
     };
     let given = Given::new(directory, follow != 0, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
@@ -297,10 +319,6 @@ pub extern "C" fn set_times_at(
 #[inline(always)]
 fn give_times(edit: Edit, who: Who, inode: InodeId, new: NewTimes, ms: f64) -> Result<(), Refusal> {
     unwatched()?;
-    const ANY: i32 = set_time::ATIME | set_time::ATIME_NOW | set_time::MTIME | set_time::MTIME_NOW;
-    if !new.has(ANY) {
-        return Ok(());
-    }
     let row = inode.row();
     if !owns(who, row) {
         if !new.are_both_now() {
@@ -337,8 +355,8 @@ pub extern "C" fn access(
     c: v128,
     d: v128,
 ) -> Answer {
-    const FOLLOW: i32 = 8;
-    let given = Given::new(directory, wanted & FOLLOW != 0, bytes, Head64(a, b, c, d));
+    let follows = wanted & follow::WITH_RIGHTS != 0;
+    let given = Given::new(directory, follows, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
             let question = given.by(locked.quiet(), me)?;

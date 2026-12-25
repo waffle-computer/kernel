@@ -7,7 +7,7 @@
 //! let heard = tries.until_over(|how| kernel::listen(caller(), fd, how))?;
 //! ```
 use crate::turns::{self, caller};
-use crate::{Here, host, once_free};
+use crate::{Here, disk, host, once_free};
 use abi::layout::{Errno, answer, step};
 pub use abi::times::Handled;
 use abi::{Failure, RefusalOf, Reply, Seen, StopOf};
@@ -110,7 +110,13 @@ impl Tries {
     /// them where it would wait. A write waits until everything is out. When it is the turn of others they run first.
     #[inline(always)]
     pub fn has_done_a_part(&mut self, bytes: u32) {
-        self.state |= step::LATER | state::ENDS;
+        self.state |= state::ENDS;
+        self.goes_on(bytes);
+    }
+    /// The same for a call that nothing ends before it is through.
+    #[inline(always)]
+    pub fn goes_on(&mut self, bytes: u32) {
+        self.state |= step::LATER;
         if turns::is_used_up_by(bytes - self.paid) {
             self.paid = bytes;
             give_way();
@@ -122,13 +128,6 @@ impl Tries {
         turns::spend(bytes - self.paid);
         self.paid = bytes;
     }
-
-    /// The call has done a part, and nothing ends it before it is through.
-    #[inline(always)]
-    pub fn goes_on(&mut self) {
-        self.state |= step::LATER;
-    }
-
     /// What the next try says about itself.
     #[inline(always)]
     pub fn how(&self) -> u32 {
@@ -278,7 +277,7 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
             seen,
             handled(state),
         ),
-        Err(StopOf::FromDisk(_)) if state / state::ONE_LOAD == MOST_LOADS => {
+        Err(StopOf::FromDisk(_)) if state / state::ONE_LOAD >= MOST_LOADS => {
             Next::new(state, answer::NOT_HERE)
         }
         Err(StopOf::FromDisk(seen)) => {
@@ -288,6 +287,12 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
         Err(StopOf::Refused(RefusalOf::Busy)) => {
             host::wait_for_lock();
             Next::new(state, AGAIN)
+        }
+        Err(StopOf::Refused(RefusalOf::Needs)) => {
+            // The thread has kept the open file for that.
+            let asked = state / state::ONE_LOAD;
+            let state = (state | step::AGAIN | state::FILE) + state::ONE_LOAD;
+            Next::new(state, disk::errno_of_bringing(asked))
         }
     }
 }

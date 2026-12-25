@@ -183,6 +183,21 @@ test("closing any file of the page drops its ranges on that file, and no other l
   expect(program.hinders(LockKind.FLOCK)).toBeDefined()
   expect(program.hinders(LockKind.PROCESS)).toEqual([100, 100])
 })
+test("the page closes files while somebody watches, and their locks go", async () => {
+  const all = await start()
+  const [file, twin] = (await files(all, 2)) as [OpenFile, OpenFile]
+  const program = new Program(all, "/data")
+  const watching = all.filesystem.watch("/")
+  await file.lock(WHOLE)
+  await file.lock(bytes("exclusive", 0n, 4n))
+  expect(program.hinders(LockKind.PROCESS)).toEqual([0, 3])
+  await twin.close()
+  expect(program.hinders(LockKind.PROCESS)).toBeUndefined()
+  expect(program.hinders(LockKind.FLOCK)).toBeDefined()
+  await file.close()
+  expect(program.hinders(LockKind.FLOCK)).toBeUndefined()
+  await watching.close()
+})
 test("whatever the page does with its locks waits until the tables are free", async () => {
   const all = await start()
   const [file, twin] = (await files(all, 2)) as [OpenFile, OpenFile]

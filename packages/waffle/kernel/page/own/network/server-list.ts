@@ -27,6 +27,8 @@ export class ServerList {
   private told = NOBODY
   private readonly callbacks = new Listeners<[]>()
   private listening = 0
+  /** One for each listener, because its closed connections count together, whoever has asked for the way. */
+  private readonly ways = new WeakMap<RuntimeNetworkListenerHandle, RuntimeNetworkListenerRoute>()
   private stopWatch = (): void => {}
   private isOver = false
 
@@ -42,8 +44,10 @@ export class ServerList {
     if (this.isOver) return NOBODY
     const owners = ownersOf(this.kernel)
     const now = listeningIn(this.outside.sockets).flatMap((one) => {
-      const owner = owners.get(one.number)
-      return owner && owner.kind !== PAGE ? [this.listed(one, owner)] : []
+      const known = this.last.find(({ route }) => route.generation === one.number)
+      // Its owner can end during the look, after a child has got it that the look had passed by then. The next look finds that.
+      const owner = owners.get(one.number) ?? known?.owner
+      return owner && owner.kind !== PAGE ? [this.listed(one, owner, known)] : []
     })
     const { last } = this
     const isSame = now.length === last.length && now.every((one, at) => one === last[at])
@@ -53,8 +57,8 @@ export class ServerList {
   private listed(
     { port, number: generation, family, address }: Listening,
     owner: RuntimeNetworkListenerOwner,
+    known: RuntimeNetworkListener | undefined,
   ): RuntimeNetworkListener {
-    const known = this.last.find(({ route }) => route.generation === generation)
     if (known && isSameOwner(known.owner, owner)) return known
     const route = known?.route ?? Object.freeze({ runtimeId: this.runtimeId, port, generation })
     return Object.freeze({ route, owner, address, family })
@@ -90,11 +94,15 @@ export class ServerList {
       ({ route }) => route.generation === generation && route.port === port,
     )
     if (!found) return undefined
+    const known = this.ways.get(found.route)
+    if (known) return known
     const route = routeTo(this.outside, { port, number: generation, family: found.family })
-    return Object.freeze({
+    const way = Object.freeze({
       request: (...given) => !this.isOver && route.request(...given),
-      connect: (sink) => (this.isOver ? null : route.connect(sink)),
+      connect: (...given) => (this.isOver ? null : route.connect(...given)),
     } satisfies RuntimeNetworkListenerRoute)
+    this.ways.set(found.route, way)
+    return way
   }
 
   /** There are no servers from now on, whatever programs still do. Those who listen hear of that. */

@@ -1,7 +1,7 @@
 /** Input and output of commands with the real programs, in a real browser. */
 import type { CommandOptions } from "../../../../../kernel/page/types/commands.ts"
 import { nextTurn } from "../../../core.ts"
-import { DASH, ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
+import { comes, DASH, ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
 
 const MIB = 1024 * 1024
 const CAT = "/usr/bin/cat"
@@ -192,17 +192,21 @@ export const streamCases: readonly PageCase[] = [
     name: "a source with nothing to give hears at once that its program reads no more, and the program goes on",
     right: [true, "on\n", KILLED, 1],
     async got({ runtime }) {
-      const told = Promise.withResolvers<boolean>()
+      const told = Promise.withResolvers<void>()
       let cancels = 0
       const cancel = (): void => {
         cancels++
-        told.resolve(true)
+        told.resolve()
       }
+      const said = Promise.withResolvers<void>()
       const command = runtime.spawn(DASH, ["-c", "exec <&-; echo on; exec sleep 1000"], {
         env: ENV,
         stdin: new ReadableStream<Uint8Array>({ cancel }),
+        stdout: { onChunk: (): undefined => void said.resolve() },
       })
-      const isTold = await Promise.race([told.promise, sleep(HANG_MS).then(() => false)])
+      const isTold = await comes(told.promise, HANG_MS)
+      // The page may hear of its input before the program has said anything.
+      await comes(said.promise, HANG_MS)
       const { stdout, exit } = await command.kill()
       return [isTold, textOf(stdout.bytes), exit, cancels]
     },
