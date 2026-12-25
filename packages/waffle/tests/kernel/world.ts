@@ -571,8 +571,14 @@ function tailsOf({ at, store }: Tables): readonly Uint8Array[] {
 export function clearBehindEnds(tables: Tables): void {
   for (const tail of tailsOf(tables)) tail.fill(0)
 }
+const CLEAR = new Uint8Array(PAGE_WORDS * WORD_BYTES)
+/** At most a page. */
+function isClear(bytes: Uint8Array): boolean {
+  if (typeof Buffer === "undefined") return bytes.every((byte) => byte === 0)
+  return Buffer.compare(bytes, CLEAR.subarray(0, bytes.length)) === 0
+}
 function withoutTails(tables: Tables): Tables {
-  if (tailsOf(tables).every((tail) => tail.every((byte) => byte === 0))) return tables
+  if (tailsOf(tables).every(isClear)) return tables
   const copy = copyOf(tables)
   clearBehindEnds(copy)
   return copy
@@ -608,7 +614,9 @@ function once<T>(make: () => T): () => T {
   return () => (made ??= make())
 }
 /** So many words are compared in one go. */
-const STRETCH = 16384
+const STRETCH = 65536
+/** Where words differ, the next one that does is often as near as this. */
+const NEAR = 64
 /** Whether both are the same there. Without `Buffer`, as in a browser, nobody knows it yet. */
 function isSame(one: Int32Array, two: Int32Array, from: number, end: number): boolean {
   if (typeof Buffer === "undefined") return false
@@ -623,12 +631,15 @@ export function nextDifference(
   from: number,
   end: number,
 ): number {
+  let stop = Math.min(end, from + NEAR)
   let word = from
-  while (word < end && one[word] === two[word]) {
-    const stop = Math.min(end, word + STRETCH)
-    word = word % STRETCH === 0 && isSame(one, two, word, stop) ? stop : word + 1
+  while (word < end) {
+    while (word < stop && one[word] === two[word]) word++
+    if (word < stop) return word
+    stop = Math.min(end, word + STRETCH)
+    if (isSame(one, two, word, stop)) word = stop
   }
-  return word
+  return end
 }
 
 /**
