@@ -6,13 +6,15 @@ import { existsSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import type { BunPlugin, Subprocess } from "bun"
 import type { apps } from "../page/api/node/apps.ts"
-import type { Answer, HostSetup, Question } from "../page/api/node/host.ts"
+import type { Answer, HostSetup, Named, Question } from "../page/api/node/host.ts"
 import { MANIFEST, RECEIPTS } from "../hosts/programs.ts"
 import { type Guest, guestOf } from "../runner/guests.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
-import { Engine, When } from "../runner/names.ts"
+import { Engine, Kernel, When } from "../runner/names.ts"
 import { PACKAGE } from "../runner/places.ts"
+import { planned } from "../runner/plan.ts"
 import { programFile } from "../runner/programs.ts"
+import { ran } from "../runner/ran.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import { answerOf, type TestRun } from "../runner/test-run.ts"
 import { checkOutput, OF_CASES, olderPrograms } from "./page-calls.ts"
@@ -27,8 +29,8 @@ const sourceOf = (script: Script): string => join(API, "node", `${script}.ts`)
 const HANG_MS = 4 * MINUTE_MS
 const LEAVE_MS = 10_000
 /**
- * The files of a runtime are in memory here, and these cases are about a disk, but for the last ones: two get their program from
- * the page's server, and one counts the Workers of a page.
+ * The files of a runtime are in memory here, and most of these cases are about a disk. Of the others, two get their program from
+ * the page's server, and the rest count the Workers of a page.
  */
 const ONLY_IN_PAGE: readonly string[] = [
   "boot: a system that restarts itself finds its files again",
@@ -40,6 +42,8 @@ const ONLY_IN_PAGE: readonly string[] = [
   "files: nothing is left after the end, although calls still ran",
   "rooted: the next runtime knows what the last one replaced",
   "rooted: nothing is left after the end, although everything was open",
+  "late-files: a file is still pending in the next runtime, and filled in the one after that",
+  "late-files: nothing is left after the end, although programs still waited",
   "observe: the system counts, a program with threads adds its memory once, and nothing is left",
   "observe: a page with a limit hears what still fits",
   "mounts: what is saved comes back, and files in memory do not",
@@ -101,6 +105,11 @@ const shipped: BunPlugin = {
   },
 }
 async function build(folder: string): Promise<void> {
+  await ran([
+    process.execPath,
+    join(import.meta.dir, "../runner/shell-package.ts"),
+    planned.programs(folder, Kernel.New),
+  ])
   const built = await Bun.build({
     entrypoints: Object.values(Script).map(sourceOf),
     target: "node",
@@ -177,11 +186,13 @@ async function setupOf({ plan }: TestRun): Promise<string> {
   const files = await Promise.all(
     names.map(async (id) => [id, await programFile(plan, `${id}.wasm`)] as const),
   )
+  const shell = {
+    wasm: await programFile(plan, "shell.wasm"),
+    receipt: await programFile(plan, "shell-prepared.js"),
+  }
+  const setup: HostSetup = { rows, receipts, files: Object.fromEntries(files), shell }
   const path = join(plan.folder, `host-${plan.part}.json`)
-  await Bun.write(
-    path,
-    JSON.stringify({ rows, receipts, files: Object.fromEntries(files) } satisfies HostSetup),
-  )
+  await Bun.write(path, JSON.stringify(setup))
   return path
 }
 
@@ -218,26 +229,34 @@ async function hostCalls(run: TestRun): Promise<void> {
     host = new HostProcess(run, command)
     await host.ready
   }
-  const names = (await host.ask<string[]>("names")).filter((name) => !ONLY_IN_PAGE.includes(name))
-  const calls = names.map((name) => ({
+  const names = (await host.ask<Named[]>("names")).filter(([name]) => !ONLY_IN_PAGE.includes(name))
+  const calls = names.map(([name, fails]) => ({
     name,
+    known: fails ?? undefined,
     work: () => host.ask<string | undefined>("run", name),
   }))
   const programs = (await olderPrograms()).map((program) => ({
     name: `run: ${program.name}`,
+    known: undefined,
     work: () => checkOutput(program, (path) => host.ask<string>("start", path)),
   }))
   const alone = APPS.map((app) => ({
     name: `app: ${app.name}`,
+    known: undefined,
     work: () => runApp(run, commandFor(Script.Apps), app),
   }))
   const cases = calls.concat(programs, alone)
-  const last = { name: "the process ends by itself after all runtimes", work: () => host.leave() }
+  const last = {
+    name: "the process ends by itself after all runtimes",
+    known: undefined,
+    work: () => host.leave(),
+  }
   const describe = () => answerOf(host.ask<string>("describe"))
-  for (const { name, work } of run.choose(cases.concat(last)))
-    if (!(await run.test(name, work, { limitMs: HANG_MS, describe })))
-      // It may still have its runtime.
-      await again()
+  for (const { name, work, known } of run.choose(cases.concat(last))) {
+    const isRight = await run.test(name, work, { limitMs: HANG_MS, known, describe })
+    // It may still have its runtime.
+    if (!isRight) await again()
+  }
 }
 const suite: Suite = {
   about: "`createRuntime()` in Node and Bun, without a page",
