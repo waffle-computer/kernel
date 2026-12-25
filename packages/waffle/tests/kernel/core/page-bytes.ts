@@ -202,6 +202,12 @@ const cases: Record<string, Case> = {
         own.calls.dup(h.task, other, fd, true, false)
         return ["its bytes", CONTENTS]
       },
+      "put another program there": ({ own, h, image }, fd) => {
+        image.install(own, "/open/another", 1)
+        const other = own.calls.open(h.task, AT_CWD, "/open/another", true, 0, 1, 0, 0)
+        own.calls.dup(h.task, other, fd, true, false)
+        return ["its bytes", image.programs[1]!.slice(0, 10)]
+      },
     }
     for (const [what, act] of Object.entries(happens)) {
       const page = new System()
