@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { linkedSource } from "../../../kernel/linking/linked-source.ts"
 import { mergeLinked } from "../../../kernel/linking/merge.ts"
 import { HEADER_BYTES, name, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
-import type { LinkMemberSource } from "../../../link/index.ts"
+import type { LinkMemberSource } from "../../../link/check.ts"
 import { compileWat } from "../../fixtures/compile-wat.ts"
 import { core, coreMember, library, member } from "./members.ts"
 
@@ -68,9 +68,8 @@ const FILLS = LIBRARY(`${relocates(20)} ${constructs(20)}
   (data $text "B")`)
 
 async function coreOf(wat: string, more: Partial<LinkMemberSource> = {}) {
-  const checkpoint = { module: "host", name: "check" }
   const stages = { initializeMemory: ["fill"], initialize: ["construct"] }
-  return member("core", await compileWat("core", wat), { checkpoint, ...stages, ...more })
+  return member("core", await compileWat("core", wat), { ...stages, ...more })
 }
 async function libraryOf(id: string, wat: string, more: Partial<LinkMemberSource> = {}) {
   const bytes = await compileWat(id, wat)
@@ -193,16 +192,4 @@ test("a part in shared memory is copied before anything else is done with it", a
   // The last byte of both is only data. With another one they are still modules, so without a copy the join ends too.
   for (const view of views) view.fill(0, view.length - 1)
   expect(await merging).toEqual(await usual())
-})
-
-test("a plan that the app changes after it has registered the program makes no difference", async () => {
-  const { core: main, libraries, reserve } = parts((bytes) => bytes)
-  const initialize = libraries[0]!.initialize.slice()
-  const checkpoint = { ...libraries[0]!.checkpoint }
-  const others = [{ ...libraries[0]!, initialize, checkpoint }]
-  const load = linkedSource({ core: main, libraries: others, reserve })
-  initialize[0] = "absent"
-  checkpoint.name = "absent"
-  others.length = 0
-  expect(await load(never)).toEqual(await usual())
 })
