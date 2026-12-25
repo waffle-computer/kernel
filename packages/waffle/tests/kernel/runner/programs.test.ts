@@ -33,7 +33,9 @@ test(
       stderr: "pipe",
       timeout: CHILD_LIMIT_MS,
     })
-    const [count, errors] = await Promise.all([child.stdout.text(), child.stderr.text()])
+    const [count, errors] = await Promise.all(
+      [child.stdout, child.stderr].map((stream) => new Response(stream).text()),
+    )
     expect(errors).toBe("")
     expect(await child.exited).toBe(0)
     expect(Number(count)).toBeGreaterThan(0)
