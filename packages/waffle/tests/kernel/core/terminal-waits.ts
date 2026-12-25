@@ -25,6 +25,7 @@ import { type Case, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
+import { kill } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
@@ -64,6 +65,21 @@ function secondThread(h: Hand): Task {
 }
 /** From now on another process makes the program's calls. It has the same open files, and a thread has only one call at a time. */
 const byChild = (h: Hand, program: Program): Task => (program.by = childOf(h, h.task, WORKER))
+/** A shell with the terminal of its session, and a job of it in the background, for which there is a line already. */
+function jobInBackground(
+  f: Findings,
+  h: Hand,
+): { shell: Program; slave: number; job: Task; program: Program } {
+  const { kernel } = h.world
+  const [shell, program] = [new Program(h), new Program(h)]
+  kernel.setsid(h.task.slot)
+  const [master, slave] = shell.terminal()
+  const job = childOf(h, h.task, WORKER)
+  kernel.setpgid(h.task.slot, job.slot, job.pid)
+  program.by = job
+  f.equal("type", shell.writeText(master, "for the job\r"), 0)
+  return { shell, slave, job, program }
+}
 /** The handler of `signal` runs `act`. Answers how often it ran. */
 function handles(
   h: Hand,
@@ -574,14 +590,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a read from the background stops the job, and goes on in the foreground"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
-    const shell = new Program(h)
-    kernel.setsid(h.task.slot)
-    const [master, slave] = shell.terminal()
-    const job = childOf(h, h.task, WORKER)
-    kernel.setpgid(h.task.slot, job.slot, job.pid)
-    const program = new Program(h)
-    program.by = job
-    f.equal("type", shell.writeText(master, "for the job\r"), 0)
+    const { shell, slave, job, program } = jobInBackground(f, h)
     onWaits(program, () => {
       f.isTrue("the job is not stopped", kernel.isStopped(job.slot))
       f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
@@ -595,14 +604,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const restarts of [false, true]) {
       const h = new Hand(false)
       const { kernel } = h.world
-      const shell = new Program(h)
-      kernel.setsid(h.task.slot)
-      const [master, slave] = shell.terminal()
-      const job = childOf(h, h.task, WORKER)
-      kernel.setpgid(h.task.slot, job.slot, job.pid)
-      const program = new Program(h)
-      program.by = job
-      f.equal("type", shell.writeText(master, "for the job\r"), 0)
+      const { shell, slave, job, program } = jobInBackground(f, h)
       const handled = handles(h, program, Signal.CONT, restarts ? RAN_AND_RESTARTS : RAN)
       onWaits(program, () => {
         f.isTrue("the job is not stopped", kernel.isStopped(job.slot))
@@ -650,11 +652,11 @@ const cases: Readonly<Record<string, Case>> = {
     const job = childOf(h, parent, WORKER)
     for (const { slot, pid } of [parent, job]) kernel.setpgid(slot, slot, pid)
     f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
-    kernel.kill(job.pid, Signal.STOP)
+    kill(h, job.pid, Signal.STOP)
     kernel.end(leader.slot, 0)
     f.isTrue("the job goes on", kernel.isStopped(job.slot))
     f.equal("what ends it while it is stopped", kernel.proc(job.slot, P.Kill), 0)
-    kernel.kill(job.pid, Signal.CONT)
+    kill(h, job.pid, Signal.CONT)
     f.equal("what ends it then", kernel.proc(job.slot, P.Kill), Signal.HUP)
     f.isWhole(h)
   },
