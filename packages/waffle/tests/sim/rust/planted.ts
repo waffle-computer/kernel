@@ -8,8 +8,9 @@ import { Crate } from "./crates.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
 
-const { BURIAL, LOCK } = Crate
-const { ALONE, WHOLE, WOKEN } = LockProperty
+const { BURIAL, LOCK, UNDO } = Crate
+const { NO_ERROR, PROGRESS } = ThreadProperty
+const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 const { COUNTED, EARNED, PAGE } = TurnProperty
 
 /** As `few-spins` in `lock/changes.ts`. */
@@ -36,14 +37,8 @@ export const RUST_CHANGES: readonly Mutant[] = [
  * These do no harm here, because somebody puts it right at once:
  *
  * - `others-who-sleep-forgotten`: once the page has buried a Worker, it wakes everybody who sleeps for the lock.
- * - `freed-for-a-stopped-one-and-nobody-told` and `told-to-stop-and-keeps-the-lock`: that Worker asks for the lock once more in
- *   TypeScript. When it hears there that it has to stop, it gives the lock back and wakes the next one.
- * - `broken-call-keeps-the-lock`: what tidies up asks the core in TypeScript next, and that one gives the lock back.
- *
- * And these cannot be written in Rust, because the types refuse them:
- *
- * - `system-given-up-without-the-lock`: only the proof that the lock is taken lets a call tell a Worker to stop.
- * - `blocks-set-aside-instead-of-given-back`: it names nobody as the owner of a block, and a `BlockOwner` is always somebody.
+ * - `freed-for-a-stopped-one-and-nobody-told`: that Worker asks for the lock once more in TypeScript. When it hears there that it
+ *   has to stop, it gives the lock back and wakes the next one.
  */
 const lives = [
   fault(
@@ -70,7 +65,7 @@ const lives = [
   // The lock stays with one that is gone when somebody notes in that moment that they wait.
   fault(
     "given-back-once",
-    ThreadProperty.PROGRESS,
+    PROGRESS,
     LOCK,
     "        if lock.exchange(seen, word) {\n            return true;\n        }\n",
     "        return lock.exchange(seen, word);\n",
@@ -89,12 +84,32 @@ const lives = [
     "    let settled = settle();\n",
     "    let settled = 0;\n",
   ),
+  // The core in TypeScript gives it back right after that, so only a look between the two finds it. The next fault has a part of
+  // the same text, so this one comes first.
+  fault(
+    "broken-call-keeps-the-lock",
+    FREE,
+    LOCK,
+    "        settle();\n        unlock();\n",
+    "        { settle(); }\n",
+  ),
   fault(
     "broken-call-left-half-done",
     WHOLE,
     LOCK,
     "        settle();\n",
     "        head().undo().put(0);\n",
+  ),
+  // Here too only that look finds it.
+  fault("told-to-stop-and-keeps-the-lock", FREE, LOCK, "        release_for(mine);\n", ""),
+  fault("refused-change-stays", WHOLE, UNDO, "        entry.word().put(entry.before.get());\n", ""),
+  // Then a word that has changed twice says what it said in between.
+  fault(
+    "put-back-oldest-first",
+    WHOLE,
+    UNDO,
+    "    for index in (0..count).rev() {\n        let entry = entry(index);\n        if !is_sequence(entry.word()) {\n            entry.word().store(entry.before.get());\n        }\n    }\n",
+    "    for index in 0..count {\n        let entry = entry(index);\n        if !is_sequence(entry.word()) {\n            entry.word().store(entry.before.get());\n        }\n    }\n",
   ),
   fault(
     "broken-call-with-the-lock-of-another-one",
@@ -137,6 +152,58 @@ const lives = [
     LOCK,
     "        let life = life_of(worker.into());\n        life.store(life.load() | store::IS_RETIRED);\n",
     "        let life = life_of(WorkerId::at(worker.index() ^ 1).into());\n        life.store(life.load() | store::IS_RETIRED);\n",
+  ),
+  // It may be at work under the lock, and whoever waits takes the lock from one with this mark.
+  fault(
+    "system-given-up-without-the-lock",
+    ALONE,
+    BURIAL,
+    "for_everybody(caller, |locked| {\n        for worker in WorkerId::first(WorkerId::MOST) {\n            locked.retire(worker);\n        }\n        Ok(())\n    })",
+    `{
+        for worker in WorkerId::first(WorkerId::MOST) {
+            let lives = ground::tables::store::head().retired();
+            let life = ground::Cut::at(lives, Owner::from(worker).word() as u32);
+            life.without_lock().store(life.get() | abi::layout::store::IS_RETIRED);
+        }
+        let (me, mut outside) = begin(caller);
+        lock::wake_everybody(&mut outside, me.worker);
+        Answer::DONE
+    }`,
+  ),
+  // Beside the exception for a system that was given up, whose tables nobody looks at any more.
+  fault(
+    "blocks-set-aside-instead-of-given-back",
+    LivesProperty.TABLES,
+    BURIAL,
+    "        hand_over(locked, BlockOwner::from(gone), None, 0, 0);\n",
+    `        for block in ground::ids::BlockId::first(ground::ids::BlockId::count()) {
+            if block.owner().is(None) {
+                locked.set(block.owner(), Some(BlockOwner::from(gone)));
+            }
+        }
+`,
+  ),
+  fault(
+    "goes-on-with-what-it-had-left",
+    WHOLE,
+    LOCK,
+    "    if is_owned_as(mine) {\n        return false;\n    }\n",
+    "    if is_owned_as(mine) {\n        return true;\n    }\n",
+  ),
+  // The core in TypeScript would do the same, so only the look at each answer finds these.
+  fault(
+    "stop-left-to-typescript",
+    NO_ERROR,
+    BURIAL,
+    "        if !can_end_programs(locked.quiet(), gone) {\n            return Err(Refusal::NotHere);\n        }\n",
+    "        return Err(Refusal::NotHere);\n",
+  ),
+  fault(
+    "burial-left-to-typescript",
+    NO_ERROR,
+    BURIAL,
+    "!can_end_programs(locked.quiet(), gone) || !can_release(locked.quiet(), gone)",
+    "true",
   ),
   fault(
     "given-up-and-some-not-told",

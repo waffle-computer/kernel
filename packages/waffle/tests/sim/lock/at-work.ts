@@ -19,10 +19,11 @@ export class AtWork {
     const { name, owners } = this
     if (name === 0) return
     const has = owners.word & LOCK_OWNER
-    // The page takes the lock over from one that is gone, and only then puts its own name here.
+    // From one that was told to stop anybody may take it. The page takes it over from one that is gone, and only then puts its own
+    // name here.
     this.rules.always(
       LockProperty.ALONE,
-      name === has || owners.isWithPageAfter(name),
+      (name === has && !owners.isStopped) || owners.isWithPageAfter(name),
       "somebody is at work and has lost the lock",
       `${name} is at work, and ${has} has the lock, after what actor ${actor} did at step ${step}`,
     )

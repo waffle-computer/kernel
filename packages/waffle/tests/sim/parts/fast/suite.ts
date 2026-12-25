@@ -55,7 +55,7 @@ export const fastCalls: ThreadSuite<FastPlan> = {
     [PartProperty.TABLES, LockProperty.ALONE, LockProperty.FREE, LockProperty.WOKEN],
     Object.values(ThreadProperty),
   ),
-  sometimes: [FROM_STOPPED, HEARD, BY_ITSELF],
+  sometimes: [FROM_STOPPED, HEARD, ...Object.values(BY_ITSELF)],
   mutants: faults,
   changes: CHANGES,
   globals: checks,
