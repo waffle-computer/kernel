@@ -38,7 +38,7 @@ import {
   wasiSysrootOutputs,
 } from "./wasi-libc-install.ts"
 import {
-  expectedSjljCompileFlags,
+  expectedCompileFlags,
   expectedCLinkFlags,
   expectedSjljLinkFlags,
   writeFixtureSdk,
@@ -114,6 +114,8 @@ test("final Rust link uses patched WASI sysroot, clang target, no bundled libc, 
       "-C",
       "link-arg=-Wl,--max-memory=268435456",
       "-C",
+      "no-redzone=yes",
+      "-C",
       "link-arg=-Wl,-mllvm,-wasm-enable-sjlj",
       "-C",
       "link-arg=-Wl,-mllvm,-wasm-use-legacy-eh=false",
@@ -126,9 +128,9 @@ test("final Rust link uses patched WASI sysroot, clang target, no bundled libc, 
     assert.equal(
       result.CFLAGS_wasm32_wasip1,
       `--target=wasm32-wasip1 --sysroot=${config.sysroot} ` +
-        "-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false",
+        "-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -Xclang -disable-red-zone",
     )
-    assert.deepEqual(config.cFlags, [...expectedSjljCompileFlags])
+    assert.deepEqual(config.cFlags, expectedCompileFlags)
     wasiBuildEnvironment(recipe, ".build/another-guest")
     assert.equal(readFileSync(resolve(root, "builds"), "utf8"), "build\n")
     assert.match(
@@ -214,10 +216,7 @@ test("opting into fork profile appends -D_WAFFLE_FORK_PROFILE, waffle-process.o 
     const stock = wasiBuildConfiguration(recipe)
     const forked = wasiBuildConfiguration(recipe, { profile: true, forkProfile: true })
     assert.equal(stock.sysroot, forked.sysroot)
-    assert.deepEqual(
-      forked.cFlags,
-      (expectedSjljCompileFlags as readonly string[]).concat("-D_WAFFLE_FORK_PROFILE"),
-    )
+    assert.deepEqual(forked.cFlags, expectedCompileFlags.concat("-D_WAFFLE_FORK_PROFILE"))
     assert.deepEqual(
       forked.cLinkFlags,
       [forked.processObject, forked.forkObject].concat(expectedCLinkFlags),
@@ -837,7 +836,7 @@ for (const target of WASI_TARGETS) {
       assert.equal(eh.cxx, resolve(eh.sdk, "bin/clang++"))
       assert.equal(eh.sysroot, noeh.sysroot)
       const threaded = target === WASI_THREADS_TARGET
-      const compile = Array.from<string>(expectedSjljCompileFlags)
+      const compile = Array.from(expectedCompileFlags)
       const link = [eh.processObject, eh.forkObject, eh.socketsObject, eh.locksObject].concat(
         expectedCLinkFlags,
       )
