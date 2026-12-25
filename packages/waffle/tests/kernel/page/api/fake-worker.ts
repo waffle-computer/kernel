@@ -32,6 +32,7 @@ import {
   USER,
   WOULD_BLOCK,
 } from "../../core.ts"
+import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
 import { startLater } from "./start-later.ts"
 
 const WORKER = 1
@@ -259,6 +260,8 @@ export interface Made {
   readonly started: readonly string[]
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
   stopWorker(): void
+  /** As when the storage of the workspace is gone. */
+  loseWorkspace(): void
 }
 /** `beside` is there before the page makes its first call. The page itself installs the programs in `later`. */
 export function makeRuntime(
@@ -271,7 +274,7 @@ export function makeRuntime(
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
+  const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
   for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
@@ -320,5 +323,7 @@ export function makeRuntime(
     placed,
     started: worker.started,
     stopWorker: () => worker.stop(),
+    loseWorkspace: () =>
+      life?.ownership.lose({ reason: OwnerLossReason.StorageLost, message: "The storage is gone" }),
   }
 }
