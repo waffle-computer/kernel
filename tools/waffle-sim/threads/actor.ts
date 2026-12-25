@@ -93,9 +93,9 @@ async function run(actor: Actor): Promise<void> {
 function fail(baton: Baton, error: unknown): void {
   // Whoever is over does not have the turn any more, whatever its own code made of that.
   if (baton.over || error instanceof Over) return
-  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  baton.report(error)
   try {
-    baton.finish(End.THREW, text)
+    baton.finish(End.THREW)
   } catch {
     // The end of the run ends this actor too.
   }
