@@ -7,6 +7,8 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
+import { FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Errno, FileType, Head, newStat, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
 import { answering, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
@@ -278,7 +280,7 @@ const cases: Cases = {
     while (files.write(filler, bytesOf(1, PAGE), filled) === PAGE) filled += PAGE
     f.equal("a few pages come free", files.truncate(filler, filled - FEW * PAGE), 0)
     const first = file.page.rust.write(file.handle, bytesOf(NEW, 20_000), 0)
-    f.isTrue(`too much at once: ${first}`, !isDone(first) || first <= AREA.STAGE_BYTES)
+    f.equal("the first part", first, FEW * PAGE)
     file.write(bytesOf(NEW, 20_000), 0)
     f.isTrue("the new bytes", isSame(file.contents(), bytesOf(NEW, 20_000)))
     const more = file.page.rust.write(file.handle, bytesOf(NEW, 20_000), 100_000)
@@ -286,6 +288,27 @@ const cases: Cases = {
     f.equal("the size after it", file.size, 20_000)
     f.equal("the last close", files.close(filler), 0)
     f.isWhole(h)
+  },
+  // It puts new contents in place of old ones with one write, so what was there has to stay when that fails.
+  "a write of the page that doesn't fit leaves the file as it was"(f) {
+    for (const [pages, length] of [
+      [1, 2 * PAGE],
+      [2, 20_000],
+    ] as const) {
+      const h = worldWith()
+      const limit = pages + 1
+      const volume = new Volumes(h.world.files).mount("/open", { pages: limit })
+      f.isTrue(`a volume: ${volume}`, volume > FIRST_VOLUME)
+      const file = new OpenFile(f, h.world)
+      const old = bytesOf(OLD, pages * PAGE)
+      file.write(old, 0)
+      const what = `${length} bytes over ${pages} pages`
+      f.equal(what, file.page.rust.write(file.handle, bytesOf(NEW, length), 100), -Errno.NOSPC)
+      f.isTrue(`${what}: the old contents`, isSame(file.contents(), old))
+      file.write(bytesOf(NEW, limit * PAGE), 0)
+      f.isTrue(`${what}: what fits`, isSame(file.contents(), bytesOf(NEW, limit * PAGE)))
+      f.isWhole(h)
+    }
   },
   "a read stops before a page that only the disk has, and goes on when it is there"(f) {
     const h = worldWith()

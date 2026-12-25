@@ -458,7 +458,7 @@ pub fn write_at_position(tries: &mut Tries, fd: i32, pieces: Pieces, total: u32)
 
 /// More bytes than the stage holds, into a file. The kernel takes pages, JavaScript copies the bytes into them while nobody has the
 /// lock, and the kernel puts all of them into the file at once. Whoever writes at the position of the open file moves that in the
-/// first step for all of them. Has not begun when it is no file, or when there are too few pages.
+/// first step for all of them. Has not begun when it is no file.
 #[inline(always)]
 fn write_long(
     tries: &mut Tries,
@@ -571,6 +571,8 @@ fn write_pieces(
         };
         has_to_save |= gone & TO_SAVE != 0;
         let gone = gone & !TO_SAVE;
+        // A file takes no more.
+        let is_full = gone == 0;
         if gone == staged {
             pieces = ahead;
         } else {
@@ -578,7 +580,7 @@ fn write_pieces(
         }
         done += gone;
         // One that saves hands itself on when all is out.
-        if done == total || !has_to_save && tries.hands_on(done) {
+        if done == total || is_full || !has_to_save && tries.hands_on(done) {
             break Some(Ok(()));
         }
         tries.has_done_a_part(done);

@@ -60,7 +60,7 @@ mod state {
     pub const HAS_WAITED: u32 = 1 << 13;
     /// No handler ends it, unless it says [`ENDS`] later.
     pub const GOES_ON: u32 = 1 << 14;
-    /// From here on is how often it has waited for the disk.
+    /// From here on is how often it has waited for the disk since it last came on.
     pub const ONE_LOAD: u32 = 1 << 16;
 }
 // The highest bit of `layout::step` that a program's call has. The one above it is for the page, which makes its calls without this.
@@ -149,7 +149,7 @@ impl Tries {
     /// The same for a call that nothing ends before it is through.
     #[inline(always)]
     pub fn goes_on(&mut self, bytes: u32) {
-        self.state |= step::LATER;
+        self.state = (self.state % state::ONE_LOAD) | step::LATER;
         if turns::is_used_up_by(bytes - self.paid) {
             self.paid = bytes;
             give_way();
@@ -355,7 +355,7 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
 fn ends_here(state: u32) -> bool {
     state & step::LATER != 0 && !host::may_sleep()
 }
-/// A call asks the disk this often. More means that its pages push each other out of memory.
+/// A step of a call asks the disk this often. More means that its pages push each other out of memory.
 const MOST_LOADS: u32 = 32;
 /// Sleeps until `wakes`, or until somebody wakes the caller. The call itself is late from `until` on.
 #[inline(never)]

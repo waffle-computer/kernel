@@ -1,6 +1,6 @@
 //! `write`, and the writing of files. The bytes are on the Worker's stage, and go into the file as one change. So who reads
 //! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write is in
-//! `long_writes`, unless there are too few pages for it.
+//! `long_writes`.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
 use crate::files::find_node;
 use crate::held::{Step, keep, opened};
@@ -9,8 +9,8 @@ use crate::loads::stop_of;
 use crate::needs::Need;
 use crate::notices::{tell_found, tell_open};
 use crate::pages::{
-    Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
-    pages_of, place_of,
+    Extent, Halt, LARGEST, Spared, cut_pages, page_index, page_offset, page_to_write, pages_of,
+    place_of,
 };
 use crate::rights::expect_open;
 use crate::stat::Head64;
@@ -20,9 +20,10 @@ use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit, edit_hot};
+use ground::held_pages::Unused;
 use ground::host;
-use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
-use ground::lock::Outside;
+use ground::ids::{FileId, HandleId, InodeId, Node, Owner, PageId};
+use ground::lock::{Ending, Outside};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::processes::Process;
@@ -31,6 +32,7 @@ use ground::tables::store::{Handle, PAGE_BYTES, Place};
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
 /// that the program has so many in all. They go to `place`, as `pwrite` wants it, or where the position of the open file is when
 /// that is below 0. With `O_APPEND` it is always the end, as on Linux. [`TO_SAVE`] may be beside the count.
+/// It is 0 for a call that is over with what it has written.
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
@@ -93,6 +95,10 @@ fn write_elsewhere(
         if kind == Some(FileKind::Device) && is_whole {
             return Ok(write_device(row, bytes)?);
         }
+        // A step for a file writes everything, or as much as there is room for.
+        if kind == Some(FileKind::Regular) && step.is_later() {
+            return Ok(0);
+        }
         return Err(Refusal::NotHere.into());
     }
     if !spot.is_position() {
@@ -140,13 +146,54 @@ fn write_file(
     step: Step,
 ) -> Result<u32, Stop> {
     let ms = host::now(outside);
-    let written = edit_hot(outside, me.worker, |edit| {
-        let target = target_of(me, fd, step)?;
-        let from = me.area().stage().part(0, bytes);
-        let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
-        Ok(count | target.to_save())
-    });
-    written.map_err(|halt| stop_of(halt, outside, me, fd, step))
+    let mut most = bytes;
+    let halt = loop {
+        let written = edit_hot(outside, me.worker, |edit| {
+            let target = target_of(me, fd, step)?;
+            let from = me.area().stage().part(0, most);
+            let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
+            Ok(count | target.to_save())
+        });
+        match written {
+            Ok(count) => return Ok(count),
+            // The page puts a file in place of another one with a single write, and what was there has to stay when that fails.
+            Err(Stopped::Room(_)) if me.worker == Owner::PAGE => break Errno::ENOSPC.into(),
+            Err(Stopped::Room(bytes)) => most = bytes,
+            Err(Stopped::Halt(halt)) => break halt,
+        }
+    };
+    Err(stop_of(halt, outside, me, fd, step))
+}
+/// Why the change of a write has been taken back.
+#[derive(Clone, Copy)]
+pub enum Stopped {
+    Halt(Halt),
+    /// There is room for so many bytes only, and no disk can help. They are written, as on Linux.
+    Room(u32),
+}
+impl From<Halt> for Stopped {
+    #[inline(always)]
+    fn from(halt: Halt) -> Stopped {
+        Stopped::Halt(halt)
+    }
+}
+impl From<Refusal> for Stopped {
+    #[inline(always)]
+    fn from(refusal: Refusal) -> Stopped {
+        Stopped::Halt(refusal.into())
+    }
+}
+impl From<Errno> for Stopped {
+    #[inline(always)]
+    fn from(errno: Errno) -> Stopped {
+        Stopped::Halt(errno.into())
+    }
+}
+impl Ending for Stopped {
+    #[inline(always)]
+    fn takes_back(self) -> bool {
+        true
+    }
 }
 /// A file of the store that a descriptor can write.
 pub struct Target {
@@ -193,7 +240,7 @@ fn write_from(
     spot: Spot,
     from: &Bytes,
     ms: f64,
-) -> Result<u32, Halt> {
+) -> Result<u32, Stopped> {
     let (row, handle) = (inode.row(), opened.row());
     let volume = row.volume().get();
     if lacks_room(volume) {
@@ -211,13 +258,22 @@ fn write_from(
     }
     let spared = Spared::by(edit, from.len().div_ceil(PAGE_BYTES));
     edit.open(inode);
-    let cleared = if start > size {
-        clear_past_end(edit, inode, size, start, spared)?
-    } else {
-        None
-    };
-    let replaced = copy_in(edit, inode, from.part(0, count), start, size, spared)?;
-    replaced.before(cleared).free(edit);
+    let mut unused = Unused::NONE;
+    if start > size
+        && let Some(page) = clear_past_end(edit, inode, size, start, spared)?
+    {
+        unused.add(*edit, page);
+    }
+    let unused = copy_in(
+        edit,
+        inode,
+        from.part(0, count),
+        start,
+        size,
+        spared,
+        unused,
+    )?;
+    unused.end(*edit);
     let end = start + count as f64;
     if spot.is_position() {
         edit.set_hot(handle.position(), end);
@@ -239,45 +295,8 @@ pub fn fitting(start: f64, bytes: u32) -> u32 {
     }
 }
 
-/// The pages that a change has put new ones in place of, the last one first. There is one more than the stage's bytes can reach:
-/// the page on which the file ended.
-#[derive(Clone, Copy)]
-struct Replaced([Option<PageId>; Replaced::MOST]);
-const _: () = assert!(STAGE_BYTES / PAGE_BYTES + 2 <= Replaced::MOST as u32);
-impl Replaced {
-    const MOST: usize = 4;
-    const NONE: Replaced = Replaced([None; Replaced::MOST]);
-    #[inline(always)]
-    fn and(self, page: Option<PageId>) -> Replaced {
-        let Replaced([last, second, third, _]) = self;
-        if page.is_none() {
-            return self;
-        }
-        Replaced([page, last, second, third])
-    }
-    /// The one that was replaced before all of these.
-    #[inline(always)]
-    fn before(self, page: Option<PageId>) -> Replaced {
-        let Replaced([last, second, third, _]) = self;
-        Replaced([last, second, third, page])
-    }
-    /// The last one freed is the first one taken. Like this, pages that lay in a row do so again.
-    #[inline(always)]
-    fn free(self, edit: Edit) {
-        let Replaced([last, second, third, first]) = self;
-        let free = |page: Option<PageId>| {
-            if let Some(page) = page {
-                free_page(edit, page);
-            }
-        };
-        free(last);
-        free(second);
-        free(third);
-        free(first);
-    }
-}
 /// Within one page the bytes change where they are, with one copy. Over several, each page is a new one, so that a writer who is
-/// cut short leaves the old contents whole.
+/// cut short leaves the old contents whole. Answers the old ones, behind those that are `unused` already.
 #[inline(always)]
 fn copy_in(
     edit: Edit,
@@ -286,11 +305,11 @@ fn copy_in(
     start: f64,
     size: f64,
     spared: Spared,
-) -> Result<Replaced, Halt> {
+    mut unused: Unused,
+) -> Result<Unused, Stopped> {
     let mut index = page_index(start);
     let mut offset = page_offset(start, index);
     let is_alone = offset + from.len() <= PAGE_BYTES;
-    let mut replaced = Replaced::NONE;
     let mut done = 0;
     while done < from.len() {
         let count = (PAGE_BYTES - offset).min(from.len() - done);
@@ -300,16 +319,24 @@ fn copy_in(
             keeps_some: offset != 0 || count < PAGE_BYTES && end < size,
         };
         let old = place_of(inode.row(), index);
-        let page = page_to_write(edit, inode, index, extent, spared).unpack()?;
+        let page = match page_to_write(edit, inode, index, extent, spared).unpack() {
+            Ok(page) => page,
+            Err(Halt::Refused(Refusal::Errno(Errno::ENOSPC))) if done > 0 => {
+                return Err(Stopped::Room(done));
+            }
+            Err(halt) => return Err(halt.into()),
+        };
         page.bytes()
             .part(offset, count)
             .take(from.part(done, count));
-        replaced = replaced.and(replaced_by(page, old));
+        if let Some(old) = replaced_by(page, old) {
+            unused.add(*edit, old);
+        }
         done += count;
         offset = 0;
         index += 1;
     }
-    Ok(replaced)
+    Ok(unused)
 }
 /// The page that was at a place before, if `page` is there now instead.
 #[inline(always)]
@@ -514,7 +541,9 @@ fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Resul
     if size > old {
         let cleared = clear_past_end(edit, inode, old, size, Spared::NONE)?;
         if let Some(page) = cleared {
-            free_page(edit, page);
+            let mut unused = Unused::NONE;
+            unused.add(*edit, page);
+            unused.end(*edit);
         }
     }
     let is_more_left = left > wanted;
