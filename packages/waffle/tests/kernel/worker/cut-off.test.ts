@@ -118,8 +118,39 @@ testReleased("a call that breaks down between two steps no longer keeps the file
   expect(kernel.audit()).toEqual([])
 })
 
-/** Where the start of a child breaks down: before its file actions, and in one of them. */
+const processes = ({ kernel }: SuspendHost): number =>
+  Array.from({ length: kernel.procHigh }, (_, slot) => kernel.proc(slot, P.State)).filter(
+    (state) => state !== ProcState.Free,
+  ).length
+/** The one that has started the program, the program and its child. */
+const WITH_CHILD = 3
+/** Whether the child has its row, from now on. */
+function childOf(host: SuspendHost): () => boolean {
+  const before = processes(host)
+  return () => processes(host) - before === WITH_CHILD
+}
+/** Where the start of a child breaks down: as soon as it has a row, before its file actions, and in one of them. */
 const BREAKS: Readonly<Record<string, (host: SuspendHost, fault: () => never) => void>> = {
+  "its Worker reads its row": (host, fault) => {
+    const { kernel } = host
+    const { proc } = kernel
+    const isThere = childOf(host)
+    kernel.proc = (slot, field) => {
+      if (field !== P.Cpu || !isThere()) return proc.call(kernel, slot, field)
+      kernel.proc = proc
+      return fault()
+    }
+  },
+  "its Worker greets it": (host, fault) => {
+    const { files } = host
+    const { greet } = files
+    const isThere = childOf(host)
+    files.greet = (slot) => {
+      if (!isThere()) return greet.call(files, slot)
+      files.greet = greet
+      return fault()
+    }
+  },
   "its signals are set": ({ calls }, fault) => {
     const { setSignalMask } = calls
     calls.setSignalMask = () => {
@@ -135,10 +166,6 @@ const BREAKS: Readonly<Record<string, (host: SuspendHost, fault: () => never) =>
     }
   },
 }
-const processes = ({ kernel }: SuspendHost): number =>
-  Array.from({ length: kernel.procHigh }, (_, slot) => kernel.proc(slot, P.State)).filter(
-    (state) => state !== ProcState.Free,
-  ).length
 for (const [name, breakIn] of Object.entries(BREAKS))
   testReleased(`a child is gone when its parent's call breaks down while ${name}`, async () => {
     const host = await bootReleased()
@@ -151,8 +178,7 @@ for (const [name, breakIn] of Object.entries(BREAKS))
       return fault()
     })
     expect(await runIt(host, () => {})).toEqual(BROKEN)
-    // The one that has started the program, the program and its child.
-    expect([during - before, processes(host) - before]).toEqual([3, 0])
+    expect([during - before, processes(host) - before]).toEqual([WITH_CHILD, 0])
     expect([host.kernel.mutex.holder, host.calls.caller]).toEqual([0, undefined])
     expect(host.kernel.audit()).toEqual([])
   })
