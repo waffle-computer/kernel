@@ -404,17 +404,15 @@ export class Outside {
   /** What is there to read, at most `most` bytes. Or 0 after the last ones, or a negative errno. */
   read(connection: Connection, most: number): Promise<Uint8Array<ArrayBuffer> | number> {
     const { sockets, slot } = this
-    const into = this.buffer.subarray(0, most)
-    // In the same step, because the next read of any connection uses the same buffer.
-    const came = (count: number): Uint8Array<ArrayBuffer> | number =>
-      count > 0 ? into.slice(0, count) : count
     return this.on<Uint8Array<ArrayBuffer> | number>(
       connection,
-      (rust) => {
-        const count = rust.read(connection.fd, into)
-        return count === undefined ? undefined : came(count)
+      (rust) => rust.read(connection.fd, most),
+      (file) => {
+        const into = this.buffer.subarray(0, most)
+        const count = sockets.read(slot, file, false, into, false)
+        // In the same step, because the next read of any connection uses the same buffer.
+        return count > 0 ? into.slice(0, count) : count
       },
-      (file) => came(sockets.read(slot, file, false, into, false)),
     )
   }
   /** Until some of it has found room. */

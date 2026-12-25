@@ -1,62 +1,130 @@
-/** What the page does with its ends of pipes. `undefined` when TypeScript has to do that. */
-import { BLOCK } from "../abi/calls.ts"
-import type { PageCalls, PageCore } from "./page.ts"
-import { inPieces } from "./pieces.ts"
+/**
+ * The bytes of the page's pipes and connections. Each call answers as those of a program do: a number from 0 on, `BLOCK` when it
+ * would have to wait, or a negative errno. And `undefined` when TypeScript has to make it, with nothing changed.
+ *
+ * The page makes these calls without the module that is beside every program, which would copy the bytes once more. All steps of a
+ * call come without a pause. So its descriptor stays the same meanwhile, and nobody has to keep the open file.
+ */
+import { PIPE_BUF } from "../core-ts/combined/kernel/layout.ts"
+import { unlessTaken } from "../core-ts/files/src/shared/lock.ts"
+import type { RustCore } from "./core.ts"
+import type { PageCore } from "./page.ts"
+import { Answer, Shown, Step } from "./shared-numbers.ts"
 
-/** Where the list of a `read` or `write` is, behind the count that it answers. It has one piece: where that begins, and its length. */
-const LIST = 16
-const LENGTH = LIST + 4
-type Moves = PageCalls["wasi_snapshot_preview1"]["fd_read"]
+/** The `place` of a write that has none of its own. */
+const NO_PLACE = -1
+const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
+/**
+ * What the module offers for it. `how` has the bits of `Step`. A step has its answer in the upper half, as that of any call is, and
+ * in the lower one it says how many bytes it has moved.
+ */
+interface Moves {
+  read(caller: number, fd: number, bytes: number, how: number): bigint
+  write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  finish_read(caller: number, fd: number, tail: number, bytes: number): number
+}
+const movesOf = (rust: RustCore): Moves => rust.kernel as unknown as Moves
 
 export class PipesInRust {
+  /** What a step has answered: how many bytes, and above that the answer. */
+  private readonly said = new BigInt64Array(1)
+  private readonly saidWords = new Int32Array(this.said.buffer)
+
   constructor(
     private readonly core: PageCore,
     /** The process that has the descriptors. */
     private readonly slot: number,
   ) {}
 
-  /** What is in the pipe, at most so many bytes. Or 0 when nobody can write to it any more, `BLOCK`, or a negative errno. */
-  read(fd: number, most: number): Uint8Array<ArrayBuffer> | number | undefined {
-    const { bytes, data } = this.core
-    const pieces: Uint8Array<ArrayBuffer>[] = []
-    const count = inPieces(most, (_, asked) => {
-      const count = this.move((calls) => calls.wasi_snapshot_preview1.fd_read, fd, asked)
-      if (count !== undefined && count > 0) pieces.push(bytes.slice(data, data + count))
-      return count
-    })
-    return count !== undefined && count > 0 ? joined(pieces, count) : count
+  /**
+   * What is there, at most so many bytes. Or 0 when nobody can write any more. `how` has bits of `Step`: with `LATE` it answers
+   * `EAGAIN` in place of `BLOCK`, and nobody wakes the process.
+   */
+  read(fd: number, most: number, how = 0): Uint8Array<ArrayBuffer> | number | undefined {
+    const { ready } = this.core
+    return ready && this.readFrom(ready, fd, most, how | Step.IN_PLACE)
   }
-  /** How many of these bytes found room. Or `BLOCK`, or a negative errno. */
+  private readFrom(
+    rust: RustCore,
+    fd: number,
+    most: number,
+    how: number,
+  ): Uint8Array<ArrayBuffer> | number | undefined {
+    const { stage } = rust
+    const moves = movesOf(rust)
+    const caller = rust.caller(this.slot)
+    let count: number
+    do count = this.cameTo(rust, moves.read(caller, fd, most, how))
+    while (count === Answer.BUSY)
+    if (count <= 0) return count === Answer.NOT_HERE ? undefined : count
+    if (count <= stage.length) return stage.slice(0, count)
+    const tail = this.shown(stage, Shown.TAIL)
+    const bytes = this.copied(stage, count)
+    // Somebody else has read them when they are gone by now. Then one step brings what is there, and needs no second look.
+    return this.finish(rust, fd, tail, count) ? bytes : this.readFrom(rust, fd, stage.length, how)
+  }
+  private shown(stage: Uint8Array, which: number): number {
+    return this.core.view.getUint32(stage.byteOffset + which * WORD_BYTES, true)
+  }
+  /** Copies what a long read has shown. Nobody has the lock meanwhile. */
+  copied(stage: Uint8Array, count: number): Uint8Array<ArrayBuffer> {
+    const all = this.core.bytes
+    const first = this.shown(stage, Shown.FIRST)
+    const firstBytes = this.shown(stage, Shown.FIRST_BYTES)
+    if (firstBytes === count) return all.slice(first, first + count)
+    const rest = this.shown(stage, Shown.REST)
+    const bytes = new Uint8Array(count)
+    bytes.set(all.subarray(first, first + firstBytes))
+    bytes.set(all.subarray(rest, rest + count - firstBytes), firstBytes)
+    return bytes
+  }
+  /** Takes away what was copied. False when somebody else has read there meanwhile. */
+  private finish(rust: RustCore, fd: number, tail: number, count: number): boolean {
+    const caller = rust.caller(this.slot)
+    for (;;) {
+      const answer = movesOf(rust).finish_read(caller, fd, tail, count)
+      if (answer !== Answer.BUSY) return answer > 0
+      rust.around.awaitLock()
+    }
+  }
+
+  /** How many of these bytes found room. When the other side of a connection is closed, all of them are lost, and the next write says so. */
   write(fd: number, from: Uint8Array): number | undefined {
-    const { bytes, data } = this.core
-    return inPieces(from.length, (at, asked) => {
-      // The page can have sent the buffer away. Then nothing is left of it, and `subarray` would throw.
-      if (asked > 0) bytes.set(from.subarray(at, at + asked), data)
-      return this.move((calls) => calls.wasi_snapshot_preview1.fd_write, fd, asked)
+    const { ready } = this.core
+    if (!ready) return undefined
+    const most = ready.stage.length
+    const first = this.writeStep(ready, fd, from, 0)
+    if (first !== most) return first
+    let done = first
+    // What has gone counts, whatever the next step says, also when somebody else has the lock by then.
+    unlessTaken(() => {
+      for (let count = most; count === most && done < from.length; done += count)
+        count = Math.max(0, this.writeStep(ready, fd, from, done) ?? 0)
     })
+    return done
   }
-  private move(choose: (calls: PageCalls) => Moves, fd: number, asked: number): number | undefined {
-    const { core, slot } = this
-    const { answer, data, view } = core
-    const errno = core.make(slot, (calls) => {
-      view.setUint32(answer + LIST, data, true)
-      view.setUint32(answer + LENGTH, asked, true)
-      return choose(calls)(fd, answer + LIST, 1, answer)
-    })
-    if (errno === undefined || errno === BLOCK) return errno
-    return errno === 0 ? view.getUint32(answer, true) : -errno
+  /** Writes what `from` has from `at` on, as much as one step takes and as there is room for. */
+  writeStep(rust: RustCore, fd: number, from: Uint8Array, at: number): number | undefined {
+    const { stage } = rust
+    const left = from.length - at
+    // The page can have sent the buffer away. Then nothing is left of it, and `subarray` would throw.
+    if (left > 0)
+      stage.set(from.length <= stage.length ? from : from.subarray(at, at + stage.length))
+    const how = (from.length > PIPE_BUF ? 0 : Step.WHOLE) | (at > 0 ? Step.LATER : 0)
+    const moves = movesOf(rust)
+    const caller = rust.caller(this.slot)
+    let count: number
+    do count = this.cameTo(rust, moves.write(caller, fd, NO_PLACE, left, how))
+    while (count === Answer.BUSY)
+    return count === Answer.NOT_HERE ? undefined : count
   }
-}
-function joined(
-  pieces: readonly Uint8Array<ArrayBuffer>[],
-  bytes: number,
-): Uint8Array<ArrayBuffer> {
-  if (pieces.length === 1) return pieces[0]!
-  const all = new Uint8Array(bytes)
-  let at = 0
-  for (const piece of pieces) {
-    all.set(piece, at)
-    at += piece.length
+  /** What a step says: how many bytes, or its answer when it has moved none. After `BUSY` the lock is free, and the step has to be made again. */
+  private cameTo(rust: RustCore, reply: bigint): number {
+    const { said, saidWords } = this
+    said[0] = reply
+    const answer = saidWords[1]!
+    if (answer === Answer.DONE) return saidWords[0]!
+    if (answer === Answer.BUSY) rust.around.awaitLock()
+    return answer
   }
-  return all
 }

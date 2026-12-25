@@ -51,7 +51,7 @@ fn read_within(
         }
         if there > 0 {
             keep(locked, me, file, step);
-            return Ok(take_out(locked, pipe, there, bytes));
+            return Ok(take_out(locked, pipe, there, bytes, step));
         }
     }
     // The call ends with what it has, and the next one hears of an error.

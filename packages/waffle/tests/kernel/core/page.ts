@@ -67,6 +67,7 @@ import {
 } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
+import { PAGE_PIPE_CASES } from "./page-pipes.ts"
 import { PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS } from "./page-sockets.ts"
 import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
 import { chooseCore } from "./version.ts"
@@ -513,6 +514,7 @@ async function emptyWhileSomebodySwaps(
 
 const cases: Readonly<Record<string, Case>> = {
   ...PAGE_SOCKET_CASES,
+  ...PAGE_PIPE_CASES,
   "stat says the same as TypeScript"(f) {
     const { world } = new Hand(false)
     world.files.actFor(0, 0)

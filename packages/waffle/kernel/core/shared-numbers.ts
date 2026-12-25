@@ -46,6 +46,18 @@ export const Step = {
   PEEK: 64,
   /** The call waits until it has everything, also when it has moved some already. */
   ALL: 128,
+  /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. No program can say this. */
+  IN_PLACE: 256,
+} as const
+
+/** What a read with `IN_PLACE` puts onto the stage when it has more bytes than that holds, in words. */
+export const Shown = {
+  /** Where they begin in the stream. It is the same as long as nobody has read them. */
+  TAIL: 0,
+  /** Their address, and how many of them are there. The others are at `REST`. */
+  FIRST: 1,
+  FIRST_BYTES: 2,
+  REST: 3,
 } as const
 
 /** How `open` takes a path. The lowest bits are those of its access, and from `FD_FLAGS_SHIFT` on are the flags of the descriptor. */

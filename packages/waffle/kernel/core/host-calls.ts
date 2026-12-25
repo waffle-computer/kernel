@@ -2,7 +2,7 @@
 import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
 import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import { type Job, PIPE_BUF } from "../core-ts/combined/kernel/layout.ts"
+import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { AREA } from "./area.ts"
@@ -14,7 +14,6 @@ import {
   PipeEnds,
   SocketFacts,
   SpawnHow,
-  Step,
   TakenOver,
 } from "./shared-numbers.ts"
 
@@ -148,16 +147,6 @@ export interface KernelExports {
   bind_to_file(caller: number, fd: number, inode: number, bytes: number): number
   look_at_socket(caller: number, fd: number): number
 }
-/**
- * One step of a call that moves bytes, which go over the stage. `how` has the bits of `Step`. In its upper half the answer is as
- * that of any call, and in the lower one it says how many bytes the step has moved.
- */
-interface Steps {
-  read(caller: number, fd: number, bytes: number, how: number): bigint
-  write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
-}
-/** The `place` of a write that has none of its own. */
-const NO_PLACE = -1
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
   count_memory(caller: number, pages: number): number
@@ -189,10 +178,6 @@ export abstract class HostCalls {
     /** Waits until the lock is free. Whoever calls it takes the lock by itself then. */
     awaitLock(): void
   }
-
-  /** What a step has answered: how many bytes, and above that the answer. */
-  private readonly said = new BigInt64Array(1)
-  private readonly saidWords = new Int32Array(this.said.buffer)
 
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
@@ -535,44 +520,6 @@ export abstract class HostCalls {
       gateway: word(SocketFacts.GATEWAY),
       port: word(SocketFacts.PORT),
       host: stage.slice(host, host + word(SocketFacts.HOST_BYTES)),
-    }
-  }
-
-  // The bytes of the page's sockets and pipes. All steps of a call come without a pause, so its descriptor stays the same meanwhile
-  // and nobody has to keep the open file. Each answers how many bytes it has moved, or a negative errno.
-
-  /** Reads what is there into `into`, from `at` on. It never waits. After the first step, 0 says only that there is no more now. */
-  readStep(slot: number, fd: number, into: Uint8Array, at: number): number | undefined {
-    const how = Step.LATE | (at > 0 ? Step.LATER : 0)
-    const came = this.step("read", this.caller(slot), fd, into.length - at, how)
-    if (came !== undefined && came > 0) into.set(this.stage.subarray(0, came), at)
-    return came
-  }
-  /**
-   * Writes what `from` has from `at` on, as much as there is room for. `BLOCK` when there is none. Then the process is woken once
-   * there is some. When the other side of a connection is closed, all that is left goes with one step, to nobody.
-   */
-  writeStep(slot: number, fd: number, from: Uint8Array, at: number): number | undefined {
-    const { stage } = this
-    const left = from.length - at
-    // The page can have sent the buffer away. Then nothing is left of it, and `subarray` would throw.
-    if (left > 0) stage.set(from.subarray(at, at + stage.length))
-    const how = (from.length > PIPE_BUF ? 0 : Step.WHOLE) | (at > 0 ? Step.LATER : 0)
-    return this.step("write", this.caller(slot), fd, NO_PLACE, left, how)
-  }
-  private step<Name extends keyof Steps>(
-    name: Name,
-    ...given: Parameters<Steps[Name]>
-  ): number | undefined {
-    const call: (...given: number[]) => bigint = (this.kernel as unknown as Steps)[name]
-    const { said, saidWords } = this
-    for (;;) {
-      said[0] = call(...given)
-      const [count, answer] = [saidWords[0]!, saidWords[1]!]
-      if (answer === Answer.DONE) return count
-      if (answer === Answer.NOT_HERE) return undefined
-      if (answer !== Answer.BUSY) return answer
-      this.around.awaitLock()
     }
   }
 

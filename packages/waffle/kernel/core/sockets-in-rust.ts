@@ -16,7 +16,8 @@ import {
 import { Domain, type Shut, type SocketType } from "../core-ts/terminals/kernel/sockets.ts"
 import type { SocketLook } from "./host-calls.ts"
 import { BYTES_AT_ONCE, type PageCalls, type PageCore } from "./page.ts"
-import { inPieces } from "./pieces.ts"
+import { PipesInRust } from "./pipes-in-rust.ts"
+import { Step } from "./shared-numbers.ts"
 
 /** Behind the count that a call answers, in bytes: the flags of a datagram, how long its address is, and that address. */
 const FLAGS = 4
@@ -39,11 +40,15 @@ export interface Arrived extends Here {
 }
 
 export class SocketsInRust {
+  private readonly bytes: PipesInRust
+
   constructor(
     private readonly core: PageCore,
     /** The process that has the descriptors. */
     private readonly slot: number,
-  ) {}
+  ) {
+    this.bytes = new PipesInRust(core, slot)
+  }
 
   /** `accept` answers at once when `isListener`. A connection waits for room, and never in `read`. */
   open(
@@ -94,15 +99,13 @@ export class SocketsInRust {
   // Bytes. The kernel hears which steps belong to one call, so what is wrong after the first one is there for the next call. Only a
   // Unix socket that is reset in the middle of a write says no more than that it is broken, as on Linux.
 
-  /** Fills `into` with what has come, and answers how many bytes that were. Or 0 after the last ones. */
-  read(fd: number, into: Uint8Array): number | undefined {
-    const { core, slot } = this
-    return core.ask((rust) => inPieces(into.length, (at) => rust.readStep(slot, fd, into, at)))
+  /** What has come, at most so many bytes. Or 0 after the last ones. It never waits. */
+  read(fd: number, most: number): Uint8Array<ArrayBuffer> | number | undefined {
+    return this.bytes.read(fd, most, Step.LATE)
   }
   /** How many of these bytes found room. */
   write(fd: number, from: Uint8Array): number | undefined {
-    const { core, slot } = this
-    return core.ask((rust) => inPieces(from.length, (at) => rust.writeStep(slot, fd, from, at)))
+    return this.bytes.write(fd, from)
   }
 
   // Datagrams

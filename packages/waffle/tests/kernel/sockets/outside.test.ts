@@ -24,6 +24,7 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT } from "../../../kernel/sockets/names.ts"
 import { IpFamily } from "../../../browser/net/net-constants.ts"
 import { BYTES_AT_ONCE, type PageCore } from "../../../kernel/core/page.ts"
+import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside, type Server } from "../../../kernel/sockets/outside.ts"
 import { memoryFor, pageCore } from "../page/api/memory.ts"
@@ -381,21 +382,32 @@ test("whoever found no room asks again when it came before the wait began", asyn
 const pattern = (bytes: number): Uint8Array<ArrayBuffer> =>
   Uint8Array.from({ length: bytes }, (_, index) => (index * 7 + (index >> 8)) & 0xff)
 /**
- * `act` comes after the first step of the next call that moves bytes. With the core in TypeScript a call has the lock for all of
- * it, so there nobody comes in between.
+ * `act` comes after the first step of the next write. With the core in TypeScript a call has the lock for all of it, so there
+ * nobody comes in between, and the same with `afterCopy`.
  */
-function afterOneStep(
-  core: PageCore | undefined,
-  name: "readStep" | "writeStep",
-  act: () => void,
-): void {
-  const rust = core?.ready
-  if (!rust) return
-  const plain = rust[name].bind(rust)
-  spyOn(rust, name).mockImplementationOnce((...given) => {
-    const count = plain(...given)
+function afterOneStep(core: PageCore | undefined, act: () => void): void {
+  if (!core) return
+  const { writeStep } = PipesInRust.prototype
+  spyOn(PipesInRust.prototype, "writeStep").mockImplementationOnce(function (
+    this: PipesInRust,
+    ...given
+  ) {
+    const count = writeStep.apply(this, given)
     act()
     return count
+  })
+}
+/** `act` comes when the next long read has copied its bytes and has not taken them yet. */
+function afterCopy(core: PageCore | undefined, act: () => void): void {
+  if (!core) return
+  const { copied } = PipesInRust.prototype
+  spyOn(PipesInRust.prototype, "copied").mockImplementationOnce(function (
+    this: PipesInRust,
+    ...given
+  ) {
+    const bytes = copied.apply(this, given)
+    act()
+    return bytes
   })
 }
 test.each([1, BYTES_AT_ONCE, BYTES_AT_ONCE + 1, 60_000])(
@@ -415,7 +427,7 @@ test("so is a long one when somebody else takes the lock in the middle of it", a
   const closed = dial()
   const connection = await outside.accept(listener)
   one.close(program, closed)
-  afterOneStep(core, "writeStep", () => {
+  afterOneStep(core, () => {
     one.lock()
     setTimeout(() => one.commit(), 20)
   })
@@ -427,7 +439,7 @@ test("a write whose other side closes in the middle of it is over, and only the 
   const { one, core, outside, listener, program, dial, read } = await serving()
   const other = dial()
   const connection = await outside.accept(listener)
-  afterOneStep(core, "writeStep", () => {
+  afterOneStep(core, () => {
     expect(read(other)).toBe(BYTES_AT_ONCE)
     one.close(program, other)
   })
@@ -450,7 +462,7 @@ test("a reset in the middle of a write leaves what had come before it, and is to
     sockets.setOption(file, Option.RESET, true)
     one.close(program, other)
   }
-  afterOneStep(core, "writeStep", answers)
+  afterOneStep(core, answers)
   const sent = await connection.send(new Uint8Array(3 * BYTES_AT_ONCE))
   expect(sent).toBe(core ? BYTES_AT_ONCE : 3 * BYTES_AT_ONCE)
   if (!core) answers()
@@ -471,14 +483,14 @@ test("bytes come once and in their order when somebody else takes the lock in th
     setTimeout(() => one.commit(), 20)
   }
   const file = one.file(program, other)
-  afterOneStep(core, "writeStep", takeLock)
+  afterOneStep(core, takeLock)
   await connection.write(bytes)
   const into = new Uint8Array(CHUNK)
   expect(sockets.read(program, file, false, into, false)).toBe(bytes.length)
   expect(into.subarray(0, bytes.length)).toEqual(bytes)
 
   expect(sockets.write(program, file, false, bytes)).toBe(bytes.length)
-  afterOneStep(core, "readStep", takeLock)
+  afterCopy(core, takeLock)
   const parts: Uint8Array[] = []
   for (let count = 0; count < bytes.length; count += parts.at(-1)!.length)
     parts.push((await connection.read())!)
@@ -490,7 +502,7 @@ test("a call that Rust can't go on with says first what it has moved", async () 
   const { page, core, outside, listener, dial } = await serving()
   dial()
   const connection = await outside.accept(listener)
-  afterOneStep(core, "writeStep", () => page.close(outside.slot, connection.fd))
+  afterOneStep(core, () => page.close(outside.slot, connection.fd))
   const sent = await connection.send(new Uint8Array(3 * BYTES_AT_ONCE))
   expect(sent).toBe(core ? BYTES_AT_ONCE : 3 * BYTES_AT_ONCE)
   await outside.stop()

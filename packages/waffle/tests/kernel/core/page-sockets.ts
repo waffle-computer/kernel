@@ -34,17 +34,17 @@ const RESETS = Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0)
 /** Each of these has a last piece of another length. */
 const SIZES = [1, BYTES_AT_ONCE, BYTES_AT_ONCE + 1, 40_000] as const
 /** More than a connection has room for. */
-const TOO_MUCH = 100_000
+export const TOO_MUCH = 100_000
 const LITTLE = 100
 /** More than somebody lets wait who asks for a queue of one. */
 const MANY = 5
 
-function here<T>(answer: T | undefined): T {
+export function here<T>(answer: T | undefined): T {
   if (answer === undefined) throw new Error("not in Rust")
   return answer
 }
 /** Bytes that are different at each place of a step. */
-const pattern = (bytes: number): Uint8Array<ArrayBuffer> =>
+export const pattern = (bytes: number): Uint8Array<ArrayBuffer> =>
   Uint8Array.from({ length: bytes }, (_, at) => (at * 7 + (at >> 8)) & 0xff)
 /** The number of the server that this descriptor is. For a service it is the one of its file. */
 function serverAt({ world: { kernel } }: Hand, slot: number, fd: number): number {
@@ -52,10 +52,10 @@ function serverAt({ world: { kernel } }: Hand, slot: number, fd: number): number
   return sockets.get(sockets.socketOf(kernel.file(slot, fd)), Socket.Inode)
 }
 const serverOf = (h: Hand, fd: number): number => serverAt(h, h.task.slot, fd)
-const isSame = (one: unknown, other: Uint8Array): boolean =>
+export const isSame = (one: unknown, other: Uint8Array): boolean =>
   one instanceof Uint8Array && Buffer.compare(one, other) === 0
 
-class Meeting {
+export class Meeting {
   readonly h = new Hand(false)
   readonly slot = pageProcess(this.h.world)
   readonly program: Talker
@@ -96,9 +96,7 @@ class Meeting {
   }
   /** What the page reads, or what it hears in place of bytes. */
   reads(fd: number, most: number): Uint8Array | number | undefined {
-    const into = new Uint8Array(most)
-    const count = this.page.read(fd, into)
-    return count !== undefined && count > 0 ? into.subarray(0, count) : count
+    return this.page.read(fd, most)
   }
   received(fd: number, most: number): Arrived {
     const came = here(this.page.receive(fd, most))
@@ -189,16 +187,18 @@ export const PAGE_SOCKET_CASES: Cases = {
     }
   },
   "the page hears of a reset once, also when a part came before it"(f) {
-    const meeting = new Meeting(f)
-    const { h } = meeting
-    const { mine, theirs } = meeting.connected()
-    meeting.sends(theirs, pattern(BYTES_AT_ONCE))
-    meeting.resets(theirs)
-    const said = [0, 0, 0].map(() => meeting.reads(mine, TOO_MUCH))
-    f.isTrue("the part before it", isSame(said[0], pattern(BYTES_AT_ONCE)))
-    f.equal("the reset", said[1], -NetErrno.CONNRESET)
-    f.equal("the end", said[2], 0)
-    f.isWhole(h)
+    for (const size of SIZES) {
+      const meeting = new Meeting(f)
+      const { h } = meeting
+      const { mine, theirs } = meeting.connected()
+      meeting.sends(theirs, pattern(size))
+      meeting.resets(theirs)
+      const said = [0, 0, 0].map(() => meeting.reads(mine, TOO_MUCH))
+      f.isTrue(`the ${size} bytes before it`, isSame(said[0], pattern(size)))
+      f.equal("the reset", said[1], -NetErrno.CONNRESET)
+      f.equal("the end", said[2], 0)
+      f.isWhole(h)
+    }
   },
   "a reset that nobody asked for any more is not for the next socket"(f) {
     const meeting = new Meeting(f)
@@ -408,7 +408,7 @@ export const PAGE_SOCKET_CASES: Cases = {
       f.equal(`accept ${fd}`, page.accept(fd), -errno)
     }
     // TypeScript says why.
-    f.equal("read 50", page.read(50, pattern(1)), undefined)
+    f.equal("read 50", page.read(50, 1), undefined)
     f.equal("write 50", page.write(50, pattern(1)), undefined)
     f.isWhole(h)
   },
@@ -452,7 +452,7 @@ export const PAGE_SOCKET_STOPS: Readonly<Record<string, SocketStop>> = {
       connected(page, h)
       net(h, "send", 1, BUFFER, 100, 0, RESULT)
     },
-    call: (page) => page.read(0, new Uint8Array(100)),
+    call: (page) => page.read(0, 100),
   },
   "receive a datagram": {
     prepare(page, h) {

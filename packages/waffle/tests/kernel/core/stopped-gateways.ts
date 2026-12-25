@@ -9,9 +9,11 @@ import {
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { P } from "../core.ts"
+import { BLOCK_BYTES, P } from "../core.ts"
 import { OTHER } from "../world.ts"
-import { net, netWith, waits } from "./programs.ts"
+import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
+import { coreOf } from "./page-world.ts"
+import { net, netWith, socketPair, waits, write } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { inet, RESULT } from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
@@ -21,6 +23,9 @@ const PORT = 5000
 const FAR = inet(80, [93, 184, 216, 34])
 const NAME = new TextEncoder().encode("service")
 const INODE = 77
+const LITTLE = 100
+/** More than one step of a read brings. */
+const LONG = 20_000
 
 const socket = (h: Hand, domain = Domain.INET4): number =>
   net(h, "socket", domain, SocketType.STREAM, 0, RESULT)
@@ -77,6 +82,17 @@ const dial = (h: Hand): number =>
     (core, slot) => core.dial(slot, 1, inet(PORT), serverOf(h)),
     (sockets, file) => sockets.connect(h.task.slot, file, { ...newAddress(), port: PORT }, false),
   )
+/** The page copies so much out of a connection itself, and then says that it has. */
+const readLong = (h: Hand): number =>
+  call(
+    h,
+    1,
+    (_, slot) => {
+      const came = new PipesInRust(coreOf(h.world), slot).read(1, LONG)
+      return typeof came === "object" ? came.length : came
+    },
+    (sockets, file) => sockets.read(h.task.slot, file, false, new Uint8Array(LONG), false),
+  )
 
 export const GATEWAY_STOPS: Readonly<Record<string, Stop>> = {
   "open a gateway": { prepare: (h) => void socket(h), call: openGateway },
@@ -111,6 +127,16 @@ export const GATEWAY_STOPS: Readonly<Record<string, Stop>> = {
       socket(h)
     },
     call: dial,
+    wakes: true,
+  },
+  "a long read of the page, for somebody who waits for room": {
+    prepare: (h) => {
+      socketPair(h)
+      const child = childOf(h, h.task, OTHER)
+      write(h, 0, BLOCK_BYTES)
+      as(h, child, () => waits(() => write(h, 0, LITTLE)))
+    },
+    call: readLong,
     wakes: true,
   },
 }

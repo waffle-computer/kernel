@@ -26,7 +26,7 @@ import type { Waits } from "./waits.ts"
 export const PAGE_ITSELF = -1
 /** The directory for a path that starts at the root anyway. */
 export const FROM_ROOT = -2
-/** What a `read` or `write` of the page can move, because `data` has no more room. */
+/** What one call of a program can move for the page, because `data` has no more room. */
 export const BYTES_AT_ONCE = AREA.STAGE_BYTES
 
 /** The imports of a program that the page uses, by the names of the contract. All others are there too: whoever needs one adds its line. */
@@ -80,8 +80,6 @@ export interface PageCalls {
   }
   readonly wasi_snapshot_preview1: {
     fd_close(fd: number): number
-    fd_read(fd: number, pieces: number, count: number, out: number): number
-    fd_write(fd: number, pieces: number, count: number, out: number): number
   }
 }
 /** What is behind a call that is not in Rust, or not for this case. */
@@ -223,7 +221,7 @@ export class PageCore {
     const { ready } = this
     return ready && call(ready)
   }
-  /** For the page's `Kernel`, whose calls ask for it each time. */
+  /** For the page's `Kernel`, and for a call of many steps. Nobody keeps it for the next call. */
   get ready(): RustCore | undefined {
     return this.current()?.core
   }

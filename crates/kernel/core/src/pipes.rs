@@ -1,12 +1,14 @@
 //! Pipes: `pipe`, `read` and `write`, and closing an end. Bytes go over the Worker's stage: `write` finds them there, and `read`
 //! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
+//!
+//! Only a long read of the page has them from the ring itself, see `show`.
 use crate::calls::{Caller, begin};
 use crate::fifos;
 use crate::files::{bind, new_file};
 use crate::held::{Step, keep, opened};
 use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends};
+use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends, shown};
 use abi::{Answer, Refusal, Small, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
@@ -121,18 +123,31 @@ pub fn read(
             return Err(Stop::NotYet(seen));
         }
         keep(locked, me, file, step);
-        Ok(take_out(locked, pipe, there, bytes))
+        Ok(take_out(locked, pipe, there, bytes, step))
     })
 }
-/// Up to `bytes` of the `there` bytes in a pipe go onto the stage, and out of the pipe.
+/// Up to `bytes` of the `there` bytes in a pipe go onto the stage, and out of the pipe. Or a step that copies them itself hears
+/// where they are, if they are more than one step brings.
 #[inline(always)]
-pub fn take_out(me: Locked, pipe: PipeId, there: u32, bytes: u32) -> u32 {
+pub fn take_out(me: Locked, pipe: PipeId, there: u32, bytes: u32, step: Step) -> u32 {
     let row = pipe.row();
-    let count = there.min(bytes).min(STAGE_BYTES);
+    let mut count = there.min(bytes);
+    if count > STAGE_BYTES {
+        if step.is_in_place() {
+            return show(me, pipe, count);
+        }
+        count = STAGE_BYTES;
+    }
     let stage = me.worker().area().stage();
     let (first, rest) = parts(pipe, row.tail().get(), count);
     stage.take(first);
     stage.part(first.len(), rest.len()).take(rest);
+    move_on(me, row, there, count);
+    count
+}
+/// So many of the `there` bytes in a pipe are out of it.
+#[inline(always)]
+fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
     me.add_hot(row.tail(), count as i32);
     let room = row.bytes().get() - there;
     let need = row.need().get();
@@ -141,7 +156,52 @@ pub fn take_out(me: Locked, pipe: PipeId, there: u32, bytes: u32) -> u32 {
         me.set(row.need(), 0);
         wake_waiters(me, row.write_wait());
     }
+}
+/// Puts onto the stage where the next `count` bytes of a pipe are, as `layout::shown` says, and answers `count`. They stay in the
+/// pipe until `finish_read`, so the caller copies them without the lock. Nobody writes there before that, because a writer only
+/// takes room behind the bytes that nobody has read, and only an empty pipe loses its block.
+#[inline(never)]
+fn show(me: Locked, pipe: PipeId, count: u32) -> u32 {
+    let tail = pipe.row().tail().get();
+    let (first, rest) = parts(pipe, tail, count);
+    let stage = me.worker().area().stage();
+    stage.put_word(shown::TAIL, tail);
+    stage.put_word(shown::FIRST, first.place());
+    stage.put_word(shown::FIRST_BYTES, first.len());
+    stage.put_word(shown::REST, rest.place());
     count
+}
+/// The caller has copied `count` bytes that a read has shown to it, from `tail` on, and they go out of the pipe. Answers 0 when
+/// somebody else has read from there meanwhile. What the caller has can be anything then, and it may not use it.
+#[unsafe(no_mangle)]
+pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let file = opened(me, fd, Step(0))?;
+        let row = pipe_to_read(file)?.row();
+        let there = held(row);
+        let is_theirs = row.tail().is(tail) && count <= there;
+        if is_theirs {
+            move_on(locked, row, there, count);
+        }
+        Ok(is_theirs)
+    })
+    .into()
+}
+/// The pipe that a read of this file takes its bytes from.
+#[inline(always)]
+fn pipe_to_read(file: FileId) -> Result<PipeId, Refusal> {
+    let row = file.row();
+    if row.kind().is(FileKind::Socket) {
+        return row
+            .socket()
+            .get()
+            .row()
+            .incoming()
+            .get()
+            .ok_or(Refusal::NotHere);
+    }
+    end_of(row, FileKind::PipeRead, row.flags().get().may_read())
 }
 
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
@@ -185,6 +245,9 @@ pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> 
         return None;
     }
     let count = room.min(bytes);
+    if there == 0 && count == STAGE_BYTES {
+        start_over(me, row);
+    }
     let stage = me.worker().area().stage();
     let (first, rest) = parts(pipe, row.head().get(), count);
     first.take(stage.part(0, first.len()));
@@ -192,6 +255,19 @@ pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> 
     me.add_hot(row.head(), count as i32);
     wake_waiters(me, row.read_wait());
     Some(count)
+}
+/// A pipe with nothing in it goes on where its ring begins, for a write that is long. So all of that can be there in one piece, and
+/// a long read copies it at once.
+#[inline(never)]
+fn start_over(me: Locked, row: &Pipe) {
+    let last = row.bytes().get() - 1;
+    let head = row.head().get();
+    if head & last == 0 {
+        return;
+    }
+    let start = head.wrapping_add(last) & !last;
+    me.set(row.tail(), start);
+    me.set(row.head(), start);
 }
 /// Readers wake the writers once there is so much room.
 #[inline(always)]

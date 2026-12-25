@@ -63,7 +63,7 @@ mod state {
     /// From here on is how often it has waited for the disk.
     pub const ONE_LOAD: u32 = 1 << 16;
 }
-// The highest bit of `layout::step`.
+// The highest bit of `layout::step` that a program's call has. The one above it is for the page, which makes its calls without this.
 const _: () = assert!(step::ALL <= state::HOW);
 impl Drop for Tries {
     #[inline(always)]

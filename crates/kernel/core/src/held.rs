@@ -47,6 +47,11 @@ impl Step {
     pub fn wants_all(self) -> bool {
         self.0 & step::ALL != 0
     }
+    /// The caller copies a long read by itself, see `pipes::show`.
+    #[inline(always)]
+    pub fn is_in_place(self) -> bool {
+        self.0 & step::IN_PLACE != 0
+    }
     /// Its bytes have to go out together.
     #[inline(always)]
     pub fn is_whole(self) -> bool {
