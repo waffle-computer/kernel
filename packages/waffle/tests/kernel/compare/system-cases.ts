@@ -5,7 +5,6 @@ import { packStart, type StartRequest } from "../../../kernel/worker/start-reque
 import {
   appCount,
   endApp,
-  Errno,
   FD_PREOPEN,
   G,
   hasBegun,
@@ -54,7 +53,7 @@ const HOSTS: Cases = {
   "several pipes with room for one": {
     prepare: (p) => {
       isPage(p)
-      while (p.kernel.pipes(p.task.slot, 1) !== -Errno.NFILE);
+      while (typeof p.kernel.pipes(p.task.slot, 1) !== "number");
       for (const fd of [0, 1]) p.kernel.close(p.task.slot, fd)
     },
     call: severalPipes,

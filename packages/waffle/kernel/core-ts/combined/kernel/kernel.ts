@@ -693,7 +693,7 @@ export class Kernel {
    * else: it may have taken some from the list and ended before it woke them.
    */
   async endDiskWaits(isPointless?: () => boolean): Promise<void> {
-    if (await this.whenFree(() => this.core?.endDiskWaits(), Infinity, isPointless)) return
+    if (this.core && (await this.whenFree(() => this.core?.endDiskWaits(), Infinity, isPointless))) return
     await this.whenTaken(() => this.wakeWaiters(G.DiskWait), Infinity, isPointless)
     this.wakeEveryone()
   }
@@ -3138,7 +3138,8 @@ export class Kernel {
 
   /** Makes a dead Worker's number usable again. */
   async revive(worker: number, isPointless?: () => boolean): Promise<void> {
-    if (await this.whenFree(() => this.core?.revive(worker), Infinity, isPointless)) return
+    // With the lock free it is all done when this returns, whichever core does it.
+    if (this.core && (await this.whenFree(() => this.core?.revive(worker), Infinity, isPointless))) return
     await this.whenTaken(() => {
       const row = WORKER_BASE + worker * W.WORDS
       this.set(row + W.State, WorkerState.Off)

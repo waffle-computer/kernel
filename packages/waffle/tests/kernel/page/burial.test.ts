@@ -12,6 +12,7 @@ test("a Worker ends by itself in the middle of a change, just before the page wa
   const memory = kernel.words.buffer as SharedArrayBuffer
   const there = newWorker(memory, at, OTHER, tasks)
   const page = new Kernel(memory, at, PAGE_OWNER)
+  page.mutex.mayPark = false
   const undertaker = new Undertaker(page, new Files(memory, at, PAGE_OWNER + 1))
   there.kernel.begin()
   const slot = there.kernel.createHost(OTHER)
@@ -38,6 +39,7 @@ test("the page looks less and less often for the end of a Worker that never come
   const memory = kernel.words.buffer as SharedArrayBuffer
   newWorker(memory, at, OTHER, tasks).kernel.begin()
   const page = new Kernel(memory, at, PAGE_OWNER)
+  page.mutex.mayPark = false
   const undertaker = new Undertaker(page, new Files(memory, at, PAGE_OWNER + 1))
   let ms = 0
   const looksAt: number[] = []
