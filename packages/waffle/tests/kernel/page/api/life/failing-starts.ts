@@ -8,6 +8,8 @@ import { codeOf } from "./in-page.ts"
 import { inVolume } from "./tools.ts"
 
 const PLANTED = "it fails here"
+/** In Chromium the disk Worker of a page that was closed may still have the volume for two seconds. */
+const PATIENT = { onBusy: "wait" } as const
 /** The page asks for the machine's name first, once all Workers run. */
 const startWithoutName: StartMachine = startWith(async () => ({
   startMachine: (options, onError, life, supplies) => {
@@ -25,16 +27,17 @@ function givenUp(volume: string): Runtime {
   const onStartupStage = (stage: Stage): void => {
     if (stage === Stage.StorageReady) stop.abort(new Error(PLANTED))
   }
-  const workspaceOwnership = { signal: stop.signal }
+  const workspaceOwnership = { ...PATIENT, signal: stop.signal }
   return createRuntime(inVolume(volume, { workspaceOwnership, onStartupStage }))
 }
 /** Each fails later than the one before, for the reason in `reasons`. */
 const STARTS: readonly ((volume: string) => Runtime)[] = [
   givenUp,
-  (volume) => createRuntime(inVolume(volume), startWithoutName),
+  (volume) => createRuntime(inVolume(volume, { workspaceOwnership: PATIENT }), startWithoutName),
   (volume) =>
     createRuntime(
       inVolume(volume, {
+        workspaceOwnership: PATIENT,
         filesystem: {
           mounts: [
             { at: "/", type: "diskfs" },
