@@ -1,6 +1,6 @@
 /** Reads a terminal's output as a product does, and remembers what it has seen. */
 import type { Runtime } from "../../../../../runtime.ts"
-import { type Place, sleep } from "../case.ts"
+import { comes, type Place } from "../case.ts"
 
 export type Terminal = ReturnType<Runtime["openTerminal"]>
 export type Command = ReturnType<Runtime["spawn"]>
@@ -82,9 +82,9 @@ export async function endOf(command: Command, within = 2000): Promise<string> {
     ({ exit }) => (exit?.kind === "signaled" ? `signaled ${exit.code}` : `${exit?.kind}`),
     (error: Error) => error.message,
   )
-  const known = await Promise.race([end, sleep(within).then(() => "goes on")])
+  const isOver = await comes(end, within)
   await command.kill().catch(() => {})
-  return known
+  return isOver ? end : "goes on"
 }
 /** Of a command whose terminal is closed while it starts: before that, and after it. */
 export const ENDS_OF_A_START = ["Terminal is closed", "signaled 1"]
