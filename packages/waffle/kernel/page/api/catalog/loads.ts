@@ -3,8 +3,8 @@ import {
   readPreparedReceipt,
   type PreparedReceipt,
 } from "../../../../core/wasi/prepared-receipt.ts"
+import { ExecutableFormatError } from "../../../../proc/start-errno.ts"
 import type { PackageProgram } from "../../types/programs.ts"
-import { ErrnoName } from "../../../../core/control/errno-name.ts"
 import { hexOf } from "../../../late/source.ts"
 import { unlessAborted } from "../../own/aborts.ts"
 import { downloadOf } from "./download.ts"
@@ -52,9 +52,7 @@ function scriptOf(path: string, { interpreter, source }: Script): Load {
 }
 
 /** The kernel would refuse it too, but by then the bytes would be in the file for good. */
-export class NotRunnable extends Error {
-  /** What a start of it says. */
-  readonly code = ErrnoName.ENOEXEC
+export class NotRunnable extends ExecutableFormatError {
   constructor(path: string, what: string, options?: ErrorOptions) {
     super(`Program ${path} ${what}`, options)
   }
