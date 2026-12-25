@@ -11,10 +11,12 @@ import cutOff from "../suites/cut-off.ts"
 import faults from "../suites/faults.ts"
 import forkTool from "../suites/fork-tool.ts"
 import forks from "../suites/forks.ts"
+import hostCalls from "../suites/host-calls.ts"
 import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
+import memoryFiles from "../suites/memory-files.ts"
 import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
 import pageLife from "../suites/page-life.ts"
@@ -44,6 +46,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   threads,
   lanes,
   late,
+  "memory-files": memoryFiles,
   tabs,
   takeover,
   kills,
@@ -60,6 +63,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   sleepers,
   compare,
   "page-calls": pageCalls,
+  "host-calls": hostCalls,
   costs,
   "page-life": pageLife,
   "page-tabs": pageTabs,
