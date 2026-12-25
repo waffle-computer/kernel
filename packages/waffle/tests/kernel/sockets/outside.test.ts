@@ -322,6 +322,18 @@ test("a start that finds no room for its epoll set leaves no process behind", as
   full.mockRestore()
   await (await Outside.start(page, { core })).stop()
 })
+test("a write whose bytes the page sends away while it waits for room is over", async () => {
+  const { outside, listener, dial, read } = await serving()
+  const program = dial()
+  const connection = await outside.accept(listener)
+  const bytes = new Uint8Array(2 * CHUNK)
+  const writing = connection.write(bytes)
+  await Bun.sleep(10)
+  structuredClone(bytes, { transfer: [bytes.buffer] })
+  expect(read(program)).toBe(CHUNK)
+  await writing
+  await outside.stop()
+})
 test("whoever waits for room in a connection hears at once that the page has closed it", async () => {
   const { outside, listener, dial } = await serving()
   dial()
