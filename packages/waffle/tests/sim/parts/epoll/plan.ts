@@ -4,6 +4,7 @@
  */
 import type { Checked } from "../../lock/changes.ts"
 import type { Ctl } from "../../../kernel/core.ts"
+import { FIRST_OF_PART } from "../calls.ts"
 
 /** When a watch tells that there are bytes. */
 export enum Trigger {
@@ -49,4 +50,9 @@ export enum N {
   BURIED = 4,
   /** Long after everybody else has come to rest, the page is about to write one more byte. */
   WRITES = 5,
+}
+/** What the simulator saw. */
+export enum Saw {
+  /** Somebody has changed the word `a` of the epoll or its watches, or how far the pipe is read. */
+  WORD = FIRST_OF_PART,
 }

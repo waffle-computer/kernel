@@ -4,7 +4,7 @@ import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { hearings, When, WHENS } from "./model.ts"
-import { type EpollPlan, N, PAGE, PARENT, PROGRAM } from "./plan.ts"
+import { type EpollPlan, N, PAGE, PARENT, PROGRAM, Saw } from "./plan.ts"
 
 export const EpollProperty = {
   /** All that the parent hears fits the epoll as it was, or all of it fits what the program made of it. */
@@ -31,11 +31,6 @@ interface Found {
   readonly wrong: readonly string[]
   readonly left: { readonly epolls: number; readonly watches: number }
 }
-/** One way in which it can have gone. */
-interface Way {
-  readonly isChanged: boolean
-  readonly when: When
-}
 const textOf = (all: readonly (readonly number[])[]): string =>
   all.map((numbers) => `[${numbers.toSorted((a, b) => a - b).join(" ")}]`).join(" ")
 
@@ -43,12 +38,16 @@ class Story {
   readonly parts: PartRules
   readonly first: number[] = []
   private answer: number | undefined
-  /** The program has ended, and whether it had the lock then or at any time before. */
   private isDead = false
-  private isHalf = false
+  private isBuried = false
+  /** The program has changed something. To have had the lock says less, because it also takes that when it only waits for it. */
   private hasBegun = false
+  /** The page has taken that back, because the program ended in the middle. */
+  private isUndone = false
   private hasSlept = false
-  /** The program had the lock before the parent first heard of something. */
+  /** The program had changed something before the parent last had the lock. */
+  private wasFirst = false
+  /** The same when the parent first heard of something. It may only say so after it has given the lock back. */
   private isAhead = false
   constructor(private readonly rules: Rules) {
     this.parts = new PartRules(rules, PAGE)
@@ -56,13 +55,14 @@ class Story {
   add(note: Note): void {
     const { actor, kind, a, b, step } = note
     this.parts.add(note)
-    const hasLock = this.parts.lock.owners.holder === PROGRAM
-    if (kind === Happened.DIED && actor === PROGRAM) {
-      this.isDead = true
-      this.isHalf = hasLock
-    }
-    this.hasBegun ||= hasLock
+    const { holder } = this.parts.lock.owners
+    if (holder === PARENT) this.wasFirst = this.hasBegun
     switch (kind) {
+      case Happened.DIED:
+        this.isDead = true
+        return
+      case Saw.WORD:
+        return this.changesWord(actor)
       case Called.SLEEPS:
         this.hasSlept ||= actor === PARENT
         return
@@ -70,33 +70,38 @@ class Story {
         this.answer = a
         return this.answers(a === 0, `the change answered ${a} at step ${step}`)
       case N.TOLD:
-        if (this.first.length === 0) this.isAhead = this.hasBegun
+        if (this.first.length === 0) this.isAhead = this.wasFirst
         this.first.push(a)
         return this.answers(b === Ready.In, `watch ${a} told of the events ${b} at step ${step}`)
       case N.HEARD:
         return this.answers(a === this.first.length, `epoll_wait answered ${a} at step ${step}`)
       case N.BURIED:
+        this.isBuried = true
         return this.parts.buried(PROGRAM)
     }
+  }
+  private changesWord(actor: number): void {
+    this.hasBegun ||= actor === PROGRAM
+    this.isUndone ||= actor === PAGE && this.isDead && !this.isBuried
   }
   private answers(isRight: boolean, what: string): void {
     this.rules.always(EpollProperty.ANSWERS, isRight, "a call gave a wrong answer", what)
   }
-  /** Whether the change may have been made. It is one step under the lock, and only in the middle of that nobody can tell. */
-  get changes(): readonly boolean[] {
-    if (this.isHalf) return [false, true]
-    return [this.hasBegun]
+  /** Whether the change was made. The page takes all of it back or nothing. */
+  get isChanged(): boolean {
+    return this.hasBegun && !this.isUndone
   }
-  /** A change that was made came before the parent heard of something if the program had the lock before that, and else after it. */
-  isInTime({ isChanged, when }: Way): boolean {
-    return !isChanged || this.isAhead === (when !== When.BEFORE_THE_CHANGE)
+  /** A change that was made came before the parent heard of something if the program had begun before that, and else after it. */
+  isInTime(when: When): boolean {
+    return !this.isChanged || this.isAhead === (when !== When.BEFORE_THE_CHANGE)
   }
-  reaches({ isChanged, when }: Way): void {
-    const isUnheard = this.isDead && this.answer === undefined
-    if (isUnheard && this.isHalf && !isChanged) this.rules.sometimes(EpollMoment.UNDONE)
-    if (isUnheard && isChanged) this.rules.sometimes(KEPT)
-    if (this.hasSlept && when === When.AFTER_THE_CHANGE && isChanged)
-      this.rules.sometimes(EpollMoment.WOKEN)
+  /** The parent may have heard of the first at any of these times. */
+  end(times: readonly When[]): void {
+    const { rules, isChanged, isUndone, isDead, answer, hasSlept } = this
+    if (isUndone) rules.sometimes(EpollMoment.UNDONE)
+    if (isChanged && isDead && answer === undefined) rules.sometimes(KEPT)
+    const isNews = isChanged && times.every((when) => when === When.AFTER_THE_CHANGE)
+    if (hasSlept && isNews) rules.sometimes(EpollMoment.WOKEN)
   }
 }
 
@@ -109,14 +114,11 @@ export function check(
 ): void {
   const story = new Story(rules)
   for (const note of notes) story.add(note)
-  const ways = story.changes.flatMap((isChanged) => WHENS.map((when): Way => ({ isChanged, when })))
   const told = textOf([story.first as readonly number[]].concat(later))
-  const could = ways
-    .filter((way) => story.isInTime(way))
-    .flatMap((way) => {
-      const heard = hearings(plan, way.isChanged, way.when)
-      return heard ? [{ way, heard: textOf(heard) }] : []
-    })
+  const could = WHENS.filter((when) => story.isInTime(when)).flatMap((when) => {
+    const heard = hearings(plan, story.isChanged, when)
+    return heard ? [{ when, heard: textOf(heard) }] : []
+  })
   const fits = could.filter(({ heard }) => heard === told)
   rules.always(
     EpollProperty.TELLS,
@@ -130,7 +132,6 @@ export function check(
     "something is left of an epoll that nobody has",
     `${epolls} epolls and ${watches} watches`,
   )
-  // Where both fit, nobody can tell which one it was.
-  if (fits.length === 1) story.reaches(fits[0]!.way)
+  story.end(fits.map(({ when }) => when))
   story.parts.end(memory, wrong)
 }
