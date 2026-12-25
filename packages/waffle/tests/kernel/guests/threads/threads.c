@@ -1185,21 +1185,21 @@ static int time_reads(int count) {
 }
 
 // More than a pipe holds, again and again.
-static void *writes_on(void *argument) {
+static void *fills_pipe(void *argument) {
   static char bytes[1 << 18];
   memset(bytes, 'x', sizeof bytes);
   ready++;
   for (;;) write(2, bytes, sizeof bytes);
 }
-static void *changes_on(void *argument) {
+static void *makes_calls(void *argument) {
   int fd = open("/tmp/changes", O_CREAT | O_RDWR, 0600);
   ready++;
   for (;;) pwrite(fd, "x", 1, 0);
 }
 // The test lets this `mkdir` break down in the kernel, while one thread is in the middle of a write and another one makes calls.
 static int broken_call(void) {
-  begin(writes_on, NULL);
-  begin(changes_on, NULL);
+  begin(fills_pipe, NULL);
+  begin(makes_calls, NULL);
   while (ready < 2) rest(1);
   rest(50);
   mkdir("/tmp/broken-call", 0700);
