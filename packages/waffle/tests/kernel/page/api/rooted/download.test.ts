@@ -4,6 +4,7 @@ import type { Started } from "../../../../../kernel/page/api/page.ts"
 import { rootedOf } from "../../../../../kernel/page/api/rooted.ts"
 import type { Rooted } from "../../../../../kernel/page/api/rooted/start.ts"
 import { Ending } from "../../../../../kernel/page/own/ending.ts"
+import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 
 test("code that couldn't be loaded once is asked for again", async () => {
   const offline = new Error("offline")
@@ -17,7 +18,10 @@ test("code that couldn't be loaded once is asked for again", async () => {
   download.mockRejectedValueOnce(offline)
   // Only `startRooted` looks at it.
   const started = Promise.resolve({} as Started)
-  const { root, reconcile } = rootedOf({ started, ending: new Ending() }, download)
+  const { root, reconcile } = rootedOf(
+    { started, ending: new Ending(), supplies: new Supplies() },
+    download,
+  )
   await expect(root("/")).rejects.toBe(offline)
   await expect(root("/")).rejects.toBe(refused)
   await expect(reconcile("0", "1")).rejects.toBe(refused)

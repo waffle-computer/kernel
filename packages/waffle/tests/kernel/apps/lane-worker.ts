@@ -1,7 +1,7 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
-import type { FromLaneWorker, ToLaneWorker } from "../../../kernel/lane/messages.ts"
+import type { FromLaneWorker, RunnerLost, ToLaneWorker } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { addFeatures } from "../../../kernel/features.ts"
@@ -15,8 +15,9 @@ export interface LaneStart {
   readonly image: ImageData
   /** These programs run behind a lane. */
   readonly lanes: readonly string[]
+  readonly spins?: number
 }
-export type ToLane = LaneStart | Extract<ToLaneWorker, { compiled: unknown } | { lost: number }>
+export type ToLane = LaneStart | Extract<ToLaneWorker, { compiled: unknown }> | RunnerLost
 export interface Failed {
   readonly failed: string
 }
@@ -26,7 +27,7 @@ export type FromLane = Extract<FromLaneWorker, { compiled: unknown } | { wanted:
 const COMPILE_MS = 50
 const post = (message: FromLane, moved: Transferable[] = []): void => postMessage(message, moved)
 let host: LaneHost | undefined
-function start({ memory, at, bell, image, lanes }: LaneStart): void {
+function start({ memory, at, bell, image, lanes, spins }: LaneStart): void {
   addFeatures()
   host = new LaneHost(
     new Kernel(memory, at, LANES, bell),
@@ -35,6 +36,7 @@ function start({ memory, at, bell, image, lanes }: LaneStart): void {
     {
       spare: 1,
       lanes,
+      spins,
       askTurn: (turn) => void setImmediate(turn),
       compile: async (id, source, checked, signal) => {
         await Bun.sleep(COMPILE_MS)
@@ -53,7 +55,7 @@ function start({ memory, at, bell, image, lanes }: LaneStart): void {
 const admitter = async () =>
   (await import("../../../interrupt/rewriter-internal.ts")).rewriteInterruptsOwned
 onmessage = ({ data }: MessageEvent<ToLane>) => {
-  if ("lost" in data) host!.lose(data.lost)
+  if ("lost" in data) host!.lose(data)
   else if ("compiled" in data) host!.learn(data.compiled)
   else start(data)
 }
