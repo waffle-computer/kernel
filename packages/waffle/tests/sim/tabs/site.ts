@@ -200,10 +200,7 @@ export class Site {
     const program = kind.isNewer ? this.programs.newerPage : this.programs.page
     const page = this.browser.openPage(kind.name, program, {
       isHidden,
-      reportError: (error) => {
-        tab.hasReported = true
-        this.rules.reports(tab, error)
-      },
+      reportError: (error) => this.hearReport(tab, error),
     })
     const tab: Tab = new Tab(page, kind, isHidden)
     this.tabs.push(tab)
@@ -213,6 +210,11 @@ export class Site {
       program.join(setup)
     })
     return tab
+  }
+  /** Its page says that something was not saved: to its error handler, or to whoever leaves. */
+  private hearReport(tab: Tab, error: unknown): void {
+    tab.hasReported = true
+    this.rules.reports(tab, error)
   }
   hide(tab: Tab): Promise<void> {
     tab.isSeen = false
@@ -230,8 +232,6 @@ export class Site {
     tab.timesShown++
     this.rules.isSeenAgain(tab)
     await this.runPage(tab, "show", () => {
-      const hasLetGo = tab.kind.parks || tab.isKept
-      if (hasLetGo && page.window.isAway && tab.hasVolume) tab.hurriedAt = this.now
       page.window.see(false)
       if (tab.isKept) page.window.restore()
       tab.isKept = false
@@ -254,9 +254,6 @@ export class Site {
   private stop(tab: Tab): void {
     if (this.isCalm || !tab.isOpen || tab.page.isStopped || tab.isLeaving) return
     tab.stoppedSaving = tab.isSaving
-    tab.stoppedInLine = tab.words !== undefined && tab.isDiskInLine
-    tab.stoppedOpening = tab.words !== undefined && tab.holder !== undefined && !tab.isFileOpen
-    tab.stoppedAsking = tab.isAsking
     if (tab.stoppedSaving) this.world.sometimes(Witness.LEFT_TOO_SOON)
     this.browser.stop(tab.page)
   }
@@ -266,7 +263,6 @@ export class Site {
     const { window } = tab.page
     await this.runPage(tab, "leave the page", () => {
       tab.wasHidden = true
-      tab.leftStarting = tab.isStarting
       window.leave(isKept)
       window.see(true)
     })
@@ -334,16 +330,14 @@ export class Site {
     if (tab.hasLeft || !tab.isRunning) return
     tab.hasLeft = tab.isLeaving = true
     let changes = 0
-    let leftAt = 0
     const leaving = this.runPage(tab, "leave", (program) => {
       if (isWriting) program.write()
       if (tab.leads && tab.hasVolume) changes = tab.changes
-      leftAt = this.now
       tab.leftWithout = program.hasRuntime() && !tab.holder
-      return program.leave()
+      return program.leave().catch((error: unknown) => this.hearReport(tab, error))
     })
     await this.world.within(`${tab.kind.name} leaves`, LEAVE_MS, leaving)
-    this.rules.saves(tab, changes, leftAt)
+    this.rules.saves(tab, changes)
     tab.isLeaving = false
   }
   /** Everything that was stopped goes on, and somebody changes a file in every tab. */

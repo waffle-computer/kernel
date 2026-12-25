@@ -31,9 +31,6 @@ const CLEARED_MS = 3000
  */
 const SETTLE_MS = 8000
 
-/** The volume goes at most this long after a page was hidden: one save can be under way, and the last one comes after it. */
-const LAST_SAVE_MS = 1000
-
 /** Of the site, as far as the rules need it. */
 export interface Tabs {
   readonly tabs: readonly Tab[]
@@ -86,8 +83,8 @@ const REASONS: Readonly<Record<Over, Reasons>> = {
 
 /** How long a page may say that it leads without the volume. */
 function limitOf(tab: Tab, waitsForDead: boolean): number {
-  if (waitsForDead) return LAG_MS + (tab.hasCrashed ? SAVE_MS : ENDING_MS)
-  return tab.hasHurried ? 2 * RETURN_MS + LAG_MS : LAG_MS
+  if (!waitsForDead) return LAG_MS
+  return LAG_MS + (tab.hasCrashed ? SAVE_MS : ENDING_MS)
 }
 
 export class Rules {
@@ -119,11 +116,11 @@ export class Rules {
   }
   over(tab: Tab, what: Over, reason: unknown): void {
     const { message = "" } = (reason ?? {}) as Partial<Error>
-    const hasRival = this.hasRival(tab)
-    const isOwn =
-      what === Over.Start && !hasRival && tab.holder !== undefined && RIVAL.test(message)
-    if (isOwn) return this.reach(Known.TAKES_OWN_LOCK)
-    const facts = { hasRival, isBroken: this.isBroken, hasOldRival: this.hadOldRival(tab) }
+    const facts = {
+      hasRival: this.hasRival(tab),
+      isBroken: this.isBroken,
+      hasOldRival: this.hadOldRival(tab),
+    }
     const isTold = REASONS[what].some(([says, isTrue]) => says.test(message) && isTrue(tab, facts))
     this.check(Rule.TELLS_WHY, isTold, `a ${what} ends with "${message}"`, tab)
   }
@@ -137,6 +134,8 @@ export class Rules {
       return this.reach(Known.CLEARED_WHILE_OPENING)
     if (this.hadOldRival(tab) && STILL_HELD.test(error.message))
       return this.reach(Known.OLD_TAB_HAS_NEW_FILE)
+    if (tab.clearedOpening && this.hasRival(tab) && STILL_HELD.test(error.message))
+      return this.reach(Known.CLEARED_WHILE_OPENING)
     const isTold =
       (tab.clears > 0 && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))
@@ -145,24 +144,16 @@ export class Rules {
   /** Nobody else would hear that something was not saved. */
   reports(tab: Tab, error: unknown): void {
     const isTrue = tab.runtimeClears > 0 || tab.hasCrashed || tab.changes > tab.savedChanges
-    if (!isTrue && tab.leftWithout) return this.reach(Known.REPORTS_NO_LOSS)
     this.check(Rule.SAVES_ALL, isTrue, `a page reports: ${String(error)}`, tab)
   }
-  /** A tab has left. It had made `changes` before, and had the volume then, `leftAt` ms. */
-  saves(tab: Tab, changes: number, leftAt: number): void {
+  /** A tab has left. It had made `changes` before, and had the volume then. */
+  saves(tab: Tab, changes: number): void {
     const isExcused = tab.runtimeClears > 0 || tab.hasCrashed || tab.isClosed
     const isSaved = isExcused || tab.savedChanges >= changes
-    const wasHurried = leftAt - tab.hurriedAt <= LAST_SAVE_MS
-    if (!isSaved && wasHurried) {
-      // In the end it is asked whether the page has said so.
-      tab.mustReport = true
-      return this.reach(Known.TWO_LEAD)
-    }
     this.check(Rule.SAVES_ALL, isSaved, "a tab has left, and not all of its changes are saved", tab)
   }
   hasLeft(tab: Tab): void {
-    const mustReport = tab.leftWithout || tab.mustReport
-    const isExcused = !mustReport || tab.hasCrashed || tab.clears > 0
+    const isExcused = !tab.leftWithout || tab.hasCrashed || tab.clears > 0
     const isTold = isExcused || tab.hasReported || tab.savedChanges >= tab.changes
     this.check(Rule.SAVES_ALL, isTold, "a tab has lost changes and does not say so", tab)
   }
@@ -192,8 +183,6 @@ export class Rules {
     for (const tab of open) {
       tab.lookAtLock(this.site.now)
       if (this.hasOldRival(tab)) tab.oldRivalAt = this.site.now
-      const hasJustLost = !tab.holder && this.site.now - tab.heldAt <= LOOK_MS
-      tab.lostUnaware ||= hasJustLost && !tab.isRunning
       this.lookAt(tab)
     }
     const holders = open.filter(({ holder }) => holder)
@@ -209,11 +198,6 @@ export class Rules {
   private lookAtStopped(tab: Tab): void {
     const givesUp = tab.kind.parks || tab.isKept
     const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving
-    if (isWrong && tab.stoppedInLine) return this.reach(Known.STOPPED_IN_LINE)
-    if (isWrong && tab.stoppedOpening) return this.reach(Known.STOPPED_WHILE_OPENING)
-    if (isWrong && tab.stoppedAsking) return this.reach(Known.STOPPED_WHILE_ASKING)
-    if (isWrong && tab.isKept && tab.leftStarting && !tab.kind.parks)
-      return this.reach(Known.KEPT_WHILE_STARTING)
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
   }
   private lookAtLeader(tab: Tab): void {
@@ -225,9 +209,6 @@ export class Rules {
     this.within(Rule.OLD_ENDS, tab, staysOld, CLEARED_MS + openingMs, cause)
     const hasNone = tab.leads && !isOld(tab) && !tab.holder
     const lasted = this.count(Rule.LEADS_WITH_VOLUME, tab, hasNone)
-    // At the first look without the volume, or before.
-    if (lasted <= LOOK_MS) tab.hasHurried = this.site.now - tab.hurriedAt <= LAST_SAVE_MS
-    if (tab.hasHurried && lasted > LAG_MS) this.reach(Known.TWO_LEAD)
     const waitsForDead = this.waitsForDead(tab)
     if (waitsForDead && lasted > LAG_MS) this.reach(Known.WAITS_FOR_THE_DEAD)
     const limit = limitOf(tab, waitsForDead)
@@ -256,8 +237,7 @@ export class Rules {
     const isSettled =
       !isSeen ||
       (tab.leads && tab.isReady && tab.holder !== undefined) ||
-      this.leaderOf(tab) !== undefined ||
-      this.followsLast(tab)
+      this.leaderOf(tab) !== undefined
     const openingMs = tab.clearedOpening ? OPENING_MS : 0
     const limitMs = SETTLE_MS + openingMs + (this.hasOldRival(tab) ? HANDOFF_MS : 0)
     this.within(Rule.SETTLES, tab, !isSettled, limitMs, `a seen tab stays ${state.role}`)
@@ -309,18 +289,7 @@ export class Rules {
     const isTrue = leader && (this.holderFor(tab) === leader || leader.clearedUnheard)
     return isTrue ? leader : undefined
   }
-  /** The tab has heard an old word of its last leader, or one from before a clear, and another tab has the volume. */
-  private followsLast(tab: Tab): boolean {
-    if (tab.state.role !== Role.Follower) return false
-    const last = this.site.tabOf(tab.state.leaderId)
-    const next = this.holderFor(tab)
-    if (!last || !next || next === last || !next.isOpen) return false
-    // Where a clear leaves the site its locks, an old leader has lost its own like any other.
-    return last.lostUnaware || (isOld(last) && last.page.locks !== next.page.locks)
-  }
   private lookAtFollower(tab: Tab): void {
-    const isLate = this.followsLast(tab)
-    if (this.count(Known.FOLLOWS_THE_LAST, tab, isLate) > LAG_MS) this.reach(Known.FOLLOWS_THE_LAST)
     const leader = this.leaderOf(tab)
     const isOther = leader?.kind.isNewer !== tab.kind.isNewer
     if (!leader?.isRunning || !leader.leads) return
@@ -339,7 +308,7 @@ export class Rules {
     this.reached.add(state)
     this.world.sometimes(state)
   }
-  private count(rule: Rule | Known, tab: Tab, isWrong: boolean): number {
+  private count(rule: Rule, tab: Tab, isWrong: boolean): number {
     const key = `${rule} ${tab.name}`
     const lasted = isWrong ? (this.wrong.get(key) ?? 0) + LOOK_MS : 0
     this.wrong.set(key, lasted)

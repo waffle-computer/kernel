@@ -50,8 +50,6 @@ export class Tab {
   hasReported = false
   /** It left the workspace with a runtime, and without the volume. Then it has to say what it could not save. */
   leftWithout = false
-  /** The same for one that was left in a hurry. See `Known.TWO_LEAD`. */
-  mustReport = false
   /** Asked to leave the workspace. */
   hasLeft = false
   /** That is still under way. */
@@ -75,29 +73,13 @@ export class Tab {
   isFileOpen = false
   /** So many of its changes are in the workspace's file. */
   savedChanges = 0
-  /** When it was last seen again although its disk Worker still had the volume, in ms. See `Known.TWO_LEAD`. */
-  hurriedAt = -Infinity
-  /** It has lost the volume just after that. */
-  hasHurried = false
-  /** It lost the volume while its page could do nothing. See `Known.FOLLOWS_THE_LAST`. */
-  lostUnaware = false
   /** When it last had the volume, in ms, and which of the browser's locks that was. */
   heldAt = -Infinity
   private heldIn: FakeLocks | undefined
   /** When a tab from before a clear last had the new file, in ms. See `Known.OLD_TAB_HAS_NEW_FILE`. */
   oldRivalAt = -Infinity
-  /**
-   * When the browser stopped it, its disk Worker was at work on a save, or was waiting to have the volume again. See
-   * `Known.STOPPED_IN_LINE`.
-   */
+  /** When the browser stopped it, its disk Worker was at work on a save. */
   stoppedSaving = false
-  stoppedInLine = false
-  /** The same for one that had the lock, but not its file. See `Known.STOPPED_WHILE_OPENING`. */
-  stoppedOpening = false
-  /** The same for a page that was looking whether somebody has the volume. See `Known.STOPPED_WHILE_ASKING`. */
-  stoppedAsking = false
-  /** It was left while its runtime was starting. See `Known.KEPT_WHILE_STARTING`. */
-  leftStarting = false
   /** The site's data went while it was opening the volume's file, for the first time or once more. See `Known.CLEARED_WHILE_OPENING`. */
   clearedOpening = false
   /** When its runtime has opened its files, in ms. */
@@ -162,18 +144,10 @@ export class Tab {
     const { actor, locks } = this.page
     return holderIn(locks) === actor.name || this.holder?.isEnding === false
   }
-  /** Whether the page has the lock only to look whether it is free. Whoever wants the volume for itself has it alone. */
-  get isAsking(): boolean {
-    const { actor, locks } = this.page
-    return holderIn(locks) === actor.name && locks.mode(LOCK) === "shared"
-  }
   /** Whether the page or one of its Workers waits for the volume. */
   get isInLine(): boolean {
-    return isQueued(this.page) || this.isDiskInLine
-  }
-  /** Whether a disk Worker does. */
-  get isDiskInLine(): boolean {
-    return this.page.workers.some((worker) => !worker.isEnding && isQueued(worker))
+    const isWaiting = this.page.workers.some((worker) => !worker.isEnding && isQueued(worker))
+    return isWaiting || isQueued(this.page)
   }
   /** The page has ended a disk Worker, and the browser lets it go on for a moment. */
   get isDiskEnding(): boolean {

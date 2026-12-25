@@ -41,9 +41,9 @@ const STANDS_STILL: Mutant = {
   file: pageFile("leave.ts"),
   find: `  const limit = performance.now() + limitMs
   // A page's own thread may not wait in any other way.
-  while (fileState(w) === FileState.OPEN && performance.now() < limit);
+  while (mayKeepVolume(w) && performance.now() < limit);
 `,
-  replace: "  navigator.standStill(() => fileState(w) === FileState.OPEN, limitMs)\n",
+  replace: "  navigator.standStill(() => mayKeepVolume(w), limitMs)\n",
 }
 /** Loaded only when a page starts its runtime, and this one has no use for it. */
 const UNFURNISHED: Mutant = {
@@ -62,7 +62,7 @@ const NEWER: Mutant = {
 const PAGE = join(import.meta.dir, "page-program.ts")
 const DISK = join(import.meta.dir, "disk-program.ts")
 /** Only the disk Worker's program has these files, and only the page's has the others in which faults are planted. */
-const IN_DISK: readonly string[] = [DISK_LOOP, DISK_OPEN]
+const IN_DISK: readonly string[] = [DISK_LOOP, DISK_OPEN, storeFile("disk-hold.ts")]
 async function build(mutant?: Mutant): Promise<Programs & { readonly fingerprint: string }> {
   const isInDisk = mutant !== undefined && IN_DISK.includes(mutant.file)
   const page = [STANDS_STILL, UNFURNISHED, isInDisk ? undefined : mutant]

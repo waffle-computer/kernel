@@ -13,8 +13,8 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "comes-back-without-the-lock",
     file: DISK_LOOP,
-    find: "    const isBack = takeLock()\n",
-    replace: "    const isBack = Promise.resolve()\n",
+    find: "    await takeLock(signal)\n",
+    replace: "    void takeLock\n",
     caughtBy: Rule.ONE_WRITER,
   },
   {
@@ -32,7 +32,6 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {
-    // Beside a page that comes back during its last save: this one has given its volume away long ago.
     name: "leads-before-it-has-its-volume-back",
     file: PARKING,
     find: `    while (isComingBack(w) && !isGone())
@@ -65,11 +64,10 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SETTLES,
   },
   {
-    // Beside one that has heard an old word.
     name: "follower-keeps-its-first-leader",
     file: PRESENCE,
-    find: "    if (this.current.role === Role.Follower) return this.follow(here)\n",
-    replace: "    if (this.current.role === Role.Follower) return\n",
+    find: "    if (!isTrue || !(this.isSeeking || this.current.role === Role.Follower)) return\n",
+    replace: "    if (!isTrue || !(this.isSeeking || this.isFollowing(leaderId))) return\n",
     caughtBy: Rule.SETTLES,
   },
   {
@@ -113,7 +111,35 @@ export const mutants: readonly SuiteMutant[] = [
     file: DISK_OPEN,
     find: "      { onBusy: Busy.Error, reloadGraceMs: RETURN_MS },\n",
     replace: "      { onBusy: Busy.Wait, reloadGraceMs: RETURN_MS },\n",
-    caughtBy: Rule.HIDDEN_LEAVES_LINE,
+    caughtBy: Rule.SAYS_SILENT,
+  },
+  {
+    name: "hidden-tab-waits-on-for-its-volume",
+    file: DISK_LOOP,
+    find: "      if (this.isGivenUp) return undefined\n",
+    replace: "",
+    caughtBy: Rule.STOPS_WITHOUT,
+  },
+  {
+    name: "hidden-tab-goes-on-opening-its-file",
+    file: DISK_LOOP,
+    find: "      if (!this.isGivenUp) return await file.reopen(signal)\n",
+    replace: "      if (!this.isGivenUp) return await file.reopen()\n",
+    caughtBy: Rule.STOPS_WITHOUT,
+  },
+  {
+    name: "closes-the-file-of-a-tab-that-is-seen-again",
+    file: storeFile("disk-hold.ts"),
+    find: "  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD\n",
+    replace: "  w !== undefined\n",
+    caughtBy: Rule.LEADS_WITH_VOLUME,
+  },
+  {
+    name: "starts-on-in-a-page-that-is-left",
+    file: PARKING,
+    find: "    if (!this.w) return this.giveUp()\n    this.isAway = true\n    leaveVolume",
+    replace: "    if (!this.w) return\n    this.isAway = true\n    leaveVolume",
+    caughtBy: Rule.STOPS_WITHOUT,
   },
   {
     // Beside a tab that waits for a file that an older tab has.
@@ -124,7 +150,7 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SETTLES,
   },
   {
-    // With its file open, and not in the last save. The rest would be excused.
+    // Not in the last save, which would be excused.
     name: "parks-with-the-volume",
     file: PARKING,
     find: "    this.isAway = true\n    letGo(this.w)\n",
@@ -132,7 +158,6 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
-    // Beside a tab that is left while its runtime starts.
     name: "left-page-keeps-the-volume",
     file: PARKING,
     find: "    leaveVolume(this.w, this.view.lastSaveMs)\n",
@@ -140,7 +165,6 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
-    // Beside a disk Worker that waits to have its volume again.
     name: "stopped-follower-gets-the-volume",
     file: PRESENCE,
     find: "    this.place?.abort()\n",
@@ -148,11 +172,10 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
-    // Beside a tab that finds the lock taken by its own disk Worker. This word is from a tab with other locks.
     name: "believes-an-old-word-of-its-leader",
     file: PRESENCE,
-    find: "    if (!this.isSeeking || !(await this.isTaken())) return\n",
-    replace: "    if (!this.isSeeking) return\n",
+    find: "|| (await this.asked(around.lock.isWith(life)))\n",
+    replace: "|| this.isSeeking\n",
     caughtBy: Rule.TELLS_WHY,
   },
   {
@@ -183,6 +206,14 @@ export const mutants: readonly SuiteMutant[] = [
     file: PRESENCE,
     find: "    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, CLEARED)\n",
     replace: '    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, "Restart the browser")\n',
+    caughtBy: Rule.TELLS_WHY,
+  },
+  {
+    // Beside a file that a tab from before a clear can't open, because a newer one has it: here nothing was cleared.
+    name: "parks-with-its-file-open",
+    file: DISK_LOOP,
+    find: "    file.close()\n    await giveLockBack()\n",
+    replace: "    await giveLockBack()\n",
     caughtBy: Rule.TELLS_WHY,
   },
   {
@@ -230,6 +261,13 @@ export const mutants: readonly SuiteMutant[] = [
     file: pageFile("own-disk.ts"),
     find: "    this.hasLetGo = isAway(store.w)\n    return isKept\n",
     replace: "    this.hasLetGo = isAway(store.w)\n    return false\n",
+    caughtBy: Rule.SAVES_ALL,
+  },
+  {
+    name: "reports-a-loss-that-is-none",
+    file: pageFile("own-disk.ts"),
+    find: "  if (fileState(store.w) === FileState.CHANGED) return !hasUnsaved(store)\n",
+    replace: "",
     caughtBy: Rule.SAVES_ALL,
   },
   {

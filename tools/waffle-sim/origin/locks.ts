@@ -176,11 +176,6 @@ export class FakeLocks {
     return this.granted.get(name)?.[0]?.client
   }
 
-  /** How `name` is held now, if it is. */
-  mode(name: string): LockMode | undefined {
-    return this.granted.get(name)?.[0]?.mode
-  }
-
   /** Whether anyone holds `name`, exclusively or shared. */
   held(name: string): boolean {
     return this.holders(name).length > 0

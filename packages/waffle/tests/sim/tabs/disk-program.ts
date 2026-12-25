@@ -113,7 +113,7 @@ async function work(setup: OwnDiskSetup, { post, going, ...device }: Around): Pr
       disk: disk as unknown as SharedDisk,
       file,
       sleep: rest(w) as unknown as DiskSleep,
-      takeLock: async () => void (giveBack = await takeAgain(name)),
+      takeLock: async (signal) => void (giveBack = await takeAgain(name, signal)),
       giveLockBack: () => giveBack(),
     })
   } catch (error) {

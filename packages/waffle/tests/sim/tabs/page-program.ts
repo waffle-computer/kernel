@@ -100,13 +100,12 @@ const furnished = (machine: Machine): Started =>
 async function startMachine(
   { startDisk, installMs, hears, databases }: PageSetup,
   onError: (error: unknown) => void,
-  { plan, ownership, tellStage, memory, signal }: Life,
+  { name: life, plan, ownership, tellStage, memory, signal }: Life,
 ): Promise<Machine> {
   const shared = memory.makeTables(AT)
   const w = new Int32Array(shared)
   format(w)
-  const pageLock = new KeptLock(navigator.locks, `page-${crypto.randomUUID()}`)
-  const { name: life } = pageLock
+  const pageLock = new KeptLock(navigator.locks, life)
   const setup = { memory: shared, at: AT, name: plan.volume!, life, pageLock: life, places: 0 }
   const ended = new AbortController()
   let isLost = false
