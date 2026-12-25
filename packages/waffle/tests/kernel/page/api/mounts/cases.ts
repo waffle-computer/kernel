@@ -1,13 +1,11 @@
 /** File systems beside the root in a real browser, with real programs in them and a real disk below. */
 import type { RuntimeOptions } from "../../../../../runtime.ts"
-import { type PageCase, sleep } from "../case.ts"
+import type { PageCase } from "../case.ts"
 import { errnoOf, inOwn, saved } from "../files/cases.ts"
 import { openBeside, sh } from "../life/in-page.ts"
 import { until, withRuntime } from "../life/tools.ts"
 
 const MIB = 1024 * 1024
-const LOOKS = 200
-const LOOK_MS = 10
 const decoder = new TextDecoder()
 
 export const mountCases: readonly PageCase[] = [
@@ -29,7 +27,7 @@ export const mountCases: readonly PageCase[] = [
   },
   {
     name: "a mount hides a directory for programs, and stays as long as one is in it",
-    right: ["above\n", 16, "none", "below\n"],
+    right: [true, "above\n", 16, "none", "below\n"],
     async got(place) {
       const { filesystem, mounts } = place.runtime
       await filesystem.writeFile("/work/dir/file", "below\n")
@@ -40,16 +38,15 @@ export const mountCases: readonly PageCase[] = [
           start: (input) => ending.signal.addEventListener("abort", () => input.close()),
         }),
       })
-      for (let look = 0; look < LOOKS; look++) {
-        if (await filesystem.stat("/work/dir/ready")) break
-        await sleep(LOOK_MS)
-      }
+      const isReady = await until(
+        async () => (await filesystem.stat("/work/dir/ready")) !== undefined,
+      )
       const above = await filesystem.readText("/work/dir/file")
       const busy = await errnoOf(mounts.unmount(id))
       ending.abort()
       await running
       const free = await errnoOf(mounts.unmount(id))
-      return [above, busy, free, (await place.sh("cat /work/dir/file")).out]
+      return [isReady, above, busy, free, (await place.sh("cat /work/dir/file")).out]
     },
   },
   {
@@ -123,6 +120,20 @@ export const mountCases: readonly PageCase[] = [
           await write("/tmp/more", 1),
           await write("/work/on-disk", 16),
         ]
+      })
+    },
+  },
+  {
+    name: "a program can fill /tmp with files, and the saved ones keep their room",
+    right: [
+      "2048 files at the most: No space left on device\nas many as were free, then 0\n",
+      "saved\n",
+    ],
+    async got({ runtime }) {
+      await runtime.dispose()
+      return inOwn(saved(), async ({ runtime: own }) => {
+        const said = await sh(own, "many /tmp")
+        return [said, await sh(own, "mkdir /work/new; echo saved > /work/new/file; cat /work/new/file")]
       })
     },
   },

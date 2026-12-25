@@ -12,6 +12,7 @@ import {
   LockTaken,
   MountField,
   mountRow,
+  OpenFlag,
   ROOT_INO,
   USER,
 } from "../../../core.ts"
@@ -246,6 +247,49 @@ test("the budget is the most that each may have", async () => {
     expect(await errnoOf(filesystem.writeFile(path, new Uint8Array(16 * PAGE)))).toBe(Errno.ENOSPC)
     await filesystem.writeFile(path, new Uint8Array(4 * PAGE))
   }
+})
+
+test("many files in memory leave the saved ones their room", async () => {
+  const { filesystem, others } = await start({ disk: Disk.CALM, options: saved(), pages: 4096 })
+  for (let at = 0; at < 300; at++) await filesystem.writeFile(`/work/${at}`, `${at}`)
+  await filesystem.sync()
+  const make = (path: string): Promise<number> =>
+    others.patient(() => {
+      others.actFor(USER, USER)
+      const handle = others.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+      return handle < 0 ? handle : others.close(handle)
+    })
+  let count = 0
+  let errno = 0
+  for (; errno === 0; count++) errno = await make(`/tmp/${count}`)
+  expect(errno).toBe(-Errno.ENOSPC)
+  expect(count).toBeGreaterThan(2000)
+  expect(count).toBeLessThan(2048)
+  expect(await errnoOf(filesystem.writeFile("/dev/shm/a", "x"))).toBe(Errno.ENOSPC)
+  await filesystem.writeFile("/work/new", "x")
+  expect((await filesystem.listFiles("/work")).length).toBe(301)
+  expect(await filesystem.readText("/work/299")).toBe("299")
+  await filesystem.remove("/tmp/0")
+  expect(await make("/tmp/again")).toBe(0)
+})
+test("devices that don't all fit are taken back", async () => {
+  const { runtime, filesystem } = await start()
+  const { mounts } = runtime
+  const idOf = (place: string): string => mounts.list().find((each) => placeOf(each) === place)!.id
+  for (const place of ["/dev/shm", "/dev"]) await mounts.unmount(idOf(place))
+  await filesystem.mkdirp("/tmp/a")
+  const before = mounts.list()
+  let count = 0
+  while ((await errnoOf(filesystem.writeFile(`/tmp/a/${count}`, ""))) !== Errno.ENOSPC) count++
+  // Room for a few of them.
+  for (let at = 0; at < 4; at++) await filesystem.remove(`/tmp/a/${at}`)
+  const order = { at: "/dev", type: "devfs" } as const
+  expect(await errnoOf(mounts.mount(order))).toBe(Errno.ENOSPC)
+  expect(mounts.list()).toEqual(before)
+  expect((await filesystem.listFiles("/dev")).length).toBe(0)
+  for (let at = 4; at < 100; at++) await filesystem.remove(`/tmp/a/${at}`)
+  await mounts.mount(order)
+  expect(await filesystem.stat("/dev/null")).toBeDefined()
 })
 
 test("a list is there at once, and says when the files are gone", async () => {

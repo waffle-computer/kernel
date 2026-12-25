@@ -1,7 +1,7 @@
 import { Errno, ROOT_INO } from "../store.ts"
 import { END, FIRST_VOLUME, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_NUMBER, ModeFlag, MountField } from "./layout.ts"
 import { freeFor } from "./lock.ts"
-import { mountRow } from "./mounts.ts"
+import { type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
 import { settle } from "./undo.ts"
 
 /** Programs have changed something since the last commit. */
@@ -18,10 +18,14 @@ export function isSaved(w: Int32Array): boolean {
 
 /** Where a file is. The last four hold no files with names, and have no room. */
 export enum RoomKind { DISK = 0, MEMORY = 1, COMPUTED = 2, PIPES = 3, SOCKETS = 4, TERMINALS = 5, OTHER = 6 }
-/** In blocks of a page: how many there are, how many nothing uses, and how many programs can still fill. */
-export interface Room { kind: RoomKind; blocks: number; free: number; available: number }
+/**
+ * In blocks of a page: how many there are, how many nothing uses, and how many programs can still fill. `files` and `freeFiles`
+ * are the same for files, or 0 where their number has no limit of its own.
+ */
+export interface Room { kind: RoomKind; blocks: number; free: number; available: number; files: number; freeFiles: number }
 /** The room that a volume has. What programs have changed and nobody has saved yet takes its room already. */
 export function roomOf(w: Int32Array, at: Layout, volume: number, out: Room): void {
+  out.files = out.freeFiles = 0
   if (volume !== FIRST_VOLUME) {
     const row = mountRow(volume)
     const isComputed = (w[at.inode + w[row + MountField.ROOT]! * I.WORDS + I.MODE]! & ModeFlag.NAMES_COMPUTED) !== 0
@@ -32,6 +36,7 @@ export function roomOf(w: Int32Array, at: Layout, volume: number, out: Room): vo
     const left = [row, mountRow(FIRST_VOLUME)].map((each) => w[each + MountField.LIMIT]! - w[each + MountField.PAGES]!)
     out.blocks = w[row + MountField.LIMIT]!
     out.free = out.available = Math.max(0, Math.min(...left))
+    if (Atomics.load(w, Head.DURABLE) !== 0) countFiles(w, at, out)
     return
   }
   if (Atomics.load(w, Head.DURABLE) === 0) {
@@ -46,6 +51,13 @@ export function roomOf(w: Int32Array, at: Layout, volume: number, out: Room): vo
   const free = Math.min(out.blocks, Atomics.load(w, Head.DISK_FREE)) - Atomics.load(w, Head.DIRTY_PAGE_COUNT)
   out.free = Math.max(0, free)
   out.available = Math.min(out.free, Atomics.load(w, Head.DISK_AVAILABLE))
+}
+
+/** All volumes in memory together. A file needs an inode and at least one slot for its name. */
+function countFiles(w: Int32Array, at: Layout, out: Room): void {
+  const leftOf = (count: MemoryCount): number => mostInMemory(at, count) - Atomics.load(w, count)
+  out.files = mostInMemory(at, Head.MEMORY_INODES)
+  out.freeFiles = Math.max(0, Math.min(leftOf(Head.MEMORY_INODES), leftOf(Head.MEMORY_SLOTS)))
 }
 
 /** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. */
