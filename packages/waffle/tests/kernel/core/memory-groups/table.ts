@@ -190,6 +190,11 @@ function brokenGroup(words: Int32Array, group: Group): string[] {
     wrong.push(`memory ${memory} has ${living.length} and ${lost.length} processes`)
   return wrong.concat(rows.map((row) => wrongWith(row, group) ?? []).flat())
 }
+/** A process with a memory that is in no group, as any program with threads. */
+function isAlone(words: Int32Array, { memory, rows, living, lost }: Group): boolean {
+  const members = rowAt(words, memory).words[GroupRow.Members]
+  return members === 0 && living.length === 1 && lost.length + rows.length === 0
+}
 /** A line for all that is wrong. */
 export function brokenTable(
   words: Int32Array,
@@ -206,14 +211,15 @@ export function brokenTable(
   }
   for (let memory = 0; memory < MAX_MEMORIES; memory++) {
     const here = members.filter((member) => member.memory === memory)
+    const own = rows.filter((row) => row.memory === memory && row.row >= MAX_MEMORIES)
     const group: Group = {
       memory,
       ending,
-      rows: rows.filter((row) => row.memory === memory && row.row >= MAX_MEMORIES).filter(isUsed),
+      rows: own.filter(isUsed),
       living: here.filter(({ lostAt }) => lostAt === 0),
       lost: here.filter(({ lostAt }) => lostAt !== 0),
     }
-    wrong.push(...brokenGroup(words, group))
+    if (!isAlone(words, group)) wrong.push(...brokenGroup(words, group))
   }
   return wrong
 }

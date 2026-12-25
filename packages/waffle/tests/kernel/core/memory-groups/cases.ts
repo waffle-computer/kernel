@@ -54,6 +54,7 @@ export const CASES: Readonly<Record<string, Case>> = {
     calls.leave_group(caller, ONE)
     equal("its memory", play.workers.of(ONE, P.Memory), memory)
     equal("lost", play.workers.of(ONE, MemberField.LostAt), 0)
+    play.workers.endAlone(ONE)
   },
   "so many members and no more"(play, equal) {
     play.begin(ONE)
@@ -85,9 +86,10 @@ export const CASES: Readonly<Record<string, Case>> = {
     for (const slot of [ONE, TWO, ONE, TWO]) play.grow(slot, 3)
     const places = `Pages ${STRIDE_PAGES} 7, Pages ${2 * STRIDE_PAGES} 7`
     equal("the parts", play.placesOf(ONE), places)
-    // The first stride is still free, but for the first page.
+    // There is no room behind the own ones, and no whole stride is free.
     play.grow(ONE, STRIDE_PAGES)
-    equal("no room behind", play.placesOf(ONE), places.replace(" 7,", " 7,"))
+    const behind = 2 * STRIDE_PAGES + 7
+    equal("elsewhere", play.placesOf(ONE), `${places}, Pages ${behind} ${STRIDE_PAGES}`)
   },
   "small areas share a page"(play, equal) {
     group(play, ONE)
@@ -235,8 +237,9 @@ export const CASES: Readonly<Record<string, Case>> = {
     play.over(ONE)
     play.detach(THREE, between)
     equal("only the second one knows it", kept(play), 1)
+    // The other one knows the pages of this one too.
     play.runnerGone(TWO)
-    equal("the first one is of no use", kept(play), 1)
+    equal("with the pages of the first one", kept(play), 2)
     play.runnerGone(ONE)
     equal("in the end", kept(play), 0)
   },

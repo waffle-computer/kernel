@@ -1,7 +1,8 @@
 /** Two Workers with the module on one set of small tables. Each can be stopped before any of its stores. */
 import { Answer, Caller } from "../../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables } from "../../../../kernel/core/tables.ts"
-import { GroupsHead } from "../../../../kernel/core/memory-groups.ts"
+import { GroupRow, GroupsHead } from "../../../../kernel/core/memory-groups.ts"
+import { MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   G,
   Head,
@@ -16,7 +17,7 @@ import {
 } from "../../core.ts"
 import { transparent } from "../sim.ts"
 import { watch } from "../version.ts"
-import { memoryWord, PROCESSES, processWord, rowWord } from "./table.ts"
+import { memberAt, memoryWord, PROCESSES, processWord, rowAt, rowWord } from "./table.ts"
 
 /** What the module offers for groups, and what else these tests need. */
 export interface GroupCalls {
@@ -122,6 +123,14 @@ export class Workers {
   }
   put(slot: number, field: Parameters<typeof processWord>[1], value: number): void {
     this.words[processWord(slot, field)] = value
+  }
+  /** What the end of a process does elsewhere, when it has a memory and is in no group: nobody else has that memory. */
+  endAlone(slot: number): void {
+    const { memory, lostAt } = memberAt(this.words, slot)
+    if (memory < 0 || lostAt !== 0) return
+    if (rowAt(this.words, memory).words[GroupRow.Members] !== 0) return
+    this.put(slot, P.Memory, 0)
+    this.words[memoryWord(memory, M.State)] = MemoryState.Free
   }
   stateOf(memory: number): number {
     return this.words[memoryWord(memory, M.State)]!

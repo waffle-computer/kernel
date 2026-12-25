@@ -27,7 +27,11 @@ for (let seed = from; seed < to; seed++) wrong.push(...randomRun(code, seed, STE
 said.push(`${to - from} random runs of ${STEPS} calls`)
 wrong.push(...strayStores)
 await saveReached()
+/** The first things that went wrong in each case, because one mistake shows at many of its steps. */
+const firstOfEach = Array.from(Map.groupBy(wrong, (line) => line.split(":")[0]).values()).flatMap(
+  (lines) => lines.slice(0, 3),
+)
 console.log(
-  wrong.length === 0 ? `ok: ${said.join(", ")}` : `WRONG\n${wrong.slice(0, 40).join("\n")}`,
+  wrong.length === 0 ? `ok: ${said.join(", ")}` : `WRONG\n${firstOfEach.slice(0, 40).join("\n")}`,
 )
 process.exit(wrong.length === 0 ? 0 : 1)

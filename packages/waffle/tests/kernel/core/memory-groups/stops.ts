@@ -210,6 +210,7 @@ function bury(workers: Workers, look: (when: string, ending: ReadonlySet<number>
   for (const { slot } of lost) workers.put(slot, P.HeldBy, FIRST + 1)
   for (const { slot } of lost) {
     calls.leave_group(caller, slot)
+    workers.endAlone(slot)
     ending.delete(slot)
     look(`${slot} is over`, ending)
   }
@@ -226,6 +227,7 @@ function endOthers(workers: Workers): readonly string[] {
   for (let slot = 0; slot < PROCESSES; slot++) {
     const { runner } = memberAt(workers.words, slot)
     calls.leave_group(caller, slot)
+    workers.endAlone(slot)
     calls.holder_gone(caller, slot)
     if (runner !== 0) calls.runner_gone(caller, runner)
   }

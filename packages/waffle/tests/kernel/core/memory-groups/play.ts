@@ -19,6 +19,8 @@ const Kind = GroupRowKind
 /** So large is each memory: three strides and a half. */
 export const MEMORY_PAGES = 224
 const upTo = (value: number, step: number): number => Math.ceil(value / step) * step
+const isPossible = (bytes: number, align: number): boolean =>
+  bytes > 0 && bytes < 2 ** 31 && Number.isInteger(Math.log2(align)) && align <= PAGE_BYTES
 
 export class Play {
   readonly books = new Books()
@@ -211,7 +213,9 @@ export class Play {
     const [calls, caller] = this.workers.by(slot)
     const memory = this.memory(slot)
     const step = upTo(align, UNIT_BYTES)
-    const want = this.books.isMember(slot) ? this.refusal(memory, bytes, step, 2) : -Errno.SRCH
+    const isMember = this.books.isMember(slot)
+    const refused = isPossible(bytes, align) ? this.refusal(memory, bytes, step, 2) : -Errno.INVAL
+    const want = isMember ? refused : -Errno.SRCH
     const [place, handle] = halvesOf(calls.create_area(caller, bytes, align))
     if (isDone(place)) {
       const range = { at: place * UNIT_BYTES, bytes }
