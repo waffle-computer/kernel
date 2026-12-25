@@ -2,6 +2,7 @@
  * A case for the page's calls, as a product would write it. It runs in a real browser, with a runtime of its own on the real
  * programs. The suite `page-calls` finds it through `browser.ts`.
  */
+import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
 import { createRuntime } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
@@ -22,13 +23,12 @@ export interface PageCase {
 }
 /** One runtime, and what it holds. */
 export class Place {
-  private kernel: Kernel | undefined
+  private machine: Machine | undefined
   readonly runtime: Runtime
   constructor(options: RuntimeOptions = {}) {
     this.runtime = createRuntime(options, async (...given) => {
-      const machine = await startMachine(...given)
-      this.kernel = machine.kernel
-      return machine
+      this.machine = await startMachine(...given)
+      return this.machine
     })
   }
   /** Its output as text and how it ended. */
@@ -41,7 +41,11 @@ export class Place {
   }
   /** Processes, open files, pipes and blocks in use. */
   counts(): Counts {
-    return this.kernel!.counts()
+    return this.machine!.kernel.counts()
+  }
+  /** Without the page's own calls, once the runtime has started. */
+  get files(): Machine["files"] {
+    return this.machine!.files
   }
   /** What is still there of what `work` has used, after a moment. Nothing is right. */
   async left(work: () => Promise<unknown>): Promise<Partial<Counts>> {

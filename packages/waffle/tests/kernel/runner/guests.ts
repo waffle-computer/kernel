@@ -12,6 +12,7 @@ import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { loadWafflify } from "../../../interrupt/wafflify-prepare.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../../scripts/fixture-sysroot.ts"
 import { fetchedSource, PACKAGE, type Remote } from "./places.ts"
+import { ran } from "./ran.ts"
 
 /** A C program for a test. */
 export interface Guest {
@@ -71,6 +72,9 @@ const NEEDS: readonly Need[] = [
 export const isThreaded = (text: string): boolean =>
   /<pthread\.h>|<threads\.h>|<semaphore\.h>/.test(text)
 
+/** Whether it asks the kernel for everything itself, as an engine does whose own modules nobody prepares. */
+const isEngine = (text: string): boolean => text.includes('#include "asks.h"')
+
 export interface Built {
   readonly guest: Guest
   readonly receipt: unknown
@@ -102,7 +106,7 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
       .filter((path) => existsSync(path))
     const raw = join(out, `${guest.name}.raw`)
     const command = [join(sdk, "bin/clang"), `--target=${target}`, `--sysroot=${sysroot}`]
-    await compile(
+    await ran(
       command.concat(
         ["--no-wasm-opt", "-O2", `-Wl,--max-memory=${MOST_MEMORY[target]}`],
         STACK,
@@ -117,9 +121,10 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     )
     const made = await Bun.file(raw).bytes()
     const profile = target === THREADS ? InterruptProfile.Supervised : InterruptProfile.Ordinary
-    const { bytes, receipt } = guest.isUnprepared
-      ? { bytes: made, receipt: undefined }
-      : await prepare(made, profile)
+    const { bytes, receipt } =
+      (guest.isUnprepared ?? isEngine(text))
+        ? { bytes: made, receipt: undefined }
+        : await prepare(made, profile)
     await Bun.write(join(out, `${guest.name}.wasm`), bytes)
     return { guest, receipt }
   })
@@ -132,7 +137,7 @@ export async function buildForLinux(guests: readonly Guest[], out: string): Prom
     const command = ["cc", "-O2", "-D_GNU_SOURCE", "-pthread"]
     const to = join(out, pathOf(guest))
     await mkdir(dirname(to), { recursive: true })
-    await compile(command.concat(files, ["-lm", "-o", to]))
+    await ran(command.concat(files, ["-lm", "-o", to]))
   })
 }
 
@@ -140,11 +145,6 @@ const placeOf = async ({ source }: Guest): Promise<string> =>
   typeof source === "string" ? source : fetchedSource(source)
 async function findSysroot(target: WasiTarget): Promise<string> {
   return (developmentSysroot(target) ?? (await pinnedFixtureSysroot(target, undefined))).path
-}
-async function compile(command: readonly string[]): Promise<void> {
-  const child = Bun.spawn(Array.from(command), { stdout: "ignore", stderr: "pipe" })
-  const errors = await new Response(child.stderr).text()
-  if ((await child.exited) !== 0) throw new Error(`${command.join(" ")}\n${errors}`)
 }
 async function onAll<T, R>(all: readonly T[], work: (one: T) => Promise<R>): Promise<R[]> {
   const results: R[] = []

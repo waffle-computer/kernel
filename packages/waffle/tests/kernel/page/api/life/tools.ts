@@ -5,7 +5,7 @@ import type { PageView, Sight } from "../../../../../kernel/page/api/life/parkin
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { sleep } from "../case.ts"
-import { heldLocks } from "./in-page.ts"
+import { heldLocks, sh } from "./in-page.ts"
 
 const LOOK_MS = 10
 export const SETTLE_MS = 10_000
@@ -174,3 +174,5 @@ export class Eyes implements PageView {
     this.listener(sight)
   }
 }
+export const printed = (name: string, script: string): Promise<string> =>
+  withRuntime(inVolume(name), (runtime) => sh(runtime, script))
