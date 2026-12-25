@@ -366,21 +366,21 @@ fn move_name(
             Some(there) => Some((there, child_of(there)?)),
             None => None,
         };
-        if (source.has_slash || target.has_slash) && !is_directory(inode) {
-            return Err(Errno::ENOTDIR.into());
-        }
+        // What Linux asks, in its order. First whether one of them is somewhere in the other.
         if is_directory(inode) && is_within(to, inode) {
             return Err(Errno::EINVAL.into());
         }
-        let who = first.who;
-        // What Linux asks, in its order.
-        match over {
-            Some((_, old)) if old == inode => return Ok(false),
-            Some((_, old)) if is_directory(old) && is_within(from, old) => {
-                return Err(Errno::ENOTEMPTY.into());
-            }
-            _ => may_take(who, from, inode)?,
+        if over.is_some_and(|(_, old)| is_directory(old) && is_within(from, old)) {
+            return Err(Errno::ENOTEMPTY.into());
         }
+        if (source.has_slash || target.has_slash) && !is_directory(inode) {
+            return Err(Errno::ENOTDIR.into());
+        }
+        if over.is_some_and(|(_, old)| old == inode) {
+            return Ok(false);
+        }
+        let who = first.who;
+        may_take(who, from, inode)?;
         match over {
             Some((_, old)) => {
                 may_take(who, to, old)?;

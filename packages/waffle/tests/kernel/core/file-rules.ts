@@ -486,6 +486,7 @@ const cases: Cases = {
       ["/open/d", "/open/d/in/new", INVAL],
       ["/open/d/in", "/open/d", NOTEMPTY],
       ["/open/d/link", "/open/d", NOTEMPTY],
+      ["/open/d/link/", "/open/d", NOTEMPTY],
       ["/open/nothing", `/open/${LONG}`, NOENT],
       ["/open/a", `/open/${LONG}`, NAMETOOLONG],
       [`/open/${LONG}`, "/open/a/x", NOTDIR],
