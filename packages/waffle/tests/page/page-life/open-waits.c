@@ -2,7 +2,7 @@
  * Opens `text` in /late, whose file has not come yet, and something happens to the directory meanwhile.
  *   open-waits plain    opens it by its whole path
  *   open-waits stat     only asks how long it is
- *   open-waits unlink   removes it
+ *   open-waits chmod    lets nobody write to it
  *   open-waits spawn    starts `cat` with posix_spawn, and the file as its input
  *   open-waits chdir    a thread opens it from the working directory, and the first thread leaves that one
  *   open-waits reuse    the same through a descriptor, whose number the first thread gives to another directory
@@ -58,9 +58,9 @@ static int looks(const char *path) {
   printf("%d bytes\n", (int)found.st_size);
   return 0;
 }
-static int removes(const char *path) {
-  if (unlink(path)) say_why();
-  else say("removed\n");
+static int protects(const char *path) {
+  if (chmod(path, 0444)) say_why();
+  else say("protected\n");
   return 0;
 }
 static int spawns(const char *path) {
@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
   const char *way = argc > 1 ? argv[1] : "";
   if (handles(argc > 2 && strcmp(argv[2], "once") == 0 ? 0 : SA_RESTART)) return 1;
   if (strcmp(way, "stat") == 0) return looks("/late/text");
-  if (strcmp(way, "unlink") == 0) return removes("/late/text");
+  if (strcmp(way, "chmod") == 0) return protects("/late/text");
   if (strcmp(way, "spawn") == 0) return spawns("/late/text");
   if (strcmp(way, "plain") == 0) {
     name = "/late/text";

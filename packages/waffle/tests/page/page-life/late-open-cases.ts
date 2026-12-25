@@ -47,7 +47,7 @@ const moves = (way: string, name: string): PageCase => ({
 const CALLS = [
   ["open", "plain", TEXT],
   ["stat", "stat", `${TEXT.length} bytes\n`],
-  ["unlink", "unlink", "removed\n"],
+  ["chmod", "chmod", "protected\n"],
 ] as const
 /** The handlers have no SA_RESTART. */
 const ONCE = "once"
