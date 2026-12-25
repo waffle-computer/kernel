@@ -94,9 +94,10 @@ export const copiesCases: readonly PageCase[] = [
     async got(place) {
       await installPrograms(place.runtime, [packageOf(await receiptOfBuild())])
       const many = `for i in 1 2 3 4 5 6 7 8; do shell -c 'x=$(echo got); echo $x' & done | sort | uniq -c | tr -s ' '; wait`
+      // This shell starts them, because the system's own has no files here.
       const { got, asked } = await asking(async () => [
         await print(place),
-        (await place.sh(many)).out,
+        await print(place, PATH, many),
       ])
       return [...got, asked.map(nameOf)]
     },

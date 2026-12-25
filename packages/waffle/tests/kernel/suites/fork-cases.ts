@@ -35,6 +35,8 @@ type Reason = (typeof Reason)[keyof typeof Reason]
 const TOOL_MISSING = `wafflify.wasm ${Reason.Missing}`
 /** The first try may get what a cache has, so there is a second one. */
 const TRIES = 2
+/** So often a program that can't go on without its copies asks for them, before it is killed. */
+const LATE_FORKS = 5
 
 /** Answers the ones that aren't right. */
 const wrongs = (all: Readonly<Record<string, readonly [isRight: boolean, got: unknown]>>) =>
@@ -134,13 +136,16 @@ function refused(program: Program, answer: Answer, isLate: boolean): ForkCase["w
     const { out, err } = await talk(forks, program)
     const expected = isLate ? `status ${Killed.Kill}\n` : "got\nbelow\nthen\nend\nstatus 0\n"
     const asked = { ...forks.asked }
+    // Two of the lines need the second file, and each fails at once.
+    const failed = isLate ? LATE_FORKS : 2
     const told = await forks.told()
     Object.assign(forks.answers, { rest: give, tool: give })
     const again = await talk(forks, program)
     return wrongs({
       "without it": [out === expected, out],
       "what it says": [isLate || err.includes(SAYS_SO[program]), err.slice(0, 300)],
-      "asked again": [asked.rest === (isLate ? TRIES : TRIES + 1), asked],
+      // Once more the first time, and later always past the cache.
+      "asked again": [asked.rest === TRIES + failed - 1 && asked.tool === failed, asked],
       "the page heard": [told.filter((line) => line === TOOL_MISSING).length === asked.tool, told],
       "once it comes": [again.out === TALKED, again.out],
       "the tool in the end": [forks.asked.tool === asked.tool, forks.asked],
