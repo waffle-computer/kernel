@@ -28,6 +28,8 @@ const NOBODY: i32 = -1;
 
 /// What a change may write down after the last record: each reader can still lose something, and hear nothing of its watch on a file
 /// that is gone, which leaves two lists and frees its row. The first number is for the last record itself, and the end of its watch.
+/// What else the same change writes down isn't counted: open files that are renamed, pages of a removed file, sleepers on an `inotify`.
+/// Each of these fits beside it. Thousands of such files with hundreds of threads in one change don't, and trap.
 const MOST_AFTER: i32 = 64 + feature::MAX_INOTIFY * (1 + 7);
 /// Whether so many have heard of this change that whoever comes now loses it. There is no end to how many can watch a file and all
 /// that is above it, but there is to what one change can write down.
