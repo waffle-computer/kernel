@@ -17,7 +17,7 @@ import {
 import { ENOPROTOOPT, ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno } from "../core.ts"
+import { Errno, P } from "../core.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, Findings, runCases } from "./findings.ts"
@@ -472,6 +472,39 @@ const cases = {
     f.isWhole(h)
     isInRust(f, h, "sendto", "recvfrom", "getpeername", "getsockname")
   },
+  "an address of this computer is one in the form of IPv6 too, and never goes to the gateway"(f) {
+    const [h, talker, gate] = two(f)
+    const { kernel } = h.world
+    const gateway = gate.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    const number = socketsOf(kernel).openGateway(kernel.file(h.task.slot, gateway))
+    kernel.setProc(h.task.slot, P.Gateway, number)
+    const listener = talker.listener(HERE, 8)
+    const there = talker.socket(Domain.INET4, SocketType.DGRAM)
+    talker.bind(there, HERE)
+    const quick = (): number => talker.socket(Domain.INET6, SocketType.STREAM | TypeFlag.NONBLOCK)
+    for (const host of [
+      [0, 0, 0, 0],
+      [127, 0, 0, 1],
+      [127, 9, 9, 9],
+    ]) {
+      const to = (port: number): Uint8Array => inet6(port, [0xff, 0xff, ...host])
+      f.equal(`connect to ${host.join(".")}`, talker.connect(quick(), to(PORT)), 0)
+      f.equal(`accept from ${host.join(".")}`, talker.accept(listener), 0)
+      const lost = quick()
+      f.equal(
+        `connect to nobody at ${host}`,
+        talker.connect(lost, to(OTHER_PORT)),
+        NetErrno.INPROGRESS,
+      )
+      f.equal("what became of that", talker.option(lost, SocketOption.ERROR), NetErrno.CONNREFUSED)
+      const sender = talker.socket(Domain.INET6, SocketType.DGRAM)
+      f.equal(`send to ${host.join(".")}`, talker.sendTo(sender, to(PORT), ONE), 0)
+      talker.receives(there, ONE, 100)
+    }
+    f.equal("what came to the gateway", gate.accept(gateway), Errno.AGAIN)
+    f.isWhole(h)
+    isInRust(f, h, "connect", "accept4", "sendto")
+  },
   "a datagram socket lets go of its peer when it connects to nobody"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
@@ -538,6 +571,8 @@ const FAULTS: Readonly<Record<string, number>> = {
   "a client that an epoll watches finds the listener for its kind of address too": 3,
   "a datagram finds the socket for its kind of address, also when TypeScript sends it": 4,
   "whoever talks by IPv4 has such an address for a socket of IPv6": 5,
+  // 0 as soon as #2243 is here, which repairs this in TypeScript too: it takes `::ffff:0.0.0.0` for another computer.
+  "an address of this computer is one in the form of IPv6 too, and never goes to the gateway": 8,
   "a datagram socket lets go of its peer when it connects to nobody": 6,
   "a datagram by IPv6 may be 20 bytes longer": 4,
 } satisfies Readonly<Record<keyof typeof cases, number>>
