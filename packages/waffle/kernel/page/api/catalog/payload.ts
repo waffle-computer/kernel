@@ -3,6 +3,7 @@
  * a source that stands for nothing. Whoever wants the program asks for that one, and the load gives the files the right one.
  */
 import { ProgramConflictError, type ProgramLoadState } from "../../types/programs.ts"
+import { ExecutableFormatError } from "../../../../proc/start-errno.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { Errno, NONE, SOURCE_WORDS } from "../../../core.ts"
 import { CannotBring } from "../../../late/pending.ts"
@@ -144,7 +145,7 @@ export class Payload {
         ? await this.first()
         : await this.again(source)
     } catch (error) {
-      if (error instanceof NotRunnable) throw new CannotBring(Errno.NOEXEC)
+      if (error instanceof ExecutableFormatError) throw new CannotBring(Errno.NOEXEC)
       throw error instanceof KernelError ? new CannotBring(error.errno) : error
     }
   }

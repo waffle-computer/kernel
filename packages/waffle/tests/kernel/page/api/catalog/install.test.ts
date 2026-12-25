@@ -1,5 +1,6 @@
 /** Packages that a page installs, on real tables and with a Worker that this thread plays. */
 import { afterEach, expect, spyOn, test } from "bun:test"
+import { linkedSource } from "../../../../../kernel/linking/linked-source.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
   ProgramConflictError,
@@ -8,6 +9,7 @@ import {
   type ProgramPackage,
   ProgramRollbackError,
 } from "../../../../../kernel/page/types/programs.ts"
+import { core, coreMember, library, member } from "../../../linking/members.ts"
 import {
   endWorlds,
   bytesOf,
@@ -83,6 +85,25 @@ test("a program that arrives cut off is refused, and loaded again by the next st
   expect(await world.exit("/bin/tool")).toMatchObject({ kind: "exited", code: 0 })
   expect(await world.runtime.filesystem.readFile("/bin/tool")).toEqual(whole)
   expect(loads).toBe(4)
+})
+test("a program whose parts can't be joined is refused by name, and one whose parts don't come has an I/O error", async () => {
+  const world = new World({ "/bin/joined": tell })
+  const errors: unknown[] = []
+  let part = async (): Promise<Uint8Array> => {
+    throw new TypeError("offline")
+  }
+  const libraries = [{ ...member("engine", library()), source: () => part() }]
+  const source = linkedSource({ core: coreMember(core()), libraries, reserve: "reserve" })
+  await installPrograms(world.runtime, [one("joined", { source })], {
+    onLoad: (_, state) => void (state.kind === "error" && errors.push(state.error)),
+  })
+  expect(await world.exit("/bin/joined")).toMatchObject({ kind: "start-failed", error: "EIO" })
+  part = async () => bytesOf("<!doctype html>")
+  expect(await world.exit("/bin/joined")).toMatchObject({ kind: "start-failed", error: "ENOEXEC" })
+  const refused = { code: "ENOEXEC", message: expect.stringMatching(/^link engine: /) as string }
+  expect(errors).toMatchObject([{ message: "offline" }, refused])
+  part = async () => library()
+  expect(await world.exit("/bin/joined")).toMatchObject({ kind: "exited", code: 0 })
 })
 test("another name never gets what somebody writes to the first one meanwhile", async () => {
   const world = new World(toolBehaviours(tell))
