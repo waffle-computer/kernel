@@ -11,8 +11,8 @@ until they close or the helper is disposed. Networking does not activate process
   page reaches guest HTTP through a [preview router](preview.md).
 - For a local service, use `network.listenLocal` with a directory lease.
   [Unix sockets](unix-sockets.md) can carry file descriptors and peer credentials.
-- `await network.lookup(hostname, options)` checks IP literals, the runtime
-  root's `/etc/hosts` and the DNS forwarder under the supplied egress policy.
+- `await network.lookup(hostname, options)` checks IP literals and the runtime
+  root's `/etc/hosts`, and then asks the `resolve` of the supplied egress policy.
   See [name lookup](network-lookup.md).
 - For external destinations, supply [outbound connectors](#outbound-connectors).
   The runtime does not bind an operating-system port.
