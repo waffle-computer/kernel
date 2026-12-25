@@ -260,10 +260,11 @@ export class Kernel {
   giveTerminal: ((slot: number, terminal: number) => number) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
-  /** Runs when another Worker has no memory for a program. */
-  onStarving: (() => void) | undefined
-  /** What `G.Starving` was when this Worker last gave up its own. */
-  private helped = 0
+  /** Runs when another Worker has no memory for a program. `isExhausted` when it was the engine that had none. */
+  onStarving: ((isExhausted: boolean) => void) | undefined
+  /** What `G.Starving` and `G.Exhausted` were when this Worker last gave up its own. */
+  private starved = 0
+  private exhausted = 0
   protected breath: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
   readonly mutex: SharedLock
@@ -553,9 +554,11 @@ export class Kernel {
     return false
   }
 
-  /** Asks all other Workers to give up dead memories. This one has done so. */
-  starve(): void {
-    this.helped = (Atomics.add(this.words, G.Starving, 1) + 1) | 0
+  /** Asks all other Workers to give up what they only keep. This one has done so. */
+  starve(isExhausted: boolean): void {
+    const { words } = this
+    if (isExhausted) this.exhausted = (Atomics.add(words, G.Exhausted, 1) + 1) | 0
+    else this.starved = (Atomics.add(words, G.Starving, 1) + 1) | 0
     this.wakeEveryone()
   }
   /** Stops this Worker for a moment. */
@@ -2377,12 +2380,13 @@ export class Kernel {
     return WORKER_BASE + this.worker * W.WORDS + W.Wake
   }
 
-  /** Gives up dead memories, once each time that another Worker could not get one. */
+  /** Gives up what this Worker only keeps, once each time that another one had no memory. */
   helpStarving(): void {
-    const asked = Atomics.load(this.words, G.Starving)
-    if (asked === this.helped) return
-    this.helped = asked
-    this.onStarving?.()
+    const { words, starved, exhausted } = this
+    this.starved = Atomics.load(words, G.Starving)
+    this.exhausted = Atomics.load(words, G.Exhausted)
+    const isExhausted = this.exhausted !== exhausted
+    if (isExhausted || this.starved !== starved) this.onStarving?.(isExhausted)
   }
   /** Stops this Worker while its wake word is `seen`. It can end early, so look again. */
   sleep(seen: number, limitMs = Infinity): void {

@@ -208,7 +208,7 @@ export class MemoryBudget {
     this.giveUp()
     if (isRoom()) return 0
     if (rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)) return -ENOMEM
-    kernel.starve()
+    kernel.starve(false)
     const left = (rounds?.left ?? ROOM_TRIES) - 1
     const until = performance.now() + ROOM_WAIT_MS
     const next = { held: kernel.memoryHeld(), until, left }

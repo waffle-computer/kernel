@@ -4,6 +4,7 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { MemoryBudget, NoRoom, ROOM_TRIES } from "../../../kernel/worker/memory-budget.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
+import { Slots } from "../../../kernel/worker/slots.ts"
 import { ForRoom, Kernel, kernelLayout, newMemory, Task } from "../core.ts"
 
 /** There is room for two that are large, but not beside what somebody keeps or for a third one. */
@@ -37,7 +38,7 @@ function scene(shared = 0) {
   const budget = new MemoryBudget(
     mine.kernel,
     () => shared,
-    () => mine.kernel.onStarving?.(),
+    () => mine.kernel.onStarving?.(false),
     { pages: ALL, spare: 0, small: 0, shared: SHARED },
   )
   const p = new Task(0, 1)
@@ -176,4 +177,46 @@ test("one of them may go in later when a program is in the way", () => {
   expect(share()).toBe(FOR_NOW)
   mine.kernel.countMemory(-LARGE)
   expect(share()).toBe(NONE)
+})
+
+test("the engine collects once what a Worker has let go, however often somebody asks for room", () => {
+  let [gone, attempts, hasMemory] = [1, 0, true]
+  const others = (): number => gone
+  const slots = new Slots(undefined, undefined, undefined, others, () => {
+    attempts++
+    return hasMemory
+  })
+  /** How often it was to collect while somebody asked again and again. */
+  const asked = (isExhausted: boolean): number => {
+    const before = attempts
+    for (let i = 0; i < ROOM_TRIES; i++) {
+      slots.makeRoom(isExhausted)
+      gone = 0
+    }
+    return attempts - before
+  }
+  expect(asked(false)).toBe(1)
+  // As long as it has a memory to give, it may have collected nothing. That matters to an engine that has none elsewhere.
+  expect(asked(true)).toBe(ROOM_TRIES)
+  hasMemory = false
+  expect([asked(true), asked(true)]).toEqual([1, 0])
+  gone = 1
+  expect(asked(false)).toBe(1)
+})
+test("the other Workers hear whether the programs have what they may, or an engine had no memory", () => {
+  const { mine, other } = scene()
+  const heard: boolean[] = []
+  other.kernel.onStarving = (isExhausted) => heard.push(isExhausted)
+  const hears = (...asked: readonly boolean[]): boolean[] => {
+    heard.length = 0
+    for (const isExhausted of asked) mine.kernel.starve(isExhausted)
+    for (let i = 0; i < 2; i++) other.kernel.helpStarving()
+    return heard.slice()
+  }
+  expect([hears(false), hears(true), hears()]).toEqual([[false], [true], []])
+  expect(hears(true, false, false)).toEqual([true])
+  // One that asks for itself still hears the others.
+  mine.kernel.starve(true)
+  other.kernel.starve(false)
+  expect(hears()).toEqual([true])
 })

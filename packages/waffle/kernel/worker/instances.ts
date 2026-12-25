@@ -44,7 +44,7 @@ export class Instances {
     this.budget = new MemoryBudget(
       kernel,
       () => this.shared.held,
-      () => this.giveUpKept(),
+      () => this.giveUpKept(false),
       memory,
       checked,
     )
@@ -57,7 +57,7 @@ export class Instances {
     this.shared = new SharedImages(kernel, mostPages, this.budget, (known) =>
       options.shareMemory?.(known),
     )
-    kernel.onStarving = () => this.slots.makeRoom()
+    kernel.onStarving = (isExhausted) => this.slots.makeRoom(isExhausted)
   }
 
   /**
@@ -155,10 +155,10 @@ export class Instances {
     return image
   }
 
-  /** Give up what nobody uses here. */
-  private giveUpKept(): void {
+  /** Give up what nobody uses here. `isExhausted` when the engine had no memory. */
+  private giveUpKept(isExhausted: boolean): void {
     this.counters.starved++
-    this.slots.makeRoom()
+    this.slots.makeRoom(isExhausted)
   }
   /**
    * The same, and stop this Worker for a moment until the others have done so too. Answers whether there may be room now. An
@@ -167,8 +167,8 @@ export class Instances {
   private makeRoom(isOverBudget: boolean): boolean {
     const { kernel } = this
     const held = kernel.memoryHeld()
-    this.giveUpKept()
-    kernel.starve()
+    this.giveUpKept(!isOverBudget)
+    kernel.starve(!isOverBudget)
     kernel.nap(ROOM_WAIT_MS)
     return !isOverBudget || kernel.memoryHeld() < held
   }

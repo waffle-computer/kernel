@@ -102,8 +102,10 @@ export enum G {
   ProcHigh = 66,
   /** The last `F.Mark` that was given. */
   Marks = 67,
-  /** How often a Worker has had no memory for a program and asked the others for theirs. The next two words are free. */
+  /** How often a Worker found that all programs have what they may, and asked the others for what they only keep. */
   Starving = 68,
+  /** The same when its engine had no memory. The next word is free. */
+  Exhausted = 69,
   /** The longest idle time that `/proc` has told anybody, in ticks. */
   Idle = 71,
   /** Who waits for the disk Worker. */
