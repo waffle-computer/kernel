@@ -1,5 +1,7 @@
 /** The Rust module for tests: it can be made to stop at any step, and it counts. A page needs nothing of this. */
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
+import type { KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
@@ -17,9 +19,67 @@ export const CALLS = [
   "fd_write",
   "pipe2",
   "waitid",
+  "clock_nanosleep",
+  "path_create_directory_mode",
+  "path_create_directory",
+  "path_link",
+  "path_remove_directory",
+  "path_rename",
+  "path_symlink",
+  "path_unlink_file",
+  "path_filestat_get",
+  "fd_filestat_ext",
+  "fd_filestat_get",
+  "path_filestat_set_mode",
+  "fd_filestat_set_mode",
+  "path_filestat_set_times",
+  "fd_filestat_set_times",
+  "path_access",
+  "fd_readdir",
+  "path_readlink",
+  "fd_seek",
+  "fd_tell",
+  "fd_filestat_set_size",
+  "path_truncate",
+  "fd_pread",
+  "fd_pwrite",
+  "fd_sync",
+  "fd_datasync",
+  "sync",
+  "kill",
+  "kill_group",
+  "probe_process",
+  "getpid",
+  "parent_process_id",
+  "getpgid",
+  "getsid",
+  "setpgid",
+  "setsid",
+  "signal",
+  "thread_id",
+  "thread_id_of",
+  "thread_kill",
+  "thread_exit",
+  "__waffle_wait32",
+  "__waffle_wait64",
+  "wake",
+  "fd_cloexec",
+  "fd_fdstat_get",
+  "fd_fdstat_set_flags",
+  "fd_renumber",
+  "umask",
+  "sigsuspend",
+  "signal_pending",
+  "thread-spawn",
+  "sigtimedwait",
+  "claim_signal",
+  "prlimit",
+  "fd_flock",
+  "fd_lock",
+  "path_mkfifo",
+  "chdir",
+  "fchdir",
 ] as const
-/** What the hosts ask for. */
-const HOST_CALLS = ["fork", "end"] as const
 export interface Counted {
   /** Answered without JavaScript. */
   taken: number
@@ -28,8 +88,9 @@ export interface Counted {
 }
 /** What the calls of one Worker needed. */
 export class Tally {
+  /** Those of programs, and what the hosts ask for. */
   readonly calls: Record<string, Counted> = Object.fromEntries(
-    (CALLS as readonly string[]).concat(HOST_CALLS).map((name) => [name, { taken: 0, missed: 0 }]),
+    CALLS.map((name) => [name, { taken: 0, missed: 0 }]),
   )
   /** The paths of those that went on. */
   readonly paths = new Map<string, number>()
@@ -43,11 +104,15 @@ export class Tally {
     const name = CALLS[call]!
     this.calls[name]![isMissed ? "missed" : "taken"]++
     if (!isMissed || bytes === 0) return
-    const path = `${name} ${String.fromCharCode(...new Uint8Array(memory.buffer).slice(at >>> 0, (at >>> 0) + Math.min(bytes, 200)))}`
+    // A program can give any number, up to 4 GiB.
+    const start = at >>> 0
+    const text = new Uint8Array(memory.buffer).slice(start, start + Math.min(bytes >>> 0, 200))
+    const path = `${name} ${String.fromCharCode(...text)}`
     this.paths.set(path, (this.paths.get(path) ?? 0) + 1)
   }
   count(name: string, isTaken: boolean): void {
-    this.calls[name]![isTaken ? "taken" : "missed"]++
+    const counted = (this.calls[name] ??= { taken: 0, missed: 0 })
+    counted[isTaken ? "taken" : "missed"]++
   }
   /** One line per call, and the paths that went on most. */
   report(): string {
@@ -97,6 +162,10 @@ export class CheckedCore extends RustCore {
     this.mustBeFree("now")
     return super.now()
   }
+  protected override moment(): number {
+    this.mustBeFree("moment")
+    return super.moment()
+  }
   protected override woken(slot: number): void {
     this.mustBeFree("woken")
     super.woken(slot)
@@ -109,7 +178,8 @@ export class CheckedCore extends RustCore {
     this.mustBeFree("notes")
     super.notes()
   }
-  private forHost<T>(work: () => T): T {
+  /** For what the host asks for by itself. No call that a program makes in Wasm comes here. */
+  private byHost<T>(work: () => T): T {
     ownWork.depth++
     try {
       return work()
@@ -117,16 +187,24 @@ export class CheckedCore extends RustCore {
       ownWork.depth--
     }
   }
-  override fork(caller: number): number | undefined {
-    const slot = this.forHost(() => super.fork(caller))
-    this.mustBeFree("fork")
-    this.tally.count("fork", slot !== undefined)
-    return slot
+  override whole<T>(work: () => T): T {
+    return this.byHost(() => super.whole(work))
   }
-  override end(slot: number, status: number): boolean {
-    const isDone = this.forHost(() => super.end(slot, status))
-    this.mustBeFree("end")
-    this.tally.count("end", isDone)
-    return isDone
+  protected override locked<Name extends keyof KernelExports>(
+    name: Name,
+    ...given: Parameters<KernelExports[Name]>
+  ): number {
+    const answer = super.locked(name, ...given)
+    this.mustBeFree(name)
+    this.tally.count(name, answer !== Answer.NOT_HERE)
+    return answer
+  }
+  protected override withoutLock<Name extends keyof WithoutLock>(
+    name: Name,
+    ...given: Parameters<WithoutLock[Name]>
+  ): number | undefined {
+    const answer = this.byHost(() => super.withoutLock(name, ...given))
+    this.tally.count(name, true)
+    return answer
   }
 }

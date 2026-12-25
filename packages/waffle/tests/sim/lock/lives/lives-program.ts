@@ -326,7 +326,7 @@ class Page {
       note(N.TIDIED)
     }
   }
-  /** As `System.stop` does it. */
+  /** As `System.stop` does it. The change takes the lock by itself. */
   private async giveUp(afterMs: number): Promise<void> {
     const { plan, note, isGone } = this.context
     const { kernel, undertaker } = this
@@ -338,7 +338,7 @@ class Page {
       note(N.GIVEN_UP)
       return true
     }
-    const isWhole = await kernel.whenTaken(dismiss, LAST_LOCK_MS)
+    const isWhole = await kernel.whenFree(dismiss, LAST_LOCK_MS)
     for (let actor = 1; actor < diskActor(plan); actor++) if (!isGone(actor)) this.terminate(actor)
     if (isWhole) await this.closeVolume()
   }
