@@ -182,7 +182,7 @@ jobs:
             simulator:
               - "tools/waffle-sim/**"
               - "packages/waffle/browser/net/{net-constants,own-address}.ts"
-              - "packages/waffle/{core,interrupt,kernel,proc,store}/**"
+              - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
               - "packages/waffle/vfs/errno.ts"
               - "lab/files/src/shared/**"
               - "lab/{abi,combined/core,isolation}/**"
@@ -508,7 +508,7 @@ jobs:
               - "crates/Cargo.{toml,lock}"
               - ".github/actions/wafflify-wasm/**"
               # The core in TypeScript, which has to do the same, and what the tests of both need.
-              - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store}/**"
+              - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/kernel/**"
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
@@ -519,12 +519,23 @@ jobs:
               - "packages/waffle/package.json"
               # What the tests' runner and the tools for its programs are made of.
               - "packages/waffle/browser/net/**"
-              - "packages/waffle/preview/preview-protocol.ts"
+              - "packages/waffle/preview/**"
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
-              - "packages/waffle/tests/{page,programs}/**/*.ts"
-              - "packages/waffle/tests/{collect-garbage,precise-retainers}.ts"
+              - "packages/waffle/tests/{helpers,page,programs,store}/**/*.ts"
+              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps}.ts"
+              # And what those of the page's API import besides.
+              - "packages/waffle/{index,support}.ts"
+              - "packages/waffle/browser/display/protocol.ts"
+              - "packages/waffle/browser/worker/source.ts"
+              # The name server that those of the page's sockets ask.
+              - "packages/waffle-relay/conformance/lab/dns.ts"
+              - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
+              # What the page's API and its tests need besides.
+              - "packages/waffle/{vfs,browser/worker}/**"
+              - "packages/waffle/support.ts"
+              - "packages/waffle/tests/{helpers,store}/**"
       - name: Select CI checks and shared artifacts
         id: select
         env:
@@ -1107,7 +1118,7 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 2 --known-seconds 5
+        run: bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 3 --known-seconds 5
       - name: Run the browser matrix in one browser
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true'
@@ -1348,6 +1359,7 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+        # Two parts keep all four processors busy here. A third only makes each of them slower.
         run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --known-seconds 5
       - uses: ./.github/actions/ubuntu-main-archive
         if: needs.artifacts.outputs.browser == 'true'
@@ -1603,10 +1615,17 @@ jobs:
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
   kernel-core:
-    name: Kernel core in Rust
+    name: Kernel core in Rust (${{ matrix.name }})
     needs: artifacts
+    # Each half takes about as long as the other. The first one has all that `listed.ts` asks about, so nothing goes from one to the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { half: calls, name: calls }
+          - { half: programs, name: programs }
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
     env:
       LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules
@@ -1634,12 +1653,14 @@ jobs:
       - uses: ./.github/actions/wafflify-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Format and lint the core
+        if: matrix.half == 'programs'
         working-directory: crates/kernel
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --workspace -- -D warnings
       # From the root, because the settings beside the core's crates are for WebAssembly.
       - name: Format and lint the tool that puts pauses into the tests' modules
+        if: matrix.half == 'programs'
         run: |
           cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check
           cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
@@ -1649,22 +1670,26 @@ jobs:
       # browser has `contract` and `compare` too, for whoever changes the core. Each part leaves in a folder which lines of the
       # core it came to. The last script names every line that changes the tables and that none of them came to.
       - name: Try the core alone and beside the one in TypeScript, stop it at each store, and name the stores without a test
+        if: matrix.half == 'calls'
         env:
           LAB_REACHED: ${{ runner.temp }}/reached
         run: |
           mkdir "$LAB_REACHED"
-          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)")
+          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 30)
           bun packages/waffle/tests/kernel/core/listed.ts
       - name: Get the programs that the kernel's tests start
+        if: matrix.half == 'programs'
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
-      # The package's tests in the Core job are the same with the core in TypeScript.
+      # The package's tests in the Core job are the same with the core in TypeScript. No page of an app gets the checked build, so
+      # those of the page's API run on the other one alone.
       - name: Run the tests with real programs on both builds of the core
+        if: matrix.half == 'programs'
         working-directory: packages/waffle
         env:
           LAB_SCRATCH: ${{ runner.temp }}
         run: |
-          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps --parallel=4
-          LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps --parallel=4
+          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview --parallel=4
+          LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/abi/emptied-file.test.ts --parallel=4
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 

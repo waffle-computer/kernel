@@ -4,10 +4,15 @@
 //! Inside a module a call gives a `Result`. [`Answer`] and [`Reply`] are what becomes of it between two modules.
 #![no_std]
 
+pub mod child;
+pub mod fdstat;
 #[allow(dead_code)]
 pub mod layout;
+pub mod locks;
+pub mod questions;
 pub mod stored;
-use layout::{Errno, answer};
+pub mod times;
+use layout::{Errno, answer, open, open_has};
 
 /// One of several states or kinds, which has a number between the modules and in the tables.
 pub trait Numbered: Copy + 'static {
@@ -88,16 +93,29 @@ macro_rules! numbered {
 }
 use numbered;
 
-/// Why a call ends without its result. With an [`Errno`] this is one register: the last two are numbers that no errno has.
+/// `O_CREAT` with `O_DIRECTORY`. No open makes a directory, so it says `EINVAL` before it looks at the path, as on Linux. With
+/// `O_PATH` nothing is made at all.
+#[inline(always)]
+pub const fn makes_directory(flags: i32) -> bool {
+    const BOTH: i32 = open::CREAT | open::DIRECTORY;
+    flags & (BOTH | open::PATH) == BOTH
+}
+/// Why a call ends without its result. With an [`Errno`] this is one register: the others are numbers that no errno has.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RefusalOf<E> {
     /// The program is told so.
     Errno(E),
+    /// The page may bring a name that is missing. The call has changed nothing. Whoever made it asks the page, waits, and makes it
+    /// again.
+    FromPage,
     /// This call is not made in Rust, or not for this case. It exists as long as the TypeScript core stands beside this one.
     NotHere,
     /// Somebody else has the lock for longer than it takes to look a few times, or this Worker has a change open that a trap cut
     /// short, or it was told to stop. JavaScript waits, repairs or leaves, and then the call is made again.
     Busy,
+    /// The disk Worker has to bring something first: names, pages or room. The Worker's area says what, and the call is made again
+    /// when that is there.
+    Needs,
 }
 pub type Refusal = RefusalOf<Errno>;
 impl From<Errno> for Refusal {
@@ -111,15 +129,31 @@ impl Refusal {
     const fn number(self) -> i32 {
         match self {
             Refusal::Errno(errno) => -(errno as i32),
+            Refusal::FromPage => answer::FROM_PAGE,
             Refusal::NotHere => answer::NOT_HERE,
             Refusal::Busy => answer::BUSY,
+            Refusal::Needs => answer::NEEDS,
         }
     }
 }
 /// What a wake word said when somebody began to wait. They may go on once it says something else.
+///
+/// Nobody makes one but `waits` in `core`: a word that is read at any other moment misses whoever wakes the caller before that.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct Seen(pub u32);
+pub struct Seen(u32);
+impl Seen {
+    /// Only for the wake word of the caller, at the moment when it begins to wait. `clippy.toml` has this on its list.
+    #[inline(always)]
+    pub const fn at_the_start_of_a_wait(word: u32) -> Seen {
+        Seen(word)
+    }
+    /// What the word said when it has changed since. To wait with this is over at once.
+    #[inline(always)]
+    pub const fn over(self) -> Seen {
+        Seen(self.0.wrapping_sub(1))
+    }
+}
 
 /// Why a step of a call that can wait has no result, or none yet.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,6 +164,13 @@ pub enum StopOf<E> {
     NotYet(Seen),
     /// The same, and the disk Worker is what it waits for.
     FromDisk(Seen),
+    /// As `NotYet`, but nobody changes the wake word when the moment comes that the caller's Worker has in its area. The step is made
+    /// again then too, and that is all: the time of the call itself isn't over.
+    LookAt(Seen),
+    /// As `NotYet`, for a call with a [`Limit`](times::Limit), whose time is in the area. A handler with `SA_RESTART` lets it go on.
+    Limited(Seen),
+    /// The same, but every handler ends it.
+    LimitedOnce(Seen),
 }
 pub type Stop = StopOf<Errno>;
 impl From<Refusal> for Stop {
@@ -167,6 +208,8 @@ impl Answer {
         match self.0 {
             0.. => Ok(self.0 as u32),
             answer::BUSY => Err(RefusalOf::Busy),
+            answer::FROM_PAGE => Err(RefusalOf::FromPage),
+            answer::NEEDS => Err(RefusalOf::Needs),
             answer::NOT_HERE => Err(RefusalOf::NotHere),
             _ => Err(RefusalOf::Errno(Failure(self.0.wrapping_neg()))),
         }
@@ -178,20 +221,34 @@ impl From<Refusal> for Answer {
         Answer(refusal.number())
     }
 }
-impl From<Stop> for Answer {
-    #[inline(always)]
-    fn from(stop: Stop) -> Answer {
-        match stop {
-            Stop::Refused(refusal) => refusal.into(),
-            Stop::NotYet(_) => Answer(answer::NOT_YET),
-            Stop::FromDisk(_) => Answer(answer::FROM_DISK),
-        }
-    }
-}
 impl<T: Small> From<Result<T, Refusal>> for Answer {
     #[inline(always)]
     fn from(result: Result<T, Refusal>) -> Answer {
         result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
+    }
+}
+/// `mknod` finds this in the mode when it is to make a FIFO and not a directory. No permission has this bit.
+pub const MAKE_FIFO: u32 = 1 << 16;
+
+/// As an [`Answer`], for a result that doesn't fit into one: a place in a file, or two numbers. It is below 2⁶³.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+#[must_use]
+pub struct LongAnswer(i64);
+impl LongAnswer {
+    /// As whoever made the call takes it.
+    #[inline(always)]
+    pub const fn result(self) -> Result<u64, RefusalOf<Failure>> {
+        match Answer(self.0 as i32).result() {
+            Err(refusal) if self.0 < 0 => Err(refusal),
+            _ => Ok(self.0 as u64),
+        }
+    }
+}
+impl From<Result<u64, Refusal>> for LongAnswer {
+    #[inline(always)]
+    fn from(result: Result<u64, Refusal>) -> LongAnswer {
+        LongAnswer(result.map_or_else(|refusal| refusal.number() as i64, |value| value as i64))
     }
 }
 /// A result that fits beside the errors: a number below 2³¹, or none.
@@ -204,6 +261,31 @@ impl Small for () {
         answer::DONE as u32
     }
 }
+impl Small for layout::Disposition {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
+impl Small for layout::WaitResult {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
+/// 0 for nothing, and one more than the value otherwise.
+impl<T: Small> Small for Option<T> {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.map_or(0, |value| value.small().wrapping_add(1))
+    }
+}
+impl Small for bool {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
 
 /// An errno on its way to the program. Nobody there has to know which it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -213,6 +295,11 @@ impl Failure {
     #[inline(always)]
     pub const fn number(self) -> i32 {
         self.0
+    }
+    /// One that a function has passed on as a number.
+    #[inline(always)]
+    pub const fn of(errno: i32) -> Failure {
+        Failure(errno)
     }
     /// What JavaScript answers for a wait: 0 to go on, or the errno with which the call ends.
     #[inline(always)]
@@ -246,39 +333,104 @@ impl Reply {
     pub const fn with(answer: Answer, value: u32) -> Reply {
         Reply((answer.0 as u32 as u64) << 32 | value as u64)
     }
+    /// The answer and the number that comes with it, for a call that says more than that.
+    #[inline(always)]
+    pub const fn words(self) -> (Answer, u32) {
+        (Answer((self.0 >> 32) as i32), self.0 as u32)
+    }
     /// As whoever made the call takes it.
     #[inline(always)]
     pub const fn result(self) -> Result<u32, StopOf<Failure>> {
         let value = self.0 as u32;
         let answer = Answer((self.0 >> 32) as i32);
-        match answer.0 {
-            answer::NOT_YET => return Err(StopOf::NotYet(Seen(value))),
-            answer::FROM_DISK => return Err(StopOf::FromDisk(Seen(value))),
-            _ => {}
-        }
-        match answer.result() {
-            Ok(_) => Ok(value),
-            Err(refusal) => Err(StopOf::Refused(refusal)),
-        }
+        let refusal = match answer.result() {
+            Ok(_) => return Ok(value),
+            Err(refusal) => refusal,
+        };
+        Err(match answer.0 {
+            answer::NOT_YET => StopOf::NotYet(Seen(value)),
+            answer::FROM_DISK => StopOf::FromDisk(Seen(value)),
+            answer::LOOK_AT => StopOf::LookAt(Seen(value)),
+            answer::LIMITED => StopOf::Limited(Seen(value)),
+            answer::LIMITED_ONCE => StopOf::LimitedOnce(Seen(value)),
+            _ => StopOf::Refused(refusal),
+        })
     }
 }
-impl From<Result<u32, Stop>> for Reply {
+impl<E: Into<Stop>> From<Result<u32, E>> for Reply {
     #[inline(always)]
-    fn from(result: Result<u32, Stop>) -> Reply {
-        match result {
-            Ok(count) => Reply::with(Answer::DONE, count),
-            Err(Stop::NotYet(seen)) => Reply::with(Answer(answer::NOT_YET), seen.0),
-            Err(Stop::FromDisk(seen)) => Reply::with(Answer(answer::FROM_DISK), seen.0),
-            Err(Stop::Refused(refusal)) => Reply::with(refusal.into(), 0),
-        }
-    }
-}
-impl From<Result<u32, Refusal>> for Reply {
-    #[inline(always)]
-    fn from(result: Result<u32, Refusal>) -> Reply {
-        result.map_err(Stop::Refused).into()
+    fn from(result: Result<u32, E>) -> Reply {
+        let (answer, word) = match result.map_err(E::into) {
+            Ok(value) => (answer::DONE, value),
+            Err(Stop::Refused(refusal)) => (refusal.number(), 0),
+            Err(Stop::NotYet(Seen(word))) => (answer::NOT_YET, word),
+            Err(Stop::FromDisk(Seen(word))) => (answer::FROM_DISK, word),
+            Err(Stop::LookAt(Seen(word))) => (answer::LOOK_AT, word),
+            Err(Stop::Limited(Seen(word))) => (answer::LIMITED, word),
+            Err(Stop::LimitedOnce(Seen(word))) => (answer::LIMITED_ONCE, word),
+        };
+        Reply::with(Answer(answer), word)
     }
 }
 
+/// Beside the count of a write: the program hears of these bytes only once the disk has them, as `O_SYNC` and `O_DSYNC` want it.
+pub const TO_SAVE: u32 = 1 << 31;
+
+/// What the kernel's `open` has made.
+#[derive(Clone, Copy)]
+pub enum Opened {
+    /// The new descriptor. With `open_how::FOR_CALL` there is none, and this is 0.
+    At(u32),
+    /// The same, but `O_TRUNC` has taken only a part of a long file away. The kernel's `truncate` goes on with it.
+    TooLong(u32),
+    /// It is on a FIFO, and the thread keeps it. The kernel's `finish_open` gives it a descriptor, which closes with `exec` or not.
+    Half { closes_with_exec: bool },
+}
+const _: () = assert!(open_has::HALF >= layout::kernel::MAX_FDS as u32);
+impl Opened {
+    #[inline(always)]
+    pub fn from_small(small: u32) -> Opened {
+        if small >= open_has::TOO_LONG {
+            return Opened::TooLong(small - open_has::TOO_LONG);
+        }
+        if small >= open_has::HALF {
+            let closes_with_exec = small != open_has::HALF;
+            return Opened::Half { closes_with_exec };
+        }
+        Opened::At(small)
+    }
+}
+impl Small for Opened {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        match self {
+            Opened::At(fd) => fd,
+            Opened::TooLong(fd) => open_has::TOO_LONG + fd,
+            Opened::Half { closes_with_exec } => open_has::HALF + closes_with_exec as u32,
+        }
+    }
+}
+/// The bit of a call's number that says to follow a link at the end of the path. It is above whatever else the number says.
+pub mod follow {
+    use crate::layout::{may, store};
+    /// Of `chmod`, above the permissions.
+    pub const WITH_MODE: i32 = store::PERMISSIONS + 1;
+    /// Of `access`, above what somebody wants to do with the file.
+    pub const WITH_RIGHTS: i32 = (may::READ | may::WRITE | may::SEARCH) + 1;
+}
+/// Where a relative path starts, when that is no descriptor.
+pub mod start {
+    /// Where the process works.
+    pub const AT_CWD: i32 = -2;
+    /// What the thread has kept since its call has waited for the disk or the page, for the first path of the call and for the second.
+    pub const KEPT: i32 = -3;
+    pub const KEPT_TOO: i32 = -4;
+}
+/// What the kernel answers to one step of a call when there is more to do.
+pub const MORE: u32 = true as u32;
+
 /// Bytes cross between two modules in registers, so many at a time.
 pub const REGISTERS: u32 = 64;
+/// Beside the length of a path that has all of its bytes on the stage. Then those in registers mean nothing. The part beside the
+/// program can't load 64 bytes at once when the program's memory ends before that.
+pub const ON_STAGE: u32 = 1 << 31;

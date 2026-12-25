@@ -1,11 +1,8 @@
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createRelayBrowserFixture } from "./network-relay-fixture.js"
-import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const stand = fileURLToPath(new URL("./fixtures/relay-late-close-server.ts", import.meta.url))
 

@@ -112,6 +112,10 @@ export interface SharedFilesystemOptions {
 }
 
 export interface PathStat {
+  /**
+   * The bytes are still to come. `size` is right for a file of `createPending`. For an installed program without a receipt
+   * nobody knows it before the program is loaded, which a read does.
+   */
   readonly pending?: true
   readonly kind: "file" | "dir" | "socket" | "fifo" | "symlink"
   /**

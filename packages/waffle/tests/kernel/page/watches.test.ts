@@ -9,26 +9,26 @@ import { pageStore } from "./page-store.ts"
 const SOME_LOOKS_MS = 30
 
 function watched() {
-  const { page, files, worker, theirs } = pageStore()
-  watchesFor(worker, theirs)
-  const tables = watchesFor(page, files)
-  const watches = new PageWatches(page, files, tables)
+  const store = pageStore()
+  watchesFor(store.worker, store.theirs)
   const heard: string[] = []
   const onBatch = ({ kind, events }: WatchBatch): void => {
     if (kind !== WatchBatchKind.events) heard.push(kind)
     heard.push(...events.map(({ name }) => String(name)))
   }
   const create = (name: string): void => {
-    const handle = theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)
+    const handle = store.theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)
     expect(handle).toBeGreaterThanOrEqual(0)
     // An open file stays, also without its name.
-    expect(theirs.close(handle)).toBe(0)
+    expect(store.theirs.close(handle)).toBe(0)
   }
-  return { page, files, theirs, tables, watches, heard, onBatch, create }
+  return { ...store, heard, onBatch, create }
 }
 
 test("events that were taken reach their watcher, also when something throws after that change of the tables", async () => {
-  const { page, tables, watches, heard, onBatch, create } = watched()
+  const { page, files, tables, heard, onBatch, create } = watched()
+  // Only the way through TypeScript can throw there.
+  const watches = new PageWatches(page, files, tables)
   const thrown = Promise.withResolvers<unknown>()
   const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
   const leave = await watches.watch("/", { onBatch })
@@ -69,7 +69,7 @@ test("a new watch goes on when the last one of the same file ends while it is be
   watches.stop()
 })
 test("nobody goes on looking for a file that was gone again before its watch was ready", async () => {
-  const { files, theirs, tables, watches, heard, onBatch, create } = watched()
+  const { files, theirs, tables, inRust, watches, heard, onBatch, create } = watched()
   create("gone")
   const patient = files.patient.bind(files)
   spyOn(files, "patient").mockImplementationOnce(async (work) => {
@@ -80,7 +80,7 @@ test("nobody goes on looking for a file that was gone again before its watch was
   })
   await watches.watch("/gone", { onBatch })
   expect(heard).toContain(WatchBatchKind.closed)
-  const looks = spyOn(tables, "takeFor")
+  const looks = inRust ? spyOn(inRust, "take") : spyOn(tables, "takeFor")
   // The first look would come at once, and the next one after 4 ms.
   await Bun.sleep(SOME_LOOKS_MS)
   expect(looks).not.toHaveBeenCalled()

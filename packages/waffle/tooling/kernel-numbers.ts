@@ -9,9 +9,38 @@
  *
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
-import { AREA, KEPT } from "../kernel/core/area.ts"
-import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
-import { LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
+import { DNS_PORT } from "../browser/net/net-constants.ts"
+import { RebootCommand } from "../core/control/boot-types.ts"
+import { AREA, ASKED, KEPT, PROGRAM, WANTED_NAME } from "../kernel/core/area.ts"
+import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
+import * as groups from "../kernel/core/memory-groups.ts"
+import { WINDOW_BYTES } from "../kernel/lane/layout.ts"
+import {
+  ActsAs,
+  Answer,
+  Caller,
+  Claimed,
+  JobFor,
+  NEEDS_MORE,
+  OpenHas,
+  OpenHow,
+  PageErrno,
+  PathHow,
+  PipeEnds,
+  Shown,
+  SocketFacts,
+  SpawnHow,
+  Step,
+  TakenOver,
+  WaitHow,
+} from "../kernel/core/shared-numbers.ts"
+import {
+  EVERYBODY,
+  FROM_THREAD,
+  LIBC_CANCEL,
+  SPACE_CHILD_STOP,
+  SPACE_CHILD_WAIT,
+} from "../kernel/core-ts/combined/calls.ts"
 import {
   DupFlag,
   FOLLOW,
@@ -46,19 +75,65 @@ import {
   ROOT_INO,
 } from "../kernel/core-ts/files/src/store.ts"
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
-import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
+import { Entry as ProcEntry, ENTRIES } from "../kernel/core-ts/late/proc.ts"
+import { Kind } from "../kernel/core-ts/terminals/kernel/kinds.ts"
+import {
+  EVENT_BYTES,
+  Flag,
+  TIMER_BYTES,
+  TimerClockName,
+  TimerFlag,
+} from "../kernel/core-ts/terminals/event-calls.ts"
+import { Ctl, EpollBit } from "../kernel/core-ts/terminals/kernel/epoll.ts"
+import { SIGNAL_RECORD, SignalRecord } from "../kernel/core-ts/terminals/kernel/events.ts"
+import { Flow, L as Line, RINGS } from "../kernel/core-ts/terminals/kernel/line.ts"
 import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
 import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
 import {
+  Domain,
   NetErrno,
+  Option as SocketMark,
   Shut,
   SocketState,
   SocketType,
 } from "../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termios.ts"
-import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
-import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
+import {
+  Cc,
+  CC_BYTE,
+  defaultTermios,
+  DISABLED,
+  FlowCall,
+  Flush,
+  Iflag,
+  Ioctl,
+  Lflag,
+  Oflag,
+  PtyFlag,
+  TermiosWord,
+} from "../kernel/core-ts/terminals/kernel/termios.ts"
+import {
+  Master,
+  PTY_MAJOR,
+  TtyCall,
+  Y as TerminalMore,
+} from "../kernel/core-ts/terminals/kernel/tty.ts"
+import { PTMX } from "../kernel/core-ts/terminals/terminal-calls.ts"
+import {
+  ALL_CHANGES,
+  Bit as WatchBit,
+  BlockHead,
+  Event as Notice,
+  EVENTS_TAG,
+  InotifyState,
+  LONGEST_PATH,
+  MOST_BLOCKS,
+  NAME_UNIT,
+  ROWS_TAG,
+} from "../kernel/core-ts/terminals/kernel/watches.ts"
+import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/poll-wire.ts"
+import * as socketWire from "../kernel/abi/socket-wire.ts"
 import * as wire from "../kernel/abi/wire.ts"
+import { CONSOLE, CONSOLE_TERMINAL } from "../kernel/devices/number.ts"
 
 /** The type that the constants have in Rust. */
 export enum RustType {
@@ -118,7 +193,7 @@ const states = (name: string, all: object): Numbers => ({
  * names for one number, such as those for "not supported", the first counts.
  */
 function errnos(): Readonly<Record<string, unknown>> {
-  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno].flatMap((part) =>
+  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno, PageErrno].flatMap((part) =>
     Object.entries(part).filter(([, value]) => typeof value === "number"),
   )
   const named = Object.entries(wire).filter(([name]) => /^E[A-Z\d]+$/.test(name))
@@ -133,13 +208,36 @@ const withoutErrnos = (
   const names = errnos()
   return Object.fromEntries(Object.entries(all).filter(([name]) => !(name in names)))
 }
+/**
+ * Every kind that an open file can have. The kernel and the modules beside it have a list each, and both have a terminal. The one
+ * with a line discipline is `Tty`.
+ */
+function kindsOfFiles(): Readonly<Record<string, unknown>> {
+  const { TERMINAL: Tty, ...others } = Kind
+  const beside = Object.entries(others)
+    .filter(([, value]) => typeof value === "number")
+    .map(([name, value]) => [name.charAt(0) + name.slice(1).toLowerCase(), value])
+  return { ...kernel.FileKind, Tty, ...Object.fromEntries(beside) }
+}
+/** What a `poll` can be about, without the sizes of its records. */
+function subscriptions(): Readonly<Record<string, unknown>> {
+  const { CLOCK, FD_READ, FD_WRITE, FD_STATE, FD_RDHUP } = Sub
+  return { CLOCK, FD_READ, FD_WRITE, FD_STATE, FD_RDHUP }
+}
+/** What a file of `/proc` is about. `Self` is a word of Rust. */
+function entriesOfProc(): Readonly<Record<string, unknown>> {
+  const { SELF, ...others } = ProcEntry
+  return { ...others, OWN: SELF }
+}
 /** The whole numbers of a file. Its enums have modules of their own, and shares of a size stay with whoever chooses the sizes. */
 const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
   Object.fromEntries(Object.entries(file).filter(([, value]) => Number.isInteger(value)))
 
+const newTermios = Array.from(defaultTermios(), (word, index) => [`WORD_${index}`, word] as const)
+
 const processes: readonly Numbers[] = [
-  fields("global", kernel.G),
-  fields("proc", kernel.P),
+  fields("global", { ...kernel.G, ...groups.GroupsHead }),
+  fields("proc", { ...kernel.P, ...groups.MemberField }),
   fields("file", kernel.F, [
     ["Aux", "Uid"],
     ["Own", "Gid"],
@@ -148,6 +246,8 @@ const processes: readonly Numbers[] = [
   fields("worker", kernel.W),
   fields("memory", kernel.M),
   fields("command", Command),
+  states("ProcEntry", entriesOfProc()),
+  values("proc_file", { ENTRIES }),
   states("Job", kernel.Job),
   states("ProcessState", kernel.ProcState),
   states("WorkerState", kernel.WorkerState),
@@ -162,12 +262,19 @@ const processes: readonly Numbers[] = [
   states("MaskChange", MaskChange),
   states("Disposition", Disposition),
   states("Over", Over),
-  states("FileKind", kernel.FileKind),
+  states("LongTime", LongTime),
+  unsigned("long_time", LONG_TIME),
+  unsigned("reboot_command", RebootCommand),
+  states("FileKind", kindsOfFiles()),
   values("access", kernel.Access),
   values("ready", Ready),
   values("signal", kernel.Signal),
   values("kept_rows", kernel.Kept),
-  values("kernel", { ...constantsOf(kernel), INIT_PID, MODULE_TAG }),
+  values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, MODULE_TAG }),
+  states("GroupRowKind", groups.GroupRowKind),
+  fields("group_row", groups.GroupRow, groups.SHARED_GROUP_WORDS),
+  states("Pinned", groups.Pinned),
+  values("group", constantsOf(groups)),
 ]
 const files: readonly Numbers[] = [
   fields("head", store.Head),
@@ -183,6 +290,7 @@ const files: readonly Numbers[] = [
   fields("handle", store.HandleField),
   fields("page", store.PageField),
   fields("load", store.LoadField),
+  fields("ask", store.AskField),
   fields("mount", store.MountField),
   states("LoadState", store.LoadState),
   states("MountState", store.MountState),
@@ -190,6 +298,8 @@ const files: readonly Numbers[] = [
   values("map_page", store.MapPage),
   values("dentry_flag", store.DentryFlag),
   states("DiskState", store.DiskState),
+  states("Durable", store.Durable),
+  states("SiteState", store.SiteState),
   states("FileType", FileType),
   values("open_flag", OpenFlag),
   values("mode_flag", store.ModeFlag),
@@ -199,6 +309,8 @@ const files: readonly Numbers[] = [
   values("store", {
     ...constantsOf(store),
     PAGE_BYTES: store.PAGE,
+    /** All files in memory together may have one of so many parts of the pages. */
+    MEMORY_PARTS: 1 / store.MEMORY_SHARE,
     ROOT_INO,
     FIRST_PROCESS_LOAD,
   }),
@@ -210,6 +322,18 @@ const features: readonly Numbers[] = [
   fields("terminal_line", Line, [["STATE_WORDS", "RawHead"]]),
   fields("termios", TermiosWord),
   values("control_character", Cc),
+  values("input_flag", Iflag),
+  values("output_flag", Oflag),
+  values("local_flag", Lflag),
+  // The words of the settings that a terminal begins with.
+  values("new_termios", Object.fromEntries(newTermios)),
+  unsigned("terminal_call", TtyCall),
+  states("Flush", Flush),
+  states("FlowCall", FlowCall),
+  states("Flow", Flow),
+  unsigned("ring", RINGS),
+  values("pty_flag", PtyFlag),
+  values("pty", { PTMX, PTY_MAJOR, CC_BYTE, DISABLED }),
   unsigned("ioctl", Ioctl),
   states("Master", Master),
   fields("event", rows.Event),
@@ -218,24 +342,37 @@ const features: readonly Numbers[] = [
   fields("epoll", rows.Epoll),
   fields("watch", rows.Watch),
   fields("link", rows.Link),
+  values("epoll_bit", EpollBit),
+  states("EpollControl", Ctl),
   fields("socket", rows.Socket),
   fields("network", rows.Network),
+  fields("datagram", rows.Datagram),
   fields("lock", rows.Lock),
   fields("lock_wait", rows.LockWait),
   fields("fifo", rows.Fifo),
   fields("inotify", rows.Inotify),
   fields("file_watch", rows.FileWatch),
   fields("watching", rows.Watching),
+  fields("notice", Notice),
+  fields("notice_block", BlockHead),
+  values("watch_bit", { ...WatchBit, CHANGES: ALL_CHANGES }),
+  values("notices", { NAME_UNIT, MOST_BLOCKS, LONGEST_PATH, EVENTS_TAG, ROWS_TAG }),
   fields("app", rows.App),
+  fields("process_file", rows.ProcessFile),
   states("SocketState", SocketState),
   states("SocketType", SocketType),
+  states("Domain", Domain),
+  values("socket_mark", SocketMark),
   values("shut", Shut),
   states("LockKind", LockKind),
   states("LockMode", LockMode),
   states("InotifyState", InotifyState),
+  states("Life", rows.Life),
   values("feature", constantsOf(rows)),
   values("region", constantsOf(regions)),
   states("Device", Device),
+  values("terminal_device", { PTY_MAJOR, CONSOLE }),
+  unsigned("terminal_number", { CONSOLE: CONSOLE_TERMINAL }),
   values("file_system", FileSystem),
 ]
 /** What programs say, and what they are told. */
@@ -245,12 +382,39 @@ const program: readonly Numbers[] = [
   values("fd_flag", wire.FdFlag),
   values("dup_flag", DupFlag),
   values("stat_has", StatHas),
+  values("resource", wire.Resource),
   values("wait_option", wire.WaitOption),
   states("WaitId", wire.WaitId),
   states("ChildCode", wire.ChildCode),
   states("Whence", wire.Whence),
+  states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
-  values("signal_mode", wire.SignalMode),
+  unsigned("mode_bit", wire.ModeBit),
+  values("signal_mode", {
+    ...wire.SignalMode,
+    NO_CHILD_STOP: SPACE_CHILD_STOP,
+    NO_CHILD_WAIT: SPACE_CHILD_WAIT,
+  }),
+  states("Subscription", subscriptions()),
+  values("poll", {
+    SUBSCRIPTION_BYTES: Sub.BYTES,
+    EVENT_BYTES: Sub.EVENT_BYTES,
+    REVENTS_MARK,
+    REVENTS_SHIFT,
+    RDHUP_MARK,
+    HANGUP,
+  }),
+  values("object_flag", Flag),
+  values("timer_flag", TimerFlag),
+  states("TimerClockName", TimerClockName),
+  unsigned("signal_record", { ...SignalRecord, BYTES: SIGNAL_RECORD }),
+  unsigned("record", { EVENT_BYTES, TIMER_BYTES }),
+  values("socket_flag", socketWire.TypeFlag),
+  values("message", socketWire.Message),
+  states("Protocol", socketWire.Protocol),
+  states("OptionLevel", socketWire.OptionLevel),
+  states("SocketOption", socketWire.SocketOption),
+  values("socket_wire", { ...constantsOf(socketWire), DNS_PORT }),
   values("wire", {
     ...withoutErrnos(constantsOf(wire)),
     FOLLOW,
@@ -258,14 +422,32 @@ const program: readonly Numbers[] = [
     MASK_BYTES,
     NO_DISPATCH,
     LIBC_CANCEL,
+    FROM_THREAD,
   }),
 ]
 const core: readonly Numbers[] = [
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
+  unsigned("moved", { NEEDS_MORE }),
+  values("open_how", OpenHow),
+  unsigned("open_has", OpenHas),
+  unsigned("spawn_how", SpawnHow),
+  values("job_for", JobFor),
+  unsigned("claimed", Claimed),
+  unsigned("pipe_ends", PipeEnds),
+  values("wait_how", WaitHow),
+  values("taken_over", TakenOver),
+  fields("shown", Shown),
+  fields("socket_facts", SocketFacts),
+  states("ActsAs", ActsAs),
+  unsigned("path_how", PathHow),
   unsigned("area", AREA),
+  unsigned("lane", { WINDOW_BYTES }),
   fields("kept", KEPT),
+  fields("wanted", WANTED_NAME),
+  fields("asked", ASKED),
+  fields("program", PROGRAM),
 ]
 
 export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)

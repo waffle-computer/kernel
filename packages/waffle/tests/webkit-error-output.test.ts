@@ -58,7 +58,6 @@ test.skipIf(process.platform === "win32")(
       await rm(root, { recursive: true, force: true })
     }
   },
-  30_000,
 )
 
 async function assertScratch(scratch: string): Promise<void> {

@@ -353,7 +353,6 @@ const first: readonly Case[] = [
       "a folder without search, for reading: ok",
       "the same, for searching: EACCES",
     ),
-    fails: { new: "it asks for no permission" },
   },
   {
     name: "the name of a path-only descriptor opens its file",
@@ -372,7 +371,7 @@ const first: readonly Case[] = [
       "O_CREAT makes nothing: ENOENT, ENOENT",
       "O_DIRECTORY for a file: ENOTDIR",
     ),
-    fails: { new: "a link that was opened path-only can not be read" },
+    fails: { typescript: "a link that was opened path-only can not be read" },
   },
   {
     name: "through a path-only descriptor nobody reads, writes or changes the file",
@@ -432,7 +431,7 @@ const first: readonly Case[] = [
       "exited with 0",
       "the parent still has it: ok",
     ),
-    fails: { new: "a link that was opened path-only can not be read" },
+    fails: { typescript: "a link that was opened path-only can not be read" },
   },
 ]
 const cases: readonly Case[] = first.concat(
@@ -492,7 +491,9 @@ const cases: readonly Case[] = first.concat(
         "signalfd: anon_inode:[signalfd]",
         "epoll: anon_inode:[eventpoll]",
       ),
-      fails: { new: "they all say `pipe:[N]`, and the ends of a pipe have different inodes" },
+      fails: {
+        typescript: "they all say `pipe:[N]`, and the ends of a pipe have different inodes",
+      },
     },
     {
       name: "the link of a file has the name that the file has now",

@@ -34,7 +34,7 @@ import type { MountInfo, MountType } from "../../types/mounts.ts"
 import { fromStore } from "../files/paths.ts"
 import { ROOT } from "../files/rights.ts"
 import { failure, must, type Steps } from "../files/steps.ts"
-import { Tree } from "../files/tree.ts"
+import { Ways } from "../files/ways.ts"
 import { End, Links, Walk } from "../rooted/walk.ts"
 
 interface Mounted {
@@ -51,7 +51,7 @@ const TOP = "/"
 export class Mounts {
   private readonly all: Mounted[] = []
   private readonly files: PageFiles
-  private readonly tree: Tree
+  private readonly ways: Ways
   private readonly volumes: Volumes
   private lastId = 0
   /** The change that runs. Each looks at what the one before it has left. */
@@ -64,7 +64,7 @@ export class Mounts {
   ) {
     const { files } = steps
     this.files = files
-    this.tree = new Tree(files, steps)
+    this.ways = new Ways(files, steps)
     this.volumes = new Volumes(files)
     const type = files.isDurable ? MountKind.Saved : MountKind.Memory
     this.enter({ type, volume: FIRST_VOLUME, root: ROOT_INO, place: TOP })
@@ -144,9 +144,9 @@ export class Mounts {
   }
 
   private async add(order: MountOrder): Promise<Mounted> {
-    const { files, steps, tree } = this
+    const { files, steps, ways } = this
     const { type } = order
-    if (order.isMade) await tree.makeDirs(fromStore(order.place))
+    if (order.isMade) await ways.makeDirs(fromStore(order.place))
     const { place, volume } = await this.mountAt(order.place, this.optionsOf(order))
     const root = files.w[mountRow(volume) + MountField.ROOT]!
     const mounted = { type, volume, root, place }

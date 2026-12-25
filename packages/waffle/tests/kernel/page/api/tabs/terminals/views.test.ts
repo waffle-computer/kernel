@@ -2,7 +2,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { shareTerminal } from "../../../../../../kernel/page/api/tabs.ts"
 import { Say, viewName } from "../../../../../../kernel/page/api/tabs/messages.ts"
-import { ViewerSays } from "../../../../../../kernel/page/api/tabs/terminals/messages.ts"
+import {
+  type FromViewer,
+  ViewerSays,
+} from "../../../../../../kernel/page/api/tabs/terminals/messages.ts"
 import type { SharedTerminal } from "../../../../../../kernel/page/types/tabs.ts"
 import { Errno } from "../../../../../../vfs/errno.ts"
 import { PlayedSite, type PlayedTab, quiet, until } from "../played-site.ts"
@@ -34,6 +37,9 @@ const make = (): SharedTerminal => shareTerminal(new PlayedTerminal())
 const namesOf = (tab: PlayedTab): string[] =>
   tab.presence.view!.terminals.map(({ id, readOnly }) => (readOnly ? `${id} read-only` : id))
 const [VIEWS] = viewName(":", "").split(":")
+/** Of the whole buffer that goes with the keys. */
+const sizeOfTyped = (message: FromViewer): readonly number[] =>
+  message.kind === ViewerSays.Type ? [message.bytes.buffer.byteLength] : []
 /** What the tabs have said on the channels of views, and to ask for one. */
 const said = (all: PlayedSite): number =>
   all.channels.traffic.filter(
@@ -196,6 +202,16 @@ test("what a tab has typed arrives whole when it is hidden at once, and then it 
   terminal.open()
   await until(() => all.channels.openChannels(b) === 1, "b lets go")
   expect(terminal.typed).toBe("abc")
+})
+test("what a tab has typed goes to the leader without the bytes around it", async () => {
+  const all = site()
+  const { b } = await twoTabs(all)
+  // Its `slice` makes no copy.
+  const around = Buffer.alloc(1000)
+  around.set(bytesOf("abc"), 8)
+  only(b).write(around.subarray(8, 11))
+  const sizes = all.channels.traffic.flatMap(({ message }) => sizeOfTyped(message as FromViewer))
+  expect(sizes).toEqual([3])
 })
 test("a tab without keys on their way lets go of its channel as soon as it is hidden", async () => {
   const all = site()

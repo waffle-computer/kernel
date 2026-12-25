@@ -81,9 +81,9 @@ async function locks(): Promise<(string | undefined)[]> {
 }
 
 const pageCases = {
-  /** The names, each with the reason why the kernel fails it. */
-  names: (): [name: string, fails: string | undefined][] =>
-    Array.from(all, ([name, { fails }]) => [name, fails]),
+  /** `fails` is the reason why the kernel fails it. */
+  list: () =>
+    Array.from(all, ([name, { fails, isLarge = false }]) => ({ name, known: fails, isLarge })),
   /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!
@@ -107,7 +107,7 @@ const pageCases = {
   },
   /** No runtime has the page, so the next case can have one. */
   isFree: (): boolean => runtimeAvailability().state === "free",
-  describe: (): string => JSON.stringify(place?.counts()),
+  describe: (): string => JSON.stringify(place?.describe()),
 }
 export type PageCases = typeof pageCases
 Object.assign(globalThis, { pageCases })

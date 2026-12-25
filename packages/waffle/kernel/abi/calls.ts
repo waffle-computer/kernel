@@ -125,6 +125,10 @@ export interface Calls<P> {
   gone(p: P): boolean
   /** A handled signal can be delivered now. */
   deliverable(p: P): boolean
+  /** It is stopped, and goes on when it is told to. */
+  isStopped?(p: P): boolean
+  /** How often it was stopped. */
+  stops?(p: P): number
   /** The loop checkpoint. `BLOCK` asks the program to give way. */
   tick(p: P): number
   /** The calls it made have used up its turn, and it gives way after this one. */
@@ -133,6 +137,10 @@ export interface Calls<P> {
   cutShort?(p: P, restarts: boolean): boolean
   /** A handler is about to run. What this answers is called when it is over, and says whether its signal asked the program to end. */
   handling?(p: P): () => boolean
+  /** Whether the call that has just answered `BLOCK` waits for a file or a name from the page. Asked once after each such answer. */
+  takeAskedPage?(p: P): boolean
+  /** A signal has ended a `spawn` that waited. What was prepared for its child goes. */
+  leaveSpawn?(p: P): void
   /** A signal waits that asks the program to end, and the program would run a handler for it. */
   isAskedToEnd?(p: P): boolean
 

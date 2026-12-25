@@ -12,6 +12,8 @@ export enum Kind {
   FIFO = 23,
   /** Hears of changes to files. */
   INOTIFY = 24,
+  /** Stands for a process, see `pidfd_open`. */
+  PROCESS = 25,
 }
 /** `fdflags` of an open file. */
 export const NONBLOCK = 4

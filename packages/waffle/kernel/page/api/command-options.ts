@@ -3,6 +3,7 @@ import { CommandLeaderExit } from "../../../proc/types.ts"
 import type { CommandOptions, CommandOutputOptions } from "../types/commands.ts"
 import type { RuntimeTerminal } from "../types/terminals.ts"
 import { heldAs } from "./terminals/held.ts"
+import { ownBytes } from "../../../core/own-bytes.ts"
 
 function text(value: unknown): value is string {
   return (
@@ -99,7 +100,7 @@ export function snapshotCommand(executable: string, options: CommandOptions): Co
     args: argv,
     cwd,
     env: Object.fromEntries(entries),
-    stdin: stdin instanceof Uint8Array ? new Uint8Array(stdin) : stdin,
+    stdin: stdin instanceof Uint8Array ? ownBytes(stdin) : stdin,
     stdout: output(stdout),
     stderr: output(stderr),
     deadlineMs,

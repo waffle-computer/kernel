@@ -4,7 +4,8 @@ import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
-import { P, type RustCore, Task } from "../core.ts"
+import { type ChildStart, P, type RustCore, Task } from "../core.ts"
+import { jumpOut, StillWaits } from "../still-waits.ts"
 import { OTHER, type World } from "../world.ts"
 
 /** How a call ended that did not return. */
@@ -37,19 +38,25 @@ const ALIGNED = 8
 const PIECE_BYTES = 8
 /** What nobody has written yet. */
 const UNTOUCHED = 0xee
-const SPACES = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
+const PROC = "runtime_proc"
+const SPACES = ["wasi_snapshot_preview1", "runtime_fs", PROC] as const
+const WAIT = "__waffle_wait32"
+const LAST_CALL = "thread_exit"
+/** With this import a program can have threads, and its calls keep the files that they use. */
+const THREADS = { module: "wasi", name: "thread-spawn" }
+const FOR_EVER = -1n
 const encoder = new TextEncoder()
-
-class MustWait extends Error {}
 
 const isPointer = (given: Given): given is At =>
   typeof given === "object" && given !== null && !(given instanceof Uint8Array) && "at" in given
 function importOf(name: string): { readonly module: string; readonly parts: readonly Part[] } {
-  const module = SPACES.find((space) => SHAPES.has(`${space}.${name}`))
-  if (!module) throw new Error(`lane/shapes.ts knows no call ${name}`)
-  // A shape has them in the order of a lane's window, and a case gives them in that of the arguments.
-  const { parts } = SHAPES.get(`${module}.${name}`)!
-  return { module, parts: parts.toSorted((one, other) => one.at - other.at) }
+  for (const module of SPACES) {
+    const full = `${module}.${name}`
+    // A shape has them in the order of a lane's window, and a case gives them in that of the arguments.
+    const parts = SHAPES.get(full)?.parts.toSorted((one, other) => one.at - other.at)
+    if (parts) return { module, parts }
+  }
+  throw new Error(`lane/shapes.ts knows no call ${name}`)
 }
 
 export class Program {
@@ -57,9 +64,11 @@ export class Program {
   /** Its children, in the order in which it made them. */
   readonly children: Task[] = []
   /** Where the last call put its first result. */
-  private out = 0
+  out = 0
   private next = START
   private readonly places = new Map<string, Place>()
+  /** Who still waits, and in which call. */
+  private readonly asleep = new Map<Task, Place>()
   constructor(
     readonly world: World,
     readonly isShared: boolean,
@@ -101,30 +110,83 @@ export class Program {
     this.out = 0
     const args = parts.flatMap((part, i) => this.passed(part, given[i]))
     this.next = START
-    const place = this.placeOf(module, name)
-    place.seat.proc = this.task
-    place.beside?.enter(this.task.slot)
+    return this.make(module, name, args)
+  }
+  private make(module: string, name: string, args: readonly (number | bigint)[]): Answer {
+    this.goOn()
+    const place = this.enter(module, name)
     const call = place.imports[module]![name] as unknown as (
       ...args: readonly (number | bigint)[]
     ) => number
     try {
-      return call(...args)
-    } catch (thrown) {
-      const error = causeOf(place.seat, thrown)
-      this.cutOff(place)
+      return this.withCause(place, () => call(...args))
+    } catch (error) {
+      if (error instanceof StillWaits) {
+        error.over()
+        this.asleep.set(this.task, place)
+        return Ended.WAITS
+      }
       if (error === LEAVE) return Ended.LEFT
-      if (error instanceof MustWait) return Ended.WAITS
       throw error
     }
+  }
+  /** Whoever makes another call sleeps no more, so a handler has jumped out of the one in which they waited. */
+  goOn(): void {
+    const place = this.asleep.get(this.task)
+    if (!place) return
+    this.asleep.delete(this.task)
+    place.seat.proc = this.task
+    jumpOut(place.seat)
+  }
+  /** What breaks off a call in Rust reaches its caller as a trap. */
+  private withCause(place: Place, call: () => number): number {
+    try {
+      return call()
+    } catch (thrown) {
+      const error = causeOf(place.seat, thrown)
+      if (!(error instanceof StillWaits)) this.cutOff(place)
+      throw error
+    }
+  }
+  private enter(module: string, name: string): Place {
+    const place = this.placeOf(module, name)
+    place.seat.proc = this.task
+    place.beside?.enter(this.task.slot)
+    return place
+  }
+  /** The last call of a thread. No lane has it. */
+  leave(): Answer {
+    return this.make(PROC, LAST_CALL, [])
+  }
+  /** Waits while the word at `address` is 0, for so many nanoseconds or for ever. Only programs with threads do that, so no lane has it. */
+  waitAt(address: number, timeout = FOR_EVER): Answer {
+    return this.make(PROC, WAIT, [address, 0, timeout, 0])
+  }
+  /** Wakes up to `count` threads that wait there. */
+  wakeAt(address: number, count: number): number {
+    const place = this.enter(PROC, WAIT)
+    const { beside, wake } = place
+    return this.withCause(place, () => (beside?.wake ?? wake)(address, count, 0))
   }
   read(fd: number, ...lengths: readonly number[]): Answer {
     return this.move("fd_read", fd, lengths)
   }
-  /** Each byte says where it is. */
   write(fd: number, ...lengths: readonly number[]): Answer {
-    const { bytes } = this
-    for (let at = BUFFER; at < bytes.length; at++) bytes[at] = at + (at >>> 8)
+    this.fill()
     return this.move("fd_write", fd, lengths)
+  }
+  writeText(fd: number, text: string): Answer {
+    const bytes = encoder.encode(text)
+    this.bytes.set(bytes, BUFFER)
+    return this.move("fd_write", fd, [bytes.length])
+  }
+  /** From a place in the file on. Its position stays. */
+  readAt(fd: number, position: number, ...lengths: readonly number[]): Answer {
+    return this.move("fd_pread", fd, lengths, position)
+  }
+  writeAt(fd: number, position: number, ...lengths: readonly number[]): Answer {
+    this.fill()
+    return this.move("fd_pwrite", fd, lengths, position)
   }
   /** A word of the last call's first result. */
   word(index = 0): number {
@@ -136,8 +198,15 @@ export class Program {
   }
   /** A child of the caller, in the Worker of the other programs. It is answered as a number when there is none. */
   fork(worker = OTHER): Task | number {
+    return this.born(this.kernel.fork(this.task.slot), worker)
+  }
+  /** A child for `posix_spawn`, which is as after `fork` where `start` says nothing else. */
+  spawn(start: Partial<ChildStart>): Task | number {
+    const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
+    return this.born(this.kernel.spawnChild(this.task.slot, { ...same, ...start }), OTHER)
+  }
+  private born(slot: number, worker: number): Task | number {
     const { kernel } = this
-    const slot = kernel.fork(this.task.slot)
     if (slot < 0) return slot
     const child = new Task(slot, kernel.proc(slot, P.Pid))
     kernel.setProc(slot, P.Worker, worker)
@@ -145,18 +214,28 @@ export class Program {
     return child
   }
 
-  private move(name: string, fd: number, lengths: readonly number[]): Answer {
+  /** Each byte says where it is. */
+  private fill(): void {
+    const { bytes } = this
+    for (let at = BUFFER; at < bytes.length; at++) bytes[at] = at + (at >>> 8)
+  }
+  private move(
+    name: string,
+    fd: number,
+    lengths: readonly number[],
+    ...position: number[]
+  ): Answer {
+    // With any other shape the call would get another number of pieces than the case names, or none.
+    const takesPieces = ({ kind, bytes }: Part): boolean =>
+      kind === Kind.Input && bytes === PIECE_BYTES
+    if (!importOf(name).parts.some(takesPieces)) throw new Error(`${name} takes no list of pieces`)
     const list = new Uint32Array(lengths.flatMap((length) => [BUFFER, length]))
     let at = BUFFER
     lengths.forEach((length, i) => {
       list[i * 2] = at
       at += length
     })
-    const pieces = this.put(new Uint8Array(list.buffer))
-    const out = this.room(PIECE_BYTES)
-    const answer = this.call(name, fd, pieces, lengths.length, out)
-    this.out = out
-    return answer
+    return this.call(name, fd, new Uint8Array(list.buffer), ...position)
   }
   /** Room for so many bytes, which nobody has written yet. */
   private room(length: number): number {
@@ -179,7 +258,9 @@ export class Program {
     if (given === null) return hasLength ? [0, 0] : [0]
     if (isPointer(given)) return hasLength ? [given.at, given.length!] : [given.at]
     if (kind === Kind.Input) {
-      const text = typeof given === "string" ? encoder.encode(given) : (given as Uint8Array)
+      const text = typeof given === "string" ? encoder.encode(given) : given
+      // Anything else would become an empty list, and the call would do nothing on both sides.
+      if (!(text instanceof Uint8Array)) throw new Error(`bytes are wanted, and not ${given}`)
       return [this.put(text), text.length / bytes]
     }
     if (given instanceof Uint8Array) return [this.put(given)]
@@ -189,21 +270,24 @@ export class Program {
     return hasLength ? [at, count] : [at]
   }
   private placeOf(module: string, name: string): Place {
-    const known = this.places.get(name)
+    const { pid, slot, threaded } = this.task
+    const key = [pid, slot, name, threaded].join()
+    const known = this.places.get(key)
     if (known) return known
     const { calls, kernel } = this.world
     const placement = parkPlacement(calls as Calls<Task>, () => {
-      throw new MustWait()
+      throw new StillWaits(place.seat)
     })
-    const place = makePlace(
-      { wanted: [{ module, name }] },
+    const place: Place = makePlace(
+      // Only a program that has this one has threads, and its calls hold the files that they use.
+      { wanted: [{ module, name }].concat(this.isShared || threaded ? THREADS : []) },
       calls,
       placement,
       kernel.core as RustCore | undefined,
       this.memory,
     )
     place.guest.bind(this.memory)
-    this.places.set(name, place)
+    this.places.set(key, place)
     return place
   }
   /** Nothing of a call that did not return is there for the next one. */

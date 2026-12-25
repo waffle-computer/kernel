@@ -17,6 +17,10 @@ const TIMER_MS = 50
 export const MARK = "please go wrong here"
 export const TICKS = "/tmp/ticks"
 const SLOW_MS = 300
+/** Longer than a disk Worker needs to see that the page is hidden, and to leave the line for its volume. */
+const OUT_OF_LINE_MS = 200
+/** Chromium lets a Worker go on that is busy when it is ended, for two seconds at most. */
+const BUSY_MS = 1500
 export const encoder = new TextEncoder()
 
 /** Counts the page's timers that are still to come. */
@@ -154,6 +158,30 @@ export const slowDisk = (): Worker =>
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${SLOW_MS})
       }
       return write.call(this, from, options)
+    }`)
+/**
+ * Once it has the volume's lock back after it wrote the marked text, it says "opens" and waits until the page answers that it is
+ * hidden again. Later it says "busy", and for a while the browser can't end it.
+ */
+export const lateDisk = (): Worker =>
+  changedDisk(`
+    let isMet = false
+    prototype.write = function (from, options) {
+      isMet ||= isMarked(from)
+      return write.call(this, from, options)
+    }
+    const files = FileSystemFileHandle.prototype
+    const { createSyncAccessHandle } = files
+    files.createSyncAccessHandle = async function () {
+      if (!isMet) return createSyncAccessHandle.call(this)
+      const page = new BroadcastChannel(${JSON.stringify(MARK)})
+      const hidden = new Promise((resolve) => page.onmessage = resolve)
+      page.postMessage("opens")
+      await hidden
+      await new Promise((resolve) => setTimeout(resolve, ${OUT_OF_LINE_MS}))
+      page.postMessage("busy")
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${BUSY_MS})
+      return createSyncAccessHandle.call(this)
     }`)
 /** Settled as soon as the next one hangs. */
 export function whenDiskHangs(): Promise<void> {
