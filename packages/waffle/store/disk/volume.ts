@@ -152,7 +152,6 @@ function create(file: DiskFile, space = new Space(file)): Found {
     root,
     mapBlocks: [],
     isNew: true,
-    isYoung: false,
     loss,
     highest: 0,
     hasGap: false,
@@ -184,8 +183,7 @@ export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Fo
   })
   if (!now) return before ?? mount(file, newest!, newest!)
   const leadsFurther = before && now.hasGap && (!before.hasGap || before.log.group > now.log.group)
-  // The next record goes over the older one, and then nothing else leads to a volume if this tree is missing.
-  return leadsFurther ? before : { ...now, isYoung: true }
+  return leadsFurther ? before : now
 }
 function attempt(work: () => Found): Found | undefined {
   try {
@@ -245,10 +243,6 @@ function mountFrom(
   held.takenByLog(found.segments)
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
-  // The record that tells of a gap comes before the tree that leads away from it. Without that tree the log still ends
-  // there, also when somebody has seen the note already: no group with one of those numbers would count. A volume that
-  // has lost everything has a note and no such numbers, so what is cut off there is no gap.
-  found.hasGap ||= told.seen > 0 && found.here.group <= told.seen
   const highest = Math.max(told.saved, found.later.seen, found.here.group, told.seen)
   const loss = lossOf(found, highest, index, known)
   if (found.hasGap)
@@ -270,7 +264,6 @@ function mountFrom(
     root,
     mapBlocks,
     isNew: false,
-    isYoung: hasGap || found.hasLeftOver,
     loss,
     highest,
     hasGap,

@@ -127,8 +127,8 @@ export async function ownVolume(name: string): Promise<() => void> {
   )
   return taken.promise
 }
-/** The real disk Worker, with something changed before it opens a file. */
-function changedDisk(change: string): Worker {
+/** The real disk Worker, with something changed before it opens a file. It belongs to the page whose `Made` this is. */
+function changedDisk(change: string, Made = Worker): Worker {
   const script = `
     import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
     const { prototype } = FileSystemSyncAccessHandle
@@ -136,16 +136,19 @@ function changedDisk(change: string): Worker {
     const isMarked = (from) => new TextDecoder().decode(from.slice()).includes(${JSON.stringify(MARK)})
     ${change}`
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
-  return new Worker(url, { type: "module" })
+  return new Made(url, { type: "module" })
 }
 /** Never comes back from writing the marked text. */
-export const hangingDisk = (): Worker =>
-  changedDisk(`
+export const hangingDisk = (Made = Worker): Worker =>
+  changedDisk(
+    `
     prototype.write = function (from, options) {
       if (!isMarked(from)) return write.call(this, from, options)
       new BroadcastChannel(${JSON.stringify(MARK)}).postMessage("hangs")
       for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
-    }`)
+    }`,
+    Made,
+  )
 /** Needs this long to write the marked text, and says when it begins. */
 export const slowDisk = (): Worker =>
   changedDisk(`

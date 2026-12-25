@@ -3,7 +3,7 @@ import { fileState, letGo } from "../../store/disk/disk-hold.ts"
 import { FileState } from "../core.ts"
 
 /** A page must not hold up the next one when the disk is slow. What is lost then is what a crash would lose. */
-const LIMIT_MS = 250
+const LAST_SAVE_MS = 250
 
 /**
  * The disk Worker sleeps where no message reaches it. Chromium ends such a Worker only two seconds after its page is left,
@@ -13,9 +13,9 @@ const LIMIT_MS = 250
  * It does not ask for a sync. That would write this page's mark, and the programs of a page that comes back would end although
  * this one only looked.
  */
-export function leaveVolume(w: Int32Array): void {
+export function leaveVolume(w: Int32Array, limitMs = LAST_SAVE_MS): void {
   letGo(w)
-  const limit = performance.now() + LIMIT_MS
+  const limit = performance.now() + limitMs
   // A page's own thread may not wait in any other way.
   while (mayKeepVolume(w) && performance.now() < limit);
 }

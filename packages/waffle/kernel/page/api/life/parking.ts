@@ -35,6 +35,8 @@ export interface PageView {
   isHidden(): boolean
   /** The browser stops pages that nobody looks at. */
   isStoppedWhenHidden(): boolean
+  /** So long a page that is left may wait for its last save. Without it, as long as a person who goes on hardly notices. */
+  readonly lastSaveMs?: number
   /** Answers how to end it. */
   listen(listener: (sight: Sight) => void): () => void
 }
@@ -107,7 +109,7 @@ export class Parking {
     // The browser may keep the page, with a volume that nobody else can have then.
     if (!this.w) return this.giveUp()
     this.isAway = true
-    leaveVolume(this.w)
+    leaveVolume(this.w, this.view.lastSaveMs)
     tellOfVolume({ fate: Fate.Away })
   }
   private comeBack(): void {

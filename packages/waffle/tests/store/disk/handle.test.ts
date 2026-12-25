@@ -53,6 +53,8 @@ class EndingFile implements OpenFile {
   unreadableTimes = Infinity
   /** The browser's storage has restarted, and until this thread has been back in its event loop, that looks like a full disk. */
   saysFull = false
+  /** The device answers every write with an error. */
+  isBroken = false
   /** What happens while the file is closed. */
   onReopen: () => void = () => {}
   /** The call at which it ends still reaches the file. */
@@ -83,6 +85,7 @@ class EndingFile implements OpenFile {
     return this.call(() => this.memory.read(into, options))
   }
   write(from: Uint8Array, options: { at: number }): number {
+    if (this.isBroken) throw new Error("the device failed")
     return this.call(() => this.memory.write(from, options))
   }
   flush(): void {
@@ -1259,7 +1262,9 @@ test("a full disk does not keep the file open when the browser cannot answer, an
     const want = store.askSync()
     letGo(w)
     while (fileState(w) !== FileState.CLOSED) yield
-    expect(w[Head.SYNC_ERRNO]).toBe(Errno.NOSPC)
+    // Whoever ends the page can see why nothing more was saved.
+    expect(w[Head.FULL]).toBe(Errno.NOSPC)
+    expect(w[Head.SYNC_ERRNO]).toBe(0)
     expect(w[Head.SYNC_DONE]! - want).toBeLessThan(0)
   })
   expect(await Promise.race([how, Bun.sleep(2000).then(() => "it waits")])).toBe(FINISHED)
@@ -1376,11 +1381,12 @@ test("a store that has failed for good is told, and its Worker goes on", async (
 test("a store that fails for good after the disk has refused a save is told once more", async () => {
   const file = new EndingFile(new MemoryFile())
   const told: (number | undefined)[] = []
-  const program: Program = function* ({ store, w }) {
+  const program: Program = function* (system) {
+    const { store, w } = system
+    // It may work again.
+    file.isBroken = true
     put(store, "/a", 1)
-    // What a device that fails answers. It may work again.
-    Atomics.store(w, Head.SYNC_ERRNO, Errno.IO)
-    yield
+    yield* sync(system, -Errno.IO)
     expect(told).toEqual([Errno.IO])
     failForGood(w)
     for (let i = 0; i < 3; i++) yield

@@ -17,6 +17,19 @@ export enum Spread {
   /** And for every stage of a pipeline. */
   STAGES = "stages",
 }
+/** A program that forks, as whoever gets its copies has to know it. */
+export interface Forking {
+  /** Its number, see `CopiesFile`. */
+  readonly id: number
+  readonly module: WebAssembly.Module
+  /** A copy of its file, which only the way without the build's files needs. */
+  readonly bytes: () => Uint8Array<ArrayBuffer>
+}
+export interface Copies {
+  readonly module: WebAssembly.Module
+  /** It has all copies, though the build has made more than one file. */
+  readonly hasAll: boolean
+}
 export interface HostOptions {
   /** The calls that programs make most in Rust. Without it they are in TypeScript. */
   readonly core?: CoreModules | undefined
@@ -43,6 +56,8 @@ export interface HostOptions {
   readonly want?: (question: Question) => void
   readonly trace?: (line: string) => void
   readonly diagnostic?: (text: string) => void
+  /** Tell the page's owner of something that only they can put right. */
+  readonly complain?: (problem: string) => void
   /** Programs that run JavaScript in their Worker, see `kernel/lane`. */
   readonly lanes?: readonly string[]
   /** For those with JavaScript of their own: a module with a `MakeAdapter` as its default export, by the program's name. */
@@ -69,12 +84,7 @@ export interface HostOptions {
   /** Makes programs from files ready in a Worker that cannot wait for it. */
   readonly admit?: Admit
   /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
-  readonly companion: (
-    source: Uint8Array<ArrayBuffer>,
-    module: WebAssembly.Module,
-    file: number,
-    signal: AbortSignal,
-  ) => Promise<WebAssembly.Module>
+  readonly companion: (program: Forking, file: number, signal: AbortSignal) => Promise<Copies>
   /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
   readonly foresees?: boolean
 }

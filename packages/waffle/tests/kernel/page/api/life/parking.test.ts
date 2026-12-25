@@ -11,6 +11,8 @@ import { DiskHold, FileState, Head } from "../../../core.ts"
 import { quiet, until } from "../tabs/played-site.ts"
 import { machineOf } from "./machine.ts"
 
+/** Only a page that hears nothing from its disk waits so long. */
+const PATIENT_MS = 20_000
 type Park = "auto" | "hidden" | "never"
 const ends: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -22,6 +24,7 @@ class Eyes implements PageView {
   constructor(
     private isOn = true,
     private readonly isPhone = false,
+    readonly lastSaveMs?: number,
   ) {}
   get listening(): number {
     return this.listeners.size
@@ -100,6 +103,18 @@ test("a page that is left while its disk Worker is still in line for the volume 
   })
   eyes.see(Sight.Left)
   expect(fileState(w)).toBe(FileState.CLOSED)
+})
+test("a page that is left waits for its last save as long as it may", async () => {
+  const eyes = new Eyes(true, false, PATIENT_MS)
+  const { w } = await running(eyes, saved())
+  const disk = new Worker(new URL("./slow-disk.ts", import.meta.url))
+  ends.push(async () => disk.terminate())
+  await new Promise((resolve) => {
+    disk.onmessage = resolve
+    disk.postMessage(w)
+  })
+  eyes.see(Sight.Left)
+  expect(fileState(w)).toBe(FileState.CLOSING)
 })
 test("a window that is used again looks whether its site was cleared", async () => {
   const eyes = new Eyes()

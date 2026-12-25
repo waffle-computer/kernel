@@ -18,6 +18,7 @@ import {
   unlike,
 } from "./page-tabs-bench.ts"
 import { TERMINAL_CASES } from "./page-tabs-terminals.ts"
+import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
 const READY = "shared"
 const LIMIT_MS = MINUTE_MS
@@ -298,7 +299,10 @@ async function pageTabs(run: TestRun): Promise<void> {
     const bench = new Bench(run, site, one.volume)
     await run.test(one.name, () => one.work(bench), { limitMs: LIMIT_MS })
     await bench.closeAll()
+    // After a clear the browser may refuse this. Then the next case finds out what still works.
+    await emptyDisk(site).catch(() => undefined)
   }
+  await noteDiskUse(run, site)
 }
 const suite: Suite = {
   about: "Tabs that share a workspace through `joinWorkspace`",
