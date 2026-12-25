@@ -54,7 +54,7 @@ pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
         return terminals::read(caller, fd, bytes, step);
     }
     if kind == Some(FileKind::Directory) {
-        return read_at_no_place(me, file, bytes).into();
+        return read_at_no_place(&outside, me, file, bytes).into();
     }
     read_elsewhere(&mut outside, me, kind, fd, bytes, step).into()
 }
