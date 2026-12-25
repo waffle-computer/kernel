@@ -2,6 +2,7 @@
 import { join } from "node:path"
 import type { PageCases } from "../page/api/browser.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
+import { kernelGuests } from "../runner/kernel-guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
@@ -28,12 +29,15 @@ export const OF_CASES: readonly Guest[] = [
   "mounts/fills-mount.c",
   "mounts/service.c",
   "network/addresses.c",
+  "network/crew.c",
   "network/dials.c",
   "network/serves.c",
   "rooted/rival.c",
   "streams/yes.c",
   "terminals/glass.c",
-].map((file) => guestOf(join(API, file)))
+]
+  .map((file) => guestOf(join(API, file)))
+  .concat(kernelGuests("names"))
 /** These wait for programs and files that only a page's server has. */
 const LATE = ["exec-waits.c", "open-waits.c"].map((file) =>
   guestOf(join(import.meta.dir, "../../page/page-life", file)),

@@ -53,6 +53,7 @@ export class PageWatches {
 
   /** From when this is answered, `onBatch` hears of every change. The answer ends it. */
   async watch(path: string, options: WatchOptions): Promise<() => Promise<void>> {
+    const watcher = { ...options, events: [] }
     const add = (): number => {
       this.files.actFor(0, 0)
       this.inotify ??= this.watches.open(InotifyState.PAGE)
@@ -65,30 +66,41 @@ export class PageWatches {
         WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0),
       )
     }
-    const number = await this.files.patient(() =>
-      this.files.withNames(() => this.kernel.update(add)),
-    )
+    const number = await this.files.patient(() => {
+      const given = this.files.withNames(() => this.kernel.update(add))
+      if (given > 0) this.enter(given, watcher)
+      return given
+    })
     // Nobody would stop its lookout.
     if (this.isOver) throw canceled()
     if (number < 0) throw new Error(`cannot watch ${path}: ${number}`)
+    this.beginLooking()
+    return () => this.leave(number, watcher)
+  }
+  private beginLooking(): void {
+    // The file may be gone again by now, and then nobody would stop it.
+    if (this.watchers.size === 0) return
     this.lookout ??= new Lookout(
       this.kernel.words,
       INOTIFY_BASE + this.inotify! * Inotify.WORDS + Inotify.PageWake,
       () => this.look(),
     )
+  }
+  /** In the same step in which the tables have named the number, because others who leave it look here whether anybody has it. */
+  private enter(number: number, watcher: Watcher): void {
     const all = this.watchers.get(number) ?? new Set()
     this.watchers.set(number, all)
-    const watcher = { ...options, events: [] }
     all.add(watcher)
-    return () => this.leave(number, watcher)
   }
   private async leave(number: number, watcher: Watcher): Promise<void> {
     const all = this.watchers.get(number)
     if (!all?.delete(watcher) || all.size > 0) return
     this.forget(number)
-    await this.files.patient(() =>
-      this.kernel.update(() => this.watches.remove(this.inotify!, number)),
-    )
+    await this.files.patient(() => {
+      // Somebody may have begun to watch the same file meanwhile.
+      if (this.watchers.has(number)) return 0
+      return this.kernel.update(() => this.watches.remove(this.inotify!, number))
+    })
   }
   /** With nobody left the page no longer looks. The next watch begins that again. */
   private forget(number: number): void {
@@ -105,12 +117,7 @@ export class PageWatches {
   }
   /** The page never waits here: with the lock taken, it asks for it and comes again. */
   private look(): void {
-    try {
-      if (this.isOver || this.handOver() || this.isAsking) return
-    } catch (error) {
-      // Whoever calls this looks again later.
-      return reportLater(error)
-    }
+    if (this.isOver || this.handOver() || this.isAsking) return
     this.isAsking = true
     const again = this.kernel.mutex.again(() => {
       // Before the work, because that may throw.
@@ -123,16 +130,30 @@ export class PageWatches {
   }
   /** Hands over what has happened. False when somebody else has the lock, and there may be more. */
   private handOver(): boolean {
-    let count = 0
-    const take = (): void => void (count = this.watches.takeFor(this.inotify!, this.buffer))
-    let isFree = this.kernel.tryUpdate(take)
-    while (isFree && count > 0) {
-      this.sort(count)
-      this.lookout?.sooner()
-      isFree = this.kernel.tryUpdate(take)
+    try {
+      let count: number | undefined
+      do count = this.takeSome()
+      while (count)
+      return count !== undefined
+    } finally {
+      this.deliver()
     }
-    this.deliver()
-    return isFree
+  }
+  /** Notes as many events as the buffer holds. Answers how many bytes that were, or nothing when somebody else has the lock. */
+  private takeSome(): number | undefined {
+    let count = 0
+    try {
+      const isFree = this.kernel.tryUpdate(() => {
+        count = this.watches.takeFor(this.inotify!, this.buffer)
+      })
+      return isFree ? count : undefined
+    } finally {
+      // The tables have them no more, also when something throws after the change.
+      if (count > 0) {
+        this.sort(count)
+        this.lookout?.sooner()
+      }
+    }
   }
   private sort(count: number): void {
     const { buffer } = this
