@@ -27,6 +27,7 @@ import {
 import type { Behaviour } from "../fake-worker.ts"
 import { MAX_PROGRAMS, NONE, ROOT_INO, SOURCE_WORDS } from "../../../core.ts"
 import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
+import { isSameSource, sourceOf } from "../../../../../kernel/late/source.ts"
 import { withSection } from "../../../../../kernel/worker/pack.ts"
 import { PACK_VERSION, sectionOf } from "../../../../../kernel/worker/packed.ts"
 
@@ -634,11 +635,12 @@ test("the page vouches for a program with a receipt before its file has the byte
   const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })
   const [good, plain, wrong] = [wasmOf(100), wasmOf(200), wasmOf(300)] as const
   const { files, image } = world
+  const real = await sourceOf(good)
   const seen: Promise<number>[] = []
   const { imageFile } = files
   files.imageFile = (path, source, size) => {
-    // The first time it awaits bytes that nobody knows.
-    if (size === good.length) seen.push(image.vouched.numberOf(good))
+    // Before, it awaits bytes that nobody knows, of the size that the receipt names.
+    if (isSameSource(source, real)) seen.push(image.vouched.numberOf(good))
     return imageFile.call(files, path, source, size)
   }
   await installPrograms(world.runtime, [
