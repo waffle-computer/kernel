@@ -8,6 +8,7 @@ import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../core.ts"
 import { AT_CWD } from "../world.ts"
+import { putText } from "./put-text.ts"
 
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
@@ -164,8 +165,7 @@ export class Program {
     return this.call(PROC, "fd_dup", fd, target, flags)
   }
   private path(path: string, where = PATH): Piece {
-    const { written } = new TextEncoder().encodeInto(path, this.bytes.subarray(where))
-    return [where, written]
+    return [where, putText(this.bytes, where, path)]
   }
   /** The descriptor that an `open` gives is in `opened` then. */
   open(

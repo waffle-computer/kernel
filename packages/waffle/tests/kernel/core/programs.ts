@@ -19,6 +19,7 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FOLLOW, P, type Signal, STAT_BYTES, type Task } from "../core.ts"
 import { AT_CWD, type World } from "../world.ts"
 import type { Command } from "./added.ts"
+import { putText } from "./put-text.ts"
 
 const GUEST_PAGES = 2
 const MEMORY = { initial: GUEST_PAGES, maximum: GUEST_PAGES } as const
@@ -260,9 +261,9 @@ export function open(h: Hand, path: string, rights: Rights, fdFlags = 0, flags =
   const {
     guest: { view, bytes },
   } = placeOf(h.world)
-  const { written } = new TextEncoder().encodeInto(path, bytes.subarray(PATH))
+  const length = putText(bytes, PATH, path)
   const how = [flags, BigInt(rights), 0n, fdFlags, 0o666] as const
-  const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, PATH, written, ...how, OUT)
+  const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, PATH, length, ...how, OUT)
   return errno === 0 ? view.getInt32(OUT, true) : -errno
 }
 export const flock = (h: Hand, fd: number, operation: number): number =>
