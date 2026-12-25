@@ -275,6 +275,11 @@ once.
 
 DNS goes to a kernel forwarder at `127.0.0.1:53`, which forwards each query to the record's
 `resolve`; see [Name resolution](host-abi.md#name-resolution). No program can bind that port.
+The `signal` that `resolve` gets is aborted after two seconds, when the program that asked closes its
+socket or ends, and on `runtime.dispose()`.
+
+An IPv4 address in its form for IPv6 is treated as the IPv4 one: `::ffff:127.0.0.1` is this computer,
+and your `connect` gets `192.0.2.1` for `::ffff:192.0.2.1`.
 
 ## UDP and DNS
 
