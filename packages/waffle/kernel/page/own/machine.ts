@@ -9,10 +9,8 @@ import type { Life, Machine, StartMachine } from "../api/page.ts"
 import type { Patience } from "../disk-messages.ts"
 import { NeedsReload } from "../needs-reload.ts"
 import { System, type SystemOptions } from "../system.ts"
-import { unlessAborted } from "./aborts.ts"
 import { AsRoot } from "./as-root.ts"
-import { nameMachine } from "./machine-id.ts"
-import { addNameFiles } from "./name-files.ts"
+import { furnish } from "./furnish.ts"
 import type { Supplies } from "./supplies.ts"
 import { Zones } from "./zones.ts"
 
@@ -33,7 +31,13 @@ export async function startSystem(
   const supplier = { name: zones.name, contents: supplies.contents }
   const system = await boot({ ...around, supplier }, onError, life)
   const { kernel, files } = system
-  await furnish(system, zones, onError, life)
+  const { plan, signal } = life
+  try {
+    await furnish(new AsRoot(files), { zones, machineId: plan.machineId, signal, onError })
+  } catch (error) {
+    await system.stop().catch(onError)
+    throw error
+  }
   return {
     kernel,
     files,
@@ -82,25 +86,6 @@ function placesOf({
   if (budgetBytes === undefined) return {}
   const cached = volume === undefined ? 0 : Math.floor(kernelLayout().pages * MEMORY_SHARE)
   return { memoryPlaces: Math.max(0, Math.floor(budgetBytes / PAGE) - cached) }
-}
-/** What a program may ask about the page and the network. A volume that has no room for it is still of use, so that ends no start. */
-async function furnish(
-  system: System,
-  zones: Zones,
-  onError: (error: unknown) => void,
-  { plan, signal }: Life,
-): Promise<void> {
-  const { machineId } = plan
-  const root = new AsRoot(system.files)
-  try {
-    await unlessAborted(zones.open(root), signal)
-    if (machineId) await unlessAborted(nameMachine(root, machineId), signal)
-    await unlessAborted(addNameFiles(root), signal)
-  } catch (error) {
-    if (!signal.aborted) return onError(error)
-    await system.stop().catch(onError)
-    throw error
-  }
 }
 /** The disk Worker gets a copy of it, and the plan's signal can't be copied. */
 const patienceIn = ({ onBusy, reloadGraceMs, handoffTimeoutMs }: Patience): Patience => ({
