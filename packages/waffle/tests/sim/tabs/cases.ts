@@ -202,7 +202,7 @@ export const besideKnown: Readonly<Record<string, TabsInput>> = {
   },
   // The second tab's disk Worker gets the volume, and its page is busy for seven seconds just then. So nothing is written.
   "gives-up-too-soon-on-its-volume": phone(
-    step(Act.HIDE, 0, 20),
+    step(Act.HIDE, 0, 50),
     step(Act.STALL, 1, 100, 1),
     step(Act.SHOW, 0, REST_MS),
   ),

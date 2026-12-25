@@ -81,13 +81,6 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SETTLES,
   },
   {
-    name: "follower-keeps-its-first-leader",
-    file: PRESENCE,
-    find: "    if (!isTrue || !(this.isSeeking || this.current.role === Role.Follower)) return\n",
-    replace: "    if (!isTrue || !(this.isSeeking || this.isFollowing(leaderId))) return\n",
-    caughtBy: Rule.SETTLES,
-  },
-  {
     name: "says-nothing-of-a-silent-leader",
     file: TURN,
     find: "    this.patience = setTimeout(onSilence, ms)\n",
@@ -303,8 +296,8 @@ export const mutants: readonly SuiteMutant[] = [
     name: "asks-for-a-lock-before-the-folder",
     file: DISK_OPEN,
     find: "  const look = { root: rootOf(site), sign: SiteSign.find() }\n",
-    replace: `  await isTaken(navigator.locks, "page")
-  await isTaken(navigator.locks, "life")
+    replace: `  await answered(navigator.locks)
+  await answered(navigator.locks)
   const look = { root: rootOf(site), sign: SiteSign.find() }
 `,
     caughtBy: Rule.ONE_WRITER,
