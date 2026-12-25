@@ -44,6 +44,11 @@ export const registering =
     const entered = enter()
     const placed = entered.then((registered) => registered?.placed)
     page.installed = Promise.all([page.installed, placed])
-    if (preload) void placed.then(() => entered).then((registered) => registered?.preload())
+    // `onLoad` hears of a failure, and the first start tries again.
+    if (preload)
+      placed
+        .then(() => entered)
+        .then((registered) => registered?.preload())
+        .catch(() => {})
     return () => void entered.then((registered) => registered?.release())
   }

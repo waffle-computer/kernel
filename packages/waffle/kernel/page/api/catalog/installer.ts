@@ -42,9 +42,9 @@ interface Installed {
 export interface Registered {
   /** Settled when a command can find it, or when that failed. */
   readonly placed: Promise<void>
-  readonly release: () => void
-  /** Never rejects. `onLoad` hears of a failure, and the first start tries again. */
+  /** After the first command, loads and compiles it, unless it was released. */
   readonly preload: () => Promise<void>
+  readonly release: () => void
 }
 type Collect = (error: unknown) => void
 
@@ -117,15 +117,15 @@ export class Installer {
       if (onLoad) tell(onLoad, program, { kind: ProgramLoadKind.ERROR, error })
       gone ??= take()
     })
-    const preload = (): Promise<void> =>
-      this.preload(program.path, afterFirstCommand(this.page)).catch(() => {})
-    return { placed, release, preload }
+    const preload = async (): Promise<void> => {
+      await afterFirstCommand(this.page)
+      // Another program may have its path by now.
+      if (this.owners.at(program.path) === entry) await this.preload(program.path)
+    }
+    return { placed, preload, release }
   }
-  /**
-   * Loads and compiles the program at `path`, and what runs it if that was installed too. With `mayGoOn` it only gets the bytes
-   * before that, unless somebody runs the program.
-   */
-  async preload(path: string, mayGoOn?: Promise<void>): Promise<void> {
+  /** Loads and compiles the program at `path`, and what runs it if that was installed too. */
+  async preload(path: string): Promise<void> {
     const entry = this.owners.at(path)
     if (!entry) throw new Error(`Program is not installed: ${path}`)
     const { compileAhead, places } = await this.parts
@@ -137,7 +137,7 @@ export class Installer {
       entry.payload.refuse(error)
       throw error
     }
-    await settleAll(chain.map((each) => preloadOne(each, compileAhead, mayGoOn)))
+    await settleAll(chain.map((each) => preloadOne(each, compileAhead)))
   }
   /** The runtime ends, and no program runs any more. What was installed stays in a saved volume, but nothing goes on for it. */
   async close(): Promise<void> {
@@ -244,13 +244,9 @@ class NoInterpreter extends Error {
     super(`Program ${path} needs ${interpreter}, which isn't there`)
   }
 }
-async function preloadOne(
-  entry: Entry,
-  compileAhead: Machine["compileAhead"],
-  mayGoOn?: Promise<void>,
-): Promise<void> {
+async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): Promise<void> {
   const [path] = entry.paths
-  await entry.payload.preload(mayGoOn)
+  await entry.payload.preload()
   // A script has nothing to compile.
   if (entry.interpreter !== undefined) return
   entry.compiling ??= compileAhead(path).finally(() => (entry.compiling = undefined))
