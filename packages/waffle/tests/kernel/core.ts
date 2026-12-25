@@ -75,13 +75,5 @@ export {
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
-export { L as LineRow, RINGS } from "../../kernel/core-ts/terminals/kernel/line.ts"
-export { newRead, Terminals, Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
-export {
-  Cc,
-  CC_BYTE,
-  defaultTermios,
-  Flush,
-  Iflag,
-  Ioctl,
-} from "../../kernel/core-ts/terminals/kernel/termios.ts"
+export { Terminals, Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
+export { Ioctl } from "../../kernel/core-ts/terminals/kernel/termios.ts"
