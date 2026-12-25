@@ -1524,7 +1524,7 @@ export abstract class Host implements Lifecycle {
     if (p.preparing && p.preparing.request !== request) this.giveUp(p, p.preparing)
     const begun = p.preparing ? 0 : this.beginSpawn(p, request)
     if (begun !== 0) return begun
-    const { child } = p.preparing!
+    const child = this.childOf(p.preparing!)
     const result = this.prepare(p, p.preparing!)
     if (result === BLOCK) return BLOCK
     if (result !== GONE) {
@@ -1543,9 +1543,9 @@ export abstract class Host implements Lifecycle {
     if (typeof names !== "number" && this.loaded(p, request, names) === BLOCK) return BLOCK
     const slot = kernel.fork(p.slot)
     if (slot < 0) return slot
-    const child = this.child(p, slot)
     // Before anything can go wrong: whoever gives up the call has to find the child.
-    p.preparing = { request, child, done: 0 }
+    p.preparing = { request, slot, done: 0 }
+    const child = this.child(p, slot)
     kernel.setProc(slot, P.Critical, 0)
     for (let signal = 1; signal <= MAX_SIGNAL; signal++)
       if (request.signalDefault & (1n << BigInt(signal - 1)))
@@ -1573,7 +1573,8 @@ export abstract class Host implements Lifecycle {
   }
   /** 0 when all file actions of the child are done. */
   private actFor(preparing: Preparing): number {
-    const { request, child } = preparing
+    const { request } = preparing
+    const child = this.childOf(preparing)
     while (preparing.done < request.fileActions.length) {
       const result = this.calls.act(child, request.fileActions[preparing.done]!)
       if (result < 0) return result
@@ -1582,11 +1583,17 @@ export abstract class Host implements Lifecycle {
     return 0
   }
   /** The child looks for the file itself: what was done for it can have changed where that is. */
-  private startChild({ request, child }: Preparing): number {
+  private startChild(preparing: Preparing): number {
+    const { request } = preparing
     const names = candidates(request)
-    return typeof names === "number" ? names : this.exec(child, request, names)
+    return typeof names === "number" ? names : this.exec(this.childOf(preparing), request, names)
   }
-  private giveUp(p: Task, { child }: Preparing): void {
+  /** The call may have broken down before this Worker knew the child. */
+  private childOf({ slot }: Preparing): Task {
+    return this.tasks.get(slot) ?? this.adoptTask(slot)
+  }
+  private giveUp(p: Task, preparing: Preparing): void {
+    const child = this.childOf(preparing)
     p.preparing = undefined
     child.over = exited(CANNOT_START + 1)
     this.kernel.forgetChild(child.slot)
