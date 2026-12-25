@@ -188,11 +188,11 @@ unnoticed. These are known, and there may be more:
 
 ### Simulate threads with the core in Rust
 
-`lock-lives-in-rust` and `lock-turns-in-rust` are the two suites of the lock once more, with the same plans
-and the same rules. There the Workers make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md),
-and so does the page as long as it does not have the lock itself. The lists of orders are there too, with
-`-in-rust` behind their names. All of them need the compiler from `rust-toolchain.toml`, so they run by name
-only:
+The suites of the lock, of pipes and of file locks are there once more, with the same plans and the same rules:
+`lock-lives-in-rust`, `lock-turns-in-rust`, `pipe-in-rust` and `file-locks-in-rust`. There the Workers make
+their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it
+does not have the lock itself. The lists of orders are there too, with `-in-rust` behind their names. All of
+them need the compiler from `rust-toolchain.toml`, so they run by name only:
 
 ```sh
 bun run sim --suite lock-lives-in-rust --seed 0x40
@@ -202,17 +202,22 @@ bun run sim:long --only in-rust --jobs 4    # many more seeds, and all lists
 ```
 
 `crates/kernel/pauses` puts a call before each access in the finished module, and `threads/wasm.ts` in the
-simulator makes a step of it. The planted faults are in `tests/sim/rust/planted.ts`. One build has all of
-them, and is told with its start which one counts.
+simulator makes a step of it. The planted faults are in `tests/sim/rust/`, in `planted.ts` and the files that
+it imports. One build has all of them, and is told with its start which one counts.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
 - Nobody comes in between in the middle of `memory.copy` or `memory.fill`, and whoever ends there has done
   all of it or nothing.
-- The only change of a Worker is one of two words, made by a function that is there for tests. Besides that
-  the page tells Workers to stop, clears away what they leave, and gives up the system. No other call of the
-  core runs in these suites, so they test the lock and the undo log, and not what the kernel does with them.
-- Nobody has a program, so the part of the core that stands beside programs is not there.
+- In the suites of the lock the only change of a Worker is one of two words, made by a function that is there
+  for tests. Besides that the page tells Workers to stop, clears away what they leave, and gives up the system.
+- Of all that programs can ask for, the other two suites have only `read` and `write` at a pipe, file locks,
+  `close` and the end of a process. They also take blocks and give them back, and the page clears away one
+  program. The rest of the kernel has no suite on this core. `epoll` can't have one yet, because it is still
+  TypeScript.
+- Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
+  does for a pipe and a file lock what that part does: it moves the bytes, waits, and makes a call again. A
+  fault in the real part would not show.
 - Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
   makes with the lock in hand, waiting for the lock, and writers that step aside.
 

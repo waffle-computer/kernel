@@ -10,7 +10,8 @@ import { newTables } from "../../../kernel/core/tables.ts"
 import { buildPauses, compile } from "../../../scripts/build-kernel.ts"
 import type { Mutant } from "../engine.ts"
 import { AT } from "../lock/tables.ts"
-import { CRATES, RUST_FAULTS } from "./planted.ts"
+import { CRATES } from "./crates.ts"
+import { RUST_FAULTS } from "./planted.ts"
 import { accessesOf, type Site, type WasmCode, type WasmParts } from "./steps.ts"
 
 const REPOSITORY = join(CRATES, "../..")

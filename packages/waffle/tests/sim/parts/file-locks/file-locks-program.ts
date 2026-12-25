@@ -2,21 +2,19 @@
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import {
   Access,
-  F,
   FILE_ACCESS,
   FileKind,
   KernelRows,
   LockKind,
-  type LockRequest,
   Locks,
   ModuleRows,
-  NO_END,
   OpenFlag,
   P,
   PAGE_OWNER,
   ROOT_INO,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
+import { useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -28,21 +26,11 @@ import {
   type Tables,
   tablesFor,
   tablesForPage,
-  untilAnswered,
   usedRows,
 } from "../tables.ts"
+import { inodeBehind, lockCallsFor } from "./calls.ts"
 import { Held } from "./held.ts"
-import {
-  FILES,
-  type FileLocksPlan,
-  LAST_BYTE,
-  N,
-  pageOf,
-  type Request,
-  Saw,
-  slotOf,
-  VICTIM,
-} from "./plan.ts"
+import { FILES, type FileLocksPlan, N, pageOf, Saw, slotOf, VICTIM } from "./plan.ts"
 import { check, type Left } from "./rules.ts"
 
 const { LOCK_BASE, LOCK_WAIT_BASE, Lock, LockWait, MAX_LOCKS } = ModuleRows
@@ -71,27 +59,23 @@ function makeFiles({ files }: Tables): readonly number[] {
   })
   return [inodes[FIRST]!, inodes.at(-1)!]
 }
-function requestOf(kind: LockKind, inode: number, { mode, from, to }: Request): LockRequest {
-  if (kind === LockKind.FLOCK) return { kind, inode, mode, start: 0, end: NO_END }
-  return { kind, inode, mode, start: from, end: to === LAST_BYTE ? NO_END : to }
-}
 
-function run(context: Context<FileLocksPlan>, { kernel, files }: Tables): void {
-  const { me, plan, note, pause, atRisk } = context
-  const [locks, slot] = [new Locks(kernel), slotOf(me)]
+function run(context: Context<FileLocksPlan>, tables: Tables): void {
+  const { me, plan, note, pause, atRisk, wasm } = context
+  const [{ kernel }, slot] = [tables, slotOf(me)]
   kernel.mutex.chaos = atRisk
+  if (wasm) useRust(kernel, wasm)
+  const calls = lockCallsFor(tables, slot, plan.kind, wasm !== undefined)
   for (let fd = 0; fd < FILES; fd++) {
     const file = kernel.file(slot, fd)
     const owner = plan.kind === LockKind.PROCESS ? kernel.proc(slot, P.Pid) : file
-    note(N.OWNS, fd, owner, files.inoOf(kernel.fileWord(file, F.Target)))
+    note(N.OWNS, fd, owner, inodeBehind(tables, file))
   }
   let held = new Held(plan.kind)
   for (const [number, request] of plan.programs[me]!.entries()) {
-    const file = kernel.file(slot, request.file)
-    const wanted = requestOf(plan.kind, files.inoOf(kernel.fileWord(file, F.Target)), request)
     const mayWait = held.mayWait(request)
     note(N.ASKS, number)
-    const answer = untilAnswered(kernel, slot, () => locks.change(slot, file, wanted, mayWait))
+    const answer = calls.change(request, mayWait)
     held = answer === 0 ? held.after(request) : held.afterRefusal(request)
     if (answer === 0) note(N.GOT, number)
     else note(N.REFUSED, number, -answer)
@@ -102,10 +86,11 @@ function run(context: Context<FileLocksPlan>, { kernel, files }: Tables): void {
   note(N.GONE)
 }
 async function endFirst(context: Context<FileLocksPlan>): Promise<void> {
-  const { memories, note, terminate, gone, isGone, beMainThread } = context
+  const { memories, note, terminate, gone, isGone, beMainThread, wasm } = context
   beMainThread()
   const { kernel, files } = tablesForPage(memories[0]!)
   new Locks(kernel)
+  if (wasm) useRustInPage(kernel, wasm)
   const proof = gone(VICTIM)
   await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
   if (!isGone(VICTIM)) terminate(VICTIM)

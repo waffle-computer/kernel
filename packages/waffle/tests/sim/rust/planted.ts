@@ -1,14 +1,14 @@
 /** What is different in the kernel's core in Rust when the simulator runs it. */
-import { join } from "node:path"
 import type { Mutant, SuiteMutant } from "../engine.ts"
 import { fault } from "../lock/changes.ts"
 import { LivesProperty } from "../lock/lives/rules.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
+import { Crate } from "./crates.ts"
+import { fileLockFaults } from "./file-lock-faults.ts"
+import { pipeFaults } from "./pipe-faults.ts"
 
-export const CRATES = join(import.meta.dir, "../../../../../crates/kernel")
-const LOCK = join(CRATES, "ground/src/lock.rs")
-const BURIAL = join(CRATES, "core/src/burial.rs")
+const { BURIAL, LOCK } = Crate
 const { ALONE, WHOLE, WOKEN } = LockProperty
 const { COUNTED, EARNED } = TurnProperty
 
@@ -145,5 +145,10 @@ const turns = [
   ),
 ]
 /** Which suite finds which of them. */
-export const RustFaults = { LIVES: lives, TURNS: turns } as const
-export const RUST_FAULTS: readonly SuiteMutant[] = lives.concat(turns)
+export const RustFaults = {
+  LIVES: lives,
+  TURNS: turns,
+  PIPE: pipeFaults,
+  FILE_LOCKS: fileLockFaults,
+} as const
+export const RUST_FAULTS: readonly SuiteMutant[] = Object.values(RustFaults).flat()
