@@ -40,6 +40,7 @@ import { Turns } from "../worker/turns.ts"
 import {
   Bell,
   Flag,
+  Handled,
   L,
   type LaneBuffers,
   makeLane,
@@ -606,7 +607,11 @@ export class LaneHost extends Host {
     seat.proc = p
     p.isWatched = guest.isShared
     p.hears = true
-    seat.dispatch = () => this.dispatch(runner, p)
+    seat.dispatch = async () => {
+      const flags = await this.dispatch(runner, p)
+      if (flags === (Handled.NOBODY as number)) seat.dispatch = undefined
+      return flags
+    }
     runner.task = p
     runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {
