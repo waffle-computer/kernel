@@ -14,18 +14,8 @@ import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { ENTRIES, Entry } from "../../../kernel/core-ts/late/proc.ts"
 import { Errno, FOLLOW, Head, P, STAT_BYTES, type Task } from "../core.ts"
-import {
-  AT_CWD,
-  broken,
-  clearOpenedNames,
-  clock,
-  copyOf,
-  differences,
-  restore,
-  stopClock,
-  tablesOf,
-  type World,
-} from "../world.ts"
+import { clearOpenedNames, copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+import { AT_CWD, broken, clock, stopClock, type World } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { Dice } from "./dice.ts"
@@ -102,6 +92,8 @@ interface Answers {
   readonly got: string
   /** The numbers of all threads but the first of each process. */
   readonly threads: ReadonlySet<string>
+  /** Those of the processes that have the user of whoever asks, and another group. */
+  readonly inOtherGroups: ReadonlySet<string>
 }
 /** How `readdir` counts `..`. What comes later has a higher number. */
 const DOTS = 2
@@ -143,9 +135,11 @@ function tellsSame({ got, want }: Answers, ...parts: readonly Part[]): boolean {
   )
   return one !== "" && one === other
 }
-/** Whether a path of the call, or that by which its file was opened, goes through the directory of a thread. */
-const isOfThread = ({ paths = [], opened = "" }: Attempt, { threads }: Answers): boolean =>
-  paths.concat(opened).some((path) => path.split("/").some((part) => threads.has(part)))
+/** Whether a path of the call, or that by which its file was opened, goes through the directory of one of these. */
+const goesThrough = ({ paths = [], opened = "" }: Attempt, numbers: ReadonlySet<string>): boolean =>
+  paths.concat(opened).some((path) => path.split("/").some((part) => numbers.has(part)))
+const isOfThread = (attempt: Attempt, { threads }: Answers): boolean =>
+  goesThrough(attempt, threads)
 /** Whether a link would have said more, if there had been room. */
 function isCut(answer: string, room: number): boolean {
   const [text = '""'] = /"(?:[^"\\]|\\.)*"$/.exec(answer) ?? []
@@ -194,6 +188,11 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
   // Linux has that rule as `protected_hardlinks`.
   "a second name for a file of somebody else": ({ name }, { got }) =>
     name === "path_link" && errnoOf(got) === Errno.PERM,
+  // As the rules of `ptrace` say. TypeScript looks only at the user.
+  "a link of a process that has the same user and another group": (
+    attempt,
+    { got, inOtherGroups },
+  ) => errnoOf(got) === Errno.ACCES && goesThrough(attempt, inOtherGroups),
   "a thread under its own number": (attempt, answers) => {
     const errno = errnoOf(answers.want)
     const isMissing = errno === Errno.NOENT
@@ -366,14 +365,14 @@ class Names extends Scene {
   /** Gives a process a program, a directory to work in and open files. */
   private furnish(task: Scene["tasks"][number]): void {
     const { dice, h } = this
-    const { calls, kernel, seat } = h.world
+    const { by, kernel, seat } = h.world
     const path = dice.of(PROGRAMS)
     kernel.commands.runs(task.slot, { path, args: new Uint8Array(4), name: path })
     if (!this.lives(task)) return
     seat.proc = task
-    calls.chdir(task, dice.of(PLACES))
+    by.chdir(task, dice.of(PLACES))
     for (let count = dice.below(OPEN_FILES); count > 0; count--)
-      if (dice.rarely(4)) calls.pipe(task, 0)
+      if (dice.rarely(4)) by.pipe(task, 0)
       else h.open(dice.of(OPENED), { write: dice.rarely(5) })
   }
   private lives({ slot, pid }: Scene["tasks"][number]): boolean {
@@ -511,14 +510,23 @@ class Names extends Scene {
   }
   private isRight(got: string, want: string, attempt: Attempt): boolean {
     if (got === want) return true
-    const { threads } = this
-    if (Object.values(REPAIRED).some((is) => is(attempt, { got, want, threads }))) repaired++
+    const answers = { got, want, threads: this.threads, inOtherGroups: this.inOtherGroups }
+    if (Object.values(REPAIRED).some((is) => is(attempt, answers))) repaired++
     else wrong.push(`${show(attempt)} for ${this.h.task.pid}:\n  ${got}\n  instead of\n  ${want}`)
     return false
   }
   private get threads(): ReadonlySet<string> {
     const { kernel } = this.h.world
     const others = this.rows().filter((row) => kernel.proc(row, P.Home) !== row)
+    return new Set(others.map((row) => String(kernel.proc(row, P.Pid))))
+  }
+  private get inOtherGroups(): ReadonlySet<string> {
+    const { kernel } = this.h.world
+    const { slot } = this.h.task
+    const [user, group] = [kernel.proc(slot, P.Uid), kernel.proc(slot, P.Gid)]
+    const others = this.rows().filter(
+      (row) => kernel.proc(row, P.Uid) === user && kernel.proc(row, P.Gid) !== group,
+    )
     return new Set(others.map((row) => String(kernel.proc(row, P.Pid))))
   }
   private compare(attempt: Attempt): void {
@@ -543,12 +551,12 @@ class Names extends Scene {
   }
   private listSome(): void {
     const { dice, h } = this
-    const { calls } = h.world
+    const { by } = h.world
     const path = dice.rarely(3) ? this.path() : dice.of(LISTED)
     const fd = h.open(path, { flags: Open.DIRECTORY })
     if (fd < 0) return
     for (let count = 0; count < 4; count++) this.compare({ ...this.list(fd), opened: path })
-    calls.close(h.task, fd)
+    by.close(h.task, fd)
   }
   private useSome(): void {
     const { dice, h } = this
@@ -559,7 +567,7 @@ class Names extends Scene {
     const isNameOnly = how.flags === Open.PATH
     for (let count = 0; count < 3; count++)
       this.act({ ...this.useOpen(fd), isNameOnly, opened: path })
-    h.world.calls.close(h.task, fd)
+    h.world.by.close(h.task, fd)
   }
   private changeSome(): void {
     const { dice } = this

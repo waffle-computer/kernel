@@ -6,6 +6,7 @@ use crate::needs::Need;
 use crate::path::{Miss, above, lay_out_link, size_of_link};
 use crate::proc;
 use crate::stat::Head64;
+use crate::terminals::TerminalName;
 use crate::whole_path::TextBytes;
 use abi::layout::{Errno, FileKind, FileType, dentry_flag, store};
 use abi::{Answer, LongAnswer, Refusal};
@@ -14,7 +15,7 @@ use ground::bytes::Bytes;
 use ground::ids::{EntryId, InodeId, Node, ProcId};
 use ground::lock::{self, Locked};
 use ground::tables::area::{STAGE_BYTES, Side};
-use ground::tables::store::{Entry, Handle, NamePiece};
+use ground::tables::store::{Entry, Handle, Inode, NamePiece};
 use ground::word::Named;
 
 // Directories
@@ -106,7 +107,8 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
         let Some(entry) = next else {
             break 0;
         };
-        match list.add(entry) {
+        let shown = Shown::of(entry.row());
+        match shown.map_or(Added::Whole, |shown| list.add(entry.row(), shown)) {
             Added::Whole => {}
             Added::Cut => break 0,
             Added::Nothing => break last,
@@ -157,28 +159,23 @@ impl List {
     #[inline(always)]
     fn add_dots(&mut self, name: &[u8], inode: InodeId, next: i64) -> bool {
         let bytes = name.len() as u32;
-        head_of_entry(self.aside, inode, next, bytes);
+        let file = file_number(Node::Stored(inode));
+        put_head(self.aside, file, FileType::Dir, next, bytes);
         for (at, &byte) in name.iter().enumerate() {
             self.aside.put_byte(dirent::NAME + at as u32, byte);
         }
         matches!(self.add_part(dirent::NAME + bytes), Added::Whole)
     }
     #[inline(always)]
-    fn add(&mut self, entry: EntryId) -> Added {
-        let row = entry.row();
+    fn add(&mut self, row: &Entry, shown: Shown) -> Added {
         let bytes = dirent::NAME + row.name_bytes();
         let ends_here = self.bytes + bytes <= self.room.min(STAGE_BYTES - BEHIND);
         if ends_here {
-            let to = self.stage.part(self.bytes, bytes + BEHIND);
-            if !lay_out(to, row) {
-                return Added::Nothing;
-            }
+            lay_out(self.stage.part(self.bytes, bytes + BEHIND), row, shown);
             self.bytes += bytes;
             return Added::Whole;
         }
-        if !lay_out(self.aside, row) {
-            return Added::Nothing;
-        }
+        lay_out(self.aside, row, shown);
         self.add_part(bytes)
     }
     /// The entry that lies aside, or what there is room for.
@@ -200,37 +197,59 @@ impl List {
         }
     }
 }
-/// Puts an entry there. Whether it has a file, as all of them do.
+/// What an entry says about its file.
+#[derive(Clone, Copy)]
+struct Shown {
+    file: i32,
+    kind: FileType,
+}
+impl Shown {
+    /// Nothing for a name that isn't there, as those of terminals that nobody has made. All others have a file.
+    #[inline(always)]
+    fn of(row: &Entry) -> Option<Shown> {
+        let inode = row.child().get()?;
+        let kind = match inode.row().mode().get().kind() {
+            // Preview 1 has no number for one.
+            Some(FileType::Fifo) | None => FileType::Unknown,
+            Some(FileType::Char) => return Shown::of_device(inode.row()),
+            Some(kind) => kind,
+        };
+        let file = file_number(Node::Stored(inode));
+        Some(Shown { file, kind })
+    }
+    #[inline(always)]
+    fn of_device(node: &Inode) -> Option<Shown> {
+        let name = TerminalName::at(node);
+        if name.is_some_and(|name| !name.is_there()) {
+            return None;
+        }
+        Some(Shown {
+            file: name.map_or(number_of(node), TerminalName::file),
+            kind: FileType::Char,
+        })
+    }
+}
 #[inline(always)]
-fn lay_out(to: &Bytes, row: &Entry) -> bool {
-    let Some(child) = row.child().get() else {
-        return false;
-    };
+fn lay_out(to: &Bytes, row: &Entry, Shown { file, kind }: Shown) {
     let bytes = row.name_bytes();
-    head_of_entry(to, child, row.cookie().get() as i64, bytes);
+    put_head(to, file, kind, row.cookie().get() as i64, bytes);
     if bytes <= Entry::NAME_BYTES {
         short_name(to, row.name());
     } else {
         long_name(to, row.pieces().get(), bytes);
     }
-    true
-}
-#[inline(always)]
-fn head_of_entry(to: &Bytes, inode: InodeId, next: i64, name_bytes: u32) {
-    let kind = match inode.row().mode().get().kind() {
-        // Preview 1 has no number for one.
-        Some(FileType::Fifo) | None => FileType::Unknown,
-        Some(kind) => kind,
-    };
-    put_head(to, file_number(Node::Stored(inode)), kind, next, name_bytes);
 }
 /// The number that a program knows a file by.
 #[inline(always)]
 pub fn file_number(file: Node) -> i32 {
     match file {
-        Node::Stored(inode) => inode.row().file().get() & !store::ON_DISK,
+        Node::Stored(inode) => number_of(inode.row()),
         Node::Computed(_) => file.word(),
     }
+}
+#[inline(always)]
+fn number_of(row: &Inode) -> i32 {
+    row.file().get() & !store::ON_DISK
 }
 #[inline(always)]
 pub fn put_head(to: &Bytes, file: i32, kind: FileType, next: i64, name_bytes: u32) {

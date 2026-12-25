@@ -6,7 +6,8 @@ import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { type ChildStart, P, type RustCore, Task } from "../core.ts"
 import { jumpOut, StillWaits } from "../still-waits.ts"
-import { OTHER, type World } from "../world.ts"
+import { OTHER } from "../workers.ts"
+import type { World } from "../world.ts"
 
 /** How a call ended that did not return. */
 export const Ended = {
@@ -26,7 +27,7 @@ export interface At {
  * What a call gets, by its shape in `lane/shapes.ts`: a number, a text or bytes to read, how many values it may write, or
  * `null` for no pointer. Room for a result can be left out at the end.
  */
-export type Given = number | string | Uint8Array | null | At | undefined
+export type Given = number | bigint | string | Uint8Array | null | At | undefined
 
 /** More than a pipe holds. */
 const PAGES = 4
@@ -49,28 +50,36 @@ const encoder = new TextEncoder()
 
 const isPointer = (given: Given): given is At =>
   typeof given === "object" && given !== null && !(given instanceof Uint8Array) && "at" in given
-function importOf(name: string): { readonly module: string; readonly parts: readonly Part[] } {
+interface Import {
+  readonly module: string
+  readonly full: string
+  readonly parts: readonly Part[]
+}
+export function importOf(name: string): Import {
   for (const module of SPACES) {
     const full = `${module}.${name}`
     // A shape has them in the order of a lane's window, and a case gives them in that of the arguments.
     const parts = SHAPES.get(full)?.parts.toSorted((one, other) => one.at - other.at)
-    if (parts) return { module, parts }
+    if (parts) return { module, full, parts }
   }
   throw new Error(`lane/shapes.ts knows no call ${name}`)
 }
 
-export class Program {
+/** What the calls of a program need of their world. */
+export type InWorld = Pick<World, "seat" | "tasks" | "calls" | "kernel">
+
+export class Program<In extends InWorld = World> {
   readonly memory: WebAssembly.Memory
   /** Its children, in the order in which it made them. */
   readonly children: Task[] = []
-  /** Where the last call put its first result. */
-  out = 0
+  /** Where the last call put its results. */
+  outs: readonly number[] = []
   private next = START
   private readonly places = new Map<string, Place>()
   /** Who still waits, and in which call. */
   private readonly asleep = new Map<Task, Place>()
   constructor(
-    readonly world: World,
+    readonly world: In,
     readonly isShared: boolean,
     memory?: WebAssembly.Memory,
   ) {
@@ -104,10 +113,15 @@ export class Program {
     return this
   }
 
+  /** Where the last call put its first result. */
+  get out(): number {
+    return this.outs[0] ?? 0
+  }
+
   /** Calls the import with this name as a program would. Its result is an errno, except where docs/host-abi.md says otherwise. */
   call(name: string, ...given: readonly Given[]): Answer {
     const { module, parts } = importOf(name)
-    this.out = 0
+    this.outs = []
     const args = parts.flatMap((part, i) => this.passed(part, given[i]))
     this.next = START
     return this.make(module, name, args)
@@ -192,6 +206,11 @@ export class Program {
   word(index = 0): number {
     return new DataView(this.memory.buffer).getInt32(this.out + index * 4, true)
   }
+  /** A list with one piece, for a call that reads or writes. The bytes are where `moved` finds them. */
+  pieceOf(bytes: Uint8Array): Uint8Array {
+    this.bytes.set(bytes, BUFFER)
+    return new Uint8Array(Uint32Array.of(BUFFER, bytes.length).buffer)
+  }
   /** What the last call wrote or read into its pieces. */
   moved(): Uint8Array {
     return this.bytes.slice(BUFFER, BUFFER + this.word())
@@ -252,7 +271,7 @@ export class Program {
   }
   private passed({ kind, bytes }: Part, given: Given): readonly (number | bigint)[] {
     if (kind === Kind.I32) return [given as number]
-    if (kind === Kind.I64) return [BigInt(given as number)]
+    if (kind === Kind.I64) return [BigInt(given as number | bigint)]
     if (kind === Kind.Sized) throw new Error("no case has passed a length by its address yet")
     const hasLength = kind !== Kind.Fixed
     if (given === null) return hasLength ? [0, 0] : [0]
@@ -266,7 +285,7 @@ export class Program {
     if (given instanceof Uint8Array) return [this.put(given)]
     const count = hasLength ? (given as number) : 1
     const at = this.room(count * bytes)
-    this.out ||= at
+    this.outs = this.outs.concat(at)
     return hasLength ? [at, count] : [at]
   }
   private placeOf(module: string, name: string): Place {

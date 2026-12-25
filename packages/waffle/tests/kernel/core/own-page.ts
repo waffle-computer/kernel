@@ -1,10 +1,12 @@
 /** The page's own look at the files, in both versions, for the scripts of this folder. */
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { type Facts, factsAt } from "../../../kernel/core/facts-in-rust.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
-import { PageCore } from "../../../kernel/core/page.ts"
+import { PAGE_ITSELF, PageCore } from "../../../kernel/core/page.ts"
+import { ActsAs, PathHow } from "../../../kernel/core/shared-numbers.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
-import { PAGE_OWNER } from "../core.ts"
+import { Head, PAGE_OWNER, ROOT_INO, type StoreStat } from "../core.ts"
 import { newWorker, type World } from "../world.ts"
 
 const fail = (error: unknown): never => {
@@ -24,5 +26,21 @@ export class OwnPage {
     this.core = new PageCore(kernel, core.modules, fail, () => core)
     this.rust = new FilesInRust(this.core)
     this.files = new PageFiles(kernel.memory, world.at, new LastCalls(0), this.rust)
+  }
+  /** All that is known of a file, also when its contents changed last. `FilesInRust.stat` leaves that out. */
+  factsOf(path: string): StoreStat {
+    const moved = this.files.w[Head.MOVED]!
+    const rooted = { how: PathHow.IS_ROOTED, parent: 0, moved }
+    let told: Facts | number | undefined
+    this.core.make(
+      PAGE_ITSELF,
+      (_, core, process) => {
+        told = factsAt(core, core.caller(process), path)
+        return 0
+      },
+      { acts: ActsAs.Itself, from: ROOT_INO, rooted },
+    )
+    if (typeof told !== "object" || !told.stat) throw new Error(`no look at ${path}: ${told}`)
+    return told.stat
   }
 }

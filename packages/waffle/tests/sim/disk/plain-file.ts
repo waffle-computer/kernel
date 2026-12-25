@@ -14,6 +14,7 @@ export function plainFile(medium: Medium): MountOptions["file"] {
     truncate: (size) => medium.resize(size),
     close: () => {},
     isLost: false,
+    isSiteKept: () => Promise.resolve(true),
     isCurrent: () => Promise.resolve(true),
     reopen: () => Promise.resolve(true),
   }

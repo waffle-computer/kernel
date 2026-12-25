@@ -33,12 +33,12 @@ import {
   StoreErrno,
   type StoreStat,
   USER,
-  Volumes,
 } from "../core.ts"
 import { answering, newWorker, OTHER } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { grow, type Growth, pathBy, TOP } from "./grown-tree.ts"
+import { howOf, mountIn, startAt } from "./rooted-starts.ts"
 import { OwnPage } from "./own-page.ts"
 import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
@@ -157,37 +157,6 @@ class Both extends OwnPage {
 const errno = (number: number): string => `errno ${number}`
 const place = (user: number, directory: number, isThere: boolean): string =>
   `${user === 0 ? "root" : "the user"} in ${directory}, ${isThere ? "a file" : "nothing"}`
-
-/** The same bits as in `walk.ts`, written down once more. */
-function howOf({ links, user, volume }: Start, end: End): number {
-  const ofLinks = { followed: 0, relative: PathHow.LINKS_RELATIVE, none: PathHow.LINKS_NONE }
-  return (
-    PathHow.IS_ROOTED |
-    ofLinks[links] |
-    (volume === undefined ? 0 : PathHow.ONE_VOLUME) |
-    (end === End.FILE ? PathHow.FOLLOWED : 0) |
-    (user === USER ? PathHow.AS_USER : 0)
-  )
-}
-const startAt = ({ row, ino, volume }: StoreStat, links: Links = Links.FOLLOWED): Start => ({
-  row,
-  ino,
-  volume,
-  links,
-  user: 0,
-})
-
-/** Somewhere in the tree another volume begins, with a tree of its own. */
-function mountIn(files: Files, dice: Dice): void {
-  files.actFor(0, 0)
-  const at = `${TOP}/${pathBy(dice, 2)}`
-  const stat = newStat()
-  const isFree = files.stat(ROOT_INO, at, true, stat) === 0 && stat.type === FileType.DIR
-  if (!isFree || files.pathOf(stat.row) === TOP) return
-  if (new Volumes(files).mount(at) < 0) return
-  files.mkdir(ROOT_INO, `${at}/a`, MODE)
-  files.symlink("/b", ROOT_INO, `${at}/b`)
-}
 
 /** Paths from the top of the tree or from a directory in it. Counts what came of them. */
 function compare(
@@ -448,8 +417,8 @@ const cases: Cases = {
       const h = new Hand(false)
       const both = new Both(h)
       const growth = GROWTHS[i % GROWTHS.length]!
-      grow(both.files, dice, growth)
-      mountIn(both.files, dice)
+      grow(h.world, dice, growth)
+      mountIn(h.world, dice)
       compare(f, both, dice, growth, said)
       f.isWhole(h)
     }

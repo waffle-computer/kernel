@@ -4,18 +4,8 @@
  */
 import { expect, test } from "bun:test"
 import { Ctl, EpollBit, F, type Kernel, LockKind, LockMode, NO_END, Ready } from "../core.ts"
-import {
-  copyOf,
-  differences,
-  makeWorld,
-  newWorker,
-  OTHER,
-  copyInto,
-  restore,
-  tablesOf,
-  WORKER,
-  type World,
-} from "../world.ts"
+import { copyOf, differences, copyInto, restore, tablesOf } from "../compared-tables.ts"
+import { makeWorld, newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 
 type Change = (kernel: Kernel) => number

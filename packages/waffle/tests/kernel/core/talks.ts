@@ -12,9 +12,8 @@ import {
   TIMEVAL_BYTES,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { Clock } from "../../../kernel/abi/wire.ts"
-import { FileType, newStat, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { Clock, FT_SOCKET } from "../../../kernel/abi/wire.ts"
+import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
   Domain,
@@ -23,13 +22,13 @@ import {
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno, F, P, Signal, Task } from "../core.ts"
-import { answering, newWorker, OTHER, USERS } from "../world.ts"
+import { answering, AT_CWD, newWorker, OTHER, USERS } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, isInRust as isFileCallInRust, runCases } from "./findings.ts"
 import { fstat, modeOf, ownerOf } from "./programs.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, secondThread, thread } from "./relatives.ts"
 import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, OUT } from "./program.ts"
 import {
@@ -71,20 +70,21 @@ function anotherProcess({ f, h }: Talker): Talker {
   return new Talker(f, new Hand(false).with(newWorker(kernel.memory, at, OTHER, tasks)), child)
 }
 /** Runs `act` when the module is about to take the lock for the time number `step`, from now on. */
-function beforeStep({ world: { files } }: Hand, step: number, act: () => void): void {
+function beforeStep({ world }: Hand, step: number, act: () => void): void {
   let left = step
   const count = (): void => {
-    files.meanwhile = --left > 0 ? count : undefined
+    world.meanwhile = --left > 0 ? count : undefined
     if (left === 0) act()
   }
-  files.meanwhile = count
+  world.meanwhile = count
 }
 
 /** A listener whose queue has no more room. */
-function fullListener(talker: Talker): number {
-  const listener = talker.listener(inet(PORT))
+function fullListener(talker: Talker, address = inet(PORT)): number {
+  const listener = talker.listener(address)
+  const quick = SocketType.STREAM | TypeFlag.NONBLOCK
   const connects = (): number | undefined =>
-    talker.connect(talker.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK), inet(PORT))
+    talker.connect(talker.socket(address[0], quick), address)
   while (connects() === 0);
   return listener
 }
@@ -209,18 +209,19 @@ const cases: Readonly<Record<string, Case>> = {
   "the name of a socket can be a file"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
-    const { files, kernel } = h.world
-    new Volumes(files).mount("/open/d")
+    const { kernel, root } = h.world
+    root.mount("/open/d")
     kernel.setProc(h.task.slot, P.Umask, 0o027)
     for (const path of ["/open/name", "/open/d/name"]) {
       const listener = talker.listener(unix(`${path}\0and more`))
-      const file = newStat()
-      f.equal(`stat ${path}`, files.stat(ROOT_INO, path, true, file), 0)
-      f.equal(`type of ${path}`, file.type, FileType.SOCKET)
-      f.equal(`mode of ${path}`, h.look(path).mode & 0o777, 0o750)
+      const file = h.look(path)
+      f.equal(`type of ${path}`, file.type, FT_SOCKET)
+      f.equal(`mode of ${path}`, file.mode & 0o777, 0o750)
       const sockets = socketsOf(kernel)
       const socket = sockets.socketOf(kernel.file(h.task.slot, listener))
-      f.equal(`number of ${path}`, sockets.get(socket, Socket.Inode), files.identityOf(file.row))
+      // The number of a file in memory is below 0 there, because one on disk may have it too.
+      const number = file.dev === FileSystem.FILES ? file.ino : -file.ino
+      f.equal(`number of ${path}`, sockets.get(socket, Socket.Inode), number)
       f.equal(`connect to ${path}`, talker.connect(talker.socket(Domain.UNIX), unix(path)), 0)
       f.equal(`accept from ${path}`, talker.accept(listener), 0)
     }
@@ -230,10 +231,10 @@ const cases: Readonly<Record<string, Case>> = {
   "a path that can't be the name of a socket, or isn't one"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
-    const { files } = h.world
-    files.putNow("/open/file", new Uint8Array(1), 0o666)
+    const { root } = h.world
+    root.put("/open/file", new Uint8Array(1), 0o666)
     // The number of its device is where a socket's file has the number of the socket.
-    files.waited(files.node(ROOT_INO, "/open/device", FileType.CHAR, 0o666, () => 1 << 20))
+    root.device("/open/device", 1 << 20)
     const listener = talker.listener(unix("/open/name"))
     const fresh = talker.socket(Domain.UNIX)
     const bind = (path: string): number | undefined =>
@@ -269,12 +270,9 @@ const cases: Readonly<Record<string, Case>> = {
   "a device with the number that a listener of the internet has come to is no socket"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
-    const { files } = h.world
     // The number of the device is where a socket's file has the number of the socket, and this is the first one.
-    files.waited(files.node(ROOT_INO, "/open/device", FileType.CHAR, 0o666, () => 1))
-    const device = newStat()
-    f.equal("stat", files.stat(ROOT_INO, "/open/device", true, device), 0)
-    const number = files.identityOf(device.row)
+    h.world.root.device("/open/device", 1)
+    const number = h.look("/open/device").ino
     // A server that begins anew so often has the same row each time.
     for (let begun = 1; begun < number; begun++) talker.program.close(talker.listener(inet(PORT)))
     f.equal("the row of the last one", talker.listener(inet(PORT)), 0)
@@ -343,6 +341,30 @@ const cases: Readonly<Record<string, Case>> = {
     const listener = fullListener(server)
     onWakes(client, () => f.equal("close", server.program.close(listener), 0))
     f.equal("connect", client.connect(client.socket(), inet(PORT)), NetErrno.CONNREFUSED)
+    f.isWhole(h)
+  },
+  // Its path leads into /proc by then, and such a connect is for TypeScript.
+  "a connect that goes on in TypeScript has the socket that it began with"(f) {
+    const [h, client, server] = two(f)
+    h.addProc()
+    const { by } = h.world
+    const [way, file] = ["/open/way", "/proc/uptime"]
+    const second = secondThread(h)
+    const leadsTo = (target: string): number => by.symlink(second, target, AT_CWD, way)
+    const listener = fullListener(server, unix("/open/name"))
+    f.equal("symlink", leadsTo("/open/name"), 0)
+    const [fd, plain] = [client.socket(Domain.UNIX), h.open("/open/a")]
+    const waits = onWakes(client, () => {
+      f.equal("unlink", by.unlink(second, AT_CWD, way), 0)
+      f.equal("symlink to another place", leadsTo(file), 0)
+      f.equal("dup by the other thread", by.dup(second, plain, fd, true, false), fd)
+      f.equal("accept", server.accept(listener), 0)
+    })
+    const answer = client.connect(fd, unix(way))
+    f.equal("waits", waits(), 1)
+    f.equal("connect", answer, client.connect(client.socket(Domain.UNIX), unix(file)))
+    f.isTrue(`it is a socket: ${answer}`, answer !== NetErrno.NOTSOCK)
+    f.equal("a kept file", kept(h), 0)
     f.isWhole(h)
   },
   "nobody listens there"(f) {

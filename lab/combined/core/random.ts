@@ -1,13 +1,14 @@
 /** A long random run of calls, through the kernel and the model. Results, the program's memory and what the tables say must be the same. */
 import { GONE } from "../../../packages/waffle/kernel/core-ts/abi/calls.ts"
 import { EFAULT, EINVAL, Open } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
-import { FileType, ROOT_INO } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { FileSystem } from "../../../packages/waffle/kernel/core-ts/combined/devices.ts"
+import { FileType } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { Device, FileSystem } from "../../../packages/waffle/kernel/core-ts/combined/devices.ts"
 import { P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { Match } from "./compare.ts"
 import { FOLLOW, MASK_BYTES, STAT_BYTES, StatHas } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { Model, type Node, type Process } from "./model.ts"
-import { answering, AT_CWD, broken, clock, type Furnished, furnish, LONG, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
+import { Making, type Order } from "../../../packages/waffle/kernel/core/making.ts"
+import { answering, AT_CWD, broken, clock, FURNITURE, LONG, LONGER, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
 
 const PATH_AT = 1024
 const OUT_AT = 24_576
@@ -55,6 +56,8 @@ interface Step {
   /** What the program writes into its memory before it calls. */
   readonly put?: (memory: DataView) => void
   run(world: World): unknown
+  /** A list has made something, see `Match.takeTimes`. */
+  readonly isMade?: boolean
   /** After `run`. `said` is the memory of the program that called the kernel. */
   want(wanted: Wanted, said: DataView): unknown
 }
@@ -117,7 +120,7 @@ function statStep(dice: Dice): Step {
       if (typeof node === "number") return -node
       const time = (at: number, wanted: bigint): bigint => match.timeOf(wanted, said.getBigInt64(out + at, true))
       const times = { atime: time(40, node.atime), mtime: time(48, node.mtime), ctime: time(56, node.ctime) }
-      record(memory, out, { ...node, ...times }, match.numberOf(node, said.getUint32(out + 8, true)))
+      record(memory, out, { ...node, ...times }, placeOf(node, match, [said.getUint32(out, true), said.getUint32(out + 8, true)]))
       return 0
     },
   }
@@ -126,12 +129,21 @@ function statStep(dice: Dice): Step {
 const blocksOf = (size: number): number => Math.ceil(size / 4096) * 8
 /** What a program sees as the device of a file: the volume that it is on. The first one is on disk, if there is a disk. */
 const FIRST_VOLUME = FileSystem.FILES
+/**
+ * The file system and the number of a file. Only Rust says for the name of a terminal what it says for one that is open by that name, and
+ * those have numbers of their own. `tests/kernel/core/terminal-names.ts` has the cases for it.
+ */
+function placeOf(node: Node, match: Match, said: readonly [volume: number, ino: number]): readonly [volume: number, ino: number] {
+  const isTerminal = node.type === FileType.CHAR && node.rdev === Device.TTY
+  if (isTerminal && said[0] === FileSystem.TERMINALS) return said
+  return [FIRST_VOLUME, match.numberOf(node, said[1])]
+}
 /** The record that `stat` leaves, field by field as the C library declares it. */
-function record(memory: DataView, out: number, node: Node, ino: number): void {
+function record(memory: DataView, out: number, node: Node, [volume, ino]: readonly [volume: number, ino: number]): void {
   const long = (at: number, value: number | bigint): void => memory.setBigUint64(out + at, BigInt(value), true)
   const word = (at: number, value: number): void => memory.setUint32(out + at, value, true)
   const rdev = node.type === FileType.CHAR ? node.rdev : 0
-  for (const [at, value] of [[0, FIRST_VOLUME], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, blocksOf(node.size)]] as const) long(at, value)
+  for (const [at, value] of [[0, volume], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, blocksOf(node.size)]] as const) long(at, value)
   for (const [at, value] of [[40, node.atime], [48, node.mtime], [56, node.ctime]] as const) long(at, value)
   for (const [at, value] of [[64, StatHas.MODE | StatHas.OWNER | StatHas.BLOCKS | (rdev === 0 ? 0 : StatHas.RDEV)], [68, node.mode], [72, node.uid], [76, node.gid], [88, rdev], [92, 0]] as const) word(at, value)
 }
@@ -168,39 +180,39 @@ function otherStep(dice: Dice): Step {
   const user = dice.of(USERS)
   const make = (text: string, run: (world: World) => unknown, want: (wanted: Wanted) => unknown): Step => ({ text, run, want })
   switch (dice.below(16)) {
-    case 0: return make(`mkdir ${path}`, ({ calls, seat }) => calls.mkdir(seat.proc, dir, path, mode), ({ model, process }) => model.mkdir(process, dir, path, mode))
-    case 1: case 2: return make(`unlink ${path}`, ({ calls, seat }) => calls.unlink(seat.proc, dir, path), ({ model, process }) => model.remove(process, dir, path, false))
-    case 3: return make(`rmdir ${path}`, ({ calls, seat }) => calls.rmdir(seat.proc, dir, path), ({ model, process }) => model.remove(process, dir, path, true))
-    case 4: return make(`rename ${path} ${to}`, ({ calls, seat }) => calls.rename(seat.proc, dir, path, AT_CWD, to), ({ model, process }) => model.rename(process, dir, path, to))
-    case 5: return make(`link ${path} ${to}`, ({ calls, seat }) => calls.link(seat.proc, dir, path, false, AT_CWD, to), ({ model, process }) => model.link(process, dir, path, to))
-    case 6: return make(`symlink ${path} ${to}`, ({ calls, seat }) => (path === "" ? 0 : calls.symlink(seat.proc, path, AT_CWD, to)), ({ model, process }) => (path === "" ? 0 : model.symlinkAt(process, path, to)))
-    case 7: return make(`chmod ${path} ${mode}`, ({ calls, seat }) => calls.chmod(seat.proc, dir, path, true, mode), ({ model, process }) => model.chmodAt(process, dir, path, mode))
-    case 8: return make(`chown ${path} ${user.uid}`, ({ files }) => (files.actFor(0, 0), files.chown(ROOT_INO, path, user.uid, user.gid)), ({ model }) => (model.actFor(0, 0), model.chown(ROOT_INO, path, user.uid, user.gid)))
-    case 9: return make(`chdir ${path}`, ({ calls, seat }) => calls.chdir(seat.proc, path), ({ model, process }) => model.chdir(process, path))
+    case 0: return make(`mkdir ${path}`, ({ by, seat }) => by.mkdir(seat.proc, dir, path, mode), ({ model, process }) => model.mkdir(process, dir, path, mode))
+    case 1: case 2: return make(`unlink ${path}`, ({ by, seat }) => by.unlink(seat.proc, dir, path), ({ model, process }) => model.remove(process, dir, path, false))
+    case 3: return make(`rmdir ${path}`, ({ by, seat }) => by.rmdir(seat.proc, dir, path), ({ model, process }) => model.remove(process, dir, path, true))
+    case 4: return make(`rename ${path} ${to}`, ({ by, seat }) => by.rename(seat.proc, dir, path, AT_CWD, to), ({ model, process }) => model.rename(process, dir, path, to))
+    case 5: return make(`link ${path} ${to}`, ({ by, seat }) => by.link(seat.proc, dir, path, false, AT_CWD, to), ({ model, process }) => model.link(process, dir, path, to))
+    case 6: return make(`symlink ${path} ${to}`, ({ by, seat }) => (path === "" ? 0 : by.symlink(seat.proc, path, AT_CWD, to)), ({ model, process }) => (path === "" ? 0 : model.symlinkAt(process, path, to)))
+    case 7: return make(`chmod ${path} ${mode}`, ({ by, seat }) => by.chmod(seat.proc, dir, path, mode), ({ model, process }) => model.chmodAt(process, dir, path, mode))
+    case 8: return make(`chown ${path} ${user.uid}`, (world) => world.tryMaking({ kind: Making.ATTRIBUTES, path, owner: user }), ({ model }) => model.make({ kind: Making.ATTRIBUTES, path, owner: user }))
+    case 9: return make(`chdir ${path}`, ({ by, seat }) => by.chdir(seat.proc, path), ({ model, process }) => model.chdir(process, path))
     case 10: return make(`kill ${signal}`, ({ kernel, seat }) => kernel.kill(seat.proc.pid, signal), ({ model, process }) => model.raise(process, signal))
     case 11: return make(`dispose ${signal} ${how}`, ({ kernel, seat }) => kernel.dispose(seat.proc.slot, signal, how, false), ({ model, process }) => model.dispose(process, signal, how))
     case 12: return make(`limit ${limit}`, ({ kernel, seat }) => void kernel.setProc(seat.proc.slot, P.FileLimit, limit), ({ process }) => void (process.limit = limit))
-    case 13: return make(`write ${fd}`, ({ calls, seat }) => calls.write(seat.proc, fd, new Uint8Array(size).fill(size)), ({ model, process }) => model.write(process, fd, size))
-    default: return make(`umask ${mode}`, ({ calls, seat }) => calls.umask(seat.proc, mode & 0o77), ({ model, process }) => model.umask(process, mode & 0o77))
+    case 13: return make(`write ${fd}`, ({ by, seat }) => by.write(seat.proc, fd, new Uint8Array(size).fill(size)), ({ model, process }) => model.write(process, fd, size))
+    default: return make(`umask ${mode}`, ({ by, seat }) => by.umask(seat.proc, mode & 0o77), ({ model, process }) => model.umask(process, mode & 0o77))
   }
 }
 /** Without this, a run would soon only fail: the first `chmod` of `/` can shut everyone out. */
 function healStep(dice: Dice): Step {
   const [dir, mode] = dice.of(DIRECTORIES)
   const [file, fileMode] = dice.of(FILES)
-  const heal = (files: Furnished): unknown => {
-    try {
-      files.actFor(0, 0)
-      files.chmod(ROOT_INO, "/", 0o755)
-      files.makeDirs(dir)
-      files.chmod(ROOT_INO, dir, mode)
-      files.putNow(file, new Uint8Array(50), fileMode)
-      return files.chmod(ROOT_INO, file, fileMode)
-    } catch (error) {
-      return String(error)
-    }
+  const orders: readonly Order[] = [
+    { kind: Making.ATTRIBUTES, path: "/", mode: 0o755 },
+    { kind: Making.DIRECTORY, path: dir, mode },
+    { kind: Making.DIRECTORY, path: file.slice(0, file.lastIndexOf("/")) },
+    { kind: Making.TEXT, path: file, bytes: new Uint8Array(50), mode: fileMode, replaces: true },
+    { kind: Making.ATTRIBUTES, path: file, mode: fileMode },
+  ]
+  return {
+    text: `heal ${dir} ${file}`,
+    isMade: true,
+    run: (world) => orders.map((order) => world.tryMaking(order)).join(),
+    want: ({ model }) => orders.map((order) => model.make(order)).join(),
   }
-  return { text: `heal ${dir} ${file}`, run: ({ files }) => heal(files), want: ({ model }) => heal(model) }
 }
 function stepOf(dice: Dice): Step {
   if (dice.rarely(12)) return healStep(dice)
@@ -231,9 +243,10 @@ function run(seed: number, steps: number, every: number, from: number): RandomRe
   const world = makeWorld(seed % 2 === 1, CACHE_PAGES)
   const { guest, tasks } = world
   const model = new Model(() => clock.now, answering.isRepaired)
-  furnish(model)
+  for (const order of FURNITURE.concat({ kind: Making.TEXT, ...LONGER })) if (model.make(order) !== 0) throw new Error(`the model makes no ${order.path}`)
   const processes = USERS.map((user) => model.newProcess(user))
   const wanted: Wanted = { model, match: new Match(model), memory: new DataView(new ArrayBuffer(GUEST_BYTES)), process: processes[0]! }
+  wanted.match.takeTimes(world, clock.now)
   const said: string[] = []
   /** How often each call ended how, so that a run which only ever fails would show. */
   const kinds: Record<string, number> = {}
@@ -246,7 +259,7 @@ function run(seed: number, steps: number, every: number, from: number): RandomRe
     // A process that a signal ended makes no more calls. Another one takes its place.
     if (world.calls.gone(task)) {
       world.kernel.end(task.slot, 0)
-      tasks[who] = newTask(world.calls, USERS[who]!)
+      tasks[who] = newTask(world, USERS[who]!)
       processes[who] = model.newProcess(USERS[who]!)
     }
     world.seat.proc = tasks[who]!
@@ -257,6 +270,7 @@ function run(seed: number, steps: number, every: number, from: number): RandomRe
     said.push(`${who}: ${step.text} = ${String(result)}, wanted ${String(want)}`)
     const kind = `${/^\w+/.exec(step.text)![0]} ${result === GONE ? "gone" : String(result)}`
     kinds[kind] = (kinds[kind] ?? 0) + 1
+    if (step.isMade) wanted.match.takeTimes(world, clock.now)
     if (result !== want) return stop(i, ["the results differ"])
     if (!sameMemory(guest.view, wanted.memory)) return stop(i, ["the program's memory differs"])
     if ((i % every !== 0 && i !== steps - 1) || i < from) continue

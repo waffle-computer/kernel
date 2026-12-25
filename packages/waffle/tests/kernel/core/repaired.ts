@@ -19,7 +19,6 @@ import {
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import {
   Disposition,
   Errno,
@@ -33,7 +32,7 @@ import {
   THREAD_OVER,
   Unfinished,
 } from "../core.ts"
-import { LONG, stopClock, USERS, WORKER } from "../world.ts"
+import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
@@ -406,11 +405,11 @@ const cases: Cases = {
       program.observe(fd, "/open/a", Bit.ONLYDIR),
       -Errno.NOTDIR,
     )
-    const { files } = h.world
-    f.equal("a new directory", files.mkdir(ROOT_INO, "/open/new-one", 0o755), 0)
+    const { root } = h.world
+    f.equal("a new directory", h.world.by.mkdir(h.task, AT_CWD, "/open/new-one", 0o755), 0)
     f.equal("a change that nobody asked for", program.news(fd), Errno.AGAIN)
     f.equal("a watch of it", program.observe(fd, "/open/new-one", Bit.ONLYDIR), 2)
-    f.equal("it goes", files.rmdir(ROOT_INO, "/open/new-one"), 0)
+    f.equal("it goes", root.rmdir("/open/new-one"), 0)
     f.equal("the watch goes with it", program.news(fd), `2:${Bit.IGNORED.toString(16)}`)
     f.isWhole(h)
   },
@@ -490,7 +489,7 @@ const cases: Cases = {
       f.equal(what, program.read(fd), want)
     }
     reads("nothing is there", Errno.AGAIN, [BUFFER, 0])
-    f.equal("a new directory", h.world.files.mkdir(ROOT_INO, "/open/new-one", 0o755), 0)
+    f.equal("a new directory", h.world.by.mkdir(h.task, AT_CWD, "/open/new-one", 0o755), 0)
     reads("something is there", Errno.INVAL, [BUFFER, 0])
     reads("two empty pieces", 0, [BUFFER, 0], [BUFFER, 0])
     reads("no piece", 0)

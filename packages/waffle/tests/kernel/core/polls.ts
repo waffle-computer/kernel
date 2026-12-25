@@ -462,7 +462,7 @@ const cases: Readonly<Record<string, Case>> = {
     program.pipe()
     other.by = secondThread(h)
     onWaits(program, () => {
-      f.equal("close", h.world.calls.close(other.by!, 0), 0)
+      f.equal("close", h.world.by.close(other.by!, 0), 0)
       writes(f, other, 3)
     })
     asks(f, program, "poll", "1 invalid, 2 in", toRead(0), toRead(2))
@@ -472,13 +472,13 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a poll whose descriptor becomes a FIFO while it waits has only the time that is left"(f) {
     const h = new Hand(false)
-    const { calls } = h.world
+    const { by } = h.world
     const [program, other] = [new Program(h), new Program(h)]
     makeFifo(h.world)
     program.pipe()
     f.equal("open", program.open(FIFO, Rights.BOTH), 0)
     const fifo = program.opened!
-    const by = (other.by = secondThread(h))
+    const second = (other.by = secondThread(h))
     const due: number[] = []
     onWaits(
       program,
@@ -488,7 +488,7 @@ const cases: Readonly<Record<string, Case>> = {
         while (performance.now() - begin < SHORT_MS);
         writes(f, other, 1)
         reads(f, other, 0)
-        f.equal("dup2", calls.dup(by, fifo, 0, true, false), 0)
+        f.equal("dup2", by.dup(second, fifo, 0, true, false), 0)
       },
       () => {
         due.push(h.task.deadline)

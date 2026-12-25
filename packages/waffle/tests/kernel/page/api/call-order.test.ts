@@ -68,7 +68,7 @@ const kinds: Readonly<Record<string, (world: Made) => Promise<boolean>>> = {
   "an installation": async ({ catalog }) =>
     (await failureOf(installPrograms(catalog, [one("named")]))) instanceof ProgramConflictError,
   "a lookup": async ({ page }) => {
-    const [found] = await lookupIn(page.later, page.ending)(HOST)
+    const [found] = await lookupIn(page.later, page.ending, true)(HOST)
     return found?.address === "10.1.2.3"
   },
 }
@@ -126,7 +126,7 @@ test("a lookup finds names in a file that the page is just moving to its place",
   const { files, page } = begin(atOnce)
   await files.writeFile("/etc/hosts", `10.0.0.1 ${HOST}\n`)
   await files.writeFile("/tmp/hosts", `10.1.2.3 ${HOST}\n`)
-  const lookup = lookupIn(page.later, page.ending)
+  const lookup = lookupIn(page.later, page.ending, true)
   expect(await lookup(HOST)).toMatchObject([{ address: "10.0.0.1" }])
   const moving = files.move("/tmp/hosts", "/etc/hosts")
   expect(await lookup(HOST)).toMatchObject([{ address: "10.1.2.3" }])

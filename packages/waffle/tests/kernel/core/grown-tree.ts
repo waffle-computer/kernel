@@ -1,5 +1,7 @@
 /** Trees and paths by chance, for the scripts of this folder that compare how both versions follow a path. */
-import { Errno, type Files, ROOT_INO, USER } from "../core.ts"
+import { Making } from "../../../kernel/core/making.ts"
+import { USER } from "../core.ts"
+import { AT_CWD, type World } from "../world.ts"
 import type { Dice } from "./dice.ts"
 
 export const TOP = "/tree"
@@ -28,33 +30,39 @@ export const pathBy = (dice: Dice, most: number, { hasDots } = EVERYTHING): stri
   ).join("/")
 
 /** Directories, files, links and second names, some of them by a program. */
-export function grow(files: Files, dice: Dice, growth = EVERYTHING): void {
+export function grow(world: World, dice: Dice, growth = EVERYTHING): void {
   const modes = growth.hasClosed ? MODES : MODES_OPEN
-  files.actFor(0, 0)
-  files.mkdir(ROOT_INO, TOP, 0o755)
+  const { root } = world
+  root.mkdir(TOP)
   const directories = [TOP]
   for (let i = 0; i < NAMES; i++) {
     const name = `${dice.of(directories)}/${dice.of(OWN_NAMES)}`
     const kind = dice.below(8)
     const isDirectory = kind < 4
     const errno = isDirectory
-      ? files.mkdir(ROOT_INO, name, 0o755)
-      : growLeaf(files, dice, name, kind, growth)
+      ? newDirectory(world, name)
+      : growLeaf(world, dice, name, kind, growth)
     if (errno < 0) continue
     if (isDirectory) directories.push(name)
     const isOther = kind === 7
-    if (!isOther) files.chown(ROOT_INO, name, dice.of(OWNERS), USER)
-    if (isDirectory) files.chmod(ROOT_INO, name, dice.of(modes))
+    if (!isOther) giveTo(world, name, dice.of(OWNERS))
+    if (isDirectory) root.chmod(name, dice.of(modes))
   }
 }
-function growLeaf(files: Files, dice: Dice, name: string, kind: number, growth: Growth): number {
+const newDirectory = ({ by, tasks }: World, name: string): number =>
+  by.mkdir(tasks[0]!, AT_CWD, name, 0o755)
+/** The group is always that of the programs. An order changes the group only together with the owner. */
+function giveTo(world: World, path: string, uid: number): void {
+  for (const owner of [USER, uid])
+    world.tryMaking({ kind: Making.ATTRIBUTES, path, owner: { uid: owner, gid: USER } })
+}
+function growLeaf(world: World, dice: Dice, name: string, kind: number, growth: Growth): number {
   const start = dice.of([`${TOP}/`, "", ""])
-  if (kind === 4) return files.symlink(`${start}${pathBy(dice, 3, growth)}`, ROOT_INO, name)
-  if (kind === 7) return files.link(ROOT_INO, `${TOP}/${pathBy(dice, 4, growth)}`, ROOT_INO, name)
-  try {
-    files.putNow(name, Uint8Array.of(1))
-    return 0
-  } catch {
-    return -Errno.EXIST
+  if (kind === 4) {
+    const target = `${start}${pathBy(dice, 3, growth)}`
+    return world.by.symlink(world.tasks[0]!, target, AT_CWD, name)
   }
+  if (kind === 7) return world.root.link(`${TOP}/${pathBy(dice, 4, growth)}`, name)
+  const bytes = Uint8Array.of(1)
+  return world.tryMaking({ kind: Making.TEXT, path: name, mode: 0o644, bytes, replaces: true })
 }

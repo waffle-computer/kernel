@@ -24,17 +24,8 @@ import {
   valueOf,
   WaitFor,
 } from "../core.ts"
-import {
-  broken,
-  copyOf,
-  differences,
-  makeWorld,
-  newWorker,
-  OTHER,
-  restore,
-  tablesOf,
-  WORKER,
-} from "../world.ts"
+import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+import { broken, makeWorld, newWorker, OTHER, WORKER } from "../world.ts"
 
 const [FIRST_OWN, ROOT_FD] = [8, 3]
 const BLOCK_BYTES = 65_536

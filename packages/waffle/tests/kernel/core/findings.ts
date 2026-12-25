@@ -118,7 +118,7 @@ export function onWaits(
 
 /** Tells everybody who has asked the disk for something that it is there, or why it isn't: a negative errno. */
 export function answerAll({ world }: Hand, errno = 0): void {
-  const { w, at } = world.files
+  const { store: w, at } = world
   for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS) {
     if (w[row + LoadField.STATE] !== LoadState.ASKED) continue
     w[row + LoadField.ERRNO] = errno

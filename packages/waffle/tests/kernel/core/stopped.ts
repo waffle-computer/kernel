@@ -68,19 +68,21 @@ import {
   WORKER_BASE,
 } from "../core.ts"
 import {
-  broken,
-  clock,
   copyInto,
   copyOf,
   differences,
+  restore,
+  type Tables,
+  tablesOf,
+} from "../compared-tables.ts"
+import {
+  broken,
+  clock,
   GONE,
   LONG,
   newWorker,
   OTHER,
-  restore,
   runsFile,
-  type Tables,
-  tablesOf,
   WORKER,
   type World,
 } from "../world.ts"
@@ -144,6 +146,7 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
+import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
@@ -238,7 +241,7 @@ function openEnds(h: Hand): Task {
   // No program here goes on after a wait, so this `open` must not wait.
   going(h, () => openAs(h, FIFO, Rights.READ, FdFlag.NONBLOCK), reader)
   openAs(h, FIFO, Rights.WRITE)
-  h.world.calls.setFlags(reader, 0, 0)
+  h.world.by.setFlags(reader, 0, 0)
   return reader
 }
 /** Another process waits for all bytes of that file. */
@@ -259,7 +262,7 @@ function interrupted(h: Hand): void {
 /** Opens a file for writing, and goes to `place`. */
 function openAt(h: Hand, path: string, place: number, flags = 0): number {
   const fd = h.open(path, { flags, write: true })
-  const at = h.world.calls.seek(h.task, fd, place, Whence.SET)
+  const at = h.world.by.seek(h.task, fd, place, Whence.SET)
   if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
   return fd
 }
@@ -293,10 +296,10 @@ function aColdDirectory(h: Hand): void {
 }
 /** The first process waits for a page of its file that only the disk has, and is woken without it. */
 function askDisk(h: Hand): void {
-  const { files, kernel, calls } = h.world
+  const { files, kernel, by } = h.world
   h.open("/open/a", { write: true })
   // It has no page of before, which nobody would free.
-  for (const size of [0, 2 * PAGE]) calls.truncate(h.task, 0, size)
+  for (const size of [0, 2 * PAGE]) by.truncate(h.task, 0, size)
   const row = files.at.inode + h.look("/open/a").ino * InodeField.WORDS
   files.w[row + InodeField.DIRECT] = COLD_MAP
   waits(() => read(h, 0, 100))
@@ -305,7 +308,7 @@ function askDisk(h: Hand): void {
 /** One of its two threads makes the next call, in a directory whose names the page brings. */
 function worksWhereNamesCome(h: Hand): void {
   mkdir(h, NAMES_COME)
-  h.world.files.awaitNames(NAMES_COME)
+  h.world.root.awaitNames(NAMES_COME)
   chdir(h, NAMES_COME)
   thread(h, true)
 }
@@ -786,7 +789,7 @@ const single: Readonly<Record<string, Stop>> = {
   "read a hole": {
     prepare: (h) => {
       const fd = h.open("/open/a", { write: true })
-      h.world.calls.truncate(h.task, fd, 9000)
+      h.world.by.truncate(h.task, fd, 9000)
     },
     call: (h) => read(h, 0, 9000),
     several: true,
@@ -918,7 +921,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "read zeros": {
     prepare: (h) => {
-      h.world.files.device("/dev/zero", Device.ZERO)
+      h.world.root.device("/dev/zero", Device.ZERO)
       h.open("/dev/zero")
     },
     call: (h) => read(h, 0, 5000),
@@ -939,7 +942,7 @@ const single: Readonly<Record<string, Stop>> = {
   "read a piece of it from the start again": {
     prepare: (h) => {
       startedText(h)
-      h.world.calls.seek(h.task, 0, 0, Whence.SET)
+      h.world.by.seek(h.task, 0, 0, Whence.SET)
     },
     call: (h) => read(h, 0, 4),
   },
@@ -954,7 +957,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "mount a volume": { call: (h) => volumes(h).mount("/open/d") },
   "mount /proc": {
-    prepare: (h) => h.world.files.makeDirs("/proc"),
+    prepare: (h) => h.world.root.mkdir("/proc"),
     call: (h) => volumes(h).mount("/proc", { computed: true }),
   },
   // Its files go in changes of their own.
@@ -1316,11 +1319,11 @@ const single: Readonly<Record<string, Stop>> = {
   // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {
     prepare: (h) => {
-      const { calls, kernel } = h.world
+      const { by, kernel } = h.world
       pipe(h)
       const files = [0, h.open("/etc/passwd")]
       for (const fd of files) kernel.useFile(h.task.slot, fd)
-      for (const fd of files) calls.close(h.task, fd)
+      for (const fd of files) by.close(h.task, fd)
     },
     call: (h) => h.world.kernel.releaseFiles(h.task.slot),
   },
@@ -1920,9 +1923,13 @@ function comparable(live: Tables): Tables {
     words[word] = 0
   words[NETWORK_BASE + Network.Listeners] = 0
   dropOldNotes(words, at.processes)
+  dropNotedEnds(words, at.processes)
   return copy
 }
-/** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
+/**
+ * What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. In Rust the parent hears
+ * how the program was going to end.
+ */
 async function tryEnd(
   name: string,
   { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, afterwards }: End,
@@ -1944,6 +1951,7 @@ async function tryEnd(
   prepare?.(hand)
   const leaving = slot(hand)
   if (leaving === NONE) throw new Error(`${name}: nobody is there to leave`)
+  const pid = kernel.proc(kernel.proc(leaving, P.Home), P.Pid)
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
@@ -1988,6 +1996,7 @@ async function tryEnd(
   }
   restore(live, before)
   const old = await lost()
+  const killed = kernel.core ? [old, withOwnEnd(old, pid, status)] : [old]
   const bad: string[] = []
   if (await run(Infinity)) bad.push(`${name}: stopped too early`)
   const done = await lost()
@@ -1998,11 +2007,12 @@ async function tryEnd(
     if (fate === Fate.GOES_ON && kernel.mutex.holder !== 0) say("nobody else gets the lock")
     const now = await lost()
     for (const text of broken(judge).concat(auditAdded(judge.kernel))) say(text)
-    const [notOld, notDone] = [differences(now, old, true), differences(now, done, true)]
-    if (notOld.length === 0) count.old++
+    const isOld = killed.some((state) => differences(now, state, true).length === 0)
+    const notDone = differences(now, done, true)
+    if (isOld) count.old++
     if (notDone.length === 0) count.done++
-    if (notOld.length > 0 && notDone.length > 0)
-      for (const text of notOld.concat("or", notDone)) say(text)
+    else if (!isOld)
+      for (const text of differences(now, killed.at(-1)!, true).concat("or", notDone)) say(text)
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
     for (const text of afterwards?.(hand.with(judge)) ?? []) say(text)
   }

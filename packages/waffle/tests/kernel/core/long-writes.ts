@@ -11,27 +11,15 @@ import { HeldPages } from "../../../kernel/core/tables.ts"
 import { Changes, type Copy } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import {
   END,
-  FIRST_VOLUME,
   fileAt,
   InodeField,
   LONG_WRITE_PAGES,
   PAGE,
   PageField,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { Change, DIRECT_PAGES as DIRECT, Errno, Head, newStat, ROOT_INO } from "../core.ts"
-import {
-  AT_CWD,
-  copyOf,
-  keepInMemory,
-  makeWorld,
-  newWorker,
-  OTHER,
-  restore,
-  stopClock,
-  tablesOf,
-  WORKER,
-} from "../world.ts"
+import { Change, DIRECT_PAGES as DIRECT, Errno, Head } from "../core.ts"
+import { copyOf, restore, tablesOf } from "../compared-tables.ts"
+import { AT_CWD, keepInMemory, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { CheckedCore } from "./checked.ts"
@@ -191,7 +179,7 @@ class Team {
   }
   positionOf(fd: number): number {
     const { task, world } = this.h
-    return world.calls.seek(task, fd, 0, Whence.CUR)
+    return world.by.seek(task, fd, 0, Whence.CUR)
   }
   contents(): Uint8Array {
     const { one, look } = this
@@ -231,11 +219,11 @@ class Disk {
     private readonly f: Findings,
     private readonly h: Hand,
   ) {
-    const { w, at } = h.world.files
+    const { store: w, at } = h.world
     this.changes = new Changes(w, at, (work) => work(), { saved() {}, dropped() {} })
   }
   private bytesOf(page: number): Uint8Array {
-    const { w, at } = this.h.world.files
+    const { store: w, at } = this.h.world
     return new Uint8Array(w.buffer, w.byteOffset + at.page * 4 + page * PAGE, PAGE)
   }
   take(): void {
@@ -243,14 +231,14 @@ class Disk {
     this.copies = this.changes.take().copies
     const places = new Set(this.copies.map(({ file, index }) => `${file}/${index}`))
     this.f.equal("places in files that are saved", places.size, this.copies.length)
-    const { w, at } = this.h.world.files
+    const { store: w, at } = this.h.world
     const isLost = ({ page }: Copy): boolean =>
       w[at.pageTable + page * PageField.WORDS + PageField.INODE] === 0
     this.f.equal("pages of no file that are saved", this.copies.filter(isLost).length, 0)
   }
   finish(): void {
     const { copies } = this
-    const { w } = this.h.world.files
+    const { store: w } = this.h.world
     for (const { page, file, index } of copies)
       this.saved.set(`${file}/${index}`, this.bytesOf(page).slice())
     const blocks = Int32Array.from(copies, (_, index) => index + 1)
@@ -265,7 +253,7 @@ class Disk {
     this.take()
     this.finish()
     const { f, h } = this
-    const { w, at } = h.world.files
+    const { store: w, at } = h.world
     const { ino, size } = h.look(path)
     const pages = Array.from({ length: at.pages }, (_, page) => page).filter((page) => {
       const row = at.pageTable + page * PageField.WORDS
@@ -314,7 +302,7 @@ type Home = (typeof Home)[keyof typeof Home]
 function mix(f: Findings, home: Home, seed: number): number {
   const STEPS = 60
   const h = new Hand(home === Home.DISK)
-  if (home === Home.VOLUME) mountHere(f, h)
+  if (home === Home.VOLUME) mountHere(h)
   const team = new Team(f, h)
   const disk = home === Home.DISK ? new Disk(f, h) : undefined
   // More than half of the few pages would be unsaved soon, and then a write waits for the disk.
@@ -347,9 +335,8 @@ function mix(f: Findings, home: Home, seed: number): number {
   disk?.check(PATH)
   return came / STEPS
 }
-function mountHere(f: Findings, h: Hand, pages?: number): void {
-  const volume = new Volumes(h.world.files).mount("/open", { pages })
-  f.isTrue(`it is a volume: ${volume}`, volume > FIRST_VOLUME)
+function mountHere(h: Hand, pages?: number): void {
+  h.world.root.mount("/open", pages)
 }
 class Lost extends Error {}
 /** A Worker that ends before one of its stores leaves everything as it is. */
@@ -362,7 +349,7 @@ function isLost(work: () => void): boolean {
     throw error
   }
 }
-const heldBy = ({ world }: Hand, worker: number): number => world.files.w[Head.HELD + worker]!
+const heldBy = ({ world }: Hand, worker: number): number => world.store[Head.HELD + worker]!
 /** So many bytes were in a file that is gone. Their pages are free, or still on the list for the disk. */
 function soil({ h, one }: Pick<Team, "h" | "one">, bytes = 2 * STEP): void {
   const fd = h.open("/open/gone", { flags: Open.CREAT, write: true })
@@ -370,7 +357,7 @@ function soil({ h, one }: Pick<Team, "h" | "one">, bytes = 2 * STEP): void {
   one.list([BUFFER, bytes])
   one.write(fd)
   h.world.five.close(fd)
-  h.world.calls.unlink(h.task, AT_CWD, "/open/gone")
+  h.world.by.unlink(h.task, AT_CWD, "/open/gone")
 }
 
 const cases: Cases = {
@@ -395,7 +382,7 @@ const cases: Cases = {
       [DIRECT + 5, DIRECT + 4],
     ] as const) {
       const h = new Hand(false)
-      mountHere(f, h, room)
+      mountHere(h, room)
       const team = new Team(f, h)
       const { model, one, position } = team
       team.byOne(long(Way.POSITION, BEFORE, 0, OLD))
@@ -444,7 +431,7 @@ const cases: Cases = {
       const disk = new Disk(f, h)
       const elsewhere = h.open("/tmp-file", { flags: Open.CREAT, write: true })
       f.isTrue(`${what}: another file: ${elsewhere}`, elsewhere >= 0)
-      if (own !== undefined) mountHere(f, h, own)
+      if (own !== undefined) mountHere(h, own)
       const team = new Team(f, h)
       const { one, position, model } = team
       if (before > 0) team.byOne(long(Way.POSITION, before * PAGE, 0, OLD))
@@ -452,13 +439,13 @@ const cases: Cases = {
       disk.take()
       disk.finish()
       if (leaves !== undefined) f.equal("a change elsewhere", one.resize(elsewhere, 1), 0)
-      const { w } = h.world.files
+      const { store: w } = h.world
       keepInMemory(h.world, room)
       const sizes: number[] = []
       one.onPark = () => {
-        const found = newStat()
-        h.other.files.stat(ROOT_INO, PATH, true, found)
-        sizes.push(found.size / PAGE)
+        // By somebody who doesn't wait.
+        const found = h.other.by.stat(h.other.tasks[1]!, AT_CWD, PATH, true)
+        sizes.push(typeof found === "number" ? found : found.size / PAGE)
         disk.take()
         disk.finish()
         // A save also finds out what others have left, and what was replaced.
@@ -477,16 +464,15 @@ const cases: Cases = {
   "a file in a volume in memory gets no page that the disk still looks at"(f) {
     const h = new Hand(true)
     soil({ h, one: new Program(h, MEMORY) })
-    const { w, at } = h.world.files
+    const { store: w, at } = h.world
     f.isTrue("pages of the file that is gone are on the list", w[Head.PAGE_AGAIN] !== 0)
-    mountHere(f, h)
+    mountHere(h)
     const team = new Team(f, h)
     team.byOne(long(Way.POSITION, STEP))
     // Not the number that programs see: each volume counts for itself.
-    const found = newStat()
-    f.equal("a look at the file", h.world.files.stat(ROOT_INO, PATH, true, found), 0)
+    const file = h.world.rowOf(PATH)
     const rowOf = (page: number): number => at.pageTable + page * PageField.WORDS
-    const isIts = (page: number): boolean => w[rowOf(page) + PageField.INODE] === found.row
+    const isIts = (page: number): boolean => w[rowOf(page) + PageField.INODE] === file
     const its = Array.from({ length: at.pages }, (_, page) => page).filter(isIts)
     f.isTrue("the file has pages", its.length >= STEP / PAGE)
     let onList = 0
@@ -684,7 +670,7 @@ const cases: Cases = {
   // The pages that it had taken go back, and were never among those that the volume counts.
   "a Worker that is lost at any step leaves the pages of a volume in memory counted rightly"(f) {
     const h = new Hand(false)
-    mountHere(f, h)
+    mountHere(h)
     const team = new Team(f, h)
     team.byOne(long(Way.POSITION, 30_000, 0, OLD))
     loseAt(f, team, long(Way.PLACE, 20_000, 50_000), (steps) =>
@@ -753,11 +739,11 @@ const cases: Cases = {
           () => {
             if (others > 0) come()
             // One change sees that the bytes are at a wrong place, and the next one comes when they have moved.
-            if (others > 1) mover.files.meanwhile = () => void (mover.files.meanwhile = come)
+            if (others > 1) mover.meanwhile = () => void (mover.meanwhile = come)
           },
         )
         const what = `${way}, others came ${others} times`
-        f.isTrue(`${what}: all of them`, isInTheMiddle && mover.files.meanwhile === undefined)
+        f.isTrue(`${what}: all of them`, isInTheMiddle && mover.meanwhile === undefined)
         const { core } = mover.kernel
         const missed = core instanceof CheckedCore ? core.tally.calls.fd_write!.missed : -1
         f.equal(`${what}: went on in TypeScript`, missed, 0)
@@ -805,7 +791,7 @@ const cases: Cases = {
       two.onPark = program.onPark = () => {
         if (!isFull) throw new Error("it waits although there is room")
         isFull = false
-        others.files.truncate(kernel.handleOf(kernel.file(h.task.slot, filler)), 0)
+        others.root.put("/open/filler", new Uint8Array(0))
         disk.take()
         disk.finish()
       }
@@ -836,9 +822,7 @@ const cases: Cases = {
     const write = long(Way.PLACE, LENGTH, 300)
     const old = model.bytes
     team.expect(write)
-    const found = newStat()
-    f.equal("a look at the file", files.stat(ROOT_INO, PATH, true, found), 0)
-    const version = at.inode + found.row * InodeField.WORDS + InodeField.SEQ
+    const version = at.inode + world.rowOf(PATH) * InodeField.WORDS + InodeField.SEQ
     const seen = { old: 0, new: 0, torn: 0 }
     const look = (): void => {
       two.list([BUFFER, STEP])

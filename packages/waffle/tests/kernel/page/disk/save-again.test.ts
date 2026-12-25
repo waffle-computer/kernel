@@ -2,10 +2,10 @@
 import { afterEach, expect, test } from "bun:test"
 import { Park } from "../../../../kernel/page/api/life/options.ts"
 import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
-import { tellSite } from "../../../../store/disk/disk-hold.ts"
+import { doubtFile } from "../../../../store/disk/disk-hold.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../../../store/disk/unsaved.ts"
 import { put } from "../../../store/one-value.ts"
-import { FileState, Head, layoutOf, PAGE, PAGE_OWNER, SharedStore, SiteState } from "../../core.ts"
+import { FileState, Head, layoutOf, PAGE, PAGE_OWNER, SharedStore } from "../../core.ts"
 import { QuietWorker, startMounted } from "./quiet-worker.ts"
 import {
   Device,
@@ -131,12 +131,20 @@ test("a disk that refuses once and then hangs is given up too", async () => {
 })
 test("a site that is cleared while the end tries again ends it at once", async () => {
   let w: Int32Array | undefined
-  const ending = await page(FULL, {
-    [Told.REFUSED]: () => w && tellSite(w, SiteState.CLEARED),
-  })
+  const ending = await page(
+    { ...FULL, isCleared: true },
+    { [Told.REFUSED]: () => w && doubtFile(w) },
+  )
   ;({ w } = ending.words)
   expect(await ending.close(NEVER)).toBe(false)
   expect([Atomics.load(w, Head.FILE_STATE), ending.isFreed()]).toEqual([FileState.CLEARED, true])
+})
+test("a page that ends saves everything before it waits for what a doubt meant, because the browser may never say so", async () => {
+  const { close, words } = await page({ ...full(0), isSilent: true })
+  doubtFile(words.w)
+  // Whether it calls that saved depends on which of the two notices first that the time is over.
+  await close(SHORT_MS)
+  expect(hasUnsaved(words)).toBe(false)
 })
 test("a store that has failed for good is not tried again", async () => {
   const { close, words, told, untilGiven } = await page({ writes: [], rest: Device.BROKEN })

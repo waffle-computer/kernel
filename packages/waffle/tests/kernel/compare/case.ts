@@ -3,7 +3,6 @@ import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kern
 import {
   DupFlag,
   END,
-  FIRST_VOLUME,
   FOLLOW,
   freePage,
   Head,
@@ -17,14 +16,12 @@ import {
   STAT_BYTES,
   STEP_LOOKS,
   type Task,
-  Volumes,
   F,
   type LockKind,
   LockMode,
   Locks,
   NO_END,
 } from "../core.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
 import { observe as observeFor } from "../core/eventful.ts"
 import { allWritten, AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
@@ -52,6 +49,11 @@ export interface Case {
    * what is still to be done, and `ends` in `core/stopped.ts` shows that somebody does it.
    */
   readonly isInPieces?: true
+  /**
+   * The status with which the program ends in this call, for a case that is several changes. When its Worker is lost between them,
+   * everybody hears this in Rust, and in TypeScript that it was killed.
+   */
+  readonly ends?: number
   /** Only a program whose threads share its memory makes this call. */
   readonly needsThreads?: true
 }
@@ -131,14 +133,9 @@ export function thread(p: Program, isBegun = true): number {
 }
 /** Files in this directory are only in memory. */
 export const MEMORY = "/open/d"
-export function mountMemory({ world: { files, kernel } }: Program): number {
-  const volume = new Volumes(files, kernel.core as RustCore | undefined).mount(MEMORY)
-  if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
-  return volume
-}
+export const mountMemory = ({ world: { root } }: Program): void => root.mount(MEMORY)
 /** The disk Worker copies all pages that have changed, so they are off the list and no write may touch them. */
-export function freezePages({ world: { files } }: Program): void {
-  const { w, at } = files
+export function freezePages({ world: { at, store: w } }: Pick<Program, "world">): void {
   for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
     const row = at.pageTable + page * PageField.WORDS
     const next = w[row + PageField.NEXT]!
@@ -152,10 +149,10 @@ export function freezePages({ world: { files } }: Program): void {
   w[Head.PAGE_AGAIN] = 0
 }
 /** As right after the disk Worker has saved everything. */
-export function allSaved(p: Program): void {
+export function allSaved(p: Pick<Program, "world">): void {
   freezePages(p)
   allWritten(p.world)
-  p.world.files.w[Head.MARKED] = 1
+  p.world.store[Head.MARKED] = 1
 }
 /** Locks all of an open file, for the process or for whoever has that file. */
 export function lockAll(p: Program, slot: number, fd: number, kind: LockKind): void {

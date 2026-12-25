@@ -7,19 +7,8 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { Head } from "../core.ts"
-import {
-  broken,
-  clock,
-  copyOf,
-  LONG,
-  newTask,
-  newWorker,
-  OTHER,
-  restore,
-  type Tables,
-  tablesOf,
-  WORKER,
-} from "../world.ts"
+import { copyOf, restore, type Tables, tablesOf } from "../compared-tables.ts"
+import { broken, clock, LONG, newTask, newWorker, OTHER, WORKER } from "../world.ts"
 import {
   chmod,
   fill,
@@ -286,10 +275,10 @@ class Stage {
     const { memory } = world.kernel
     const other = newWorker(memory, at, OTHER, tasks)
     // The others are a process of their own, so that the program stays where it is.
-    other.seat.proc = newTask(other.calls, { uid: 0, gid: 0 })
+    other.seat.proc = newTask(other, { uid: 0, gid: 0 })
     this.other = new Hand(false).with(other)
     for (const act of before) this.must(act(this.other), "before")
-    if (from !== undefined) this.must(world.calls.chdir(tasks[who]!, from), from)
+    if (from !== undefined) this.must(world.by.chdir(tasks[who]!, from), from)
     const caller = newWorker(memory, at, WORKER, tasks, () => this.atStep())
     this.caller = new Hand(false).with(caller).as(who)
     this.live = tablesOf(world)

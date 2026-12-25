@@ -30,27 +30,32 @@ import {
   WORKER_BASE,
 } from "../core.ts"
 import {
-  type Answering,
-  answering,
-  broken,
   clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
+  clearTerminalModes,
   clearOldLinks,
-  clock,
   copyInto,
   copyOf,
   joinWaiting,
-  makeWorld,
-  newWorker,
-  OTHER,
   restore,
   type Tables,
   tablesOf,
+} from "../compared-tables.ts"
+import {
+  type Answering,
+  answering,
+  broken,
+  clock,
+  inOneMoment,
+  makeWorld,
+  newWorker,
+  OTHER,
   WORKER,
   type World,
 } from "../world.ts"
 import type { Case } from "./case.ts"
+import { dropNotedEnds } from "../how-it-ends.ts"
 import { Program } from "./program.ts"
 
 export interface Version {
@@ -74,9 +79,9 @@ const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
 /**
  * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
  * for a word that doesn't any more, what is left of a step that is over, what free files and handles say, by which name a file was
- * opened, a question for the disk that nobody has asked yet, and how many changes the call was. TypeScript frees a file in a change of
- * its own, after the one that takes its last name. They go to `into`, when somebody has room for them: to make some takes five times
- * as long.
+ * opened, the modes of terminals, a question for the disk that nobody has asked yet, and how many changes the call was. TypeScript
+ * frees a file in a change of its own, after the one that takes its last name. They go to `into`, when somebody has room for them: to
+ * make some takes five times as long.
  */
 export function comparable(live: Tables, into?: Tables): Tables {
   const tables = into ?? copyOf(live)
@@ -88,6 +93,7 @@ export function comparable(live: Tables, into?: Tables): Tables {
     if (words[row + P.Futex] !== Futex.Waiting)
       words[row + P.FutexAt] = words[row + P.FutexTurn] = 0
   }
+  dropNotedEnds(words, at.processes)
   for (let worker = 0; worker < MAX_WORKERS; worker++) {
     const row = WORKER_BASE + worker * W.WORDS
     words[row + W.Wake] = 0
@@ -108,6 +114,7 @@ export function comparable(live: Tables, into?: Tables): Tables {
   clearFreeFiles(tables)
   clearFreeHandles(tables)
   clearOpenedNames(tables)
+  clearTerminalModes(words)
   clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0
   joinWaiting(tables)
@@ -164,6 +171,15 @@ function wrongNames({ store, at }: Tables): string[] {
   }
   return wrong
 }
+/** More than any system has counted when it begins. An odd number says that somebody is in the middle of a change. */
+const COUNTED = 1000
+/**
+ * How many changes the first files take is up to the core that makes them. A program can read one of these numbers, in what it hears
+ * of a move, and the other one is what a full disk was full at.
+ */
+function countAlike({ store }: World): void {
+  store[Head.MOVED] = store[Head.CHANGES] = COUNTED
+}
 /** A system in which a case has made its preparations. */
 export class Side {
   readonly program: Program
@@ -181,10 +197,12 @@ export class Side {
     clock.now = THEN
     Object.assign(answering, version.core)
     const world = makeWorld(isDurable, PAGES, PROCESSES)
+    countAlike(world)
     this.program = new Program(world, isShared)
     if (tried.isLost) this.leaveAlone()
     tried.prepare?.(this.program)
     this.program.goOn()
+    inOneMoment(world)
     this.live = tablesOf(world)
     this.judge = this.newWorker(OTHER)
     this.slept = this.wakeWords()
