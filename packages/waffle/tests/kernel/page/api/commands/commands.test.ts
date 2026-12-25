@@ -115,13 +115,20 @@ test("signals keep their order, though the lock is taken at the first and free a
   const command = all.runtime.spawn("/bin/sleep")
   while (all.started.length === 0) await Bun.sleep(1)
   const arrived: number[] = []
-  const spy = spyOn(Kernel.prototype, "killGroup").mockImplementation((_, signal) => {
-    arrived.push(signal)
-    return 0
+  const { killGroup } = Kernel.prototype
+  const spy = spyOn(Kernel.prototype, "killGroup").mockImplementation(function (
+    this: Kernel,
+    ...given
+  ) {
+    // It throws while somebody has the lock, and is called again later.
+    const count = killGroup.apply(this, given)
+    arrived.push(given[1])
+    return count
   })
   expect(other.tryTake()).toBe(true)
   const stop = command.signal(STOP)
   for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+  expect(arrived).toEqual([])
   other.drop()
   await Promise.all([stop, command.signal(CONTINUE)])
   spy.mockRestore()
