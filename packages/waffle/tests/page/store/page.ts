@@ -49,8 +49,9 @@ class TestWorker extends Worker {
 globalThis.Worker = TestWorker
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-/** A few reads of a slow disk. */
-const READS_MS = 500
+/** Far longer than a read, or a flush before it, takes on a slow disk of a busy machine. */
+const READS_MOST_MS = 20_000
+const LOOK_EVERY_MS = 50
 /** Together they take less than a case may. */
 const COMMITS_MOST = 300
 const COMMIT_EVERY_MS = 100
@@ -158,11 +159,12 @@ const ops = {
     }
     for (let i = 0; i < COMMITS_FOR_TREE; i++) await commit(i)
   },
-  /** How often a slow disk was read until now, and a little later. */
+  /** How often a slow disk was read until now, and after the next read. The same number twice when no other one comes. */
   async readsLater(): Promise<number[]> {
     const { reads } = gate!
     const before = Atomics.load(reads, 0)
-    await sleep(READS_MS)
+    const end = performance.now() + READS_MOST_MS
+    while (Atomics.load(reads, 0) === before && performance.now() < end) await sleep(LOOK_EVERY_MS)
     return [before, Atomics.load(reads, 0)]
   },
   /** Blocks of the disk that are in use once there are fewer than `most`. What was deleted is free after some more commits. */
