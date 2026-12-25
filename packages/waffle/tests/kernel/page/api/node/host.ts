@@ -14,6 +14,7 @@ import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
 import { breaking, lostCases } from "../life/lost-cases.ts"
 import { here } from "../life/tools.ts"
+import { mountCases } from "../mounts/cases.ts"
 import { networkCases } from "../network/cases.ts"
 import { observeCases } from "../observe/cases.ts"
 import { rootedCases } from "../rooted/cases.ts"
@@ -69,6 +70,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   files: filesCases,
   host: hostCases,
   life: lostCases,
+  mounts: mountCases,
   network: networkCases,
   observe: observeCases,
   rooted: rootedCases,

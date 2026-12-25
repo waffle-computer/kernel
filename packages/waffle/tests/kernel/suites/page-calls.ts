@@ -18,23 +18,23 @@ const BROUGHT: readonly Guest[] = [
   guestOf(join(API, "catalog/forks.c")),
   guestOf(join(API, "catalog/counting-threads.c")),
 ].map((guest) => ({ ...guest, isApart: true }))
-const GUESTS = BROUGHT.concat(
-  [
-    "boot/first.c",
-    "commands/tree.c",
-    "life/ticking-threads.c",
-    "life/zone-calls.c",
-    "mounts/fills-mount.c",
-    "mounts/service.c",
-    "network/addresses.c",
-    "network/dials.c",
-    "network/serves.c",
-    "rooted/rival.c",
-    "streams/yes.c",
-    "terminals/glass.c",
-  ].map((file) => guestOf(join(API, file))),
-  guestOf(join(import.meta.dir, "../../fixtures/pid1-boot-guest.c")),
-)
+/** What the groups' cases run beside the system's programs, in a page as in Node and Bun. */
+export const OF_CASES: readonly Guest[] = [
+  "../../../fixtures/pid1-boot-guest.c",
+  "boot/first.c",
+  "commands/tree.c",
+  "life/ticking-threads.c",
+  "life/zone-calls.c",
+  "mounts/fills-mount.c",
+  "mounts/service.c",
+  "network/addresses.c",
+  "network/dials.c",
+  "network/serves.c",
+  "rooted/rival.c",
+  "streams/yes.c",
+  "terminals/glass.c",
+].map((file) => guestOf(join(API, file)))
+const GUESTS = BROUGHT.concat(OF_CASES)
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",
