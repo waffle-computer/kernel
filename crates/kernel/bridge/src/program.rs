@@ -266,6 +266,13 @@ fn is_for_javascript(bytes: u32) -> bool {
     cfg!(feature = "lane") || bytes >= FROM
 }
 
+impl Span {
+    /// Fills it with what is on the stage from `offset` on.
+    #[inline(always)]
+    pub fn take_from_stage(self, offset: u32) {
+        take(offset, self);
+    }
+}
 /// Bytes of the program onto the stage.
 #[inline(never)]
 pub fn put(mut offset: u32, mut from: Span) {
@@ -479,6 +486,11 @@ impl Pieces {
             done += part.bytes;
         }
         done
+    }
+    /// Whether the next so many bytes are together.
+    #[inline(always)]
+    pub fn begin_with(mut self, bytes: u32) -> bool {
+        self.next(bytes).bytes == bytes
     }
     /// Puts the next `most` bytes onto the stage. Answers how many there were.
     #[inline(always)]

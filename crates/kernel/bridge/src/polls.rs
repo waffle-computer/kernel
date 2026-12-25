@@ -1,6 +1,7 @@
 //! `poll_oneoff` and `ppoll`. The questions of a program go onto the stage one by one, and the kernel puts its answers beside them.
 //! Clocks are not its business: this part knows when they are due, and that is when the call stops waiting.
 use crate::program::Span;
+use crate::signals::{Masked, has_come};
 use crate::sleeps::moment_of;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
@@ -39,27 +40,23 @@ const COST: u32 = 16;
 
 #[unsafe(export_name = "wasi_snapshot_preview1.poll_oneoff")]
 pub extern "C" fn poll_oneoff(asked: u32, told: u32, count: u32, out: u32) -> Done {
-    match poll(asked, told, count, out).result() {
+    match poll(asked, told, count, out, 0).result() {
         Ok(_) => finish(Call::Poll, count * COST, wire::SUCCESS),
         Err(RefusalOf::Errno(failure)) => finish(Call::Poll, count * COST, failure.number()),
-        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::Needs) => {
+        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => {
             elsewhere(Call::Poll, 0, 0, || {
                 slow::poll_oneoff(asked, told, count, out)
             })
         }
     }
 }
-/// With another signal mask while it waits. The import that was there before does that.
+/// With another signal mask while it waits, unless `mask` is 0.
 #[unsafe(export_name = "runtime_proc.ppoll")]
 pub extern "C" fn ppoll(asked: u32, told: u32, count: u32, out: u32, mask: u32) -> Done {
-    let made = if mask == 0 {
-        poll(asked, told, count, out)
-    } else {
-        Answer::from_number(answer::NOT_HERE)
-    };
+    let made = poll(asked, told, count, out, mask);
     match made.result() {
         Ok(_) | Err(RefusalOf::Errno(_)) => finish(Call::Poll, count * COST, made.number()),
-        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::Needs) => {
+        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => {
             elsewhere(Call::Poll, 0, 0, || {
                 slow::ppoll(asked, told, count, out, mask)
             })
@@ -69,8 +66,8 @@ pub extern "C" fn ppoll(asked: u32, told: u32, count: u32, out: u32, mask: u32) 
 
 /// Not inlined, because both calls have it.
 #[inline(never)]
-fn poll(asked: u32, told: u32, count: u32, out: u32) -> Answer {
-    match Poll::of(asked, told, count, out).and_then(Poll::make) {
+fn poll(asked: u32, told: u32, count: u32, out: u32, mask: u32) -> Answer {
+    match Poll::of(asked, told, count, out).and_then(|poll| poll.make(mask)) {
         Some(made) => Answer::from_number(or_negative(made)),
         None => Answer::from_number(answer::NOT_HERE),
     }
@@ -84,20 +81,6 @@ struct Poll {
     count: u32,
     /// Where the number of answers goes.
     out: Span,
-}
-/// The clocks that a call asks about, once it has looked what time it is.
-#[derive(Clone, Copy)]
-struct Clocks {
-    /// When the call began to look at them. Their times count from there.
-    since: f64,
-    /// When the first of them is due.
-    first: f64,
-}
-impl Clocks {
-    const NONE: Clocks = Clocks {
-        since: 0.0,
-        first: f64::INFINITY,
-    };
 }
 impl Poll {
     #[inline(always)]
@@ -120,44 +103,51 @@ impl Poll {
         })
     }
     /// The first look waits for nothing. So a call that finds something ready doesn't ask what time it is.
+    ///
+    /// The computer's clock may be set while the call waits, so it asks anew when a time on that clock is due, each time that
+    /// something wakes it.
     #[inline(always)]
-    fn make(self) -> Here<u32> {
+    fn make(self, mask: u32) -> Here<u32> {
+        let _masked = Masked::at(mask)?;
         let mut tries = Tries::new(Handled::Ends).saying(step::LATE);
-        let mut clocks = Clocks::NONE;
-        let mut may_wait = true;
-        let (ready, timed) = loop {
-            // Others use the stage while this one waits, so the questions go there each time.
+        let (mut began, mut woken) = (None, None);
+        let mut has_looked = false;
+        let told = loop {
+            // Others use the stage while this one waits, so the questions go there each time, and nothing looks at them before.
             let timed = self.ask()?;
-            let ready = match tries.after(kernel::poll(caller(), self.count, tries.how())) {
-                Tried::Done(ready) => ready,
-                Tried::Again => continue,
-                Tried::Failed(failure) => return Some(Err(failure)),
-                Tried::NotHere => {
-                    if clocks.first < f64::INFINITY {
-                        host::counts_from(clocks.since);
-                    }
-                    return None;
+            if let Some(since) = woken.take() {
+                tries = tries.until(self.first_due(since));
+            }
+            match tries.after(kernel::poll(caller(), self.count, tries.how())) {
+                Tried::Done(0) => {}
+                Tried::Done(_) => break self.tell(0.0, f64::NEG_INFINITY),
+                Tried::Again => {
+                    woken = began;
+                    continue;
                 }
-            };
-            if ready > 0 || !may_wait {
-                break (ready, timed);
+                Tried::Failed(failure) => return Some(Err(failure)),
+                Tried::NotHere => return None,
             }
-            may_wait = false;
-            if timed > 0 {
-                clocks = self.clocks();
+            tries = Tries::new(Handled::Ends);
+            if timed == 0 {
+                continue;
             }
-            if clocks.first <= clocks.since {
-                break (0, timed);
+            let now = host::now();
+            let since = *began.get_or_insert(now);
+            let first = self.first_due(since);
+            if first > now {
+                tries = tries.until(first);
+                continue;
             }
-            tries = Tries::new(Handled::Ends).until(clocks.first);
+            if mask == 0 || has_looked || !has_come() {
+                break self.tell(since, now);
+            }
+            // A signal that only this mask lets in ends the call also when it has no time. The wait sees it. When the program leaves
+            // that signal for later, the call ends in time.
+            has_looked = true;
+            tries = tries.until_after_a_look(first);
         };
-        let over = match timed {
-            _ if ready > 0 => f64::NEG_INFINITY,
-            1 => clocks.first,
-            // One that came first does not hide the others that have come meanwhile.
-            _ => host::now(),
-        };
-        self.out.put_word::<0>(self.tell(clocks.since, over));
+        self.out.put_word::<0>(told);
         Some(Ok(0))
     }
     /// Puts all questions onto the stage. Answers how many of them are about a clock. Nothing when one is of a kind that nobody
@@ -181,7 +171,6 @@ impl Poll {
             let question = if let Some(want) = want {
                 Question::of_file(about, want, kind as u8)
             } else {
-                // The time that somebody has used is for TypeScript.
                 let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(about as i32)? else {
                     return None;
                 };
@@ -192,9 +181,10 @@ impl Poll {
         }
         Some(timed)
     }
+    /// When the first of its clocks is due, on the clock of `host::now`. Times that aren't moments count from `since`, when the
+    /// call began to look at the clock.
     #[inline(always)]
-    fn clocks(self) -> Clocks {
-        let since = host::now();
+    fn first_due(self, since: f64) -> f64 {
         let mut first = f64::INFINITY;
         let mut left = self.asked;
         for index in 0..self.count {
@@ -203,7 +193,7 @@ impl Poll {
                 first = first.min(due(asked, since));
             }
         }
-        Clocks { since, first }
+        first
     }
     /// Tells the program what is ready, and which clocks were due by `over`. Answers how much that is.
     #[inline(always)]

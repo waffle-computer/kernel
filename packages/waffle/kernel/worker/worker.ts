@@ -106,8 +106,8 @@ export const ops = {
   awaitNames: (path: string) => files.patient(() => files.awaitNames(path)),
   /** Put an empty volume in memory on a directory, and take it away with all that is in it. */
   mount: (path: string, options?: MountOptions) =>
-    files.patient(() => new Volumes(files).mount(path, options)),
-  unmount: (path: string) => files.patient(() => new Volumes(files).unmount(path)),
+    files.patient(() => new Volumes(files, host.core).mount(path, options)),
+  unmount: (path: string) => files.patient(() => new Volumes(files, host.core).unmount(path)),
   compileAhead: (path: string) => host.compileAhead(path),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),

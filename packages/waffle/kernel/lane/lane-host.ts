@@ -613,8 +613,10 @@ export class LaneHost extends Host {
       const go = (): void => {
         runner.moving = true
         p.deadline = Infinity
+        this.kernel.wakesUp(p.slot)
         resolve()
       }
+      this.kernel.fallsAsleep(p.slot, p.seen)
       this.waiting.set(p.slot, { p, runner, go })
       if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
     })

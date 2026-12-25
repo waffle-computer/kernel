@@ -287,6 +287,7 @@ export class System {
       options.supplier ?? {},
       (ino, source, bytes) =>
         this.call("fillPending", [ino, source, bytes], undefined, this.anyNumber),
+      this.core?.questions,
     )
     this.locks = options.locks ?? navigator.locks
     this.lockNames.add(lifeLock(pageLock.name))

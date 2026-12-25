@@ -96,6 +96,7 @@ const LEADER = lines(
   "then it ends: 1",
 )
 const KEEPS = "a signal that waits stays when it becomes ignored"
+const LOWEST = "it takes the lowest, whoever it was sent to"
 const cases: readonly Case[] = fatal.concat(everySignal, [
   {
     name: "of several signals the lowest comes first, and each once",
@@ -113,7 +114,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "what the first thread sent itself comes before what the process got",
     script: "pending own",
     out: lines("the second one to itself: 15 1"),
-    fails: { typescript: "it takes the lowest number, whoever got it" },
+    fails: { today: LOWEST, typescript: LOWEST },
   },
   {
     name: "the same signal waits once for the thread and once for the process",

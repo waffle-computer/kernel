@@ -17,7 +17,6 @@ import { makeForPage, pageSide } from "./page-terminals.ts"
 import {
   BUFFER,
   type Choose,
-  type Dice,
   GUEST_PAGES,
   IOVS,
   OUT,
@@ -28,6 +27,7 @@ import {
   type Step,
   type Subject,
 } from "./together.ts"
+import type { Dice } from "./dice.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 const SETTINGS = 3072

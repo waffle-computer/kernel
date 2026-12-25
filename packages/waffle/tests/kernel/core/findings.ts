@@ -7,9 +7,11 @@ import {
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Change, Head } from "../core.ts"
+import { Head, P } from "../core.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
+import { CheckedCore } from "./checked.ts"
+import { Asleep, type Program } from "./program.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
 const MOST_SHOWN = 60
@@ -37,16 +39,6 @@ export class Findings {
 }
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
-
-/** Somebody wants to hear of `changes` from now on. Only TypeScript tells such things, so calls go on there. */
-export function hearOf(
-  { world: { files } }: Hand,
-  changes: number,
-  tell: (change: Change) => void = () => {},
-): void {
-  files.witness = { tell, tellOpen: tell, tellGone: () => tell(Change.GONE), spread() {} }
-  files.w[Head.WATCHED] = changes
-}
 
 /** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
 export class ColdFile {
@@ -83,6 +75,45 @@ export class ColdFile {
     this.w[this.question + LoadField.STATE] = LoadState.DONE
     this.h.world.kernel.wakeDiskWaiters()
   }
+}
+
+/** Somebody wants to hear of `changes` from now on, and nobody listens. For calls that go other ways then. */
+export function hearOf({ world: { files } }: Hand, changes: number): void {
+  const tell = (): void => {}
+  files.witness = { tell, tellOpen: tell, tellGone: tell, spread: tell }
+  files.w[Head.WATCHED] = changes
+}
+
+/** That no call of these names needed the TypeScript core. */
+export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): void {
+  const { core } = h.world.kernel
+  if (!(core instanceof CheckedCore)) return
+  for (const name of names) f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
+}
+/** Something that whoever waits may sleep through: it isn't for them, or their time is over by then. */
+export interface Unheard {
+  readonly unheard: () => void
+}
+/**
+ * The wait of a program runs `acts` one after the other, and the program is not there to wait for more. Tells how many ran. The wait
+ * goes on after each of them, also when nobody has ended it, so this asks whether somebody has.
+ */
+export function onWaits(
+  program: Program,
+  ...acts: readonly ((() => void) | Unheard)[]
+): () => number {
+  const { kernel } = program.h.world
+  let waits = 0
+  program.onPark = () => {
+    const act = acts[waits++]
+    if (!act) throw new Asleep("it waits again")
+    if (typeof act !== "function") return act.unheard()
+    const { slot } = program.by ?? program.h.task
+    const before = kernel.proc(slot, P.Wake)
+    act()
+    if (kernel.proc(slot, P.Wake) === before) throw new Error(`nobody has ended wait ${waits}`)
+  }
+  return () => waits
 }
 
 /** Tells everybody who has asked the disk for something that it is there, or why it isn't: a negative errno. */

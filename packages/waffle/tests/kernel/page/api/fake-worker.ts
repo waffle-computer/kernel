@@ -292,10 +292,16 @@ export function makeRuntime(
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, ownFiles, { ...programs, ...later })
   const sent: number[] = []
-  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) => {
-    sent.push(bytes.buffer.byteLength)
-    return files.patient(() => files.fillContents(ino, source, bytes))
-  })
+  const pending = new Pending(
+    kernel,
+    files,
+    supplies,
+    (ino, source, bytes) => {
+      sent.push(bytes.buffer.byteLength)
+      return files.patient(() => files.fillContents(ino, source, bytes))
+    },
+    core?.questions,
+  )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const compiled: string[] = []
