@@ -218,6 +218,11 @@ export interface Compiled {
   /** See `Program`. The Workers share these. */
   readonly source?: Uint8Array
 }
+/** Which file has a compiled program. Its key also says which contents, so nobody has to read them to know. */
+export interface CompiledFile {
+  readonly key: string
+  readonly compiled: Compiled
+}
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
@@ -236,6 +241,12 @@ export function adopt(
   program.outside = outside
   program.source = source
   program.module = module
+}
+
+/** What `adopt` took, for another Worker. */
+export function compiledOf(program: Program): Compiled {
+  const { id, first, again, shared, long, tables, fork, outside, source } = program
+  return { id, module: program.module!, first, again, shared, long, tables, fork, outside, source }
 }
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */

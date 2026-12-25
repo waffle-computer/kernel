@@ -1,6 +1,7 @@
 // The kernel's tables and the operations on them. Every Worker runs this code on the same shared
 // words. One lock guards all of it, and the file store too. Every change to a live word is first noted in the
 // undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
+import { AT_CWD } from "../../abi/calls.ts"
 import { sharedNow } from "../../../../store/clock.ts"
 import { nsAt, putNs } from "../../../../store/time.ts"
 import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
@@ -645,12 +646,12 @@ export class Kernel {
     this.wakeEveryone()
   }
 
-  /** The number of a process of `worker` that was told to end and is still there, or `NONE`. Only a hint. */
+  /** The number of a process of `worker` that has to end and is still there, or `NONE`. A stopped one only ends once it goes on. Only a hint. */
   dyingIn(worker: number): number {
     const { words } = this
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = rowOf(slot)
-      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && words[row + P.Kill] !== 0) return words[row + P.Pid]!
+      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && this.isEnding(slot)) return words[row + P.Pid]!
     }
     return NONE
   }
@@ -1747,6 +1748,10 @@ export class Kernel {
     if (pending === 0 || words[row + P.Critical] !== 0 || words[home + P.After] !== Job.None) return 0
     return pending & words[home + P.Caught]! & ~words[row + P.Blocked]!
   }
+  /** The handler of one of these signals is due, one bit each. */
+  isDue(slot: number, signals: number): boolean {
+    return (this.due(slot) & signals) !== 0
+  }
   deliverable(slot: number): boolean {
     return this.due(slot) !== 0 && this.proc(this.proc(slot, P.Home), P.Stopped) === 0
   }
@@ -2574,15 +2579,16 @@ export class Kernel {
   }
 
   /**
-   * Keeps the open file behind `fd` for a call of the thread `slot`, whoever closes the descriptor meanwhile. Answers its
-   * row, or `NONE`. A call uses two at most.
+   * Keeps the open file behind `fd` for a call of the thread `slot`, whoever closes the descriptor meanwhile, or the working
+   * directory when that is `AT_CWD`. Answers its row, or `NONE`. A call uses two at most.
    */
   useFile(slot: number, fd: number): number {
     return this.change(this, this.useFileLocked, slot, fd)
   }
   private useFileLocked(slot: number, fd: number): number {
     const row = rowOf(slot)
-    const file = this.file(this.words[row + P.Home]!, fd)
+    const home = this.words[row + P.Home]!
+    const file = fd === AT_CWD ? this.proc(home, P.Cwd) - 1 : this.file(home, fd)
     if (file === NONE) return NONE
     const at = row + (this.words[row + P.Uses] === 0 ? P.Uses : P.UsesToo)
     if (this.words[at] !== 0) throw new Error("a call uses three open files")

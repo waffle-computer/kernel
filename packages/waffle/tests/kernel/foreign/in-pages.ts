@@ -1,6 +1,5 @@
 /** Runs attempts in a page, each beside somebody who must not notice. */
 import { type Attempt, Ends, FOLDER, NEW_PLAYGROUND, scriptOf, wrongEnd } from "./attempt.ts"
-import { ATTEMPTS } from "./attempts.ts"
 import { type BootOptions, type Ended, KernelPage } from "../runner/kernel-page.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
@@ -70,14 +69,16 @@ async function untilEnd({ ends }: Attempt, ran: Promise<Ended>): Promise<Ended |
   return Promise.race([ran, late])
 }
 
-/** Of the attempts whose kind is in `kinds`, those that belong to `share` of `shares`. */
+/** Of the attempts whose kind is in `kinds`, or of all, those that belong to `share` of `shares`. */
 export async function attemptAll(
   run: TestRun,
   way: Way,
-  kinds: readonly string[],
   [share, shares]: readonly [share: number, shares: number],
+  kinds?: readonly string[],
 ): Promise<void> {
-  const all = kinds.flatMap((kind) =>
+  // It takes a second to make the programs, and each part of every suite loads this file.
+  const { ATTEMPTS } = await import("./attempts.ts")
+  const all = (kinds ?? Object.keys(ATTEMPTS)).flatMap((kind) =>
     ATTEMPTS[kind]!.map((attempt) => ({ name: `${way}: ${kind}: ${attempt.name}`, attempt })),
   )
   const chosen = run.choose(all.filter((_, at) => at % shares === share - 1))

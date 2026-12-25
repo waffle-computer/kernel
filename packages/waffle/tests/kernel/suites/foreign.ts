@@ -18,6 +18,6 @@ const suite: Suite = {
   site: () => Site.New,
   guests: () => kernelGuests(...USUAL),
   run: (run) =>
-    attemptAll(run, Way.FOUR, ["loops", "shapes", "faults"], [Number(run.plan.part), SHARES]),
+    attemptAll(run, Way.FOUR, [Number(run.plan.part), SHARES], ["loops", "shapes", "faults"]),
 }
 export default suite

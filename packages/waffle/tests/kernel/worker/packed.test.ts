@@ -90,7 +90,8 @@ testReleased("copies that a page makes of a packed program are those of the buil
     const program = await released(id)
     const list = (await Bun.file(`${import.meta.dir}/fork-lists/${id}.json`).json()) as ForkList
     const { bytes, copies } = await packed(id, program, { ...APART, list })
-    expect(packedIn(bytes).fork?.copies).toEqual(copies.map(sha256Of))
+    const known = copies.map((file) => ({ bytes: file.length, sha256: sha256Of(file) }))
+    expect(packedIn(bytes).fork?.copies).toEqual(known)
     expect(filesBeside(bytes)).toBe(copies.length)
     const back = undone(bytes)
     expect(sha256Of(back)).toBe(list.build)

@@ -14,6 +14,7 @@
  * `home` is the row of a process, which has its descriptors, its directory and its user. `slot` is the one of a thread,
  * which has its signal mask and the open file that its call uses. For a process with one thread they are the same.
  */
+import { AT_CWD } from "../../abi/calls.ts"
 import { SLOW } from "../../abi/gate.ts"
 import { Access, accessOf, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
 import { COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../files/src/shared/layout.ts"
@@ -27,7 +28,6 @@ import { Device, FileSystem } from "../devices.ts"
 import type { Files } from "../files.ts"
 import { DupFlag, FOLLOW, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
 
-const AT_CWD = -2
 const SLASH = 47
 /** The contents of the file in `Beside.wanted` have to come first, from the page or from the system image. Never an errno. */
 export const NOT_THERE = -0x20001
@@ -163,7 +163,8 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   }
   /**
    * The directory where a path starts, or -errno. What follows is done for the process of the thread `slot`. `held` is the
-   * row plus one of the open file that `dirfd` was when its call looked it up, see `CombinedCalls.fileOf`, or 0.
+   * row plus one of the open file that `dirfd` was when its call looked it up, see `CombinedCalls.fileOf`, or 0. The same
+   * goes for the working directory, see `keepCwd`.
    */
   function base(slot: number, dirfd: number, first: number, held: number): number {
     const home = w[PROCS + slot * P.WORDS + P.Home]!
@@ -172,7 +173,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     who[Who.UID] = w[row + P.Uid]!
     who[Who.GID] = w[row + P.Gid]!
     if (first === SLASH) return ROOT_INO
-    const file = dirfd === AT_CWD ? w[row + P.Cwd]! : held || openFile(row, dirfd)
+    const file = held || (dirfd === AT_CWD ? w[row + P.Cwd]! : openFile(row, dirfd))
     if (file === 0) return -Errno.BADF
     const at = FILES + (file - 1) * F.WORDS
     if (!isStored(w[at + F.Kind]!)) return -ENOTDIR

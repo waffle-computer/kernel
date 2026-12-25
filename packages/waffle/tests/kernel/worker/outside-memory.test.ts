@@ -1,7 +1,7 @@
 /** Programs that no compiler made: what the page counts for them is what they have, also while they are read and compiled. */
 import { expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
-import { admitted } from "../../../kernel/worker/admission.ts"
+import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { type Admission, compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"

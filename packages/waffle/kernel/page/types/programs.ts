@@ -13,6 +13,10 @@ export type ProgramLoadState =
   | { readonly kind: typeof ProgramLoadKind.ERROR; readonly error: unknown }
 
 export type ProgramDefinition = {
+  /** Loads and compiles it before somebody runs it, so that its first start need not wait. That begins when the system has
+   * started and the page's first command has printed something. Nothing waits for it, and after a failure the first start tries
+   * again. Otherwise it is loaded when somebody runs it. */
+  readonly preload?: boolean
   readonly onLoad?: (state: ProgramLoadState) => void
 } & (
   | {

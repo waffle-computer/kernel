@@ -1,6 +1,7 @@
 /** Files and names that come late: what a page brings, when, and what programs see of it. Run in browsers. */
 import type { Result } from "../combined/driver.ts"
 import { Errno } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { ending } from "../../packages/waffle/tests/kernel/apps/one-file/programs.ts"
 import { CannotBring, type Supplier } from "./pending.ts"
 import { hexOf, sourceOf } from "./source.ts"
 import type { MountOptions } from "../../packages/waffle/kernel/core-ts/late/volumes.ts"
@@ -151,11 +152,6 @@ export type Case = readonly [name: string, prepare: (shelf: Shelf) => unknown, s
 const LOOK_MS = 20
 const LONG = "0123456789abcde\n".repeat(200_000)
 const HELLO = "hello\n"
-/** A program that only ends, `(memory (export "memory") 1) (func (export "_start"))`, and no copy of one that the page has. */
-const STRANGER = Uint8Array.from(
-  atob("AGFzbQEAAAABBAFgAAADAgEABQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAAKBAECAAs="),
-  (letter) => letter.charCodeAt(0),
-)
 const file = (shelf: Shelf): Promise<number> => shelf.file("/work/a", HELLO)
 const held = async (shelf: Shelf): Promise<void> => {
   shelf.hold()
@@ -192,8 +188,8 @@ export const CASES: readonly Case[] = [
   ["cut in the middle", file, "late truncate a 4; cat a", { out: "hell", asked: ["1"] }],
   ["added to", file, "echo new >>a; cat a", { out: "hello\nnew\n", asked: ["1"] }],
   ["it is there, so O_EXCL fails", file, "set -C; echo new >a; echo $?", { out: "2\n", err: "/usr/bin/dash: 1: cannot create a: File exists\n", asked: [] }],
-  ["removed on the way", held, `cat a & ${BEGUN}; rm a; ${NOW}; wait $!; echo $?`, { out: "1\n", err: "cat: a: No such file or directory\n", asked: ["1"] }],
-  ["replaced on the way", held, `cat a & echo new >b; ${BEGUN}; late mv b a; ${NOW}; wait $!; cat a`, { out: "new\nnew\n", asked: ["1"] }],
+  ["removed on the way", held, `cat a & ${BEGUN}; rm a; ${STOPPED}; wait $!; echo $?`, { out: "1\n", err: "cat: a: No such file or directory\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
+  ["replaced on the way", held, `cat a & echo new >b; ${BEGUN}; late mv b a; ${STOPPED}; wait $!; cat a`, { out: "new\nnew\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
   ["written on the way", held, `cat a & ${BEGUN}; echo new >a; ${NOW}; wait $!; cat a`, { out: "new\nnew\n", asked: ["1"] }],
   ["the program ends", held, `cat a & p=$!; ${BEGUN}; kill $p; wait $p 2>/dev/null; echo $?`, { out: "143\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
   ["it ends and another one comes", held, `cat a & p=$!; ${BEGUN}; kill $p; ${STOPPED}; cat a`, { out: HELLO, asked: ["1", "1"], aborted: ["1"] }, lookUntilStopped],
@@ -219,9 +215,9 @@ export const CASES: readonly Case[] = [
     await s.file("/work/in", HELLO)
   }, "late spawn ./a once in; ls", { out: "hello\nended 0\na\nin\nonce\n", asked: ["1", "2"] }],
   ["posix_spawn of a program that nobody knows", async (s) => {
-    await s.file("/work/a", STRANGER, 0o755)
+    await s.file("/work/a", ending(3), 0o755)
     await s.file("/work/in", HELLO)
-  }, "late spawn ./a once in; ls", { out: "ended 0\na\nin\nonce\n", asked: ["1", "2"] }],
+  }, "late spawn ./a once in", { out: "ended 3\n", asked: ["1", "2"] }],
   ["posix_spawn gets no file", async (s) => s.file("/work/in", HELLO, 0o644, Errno.IO), "late spawn /usr/bin/cat once in; echo $?", { out: "I/O error\n1\n", asked: ["1"] }],
   ["the parent ends in posix_spawn", async (s) => {
     s.hold()

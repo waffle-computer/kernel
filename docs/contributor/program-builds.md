@@ -170,10 +170,11 @@ first. The programs of `/programs/manifest.json` name their files in their rows,
 }
 ```
 
-The program has the SHA-256 of each of its files, and a page runs no file with any other content. A new list also changes
-the program, so publish the files of one build together. The page adds the hash to the address:
-`app.fork.wasm?sha256=<hash>`. A server may ignore the query, and a service worker that keeps the files for offline use has
-to. If a file is missing or has another content, the page asks once more, past the browser's cache.
+The program has the size and the SHA-256 of each of its files. A page runs no file with any other content, and stops
+reading one that is longer. A new list also changes the program, so publish the files of one build together. The page adds
+the hash to the address: `app.fork.wasm?sha256=<hash>`. A server may ignore the query, and a service worker that keeps the
+files for offline use has to. If a file is missing or has another content, the page asks once more, past the browser's
+cache.
 
 Two packages can have the same program, each with files of its own. The page then takes them from the package that it
 loaded first.
@@ -183,6 +184,9 @@ If that answer is wrong too, the page makes all copies of the program itself, an
 makes them, without an error, when the receipt or the row has no `copies`. It then downloads `wafflify.wasm`, and the
 program's first `fork` takes longer: for Bash 0.15 to 0.2 seconds more on a desktop computer. `fork` fails only when that
 does not work either.
+
+In Node and Bun it is the same with files of the computer: `import.meta.url` makes `file:` addresses there, and
+`wafflify.wasm` comes from the installed package.
 
 ### Build programs for one version of the runtime
 
@@ -196,9 +200,6 @@ The end of a file shows both numbers, `version` and `tool`:
 ```sh
 tail -c 600 dist/app.wasm | strings
 ```
-
-In Node and Bun a program can't find these files yet, and its `fork` fails with `EIO`. For a program that runs there, give
-`packing` the option `insideBytes`, the size in bytes up to which all copies are inside `app.wasm`.
 
 For a new list, stage the program with `WAFFLE_NAMED_PROGRAMS_DIR` set. Then run this in `packages/waffle`, which starts
 ordinary commands in a shell or in `git` and prints the names as JSON:
