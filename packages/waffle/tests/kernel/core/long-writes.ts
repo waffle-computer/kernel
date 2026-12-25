@@ -521,6 +521,28 @@ const cases: Cases = {
     f.equal("those that the disk would save", onList, 0)
     team.compare("a volume beside a disk")
   },
+  // Nobody writes into that page, so the file gets another one for the bytes behind its end.
+  "a file that grows while the disk reads its last page leaves no page behind"(f) {
+    const [SIZE, FURTHER] = [100, 5000]
+    const h = new Hand(true)
+    const disk = new Disk(f, h)
+    const team = new Team(f, h)
+    team.byOne(long(Way.POSITION, SIZE))
+    disk.take()
+    disk.finish()
+    const before = h.head(Head.PAGES_LEFT)
+    team.byOne(long(Way.PLACE, SIZE))
+    disk.take()
+    team.resize(FURTHER)
+    disk.finish()
+    f.equal("free pages after it has grown", h.head(Head.PAGES_LEFT), before)
+    team.byOne(long(Way.PLACE, SIZE, FURTHER - SIZE))
+    disk.take()
+    team.byOne(long(Way.PLACE, SIZE, 2 * FURTHER))
+    disk.finish()
+    f.equal("free pages after a write behind its end", h.head(Head.PAGES_LEFT), before - 2)
+    team.compare("both")
+  },
   // The places of all steps are taken with the first one, but at the end of a file each looks for it.
   "what others do between two steps of a longer write"(f) {
     const [FROM, LENGTH, THEIR_LENGTH] = [100, 2 * STEP + 3000, 500]

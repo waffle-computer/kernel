@@ -15,6 +15,7 @@ import {
   ROOM_TRIES,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { HeldPages } from "../../../kernel/core/tables.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { DIRECT_PAGES as DIRECT, Errno, F, Head, mountRow } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -159,6 +160,10 @@ class Scene {
     this.f.equal(`${length} bytes ${way}, ${place}: the count`, got, count)
     this.put(place, bytes.subarray(0, got))
   }
+  cut(size: number): void {
+    this.f.equal(`a cut to ${size}`, this.program.resize(this.fds[Way.PLACE], size), 0)
+    this.model = this.model.slice(0, size)
+  }
   put(place: number, bytes: Uint8Array): void {
     if (bytes.length === 0) return
     const model = new Uint8Array(Math.max(this.model.length, place + bytes.length))
@@ -296,16 +301,34 @@ function isLost(work: () => void): boolean {
   }
 }
 
+/** How many bytes `work` copies into pages that no file has yet. */
+function copiedBy(work: () => void): number {
+  const { add } = HeldPages.prototype
+  let copied = 0
+  HeldPages.prototype.add = function (this: HeldPages, bytes: Uint8Array) {
+    add.call(this, bytes)
+    copied += bytes.length
+  }
+  try {
+    work()
+    return copied
+  } finally {
+    HeldPages.prototype.add = add
+  }
+}
+
 const cases: Cases = {
   "long writes into a cache that is full wait for the disk, one after the other"(f) {
     const [WRITES, LENGTH, PLACES] = [40, 60_000, 30]
+    const WAYS = [Way.PLACE, Way.POSITION, Way.END]
     for (const cache of [64, 256])
       for (const limit of [undefined, 4096]) {
         const scene = new Scene(f, { cache, ...(limit !== undefined && { limit }) })
         let parks = 0
         for (let i = 0; i < WRITES && f.wrong.length === 0; i++) {
-          const place = (i % PLACES) * LENGTH + (i % 3) * 1000
-          scene.write(i % 2 === 0 ? Way.PLACE : Way.POSITION, place, LENGTH)
+          const way = WAYS[i % WAYS.length]!
+          const place = (i % PLACES) * LENGTH + (i % 2) * 1000
+          scene.write(way, way === Way.END ? scene.model.length : place, LENGTH)
           parks += scene.parks
         }
         f.isTrue(`${cache} pages, limit ${limit}: nobody waited`, parks > 0)
@@ -338,22 +361,53 @@ const cases: Cases = {
     scene.check("afterwards")
     scene.end()
   },
+  "a write copies nothing before there is a page for the map of the file too"(f) {
+    // Down to where it always has to wait, and up to where it never does.
+    const [PART, FEWEST, MOST] = [4, 14, 34]
+    let waits = 0
+    for (let left = FEWEST; left <= MOST; left++) {
+      const scene = new Scene(f, { cache: 64 })
+      const { h, program } = scene
+      const filler = h.open("/open/filler", { flags: Open.CREAT, write: true })
+      program.list([BUFFER, PAGE])
+      // Some stay free for others, and then this waits.
+      while (h.head(Head.PAGES_LEFT) > left && scene.parks === 0) program.write(filler)
+      const copied = copiedBy(() => scene.write(Way.PLACE, (DIRECT + 2) * PAGE, PART * PAGE))
+      f.equal(`${left} pages left: bytes that were copied`, copied, PART * PAGE)
+      waits += scene.parks
+      scene.end()
+    }
+    f.isTrue(`it waited ${waits} times`, waits > 0 && waits < MOST - FEWEST)
+  },
   "when the disk takes nothing more, a long write ends with what is in the file"(f) {
-    const LENGTH = 1024 * 1024
-    for (const way of [Way.PLACE, Way.POSITION, Way.END]) {
-      const scene = new Scene(f, { cache: 128, bytes: LENGTH })
-      scene.write(way, 0, 1000)
+    const BEFORE = 1000
+    const SMALL = { cache: 128, first: 0 } as const
+    // Here a step can get fewer pages than it wants. One of the two comes to that, because the first bytes are half a step.
+    const [LARGE, HALF] = [2048, 64 * PAGE]
+    for (const { way, cache, first } of [
+      { ...SMALL, way: Way.PLACE },
+      { ...SMALL, way: Way.POSITION },
+      { ...SMALL, way: Way.END },
+      { cache: LARGE, first: 0, way: Way.END },
+      { cache: LARGE, first: HALF, way: Way.END },
+    ]) {
+      const LENGTH = 2 * cache * PAGE
+      const scene = new Scene(f, { cache, bytes: LENGTH })
+      scene.write(way, 0, BEFORE)
       scene.near.disk.commit()
       scene.disk.isDiskFull = true
+      if (first > 0) scene.write(way, BEFORE, first)
+      const place = BEFORE + first
       const bytes = scene.bytes(LENGTH)
-      const count = scene.call(scene.program, way, 1000, bytes)
-      f.isTrue(`${way}: ${count} bytes`, count > SHORT && count < LENGTH)
-      scene.put(1000, bytes.subarray(0, count))
-      scene.write(way, 1000 + count, 20_000, 0)
+      const count = scene.call(scene.program, way, place, bytes)
+      const what = `${way}, ${cache} pages, behind ${place} bytes`
+      f.isTrue(`${what}: ${count} bytes`, count > SHORT && count < LENGTH)
+      scene.put(place, bytes.subarray(0, count))
+      scene.write(way, place + count, 20_000, 0)
       scene.disk.isDiskFull = false
       scene.near.disk.commit()
-      scene.write(way, 1000 + count, 20_000)
-      scene.check(way)
+      scene.write(way, place + count, 20_000)
+      scene.check(what)
       scene.end()
     }
   },
@@ -385,6 +439,20 @@ const cases: Cases = {
     scene.write(Way.PLACE, PAGES * PAGE - 100, 101, 100)
     scene.check("one byte too much")
     scene.end()
+  },
+  "a cut makes room for as much again, also when only the disk has the pages"(f) {
+    const [PAGES, KEPT] = [DIRECT + 1, 2]
+    for (const isCold of [false, true]) {
+      const scene = new Scene(f, { cache: 256, limit: PAGES + 1 })
+      scene.write(Way.PLACE, 0, PAGES * PAGE)
+      if (isCold) scene.makeCold()
+      scene.cut(KEPT * PAGE)
+      const what = isCold ? "on the disk" : "in memory"
+      f.equal(`${what}: pages`, scene.pages, KEPT)
+      scene.write(Way.PLACE, KEPT * PAGE, PAGES * PAGE, (PAGES - KEPT) * PAGE)
+      scene.check(what)
+      scene.end()
+    }
   },
   "a write into a volume with little room puts in what fits, and the next one says that there is none"(
     f,
