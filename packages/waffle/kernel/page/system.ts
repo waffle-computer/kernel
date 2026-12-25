@@ -52,7 +52,7 @@ import {
 import { errorOf } from "./disk-errors.ts"
 import { formatInMemory, memoryLimit, startWhenNeeded } from "./memory-files.ts"
 import { DISK_ENDED, isAllSaved, lossOf, type OwnDisk } from "./own-disk.ts"
-import { unlessAborted } from "./own/aborts.ts"
+import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
 import { programRows } from "./program-rows.ts"

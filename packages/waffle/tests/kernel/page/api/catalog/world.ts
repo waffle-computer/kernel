@@ -101,13 +101,14 @@ interface Behaving {
   readonly failures?: number
   readonly gate?: Promise<unknown>
   readonly bytes?: Uint8Array
+  readonly prepared?: PreparedReceipt
 }
 /** A package with one program, `tool`, that has two paths. */
 export class Tool {
   loads = 0
   disposals = 0
   readonly pkg: ProgramPackage
-  constructor({ failures = 0, gate, bytes = WASM }: Behaving = {}) {
+  constructor({ failures = 0, gate, bytes = WASM, prepared }: Behaving = {}) {
     const source = async (): Promise<Uint8Array> => {
       this.loads++
       if (this.loads <= failures) throw new Error("the source is not available")
@@ -115,7 +116,7 @@ export class Tool {
       return bytes
     }
     const dispose = async (): Promise<void> => void this.disposals++
-    const program = { path: "/usr/bin/tool", aliases: ["/bin/tool"], source }
+    const program = { path: "/usr/bin/tool", aliases: ["/bin/tool"], source, prepared }
     this.pkg = { name: "tool", programs: [program], dispose }
   }
 }
