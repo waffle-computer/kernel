@@ -34,6 +34,7 @@ export const waylandSdkSources = [
 export const wasiCommandBundle = "wasi-command.mjs"
 export const wasiCommandSources = [
   "program-wasi-command.ts",
+  "program-wasi-ask.ts",
   "program-wasi-clock.ts",
   "program-wasi-locks.ts",
   "program-wasi-lock-table.ts",

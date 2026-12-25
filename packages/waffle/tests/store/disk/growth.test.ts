@@ -111,14 +111,14 @@ test(
 
 test("the last save does not make the file grow, however much it has to write", () => {
   const files = new Files(2)
-  const { file, disk, store } = files
+  const { file, disk } = files
   // The page is busy from now on, and nothing lets the file grow.
   files.saveUntilTight(20)
   files.change(MOST)
   const size = file.getSize()
   disk.save(false, true)
   expect(file.getSize()).toBe(size)
-  expect(store.w[Head.SYNC_ERRNO]).toBe(0)
+  expect(disk.refusal).toBe(0)
   files.checkSaved()
 })
 

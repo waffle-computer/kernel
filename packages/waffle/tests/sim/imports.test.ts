@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { existsSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 
 const ROOT = join(import.meta.dir, "../../../..")
@@ -22,13 +23,18 @@ async function filter(): Promise<readonly Bun.Glob[]> {
   return simulator.map((pattern) => new Bun.Glob(pattern))
 }
 
+/** Some files import `x.js` and mean the `x.ts` beside them. */
+function sourceOf(path: string): string {
+  const source = path.replace(/\.js$/, ".ts")
+  return existsSync(join(ROOT, source)) ? source : path
+}
 const transpiler = new Bun.Transpiler({ loader: "ts" })
 async function importedBy(file: string): Promise<readonly string[]> {
   if (!file.endsWith(".ts")) return []
   const imports = transpiler.scanImports(await Bun.file(join(ROOT, file)).text())
   return imports
     .filter(({ path }) => path.startsWith("."))
-    .map(({ path }) => relative(ROOT, join(ROOT, dirname(file), path)))
+    .map(({ path }) => sourceOf(relative(ROOT, join(ROOT, dirname(file), path))))
 }
 
 test("CI runs the simulator when any file changes that it is built from", async () => {
