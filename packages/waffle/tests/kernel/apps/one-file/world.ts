@@ -18,6 +18,8 @@ import {
   signaled,
   startErrnoOf,
 } from "../../core.ts"
+import { Core, coreNamed } from "../../core/builds.ts"
+import { CheckedCore } from "../../core/checked.ts"
 import { type Page, pageOn } from "../page.ts"
 import { type Change, clear, put, RUNNABLE } from "./changes.ts"
 import { ending, execs, LARGE, LOOKED_AT, ONE, OTHER, spawns, SYSTEM, TWO } from "./programs.ts"
@@ -63,6 +65,43 @@ class WatchedFiles extends Files {
     return super.close(handle)
   }
 }
+/** Its steps are the calls for a start. What one of them does in Rust is a change of its own, or only a look. */
+class WatchedCore extends CheckedCore {
+  override findProgram(
+    ...given: Parameters<CheckedCore["findProgram"]>
+  ): ReturnType<CheckedCore["findProgram"]> {
+    between()
+    return super.findProgram(...given)
+  }
+  override openProgram(
+    ...given: Parameters<CheckedCore["openProgram"]>
+  ): ReturnType<CheckedCore["openProgram"]> {
+    between()
+    return super.openProgram(...given)
+  }
+  override openedProgram(
+    ...given: Parameters<CheckedCore["openedProgram"]>
+  ): ReturnType<CheckedCore["openedProgram"]> {
+    between()
+    return super.openedProgram(...given)
+  }
+  override readProgram(
+    ...given: Parameters<CheckedCore["readProgram"]>
+  ): ReturnType<CheckedCore["readProgram"]> {
+    between()
+    return super.readProgram(...given)
+  }
+  override forgetProgram(
+    ...given: Parameters<CheckedCore["forgetProgram"]>
+  ): ReturnType<CheckedCore["forgetProgram"]> {
+    between()
+    return super.forgetProgram(...given)
+  }
+}
+const WATCHED: Pick<HostOptions, "coreOf"> =
+  coreNamed(process.env.LAB_CORE) === Core.CHECKED
+    ? { coreOf: (modules, around) => new WatchedCore(modules, around) }
+    : {}
 /** Lets another Worker start every program, and starts what others give it. */
 export class ApartHost extends SuspendHost {
   protected override mustLeave(): boolean {
@@ -131,7 +170,13 @@ export interface World extends Page {
 }
 export async function world({ isApart = false, ...options }: Options = {}): Promise<World> {
   const Host = isApart ? ApartHost : SuspendHost
-  const host = await boot({ Files: WatchedFiles, Host, compile: compileChecked, ...options })
+  const host = await boot({
+    Files: WatchedFiles,
+    Host,
+    compile: compileChecked,
+    ...WATCHED,
+    ...options,
+  })
   const { files, kernel } = host
   const { memory, at } = kernel
   const hosts = [host]
