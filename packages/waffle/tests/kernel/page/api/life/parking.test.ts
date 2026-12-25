@@ -87,6 +87,20 @@ test("a page that is left does not wait for good for a disk that hangs", async (
   eyes.see(Sight.Left)
   expect(fileState(w)).toBe(FileState.OPEN)
 })
+test("a page that is left while its disk Worker is still in line for the volume waits until it has left the line", async () => {
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved("hidden"))
+  setFileState(w, FileState.RETURNING)
+  // Another thread, because the page keeps this one busy.
+  const worker = new Worker(new URL("line-worker.ts", import.meta.url).href)
+  ends.push(async () => worker.terminate())
+  await new Promise((resolve) => {
+    worker.onmessage = resolve
+    worker.postMessage(w)
+  })
+  eyes.see(Sight.Left)
+  expect(fileState(w)).toBe(FileState.CLOSED)
+})
 test("a window that is used again looks whether its site was cleared", async () => {
   const eyes = new Eyes()
   const { w } = await running(eyes, saved())
@@ -124,6 +138,31 @@ test("a start is over when its page is hidden, if it would have to give the volu
   eyes.see(Sight.Hidden)
   expect(await readiness).toBe(HIDDEN)
   expect(eyes.listening).toBe(0)
+})
+test.each([
+  { park: "never", isPhone: true },
+  { park: "auto", isPhone: false },
+  { park: "hidden", isPhone: false },
+] as const)(
+  "a start is over when its page is left, whatever it does when hidden: %p",
+  async ({ park, isPhone }) => {
+    const story = news()
+    const eyes = new Eyes(true, isPhone)
+    const { readiness } = starting(eyes, saved(park))
+    eyes.see(Sight.Left)
+    expect(await readiness).toBe(HIDDEN)
+    expect(story).toEqual([Fate.GivenUp])
+    expect(eyes.listening).toBe(0)
+  },
+)
+test("a page that is left while its start is already ended says only that", async () => {
+  const story = news()
+  const eyes = new Eyes()
+  const { runtime, readiness } = starting(eyes, saved())
+  const ending = runtime.dispose()
+  eyes.see(Sight.Left)
+  await Promise.all([ending, readiness])
+  expect(story).toEqual([Fate.Ended])
 })
 test("a page that is hidden already does not even begin", async () => {
   const { readiness, starts } = starting(new Eyes(false, true), saved())

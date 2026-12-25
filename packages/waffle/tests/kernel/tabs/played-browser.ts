@@ -52,7 +52,7 @@ export class PlayedDisk {
   get life(): string {
     return this.heard.flatMap((message) => ("lineUp" in message ? [message.lineUp.life] : []))[0]!
   }
-  count(kind: "mount" | "withdraw" | "back"): number {
+  count(kind: "mount"): number {
     return this.heard.filter((message) => kind in message).length
   }
 }

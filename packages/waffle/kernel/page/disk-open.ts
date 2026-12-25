@@ -46,15 +46,16 @@ export const lockOf = (name: string): VolumeLock => ({
   answered: () => isTaken(navigator.locks, `asked-${crypto.randomUUID()}`),
 })
 
-/** Waits for the volume as long as `patience` says. */
+/** Waits for the volume as long as `patience` says, or until nobody wants it any more. */
 export async function takeVolume(
   lock: VolumeLock,
   patience: Omit<Patience, "handoffTimeoutMs">,
   tellStage: TellStage,
+  unwanted?: AbortSignal,
 ): Promise<GiveBack> {
   const { onBusy, reloadGraceMs } = patience
   const late = new AbortController()
-  const taking = lock.take(late.signal)
+  const taking = lock.take(unwanted ? AbortSignal.any([late.signal, unwanted]) : late.signal)
   // It counts once it is waited for.
   taking.catch(() => {})
   const isFree = await Promise.race([taking.then(() => true), lock.answered().then(() => false)])
@@ -70,7 +71,7 @@ export async function takeVolume(
     clearTimeout(timer)
   }
   // The time is also over when the browser had stopped this page for a while.
-  if (!(await lock.isTaken())) return takeVolume(lock, patience, tellStage)
+  if (!(await lock.isTaken())) return takeVolume(lock, patience, tellStage, unwanted)
   throw new DiskRefusal({
     code: Code.WorkspaceBusy,
     message: "Workspace is open in another owner",
@@ -81,12 +82,17 @@ export async function takeVolume(
  * Who has the volume now may keep it for as long as a person looks at it. This page's programs would stand still all that time,
  * so the volume is lost for them.
  */
-export async function takeAgain(name: string): Promise<GiveBack> {
+export async function takeAgain(
+  name: string,
+  unwanted: AbortSignal,
+  lock = lockOf(name),
+): Promise<GiveBack> {
   try {
     return await takeVolume(
-      lockOf(name),
+      lock,
       { onBusy: Busy.Error, reloadGraceMs: RETURN_MS },
       () => {},
+      unwanted,
     )
   } catch (error) {
     if (!(error instanceof DiskRefusal)) throw error

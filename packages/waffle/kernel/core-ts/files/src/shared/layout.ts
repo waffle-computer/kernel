@@ -178,6 +178,8 @@ export enum FileState {
   BROKEN = 4,
   /** Whatever could be saved is. The file and the lock are about to be free, in WebKit as soon as the page's own thread has time. */
   CLOSING = 5,
+  /** Somebody wants the file back. The disk Worker is in line for the lock, or has it and opens the file. */
+  RETURNING = 6,
 }
 
 /** What becomes of changes in the first volume. */

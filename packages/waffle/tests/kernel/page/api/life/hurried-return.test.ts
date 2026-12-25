@@ -1,0 +1,285 @@
+/**
+ * A tab that is hidden, seen and hidden again faster than its disk Worker can follow. The page, the Worker's loop and its way to
+ * the volume's lock are the real ones, in one thread. The browser's locks, the file and the person are played.
+ */
+import { afterEach, expect, spyOn, test } from "bun:test"
+import { FakeLocks } from "../../../../../../../tools/waffle-sim/origin/locks.ts"
+import { type PageView, Parking, Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
+import { takeAgain, type VolumeLock } from "../../../../../kernel/page/disk-open.ts"
+import { fileState } from "../../../../../store/disk/disk-hold.ts"
+import { type OpenFile, runDisk } from "../../../../../store/disk/disk-loop.ts"
+import { openVolume } from "../../../../../store/disk/volume.ts"
+import { type GiveBack, holdLock, isTaken } from "../../../../../store/disk/web-locks.ts"
+import { MemoryFile } from "../../../../store/memory-file.ts"
+import { FileState, Head, layoutOf, OpenFlag, PAGE, ROOT_INO, SharedStore } from "../../../core.ts"
+
+const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
+const DISK = 9
+const LOCK = "volume:shared"
+const MINE = "this tab"
+const OTHER = "another tab"
+const FINISHED = "the course is over"
+
+const ends: (() => void)[] = []
+afterEach(() => {
+  for (const end of ends.splice(0)) end()
+})
+
+/** A phone in somebody's hand. */
+class Eyes implements PageView {
+  private hear: (sight: Sight) => void = () => {}
+  isHidden = (): boolean => false
+  isStoppedWhenHidden = (): boolean => true
+  listen(listener: (sight: Sight) => void): () => void {
+    this.hear = listener
+    return () => (this.hear = () => {})
+  }
+  see(sight: Sight): void {
+    this.hear(sight)
+  }
+}
+
+class Tab {
+  readonly eyes = new Eyes()
+  readonly locks = new FakeLocks()
+  /** What the page and the file have heard, in order. */
+  readonly story: string[] = []
+  readonly store: SharedStore
+  readonly w: Int32Array
+  /** What happens at a moment that a test has chosen. */
+  onFlush = (): void => {}
+  onReopen = (): void => {}
+  onLock = (): void => {}
+  /** WebKit tells a Worker that its wait is over only when the page has time. */
+  pageHasTime: Promise<void> = Promise.resolve()
+  private readonly at = layoutOf(SIZES)
+  private readonly memory = new SharedArrayBuffer(this.at.bytes)
+  private readonly file = this.openFile()
+  private readonly disk = openVolume(this.memory, this.at, DISK, this.file)
+
+  constructor() {
+    this.store = new SharedStore(this.memory, this.at, 1)
+    this.w = new Int32Array(this.memory)
+    const parking = new Parking(this.eyes, "auto")
+    parking.opened(this.w)
+    ends.push(
+      () => parking.stop(),
+      hearOfVolume(({ fate }) => this.story.push(fate)),
+    )
+  }
+  private openFile(): OpenFile {
+    const data = new MemoryFile()
+    return {
+      isLost: false,
+      read: data.read.bind(data),
+      write: data.write.bind(data),
+      getSize: data.getSize.bind(data),
+      truncate: data.truncate.bind(data),
+      flush: () => {
+        data.flush()
+        this.onFlush()
+      },
+      close: () => void this.story.push("file closed"),
+      isCurrent: async () => true,
+      reopen: async () => {
+        this.onReopen()
+        this.story.push("file open")
+        return true
+      },
+    }
+  }
+  get state(): string {
+    return FileState[fileState(this.w)]!
+  }
+  get holder(): string | undefined {
+    return this.locks.holder(LOCK)
+  }
+  write(): void {
+    const handle = this.store.open(ROOT_INO, "/new", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    expect(this.store.write(handle, new Uint8Array(PAGE).fill(1), 0)).toBe(PAGE)
+    this.store.close(handle)
+  }
+  /** Somebody else gets the volume. Answers how that one gives it back. */
+  takenByAnother(): () => void {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    void this.locks.as(OTHER, () => this.locks.request(LOCK, {}, () => promise))
+    return resolve
+  }
+  private readonly lock: VolumeLock = {
+    take: async (signal) => {
+      try {
+        const giveBack = await holdLock(this.locks.manager(MINE), LOCK, signal)
+        this.onLock()
+        return giveBack
+      } catch (error) {
+        await this.pageHasTime
+        throw error
+      }
+    },
+    isTaken: () => isTaken(this.locks.manager(MINE), LOCK),
+    answered: () => isTaken(this.locks.manager(MINE), "asked"),
+  }
+  /** The disk Worker's life. Whenever it sleeps, the next step of `course` is taken. It ends with the last one. */
+  async live(course: Iterator<void>): Promise<void> {
+    let giveBack: GiveBack = await this.lock.take(new AbortController().signal)
+    const running = runDisk({
+      w: this.w,
+      at: this.at,
+      owner: DISK,
+      disk: this.disk,
+      file: this.file,
+      sleep: () => {
+        if (course.next().done) throw new Error(FINISHED)
+      },
+      takeLock: async (signal) => void (giveBack = await takeAgain("shared", signal, this.lock)),
+      giveLockBack: () => giveBack(),
+    })
+    await expect(running).rejects.toThrow(FINISHED)
+  }
+}
+
+type Store = (words: Int32Array, index: number, value: number) => number
+/** Calls `then` once, when the disk Worker is about to say `state`, or right after that. */
+function whenSaying(state: FileState, when: "before" | "after", then: () => void): void {
+  const store: Store = Atomics.store.bind(Atomics)
+  const watched: Store = (words, index, value) => {
+    if (index !== Head.FILE_STATE || value !== state) return store(words, index, value)
+    spy.mockRestore()
+    if (when === "before") then()
+    store(words, index, value)
+    if (when === "after") then()
+    return value
+  }
+  const spy = spyOn(Atomics, "store").mockImplementation(watched as typeof Atomics.store)
+  ends.push(() => spy.mockRestore())
+}
+
+test.each<{ moment: string; plan: (tab: Tab, show: () => void) => void }>([
+  {
+    moment: "during the last save",
+    plan: (tab, show) => {
+      tab.onFlush = () => {
+        tab.onFlush = () => {}
+        show()
+      }
+    },
+  },
+  {
+    moment: "just before its disk Worker says that it closes the file",
+    plan: (_, show) => whenSaying(FileState.CLOSING, "before", show),
+  },
+  {
+    moment: "just after that",
+    plan: (_, show) => whenSaying(FileState.CLOSING, "after", show),
+  },
+])("a page that is seen again $moment keeps its volume", async ({ plan }) => {
+  const tab = new Tab()
+  await tab.live(
+    (function* () {
+      tab.write()
+      plan(tab, () => tab.eyes.see(Sight.Visible))
+      tab.eyes.see(Sight.Hidden)
+      yield
+      expect([tab.state, tab.holder]).toEqual(["OPEN", MINE])
+    })(),
+  )
+  await Bun.sleep(0)
+  expect(tab.story).toEqual([Fate.Away, Fate.Back])
+  expect(tab.locks.requested).toEqual([LOCK])
+})
+
+test("a tab that is hidden once more before it has its volume back leaves the line for it", async () => {
+  const tab = new Tab()
+  const seen: unknown[] = []
+  await tab.live(
+    (function* () {
+      tab.eyes.see(Sight.Hidden)
+      yield
+      const giveBack = tab.takenByAnother()
+      void tab.locks.whenQueued(LOCK).then(() => {
+        seen.push([tab.state, tab.locks.queued(LOCK)])
+        tab.eyes.see(Sight.Hidden)
+      })
+      tab.eyes.see(Sight.Visible)
+      yield
+      seen.push([tab.state, tab.holder, tab.locks.queued(LOCK)])
+      giveBack()
+      void tab.locks.whenFree(LOCK).then(() => seen.push("free"))
+      tab.eyes.see(Sight.Visible)
+      yield
+      seen.push([tab.state, tab.holder])
+    })(),
+  )
+  expect(seen).toEqual([["RETURNING", [MINE]], ["CLOSED", OTHER, []], "free", ["OPEN", MINE]])
+})
+test("a lock that comes just as the tab is hidden once more goes back, and nobody opens the file for that", async () => {
+  const tab = new Tab()
+  await tab.live(
+    (function* () {
+      tab.eyes.see(Sight.Hidden)
+      yield
+      tab.onLock = () => tab.eyes.see(Sight.Hidden)
+      whenSaying(FileState.CLOSED, "before", () => tab.story.push(`held by ${tab.holder}`))
+      tab.eyes.see(Sight.Visible)
+      yield
+      expect(tab.state).toBe("CLOSED")
+    })(),
+  )
+  expect(tab.story).toEqual([Fate.Away, "file closed", Fate.Away, "held by undefined"])
+})
+test("a page that is left hears at once that its disk Worker has left the line, also when the browser does not answer", async () => {
+  const tab = new Tab()
+  const page = Promise.withResolvers<void>()
+  tab.pageHasTime = page.promise
+  let isBusy = true
+  const course = (function* () {
+    tab.eyes.see(Sight.Hidden)
+    yield
+    tab.takenByAnother()
+    void tab.locks.whenQueued(LOCK).then(() => {
+      tab.eyes.see(Sight.Hidden)
+      whenSaying(FileState.CLOSED, "after", () => {
+        isBusy = false
+        page.resolve()
+      })
+    })
+    tab.eyes.see(Sight.Visible)
+    yield
+    expect([tab.state, isBusy]).toEqual(["CLOSED", false])
+  })()
+  await tab.live(course)
+})
+test("a tab that is hidden once more before its disk Worker gets in line does not get in line at all", async () => {
+  const tab = new Tab()
+  await tab.live(
+    (function* () {
+      tab.eyes.see(Sight.Hidden)
+      yield
+      whenSaying(FileState.RETURNING, "before", () => tab.eyes.see(Sight.Hidden))
+      tab.eyes.see(Sight.Visible)
+      yield
+      expect(tab.state).toBe("CLOSED")
+    })(),
+  )
+  expect(tab.locks.requested).toEqual([LOCK])
+})
+test("a tab that is hidden once more while its file opens closes it again", async () => {
+  const tab = new Tab()
+  const opening: string[] = []
+  await tab.live(
+    (function* () {
+      tab.eyes.see(Sight.Hidden)
+      yield
+      tab.onReopen = () => {
+        opening.push(tab.state)
+        tab.eyes.see(Sight.Hidden)
+      }
+      tab.eyes.see(Sight.Visible)
+      yield
+      expect([tab.state, tab.holder]).toEqual(["CLOSED", undefined])
+    })(),
+  )
+  expect(opening).toEqual(["RETURNING"])
+  expect(tab.story).toEqual([Fate.Away, "file closed", Fate.Away, "file open", "file closed"])
+})

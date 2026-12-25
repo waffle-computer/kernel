@@ -62,7 +62,7 @@ export class Parking {
     this.stopListening = view.listen((sight) => this.see(sight))
     if (view.isHidden()) this.hide()
   }
-  /** Aborted when the page is hidden before it has the volume. It would have to give it away at once. */
+  /** Aborted when the page is left, or hidden, before it has the volume. It would have to give it away at once. */
   get gaveUp(): AbortSignal {
     return this.start.signal
   }
@@ -98,11 +98,14 @@ export class Parking {
     tellOfVolume({ fate: Fate.Away })
   }
   private giveUp(): void {
+    // Its end ends the start too, and has told of itself.
+    if (this.isEnding) return
     tellOfVolume({ fate: Fate.GivenUp })
     this.start.abort(new Error(HIDDEN_START))
   }
   private leave(): void {
-    if (!this.w) return this.hide()
+    // The browser may keep the page, with a volume that nobody else can have then.
+    if (!this.w) return this.giveUp()
     this.isAway = true
     leaveVolume(this.w)
     tellOfVolume({ fate: Fate.Away })
