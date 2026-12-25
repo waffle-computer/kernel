@@ -10,7 +10,7 @@ use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Owner, Slot, WorkerId};
-use ground::lock::{Outside, Quiet};
+use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, SignalSet};
@@ -29,6 +29,13 @@ pub extern "C" fn version() -> i32 {
 #[expect(clippy::disallowed_methods, reason = "this is the start of the call")]
 pub fn begin(caller: u32) -> (Caller, Outside) {
     (Caller::of(caller), Outside::at_the_start())
+}
+
+/// A call of this Worker was cut off, whoever made it. See [`lock::abandon`].
+#[unsafe(no_mangle)]
+pub extern "C" fn abandon(caller: u32) {
+    let (me, mut outside) = begin(caller);
+    lock::abandon(&mut outside, me.worker);
 }
 
 /// Who makes a call.

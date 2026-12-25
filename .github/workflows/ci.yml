@@ -184,7 +184,7 @@ jobs:
               - "packages/waffle/browser/net/net-constants.ts"
               - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
               - "lab/files/src/shared/**"
-              - "lab/isolation/**"
+              - "lab/{abi,combined/core,isolation}/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
               - "package.json"
               - "bun.lock"

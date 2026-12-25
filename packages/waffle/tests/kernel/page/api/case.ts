@@ -57,8 +57,9 @@ export class Place {
   }
   /** What is still there of what `work` has used, after a moment. Nothing is right. */
   async left(work: () => Promise<unknown>): Promise<Partial<Left>> {
-    // The first command makes some things that stay.
+    // The first command makes some things that stay, and so does the page's first look into the files.
     await this.sh("true")
+    await this.runtime.filesystem.stat("/")
     const before = await this.steady()
     await work()
     for (let i = 0; i < SETTLE_LOOKS && isMore(this.counts(), before); i++) await sleep(LOOK_MS)

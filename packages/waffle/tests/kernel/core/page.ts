@@ -420,7 +420,7 @@ const NEEDS_STEPS = new Set([
 
 /** The exception of a full stack, or whatever else ends a call of the page and leaves the page alive. */
 class Cut extends Error {}
-/** Cuts a call at every step. Then the same page makes its next one, and that puts everything right. */
+/** Cuts a call at every step. Then everything is right at once, and the same page makes its next one. */
 function goOnAfterEach(
   equal: (what: string, got: unknown, want: unknown) => void,
   { prepare, call, several = false, wakes = false }: Stop,
@@ -449,8 +449,6 @@ function goOnAfterEach(
       if (!(error instanceof Cut)) throw error
     }
     left = Infinity
-    // Of a process that has no such descriptor, so it only needs the lock.
-    equal(`the next call after step ${steps}`, page.close(50), -Errno.BADF)
     equal(`the lock after step ${steps}`, h.world.words[h.world.at.base + Head.LOCK], 0)
     equal(`the tables after step ${steps}`, broken(h.world).slice(0, 3).join("; "), "")
     // How much was ever taken back is counted, and stays.
@@ -458,8 +456,11 @@ function goOnAfterEach(
     const [notOld, notDone] = [old, done].map((tables) =>
       differences(live, tables, true).filter((text) => !wakes || !isWake(text)),
     )
-    if (several || notOld!.length === 0 || notDone!.length === 0) continue
-    equal(`the change after step ${steps}`, notOld!.concat("or", notDone!).join("; "), "")
+    const isWhole = several || notOld!.length === 0 || notDone!.length === 0
+    if (!isWhole)
+      equal(`the change after step ${steps}`, notOld!.concat("or", notDone!).join("; "), "")
+    // Of a process that has no such descriptor, so it only needs the lock.
+    equal(`the next call after step ${steps}`, page.close(50), -Errno.BADF)
   }
 }
 

@@ -261,7 +261,8 @@ export function makeGuestImports(
       calls.halfOpen = 0
       return SLOW
     }
-    return follow(signature, plain(signature, first, toOpen), bound(seat, second, placement))
+    const begin = plain(signature, first, toOpen)
+    return follow(signature, begin, bound(seat, second, placement), seat.broken)
   }
   const FILE_MODE = 0o600
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
@@ -309,7 +310,7 @@ export function makeGuestImports(
     "runtime_fs.path_filestat_ext": () =>
       plain(SIGNATURES.stat, five.stat as WebAssembly.ImportValue, GOES_ON),
     "runtime_proc.fd_dup": () => plain(SIGNATURES.dup, five.dup as WebAssembly.ImportValue),
-    "runtime_proc.dup": () => ((fd: number) => five.dup(fd, 0, 0)) as WebAssembly.ImportValue,
+    "runtime_proc.dup": () => plain("i", (fd: number) => five.dup(fd, 0, 0)),
     // The first fork of a program waits until the module for its children is made.
     "runtime_proc.fork_reserve": () =>
       placement.blocking(

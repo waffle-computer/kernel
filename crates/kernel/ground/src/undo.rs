@@ -181,8 +181,8 @@ pub(crate) fn undo_with_readers() {
 }
 
 /// Whoever had the lock stopped in the middle: takes its change back, or finishes it when it was done but for its readers. The
-/// lock is the caller's, see `lock::take_over`. Answers how many words were put back, or minus the number of a finished change.
-/// Twice does no harm.
+/// lock is the caller's, see `lock::take_over` and `lock::abandon`. Answers how many words were put back, or minus the number of a
+/// finished change. Twice does no harm.
 #[inline(never)]
 pub(crate) fn settle() -> i32 {
     let count = head().undo().load();

@@ -47,9 +47,9 @@ impl Step {
 /// What `fd` stands for, or for a call that goes on what it stood for when that began. A handler that ran meanwhile has let go of
 /// the file, and then the descriptor counts again.
 ///
-/// An exception or a handler that jumped away may have ended an earlier call of the thread, and then its file is still kept. A
-/// call that begins must not take that for its own. So this answers `NotHere` to it, and the file is let go of. It is for every
-/// kind of file, because a call that goes on looks at what is kept before it knows the kind.
+/// A handler that jumped away may have ended an earlier call of the thread, and then its file is still kept. A call that begins
+/// must not take that for its own. So this answers `NotHere` to it, and the file is let go of. It is for every kind of file,
+/// because a call that goes on looks at what is kept before it knows the kind.
 #[inline(always)]
 pub fn opened(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
     let kept = me.thread.uses().get();

@@ -1,6 +1,7 @@
 /**
  * A Worker that ends in the middle of a call, tried at every single step. Another Worker then takes the
  * lock over and undoes or finishes the change. The tables must be as before the call or as after it, and whole.
+ * The same is asked of a Worker that goes on after a call which was cut off, and there nobody else has to do anything.
  */
 import { Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import { Head } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
@@ -11,6 +12,7 @@ import {
   STAT_BYTES,
 } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
 import {
   allWritten,
@@ -31,6 +33,9 @@ import {
 } from "./world.ts"
 
 class Stopped extends Error {}
+/** What becomes of the Worker whose call is cut off. */
+export const Fate = { ENDS: "ends", GOES_ON: "goes on" } as const
+export type Fate = (typeof Fate)[keyof typeof Fate]
 const [ROOT, OWNER, GROUP, STRANGER] = [0, 1, 2, 3] as const
 const create = { flags: Open.CREAT, write: true } as const
 /** When the tables are made, and when the call comes. Far enough apart for both words of a time to differ. */
@@ -58,6 +63,11 @@ const WAKES = new RegExp(
 )
 /** A word that only says that a process of Worker `OTHER` was woken, or that Worker. */
 export const isWake = (text: string): boolean => WAKES.test(text)
+/** Which wake words are not as before. How often somebody was woken makes no difference. */
+const wokenIn = (now: Tables, before: Tables): readonly string[] =>
+  differences(now, before, true)
+    .filter(isWake)
+    .map((text) => text.slice(0, text.indexOf(": ")))
 /** First the change, then the file that nobody has any more is freed, in steps. */
 const AND_FREED = true
 const stops: Readonly<Record<string, Stop>> = {
@@ -264,6 +274,12 @@ export const repair = {
     files.lock.drop()
   },
 }
+/** As the host of a Worker does when a program comes back with an error. */
+export function abandonCall({ files, kernel }: World): void {
+  ;(kernel.core as RustCore | undefined)?.abandon()
+  kernel.abandon()
+  files.closeKept()
+}
 /** `look` answers what else is wrong with the tables. */
 export function tryAll(
   name: string,
@@ -277,6 +293,7 @@ export function tryAll(
     worker = WORKER,
   }: Stop,
   durable: boolean,
+  fate: Fate = Fate.ENDS,
   look: (world: World) => readonly string[] = () => [],
 ): Tried {
   clock.now = THEN
@@ -295,11 +312,14 @@ export function tryAll(
   const witness = newWorker(memory, at, OTHER, tasks)
   const judge = newWorker(memory, at, OTHER, tasks)
   let left = Infinity
+  const goesOn = fate === Fate.GOES_ON
   // A Worker that is ended leaves the tables as they are. One that throws may still tidy up, so what it left is kept.
   const relic = copyOf(before)
   let isLeft = false
   const step = (): void => {
     if (left-- > 0) return
+    // It tidies up, and that isn't cut off once more.
+    if (goesOn && left < -1) return
     if (!isLeft) copyInto(relic, live)
     isLeft = true
     throw new Stopped()
@@ -317,7 +337,8 @@ export function tryAll(
       return false
     } catch (error) {
       if (!(error instanceof Stopped) || !isLeft) throw error
-      copyInto(live, relic)
+      if (goesOn) abandonCall(doomed)
+      else copyInto(live, relic)
       return true
     }
   }
@@ -327,20 +348,29 @@ export function tryAll(
   const count = { old: 0, done: 0 }
   let steps = 0
   for (; bad.length === 0 && run(steps); steps++) {
+    const say = (text: string): void =>
+      void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
+    if (goesOn && judge.files.lock.holder !== 0) say("nobody else gets the lock")
     if (judge.files.lock.holder === worker + 1) repair.with(judge, worker)
     // TypeScript opens a file for a call that names it, and may have ended before it could close that. The page does the same.
     for (const handle of judge.files.orphansOf(worker)) judge.files.close(handle)
-    const say = (text: string): void =>
-      void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
     const theirs = judge.files.orphansOf(OTHER)
     for (const text of broken(judge, theirs).concat(look(judge))) say(text)
-    const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))
+    // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
+    const wakesInVain = goesOn && wakes
+    const notOld = differences(live, before, true).filter(
+      (text) => (!inPlace || !isPage(text)) && (!wakesInVain || !isWake(text)),
+    )
     const notDone = differences(live, after, true).filter((text) => !wakes || !isWake(text))
     const isOld = notOld.length === 0
     const isDone = notDone.length === 0
     if (isOld) count.old++
     if (isDone) count.done++
     if (!isOld && !isDone && !several) for (const text of notOld.concat("or", notDone)) say(text)
+    if (goesOn && isDone && !isOld && !several) {
+      const woken = new Set(wokenIn(live, before))
+      for (const word of wokenIn(after, before)) if (!woken.has(word)) say(`nobody is woken: ${word}`)
+    }
     if (view(witness) !== view(judge)) say("another Worker remembers something that is not so")
   }
   if (
@@ -361,13 +391,13 @@ export interface StopResult {
   readonly each: Readonly<Record<string, string>>
 }
 export const STOPS: readonly string[] = Object.keys(stops)
-export function stopEverywhere(names: readonly string[]): StopResult {
+export function stopEverywhere(names: readonly string[], fate: Fate = Fate.ENDS): StopResult {
   const each: Record<string, string> = {}
   const bad: string[] = []
   let steps = 0
   for (const name of names)
     for (const durable of [false, true]) {
-      const tried = tryAll(name, stops[name]!, durable)
+      const tried = tryAll(name, stops[name]!, durable, fate)
       steps += tried.steps
       each[durable ? `${name} (on disk)` : name] =
         `${tried.steps} steps, ${tried.old} old, ${tried.done} done`

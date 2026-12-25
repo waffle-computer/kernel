@@ -4,6 +4,8 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
+import { newBroken } from "../../../kernel/abi/gate.ts"
+import { causeOf } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   Access,
@@ -57,7 +59,7 @@ import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { kill, Rights, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
-import { Asleep, BUFFER, OUT, Program, threadsMemory } from "./program.ts"
+import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
@@ -160,6 +162,15 @@ function onFirstWait(program: Program, act: () => void): () => number {
 /** A signal in a mask of the program. */
 const bitOf = (signal: number): bigint => 1n << BigInt(signal - 1)
 const send = ({ task, world: { kernel } }: Hand): void => void kernel.kill(task.pid, Signal.INT)
+/** A signal comes while `call` waits, and its handler jumps out of the call. No other one runs after that. */
+function jumpsOut(f: Findings, h: Hand, program: Program, call: () => void): void {
+  handles(h, program, RAN, () => {
+    throw JUMP
+  })
+  onFirstWait(program, () => send(h))
+  f.isTrue("it jumps", isLeft(call))
+  program.place.seat.dispatch = undefined
+}
 /**
  * A signal is due when the next call begins to wait, so its handler runs before that call sleeps. It may nap itself, and then does
  * `act`. Any other sleep throws.
@@ -327,7 +338,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
   const memory = threadsMemory()
   const core = h.world.kernel.core as RustCore
-  core.beside(memory, imports, budget, waits as unknown as Waits).enter(h.task.slot)
+  const broken = newBroken()
+  core.beside(memory, imports, budget, waits as unknown as Waits, broken).enter(h.task.slot)
   const bare = (whole: string): Bare => {
     const [from, name] = whole.split(".") as [string, string]
     const call = imports[from]![name] as unknown as (...args: readonly unknown[]) => number
@@ -340,7 +352,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
       )
       try {
         call(...given)
-      } catch (error) {
+      } catch (thrown) {
+        const error = causeOf({ broken }, thrown)
         if (!(error instanceof Asleep)) throw error
       }
       return said
@@ -600,23 +613,16 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_read")
   },
-  "an exception ends a read that waits, and one of another pipe follows"(f) {
+  "a handler jumps out of a read that waits, and one of another pipe follows"(f) {
     const h = new Hand(false)
     const [reader, writer] = [new Program(h), new Program(h)]
     reader.pipe()
     reader.pipe()
     writer.by = secondThread(h)
-    reader.onPark = () => {
-      throw new RangeError("Maximum call stack size exceeded.")
-    }
-    reader.list([BUFFER, LITTLE])
-    let error: unknown
-    try {
+    jumpsOut(f, h, reader, () => {
+      reader.list([BUFFER, LITTLE])
       reader.read(0)
-    } catch (thrown) {
-      error = thrown
-    }
-    f.isTrue("it threw", error instanceof RangeError)
+    })
     writes(f, writer, 1, OLD)
     writes(f, writer, 3, NEW)
     reads(f, reader, 2, NEW)
@@ -1338,19 +1344,10 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, WAIT)
   },
-  "an exception ends a wait, and the next one is for another word"(f) {
+  "a handler jumps out of a wait, and the next one is for another word"(f) {
     const h = new Hand(false)
     const { first, second } = twoThreads(h)
-    first.onPark = () => {
-      throw new RangeError("Maximum call stack size exceeded.")
-    }
-    let error: unknown
-    try {
-      first.waitAt(OUTER)
-    } catch (thrown) {
-      error = thrown
-    }
-    f.isTrue("it threw", error instanceof RangeError)
+    jumpsOut(f, h, first, () => void first.waitAt(OUTER))
     onFirstWait(first, () => {
       f.equal("threads that wait for the old word", second.wakeAt(OUTER, ALL), 0)
       f.equal("threads that wait for the new one", second.wakeAt(INNER, ALL), 1)
@@ -2202,17 +2199,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [program, other] = lockers(h, 2) as [Program, Program]
     f.equal("a byte of the first", program.lock(0, Command.SET, WRITE, 0, 1), 0)
     f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
-    handles(h, program, RAN, () => {
-      throw new Error("siglongjmp")
-    })
-    onFirstWait(program, () => send(h))
-    let left: unknown
-    try {
-      program.lock(0, Command.SET_WAIT, WRITE, 1, 1)
-    } catch (error) {
-      left = (error as Error).message
-    }
-    f.equal("it jumps", left, "siglongjmp")
+    jumpsOut(f, h, program, () => void program.lock(0, Command.SET_WAIT, WRITE, 1, 1))
     f.equal("it does something else", program.seekTo(0, 5), 0)
     const last = other.lock(0, Command.SET_WAIT, WRITE, 0, 1)
     f.equal("a wait for its byte", last, undefined)

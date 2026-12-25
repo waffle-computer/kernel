@@ -55,7 +55,8 @@ interface Wire {
   readonly executable: string
   readonly argv: readonly string[]
   readonly env: Readonly<Record<string, string>>
-  readonly cwd: string
+  /** Where the child begins. Only a request with `exactDescriptors` can do without it. */
+  readonly cwd?: string
   /** The child gets what the caller has. Without it, only what `fds` names. */
   readonly exactDescriptors?: boolean
   readonly fds?: readonly Binding[]
@@ -167,6 +168,7 @@ function readSpawnJson(
   const wire = parse(guest, at, size)
   if (typeof wire === "number") return wire
   if (wire.executable === "") return -ENOENT
+  if (!wire.exactDescriptors && wire.cwd === undefined) return -EINVAL
   const { fds = [], fileActions = [], searchPath, signalMask, signalDefault = "0" } = wire
   const bound: FileAction[] = wire.exactDescriptors
     ? []

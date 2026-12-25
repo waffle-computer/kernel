@@ -211,6 +211,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   force_stop: ["stop a system"],
   end_everybody: ["end all programs"],
 }
+/** Another script stops in the middle of these. */
+const STOPPED_BY: Readonly<Record<string, string>> = {
+  abandon: "second-module.ts, because a call that was cut off comes before it",
+}
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   version: "a number of the build",
@@ -291,7 +295,7 @@ const offered = WebAssembly.Module.exports(module)
   .filter(({ kind }) => kind === "function")
   .map(({ name }) => name)
 for (const name of offered)
-  if (!(name in STOPPED_IN) && !(name in CHANGE_NOTHING))
+  if (!(name in STOPPED_IN) && !(name in STOPPED_BY) && !(name in CHANGE_NOTHING))
     wrong.push(`${name}: no stop test. Add one to stopped.ts, and its name here`)
 for (const name of Object.keys({ ...STOPPED_IN, ...CHANGE_NOTHING }))
   if (!offered.includes(name)) wrong.push(`${name}: the module doesn't offer it any more`)
