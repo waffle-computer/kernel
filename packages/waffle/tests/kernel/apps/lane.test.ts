@@ -6,7 +6,7 @@ import { Guest } from "../../../kernel/abi/wire.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
 import type { RunnerStart } from "../../../kernel/lane/lane-host.ts"
 import { L, REASON_BYTES, ring, Special, Turn } from "../../../kernel/lane/layout.ts"
-import { LANES } from "../../../kernel/core.ts"
+import { LANES, type RustCore, wordsOf } from "../../../kernel/core.ts"
 import {
   appCount,
   Errno,
@@ -27,6 +27,7 @@ import {
 import { build } from "../worker/module.ts"
 import { ADAPTER, type Lanes, type LanesOptions, openLanes, type Plan } from "./lane-page.ts"
 import { ending, execs, OTHER } from "./one-file/programs.ts"
+import { type AnyRustCore, ownCore } from "./own-core.ts"
 
 const HANG_MS = 20_000
 const CANNOT_START = 126
@@ -214,17 +215,11 @@ test(
   HANG_MS,
 )
 /** Before the first start opens its file, which it has only looked at by its name, the two programs change places. */
-class SwappingFiles extends Files {
-  private isSwapped = false
-  override open(...given: Parameters<Files["open"]>): number {
-    const [, path, flags] = given
-    // Whoever makes the files opens them too, but not like a start.
-    if (!this.isSwapped && flags === OpenFlag.PATH && [LANE, PLAIN].includes(path)) this.swap()
-    return super.open(...given)
-  }
-  private swap(): void {
-    this.isSwapped = true
-    const { memory, at } = this
+function swapping(): Pick<LanesOptions, "Files" | "coreOf"> {
+  let isSwapped = false
+  const swap = ({ memory, at }: Pick<Files, "memory" | "at">): void => {
+    if (isSwapped) return
+    isSwapped = true
     const other = new Files(memory, at as KernelLayout, OTHER_WORKER)
     const moves = [
       [LANE, "/aside"],
@@ -233,6 +228,24 @@ class SwappingFiles extends Files {
     ] as const
     for (const [from, to] of moves) expect(other.rename(ROOT_INO, from, ROOT_INO, to)).toBe(0)
   }
+  class SwappingFiles extends Files {
+    override open(...given: Parameters<Files["open"]>): number {
+      const [, path, flags] = given
+      // Whoever makes the files opens them too, but not like a start.
+      if (flags === OpenFlag.PATH && [LANE, PLAIN].includes(path)) swap(this)
+      return super.open(...given)
+    }
+  }
+  const swappingCore = (OfBuild: AnyRustCore): AnyRustCore =>
+    class extends OfBuild {
+      override openProgram(
+        ...given: Parameters<RustCore["openProgram"]>
+      ): ReturnType<RustCore["openProgram"]> {
+        swap({ memory: wordsOf(this.modules), at: this.around.at })
+        return super.openProgram(...given)
+      }
+    }
+  return { Files: SwappingFiles, ...ownCore(swappingCore) }
 }
 test.each([
   ["gets one", PLAIN, SEVEN, [PLAIN]],
@@ -247,7 +260,7 @@ test.each([
         caller.begins()
         caller.end(0, SEVEN)
       }),
-      { Files: SwappingFiles },
+      swapping(),
     )
     const pid = start(path)
     expect(await ended()).toEqual([pid, exited(status)])
