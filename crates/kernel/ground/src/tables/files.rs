@@ -136,6 +136,11 @@ impl Descriptor {
     pub fn closes_with_exec(self) -> bool {
         self.0.get() & kernel::FD_CLOEXEC as u32 != 0
     }
+    /// The same descriptor, but the host has opened it, see `is_of_host`.
+    #[inline(always)]
+    pub fn of_host(self) -> Descriptor {
+        Descriptor(self.0 | kernel::FD_PREOPEN as u32)
+    }
     /// The host has opened it, for paths that start at the root. It stays open with `exec`, whatever the program says.
     #[inline(always)]
     pub fn is_of_host(self) -> bool {

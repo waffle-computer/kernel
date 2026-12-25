@@ -196,8 +196,14 @@ const ALARMS: Readonly<Record<string, Stop>> = {
     wakes: true,
   },
 }
+/** The process that `prepare` made for the page. */
+let host = 0
 const PAGES: Readonly<Record<string, Stop>> = {
   "a process of the page": { call: (h) => h.world.kernel.createHost(OTHER) },
+  "the page's process begins in the root directory": {
+    prepare: (h) => void (host = h.world.kernel.createHost(OTHER)),
+    call: (h) => h.world.kernel.core!.settleIn(host),
+  },
   "several pipes of the page": {
     prepare: (h) => h.world.kernel.setProc(h.task.slot, P.IsPage, 1),
     call: (h) => h.world.kernel.pipes(h.task.slot, 3),

@@ -91,6 +91,7 @@ export interface KernelExports {
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
   chdir_staged(caller: number, bytes: number): number
   fchdir(caller: number, fd: number): number
+  settle_in(caller: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
   runs(caller: number, pathBytes: number, argumentBytes: number): number
   release_memory(caller: number): number
@@ -338,6 +339,10 @@ export abstract class HostCalls {
   chdir(slot: number, path: string, by: Unfinished): number | undefined {
     const caller = this.caller(slot)
     return this.withDisk(by, () => this.locked("chdir_staged", caller, this.stagePath(path)))
+  }
+  /** The page's process works in the root directory, and its programs find that at the first descriptor after the usual three. */
+  settleIn(slot: number): number {
+    return this.ask("settle_in", this.caller(slot))
   }
   fchdir(slot: number, fd: number): number | undefined {
     return this.call("fchdir", this.caller(slot), fd)

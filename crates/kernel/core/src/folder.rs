@@ -6,10 +6,11 @@ use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, FileType, access, may, open_flag};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
+use ground::Cut;
 use ground::edit::{Edit, edit};
 use ground::free::Free;
-use ground::ids::{HandleId, InodeId};
-use ground::tables::files::{File, FileFlags};
+use ground::ids::{FileId, HandleId, InodeId};
+use ground::tables::files::{Descriptor, File, FileFlags};
 use ground::tables::global;
 use ground::tables::store::Handle;
 
@@ -49,11 +50,25 @@ pub extern "C" fn fchdir(caller: u32, fd: i32) -> Answer {
     })
     .into()
 }
+/// The page's process begins. It works in the root directory, and has that open at the first descriptor after the usual three. The
+/// programs that it starts get both.
+#[unsafe(no_mangle)]
+pub extern "C" fn settle_in(caller: u32) -> Answer {
+    const AFTER_THE_USUAL: u32 = 3;
+    let (me, mut outside) = begin(caller);
+    edit(&mut outside, me.worker, |edit| {
+        work_in(edit, me, InodeId::ROOT)?;
+        let root = open_directory(edit, me, InodeId::ROOT, open_flag::READ)?;
+        let place = me.process.fds().at(AFTER_THE_USUAL);
+        edit.set(place, Some(Descriptor::new(root, false).of_host()));
+        edit.set(me.process.fd_high(), AFTER_THE_USUAL + 1);
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
 /// That takes the right to search the directory, not to list it.
 #[inline(always)]
 fn work_in(edit: Edit, me: Caller, inode: InodeId) -> Result<(), Refusal> {
-    const AS_DIRECTORY: i32 = open_flag::DIRECTORY | open_flag::PATH;
-    let quiet = edit.quiet();
     let (row, mode) = (inode.row(), inode.row().mode().get());
     if !mode.is(FileType::Dir) {
         return Err(Errno::ENOTDIR.into());
@@ -61,22 +76,35 @@ fn work_in(edit: Edit, me: Caller, inode: InodeId) -> Result<(), Refusal> {
     if !Who::of(me.process).may(row, mode, may::SEARCH) {
         return Err(Errno::EACCES.into());
     }
+    let cwd = me.process.cwd();
+    let old = cwd
+        .get()
+        .map(|old| Dropped::of(edit.quiet(), old))
+        .transpose()?;
+    let file = open_directory(edit, me, inode, open_flag::DIRECTORY | open_flag::PATH)?;
+    edit.set(cwd, Some(file));
+    if let Some(old) = old {
+        old.go(&mut edit.notes());
+    }
+    Ok(())
+}
+/// The open file is for one place, which the caller fills. `flags` are the store's.
+#[inline(always)]
+fn open_directory(edit: Edit, me: Caller, inode: InodeId, flags: i32) -> Result<FileId, Errno> {
+    let quiet = edit.quiet();
     let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
     let handle: Free<HandleId> = Free::find(quiet).ok_or(Errno::ENFILE)?;
-    let cwd = me.process.cwd();
-    let old = cwd.get().map(|old| Dropped::of(quiet, old)).transpose()?;
-
+    let row = inode.row();
     let (to, behind) = (file.id(), handle.id.row());
     let mut notes = edit.notes();
     let taking = handle.note(&mut notes);
     let opened = notes.note(behind.inode());
     let opens = notes.note(row.opens());
     let kind = notes.note(to.row().kind());
-    let place = notes.note(cwd);
     let marked = notes.mark();
     taking.take(marked);
     let new = handle.fresh();
-    marked.fill(new.field(Handle::flags), AS_DIRECTORY);
+    marked.fill(new.field(Handle::flags), flags);
     marked.fill(new.field(Handle::owner), Some(to));
     marked.fill(new.field(Handle::flock), 0);
     marked.fill(new.field(Handle::dir_at), 0);
@@ -92,10 +120,6 @@ fn work_in(edit: Edit, me: Caller, inode: InodeId) -> Result<(), Refusal> {
     marked.fill(file.field(File::aux), 0);
     marked.fill(file.field(File::mark), 0);
     marked.put(kind, FileKind::Directory);
-    marked.put(place, Some(to));
     marked.fill(global::file_hint(), to.next());
-    if let Some(old) = old {
-        old.go(&mut edit.notes());
-    }
-    Ok(())
+    Ok(to)
 }

@@ -5,7 +5,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
-import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
@@ -636,6 +636,29 @@ const cases: Readonly<Record<string, Case>> = {
     now += 60_000
     f.equal("a look with the core", look(), 0)
     f.equal("processes with the page's", processesOf(h.world), before + 1)
+    f.isWhole(h)
+  },
+  "the page's process begins in the root directory, which its programs find at the fourth descriptor"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const { calls, kernel } = h.world
+    const slot = pageProcess(h.world)
+    const task = new Task(slot, kernel.proc(slot, P.Pid), slot)
+    f.equal("it begins", kernel.core?.settleIn(slot), 0)
+    const kept = [0, 1, 2, 3, 4].map((fd) => calls.preopen(task, fd))
+    f.equal("the names of its descriptors", kept.join(), ",,,/,")
+    f.equal("where it works", calls.getcwd(task), "/")
+    const [root, seen] = [new Stat(), new Stat()]
+    f.equal("stat of the root", calls.stat(task, AT_CWD, "/", true, root), 0)
+    f.equal("fstat", calls.fstat(task, 3, seen), 0)
+    f.equal("the directory", seen.ino, root.ino)
+    f.equal("a path from there", calls.stat(task, 3, "etc/passwd", true, seen), 0)
+    f.equal(
+      "a list",
+      calls.list(task, 3, 0, () => true),
+      0,
+    )
     f.isWhole(h)
   },
   "without room for the page's process it is TypeScript that answers"(f) {

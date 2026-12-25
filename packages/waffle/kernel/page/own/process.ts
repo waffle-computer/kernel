@@ -147,6 +147,8 @@ export class PageProcess {
   }
   /** Programs find the root directory at the first descriptor after the usual three. */
   private async settleIn(): Promise<void> {
+    const settled = await this.call(() => this.kernel.core?.settleIn(this.slot))
+    if (settled !== undefined) return void must(settled, "/")
     const open = (path: string, flags = 0): Promise<number> =>
       this.act(this.slot, () =>
         this.calls.openIn({ home: this.slot }, ROOT_INO, path, true, 0, Access.Read, 0, 0, flags),
