@@ -175,15 +175,14 @@ used without a runtime ends those waits too. From then on `filesystem.shutdownTi
 10,000 ms) limits how long the page may see no answer and no finished storage call while any request
 waits on the kernel. Each answer restarts that time. So does each finished storage call the page
 sees, such as opening, writing, flushing or closing a file, whether it succeeded or failed, so a
-slow disk can take longer in all. The page looks for finished calls ten times per limit, and the
-time restarts when it sees one, not when the call finished. So a stuck kernel can be stopped
-somewhat later than the limit, and later still if the page itself was paused. Waits on guest code,
-such as an open filesystem section, never count. A kernel the page hears nothing from for that long,
-or one that cannot be sent that first request, is stopped, which releases its workspace locks, and
-`dispose()` rejects saying writes it had not synced may be lost. A single storage call that takes
-longer than the limit can cause that too: the page cannot tell a slow call from a stuck one. Raise
-the limit for such a disk. It takes a number of milliseconds from 0 to 2,147,483,647, the longest
-delay a timer honors; anything else, `null` included, fails `EINVAL`.
+slow disk can take longer in all. The page hears of finished calls at most every 100 ms, and allows for
+that. So a stuck kernel can be stopped somewhat later than the limit, and later still if the page itself
+was paused. Waits on guest code, such as an open filesystem section, never count. A kernel the page
+hears nothing from for that long, or one that cannot be sent that first request, is stopped, which
+releases its workspace locks, and `dispose()` rejects saying writes it had not synced may be lost. A
+single storage call that takes longer than the limit can cause that too: the page cannot tell a slow
+call from a stuck one. Raise the limit for such a disk. It takes a number of milliseconds from 0 to
+2,147,483,647, the longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
 Storage calls that disposal does not wait for must not hide a stuck volume for ever. So once disposal
 begins, the filesystem of every runtime view is revoked, and a volume whose background save failed

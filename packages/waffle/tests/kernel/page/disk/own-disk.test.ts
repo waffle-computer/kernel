@@ -1,5 +1,5 @@
 /** What a page hears from its disk Worker, and how long it waits for it at the end. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { errorOf, SavesLost } from "../../../../kernel/page/disk-errors.ts"
 import { progressTeller } from "../../../../kernel/page/disk-progress.ts"
@@ -253,6 +253,29 @@ test("a slow disk has longer than that, as long as it takes something", async ()
   }
   setFileState(w, FileState.CLOSED)
   expect(await closing).toBe(true)
+})
+test("so has a disk whose every call is short, when the page may wait for no longer than two of them", async () => {
+  const w = words()
+  const worker = new QuietWorker()
+  const disk = await mountedDisk(worker)
+  let ms = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => ms)
+  try {
+    const [callMs, calls] = [10, 100]
+    const closing = disk.close({ w, at }, 2 * callMs)
+    const moved = progressTeller(w, () => worker.say({ moved: true }))
+    for (let i = 0; i < calls; i++) {
+      ms += callMs
+      moved()
+      // The page looks at each millisecond that this clock shows.
+      Atomics.notify(w, Head.FILE_STATE)
+      await Bun.sleep(0)
+    }
+    setFileState(w, FileState.CLOSED)
+    expect(await closing).toBe(true)
+  } finally {
+    clock.mockRestore()
+  }
 })
 test("a disk that fails at the end is not waited for", async () => {
   const w = words()

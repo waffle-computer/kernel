@@ -8,14 +8,15 @@ import { FileState, Head } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script-error.ts"
-import type {
-  DiskTrouble,
-  EraseSetup,
-  FromDisk,
-  GoAhead,
-  MemorySetup,
-  OwnDiskSetup,
-  TellStage,
+import {
+  type DiskTrouble,
+  type EraseSetup,
+  type FromDisk,
+  type GoAhead,
+  type MemorySetup,
+  type OwnDiskSetup,
+  TELL_EVERY_MS,
+  type TellStage,
 } from "./disk-messages.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
@@ -185,7 +186,8 @@ export class OwnDisk {
   ): Promise<void> {
     const started = performance.now()
     while (isSo(w) && !this.trouble) {
-      const left = Math.max(started, this.movedAt) + limitMs - performance.now()
+      const quietFrom = Math.max(started, this.movedAt + TELL_EVERY_MS)
+      const left = quietFrom + limitMs - performance.now()
       if (left <= 0) return
       await fileChange(w, Math.min(left, LOOK_MS))
     }

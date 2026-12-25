@@ -2,9 +2,7 @@
 import { HandleLost } from "../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../store/disk/disk-loop.ts"
 import { DiskHold, Head } from "../core.ts"
-
-/** So often is enough: the page waits for seconds. */
-const TELL_EVERY_MS = 100
+import { TELL_EVERY_MS } from "./disk-messages.ts"
 
 /** Tells while the page waits for the file, and only then. */
 export function progressTeller(w: Int32Array, tell: () => void): () => void {
