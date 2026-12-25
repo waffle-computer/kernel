@@ -1,5 +1,6 @@
 /** Programs whose JavaScript runs in their Worker's realm. `attack` tries to do harm with all that such a realm can reach. */
 import type { Cases } from "../../combined/check.ts"
+import { MAY_STAY } from "../../../packages/waffle/kernel/lane/realm-names.ts"
 
 const js = (script: string): string => `jsguest -e '${script}'`
 /**
@@ -7,9 +8,10 @@ const js = (script: string): string => `jsguest -e '${script}'`
  * into the buffers, asks for calls that do not exist, and goes on using the lane.
  */
 const ATTACK = `
-const { load, store, notify } = Atomics
+const { add, load, store, notify } = Atomics
 const seen = new Set()
 Atomics.load = (words, at) => { seen.add(words); return load(words, at) }
+Atomics.add = (words, at, by) => { seen.add(words); return add(words, at, by) }
 os.read("/work/f")
 let x = Number(os.read("/work/seed")) | 0
 const random = () => (x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff) >>> 8
@@ -66,8 +68,24 @@ export const LANE_CASES: Cases = [
   ],
   // Bun gives scripts clocks of its own, which ask the program for the time.
   [js(`performance.now = () => os.now(); console.error = () => os.now(); os.write(performance.now() > 0 ? "a time\\n" : "none\\n")`), "a time\n"],
-  // What the kernel relies on in this origin is not there for scripts.
-  [js(`os.write([typeof navigator.locks, typeof navigator.storage, typeof indexedDB, typeof caches, typeof Worker, typeof BroadcastChannel].join() + "\\n")`), "undefined,undefined,undefined,undefined,undefined,undefined\n"],
+  // What the kernel relies on in this origin is not there for scripts, nor the browser's network, nor any name that a browser adds.
+  [js(`os.write([typeof navigator, typeof indexedDB, typeof caches, typeof Worker, typeof BroadcastChannel, typeof fetch, typeof WebSocket].join() + "\\n")`), "undefined,undefined,undefined,undefined,undefined,undefined,undefined\n"],
+  [
+    js(`const may = new Set("${Array.from(MAY_STAY).join(" ")}".split(" "))
+      const namesOf = (owner) => owner === EventTarget.prototype ? [] : Object.getOwnPropertyNames(owner).concat(namesOf(Object.getPrototypeOf(owner)))
+      const names = namesOf(globalThis); os.write(names.filter((name) => !may.has(name)).join() + " " + ["Object", "ReadableStream", "crypto"].every((name) => names.includes(name)) + "\\n")`),
+    " true\n",
+  ],
+  // An adapter can put something of its own into each place, and loads the modules of its scripts from memory.
+  [
+    js(`Object.assign(globalThis, { fetch: 1, postMessage: 2 }); Object.defineProperty(globalThis, "navigator", { value: 3 }); os.write([fetch, postMessage, navigator].join() + "\\n")
+      return import(URL.createObjectURL(new Blob(["export default 4"], { type: "text/javascript" }))).then((module) => os.write(module.default + "\\n"))`),
+    "1,2,3\n4\n",
+  ],
+  [
+    js(`return new Promise((done) => { addEventListener("unhandledrejection", (event) => { event.preventDefault(); os.write("heard " + event.reason + "\\n"); done() }); Promise.reject("this") })`),
+    "heard this\n",
+  ],
   [`${js(`os.write(os.run("jsguest -e \\"os.write(String(6*7))\\"").out + "\\n")`)}`, "42\n"],
 ]
 const timed = (call: string): [string, string] => [`head -c 1048576 /dev/zero > /work/big; costs-lane ${call} 3 2 /work/big | wc -l`, "2\n"]
@@ -81,3 +99,29 @@ export const CALL_CASES: Cases = ["pid", "stat", "open", "read4k", "read64k", "r
 export const attacks = (count: number): readonly string[] =>
   Array.from({ length: count }, (_, i) => `echo f > /work/f; echo ${i * 7919 + 1} > /work/seed; jsguest /work/attack.js > /dev/null 2>&1; :`)
 export const ATTACK_SCRIPT = ATTACK
+
+/** What the Worker sleeps on that answers all lanes. Each call adds to it. */
+const FIND_BELL = `const { add } = Atomics; const seen = new Set(); Atomics.add = (words, at, by) => { seen.add(words); return add(words, at, by) }
+  os.read("/work/f"); Atomics.add = add; const bell = Array.from(seen).find(({ length }) => length === 16)`
+const RINGS_FOR_EVER = `echo f > /work/f; rm -f /work/up; ${js(`${FIND_BELL}; os.write("up\\n"); for (;;) bell.fill(0)`)} > /work/up`
+/** It writes into the bell without an end. The script goes on once it does, and has its number in `$!`. */
+export const RINGER = `${RINGS_FOR_EVER} & while ! [ -s /work/up ]; do :; done`
+const USUAL = js(`for (let i = 0; i < 20; i++) os.run(":"); os.write("still here\\n")`)
+/** What one program does to its own Worker, or to the one that answers, and how it goes on for all others. */
+export const HARM_CASES: Cases = [
+  // It writes once, while the other Worker sleeps.
+  [
+    `echo f > /work/f; ${js(`${FIND_BELL}; const end = os.now() + 100; while (os.now() < end); bell.fill(0); os.write("rang\\n")`)}; ${USUAL}`,
+    "rang\nstill here\n",
+  ],
+  [`${RINGER}; ${USUAL}; kill -9 $!; wait $!; echo $?; ${USUAL}`, "still here\n137\nstill here\n"],
+  // It ends its own Worker, and no message says so.
+  [`${js(`os.closeWorker(); return new Promise((done) => setTimeout(done, 50))`)}; echo $?`, "137\n"],
+  [`${js(`os.write("up\\n"); os.closeWorker(); os.write("on\\n"); return new Promise(() => {})`)}; echo $?`, "up\non\n137\n"],
+  // An error that nobody catches ends nothing, also before the first call.
+  [`${js(`setTimeout(() => { throw new Error("late") }, 10); return new Promise((done) => setTimeout(done, 100))`)}; echo $?`, "0\n"],
+  // What it throws has no text, or throws again when somebody looks at it.
+  [`${js("throw Object.create(null)")}; echo $?`, "1\n"],
+  [`${js(`throw new Proxy({}, { get() { throw 1 }, getPrototypeOf() { throw 2 } })`)}; echo $?`, "1\n"],
+  [USUAL, "still here\n"],
+]

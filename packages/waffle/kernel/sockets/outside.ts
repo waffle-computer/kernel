@@ -161,11 +161,13 @@ export type Sender = Pick<ReturnType<typeof newAddress>, "domain" | "port">
 /** A server in here, as `listeningIn` finds it. Its number is never used again, so it tells it from one that has the port later. */
 export type Server = Omit<Listening, "address">
 
-/** The process at the other end, as it is now. */
+/** The process at the other end. Its user and group are those that it has now. */
 export interface Peer {
   readonly pid: number
   readonly uid: number
   readonly gid: number
+  /** Which of its programs has connected: 1 is its first one. 0 for a child of `fork` that hadn't called `exec`. */
+  readonly image: number
 }
 
 /** Where the addresses came from that programs connect to. */
@@ -529,14 +531,15 @@ export class Outside {
   async wayOfPeer(connection: Connection): Promise<NetworkEgress | undefined> {
     return this.wayOf(await this.on(connection, (file) => this.peerPid(file)))
   }
-  /** Who has connected. The kernel remembers only the number, so of one that has ended already nobody knows the user. */
+  /** Who has connected. Of the process the kernel remembers only the number, so of one that has ended already nobody knows the user. */
   peerOf(connection: Connection): Promise<Peer> {
     const { kernel } = this
     return this.on(connection, (file) => {
       const pid = this.peerPid(file)
+      const image = this.sockets.get(this.sockets.socketOf(file), K.PeerImage)
       const slot = kernel.find(pid)
-      if (slot === NONE) return { pid, uid: NOBODY, gid: NOBODY }
-      return { pid, uid: kernel.proc(slot, P.Uid), gid: kernel.proc(slot, P.Gid) }
+      if (slot === NONE) return { pid, uid: NOBODY, gid: NOBODY, image }
+      return { pid, uid: kernel.proc(slot, P.Uid), gid: kernel.proc(slot, P.Gid), image }
     })
   }
   private peerPid(file: number): number {

@@ -49,6 +49,7 @@ export const OF_CASES: readonly Guest[] = [
   "network/addresses.c",
   "network/crew.c",
   "network/dials.c",
+  "network/images.c",
   "network/serves.c",
   "rooted/rival.c",
   "streams/yes.c",

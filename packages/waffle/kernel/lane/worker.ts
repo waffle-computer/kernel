@@ -40,7 +40,7 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
 function take(message: ToLaneWorker): void {
   if ("compiled" in message) host!.learn(message.compiled)
   if ("compiledFile" in message) host!.learnFile(message.compiledFile)
-  if ("lost" in message) host!.lose(message.lost)
+  if ("lost" in message) host!.lose(message)
 }
 onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if ("setup" in data) return void start(data.setup, data.lanes)

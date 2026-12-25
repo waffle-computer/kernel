@@ -37,6 +37,7 @@ function assertAllowedDiff(base: Spec, spec: Spec, cTarget: WasiTarget, stem: st
   assert.deepEqual(Object.fromEntries(changes), {
     "crt-objects-fallback": "false",
     "crt-static-allows-dylibs": false,
+    "disable-redzone": true,
     "dynamic-linking": false,
     "entry-name": "__main_argc_argv",
     env: "",

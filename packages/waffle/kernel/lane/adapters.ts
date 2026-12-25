@@ -34,6 +34,8 @@ const O_RDONLY = 0x04000000
 function scriptAdapter(guest: GuestMemory, lane: LaneCalls): Adapter {
   let c: Offered
   let script: unknown
+  // The realm is closed before the script runs.
+  const closeWorker = close.bind(globalThis)
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
   const put = (bytes: Uint8Array): number => {
@@ -49,6 +51,8 @@ function scriptAdapter(guest: GuestMemory, lane: LaneCalls): Adapter {
   }
   const text = (from: number, length: number): string => decoder.decode(copyOf(from, length))
   const os = {
+    /** As the browser can do it for want of memory. */
+    closeWorker,
     read(path: string): string {
       const fd = c.js_open(put(encoder.encode(path)), O_RDONLY)
       if (fd < 0) throw new Error(`cannot open ${path}`)
@@ -114,6 +118,15 @@ function scriptAdapter(guest: GuestMemory, lane: LaneCalls): Adapter {
     },
   }
 }
+/** Of anything that JavaScript of others has thrown. An object without a prototype has no text, and would throw again. */
+export function textOf(error: unknown): string {
+  try {
+    return String(error)
+  } catch {
+    return "something without a text was thrown"
+  }
+}
+
 const ADAPTERS: Readonly<Record<string, MakeAdapter>> = { jsguest: scriptAdapter }
 
 /** The adapter of a program, if it has one: the default export of the module at `url`, which only that program's Worker loads. */

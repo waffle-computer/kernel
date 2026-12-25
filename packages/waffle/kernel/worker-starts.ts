@@ -21,6 +21,10 @@ export class WorkerStarts {
   get isPossible(): boolean {
     return !this.isOver && performance.now() >= this.nextAt
   }
+  /** When the pause ends, by `performance.now`. */
+  get possibleAt(): number {
+    return this.nextAt
+  }
   /** That alone doesn't end a row: it may be gone in a moment. */
   succeeded(): void {
     this.failures = 0

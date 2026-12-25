@@ -34,6 +34,10 @@ export class Program {
     this.kernel.setProc(this.slot, P.Uid, uid)
     this.kernel.setProc(this.slot, P.Gid, gid)
   }
+  /** As if it called `exec`. */
+  exec(): void {
+    this.kernel.prepareExec(this.slot)
+  }
   /** A stream that is connected to the socket with this path, or an errno below zero. It never waits. */
   connect(path: string): Stream | number {
     const { files } = this.all

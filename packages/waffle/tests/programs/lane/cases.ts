@@ -63,6 +63,11 @@ const cases: readonly Case[] = [
     status: 142,
   },
   {
+    name: "a program whose Worker has waited for it",
+    script: "sleep 1.2; begins",
+    out: lines("it has just begun"),
+  },
+  {
     name: "a program that starts another one",
     script: "starts echo hello",
     out: lines("hello", "exit 0"),

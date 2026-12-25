@@ -3,6 +3,7 @@ import { existsSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
 import { availableParallelism } from "node:os"
 import { basename, dirname, join } from "node:path"
+import { STACK_COMPILE_FLAGS } from "../../../../../tools/program-build-tools.ts"
 import {
   readWasiLibcPin,
   resolveWasiSdk,
@@ -70,6 +71,8 @@ const NEEDS: readonly Need[] = [
     when: /<setjmp\.h>/,
     flags: "-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -lsetjmp".split(" "),
   },
+  // The others are compiled without them, as by somebody who doesn't know them.
+  { when: /\bSTACK_COMPILE_FLAGS\b/, flags: STACK_COMPILE_FLAGS },
 ]
 /** Whether the source of a program says that it uses threads. */
 export const isThreaded = (text: string): boolean =>
