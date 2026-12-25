@@ -8,7 +8,7 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { G, Head, Job, NONE, P, Signal, THREAD_OVER } from "../core.ts"
+import { Errno, G, Head, Job, NONE, P, Signal, THREAD_OVER } from "../core.ts"
 import { forgetName, GONE, OTHER, runsFile } from "../world.ts"
 import { Flock } from "./added.ts"
 import type { Case } from "./findings.ts"
@@ -243,6 +243,17 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
       f.equal("and is the last to close it", close(h, 0), 0)
     })
     f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
+    f.isWhole(h)
+  },
+  "nothing is open there, and Rust says so itself"(f) {
+    const NOWHERE = 50
+    const h = new Hand(false)
+    const { core } = h.world.kernel
+    const { slot } = h.task
+    f.equal("close", core?.close(slot, NOWHERE), -Errno.BADF)
+    f.equal("dup", core?.dup(slot, NOWHERE, 0, false, false), -Errno.BADF)
+    f.equal("dup2", core?.dup(slot, NOWHERE, 1, true, false), -Errno.BADF)
+    f.equal("fchdir", core?.fchdir(slot, NOWHERE), -Errno.BADF)
     f.isWhole(h)
   },
   "a thread waits at a deleted FIFO that another one closes, and the end of its read frees it"(f) {
