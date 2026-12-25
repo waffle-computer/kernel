@@ -28,10 +28,10 @@ use abi::layout::{
 use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{BlockId, FileId, HandleId, Slot, TerminalId};
+use ground::ids::{BlockId, FileId, HandleId, Node, Slot, TerminalId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
-use ground::tables::files::{BlockOwner, Descriptor};
+use ground::tables::files::{BlockOwner, Descriptor, KeptText};
 use ground::tables::global;
 use ground::tables::processes::{Controls, Lives, Pid, Process, Reason, Signal, SignalSet, Status};
 use ground::tables::store::head;
@@ -132,9 +132,18 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
     let Some(handle) = handle else {
         return false;
     };
-    let inode = handle.row().inode().get();
-    inode.is_some_and(|inode| !inode.is_computed() && !is_leaving(inode.row()))
-        && handle.row().flock().is(0)
+    let stays = match handle.row().node().get() {
+        Some(Node::Stored(inode)) => !is_leaving(inode.row()),
+        Some(Node::Computed(_)) => true,
+        None => false,
+    };
+    stays && handle.row().flock().is(0)
+}
+/// The same when no other closes in the same change, so that a file which goes with its last holder stays as long as there is
+/// another. Whoever lets go of it cannot have locks on it.
+#[inline(always)]
+pub fn can_drop_alone(quiet: Quiet, file: FileId) -> bool {
+    Dropped::of(quiet, file).is_ok() || can_drop(quiet, Some(file))
 }
 /// What an open file gives up in steps before the last one who has it lets go. There may be more of it than one change can take,
 /// so each step has its savepoint, and whoever is cut short leaves a file that somebody still has.
@@ -152,7 +161,7 @@ fn empty(me: Locked, file: FileId, behind: &Behind) {
 }
 /// One less has an open file. The last one closes it, after `empty`. `can_drop` has said that this is possible here.
 #[inline(never)]
-fn drop_file(me: Locked, file: FileId) {
+pub fn drop_file(me: Locked, file: FileId) {
     let row = file.row();
     let behind = Behind::of(row.kind().get());
     locks::reference_dropped(me, file);
@@ -245,21 +254,42 @@ fn finish_closing(me: Locked, process: &Process) {
 #[inline(always)]
 fn drop_stored(me: Locked, file: FileId) {
     let Ok(dropped) = Dropped::of(me.quiet(), file) else {
-        ground::trap();
+        return drop_computed(me, file);
     };
     if let Some((handle, inode)) = dropped.last() {
         notices::tell_closing(me, handle, inode);
     }
     dropped.go(&mut me.notes());
 }
-/// The store forgets an open file that was on more than a handle.
-#[inline(always)]
+/// The last holder of a file of `/proc` lets go of it, and of the text that it may keep.
+#[inline(never)]
+fn drop_computed(me: Locked, file: FileId) {
+    let row = file.row();
+    let handle = row.handle().get();
+    let node = handle.and_then(|handle| handle.row().node().get());
+    let Some(Node::Computed(_)) = node else {
+        ground::trap();
+    };
+    if row.kind().is(FileKind::Computed)
+        && let KeptText::In(block) = row.text().get()
+    {
+        me.set(block.owner(), None);
+        me.add(global::blocks(), -1);
+    }
+    release_handle(me, handle);
+    // An orphan has had none.
+    me.set(row.refs(), 0);
+    me.set(row.kind(), FileKind::Free);
+    me.fill(global::file_hint(), file);
+}
+/// The store forgets an open file that has more to give back than its handle. No inode counts how often one of `/proc` is open.
+#[inline(never)]
 pub fn release_handle(me: Locked, handle: Option<HandleId>) {
     let Some(handle) = handle else {
         ground::trap();
     };
-    let opened = handle.row().inode();
-    if let Some(inode) = opened.get() {
+    let opened = handle.row().node();
+    if let Some(Node::Stored(inode)) = opened.get() {
         notices::tell_closing(me, handle, inode);
         me.add(inode.row().opens(), -1);
     }
@@ -675,7 +705,9 @@ fn wait_for(
     id: Pid,
     wait: Wait,
 ) -> Result<Option<Child>, Stop> {
-    let which = match which.ok_or(Refusal::NotHere)? {
+    let which = match which.ok_or(Errno::EINVAL)? {
+        WaitFor::Pid if id.0 <= 0 => return Err(Errno::EINVAL.into()),
+        WaitFor::Group if id.0 < 0 => return Err(Errno::EINVAL.into()),
         WaitFor::Pid => Which::Is(id),
         WaitFor::Group if id == Pid(0) => Which::OfGroup(me.process.group().get()),
         WaitFor::Group => Which::OfGroup(id),

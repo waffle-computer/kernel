@@ -31,6 +31,7 @@ import {
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -49,12 +50,14 @@ import {
   BLOCK_BYTES,
   Device,
   Disposition,
+  F,
   G,
   Head,
   Job,
   KEPT_BLOCKS,
   NONE,
   P,
+  Proc,
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
@@ -164,6 +167,7 @@ const LONG_MS = 1e9
 const CORE = 4
 /** Where a thread waits. */
 const WORD = 64
+const NAMES_COME = "/open/names"
 
 // ---- Processes ----
 
@@ -276,6 +280,15 @@ function fillFarApart(h: Hand, path: string): void {
     h.world.five.close(0)
   }
 }
+/** Makes one whose names are only on the disk, if there is one. */
+function aColdDirectory(h: Hand): void {
+  const { files, at } = h.world
+  mkdir(h, "/open/cold")
+  if (!h.durable) return
+  const row = at.inode + h.look("/open/cold").ino * InodeField.WORDS
+  files.w[row + InodeField.ABSENT] = 1
+  files.w[row + InodeField.COUNT] = 1
+}
 /** The first process waits for a page of its file that only the disk has, and is woken without it. */
 function askDisk(h: Hand): void {
   const { files, kernel, calls } = h.world
@@ -286,6 +299,29 @@ function askDisk(h: Hand): void {
   files.w[row + InodeField.DIRECT] = COLD_MAP
   waits(() => read(h, 0, 100))
   kernel.wakeDiskWaiters()
+}
+/** One of its two threads makes the next call, in a directory whose names the page brings. */
+function worksWhereNamesCome(h: Hand): void {
+  mkdir(h, NAMES_COME)
+  h.world.files.awaitNames(NAMES_COME)
+  chdir(h, NAMES_COME)
+  thread(h, true)
+}
+const volumes = ({ world: { files, kernel } }: Hand): Volumes =>
+  new Volumes(files, kernel.core as RustCore | undefined)
+/** A file of `/proc` that is the same at every try. */
+function aText(h: Hand): void {
+  h.addProc()
+  h.open("/proc/self/status")
+}
+/** The same after its first bytes, so that the rest is kept. */
+function startedText(h: Hand): void {
+  aText(h)
+  read(h, 0, 4)
+}
+function theLoad(h: Hand): void {
+  h.addProc()
+  h.open("/proc/loadavg")
 }
 /** The first pages of a file are in its row, and this is the first one that is on a page of the map. */
 const FIRST_MAPPED = 7 * 4096
@@ -898,6 +934,76 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => read(h, 0, 100),
     quiet: true,
   },
+  "read a file of /proc": { prepare: aText, call: (h) => read(h, 0, 4096) },
+  "read a piece of a file of /proc": { prepare: aText, call: (h) => read(h, 0, 4) },
+  "read its next piece": { prepare: startedText, call: (h) => read(h, 0, 4) },
+  "read its last piece": { prepare: startedText, call: (h) => read(h, 0, 4096) },
+  "read a piece of it from the start again": {
+    prepare: (h) => {
+      startedText(h)
+      h.world.calls.seek(h.task, 0, 0, Whence.SET)
+    },
+    call: (h) => read(h, 0, 4),
+  },
+  "close it before its last piece": {
+    prepare: startedText,
+    call: (h) => h.world.five.close(0),
+    several: true,
+  },
+  "open a file of /proc": {
+    prepare: (h) => h.addProc(),
+    call: (h) => h.open("/proc/self/stat"),
+  },
+  "mount a volume": { call: (h) => volumes(h).mount("/open/d") },
+  "mount /proc": {
+    prepare: (h) => h.world.files.makeDirs("/proc"),
+    call: (h) => volumes(h).mount("/proc", { computed: true }),
+  },
+  // Its files go in changes of their own.
+  "unmount a volume with files": {
+    prepare: (h) => {
+      volumes(h).mount("/open/d")
+      for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) mkdir(h, path)
+      fill(h, h.open("/open/d/one/file", { flags: Open.CREAT, write: true }), 9000)
+      h.world.five.close(0)
+    },
+    call: (h) => volumes(h).unmount("/open/d"),
+    several: true,
+  },
+  // It also notes how long the machine has had nothing to do, and that depends on when it is tried.
+  "read how long the machine runs": {
+    prepare: (h) => {
+      h.addProc()
+      h.open("/proc/uptime")
+    },
+    call: (h) => read(h, 0, 4096),
+    several: true,
+  },
+  "read the load of the machine": {
+    prepare: theLoad,
+    call: (h) => read(h, 0, 4096),
+    several: true,
+  },
+  "read it for the page": {
+    prepare: theLoad,
+    call: (h) => {
+      const { kernel, files } = h.world
+      const handle = h.row(0, F.Target)
+      const core = kernel.core as RustCore | undefined
+      return core
+        ? core.textOf(handle)
+        : new Proc(kernel, files).readAt(handle, new Uint8Array(100), 0)
+    },
+    several: true,
+  },
+  "give a process a name": {
+    prepare: (h) => {
+      h.addProc()
+      h.world.kernel.commands.rename(h.task.slot, "its-old-name")
+      h.open("/proc/self/comm", { write: true })
+    },
+    call: (h) => write(h, 0, 5),
+  },
   mkdir: { call: (h) => mkdir(h, "/open/more") },
   "mkdir with a long name, where others were": {
     prepare: (h) => {
@@ -1090,17 +1196,37 @@ const single: Readonly<Record<string, Stop>> = {
     quiet: true,
   },
   "stat that has to wait for names": {
+    prepare: aColdDirectory,
+    call: (h) => savesOr(h, () => stat(h, "/open/cold/nothing")),
+    several: true,
+    quiet: true,
+  },
+  // Its thread keeps the directory where the program works.
+  "stat in a thread that has to wait for names": {
     prepare: (h) => {
-      const { files, at } = h.world
-      mkdir(h, "/open/cold")
-      if (!h.durable) return
-      const row = at.inode + h.look("/open/cold").ino * InodeField.WORDS
-      files.w[row + InodeField.ABSENT] = 1
-      files.w[row + InodeField.COUNT] = 1
+      aColdDirectory(h)
+      thread(h, true)
     },
     call: (h) => savesOr(h, () => stat(h, "/open/cold/nothing")),
     several: true,
     quiet: true,
+  },
+  // It keeps the directory where it began.
+  "stat that waits for a name of the page, in a thread": {
+    prepare: worksWhereNamesCome,
+    call: (h) => {
+      h.world.files.questions.tell = () => {}
+      // Each try begins the call anew. TypeScript also remembers beside the tables what a call has kept.
+      h.task.uses.length = 0
+      waits(() => stat(h, "coming"))
+    },
+    several: true,
+  },
+  // It keeps both directories, and lets go of them when it has the answer.
+  "rename of a name that the page doesn't have, in a thread": {
+    prepare: worksWhereNamesCome,
+    call: (h) => rename(h, "coming", "gone"),
+    several: true,
   },
   readlink: { call: (h) => readlink(h, "/l1"), quiet: true },
   "wait for one that has ended": {
@@ -1263,6 +1389,14 @@ const single: Readonly<Record<string, Stop>> = {
       child(h)
     },
     call: (h) => chdir(h, "u"),
+  },
+  "chdir into /proc": { prepare: (h) => h.addProc(), call: (h) => chdir(h, "/proc/self") },
+  "chdir out of /proc": {
+    prepare: (h) => {
+      h.addProc()
+      chdir(h, "/proc/self/fd")
+    },
+    call: (h) => chdir(h, "/home"),
   },
   fchdir: { prepare: (h) => void h.open("/home/u"), call: (h) => fchdir(h, 0) },
   "another umask": { call: (h) => umask(h, 0o077) },
@@ -1939,8 +2073,18 @@ const IN_TWO_CHANGES = new Set(
     OPENS_FIRST,
   ),
 )
-/** TypeScript stores where a list goes on in no step. */
-const IN_NO_STEP = new Set(["list"].concat(SOCKETS_ONLY_IN_RUST))
+/** TypeScript stores where a list goes on in no step, and of a file of `/proc` nothing but the position. */
+const READS_PROC = [
+  "read a file of /proc",
+  "read a piece of a file of /proc",
+  "read its next piece",
+  "read its last piece",
+  "read a piece of it from the start again",
+  "read how long the machine runs",
+  "read the load of the machine",
+  "read it for the page",
+]
+const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
 /** In TypeScript the page makes several calls for it. */
 const ONLY_IN_RUST = new Set(["the page's process begins in the root directory"])
 

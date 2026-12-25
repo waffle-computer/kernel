@@ -1,10 +1,11 @@
 //! What a program asks about its descriptors, and what `fcntl` changes. Also `umask`, which only new files ask for.
 use crate::calls::{AT_CWD, Behind, Caller, begin};
 use crate::ends::{can_close, put_descriptor};
+use crate::proc;
 use abi::fdstat::FdStat;
 use abi::layout::{Errno, FileKind, FileType, access, fd_flag, open_flag, wire};
 use abi::{Answer, Refusal};
-use ground::ids::Fd;
+use ground::ids::{Fd, Node};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::files::{Descriptor, File};
 
@@ -76,11 +77,11 @@ fn fdstat_of(me: Caller, fd: i32) -> Result<FdStat, Refusal> {
 #[inline(always)]
 fn type_of_stored(file: &File) -> Result<i32, Refusal> {
     let handle = file.handle().get().ok_or(Refusal::NotHere)?;
-    let inode = handle.row().inode().get().ok_or(Refusal::NotHere)?;
-    if inode.is_computed() {
-        return Err(Refusal::NotHere);
-    }
-    match inode.row().mode().get().kind() {
+    let kind = match handle.row().node().get().ok_or(Refusal::NotHere)? {
+        Node::Stored(inode) => inode.row().mode().get().kind(),
+        Node::Computed(file) => proc::kind(file),
+    };
+    match kind {
         // Preview 1 has no number for a FIFO.
         Some(FileType::Fifo) => Ok(wire::FT_UNKNOWN),
         Some(kind) => Ok(kind as i32),

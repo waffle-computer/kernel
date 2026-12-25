@@ -36,6 +36,9 @@ export const KERNEL: Allowed = {
     "host.ring",
     "host.notes",
     "host.spend",
+    "host.ask",
+    "host.asked_over",
+    "host.measure",
   ],
   variables: [],
 }

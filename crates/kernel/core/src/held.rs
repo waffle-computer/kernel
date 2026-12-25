@@ -1,7 +1,7 @@
 //! The open file of a call that needs several steps. Another thread of the process may close the descriptor between two of them,
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
 //! the same two words for it, and the end of a thread lets go of both.
-use crate::calls::{Caller, begin};
+use crate::calls::{AT_CWD, Caller, begin};
 use crate::ends::{can_drop, drop_use};
 use crate::locks;
 use abi::layout::step;
@@ -90,7 +90,42 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
     }
 }
 
-/// The call is over. Rust keeps one file for a call, and one that TypeScript makes may have a second. `NOT_HERE` when nobody else has
+/// A call with paths has found that it has to wait for the disk or the page, and has changed nothing yet. The thread keeps the
+/// directories where its two paths start, or the one, from now until `let_go`: it finds them at `start::KEPT` and
+/// `start::KEPT_TOO` when it is made again. Meanwhile another thread may go to another directory, or put another file at a
+/// descriptor. Without other threads it keeps no more than it does already. The answer is 0 when that is nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn keep_starts(caller: u32, from: i32, to: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    if !me.has_threads() {
+        // The other thread may have ended since this one began to wait, and may have gone elsewhere before.
+        let has_kept = !(me.thread.uses().is(None) && me.thread.uses_too().is(None));
+        return Ok::<_, Refusal>(has_kept).into();
+    }
+    lock::with(&mut outside, me.worker, |locked| {
+        for (word, start) in [(me.thread.uses(), from), (me.thread.uses_too(), to)] {
+            // The numbers below that are no program's.
+            let file = me.directory(start).filter(|_| start >= AT_CWD);
+            if let Some(file) = file.filter(|_| word.is(None)) {
+                locked.set(word, Some(file));
+                locked.add_hot(file.row().refs(), 1);
+            }
+        }
+        Ok::<_, Refusal>(true)
+    })
+    .into()
+}
+/// An `open` has something to keep for the rest of its call. Steps look for that in the first place, so what the call has kept there
+/// until now goes to the second.
+#[inline(always)]
+pub fn make_way(locked: Locked, me: Caller) {
+    if let Some(start) = me.thread.uses().get() {
+        locked.set(me.thread.uses(), None);
+        locked.set(me.thread.uses_too(), Some(start));
+    }
+}
+
+/// The call is over. It keeps up to two files. `NOT_HERE` when nobody else has
 /// one of them any more and its end is for TypeScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {

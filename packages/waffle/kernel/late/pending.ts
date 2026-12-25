@@ -6,6 +6,7 @@ import {
   type Files,
   type Kernel,
   type Question,
+  type QuestionsInRust,
 } from "../core.ts"
 import { hexOf } from "./source.ts"
 import { type Waiter, Waiting } from "./waiting.ts"
@@ -63,6 +64,10 @@ const FILL_TRIES = 240
 const NEXT_TRY_MS = 50
 const NO_HANDLE = 0
 
+/** They go to a Worker, and a message takes all of a buffer along, also what is around these bytes. A `Buffer` has no `slice` that copies. */
+const cut = (bytes: Uint8Array): Uint8Array =>
+  bytes.byteLength === bytes.buffer.byteLength ? bytes : new Uint8Array(bytes)
+
 export class Pending {
   private readonly downloads = new Map<string, Download>()
   /** Downloads, and those that were stopped but still hold their file. */
@@ -75,8 +80,11 @@ export class Pending {
     private readonly files: Files,
     private readonly supplier: Supplier,
     private readonly fill: Fill,
+    /** The same tables through the core in Rust, in a system that has it. */
+    inRust?: QuestionsInRust | undefined,
   ) {
-    this.waiting = new Waiting(kernel, files.questions)
+    const { questions } = files
+    this.waiting = new Waiting(kernel, inRust ? inRust.beside(questions) : questions)
   }
 
   /** A process waits for something. All that want the same share one download. */
@@ -133,7 +141,7 @@ export class Pending {
       if (download) download.hadName = await this.hasName(handle)
       const found = bytes ?? (await this.wait(source, signal, handle, download))
       if (!found) return await this.whetherFilled(handle)
-      const errno = await this.fillAgain(ino, source, found, signal)
+      const errno = await this.fillAgain(ino, source, cut(found), signal)
       if (errno === 0) this.tellFilled(ino)
       return errno
     } finally {

@@ -2,7 +2,7 @@
 //! every other one.
 use super::{add, remove};
 use crate::calls::{AT_CWD, Caller, Given, begin};
-use crate::files::find;
+use crate::files::find_stored;
 use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, InotifyState, watch_bit};
 use abi::{Answer, Refusal};
@@ -30,7 +30,7 @@ pub extern "C" fn watch_file(
         let inotify = inotify_of(me, fd, mask)?;
         let asked = given.by(locked.quiet(), me)?;
         let who = asked.who;
-        let inode = find(locked.quiet(), asked)?;
+        let inode = find_stored(locked.quiet(), asked)?;
         add(locked, who, inotify, inode, mask)
     })
     .into()

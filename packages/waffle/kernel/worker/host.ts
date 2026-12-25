@@ -190,10 +190,13 @@ export abstract class Host implements Lifecycle {
     )
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
     this.programFiles = new ProgramFiles(this.calls)
-    this.calls.proc.refresh = (slot) => {
+    const measure = (slot: number): void => {
       const p = this.tasks.get(slot)
       if (p) this.cpuTime(p, false)
     }
+    this.calls.proc.refresh = measure
+    if (this.core) this.core.onMeasure = measure
+    if (this.core) this.core.questions = files.questions
   }
 
   abstract tick(p: Task): number
@@ -620,6 +623,7 @@ export abstract class Host implements Lifecycle {
     return this.kernel.timeOf(p.slot, all) / TIME_UNITS
   }
   protected startClock(p: Task): void {
+    this.kernel.wakesUp(p.slot)
     p.since = performance.now()
   }
   protected stopClock(p: Task): void {

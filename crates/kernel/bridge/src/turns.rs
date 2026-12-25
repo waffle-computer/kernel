@@ -257,6 +257,7 @@ pub enum Call {
     PidfdOpen = 98,
     GoTo = 99,
     GoToOpen = 100,
+    WorkingDirectory = 101,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

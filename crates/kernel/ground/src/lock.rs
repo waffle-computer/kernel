@@ -336,10 +336,7 @@ impl<'held> Locked<'held> {
     /// Wake a process or thread when the lock is given back.
     #[inline(always)]
     pub fn wake(self, slot: Slot) {
-        let area = self.worker.area();
-        let word = area.wakes().at(slot.index() / u32::BITS);
-        word.put(word.get() | bit_of(slot));
-        area.has_wakes().put(true);
+        mark(self.worker, slot);
     }
     /// This Worker may change nothing from now on. It looks at its mark each time that it has got the lock, and whoever waits may
     /// take the lock from a Worker with this mark. So only who has the lock says so. No undo takes it back.
@@ -377,6 +374,14 @@ impl<'held> Locked<'held> {
         area.wakes_listeners().put(true);
         area.has_wakes().put(true);
     }
+}
+/// Notes that this one is to be woken.
+#[inline(always)]
+fn mark(own: Owner, slot: Slot) {
+    let area = own.area();
+    let word = area.wakes().at(slot.index() / u32::BITS);
+    word.put(word.get() | bit_of(slot));
+    area.has_wakes().put(true);
 }
 #[inline(never)]
 fn set_plain<T: Bits>(locked: Locked, word: &Word<T>, value: T) {
@@ -483,6 +488,12 @@ fn wake_now(own: Owner, slot: Slot) {
     }
 }
 
+/// Wakes somebody at once, after a change that needs no lock.
+#[inline(always)]
+pub fn wake_one(_: &mut Outside, own: Owner, slot: Slot) {
+    mark(own, slot);
+    wake_all(own);
+}
 /// Everybody looks again at what they wait for, also those who wait for the lock. For when somebody may have changed something and
 /// told nobody.
 #[inline(never)]

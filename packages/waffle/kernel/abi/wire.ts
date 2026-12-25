@@ -58,9 +58,10 @@ export const RIGHTS_OF_POSITION = 0x24
 export const RIGHTS_REST = 0x3fffffff & ~(RIGHT_READ | RIGHT_WRITE | RIGHT_READDIR)
 
 export const accessOfRights = (rights: bigint): number => accessOf(Number(rights & 0xffffffffn))
-/** The low half of the rights says it all. */
+/** The low half of the rights says it all. Go and Zig ask only for `RIGHT_READDIR` when they want to list a directory. */
 export function accessOf(low: number): number {
-  return (low & RIGHT_READ ? Access.READ : 0) | (low & RIGHT_WRITE ? Access.WRITE : 0)
+  const read = low & (RIGHT_READ | RIGHT_READDIR) ? Access.READ : 0
+  return read | (low & RIGHT_WRITE ? Access.WRITE : 0)
 }
 export function rightsOfAccess(access: number, hasPosition = true): number {
   const read = access & Access.READ ? RIGHT_READ | RIGHT_READDIR : 0

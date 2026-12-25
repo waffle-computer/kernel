@@ -1,14 +1,14 @@
 //! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
 //! a number which is cut to them stays inside the memory.
 use crate::abi::layout::{
-    DiskState, Durable, FileType, LoadState, SiteState, dentry, handle, head, inode, load, mount,
-    name_hash, overflow, page, store,
+    DiskState, Durable, FileType, LoadState, SiteState, ask, dentry, handle, head, inode, load,
+    mount, name_hash, overflow, page, store,
 };
 use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, Owner, PageId, Slot};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, Node, Owner, PageId, Slot};
 use crate::rows::{Cut, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Hint, Named, OrZero, Word};
@@ -185,12 +185,15 @@ pub fn bucket(parent: InodeId, hash: u32) -> &'static Word<OrZero<EntryId>> {
 row! {
     /// What the store knows of an open file.
     Handle at handle, handle::WORDS, aligned 8 {
-        inode: Word<OrZero<InodeId>> = INODE;
+        /// The same word, for what may be a file of `/proc`.
+        node: Word<OrZero<Node>> = INODE;
         flags: Word<i32> = FLAGS;
         owner: Word<HandleOwner> = OWNER;
         /// Whether it has a lock on the file.
         flock: Word<i32> = FLOCK;
         dir_at: Word<i32> = DIR_AT;
+        /// Up to where a file of `/proc` has been read. A read from there goes on with the same text.
+        text_at: Word<u32> = DIR_AT;
         next: Word<OrZero<HandleId>> = NEXT;
         position: Word<f64> = POSITION;
     }
@@ -386,7 +389,24 @@ row! {
         errno: Word<i32> = ERRNO;
     }
 }
+row! {
+    /// A question to the page. It is in the rest of the row for those to the disk.
+    Ask at ask, load::WORDS, aligned 4 {
+        /// Its number while there is no answer. Then 0, or the errno below 0 until the call is over.
+        state: Word<i32> = STATE;
+        /// The directory in which the name is missing, as `Inode::identity` has it.
+        what: Word<i32> = WHAT;
+        /// The hash of the name.
+        name: Word<u32> = NAME;
+    }
+}
 impl Slot {
+    #[inline(always)]
+    pub fn ask(self) -> &'static Ask {
+        let row: *const Load = self.load();
+        // SAFETY: both are the same words, of which any bits are a value, in cells. Both rows have `load::WORDS` and the same alignment.
+        unsafe { &*row.cast() }
+    }
     /// The one question that a process has at a time.
     #[inline(always)]
     pub fn load(self) -> &'static Load {

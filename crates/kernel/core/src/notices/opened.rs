@@ -6,9 +6,10 @@ use crate::leaf::{Last, Leaf, entry_with};
 use crate::path::{LOOP_MAX, SLASH, Who, lay_out_link, size_of_link};
 use crate::stat::{Head64, Question};
 use abi::layout::{FileType, open_flag, told};
-use ground::ids::{EntryId, HandleId, InodeId};
+use ground::ids::{EntryId, HandleId, InodeId, Node};
 use ground::lock::{Locked, Quiet};
 use ground::tables::area::Side;
+use ground::tables::processes::Process;
 use ground::tables::store::Handle;
 use ground::word::Named;
 
@@ -43,7 +44,11 @@ pub fn name_behind(quiet: Quiet, question: Question, inode: InodeId) -> Option<E
         let Last::Name(name) = leaf.last else {
             return None;
         };
-        let entry = entry_with(at.area, leaf.parent, name).ok()??;
+        // What a link of `/proc` leads to is found without a name.
+        let Node::Stored(parent) = leaf.parent else {
+            return None;
+        };
+        let entry = entry_with(at.area, parent, name).ok()??;
         let child = entry.row().child().get()?;
         if child == inode {
             return Some(entry);
@@ -54,7 +59,7 @@ pub fn name_behind(quiet: Quiet, question: Question, inode: InodeId) -> Option<E
         at.bytes = size_of_link(child)?;
         lay_out_link(at.area, Side::First, child, at.bytes);
         at.start = if at.area.path(Side::First).byte(0) == SLASH {
-            InodeId::ROOT
+            Node::ROOT
         } else {
             leaf.parent
         };
@@ -72,6 +77,7 @@ pub fn tell_found(me: Locked, change: i32, inode: InodeId, question: Question) {
             change,
             inode,
             question.who,
+            question.thread,
             question.start,
             question.bytes,
         );
@@ -79,11 +85,20 @@ pub fn tell_found(me: Locked, change: i32, inode: InodeId, question: Question) {
 }
 /// The path is in the area.
 #[inline(never)]
-fn tell_by_path(me: Locked, change: i32, inode: InodeId, who: Who, start: InodeId, bytes: u32) {
+fn tell_by_path(
+    me: Locked,
+    change: i32,
+    inode: InodeId,
+    who: Who,
+    thread: &'static Process,
+    start: Node,
+    bytes: u32,
+) {
     let area = me.worker().area();
     let question = Question {
         area,
         who,
+        thread,
         start,
         bytes,
         follow: true,

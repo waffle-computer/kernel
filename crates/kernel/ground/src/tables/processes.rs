@@ -95,6 +95,8 @@ row! {
         /// How many programs it has begun. A copy of its parent has 0 until it begins one.
         executed: Word<u32> = EXECUTED;
         active: Word<bool> = ACTIVE;
+        /// The wake word with which it went to sleep, see `Process::sleeps`.
+        asleep: Word<i32> = ASLEEP;
         /// The thread that waits until no other one runs.
         still: Word<OrZero<Slot>> = STILL;
         memory: Word<OrZero<MemoryId>> = MEMORY;
@@ -199,6 +201,11 @@ impl Process {
     #[inline(always)]
     pub(crate) fn before_wake(&self) -> &Bytes {
         piece(self, WORD, proc::WAKE - WORD)
+    }
+    /// Whether it waits, and nobody has woken it yet. While it waits for its turn it doesn't. TypeScript has this as `asleepAt`.
+    #[inline(always)]
+    pub fn sleeps(&self) -> bool {
+        self.asleep().is(self.wake().get() << 1 | 1)
     }
     #[inline(always)]
     pub(crate) fn after_wake(&self, fds: u32) -> &Bytes {
@@ -329,6 +336,12 @@ impl Named for Signal {
     #[inline(always)]
     fn word(self) -> i32 {
         self.0.get() as i32
+    }
+}
+impl Signal {
+    #[inline(always)]
+    pub const fn number(self) -> u32 {
+        self.0.get()
     }
 }
 macro_rules! signals {
@@ -466,6 +479,8 @@ row! {
         wake: Word<i32> = WAKE;
         /// A bit for each process of its that may go on.
         woken: [Word<u32>; kernel::MASK_WORDS as usize] = WOKEN;
+        /// Milliseconds for which programs have run there, also before the last start of this number.
+        ran: Word<u32> = RAN;
         /// How much memory its programs have, in pages, and how much of that it has given up. The Worker counts without the lock.
         pages: Word<u32> = PAGES;
         dropped: Word<u32> = DROPPED;
@@ -548,11 +563,14 @@ impl MemoryId {
     }
 }
 row! {
-    /// What `/proc` tells about a process: which file it runs, with which arguments, and since when.
+    /// What `/proc` tells about a process: which file it runs, with which arguments, and since when. A thread has only a name of
+    /// its own and its start.
     Command at command, kernel::COMMAND_WORDS as u32 * WORD, aligned 8 {
         /// Odd while the row changes. Readers take no lock.
         seq: Word<i32> = SEQ;
         started: Word<f64> = STARTED;
+        /// 15 bytes and a zero.
+        name: [Word<i64>; 2] = NAME;
         path_bytes: Word<u32> = PATH_BYTES;
         argument_bytes: Word<u32> = ARGUMENT_BYTES;
     }
@@ -572,6 +590,19 @@ impl Command {
             .wrapping_add(self.argument_bytes().get())
             .min(Command::TEXT_BYTES);
         self.named(Command::HEAD_BYTES + text.next_multiple_of(WORD))
+    }
+    /// The path of the program. A length that is torn is cut.
+    #[inline(always)]
+    pub fn path(&self) -> &Bytes {
+        let bytes = self.path_bytes().get().min(Command::TEXT_BYTES);
+        piece(self, command::TEXT, bytes)
+    }
+    /// Its arguments, with a zero after each.
+    #[inline(always)]
+    pub fn arguments(&self) -> &Bytes {
+        let from = self.path().len();
+        let bytes = self.argument_bytes().get().min(Command::TEXT_BYTES - from);
+        piece(self, command::TEXT + from, bytes)
     }
     /// So many bytes from the name on.
     #[inline(always)]

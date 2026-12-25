@@ -6,17 +6,17 @@ use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
-use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small};
+use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
-use ground::ids::{Fd, FileId, InodeId, Owner, Slot, WorkerId};
+use ground::ids::{Fd, FileId, Node, Owner, Slot, WorkerId};
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 
-pub const AT_CWD: i32 = -2;
+pub use abi::start::AT_CWD;
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]
@@ -98,27 +98,31 @@ impl Caller {
     pub fn is_alone(self) -> bool {
         !self.has_threads() && self.thread.home().is(self.slot)
     }
+    /// The directory that the process works in. Under the lock it stays there.
+    #[inline(always)]
+    pub fn works_in(self, _: Quiet) -> Result<Node, Refusal> {
+        node_of(self.directory(AT_CWD).ok_or(Errno::EBADF)?)
+    }
+    /// The open file at one of the numbers that say where a path starts.
     #[inline(always)]
     pub fn directory(self, directory: i32) -> Option<FileId> {
-        if directory == AT_CWD {
-            return self.process.cwd().get();
+        match directory {
+            AT_CWD => self.process.cwd().get(),
+            start::KEPT => self.thread.uses().get(),
+            start::KEPT_TOO => self.thread.uses_too().get(),
+            fd => self.descriptor(fd).map(Descriptor::file),
         }
-        self.descriptor(directory).map(Descriptor::file)
     }
 }
-/// The directory of the store that is open there.
+/// The file of the store or of `/proc` that is open there.
 #[inline(always)]
-pub fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
+pub fn node_of(file: FileId) -> Result<Node, Refusal> {
     let open = file.row();
     if !is_stored(open.kind().get()) {
         return Err(Errno::ENOTDIR.into());
     }
     let handle = open.handle().get().ok_or(Refusal::NotHere)?;
-    match handle.row().inode().get() {
-        Some(inode) if !inode.is_computed() => Ok(inode),
-        // In `/proc`.
-        _ => Err(Refusal::NotHere),
-    }
+    handle.row().node().get().ok_or(Refusal::NotHere)
 }
 #[inline(always)]
 fn owner_of(caller: u32) -> Owner {
@@ -305,15 +309,11 @@ impl Given {
     }
     #[inline(always)]
     fn asked(self, me: Caller) -> Result<Question, Refusal> {
-        if self.bytes == 0 {
-            return Err(Errno::ENOENT.into());
-        }
-        if self.bytes > LONGEST_PATH {
-            return Err(Errno::ENAMETOOLONG.into());
-        }
+        can_be_path(self.bytes)?;
         Ok(Question {
             area: me.area(),
             who: Who::of(me.process),
+            thread: me.thread,
             start: self.start(me)?,
             bytes: self.bytes,
             follow: self.follow,
@@ -325,23 +325,28 @@ impl Given {
         u8x16_extract_lane::<0>(self.path.0) == SLASH
     }
     #[inline(always)]
-    fn start(self, me: Caller) -> Result<InodeId, Refusal> {
+    fn start(self, me: Caller) -> Result<Node, Refusal> {
         if self.is_absolute() {
-            return Ok(InodeId::ROOT);
+            return Ok(Node::ROOT);
         }
         if me.worker == Owner::PAGE
             && let Some(directory) = me.area().asked().at(self.is_aside as u32).from().get()
         {
-            return if directory.is_computed() {
-                Err(Refusal::NotHere)
-            } else {
-                Ok(directory)
-            };
+            return Ok(directory);
         }
-        inode_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
+        node_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
     }
 }
 
+/// No path is empty, and none is too long.
+#[inline(always)]
+pub fn can_be_path(bytes: u32) -> Result<(), Errno> {
+    match bytes {
+        0 => Err(Errno::ENOENT),
+        1..=LONGEST_PATH => Ok(()),
+        _ => Err(Errno::ENAMETOOLONG),
+    }
+}
 /// A whole call that finds files by their paths. What links on the way have said counts at its end.
 #[inline(always)]
 pub fn with_paths<T: Small>(

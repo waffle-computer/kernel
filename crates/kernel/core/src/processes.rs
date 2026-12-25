@@ -6,7 +6,7 @@ use abi::layout::{Errno, Over, ProcessState, kept_rows, kernel};
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::free::Fresh;
-use ground::ids::{FileId, Slot, TerminalId, WorkerId};
+use ground::ids::{FileId, ProcId, Slot, TerminalId, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
 use ground::tables::processes::{Command, Controls, Gid, Lives, Pid, Process, Uid};
@@ -17,7 +17,7 @@ pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let slot = make_child(locked, me)?;
-        be_born(Some(me.thread.home().get()), slot, now);
+        be_born(Some(me.slot), slot, now);
         Ok::<Slot, Refusal>(slot)
     })
     .into()
@@ -184,6 +184,8 @@ fn new_pid(me: Locked) -> Pid {
 }
 const FIRST_PID: Pid = Pid(kernel::FIRST_PID);
 const LAST_PID: Pid = Pid(kernel::LAST_PID);
+/// Every process has a directory in `/proc`.
+const _: () = assert!(LAST_PID.0 as u32 + 1 == ProcId::PIDS);
 #[inline(always)]
 fn after(pid: Pid) -> Pid {
     if pid == LAST_PID {
@@ -213,17 +215,37 @@ fn is_in_foreground(group: Pid) -> bool {
         .any(|row| row.is_used().get() && row.foreground().is(group))
 }
 
-/// What `/proc` tells about it: a new process runs what its parent does, until `exec`, and without a parent nothing. Readers take
-/// no lock, and the sequence word is odd while the row changes. Nobody else writes the row, because the process has not begun.
+/// What `/proc` tells about it: a new process runs what its parent does, until `exec`, and has the name of the thread that made
+/// it. Without a `maker` it runs nothing. Readers take no lock, and the sequence word is odd while the row changes. Nobody else
+/// writes the row, because the process has not begun.
 #[inline(always)]
-pub fn be_born(parent: Option<Slot>, slot: Slot, now: f64) {
+pub fn be_born(maker: Option<Slot>, slot: Slot, now: f64) {
     let row = slot.command();
     let seq = row.seq().without_lock();
     seq.store(row.seq().get() | 1);
     row.started().without_lock().put(now);
-    match parent.map(Slot::command) {
-        Some(from) => row.named(from.used().len()).take(from.used()),
+    match maker {
+        Some(maker) => {
+            let from = maker.row().home().get().command();
+            row.named(from.used().len()).take(from.used());
+            take_name(slot, maker);
+        }
         None => row.named(Command::HEAD_BYTES).clear(),
     }
     seq.add_one();
+}
+/// The same for a thread, which has a name and a start of its own. For all else, `/proc` looks at its process.
+#[inline(always)]
+pub fn begin_thread(maker: Slot, slot: Slot, now: f64) {
+    let row = slot.command();
+    let seq = row.seq().without_lock();
+    seq.store(row.seq().get() | 1);
+    row.started().without_lock().put(now);
+    take_name(slot, maker);
+    seq.add_one();
+}
+#[inline(always)]
+fn take_name(slot: Slot, maker: Slot) {
+    let name = maker.command().named(Command::NAME_BYTES);
+    slot.command().named(Command::NAME_BYTES).take(name);
 }

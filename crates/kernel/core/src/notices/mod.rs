@@ -15,7 +15,7 @@ pub use records::{can_read, read};
 pub use telling::{By, tell, tell_gone, tell_open};
 
 use crate::path::Who;
-use crate::pipes::{allocate, free as free_block};
+use crate::pipes::{allocate, free_block};
 use abi::layout::{Errno, FileType, InotifyState, may, watch_bit};
 use abi::{Refusal, Small};
 use ground::Cut;

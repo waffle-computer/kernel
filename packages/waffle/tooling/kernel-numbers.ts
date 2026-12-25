@@ -11,7 +11,7 @@
  */
 import { DNS_PORT } from "../browser/net/net-constants.ts"
 import { RebootCommand } from "../core/control/boot-types.ts"
-import { AREA, ASKED, KEPT, PROGRAM } from "../kernel/core/area.ts"
+import { AREA, ASKED, KEPT, PROGRAM, WANTED_NAME } from "../kernel/core/area.ts"
 import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
 import {
   ActsAs,
@@ -70,6 +70,7 @@ import {
   ROOT_INO,
 } from "../kernel/core-ts/files/src/store.ts"
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
+import { Entry as ProcEntry, ENTRIES } from "../kernel/core-ts/late/proc.ts"
 import { Kind } from "../kernel/core-ts/terminals/kernel/kinds.ts"
 import {
   EVENT_BYTES,
@@ -199,6 +200,11 @@ function subscriptions(): Readonly<Record<string, unknown>> {
   const { CLOCK, FD_READ, FD_WRITE, FD_STATE, FD_RDHUP } = Sub
   return { CLOCK, FD_READ, FD_WRITE, FD_STATE, FD_RDHUP }
 }
+/** What a file of `/proc` is about. `Self` is a word of Rust. */
+function entriesOfProc(): Readonly<Record<string, unknown>> {
+  const { SELF, ...others } = ProcEntry
+  return { ...others, OWN: SELF }
+}
 /** The whole numbers of a file. Its enums have modules of their own, and shares of a size stay with whoever chooses the sizes. */
 const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
   Object.fromEntries(Object.entries(file).filter(([, value]) => Number.isInteger(value)))
@@ -214,6 +220,8 @@ const processes: readonly Numbers[] = [
   fields("worker", kernel.W),
   fields("memory", kernel.M),
   fields("command", Command),
+  states("ProcEntry", entriesOfProc()),
+  values("proc_file", { ENTRIES }),
   states("Job", kernel.Job),
   states("ProcessState", kernel.ProcState),
   states("WorkerState", kernel.WorkerState),
@@ -252,6 +260,7 @@ const files: readonly Numbers[] = [
   fields("handle", store.HandleField),
   fields("page", store.PageField),
   fields("load", store.LoadField),
+  fields("ask", store.AskField),
   fields("mount", store.MountField),
   states("LoadState", store.LoadState),
   states("MountState", store.MountState),
@@ -389,6 +398,7 @@ const core: readonly Numbers[] = [
   unsigned("path_how", PathHow),
   unsigned("area", AREA),
   fields("kept", KEPT),
+  fields("wanted", WANTED_NAME),
   fields("asked", ASKED),
   fields("program", PROGRAM),
 ]

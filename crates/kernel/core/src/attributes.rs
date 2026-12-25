@@ -1,18 +1,19 @@
 //! What an open file is, and what a program changes of a file besides its names and bytes: the mode and the times.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
-use crate::files::find;
+use crate::files::find_node;
 use crate::inodes::{Times, dirty_inode};
 use crate::notices::{tell_found, tell_open};
 use crate::path::Who;
 use crate::pipes::held;
+use crate::proc;
 use crate::stat::{Head64, is_terminal, read_row};
 use abi::layout::{Errno, FileType, file_system, may, mode_bit, set_time, terminal_device, told};
 use abi::{Answer, Refusal, follow};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{HandleId, InodeId};
-use ground::lock::{self, Outside};
+use ground::ids::{HandleId, InodeId, Node};
+use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Found, Loaded};
 use ground::tables::files::File;
 use ground::tables::processes::{Gid, Uid};
@@ -29,33 +30,40 @@ pub extern "C" fn fstat_into(caller: u32, fd: i32) -> Loaded {
 fn fstat(outside: &mut Outside, me: Caller, fd: i32) -> Result<&'static Found, Refusal> {
     // Nobody else can close it then. Only its inode may be changing.
     if me.is_alone()
-        && let Some(told) = tell(me, fd)?
+        && let Some(told) = tell(None, me, fd)?
     {
         return Ok(told);
     }
-    lock::with_hot(outside, me.worker, |_| {
-        tell(me, fd)?.ok_or(Refusal::NotHere)
+    lock::with_hot(outside, me.worker, |locked| {
+        tell(Some(locked.quiet()), me, fd)?.ok_or(Refusal::NotHere)
     })
 }
-/// Nothing when somebody was changing the file.
+/// Nothing when somebody was changing the file, or when it is one of `/proc`, which is looked at with the lock.
 #[inline(always)]
-fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
+fn tell(quiet: Option<Quiet>, me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
     let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file();
     let row = file.row();
     let out = me.area().out();
     match Behind::of(row.kind().get()) {
-        Behind::Store => {
-            let inode = inode_behind(row)?;
-            if is_terminal(inode.row()) {
-                return Err(Refusal::NotHere);
+        Behind::Store => match (node_on(row.handle())?, quiet) {
+            (Node::Stored(inode), _) => {
+                if is_terminal(inode.row()) {
+                    return Err(Refusal::NotHere);
+                }
+                let before = inode.row().seq().load();
+                if !read_row(me.area(), out, inode, before) {
+                    return Ok(None);
+                }
             }
-            let before = inode.row().seq().load();
-            if !read_row(me.area(), out, inode, before) {
-                return Ok(None);
+            (Node::Computed(file), Some(quiet)) => {
+                proc::stat(quiet, file, me.thread.home().get(), out)?;
             }
-        }
+            (Node::Computed(_), None) => return Ok(None),
+        },
         Behind::Fifo => {
-            let inode = inode_of(row.name())?;
+            let Node::Stored(inode) = node_on(row.name())? else {
+                return Err(Refusal::NotHere);
+            };
             if !read_row(me.area(), out, inode, inode.row().seq().load()) {
                 return Ok(None);
             }
@@ -111,24 +119,29 @@ fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
     out.modified().put(0);
     out.changed().put(0);
 }
-/// The inode of the store that a file is open on. `NotHere` for one of `/proc`.
+/// What a file is open on.
 #[inline(always)]
-pub fn inode_behind(file: &File) -> Result<InodeId, Refusal> {
-    inode_of(file.handle())
+pub fn node_behind(file: &File) -> Result<Node, Refusal> {
+    node_on(file.handle())
 }
-/// The same with the handle, which knows by which name the file was found.
+/// The same for whoever changes more than its bytes, with the handle, which knows by which name the file was found.
 #[inline(always)]
 fn opened_inode(file: &File) -> Result<(HandleId, InodeId), Refusal> {
     let handle = file.handle().get().ok_or(Refusal::NotHere)?;
-    Ok((handle, inode_behind(file)?))
+    Ok((handle, changeable(node_behind(file)?)?))
 }
 #[inline(always)]
-fn inode_of(handle: &Word<OrZero<HandleId>>) -> Result<InodeId, Refusal> {
+fn node_on(handle: &Word<OrZero<HandleId>>) -> Result<Node, Refusal> {
     let handle = handle.get().ok_or(Refusal::NotHere)?.row();
-    let inode = handle.inode().get();
-    inode
-        .filter(|inode| !inode.is_computed())
-        .ok_or(Refusal::NotHere)
+    handle.node().get().ok_or(Refusal::NotHere)
+}
+/// The inode, for whoever changes more than its bytes. Of `/proc` nobody can.
+#[inline(always)]
+fn changeable(node: Node) -> Result<InodeId, Errno> {
+    match node {
+        Node::Stored(inode) => Ok(inode),
+        Node::Computed(_) => Err(Errno::EPERM),
+    }
 }
 
 // Modes
@@ -152,7 +165,7 @@ pub extern "C" fn chmod(
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
-            let inode = find(edit.quiet(), question)?;
+            let inode = changeable(find_node(edit.quiet(), question)?)?;
             if inode.row().mode().get().is(FileType::Link) {
                 return Err(Errno::ENOTSUP.into());
             }
@@ -325,7 +338,7 @@ pub extern "C" fn set_times_at(
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
-            let inode = find(edit.quiet(), question)?;
+            let inode = changeable(find_node(edit.quiet(), question)?)?;
             give_times(edit, question.who, inode, new, ms)?;
             tell_found(*edit, new.change(), inode, question);
             Ok(())
@@ -375,8 +388,17 @@ pub extern "C" fn access(
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
             let question = given.by(locked.quiet(), me)?;
-            let inode = find(locked.quiet(), question)?;
-            may_use(question.who, inode.row(), wanted)
+            match find_node(locked.quiet(), question)? {
+                Node::Stored(inode) => may_use(question.who, inode.row(), wanted),
+                // The link of a pipe or a terminal, which leads to that itself. TypeScript knows who may use those.
+                Node::Computed(file) if follows && proc::is_link(file) => Err(Refusal::NotHere),
+                Node::Computed(file) => Ok(proc::may_use(
+                    locked.quiet(),
+                    question.who.uid,
+                    file,
+                    wanted,
+                )?),
+            }
         })
     })
 }

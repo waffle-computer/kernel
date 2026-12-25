@@ -24,6 +24,7 @@ import {
   Locks,
   NO_END,
 } from "../core.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import { observe as observeFor } from "../core/eventful.ts"
 import { allWritten, AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
@@ -130,8 +131,8 @@ export function thread(p: Program, isBegun = true): number {
 }
 /** Files in this directory are only in memory. */
 export const MEMORY = "/open/d"
-export function mountMemory({ world: { files } }: Program): number {
-  const volume = new Volumes(files).mount(MEMORY)
+export function mountMemory({ world: { files, kernel } }: Program): number {
+  const volume = new Volumes(files, kernel.core as RustCore | undefined).mount(MEMORY)
   if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
   return volume
 }

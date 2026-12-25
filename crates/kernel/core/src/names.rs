@@ -4,7 +4,7 @@ use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, with_paths};
 use crate::create::{make_named, runs_as_group};
 use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
-use crate::files::find;
+use crate::files::find_node;
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
 use crate::notices::{By, keep_last_name, tell, tell_gone};
@@ -17,7 +17,7 @@ use abi::{Answer, MAKE_FIFO, Refusal};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{EntryId, InodeId};
+use ground::ids::{EntryId, InodeId, Node};
 use ground::lock::{Locked, Outside, Quiet};
 use ground::tables::area::{Area, Side};
 use ground::tables::processes::Uid;
@@ -132,7 +132,7 @@ pub extern "C" fn reap(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
-        Ok::<bool, Refusal>(reap_step(edit, ms))
+        Ok::<bool, Refusal>(reap_apart(edit, ms))
     })
     .into()
 }
@@ -184,10 +184,11 @@ pub fn new_name(
     let Last::Name(name) = leaf.last else {
         return Err(Errno::EEXIST.into());
     };
-    match entry_of(edit, leaf.parent, name)? {
+    let parent = leaf.in_store(edit.quiet(), question, Errno::EEXIST)?;
+    match entry_of(edit, parent, name)? {
         Some(_) => Err(Errno::EEXIST.into()),
         None if leaf.has_slash && !of_directory => Err(Errno::ENOENT.into()),
-        None => Ok((leaf.parent, name)),
+        None => Ok((parent, name)),
     }
 }
 #[inline(always)]
@@ -266,20 +267,25 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let quiet = edit.quiet();
-        let inode = find(quiet, given.by(quiet, me)?)?;
+        let found = find_node(quiet, given.by(quiet, me)?)?;
         // What is wrong with the first path is told before anything about the second, as on Linux.
         let second = other.by(quiet, me)?;
         other.lay_out(second);
         let (parent, name) = new_name(edit, second, false)?;
-        if !is_same_volume(inode, parent) {
-            return Err(Errno::EXDEV.into());
-        }
+        let inode = match found {
+            Node::Stored(inode) if is_same_volume(inode, parent) => inode,
+            _ => return Err(Errno::EXDEV.into()),
+        };
         if !may_name_again(second.who, inode) {
             return Err(Errno::EPERM.into());
         }
         may_add(second.who, parent, name)?;
         if is_directory(inode) {
             return Err(Errno::EPERM.into());
+        }
+        // Somebody has it open, and its last name is gone. Then it gets none any more.
+        if inode.row().links().is(0) {
+            return Err(Errno::ENOENT.into());
         }
         let volume = parent.row().volume().get();
         if lacks_room(volume) {
@@ -328,22 +334,27 @@ fn move_name(
         let first = given.by(quiet, me)?;
         first.lay_out();
         let source = Leaf::of(quiet, first)?;
-        let entry = match source.last {
-            Last::Name(name) => match entry_of(edit, source.parent, name) {
-                Ok(entry) => entry.ok_or(Errno::ENOENT),
-                Err(Refusal::Errno(errno)) => Err(errno),
+        let entry = match (source.last, source.parent) {
+            (Last::Nothing | Last::Here | Last::Above, _) => Err(Errno::EBUSY.into()),
+            (Last::Name(name), Node::Stored(from)) => match entry_of(edit, from, name) {
+                Ok(entry) => entry.ok_or(Refusal::Errno(Errno::ENOENT)),
+                Err(Refusal::Errno(errno)) => Err(errno.into()),
                 Err(elsewhere) => return Err(elsewhere),
             },
-            Last::Nothing | Last::Here | Last::Above => Err(Errno::EBUSY),
+            (Last::Name(_), Node::Computed(_)) => Err(source.why_not(quiet, first, Errno::EPERM)),
         };
         // As in `add_name`. What is wrong with the first name comes after both directories.
         let second = other.by(quiet, me)?;
         other.lay_out(second);
+        let Node::Stored(from) = source.parent else {
+            let first = entry.err().unwrap_or(Errno::EPERM.into());
+            return Err(why_not_moved(quiet, second, first));
+        };
         let target = Leaf::of(quiet, second)?;
-        let (from, to) = (source.parent, target.parent);
-        if !is_same_volume(from, to) {
-            return Err(Errno::EXDEV.into());
-        }
+        let to = match target.parent {
+            Node::Stored(to) if is_same_volume(from, to) => to,
+            _ => return Err(Errno::EXDEV.into()),
+        };
         let Last::Name(name) = target.last else {
             return Err(Errno::EBUSY.into());
         };
@@ -485,6 +496,27 @@ pub fn may_take(who: Who, directory: InodeId, inode: InodeId) -> Result<(), Errn
     }
 }
 
+/// Why a name in `/proc` doesn't move to where `second` leads, whose path is laid out. `first` says what is wrong with that name
+/// itself: `EPERM` when nothing is.
+#[inline(always)]
+fn why_not_moved(quiet: Quiet, second: Question, first: Refusal) -> Refusal {
+    let target = match Leaf::of(quiet, second) {
+        Ok(target) => target,
+        Err(refusal) => return refusal,
+    };
+    let Node::Computed(_) = target.parent else {
+        return Errno::EXDEV.into();
+    };
+    let Last::Name(_) = target.last else {
+        return Errno::EBUSY.into();
+    };
+    if first == Refusal::Errno(Errno::EPERM) {
+        target.why_not(quiet, second, Errno::EPERM)
+    } else {
+        first
+    }
+}
+
 // Removing
 
 /// Whether something is left for [`reap`].
@@ -500,7 +532,6 @@ fn remove_name(
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         let leaf = Leaf::of(edit.quiet(), question)?;
-        let parent = leaf.parent;
         let name = match leaf.last {
             Last::Name(name) => name,
             _ if !wants_directory => return Err(Errno::EISDIR.into()),
@@ -508,6 +539,7 @@ fn remove_name(
             Last::Here => return Err(Errno::EINVAL.into()),
             Last::Above => return Err(Errno::ENOTEMPTY.into()),
         };
+        let parent = leaf.in_store(edit.quiet(), question, Errno::EPERM)?;
         let entry = entry_of(edit, parent, name)?.ok_or(Errno::ENOENT)?;
         let inode = child_of(entry)?;
         if leaf.has_slash && !wants_directory {
@@ -536,7 +568,7 @@ fn remove_name(
 }
 /// `parent` has lost a name of this one. Answers whether nothing names or holds it any more.
 #[inline(always)]
-fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> bool {
+pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> bool {
     let row = inode.row();
     edit.open(inode);
     if is_directory(inode) {
@@ -576,6 +608,11 @@ pub fn reap_step(edit: Edit, ms: f64) -> bool {
         forget(edit, inode);
     }
     !head().dying().is(None)
+}
+/// The same as a function of its own, for those that do nothing else then.
+#[inline(never)]
+pub fn reap_apart(edit: Edit, ms: f64) -> bool {
+    reap_step(edit, ms)
 }
 /// Whether it has nothing any more.
 #[inline(always)]

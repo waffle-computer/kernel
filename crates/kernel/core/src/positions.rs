@@ -1,9 +1,11 @@
 //! `lseek`: where the next `read` or `write` of an open file begins.
-use crate::attributes::inode_behind;
+use crate::attributes::node_behind;
 use crate::calls::{Behind, Caller, begin};
 use crate::pages::LARGEST;
+use crate::proc;
 use abi::layout::{Errno, FileKind, Whence};
 use abi::{LongAnswer, Numbered, Refusal};
+use ground::ids::Node;
 use ground::lock::{self, Outside};
 use ground::tables::files::File;
 use ground::tables::store::Handle;
@@ -54,7 +56,11 @@ fn next_position(
     let from = match Whence::from_number(whence) {
         Some(Whence::Set) => 0.0,
         Some(Whence::Cur) => handle.position().get(),
-        Some(Whence::End) => inode_behind(file)?.row().size().get(),
+        Some(Whence::End) => match node_behind(file)? {
+            Node::Stored(inode) => inode.row().size().get(),
+            Node::Computed(file) if proc::has_end(file) => 0.0,
+            Node::Computed(_) => return Err(Errno::EINVAL.into()),
+        },
         None => return Err(Errno::EINVAL.into()),
     };
     let to = from + offset as f64;

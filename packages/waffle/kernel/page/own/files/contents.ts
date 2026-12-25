@@ -1,7 +1,8 @@
 /** Whole files: reading and writing them, and changes that ask for the contents first. */
 import { Errno } from "../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../types/files.ts"
-import { type Files, FileType, OpenFlag, Proc, StoreErrno, type StoreStat } from "../../../core.ts"
+import { FileType, OpenFlag, Proc, StoreErrno, type StoreStat } from "../../../core.ts"
+import type { PageFiles } from "../../page-files.ts"
 import { above, bare, fromStore, toStore } from "./paths.ts"
 import { ROOT } from "./rights.ts"
 import type { Saving } from "./saving.ts"
@@ -48,7 +49,7 @@ export class Contents {
   private lastWhole: Promise<unknown> = Promise.resolve()
 
   constructor(
-    private readonly files: Files,
+    private readonly files: PageFiles,
     private readonly steps: Steps,
     private readonly tree: Tree,
     private readonly saving: Saving,
@@ -110,7 +111,7 @@ export class Contents {
     const { computed } = this.files
     if (!(computed instanceof Proc)) throw failure(StoreErrno.NOSYS, name)
     let parts: Uint8Array[] = []
-    const length = await this.steps.step(name, () => {
+    const inTypeScript = (): number => {
       parts = []
       for (let all = 0; ;) {
         const part = new Uint8Array(STEP)
@@ -119,7 +120,14 @@ export class Contents {
         parts.push(part.subarray(0, count))
         all += count
       }
-    })
+    }
+    const inRust: InRust = (rust) => {
+      const text = rust.textOf(handle)
+      if (text === undefined || typeof text === "number") return text
+      parts = [text]
+      return text.length
+    }
+    const length = await this.steps.step(name, inTypeScript, ROOT, inRust)
     return joined(parts, length)
   }
 

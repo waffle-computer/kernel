@@ -11,8 +11,10 @@
 #![no_std]
 #![feature(asm_experimental_arch)]
 
+mod asks;
 mod attributes;
 mod children;
+mod cwd;
 mod descriptors;
 mod disk;
 mod epoll;
@@ -38,6 +40,7 @@ mod saves;
 mod signals;
 mod sleeps;
 mod sockets;
+mod starts;
 mod streams;
 mod threads;
 mod turns;
@@ -45,6 +48,7 @@ mod waits;
 
 use abi::{Answer, Failure, LongAnswer, RefusalOf};
 use program::Path;
+use starts::Starts;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -71,7 +75,8 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         match call() {
             Ok(value) => return Some(Ok(value)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
-            Err(RefusalOf::NotHere) => return None,
+            // Calls with a path have `Starts` for that. Those of sockets go on in TypeScript, which asks the page.
+            Err(RefusalOf::NotHere | RefusalOf::FromPage) => return None,
             Err(RefusalOf::Busy) => host::wait_for_lock(),
             Err(RefusalOf::Needs) => {
                 if let Err(failure) = disk::bring(asked) {
@@ -82,14 +87,19 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         }
     }
 }
-/// A call with one path.
+/// A call with one path, which starts at `directory` when it is relative.
 #[inline(always)]
-fn with_path(path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
+fn with_path(
+    directory: i32,
+    path: u32,
+    bytes: u32,
+    call: impl Fn(i32, Path) -> Answer,
+) -> Here<u32> {
     turns::turns(bytes);
     let path = Path::of(path, bytes)?;
-    once_free(|| {
+    Starts::at(directory).find(|directory, _| {
         path.send();
-        call(path)
+        call(directory, path).result()
     })
 }
 /// The errno of a call that has nothing else to tell, as Preview 1 returns it.

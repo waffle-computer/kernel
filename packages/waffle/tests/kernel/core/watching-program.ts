@@ -11,7 +11,7 @@ export class WatchProgram extends EventProgram {
   }
   /** The number of the watch, or a negative errno. */
   observe(fd: number, path: string, mask: number): number | undefined {
-    return this.call(FS, "inotify_add_watch", fd, PATH, this.putPath(path), mask)
+    return this.call(FS, "inotify_add_watch", fd, ...this.path(path), mask)
   }
   /** The same with a path that is somewhere else. */
   observeAt(fd: number, at: number, bytes: number, mask: number): number | undefined {

@@ -109,6 +109,7 @@ export const CALLS = [
   "pidfd_open",
   "chdir",
   "fchdir",
+  "getcwd",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */
@@ -209,6 +210,20 @@ export class CheckedCore extends RustCore {
   protected override notes(): void {
     this.mustBeFree("notes")
     super.notes()
+  }
+  protected override measure(slot: number): void {
+    this.mustBeFree("measure")
+    super.measure(slot)
+  }
+  protected override request(
+    slot: number,
+    ino: number,
+    what: number,
+    hash: number,
+    name: string,
+  ): number {
+    this.mustBeFree("request")
+    return super.request(slot, ino, what, hash, name)
   }
   /** For what the host asks for by itself. No call that a program makes in Wasm comes here. */
   private byHost<T>(work: () => T): T {

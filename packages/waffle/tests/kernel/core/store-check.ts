@@ -50,6 +50,7 @@ const WITHOUT_LOCK: Reasons = {
   "saves::ask_for_save": "words that only tell the disk Worker that somebody asks",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
+  "asks::answer": "the page's answer to a question that is still the same",
   "needs::ask": "the same, and the word on which the disk Worker sleeps",
   "needs::wait_for": "the question for the disk Worker, once it is answered",
   "long_writes::move_to": "pages that no file has yet, and that only this Worker uses",
@@ -98,6 +99,8 @@ const CONFIRMS = "lock::confirm"
 /** Whoever stores in another way under the lock says here why no undo has to put that back. */
 const FILLS: Reasons = {
   "processes::be_born": "what `/proc` tells about a process that has not begun",
+  "processes::begin_thread": "the same about a thread",
+  "processes::take_name": "the same",
   "exec::name_program":
     "the same about a program, and a sequence word is odd until all of it is there",
   "reads::mark_used": "a hint for the disk Worker",
@@ -121,6 +124,7 @@ const FILLS_BYTES: Reasons = {
   "notices::telling::each_piece": "the same",
   "notices::telling::put_path": "the same",
   "pipes::grow": "a block that is nobody's until the row names it",
+  "proc::reads::keep_text": "the same",
   "pipes::put_in": "room in a pipe that its row does not count yet",
   "pages::made_within": "a page that no file names yet",
   "pages::find_page_to_write": "the same",

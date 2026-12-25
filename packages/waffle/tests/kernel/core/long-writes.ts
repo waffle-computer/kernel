@@ -35,10 +35,18 @@ import {
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { CheckedCore } from "./checked.ts"
-import { answerAll, type Cases, ColdFile, type Findings, isInRust, runCases } from "./findings.ts"
+import {
+  answerAll,
+  type Cases,
+  ColdFile,
+  type Findings,
+  hearOf,
+  isInRust,
+  runCases,
+} from "./findings.ts"
 import { BUFFER, type Piece, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
-import { Dice } from "./together.ts"
+import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
 
 const PATH = "/open/long"
@@ -533,10 +541,10 @@ const cases: Cases = {
       const { h, one } = team
       team.byOne(long(Way.POSITION, 100, 0, OLD))
       const write = long(way, LENGTH, 50)
-      const watch = (): void => void (h.world.files.w[Head.WATCHED] = Change.WRITTEN)
+      const watch = (): void => hearOf(h, Change.WRITTEN)
       const isInTheMiddle = inTheMiddleOf(() => team.write(one, write), watch, 2)
       f.isTrue(`${way}: its first step is in Rust`, isInTheMiddle)
-      h.world.files.w[Head.WATCHED] = 0
+      hearOf(h, 0)
       team.expect(write)
       team.compare(way)
       isInRust(f, h, "fd_write", "fd_pwrite")

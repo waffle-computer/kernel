@@ -268,7 +268,9 @@ fn handled(state: u32) -> Handled {
 fn go_on(state: u32, until: f64, reply: Reply) -> Next {
     match reply.result() {
         Ok(_) => Next::new(state, AGAIN),
-        Err(StopOf::Refused(RefusalOf::NotHere)) => Next::new(state, answer::NOT_HERE),
+        Err(StopOf::Refused(RefusalOf::NotHere | RefusalOf::FromPage)) => {
+            Next::new(state, answer::NOT_HERE)
+        }
         Err(StopOf::Refused(RefusalOf::Errno(failure))) => Next::new(state, failure.number()),
         // Everything below waits, for the lock too.
         Err(_) if ends_here(state) => Next::new(state, Failure::from(Errno::EINTR).number()),
@@ -325,7 +327,14 @@ fn clear_up(what: u32) {
     if what & state::QUESTION != 0 {
         kernel::file_over(caller());
     }
-    if what & state::FILE != 0 && once_free(|| kernel::let_go(caller())).is_none() {
+    if what & state::FILE != 0 {
+        let_go_of_files();
+    }
+}
+/// The thread keeps no open file for its call any more.
+#[inline(never)]
+pub fn let_go_of_files() {
+    if once_free(|| kernel::let_go(caller())).is_none() {
         host::let_go();
     }
 }

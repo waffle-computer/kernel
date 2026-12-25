@@ -13,7 +13,7 @@ use abi::layout::{Errno, FileType, inode, mode_bit, store, told};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names};
 use ground::free::{Free, Fresh};
-use ground::ids::{EntryId, InodeId};
+use ground::ids::{EntryId, InodeId, Node};
 use ground::packed::Packed;
 use ground::tables::area::Side;
 use ground::tables::processes::{Gid, Uid};
@@ -63,26 +63,16 @@ pub struct Maker {
     pub aux: i32,
     pub ms: f64,
 }
-/// A file that is not there yet, and what making it takes.
+/// A row for a new file of a volume, and its number.
 #[derive(Clone, Copy)]
-pub struct NewFile {
-    parent: InodeId,
-    entry: NewEntry,
+pub struct NewInode {
     inode: Free<InodeId>,
     number: Number,
+    volume: i32,
 }
-impl NewFile {
-    /// Looks whether there can be one with this name in `parent`, where none has it. `text` is how long the text of a link is.
+impl NewInode {
     #[inline(always)]
-    pub fn plan(
-        edit: Edit,
-        who: Who,
-        parent: InodeId,
-        name: Name<'static>,
-        text: u32,
-    ) -> Result<NewFile, Refusal> {
-        may_add(who, parent, name)?;
-        let volume = parent.row().volume().get();
+    pub fn plan(edit: Edit, volume: i32) -> Result<NewInode, Refusal> {
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
         }
@@ -90,32 +80,26 @@ impl NewFile {
         if !may_have::<InodeId>(volume, 1, 0) {
             return Err(Errno::ENOSPC.into());
         }
-        Ok(NewFile {
-            parent,
-            entry: NewEntry::plan(edit, parent, name, text, 0)?,
+        Ok(NewInode {
             inode: Free::find(edit.quiet()).ok_or_else(|| no_room(edit, volume, 0))?,
             number: Number::next(volume).ok_or(Errno::ENOSPC)?,
+            volume,
         })
     }
-    /// Its name in the directory.
     #[inline(always)]
-    pub fn name(self) -> EntryId {
-        self.entry.id()
+    pub fn id(self) -> InodeId {
+        self.inode.id
     }
+    /// Fills it. `parent` is the directory above a new one. Its readers and those of names wait already.
     #[inline(always)]
-    pub fn make(self, edit: Edit, maker: Maker) -> Fresh<InodeId> {
-        let NewFile {
-            parent,
-            entry,
+    pub fn make(self, edit: Edit, maker: Maker, parent: InodeId, times: Times) -> Fresh<InodeId> {
+        let NewInode {
             inode,
             number,
+            volume,
         } = self;
         let is_directory = maker.kind == FileType::Dir;
-        let times = Times::take(edit.quiet(), maker.ms);
-        let owner = owner_of_new(edit.worker(), maker.who);
-        let (row, directory) = (inode.id.row(), parent.row());
-        let (gid, permissions) = handed_down(directory, owner, maker);
-        edit.open_names(Names::Come, inode.id, parent);
+        let row = inode.id.row();
 
         // Of a free row, only the words that say it is free, or lead to the next one.
         let mut notes = edit.notes();
@@ -127,17 +111,17 @@ impl NewFile {
         marked.put(next_file, number.next);
         taking.take(marked);
         let new = inode.fresh();
-        marked.put(mode, Mode::new(maker.kind, permissions));
+        marked.put(mode, Mode::new(maker.kind, maker.permissions));
         marked.put(dirty, 0);
-        marked.fill(new.field(Inode::uid), owner.uid);
-        marked.fill(new.field(Inode::gid), gid);
+        marked.fill(new.field(Inode::uid), maker.who.uid);
+        marked.fill(new.field(Inode::gid), maker.who.gid);
         // A directory is also named by the `.` in it.
         marked.fill(new.field(Inode::links), if is_directory { 2 } else { 1 });
         marked.fill(new.field(Inode::size), 0.0);
         marked.fill(new.field(Inode::accessed), times.now);
         marked.fill(new.field(Inode::modified), times.now);
         marked.fill(new.field(Inode::changed), times.latest);
-        marked.fill(new.field(Inode::volume), directory.volume().get());
+        marked.fill(new.field(Inode::volume), volume);
         marked.fill(new.field(Inode::file), number.file);
         marked.fill(new.field(Inode::above), 0);
         // Words that mean one thing for a directory and another for the rest are filled once, for both. The compiler would join two
@@ -157,15 +141,65 @@ impl NewFile {
         } else {
             marked.fill(new.field(Inode::contents), times.latest);
         }
-        count_rows::<InodeId>(edit, directory.volume().get(), 1);
+        count_rows::<InodeId>(edit, volume, 1);
         dirty_inode(edit, inode.id);
-        let name = entry.give(edit, inode.id);
-        if is_directory {
+        new
+    }
+}
+/// A file that is not there yet, and what making it takes.
+#[derive(Clone, Copy)]
+pub struct NewFile {
+    parent: InodeId,
+    entry: NewEntry,
+    inode: NewInode,
+}
+impl NewFile {
+    /// Looks whether there can be one with this name in `parent`, where none has it. `text` is how long the text of a link is.
+    #[inline(always)]
+    pub fn plan(
+        edit: Edit,
+        who: Who,
+        parent: InodeId,
+        name: Name<'static>,
+        text: u32,
+    ) -> Result<NewFile, Refusal> {
+        may_add(who, parent, name)?;
+        let inode = NewInode::plan(edit, parent.row().volume().get())?;
+        Ok(NewFile {
+            parent,
+            entry: NewEntry::plan(edit, parent, name, text, 0)?,
+            inode,
+        })
+    }
+    /// Its name in the directory.
+    #[inline(always)]
+    pub fn name(self) -> EntryId {
+        self.entry.id()
+    }
+    #[inline(always)]
+    pub fn make(self, edit: Edit, maker: Maker) -> Fresh<InodeId> {
+        let NewFile {
+            parent,
+            entry,
+            inode,
+        } = self;
+        let times = Times::take(edit.quiet(), maker.ms);
+        let owner = owner_of_new(edit.worker(), maker.who);
+        let (gid, permissions) = handed_down(parent.row(), owner, maker);
+        let maker = Maker {
+            who: Who { gid, ..owner },
+            permissions,
+            ..maker
+        };
+        edit.open_names(Names::Come, inode.id(), parent);
+        let new = inode.make(edit, maker, parent, times);
+        let name = entry.give(edit, inode.id());
+        if maker.kind == FileType::Dir {
             // By the `..` in the new one.
-            edit.add(directory.links(), 1);
+            edit.add(parent.row().links(), 1);
         }
         touch_directory(edit, parent, times);
-        tell(*edit, told::CREATED, inode.id, By::Name(name), 0);
+        tell(*edit, told::CREATED, inode.id(), By::Name(name), 0);
         new
     }
 }
@@ -207,7 +241,7 @@ pub fn make_named(
     edit: Edit,
     caller: u32,
     who: Who,
-    start: InodeId,
+    start: Node,
     bytes: u32,
     kind: FileType,
     permissions: u32,
@@ -218,6 +252,7 @@ pub fn make_named(
     let question = Question {
         area: me.area(),
         who,
+        thread: me.thread,
         start,
         bytes,
         follow: false,

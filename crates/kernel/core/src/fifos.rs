@@ -13,7 +13,7 @@ use abi::layout::{Errno, FileKind};
 use abi::questions::{Ready, Want};
 use abi::{Refusal, Reply, Stop};
 use ground::free::Fresh;
-use ground::ids::{FifoId, FileId, InodeId, PipeId, Slot};
+use ground::ids::{FifoId, FileId, InodeId, Node, PipeId, Slot};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::fifos::Fifo;
 use ground::tables::files::File;
@@ -32,8 +32,10 @@ pub fn attach(me: Locked, process: &Process, file: FileId) -> Result<(), Errno> 
         return Err(Errno::EINVAL);
     }
     let handle = row.handle().get();
-    let inode = handle.and_then(|handle| handle.row().inode().get());
-    let inode = inode.ok_or(Errno::EBADF)?;
+    let node = handle.and_then(|handle| handle.row().node().get());
+    let Some(Node::Stored(inode)) = node else {
+        return Err(Errno::EBADF);
+    };
     let there = find(me.quiet(), inode);
     let nobody_reads = there.is_none_or(|fifo| pipe_of(fifo).row().readers().is(0));
     if writes && !reads && flags.is_nonblocking() && nobody_reads {

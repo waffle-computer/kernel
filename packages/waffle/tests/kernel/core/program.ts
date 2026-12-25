@@ -1,7 +1,7 @@
 /** A program without code: a test makes its calls and looks into its memory. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
-import { type Clock, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
+import { type Clock, RIGHT_READ, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
@@ -10,6 +10,7 @@ import type { Task } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
 import { answersAt, type Asked, putQuestions } from "./polling.ts"
+import { putText } from "./put-text.ts"
 
 export const WASI = "wasi_snapshot_preview1"
 export const PROC = "runtime_proc"
@@ -36,12 +37,17 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_fdstat_get"],
   [WASI, "fd_filestat_set_size"],
   [WASI, "path_rename"],
+  [WASI, "path_create_directory"],
+  [WASI, "path_readlink"],
+  [FS, "path_truncate"],
   [WASI, "fd_close"],
   [WASI, "fd_sync"],
   [WASI, "fd_datasync"],
   [FS, "sync"],
   [FS, "path_filestat_ext"],
   [FS, "path_open_mode"],
+  [FS, "path_access"],
+  [WASI, "path_link"],
   [FS, "fd_flock"],
   [FS, "fd_lock"],
   [PROC, "fd_dup"],
@@ -52,6 +58,8 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [PROC, "sigtimedwait"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [PROC, "thread_exit"],
+  [WASI, "fd_readdir"],
   [PROC, "clock_nanosleep"],
   [WASI, "poll_oneoff"],
   [PROC, "ppoll"],
@@ -83,14 +91,17 @@ export const PATH = 512
 const STAT = 1024
 /** Where the size is in what `stat` tells. */
 const STAT_SIZE = STAT + 32
+const [STAT_DEVICE, STAT_FILE, STAT_LINKS, STAT_MODE, STAT_UID] = [0, 8, 24, 68, 72]
 const COUNT_UNTOUCHED = 0xdead
+/** Of a file that `open` makes. */
+const FILE_MODE = 0o644
 export const BUFFER = 4096
 /** What a `poll` asks and hears, each up to the next one or the end of this page. */
 export const QUESTIONS = 65536
 export const ANSWERS = 131072
 const PIECE_BYTES = 8
 /** Where the second path of a call begins. */
-const SECOND_PATH = BUFFER + 256
+export const SECOND_PATH = BUFFER + 256
 const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
 const NS_PER_SECOND = 1_000_000_000n
 /** As a wait of a program says it. */
@@ -138,6 +149,8 @@ export class Program {
     this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
     this.place.guest.bind(this.place.memory!)
   }
+  /** Where its paths begin: a descriptor, or the working directory. */
+  from: number = AT_CWD
   /** Who calls, when it isn't the first process. */
   by: Task | undefined
   private get task(): Task {
@@ -192,14 +205,20 @@ export class Program {
   dup(fd: number, target: number, flags = 0): number | undefined {
     return this.call(PROC, "fd_dup", fd, target, flags)
   }
-  /** Puts a path where the next call finds it, and answers how long it is. */
-  protected putPath(path: string): number {
-    return new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT)).written
+  /** Puts a path where a call finds it. Answers that place, and how long it is. */
+  protected path(path: string, where = PATH): Piece {
+    return [where, putText(this.bytes, where, path)]
   }
   /** The descriptor that an `open` gives is in `opened` then. */
-  open(path: string, rights: number, fdFlags = 0, flags = 0): number | undefined {
-    const how = [flags, BigInt(rights), 0n, fdFlags, 0] as const
-    return this.call(FS, "path_open_mode", AT_CWD, FOLLOW, PATH, this.putPath(path), ...how, OUT)
+  open(
+    path: string,
+    rights: number = RIGHT_READ,
+    fdFlags = 0,
+    flags = 0,
+    follow = FOLLOW,
+  ): number | undefined {
+    const how = [flags, BigInt(rights), 0n, fdFlags, FILE_MODE, OUT] as const
+    return this.call(FS, "path_open_mode", this.from, follow, ...this.path(path), ...how)
   }
   /** `undefined` when the last `open` did not say. */
   get opened(): number | undefined {
@@ -227,10 +246,47 @@ export class Program {
     const [start, length] = [8, 16].map((at) => this.view.getBigInt64(LOCK + at, true))
     return [mode, pid, start, length].join(" ")
   }
-  stat(path: string): number | undefined {
-    const written = this.putPath(path)
+  stat(path: string, where = PATH): number | undefined {
     this.view.setBigInt64(STAT_SIZE, -1n, true)
-    return this.call(FS, "path_filestat_ext", AT_CWD, FOLLOW, PATH, written, STAT, STAT_BYTES)
+    const [at, bytes] = this.path(path, where)
+    return this.call(FS, "path_filestat_ext", this.from, FOLLOW, at, bytes, STAT, STAT_BYTES)
+  }
+  access(path: string, mode = 0): number | undefined {
+    return this.call(FS, "path_access", this.from, ...this.path(path), mode, FOLLOW)
+  }
+  /** Another name for a file. Both begin at the same place. */
+  link(path: string, name: string): number | undefined {
+    const from = [this.from, 0, ...this.path(path)] as const
+    return this.call(WASI, "path_link", ...from, this.from, ...this.path(name, SECOND_PATH))
+  }
+  /** Goes to a place that is so far from the start, the position or the end. */
+  seek(fd: number, offset: number, whence: Whence): number | undefined {
+    return this.call(WASI, "fd_seek", fd, BigInt(offset), whence, SEEK_OUT)
+  }
+  /** What a link says, or the errno. */
+  readlink(path: string): string | number | undefined {
+    const room = PAGE - BUFFER
+    const args = [this.from, ...this.path(path), BUFFER, room, OUT] as const
+    const errno = this.call(WASI, "path_readlink", ...args)
+    if (errno !== 0) return errno
+    return String.fromCharCode(...this.bytes.subarray(BUFFER, BUFFER + (this.moved ?? 0)))
+  }
+  truncate(path: string, size: number): number | undefined {
+    return this.call(FS, "path_truncate", this.from, ...this.path(path), BigInt(size))
+  }
+  mkdir(path: string): number | undefined {
+    return this.call(WASI, "path_create_directory", this.from, ...this.path(path))
+  }
+  /** What the last `stat` said about the file. No two have the same `file`. */
+  get facts(): {
+    readonly file: string
+    readonly links: number
+    readonly mode: number
+    readonly uid: number
+  } {
+    const word = (at: number): number => this.view.getUint32(STAT + at, true)
+    const file = `${word(STAT_DEVICE)}:${word(STAT_FILE)}`
+    return { file, links: word(STAT_LINKS), mode: word(STAT_MODE), uid: word(STAT_UID) }
   }
   /** The size of the file that the last `stat` found, or `undefined` when it did not say. */
   get size(): number | undefined {
@@ -354,6 +410,14 @@ export class Program {
     this.view.setInt32(TIME + 8, rest, true)
     this.view.setBigInt64(TIME_LEFT, -1n, true)
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
+  }
+  /** The last call of a thread. */
+  endThread(): number | undefined {
+    return this.call(PROC, "thread_exit")
+  }
+  /** Lists names into the buffer. `moved` says how many bytes they take. */
+  readdir(fd: number): number | undefined {
+    return this.call(WASI, "fd_readdir", fd, BUFFER, PAGE - BUFFER, 0n, OUT)
   }
   startThread(argument: number): number | undefined {
     return this.call("wasi", "thread-spawn", argument)

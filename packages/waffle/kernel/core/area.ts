@@ -144,8 +144,13 @@ const LIMIT = LOOK_AT + 8
 /** Which `epoll`s one change has asked for news so far, and which of them had some, a bit for each. */
 const EPOLLS_ASKED = LIMIT + 8
 const EPOLLS_WITH_NEWS = EPOLLS_ASKED + 8
+/** The thread whose question to the page counts for the call that is being made, and the name that a call has missed, see `asks.rs`. */
+const ASKER = EPOLLS_WITH_NEWS + 8
+const WANTED = ASKER + 4
+/** Its directory, the number of that file, the hash of the name, and where its bytes are and how many. A word each. */
+export const WANTED_NAME = { DIRECTORY: 0, FILE: 1, HASH: 2, TEXT: 3, LENGTH: 4, WORDS: 5 } as const
 /** The second text of a call that has two, while the first path is followed. */
-const ASIDE = Math.ceil((EPOLLS_WITH_NEWS + 8) / ALIGNED) * ALIGNED
+const ASIDE = Math.ceil((WANTED + WANTED_NAME.WORDS * 4) / ALIGNED) * ALIGNED
 /** Hints: under which name a directory was found the last time. */
 const NAMED = ASIDE + PATH_ROOM
 const NAMES_KEPT = 256
@@ -193,6 +198,8 @@ export const AREA = {
   LIMIT,
   EPOLLS_ASKED,
   EPOLLS_WITH_NEWS,
+  ASKER,
+  WANTED,
   ASIDE,
   NAMED,
   NAMES_KEPT,

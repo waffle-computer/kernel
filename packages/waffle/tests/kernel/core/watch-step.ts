@@ -2,7 +2,8 @@
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import type { Dice, Given, Step } from "./together.ts"
+import type { Dice } from "./dice.ts"
+import type { Given, Step } from "./together.ts"
 
 const PATHS = ["/open", "/open", "/", "/open/a", "/open/b", "/etc/passwd", "/none"] as const
 const MASKS = [

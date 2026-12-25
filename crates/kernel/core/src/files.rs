@@ -4,10 +4,11 @@ use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::{can_close, put_descriptor};
 use crate::fifos;
-use crate::held::hold;
-use crate::leaf::{Last, Leaf, entry_of, walk_locked};
+use crate::held::{hold, make_way};
+use crate::leaf::{Last, Leaf, entry_of};
 use crate::notices::{is_told_of_end, name_behind, tell_opened};
 use crate::path::*;
+use crate::proc;
 use crate::stat::Question;
 use crate::writes::empty;
 use abi::layout::{
@@ -20,7 +21,7 @@ use ground::change::commit_hot;
 use ground::edit::{Edit, edit_hot};
 use ground::free::{Free, Fresh};
 use ground::host;
-use ground::ids::{EntryId, Fd, FileId, HandleId, InodeId, Owner};
+use ground::ids::{EntryId, Fd, FileId, HandleId, InodeId, Node, Owner, ProcId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::{Led, Side};
 use ground::tables::files::{Descriptor, File, FileFlags};
@@ -125,7 +126,7 @@ pub fn open(
 /// What an `open` takes.
 #[derive(Clone, Copy)]
 struct Opening {
-    /// None when the thread keeps the file.
+    /// None when the thread keeps the file for a call of its own.
     fd: Option<Fd>,
     file: Fresh<FileId>,
     handle: Free<HandleId>,
@@ -136,7 +137,7 @@ struct Opening {
 #[derive(Clone, Copy)]
 enum Target {
     /// With its name, when that was looked up already.
-    There(InodeId, Option<EntryId>),
+    There(Node, Option<EntryId>),
     New(NewFile),
 }
 impl Opening {
@@ -159,13 +160,20 @@ impl Opening {
         let target = if wanted.has(flag::CREAT) {
             find_or_plan(edit, question, wanted)?
         } else {
-            Target::There(find(quiet, question)?, None)
+            let found = find_node(quiet, question)?;
+            Target::There(opened_itself(found, question.follow)?, None)
         };
         let mut is_half = false;
-        // Whoever makes a file has it open as asked, whatever its mode says.
-        if let Target::There(inode, _) = target {
-            may_open(question.who, inode.row(), wanted)?;
-            is_half = !wanted.has(flag::PATH) && inode.row().mode().get().is(FileType::Fifo);
+        match target {
+            Target::There(Node::Stored(inode), _) => {
+                may_open(question.who, inode.row(), wanted)?;
+                is_half = !wanted.has(flag::PATH) && inode.row().mode().get().is(FileType::Fifo);
+            }
+            Target::There(Node::Computed(file), _) => {
+                proc::may_open(quiet, question.who.uid, file, wanted.for_store(true))?;
+            }
+            // Whoever makes a file has it open as asked, whatever its mode says.
+            Target::New(_) => {}
         }
         Ok(Opening {
             fd,
@@ -194,7 +202,7 @@ impl Opening {
         let mut left = 0;
         let is_emptied = wanted.has(flag::TRUNC) && matches!(target, Target::There(..));
         let (inode, name) = match target {
-            Target::There(inode, name) => {
+            Target::There(Node::Stored(inode), name) => {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     left = empty(edit, inode, ms, Some(me.process));
@@ -219,6 +227,15 @@ impl Opening {
                 );
                 (made.id(), Some(new.name()))
             }
+            Target::There(Node::Computed(node), _) => {
+                // Somebody has put it in the place of the long file that a call was to cut.
+                let fd = fd.ok_or(Refusal::NotHere)?;
+                let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
+                let closes = wanted.has(open::CLOEXEC);
+                let kept = wanted.for_store(question.follow);
+                open_computed(edit, me.process, fd, file, node, kept, flags, closes)?;
+                return Ok(Opened::At(fd.index()));
+            }
         };
         let (row, to, behind) = (inode.row(), file.id(), handle.id.row());
         let kind = row.mode().get().kind();
@@ -229,7 +246,7 @@ impl Opening {
         };
         let mut notes = edit.notes();
         let taking = handle.note(&mut notes);
-        let opened = notes.note_hot(behind.inode());
+        let opened = notes.note_hot(behind.node());
         let opens = notes.note_hot(row.opens());
         let file_kind = notes.note_hot(to.row().kind());
         let placed = fd.map(|fd| {
@@ -241,26 +258,23 @@ impl Opening {
         });
         let marked = notes.mark();
         taking.take(marked);
-        fill_handle(
-            marked,
-            handle.fresh(),
-            wanted.for_store(question.follow),
-            HandleOwner::File(to),
-        );
-        marked.put(opened, Some(inode));
-        marked.put(opens, opens.get() + 1);
-
         let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
-        marked.fill(file.field(File::refs), 1);
-        marked.fill(file.field(File::flags), flags);
-        marked.fill(file.field(File::handle), Some(handle.id));
-        marked.fill(file.field(File::aux), aux);
-        marked.fill(file.field(File::mark), 0);
+        fill(
+            marked,
+            file,
+            handle,
+            flags,
+            wanted.for_store(question.follow),
+            aux,
+        );
+        marked.put(opened, Some(Node::Stored(inode)));
+        marked.put(opens, opens.get() + 1);
         marked.put(file_kind, kind_of(kind));
         // That a long one is empty is told with the last step.
         tell_opened(*edit, handle.id, inode, name, is_emptied && left == 0);
         let Some((fd, descriptor, high)) = placed else {
             marked.fill(global::file_hint(), to.next());
+            make_way(*edit, me);
             edit.set(me.thread.uses(), Some(to));
             return Ok(Opened::At(0));
         };
@@ -269,6 +283,7 @@ impl Opening {
         }
         if is_half {
             fifos::attach(*edit, me.process, to)?;
+            make_way(*edit, me);
             edit.set(me.thread.uses(), Some(to));
             edit.fill(global::file_hint(), to.next());
             let closes_with_exec = wanted.has(open::CLOEXEC);
@@ -283,8 +298,75 @@ impl Opening {
         if left == 0 {
             return Ok(Opened::At(fd));
         }
+        make_way(*edit, me);
         hold(*edit, me, to);
         Ok(Opened::TooLong(fd))
+    }
+}
+/// What is in the rows of an open file from the start, but for what it is.
+#[inline(always)]
+pub fn fill(
+    marked: Marked,
+    file: Fresh<FileId>,
+    handle: Free<HandleId>,
+    flags: FileFlags,
+    kept: i32,
+    aux: i32,
+) {
+    let owner = HandleOwner::File(file.id());
+    fill_handle(marked, handle.fresh(), kept, owner);
+    marked.fill(file.field(File::refs), 1);
+    marked.fill(file.field(File::flags), flags);
+    marked.fill(file.field(File::handle), Some(handle.id));
+    marked.fill(file.field(File::aux), aux);
+    marked.fill(file.field(File::mark), 0);
+}
+/// Opens a file of `/proc`. It has fewer rows to change than one of the store. The free handle has no room in a register, so this
+/// finds it once more.
+#[inline(never)]
+#[expect(clippy::too_many_arguments, reason = "each of them is one register")]
+fn open_computed(
+    edit: Edit,
+    process: &'static Process,
+    fd: Fd,
+    file: Fresh<FileId>,
+    node: ProcId,
+    kept: i32,
+    flags: FileFlags,
+    closes_with_exec: bool,
+) -> Result<(), Errno> {
+    const NO_DEVICE: i32 = 0;
+    let handle = Free::<HandleId>::find(edit.quiet()).ok_or(Errno::ENFILE)?;
+    let to = file.id();
+    let kind = if proc::is_directory(node) {
+        FileKind::Directory
+    } else {
+        FileKind::Computed
+    };
+    let mut notes = edit.notes();
+    let taking = handle.note(&mut notes);
+    let opened = notes.note(handle.id.row().node());
+    let file_kind = notes.note(to.row().kind());
+    let descriptor = notes.note(process.fds().at(fd.index()));
+    let high = notes.note(process.fd_high());
+    let marked = notes.mark();
+    taking.take(marked);
+    fill(marked, file, handle, flags, kept, NO_DEVICE);
+    marked.put(opened, Some(Node::Computed(node)));
+    marked.put(file_kind, kind);
+    marked.put(descriptor, Some(Descriptor::new(to, closes_with_exec)));
+    if fd.index() >= high.get() {
+        marked.put(high, fd.index() + 1);
+    }
+    marked.fill(global::file_hint(), to.next());
+    Ok(())
+}
+/// A path that has led to the link of an open pipe or terminal means that open file itself, and TypeScript opens it.
+#[inline(always)]
+fn opened_itself(found: Node, follow: bool) -> Result<Node, Refusal> {
+    match found {
+        Node::Computed(file) if follow && proc::is_link(file) => Err(Refusal::NotHere),
+        _ => Ok(found),
     }
 }
 /// What a new handle says, but for its file.
@@ -359,33 +441,34 @@ fn kind_of(kind: Option<FileType>) -> FileKind {
 
 /// Under the lock no name changes, so what is remembered needs one look.
 #[inline(always)]
-pub fn find(_: Quiet, question: Question) -> Result<InodeId, Refusal> {
+pub fn find_node(quiet: Quiet, question: Question) -> Result<Node, Refusal> {
     match question.known() {
-        Some(Led::To(inode)) => return Ok(inode),
+        Some(Led::To(inode)) => return Ok(Node::Stored(inode)),
         Some(Led::Nowhere(errno)) => return Err(errno.into()),
         None => {}
     }
     question.lay_out();
-    let Question {
-        area,
-        who,
-        start,
-        bytes,
-        follow,
-        path: _,
-    } = question;
-    walk_locked(area, who.uid, who.gid, start, bytes, follow).unpack()
+    question.walk(quiet, question.follow)
+}
+/// The same for a call that TypeScript makes when the path leads to `/proc`.
+#[inline(always)]
+pub fn find_stored(quiet: Quiet, question: Question) -> Result<InodeId, Refusal> {
+    match find_node(quiet, question)? {
+        Node::Stored(inode) => Ok(inode),
+        Node::Computed(_) => Err(Refusal::NotHere),
+    }
 }
 /// For `O_CREAT`. A link as the last name leads on to where the file is or shall be.
 #[inline(always)]
 fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target, Refusal> {
     let known = question.known().filter(|_| !wanted.has(flag::EXCL));
     if let Some(Led::To(inode)) = known.filter(is_no_directory) {
-        return Ok(Target::There(inode, None));
+        return Ok(Target::There(Node::Stored(inode), None));
     }
     question.lay_out();
     let mut at = question;
     loop {
+        let links = at.area.links().get();
         let leaf = Leaf::of(edit.quiet(), at)?;
         let name = match leaf.last {
             Last::Name(name) if !leaf.has_slash => name,
@@ -396,8 +479,14 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
             }
             Last::Nothing | Last::Here | Last::Above => return Err(Errno::EISDIR.into()),
         };
-        let Some(entry) = entry_of(edit, leaf.parent, name)? else {
-            let new = NewFile::plan(edit, at.who, leaf.parent, name, 0)?;
+        let Node::Stored(parent) = leaf.parent else {
+            // This follows the path once more, and its links count once.
+            at.area.links().put(links);
+            let there = open_there(edit.quiet(), at, wanted)?;
+            return Ok(Target::There(there, None));
+        };
+        let Some(entry) = entry_of(edit, parent, name)? else {
+            let new = NewFile::plan(edit, at.who, parent, name, 0)?;
             return Ok(Target::New(new));
         };
         if wanted.has(flag::EXCL) {
@@ -409,17 +498,28 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
             return Err(Errno::EISDIR.into());
         }
         if !mode.is(FileType::Link) || !at.follow {
-            return Ok(Target::There(inode, Some(entry)));
+            return Ok(Target::There(Node::Stored(inode), Some(entry)));
         }
         count_link(at.area)?;
         at.bytes = size_of_link(inode).ok_or(Errno::ENOENT)?;
         lay_out_link(at.area, Side::First, inode, at.bytes);
         at.start = if at.area.path(Side::First).byte(0) == SLASH {
-            InodeId::ROOT
+            Node::ROOT
         } else {
             leaf.parent
         };
     }
+}
+/// `O_CREAT` where nothing can be made. The path has no slash at its end.
+#[inline(always)]
+fn open_there(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Node, Refusal> {
+    let is_new = wanted.has(flag::EXCL);
+    let follow = question.follow && !is_new;
+    let found = question.walk(quiet, follow)?;
+    if is_new {
+        return Err(Errno::EEXIST.into());
+    }
+    opened_itself(found, follow)
 }
 /// `O_CREAT` opens no directory, and says so after a look at the name.
 #[inline(always)]
@@ -663,12 +763,11 @@ impl Dropped {
             return Err(Refusal::NotHere);
         }
         let handle = row.handle().get().ok_or(Refusal::NotHere)?;
-        let inode = handle.row().inode().get().ok_or(Refusal::NotHere)?;
-        // A file of `/proc` has no inode to count in.
-        if inode.is_computed() || !handle.row().flock().is(0) {
+        // One of `/proc` has no inode to count in, see `ends::drop_computed`.
+        let Some(Node::Stored(inode)) = handle.row().node().get() else {
             return Err(Refusal::NotHere);
-        }
-        if inode.row().opens().is(1) && is_leaving(inode.row()) {
+        };
+        if !handle.row().flock().is(0) || inode.row().opens().is(1) && is_leaving(inode.row()) {
             return Err(Refusal::NotHere);
         }
         Ok(Dropped {
@@ -692,7 +791,7 @@ impl Dropped {
             return marked;
         };
         let kind = notes.note_hot(row.kind());
-        let opened = notes.note_hot(handle.row().inode());
+        let opened = notes.note_hot(handle.row().node());
         let next = notes.note_hot(handle.row().next());
         let free = notes.note_hot(head().handle_free());
         let opens = notes.note_hot(inode.row().opens());

@@ -1,0 +1,305 @@
+//! Names in `/proc`: what a directory has, what is above it, and where a link leads. `path.rs` asks this where a path comes here.
+use super::{About, Subject, has_ended, shapes};
+use crate::calls::Behind;
+use crate::commands::{copy_path, steady};
+use abi::layout::{Errno, FileType, ProcEntry, may, open_flag};
+use ground::Cut;
+use ground::bytes::Bytes;
+use ground::ids::{Fd, FileId, InodeId, Node, ProcId, Slot};
+use ground::lock::Quiet;
+use ground::packed::Packed;
+use ground::tables::area::Area;
+use ground::tables::files::Descriptor;
+use ground::tables::processes::{Pid, Uid};
+use ground::tables::store::Mode;
+
+/// The file with this name in a directory, if the process still has it.
+#[inline(never)]
+pub fn child(quiet: Quiet, directory: ProcId, name: &Bytes) -> Option<ProcId> {
+    let parent = Subject::of(directory)?;
+    if !parent.is_there(quiet) {
+        return None;
+    }
+    let found = match number_in(name).unpack() {
+        Some(number) => numbered(quiet, parent, number)?,
+        None => parent.has(About::Entry(shapes::find(parent.entry(), name)?)),
+    };
+    found.file().filter(|_| found.is_there(quiet))
+}
+/// Up to nine digits without a zero in front.
+#[inline(never)]
+pub fn number_in(name: &Bytes) -> Packed<Option<u32>> {
+    const MOST: u32 = 9;
+    const TEN: u32 = 10;
+    if name.len() > MOST || name.byte(0) == b'0' && name.len() > 1 {
+        return Packed::new(None);
+    }
+    let mut number = 0;
+    for place in 0..name.len() {
+        let digit = name.byte(place).wrapping_sub(b'0') as u32;
+        if digit >= TEN {
+            return Packed::new(None);
+        }
+        number = number * TEN + digit;
+    }
+    Packed::new(Some(number))
+}
+/// A process, a thread or a descriptor.
+#[inline(always)]
+fn numbered(quiet: Quiet, parent: Subject, number: u32) -> Option<Subject> {
+    match parent.entry() {
+        ProcEntry::Top if number > 0 && number < ProcId::PIDS => {
+            Some(Subject::process(Pid(number as i32)))
+        }
+        ProcEntry::Tasks => {
+            let home = parent.home(quiet)?;
+            let thread = parent.thread(Pid(number as i32), home);
+            (thread.home(quiet)? == home).then_some(thread)
+        }
+        ProcEntry::Fds => {
+            let fd = Fd::from_program(number as i32)?;
+            open_as(parent.home(quiet)?, fd)?;
+            Some(parent.has(About::Open(fd)))
+        }
+        _ => None,
+    }
+}
+#[inline(always)]
+pub fn open_as(home: Slot, fd: Fd) -> Option<FileId> {
+    home.row().fds().at(fd.index()).get().map(Descriptor::file)
+}
+
+/// The directory above.
+#[inline(never)]
+pub fn above(quiet: Quiet, file: ProcId) -> Packed<Option<Node>> {
+    Packed::new(Subject::of(file).and_then(|subject| subject.node_above(quiet)))
+}
+
+#[inline(always)]
+pub fn is_directory(file: ProcId) -> bool {
+    kind_is(file, FileType::Dir)
+}
+#[inline(always)]
+pub fn is_link(file: ProcId) -> bool {
+    kind_is(file, FileType::Link)
+}
+#[inline(always)]
+fn kind_is(file: ProcId, wanted: FileType) -> bool {
+    kind(file) == Some(wanted)
+}
+#[inline(never)]
+pub fn kind(file: ProcId) -> Option<FileType> {
+    Subject::of(file).and_then(|subject| shapes::mode_of(subject.entry()).kind())
+}
+
+/// Whether this user has all of `want`, which is of the bits in `layout::may`. Root has everything. A group counts for nothing here.
+#[inline(never)]
+pub fn may(quiet: Quiet, uid: Uid, file: ProcId, want: i32) -> bool {
+    if uid == Uid::ROOT {
+        return true;
+    }
+    let Some(subject) = Subject::of(file) else {
+        return false;
+    };
+    let home = subject.home(quiet);
+    let is_owner = home.is_some_and(|home| home.row().uid().is(uid));
+    allowed(mode_of(subject, home).bits(), is_owner) & want == want
+}
+#[inline(always)]
+fn allowed(bits: u32, is_owner: bool) -> i32 {
+    const OWNER: u32 = 6;
+    (if is_owner { bits >> OWNER } else { bits }) as i32
+}
+/// `access`, with bits as `layout::may` has them. Not even root can run what is here.
+#[inline(always)]
+pub fn may_use(quiet: Quiet, uid: Uid, file: ProcId, wanted: i32) -> Result<(), Errno> {
+    const ANY: i32 = may::READ | may::WRITE | may::SEARCH;
+    let runs = wanted & may::SEARCH != 0 && !is_directory(file);
+    if runs || !may(quiet, uid, file, wanted & ANY) {
+        return Err(Errno::EACCES);
+    }
+    Ok(())
+}
+/// Whether a file can be opened with these flags, which are of the bits in `layout::open_flag`.
+#[inline(never)]
+pub fn may_open(quiet: Quiet, uid: Uid, file: ProcId, flags: i32) -> Result<(), Errno> {
+    const OWNER_WRITES: u32 = 0o200;
+    let has = |flag: i32| flags & flag != 0;
+    let is_directory = is_directory(file);
+    // Also for a link that nobody follows, before that counts.
+    if !is_directory && has(open_flag::DIRECTORY) {
+        return Err(Errno::ENOTDIR);
+    }
+    if is_link(file) && !has(open_flag::PATH) {
+        return Err(Errno::ELOOP);
+    }
+    if has(open_flag::PATH) {
+        return Ok(());
+    }
+    let writes = has(open_flag::WRITE | open_flag::TRUNC);
+    if is_directory && writes {
+        return Err(Errno::EISDIR);
+    }
+    // Not even root can change what is computed.
+    let can_change = Subject::of(file)
+        .is_some_and(|subject| shapes::mode_of(subject.entry()).bits() & OWNER_WRITES != 0);
+    if writes && !can_change {
+        return Err(Errno::EACCES);
+    }
+    let want = if writes { may::WRITE } else { may::READ };
+    if may(quiet, uid, file, want) {
+        Ok(())
+    } else {
+        Err(Errno::EACCES)
+    }
+}
+/// Whether this is a directory that this user may go through. As on Linux not even root goes through that of a process which is
+/// gone, or through that of its threads, and everybody through any other of these.
+#[inline(never)]
+pub fn may_search(quiet: Quiet, uid: Uid, directory: ProcId) -> Result<(), Errno> {
+    if !is_directory(directory) {
+        return Err(Errno::ENOTDIR);
+    }
+    let subject = Subject::of(directory).ok_or(Errno::ENOENT)?;
+    if let About::Entry(ProcEntry::Process | ProcEntry::Tasks) = subject.about {
+        return if subject.is_there(quiet) {
+            Ok(())
+        } else {
+            Err(Errno::ESRCH)
+        };
+    }
+    if may(quiet, uid, directory, may::SEARCH) {
+        Ok(())
+    } else {
+        Err(Errno::EACCES)
+    }
+}
+/// The link of a descriptor says what that may do. `home` is the process that it is about.
+#[inline(always)]
+pub fn mode_of(subject: Subject, home: Option<Slot>) -> Mode {
+    let About::Open(fd) = subject.about else {
+        return shapes::mode_of(subject.entry());
+    };
+    let file = home.and_then(|home| open_as(home, fd));
+    let flags = file.map(|file| file.row().flags().get());
+    let only_if = |is_so: bool, bits: u32| if is_so { bits } else { 0 };
+    let bits = 0o100
+        | only_if(flags.is_some_and(|flags| flags.may_read()), 0o400)
+        | only_if(flags.is_some_and(|flags| flags.may_write()), 0o200);
+    Mode::new(FileType::Link, bits)
+}
+
+// Links
+
+/// Where a link leads.
+#[derive(Clone, Copy)]
+pub enum Lead {
+    /// To the link itself when it is that of a pipe or of anything else that is no file of the store.
+    To(Node),
+    /// To what the path says that `copy_exe` copies.
+    Path,
+}
+/// `looks` is the process that asks, and `uid` its user. Where the links of a process lead is only for its owner.
+#[inline(never)]
+pub fn lead(
+    quiet: Quiet,
+    area: &Area,
+    uid: Uid,
+    looks: Slot,
+    link: ProcId,
+) -> Packed<Result<Lead, Errno>> {
+    Packed::new(find_lead(quiet, area, uid, looks, link))
+}
+#[inline(always)]
+fn find_lead(
+    quiet: Quiet,
+    area: &Area,
+    uid: Uid,
+    looks: Slot,
+    link: ProcId,
+) -> Result<Lead, Errno> {
+    let subject = Subject::of(link).ok_or(Errno::ENOENT)?;
+    if subject.about == About::Entry(ProcEntry::Own) {
+        return own(looks).map(|own| Lead::To(Node::Computed(own)));
+    }
+    let home = subject.home(quiet).ok_or(Errno::ENOENT)?;
+    if !may_look(uid, home) {
+        return Err(Errno::EACCES);
+    }
+    let node = match subject.about {
+        About::Entry(ProcEntry::Exe) => {
+            let runs_one = steady(area, home, |command| !command.path().is_empty());
+            return if runs_one {
+                Ok(Lead::Path)
+            } else {
+                Err(Errno::ENOENT)
+            };
+        }
+        About::Entry(ProcEntry::Root) => Some(Node::Stored(InodeId::ROOT)),
+        About::Entry(ProcEntry::Cwd) => home.row().cwd().get().and_then(node_of),
+        About::Entry(_) => None,
+        About::Open(fd) => {
+            let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
+            node_of(file).or(Some(Node::Computed(link)))
+        }
+    };
+    node.map(Lead::To).ok_or(Errno::ENOENT)
+}
+/// The directory of the process that asks.
+#[inline(always)]
+fn own(looks: Slot) -> Result<ProcId, Errno> {
+    let own = Subject::process(looks.row().pid().get());
+    own.file().ok_or(Errno::ENOENT)
+}
+#[inline(always)]
+pub fn may_look(uid: Uid, home: Slot) -> bool {
+    uid == Uid::ROOT || home.row().uid().is(uid)
+}
+/// The file of the store or of `/proc` behind an open file.
+#[inline(always)]
+pub fn node_of(file: FileId) -> Option<Node> {
+    let row = file.row();
+    let handle = match Behind::of(row.kind().get()) {
+        Behind::Store => row.handle(),
+        // Its bytes are in a pipe, and it has a name all the same.
+        Behind::Fifo => row.name(),
+        Behind::Pipe(_)
+        | Behind::Terminal
+        | Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Socket
+        | Behind::Watching
+        | Behind::Process
+        | Behind::Elsewhere => return None,
+    };
+    handle.get()?.row().node().get()
+}
+/// Puts the path of the program that a process runs at the start of `to`. How long it is, or 0 when that runs none.
+#[inline(always)]
+pub fn copy_exe(quiet: Quiet, area: &Area, link: ProcId, to: &Bytes) -> u32 {
+    let home = Subject::of(link).and_then(|subject| subject.home(quiet));
+    home.map_or(0, |home| copy_path(area, home, to))
+}
+
+/// What `stat` tells about how many there are: names in the directory of descriptors, and links to a file.
+#[inline(always)]
+pub fn size_of(subject: Subject, home: Option<Slot>) -> Result<u32, Errno> {
+    /// As on Linux, where nobody counts how long the text is.
+    const LINK_BYTES: u32 = 64;
+    match subject.about {
+        About::Open(_) => Ok(LINK_BYTES),
+        About::Entry(ProcEntry::Fds) => {
+            let home = home.ok_or(Errno::ENOENT)?;
+            Ok(if has_ended(home) { 0 } else { open_files(home) })
+        }
+        About::Entry(_) => Ok(0),
+    }
+}
+#[inline(never)]
+fn open_files(home: Slot) -> u32 {
+    let row = home.row();
+    let high = row.fd_high().get().min(Fd::MOST);
+    (0..high).fold(0, |count, fd| count + !row.fds().at(fd).is(None) as u32)
+}

@@ -3,7 +3,7 @@ use super::new_block;
 use super::telling::{Called, is_path, length_of, put_path};
 use crate::calls::Caller;
 use crate::held::{Step, opened};
-use crate::pipes::{free as free_block, has_spare_block};
+use crate::pipes::{free_block, has_spare_block};
 use crate::waits::{wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, InotifyState, notice, notice_block, notices, watch_bit};
 use abi::{Refusal, Stop};

@@ -14,7 +14,7 @@ use abi::layout::{Errno, LockKind, LockMode, ProcessState, Whence};
 use abi::locks::LockAsk;
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{FileId, InodeId, LockId, Slot};
+use ground::ids::{FileId, LockId, Node, Slot};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::files::{Descriptor, File, mask_words};
 use ground::tables::global;
@@ -114,13 +114,13 @@ fn base_of(row: &File, whence: Whence) -> i64 {
     let Some(handle) = handle.filter(|_| is_stored(row.kind().get())) else {
         return 0;
     };
-    let inode = handle.row().inode().get();
     let base = match whence {
         Whence::Set => 0.0,
         Whence::Cur => handle.row().position().get(),
-        Whence::End => inode
-            .filter(|inode| !inode.is_computed())
-            .map_or(0.0, |inode| inode.row().size().get()),
+        Whence::End => match handle.row().node().get() {
+            Some(Node::Stored(inode)) => inode.row().size().get(),
+            Some(Node::Computed(_)) | None => 0.0,
+        },
     };
     base as i64
 }
@@ -191,12 +191,12 @@ pub extern "C" fn lock(
 }
 /// The page closes a file of its own. The caller, which need not have that open, loses its ranges there, as with a descriptor.
 #[unsafe(no_mangle)]
-pub extern "C" fn unlock_ranges(caller: u32, inode: i32) -> Answer {
+pub extern "C" fn unlock_ranges(caller: u32, node: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        if let Some(inode) = InodeId::from_word(inode) {
+        if let Some(node) = Node::from_word(node) {
             let owner = me.process.pid().get().into();
-            give_up(locked, LockPlace::of_store(inode), owner, Loss::Ranges);
+            give_up(locked, LockPlace::of_store(node), owner, Loss::Ranges);
         }
         Ok::<(), Refusal>(())
     })
@@ -470,8 +470,8 @@ fn place_of(row: &File) -> Option<LockPlace> {
     if !is_stored(kind) {
         return kind.map(|kind| LockPlace::elsewhere(kind, row.target().get()));
     }
-    let inode = row.handle().get()?.row().inode().get();
-    inode.map(LockPlace::of_store)
+    let node = row.handle().get()?.row().node().get();
+    node.map(LockPlace::of_store)
 }
 /// A process has closed a descriptor. It loses its ranges on that file, whatever other descriptors it has for it.
 #[inline(always)]

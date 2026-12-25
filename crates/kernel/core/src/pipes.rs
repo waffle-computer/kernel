@@ -236,6 +236,13 @@ pub fn grow(me: Locked, pipe: PipeId) {
 pub fn has_spare_block(me: Locked) -> bool {
     global::blocks().get() + (kernel::KEPT_BLOCKS as u32) < BlockId::count() || take_back(me)
 }
+/// A block for whoever may be refused one, because some have to be left.
+pub fn new_block(me: Locked, owner: BlockOwner) -> Option<BlockId> {
+    if !has_spare_block(me) {
+        return None;
+    }
+    allocate(me, owner, 1, false)
+}
 /// So many blocks behind each other. Answers the first of them. The last blocks of all are for the page.
 pub fn allocate(me: Locked, owner: BlockOwner, count: u32, is_for_page: bool) -> Option<BlockId> {
     let first = free_run(me.quiet(), count, is_for_page);
@@ -265,7 +272,7 @@ fn free_run(_: Quiet, count: u32, is_for_page: bool) -> Option<BlockId> {
     })?;
     Some(BlockId::at(last.index() + 1 - count))
 }
-pub fn free(me: Locked, block: BlockId) {
+pub fn free_block(me: Locked, block: BlockId) {
     me.set(block.owner(), None);
     me.add(global::blocks(), -1);
 }
@@ -280,7 +287,7 @@ fn take_back(me: Locked) -> bool {
         else {
             continue;
         };
-        free(me, block);
+        free_block(me, block);
         me.set(row.block(), None);
         me.set(row.bytes(), SMALL_BYTES);
         found = true;
@@ -436,7 +443,7 @@ pub fn close_end(me: Locked, pipe: PipeId, end: End) {
         return;
     }
     if let Some(block) = row.block().get() {
-        free(me, block);
+        free_block(me, block);
     }
     me.set(row.is_used(), false);
     me.fill(global::pipe_hint(), pipe);

@@ -25,7 +25,7 @@ mod name {
     pub const FILE_NUMBER: u32 = 4;
     pub const DIRECTORY: u32 = 8;
     pub const DIRECTORY_NUMBER: u32 = 12;
-    pub const LENGTH: u32 = 16;
+    pub const TEXT_BYTES: u32 = 16;
     pub const TEXT: u32 = 20;
     pub const LONGEST: u32 = 256;
     pub const BYTES: u32 = TEXT + LONGEST;
@@ -50,7 +50,7 @@ impl LastName {
     #[inline(always)]
     pub fn text(self) -> Option<&'static Bytes> {
         let row = self.row()?;
-        Some(row.part(name::TEXT, row.word(name::LENGTH)))
+        Some(row.part(name::TEXT, row.word(name::TEXT_BYTES)))
     }
 }
 /// Whether a row means the file that is in this one now. `number` is where its number is.
@@ -97,7 +97,7 @@ fn keep(me: Locked, entry: EntryId, inode: InodeId) {
     last.put_word(name::DIRECTORY_NUMBER, number_of(parent));
     last.put_word(name::VOLUME, parent.row().volume().get() as u32);
     let length = entry.row().name_bytes();
-    last.put_word(name::LENGTH, length);
+    last.put_word(name::TEXT_BYTES, length);
     let text = last.part(name::TEXT, length);
     each_piece(entry.row(), |piece, from| {
         text.part(from, piece.len()).take(piece);

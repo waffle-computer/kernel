@@ -14,11 +14,11 @@ use crate::loads::ask_for;
 use crate::needs::Need;
 use crate::notices::{is_heard, tell_open};
 use crate::pages::{Halt, page_index, page_offset, place_of};
-use crate::{events, notices, pipes, signal_files, sockets, timers};
+use crate::{events, notices, pipes, proc, signal_files, sockets, timers};
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
-use ground::ids::{FileId, HandleId, InodeId, PageId};
+use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place};
@@ -32,7 +32,43 @@ pub const NO_FILE: u32 = u32::MAX;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_to_stage(&mut outside, caller, me, fd, bytes, Step(how)).into()
+    let step = Step(how);
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    if bytes > STAGE_BYTES {
+        me.area().rest().put(NO_FILE);
+    }
+    // Not a `match`, for the same reason as in `write`.
+    let kind = file.row().kind().get();
+    if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
+        return read_stored(&mut outside, me, file, fd, bytes, step).into();
+    }
+    if kind == Some(FileKind::Computed) {
+        return proc::read(caller, fd, proc::AT_POSITION, bytes, step);
+    }
+    read_elsewhere(&mut outside, me, kind, fd, bytes, step).into()
+}
+/// What is no file with a name, but for a FIFO.
+#[inline(always)]
+fn read_elsewhere(
+    outside: &mut Outside,
+    me: Caller,
+    kind: Option<FileKind>,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
+    match Behind::of(kind) {
+        Behind::Event => events::read(outside, me.number(), fd, bytes, step).unpack(),
+        Behind::Timer => timers::read(outside, me.number(), fd, bytes, step).unpack(),
+        Behind::Signals => signal_files::read(outside, me.number(), fd, bytes, step).unpack(),
+        Behind::Socket => sockets::read(outside, me.number(), fd, bytes, step, 0).unpack(),
+        Behind::Watching => notices::read(outside, me.number(), fd, bytes, step).unpack(),
+        Behind::Epoll | Behind::Process => Err(Errno::EINVAL.into()),
+        _ => pipes::read(outside, me, fd, bytes, step),
+    }
 }
 /// A read for no bytes at all. A descriptor of `inotify` refuses that when it has something to tell, and waits as long as it has
 /// nothing. All others are for TypeScript.
@@ -44,31 +80,15 @@ pub extern "C" fn read_nothing(caller: u32, fd: i32, how: u32) -> Reply {
         .into()
 }
 #[inline(always)]
-fn read_to_stage(
+fn read_stored(
     outside: &mut Outside,
-    caller: u32,
     me: Caller,
+    file: FileId,
     fd: i32,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let file = opened(me, fd, step)?;
     let row = file.row();
-    if bytes > STAGE_BYTES {
-        me.area().rest().put(NO_FILE);
-    }
-    let kind = row.kind();
-    if !kind.is(FileKind::Regular) && !kind.is(FileKind::Device) {
-        return match Behind::of(kind.get()) {
-            Behind::Event => events::read(outside, caller, fd, bytes, step).unpack(),
-            Behind::Timer => timers::read(outside, caller, fd, bytes, step).unpack(),
-            Behind::Signals => signal_files::read(outside, caller, fd, bytes, step).unpack(),
-            Behind::Socket => sockets::read(outside, caller, fd, bytes, step, 0).unpack(),
-            Behind::Watching => notices::read(outside, caller, fd, bytes, step).unpack(),
-            Behind::Epoll | Behind::Process => Err(Errno::EINVAL.into()),
-            _ => pipes::read(outside, me, fd, bytes, step),
-        };
-    }
     if !row.flags().get().may_read() {
         return Err(Refusal::NotHere.into());
     }
@@ -81,30 +101,49 @@ fn read_to_stage(
 #[unsafe(no_mangle)]
 pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_at_place(&mut outside, me, fd, position, bytes, Step(how)).into()
+    let step = Step(how);
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    // Not a `match`, for the same reason as in `write`.
+    let kind = file.row().kind().get();
+    if kind == Some(FileKind::Regular) {
+        return read_at_place(&mut outside, me, file, fd, position, bytes, step).into();
+    }
+    if kind == Some(FileKind::Computed) {
+        return proc::read(caller, fd, position, bytes, step);
+    }
+    read_at_no_place(me, file, bytes).into()
+}
+/// What has no places in it.
+#[inline(always)]
+fn read_at_no_place(me: Caller, file: FileId, bytes: u32) -> Result<u32, Refusal> {
+    let row = file.row();
+    if !row.flags().get().may_read() {
+        return Err(Refusal::NotHere);
+    }
+    match row.kind().get() {
+        Some(FileKind::Device) => read_device(me, row.aux().get(), bytes),
+        Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
+        kind => {
+            Behind::of(kind).stored_or(Errno::ESPIPE)?;
+            Err(Refusal::NotHere)
+        }
+    }
 }
 #[inline(always)]
 fn read_at_place(
     outside: &mut Outside,
     me: Caller,
+    file: FileId,
     fd: i32,
     position: f64,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    if !row.flags().get().may_read() {
+    if !file.row().flags().get().may_read() {
         return Err(Refusal::NotHere.into());
-    }
-    match row.kind().get() {
-        Some(FileKind::Regular) => {}
-        Some(FileKind::Device) => return Ok(read_device(me, row.aux().get(), bytes)?),
-        Some(FileKind::Directory) => return Err(Errno::EISDIR.into()),
-        Some(FileKind::Image | FileKind::Computed) => return Err(Refusal::NotHere.into()),
-        kind => {
-            Behind::of(kind).stored_or(Errno::ESPIPE)?;
-            return Err(Refusal::NotHere.into());
-        }
     }
     for _ in 0..TRIES {
         let copied = if me.is_alone() && !is_heard(told::READ) {
@@ -228,7 +267,9 @@ impl Reader {
     #[inline(always)]
     fn behind(id: HandleId) -> Result<Reader, Refusal> {
         let handle = id.row();
-        let inode = handle.inode().get().ok_or(Refusal::NotHere)?;
+        let Some(Node::Stored(inode)) = handle.node().get() else {
+            return Err(Refusal::NotHere);
+        };
         Ok(Reader {
             handle: id,
             inode,

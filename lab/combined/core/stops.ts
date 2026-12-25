@@ -193,6 +193,7 @@ const stops: Readonly<Record<string, Stop>> = {
       h.open("/proc/uptime")
     },
     call: (h) => h.world.five.close(1),
+    several: true,
   },
   "close the end of a pipe": {
     prepare: (h) => void h.world.calls.pipe(h.task, 0),
@@ -376,7 +377,8 @@ export function tryAll(
     if (!isOld && !isDone && !several) for (const text of notOld.concat("or", notDone)) say(text)
     if (goesOn && isDone && !isOld && !several) {
       const woken = new Set(wokenIn(live, before))
-      for (const word of wokenIn(after, before)) if (!woken.has(word)) say(`nobody is woken: ${word}`)
+      for (const word of wokenIn(after, before))
+        if (!woken.has(word)) say(`nobody is woken: ${word}`)
     }
     if (view(witness) !== view(judge)) say("another Worker remembers something that is not so")
   }

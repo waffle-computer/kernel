@@ -93,6 +93,7 @@ import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/
 import { argumentsFor, Forgotten, forgetLingers, remind } from "./left-out.ts"
 import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
 import "./sockets.ts"
+import { Dice } from "./dice.ts"
 
 const WORKERS = [1, 2] as const
 const PROCESSES = 32
@@ -218,21 +219,6 @@ const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
 const MOST_TURNS = 400
 
-export class Dice {
-  constructor(private state: number) {}
-  below(n: number): number {
-    this.state = (Math.imul(this.state, 0x6c078965) + 0x3039) | 0
-    const mixed = Math.imul(this.state ^ (this.state >>> 16), 0x45d9f3b)
-    return ((mixed ^ (mixed >>> 15)) >>> 0) % n
-  }
-  of<T>(list: readonly T[]): T {
-    return list[this.below(list.length)]!
-  }
-  rarely(n: number): boolean {
-    return this.below(n) === 0
-  }
-}
-
 /**
  * Chromium has room for about a hundred memories at once, and on a busy computer it frees them too late. So those of programs that
  * have ended are used again.
@@ -328,7 +314,11 @@ export class Side {
     const [first] = this.workers as [World, World]
     furnish(first.files)
     makeFifo(first)
-    if (habits.volume) new Volumes(first.files).mount(habits.volume.at, habits.volume)
+    if (habits.volume)
+      new Volumes(first.files, first.kernel.core as RustCore | undefined).mount(
+        habits.volume.at,
+        habits.volume,
+      )
     this.tables = tablesOf(first)
     const { kernel } = first
     const slots = USERS.map((user) => newTask(first.calls, user).slot)

@@ -114,8 +114,8 @@ export interface World {
   readonly isForOneCall: boolean
 }
 
-/** Times are part of the tables, so the tests set the clock. */
-export const clock = { now: 1_700_000_000_000 }
+/** Times are part of the tables, so the tests set the clock. The one that nobody can set is `ahead` of it when a system begins. */
+export const clock = { now: 1_700_000_000_000, ahead: 0 }
 export function stopClock(): void {
   Date.now = () => clock.now
 }
@@ -123,7 +123,7 @@ export function stopClock(): void {
 /** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
 export function tablesFor(at: KernelLayout): SharedArrayBuffer {
   const memory = answering.tables(at)
-  beganIn(memory)[0] = clock.now
+  beganIn(memory)[0] = clock.now + clock.ahead
   return memory
 }
 
@@ -479,7 +479,7 @@ interface Table {
   readonly isFree?: (table: Int32Array, row: number) => boolean
   /** Whether a field means nothing because of what else its row says. */
   readonly isUnused?: (table: Int32Array, row: number, field: number) => boolean
-  /** Fields that hold a time of day. */
+  /** Fields that hold a time of day, or a note that says nothing about the system. */
   readonly times?: readonly number[]
 }
 /** Rows of what programs wait for like files. The first word of each is 0 when it is free. */
@@ -675,6 +675,8 @@ const hasNoProcess = (table: Int32Array, row: number): boolean =>
 /** What is behind the name of a socket. */
 const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
   field >= Socket.Name + Math.ceil(table[row + Socket.NameLength]! / WORD_BYTES)
+/** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
+const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
@@ -895,6 +897,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       from: 0,
       rows: 1,
       words: at.undo,
+      times: LOCK_NOTES,
       idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1],
       isFree: () => true,
     },

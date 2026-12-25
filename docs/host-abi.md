@@ -470,9 +470,9 @@ Some limits follow from running in a browser:
 `fd_filestat_set_times` and `path_filestat_set_times` follow `utimensat(2)`. Each time is set
 independently: `ATIM` or `MTIM` takes the given value, `ATIM_NOW` or `MTIM_NOW` takes the
 filesystem clock, and neither leaves that time unchanged. A time with its `NOW` flag, or an
-unknown flag bit, is `EINVAL` (28). With no time selected the call succeeds without looking at
-the file, as on Linux. Any change also sets ctime to the current time. The inode owner or root
-can set times on a file without write permission. A read-only mount still blocks the change.
+unknown flag bit, is `EINVAL` (28). With no time selected the call changes nothing. Any change
+also sets ctime to the current time. The inode owner or root can set times on a file
+without write permission. A read-only mount still blocks the change.
 
 Filestat records report atime, mtime and ctime separately, with the full unsigned 64-bit
 nanosecond value a guest set, including across reloads of OPFS workspaces. The
@@ -2229,6 +2229,17 @@ delivery points:
    clearing its wait registration. Critical sections and the handler nesting limit still
    defer dispatch.
 
+A dispatcher must leave alone the 240 bytes below the stack pointer it finds. LLVM lets a function
+that calls nothing keep its locals there without lowering the pointer, and points 2 and 5 can lie in
+such a function. LLVM compares only the size of these locals with 128 and then moves down to their
+alignment, which takes up to 112 bytes more. So a dispatcher lowers the pointer by 240 before it
+writes to the stack, and puts it back before it returns. This also holds for an engine that brings
+its own.
+
+No dispatcher can protect `alloca` and arrays of variable length in a function that calls nothing,
+because LLVM keeps them below the pointer whatever their size. Compile such code with
+`-Xclang -disable-red-zone`. clang ignores `-mno-red-zone` for WebAssembly.
+
 A secondary of a process row takes the signals sent to it and those the process owner gives it
 ([signal mask](#signal-mask)), at points 1, 3, 4 and 5 and in `clock_nanosleep`, `epoll_pwait`
 and `ppoll`.
@@ -3465,7 +3476,7 @@ it, including after a failed exec. A root process starts with `022`.
 operation, so no observer sees another mode and no second call needs the set-mode right:
 
 - the permission bits are `mode & 0777 & ~umask`;
-- a new file takes the set-user-ID, set-group-ID and sticky bits of the request too, as on Linux;
+- a file never gets set-user-ID, set-group-ID or sticky bits from the request;
 - a directory keeps a requested sticky bit, and gets set-group-ID only when its parent has it,
   together with the parent's group.
 
@@ -4184,20 +4195,6 @@ leaves the destination untouched. `fd_pwrite` discards the bytes and reports the
 length of the vectors, including zero for an empty write. Both calls check the same guest
 memory ranges as `fd_read` and `fd_write`. The position stays zero across duplicates and
 sibling threads.
-
-### Long writes
-
-A write to a file is one change for everybody else. Whoever reads, writes or cuts the file
-meanwhile comes before all of it or after it, as on Linux. This holds for up to a sixteenth of the
-page cache, and for at most 4 MiB. A longer write goes in steps of that size, and so does one for
-which too few pages are free:
-
-- The position of the open file is behind all of the bytes after the first step, so two programs
-  that share it never write to the same place.
-- With `O_APPEND` each step goes to the end that the file has then. The bytes of two such writes
-  can mix, a step at a time. On Linux they don't.
-- When somebody cuts the file between two steps, the bytes behind the new end are lost, and the
-  call still answers the full count. It is as if the cut had come after the write.
 
 ## Advisory file locks
 
