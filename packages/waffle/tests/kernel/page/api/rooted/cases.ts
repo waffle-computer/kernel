@@ -127,6 +127,7 @@ export const rootedCases: readonly PageCase[] = [
       const contents = ["a", "b", "c"].map((letter) => encoder.encode(letter.repeat(200_000)))
       await root.replaceFile("data", contents[0]!, visible("first"))
       const over = rival(place, "look")
+      await until(place.runtime, "/work/looks")
       let turns = 0
       for (; turns < 60; turns++)
         await root.replaceFile("data", contents[turns % 3]!, visible(`${turns}`))

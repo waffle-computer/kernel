@@ -4,6 +4,8 @@ export interface ProgramRow {
   readonly id: string
   readonly path: string
   readonly aliases: readonly string[]
+  /** Where the files are that the build has made for its `fork`, as seen from the manifest. First the usual one. */
+  readonly copies?: readonly string[]
 }
 /** Every program may write there. */
 export const OPEN_DIRS = ["/tmp", "/home/user", "/work"] as const

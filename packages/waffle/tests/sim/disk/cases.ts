@@ -1,5 +1,5 @@
 import { Engine, FaultKind, IoCall, type CallPoint, type Fault } from "./device.ts"
-import { APART } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
 import { AfterFailure, Survival, type Survivors } from "./medium.ts"
 import { KEPT, OpKind, type Op } from "./model.ts"
 import { NOTHING_SURVIVES, op, turn, type DiskInput } from "./scenario.ts"
@@ -20,8 +20,6 @@ const chmodAndSync = (times: number): Op[] =>
   Array.from({ length: times }, () => [chmod, sync]).flat()
 /** The first of them names a new tree in one root record, and the last one in the other. Until then a mount takes the old one. */
 const namesTree: readonly Op[] = chmodAndSync(APART + 1)
-/** After this many the old tree is given up, and another one can begin. */
-const endsOldTree: readonly Op[] = chmodAndSync(2 * APART)
 /** So many that both root records lead to the newest tree, also for another tab. It passes over one that only the newer record names. */
 const settlesTrees: readonly Op[] = chmodAndSync(8 * (APART + 1))
 const read = op(OpKind.READ)
@@ -32,10 +30,14 @@ const HIDDEN: Partial<Turn> = { end: End.HIDE }
 /** A tab that comes back flushes once and saves nothing new. After these, nothing that an older commit gave up is held back. */
 const comesBackOften: readonly Turn[] = Array.from({ length: APART + 1 }, () => turn([], HIDDEN))
 
-/** Every life flushes once before its first commit, so that is number 0 and the first commit is number 1. */
+/** Every life flushes once before its first commit, so that is number 0. In a new volume the first commit is number 1. */
 const PROOF = 0
 const killedAtFlush = (nth: number): Partial<Turn> => ({
   stop: { call: IoCall.FLUSH, nth, mounting: false },
+})
+/** Every later owner first waits for some flushes more, and for how many depends on the volume's age. So only its commits count here. */
+const killedAtCommit = (nth: number): Partial<Turn> => ({
+  stop: { call: IoCall.FLUSH, nth, mounting: false, inCommits: true },
 })
 const powerCut = (survivors: Survivors = NOTHING_SURVIVES): Partial<Turn> => ({
   end: End.POWER,
@@ -56,10 +58,13 @@ const PLAIN_FAULT = {
   after: AfterFailure.FORGOTTEN,
 }
 function fault(part: Partial<Omit<Fault, "point"> & CallPoint>): Fault {
-  const { call = IoCall.FLUSH, nth = 0, mounting = false, ...rest } = part
-  return { ...PLAIN_FAULT, ...rest, point: { call, nth, mounting } }
+  const { call = IoCall.FLUSH, nth = 0, mounting = false, inCommits = false, ...rest } = part
+  return { ...PLAIN_FAULT, ...rest, point: { call, nth, mounting, inCommits } }
 }
 const flushFails = (nth: number): Fault => fault({ nth })
+/** The same for a later owner, see `killedAtCommit`. */
+const commitFault = (part: Parameters<typeof fault>[0]): Fault =>
+  fault({ ...part, inCommits: true })
 const FOREVER = 1_000
 /** The nth root record that the turn writes arrives only in part. */
 const tears = (root: number, bytes: number, part: Partial<Fault> = {}): Fault => ({
@@ -179,6 +184,10 @@ const cutOther = op(OpKind.TRUNCATE, { path: "/b", length: BLOCK + 100 })
 const refusedOnce: Partial<Turn> = {
   faults: [fault({ call: IoCall.WRITE, nth: 3, kind: FaultKind.FULL })],
 }
+/** The same for a later owner, whose first commit has no contents. */
+const firstCommitRefused: Partial<Turn> = {
+  faults: [commitFault({ call: IoCall.WRITE, kind: FaultKind.FULL })],
+}
 const twoBlocks = op(OpKind.WRITE, { length: 2 * BLOCK })
 /** After a commit, while the disk Worker writes the first nodes of a tree. */
 const whileTreeIsWritten = op(OpKind.WRITE, { length: 2 * BLOCK, busy: true, skip: 4 })
@@ -189,15 +198,19 @@ const withoutContents = (writes: number): Partial<Turn> => ({
 })
 /** The other way round, for the first commit of an owner. */
 const onlyChunkLost: Partial<Turn> = {
-  ...killedAtFlush(1),
+  ...killedAtCommit(0),
   ...powerCut(survive(Survival.EXCEPT, 0)),
 }
-/** An owner proves the last commit with four writes, then come its first contents, and then its mark. */
-const endsAtItsMark: Partial<Turn> = { stop: { call: IoCall.WRITE, nth: 5, mounting: false } }
+/**
+ * The first owner after the one who made the volume writes the newest root record again with each flush, until that one is old
+ * enough. Then comes this one, in the other place, with its mark.
+ */
+export const MARK = APART
+/** Then that one gets as old, and the next record goes with the first commit. */
+export const FIRST_COMMIT = MARK + APART
+const endsAtItsMark: Partial<Turn> = { stop: { root: MARK } }
 const leavesOut = turn([other, sync, unlinkOther, same], withoutContents(2))
 const comesAgain = turn([same], onlyChunkLost)
-/** The same for an owner that finds a commit to leave out. It flushes as often as flushes can be missing before its first commit. */
-const comesAgainAndProves = turn([same], { ...onlyChunkLost, ...killedAtFlush(APART + 1) })
 
 /** What a link says is in the log, so these make it long. */
 function links(count: number): readonly Op[] {
@@ -326,14 +339,17 @@ export const recordWithoutFlush: DiskInput = {
 }
 
 /**
- * One commit has the pages that `last` writes. The next one has no contents, but a new root record, which says that the one
- * before was saved. Only one flush at a time is not certain.
+ * One commit has the pages that `last` writes. The next one has no contents, but the second root record of a new tree, which
+ * says that the one before was saved. Only one flush at a time is not certain.
  */
 const losesPagesOf = (last: readonly Op[], first: readonly Op[]): DiskInput => ({
   ...scenario(
     CHROMIUM,
     turn([write, sync]),
-    turn(first.concat(sync, chmodAndSync(APART - 2), last, sync, chmodAndSync(1)), { probes: 1 }),
+    turn(first.concat(sync, chmodAndSync(APART - 1), last, sync, chmodAndSync(1)), {
+      ...NEW_TREES,
+      probes: 1,
+    }),
   ),
   loose: 1,
 })
@@ -375,12 +391,18 @@ export const cases = {
   "commit-behind-adopted-commit": scenario(
     FIREFOX,
     turn([write, sync, write], killedAtFlush(2)),
-    turn([mkdir], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 2)) }),
+    turn([mkdir], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 2)) }),
   ),
   /** The flush fails, and the system forgets the bytes. The next mount shows them, and has nothing to save. */
   "sync-after-failed-flush": scenario(
     FIREFOX,
     turn([write, sync, write, sync], { faults: [flushFails(2)] }),
+    turn([sync], powerCut()),
+  ),
+  /** The same, counted for a code whose first commit is also its first flush. */
+  "sync-after-failed-second-flush": scenario(
+    FIREFOX,
+    turn([write, sync, write, sync], { faults: [flushFails(1)] }),
     turn([sync], powerCut()),
   ),
   /** The machine stops before the file's new length is saved, though the log names what lies beyond. */
@@ -393,8 +415,8 @@ export const cases = {
   "root-forgotten-by-failed-flush": scenario(
     FIREFOX,
     turn([write, sync].concat(settle), NEW_TREES),
-    turn([mkdir, sync, rest, chmod, sync], { ...NEW_TREES, faults: [flushFails(3)] }),
-    turn([large], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 2)) }),
+    turn([mkdir, sync, rest, chmod, sync], { ...NEW_TREES, faults: [commitFault({ nth: 2 })] }),
+    turn([large], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 2)) }),
   ),
   /** The record of a new tree arrives, but its write reports an error. */
   "root-write-fails-late": scenario(
@@ -402,24 +424,24 @@ export const cases = {
     turn([write, sync].concat(settle), NEW_TREES),
     turn([rest, mkdir, sync, rest, chmod, sync], {
       ...NEW_TREES,
-      faults: [fault({ call: IoCall.WRITE, nth: 5, kind: FaultKind.LATE })],
+      faults: [commitFault({ call: IoCall.WRITE, nth: 4, kind: FaultKind.LATE })],
     }),
   ),
   /** A rejected commit stays in the log. The next one is lost, but wrote the same bytes to the same block. */
-  "rejected-commit-comes-back": scenario(FIREFOX, leavesOut, comesAgainAndProves),
+  "rejected-commit-comes-back": scenario(FIREFOX, leavesOut, comesAgain),
   /** The same with a commit of two chunks, one at the end of a segment and one in the next. */
   "rejected-long-commit-comes-back": scenario(
     FIREFOX,
     turn(longLog),
     turn([other, sync, ...links(LINKS_IN_REST), unlinkOther, same], withoutContents(4)),
-    comesAgainAndProves,
+    comesAgain,
   ),
   /** The machine stops when the rejected commit is wiped, but that is not flushed. */
   "wipe-is-lost": scenario(
     FIREFOX,
     leavesOut,
     turn([], { ...killedAtFlush(PROOF), ...powerCut() }),
-    comesAgainAndProves,
+    comesAgain,
   ),
   /** The tab goes there. The next mount finds nothing to reject. */
   "wipe-is-not-flushed": scenario(FIREFOX, leavesOut, turn([], killedAtFlush(PROOF)), comesAgain),
@@ -474,7 +496,7 @@ export const cases = {
     FIREFOX,
     turn([write, sync]),
     turn([write, sync], {
-      faults: [fault({ call: IoCall.WRITE, nth: 5, kind: FaultKind.ENDED })],
+      faults: [{ ...PLAIN_FAULT, kind: FaultKind.ENDED, point: { root: MARK } }],
     }),
   ),
   /** A new owner has begun a tree and saved nothing yet. Its tab is hidden, and comes back. */
@@ -491,8 +513,8 @@ export const cases = {
     turn([rest, write, sync, rest, write, sync], {
       ...NEW_TREES,
       faults: [
-        fault({ call: IoCall.WRITE, nth: 11, kind: FaultKind.ENDED }),
-        fault({ nth: 4, kind: FaultKind.ENDED }),
+        commitFault({ call: IoCall.WRITE, nth: 5, kind: FaultKind.ENDED }),
+        commitFault({ nth: 1, kind: FaultKind.ENDED }),
       ],
     }),
   ),
@@ -505,13 +527,14 @@ export const cases = {
     }),
   ),
   /**
-   * A tab has written a new tree, and the root record waits for the next commit. The tab is hidden. Another one opens
-   * the volume, changes nothing, and writes a tree of its own over that one. The first comes back and goes on.
+   * A tab has written a new tree, and the newest root record leads there, but not the older one yet. The tab is hidden.
+   * Another one opens the volume, passes over that tree, changes nothing, and writes a tree of its own there. The first
+   * comes back and goes on.
    */
   "visitor-writes-over-a-new-tree": scenario(
     FIREFOX,
     turn([write, sync, mkdir, sync]),
-    turn([write, sync, rest, ...endsOldTree, chmod, sync], { ...NEW_TREES, ...HIDDEN }),
+    turn([write, sync, rest, ...namesTree, chmod, sync], { ...NEW_TREES, ...HIDDEN }),
     turn([rest], { ...NEW_TREES, ...SECOND }),
     turn([rest, ...namesTree], NEW_TREES),
     turn([read]),
@@ -525,7 +548,7 @@ export const cases = {
     turn([write, sync, mkdir, sync, rest, chmod, sync], ONE_NEW_TREE),
     turn([large, sync], {
       ...cannotRead(1),
-      ...killedAtFlush(1),
+      ...killedAtCommit(0),
       ...powerCut(survive(Survival.ONLY, 1)),
     }),
     turn([read]),
@@ -596,9 +619,11 @@ export const cases = {
    */
   "tree-takes-a-block-just-freed": packed(
     FIREFOX,
-    turn([threeBlocks, twoBlocks, sync, unlinkOther, sync]),
     turn(
-      [meanwhile(twoBlocks), whileTreeIsWritten, meanwhile(sync), rest, ...namesTree],
+      [threeBlocks, twoBlocks, sync, unlinkOther, sync].concat(
+        [meanwhile(twoBlocks), whileTreeIsWritten, meanwhile(sync), rest],
+        namesTree,
+      ),
       ONE_NEW_TREE,
     ),
     turn([op(OpKind.WRITE, { path: "/c", length: 3 * BLOCK }), sync]),
@@ -613,9 +638,9 @@ export const cases = {
   "tree-takes-a-block-held-back-before": packed(
     FIREFOX,
     turn([twoBlocks, sync]),
-    turn([chmod, sync, later(write, 5), meanwhile(sync), later(chmod, 4), meanwhile(sync)], {
+    turn([chmod, sync, later(write, 17), meanwhile(sync), later(chmod, 6), meanwhile(sync)], {
       ...ONE_NEW_TREE,
-      faults: [fault({ call: IoCall.WRITE, nth: 9, kind: FaultKind.FULL })],
+      faults: [commitFault({ call: IoCall.WRITE, nth: 4, kind: FaultKind.FULL })],
     }),
     turn([...chmodAndSync(APART + 1), third, sync]),
     turn([read]),
@@ -628,7 +653,7 @@ export const cases = {
   "last-commit-names-a-free-block": scenario(
     CHROMIUM,
     turn([other, sync, unlinkOther, sync], refusedOnce),
-    turn([write], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([write], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([read]),
   ),
   /**
@@ -646,7 +671,7 @@ export const cases = {
   "refused-commit-leaves-one-file": scenario(
     CHROMIUM,
     turn([write, other, sync, unlinkOther, sync], refusedOnce),
-    turn([large], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([large], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([read]),
   ),
   /** The group gives a block up because its file got shorter. */
@@ -656,35 +681,35 @@ export const cases = {
       [threeBlocks, sync, op(OpKind.TRUNCATE, { path: "/b", length: BLOCK }), sync],
       refusedOnce,
     ),
-    turn([write], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([write], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([op(OpKind.READ, { path: "/b" })]),
   ),
   /** The group gives a block up because the same page got new contents. */
   "refused-commit-is-written-over": packed(
     CHROMIUM,
     turn([other, sync, meanwhile(other), sync], refusedOnce),
-    turn([write], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([write], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([op(OpKind.READ, { path: "/b" })]),
   ),
   /** The first file is deleted and another one written while the disk refuses the commit. One group has both. */
   "refused-commit-meets-another-file": packed(
     CHROMIUM,
     turn([other, sync, meanwhile(unlinkOther), meanwhile(write), sync], refusedOnce),
-    turn([large], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([large], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([read]),
   ),
   /** The same with one file, which is cut and written over. */
   "refused-commit-is-cut-and-written-over": packed(
     CHROMIUM,
     turn([threeBlocks, sync, meanwhile(cutOther), meanwhile(other), sync], refusedOnce),
-    turn([twoBlocks], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([twoBlocks], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([op(OpKind.READ, { path: "/b" })]),
   ),
   /** The file is deleted, but a program still has it open. So the group leaves its block in use, and the next owner frees it. */
   "refused-commit-has-an-open-file": packed(
     CHROMIUM,
     turn([other, keepOther, sync, unlinkOther, sync], refusedOnce),
-    turn([write], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([write], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([write, sync, chmod, sync]),
     turn([read]),
   ),
@@ -749,16 +774,6 @@ export const cases = {
     ),
     turn([read]),
   ),
-  /**
-   * An owner builds on a commit that was written and never flushed. Its contents are lost alone, and the log goes on
-   * behind it. Counted for a code that does not flush before its first commit.
-   */
-  "contents-behind-the-last-commit-are-lost": scenario(
-    CHROMIUM,
-    turn([write, sync, other, sync], killedAtFlush(1)),
-    turn([chmod, sync], { ...killedAtFlush(0), ...powerCut(survive(Survival.EXCEPT, 4)) }),
-    turn([op(OpKind.READ, { path: "/b" })]),
-  ),
   /** The file ends before the first nodes of a tree arrive. What is there afterwards must not count as the rest of it. */
   "ends-while-a-tree-is-written": scenario(
     WEBKIT,
@@ -777,12 +792,12 @@ export const cases = {
     }),
   ),
   /** A program waits for a page of a file, and another one writes over that page while the disk reads the old one. */
-  "page-changes-while-it-comes": waiting([later(same, 3)]),
+  "page-changes-while-it-comes": waiting([later(same, 2)]),
   /** The same, and the file's place in the table goes to another file. */
-  "file-goes-while-its-page-comes": waiting([later(unlink, 3), meanwhile(third)]),
+  "file-goes-while-its-page-comes": waiting([later(unlink, 2), meanwhile(third)]),
   /** The last page of a long file, so a map comes from the tree first. The file gets a new map before that one is there. */
   "file-gets-a-new-map-while-the-old-one-comes": waitingForMap([
-    later(cut, 2),
+    later(cut, 1),
     meanwhile(writeLast),
   ]),
   /** The same map, and all but its first places were cut off. They are empty when the file is long again. */
@@ -974,8 +989,8 @@ export const cases = {
     ...scenario(
       CHROMIUM,
       turn([other, sync, install, sync, arrive, sync], refusedOnce),
-      turn([unlink, installShorter, sync, empty, sync], refusedOnce),
-      turn([unlink, install, sync, unlink, pendThird, sync], refusedOnce),
+      turn([unlink, installShorter, sync, empty, sync], firstCommitRefused),
+      turn([unlink, install, sync, unlink, pendThird, sync], firstCommitRefused),
     ),
     harms: EVERY_ONE,
   },
@@ -1040,12 +1055,12 @@ export const cases = {
     }),
     turn([read]),
   ),
-  /** A refused write tears the older root record. After the tab was hidden, the next one must not go over the only one that is left. */
+  /** Refused writes tear the newest root record. After the tab was hidden, the next one must not go over the only one that is left. */
   "both-root-records-are-torn": refusedAndTorn({
     saves: 1,
-    nth: 6,
+    nth: FIRST_COMMIT,
     times: 1,
-    root: 2,
+    root: FIRST_COMMIT,
     again: 1,
     hasTrees: false,
   }),

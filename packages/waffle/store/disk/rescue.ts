@@ -83,11 +83,12 @@ export function rescueVolume(
       holes,
     )
   missing.nodes = holes.length
+  const told = toldBy(words)
   const { hasGap } = SegmentLog.read(
     fixed,
     idOf(words),
     logPlace(words),
-    toldBy(words),
+    told,
     (group) => index.apply(group, NOBODY),
     () => true,
   )
@@ -179,7 +180,6 @@ function show(
     leftovers: new Int32Array(0),
     nameless: [],
     isNew: false,
-    isYoung: false,
     loss: undefined,
     kept: new Kept(space, undefined, []),
     held: new Held(space),
@@ -334,7 +334,8 @@ function mend(index: Index, missing: Missing): void {
     missing.namesWithoutFile++
     tree.remove(directory, Item.NAME, cookie)
   }
-  // Behind two gaps the inode can be from an older state than some of the names, and a new one may not take their place.
+  // If no root record is left that told of an earlier gap, the commits behind both are found here. The inode can then be from an
+  // older state than some of the names, and a new one may not take their place.
   for (const { directory, cookie } of names) {
     const inode = inodes.get(directory)!
     inode[Saved.COOKIE] = Math.max(inode[Saved.COOKIE]!, cookie)

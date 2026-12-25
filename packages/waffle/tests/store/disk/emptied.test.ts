@@ -21,6 +21,7 @@ import { nsAt } from "../../../store/time.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { isLog, Recorder } from "../recorder.ts"
 
 const SIZES = { inodes: 512, dentries: 1024, handles: 32, pages: 512 }
 const AT = layoutOf(SIZES)
@@ -350,6 +351,60 @@ test("a start with an unfinished folder can be rescued too", () => {
   }
 })
 
+/** One commit in the middle is missing, so the log goes on in a new place. All of the old folder was saved before that. */
+function withGap(): MemoryFile {
+  const file = new Recorder(used())
+  const { store } = openAsIs(file)
+  const flushes: number[] = []
+  for (let i = 0; i < 3; i++) {
+    put(store, `/home/late${i}`)
+    expect(store.sync()).toBe(0)
+    flushes.push(file.steps.length - 2)
+  }
+  return file.after((step, write) => step !== flushes[1] || !isLog(write))
+}
+test("after a gap in the log the old folder goes too, wherever the next power cut comes", () => {
+  const file = new WatchedFile(withGap())
+  const left: MemoryFile[] = []
+  file.onFlush = () => {
+    for (const keeps of [false, true]) left.push(file.crashed(() => keeps))
+  }
+  const system = open(file)
+  expect(system.disk.volume.hasGap).toBe(true)
+  // Nobody writes anything.
+  rest(system)
+  expect(system.disk.index.orphans()).toEqual([])
+  isRight(system)
+  for (const after of left.concat(new MemoryFile(file))) {
+    const next = open(after)
+    rest(next)
+    expect(next.disk.index.orphans()).toEqual([])
+    expect(namesIn(next.store, "/tmp")).toEqual([])
+    expect(namesIn(next.store, "/home").toSorted()).toEqual(["late0", "mine"])
+    isRight(next)
+    expect(open(after).disk.volume.hasGap).toBe(false)
+  }
+})
+
+test("a disk that takes nothing while nobody waits is asked again later, and no program hears of it", () => {
+  const file = new MemoryFile(used())
+  const system = open(file)
+  const { disk, store } = system
+  // The last commit is written again first.
+  expect(disk.step()).toBe(true)
+  file.isDiskFull = true
+  for (let steps = 0; disk.step(); steps++) expect(steps).toBeLessThan(9)
+  expect([disk.isRefused, disk.isGathering]).toEqual([false, false])
+  expect(namesIn(store, "/tmp")).toEqual([])
+  file.isDiskFull = false
+  // Whoever writes doesn't wait for that.
+  put(store, "/home/new")
+  expect(store.sync()).toBe(0)
+  rest(system)
+  expect(disk.index.orphans()).toEqual([])
+  isRight(system)
+})
+
 // ---- Many files ----
 
 /** More than one step takes, and more than there is room for in the tables. All of them are in the tree on the disk. */
@@ -463,6 +518,49 @@ test("on a full device the old files make room for whoever waits", () => {
   rest(system)
   isRight(system)
 })
+
+/** Nothing more fits, not even beside the old files. With a gap, one commit in the middle is missing. */
+function fullAtStart(hasGap: boolean): MemoryFile {
+  const file = new Recorder()
+  const system = openAsIs(file)
+  const { store } = system
+  expect(store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0)
+  expect(writeLarge(store, "/tmp/large", OLD_PAGES)).toBe(0)
+  rest(system)
+  file.limit = file.getSize()
+  for (let i = 0; writeLarge(store, `/large${i}`, CHUNK) === 0; i++);
+  const flushes: number[] = []
+  for (let i = 0; i < 3; i++) {
+    expect(store.chmod(ROOT_INO, "/tmp/large", 0o600 + i)).toBe(0)
+    expect(store.sync()).toBe(0)
+    flushes.push(file.steps.length - 2)
+  }
+  const full = file.after((step, write) => !hasGap || step !== flushes[1] || !isLog(write))
+  full.limit = file.limit
+  return full
+}
+test.each([false, true])(
+  "on a device that is full from the start the first call gets room from the old files, after a gap: %p",
+  (hasGap) => {
+    const file = fullAtStart(hasGap)
+    const system = open(file)
+    const { head, disk, store } = system
+    expect([disk.volume.hasGap, head[Head.FULL]]).toEqual([hasGap, StoreErrno.NOSPC])
+    put(store, "/new")
+    expect(store.sync()).toBe(0)
+    rest(system)
+    expect(disk.index.orphans()).toEqual([])
+    isRight(system)
+    const next = open(file)
+    expect(next.disk.volume.hasGap).toBe(false)
+    expect(isThere(next.store, "/new")).toBe(true)
+    // What the last commit gave up can still wait for some flushes. Then this call asks, and gets it.
+    put(next.store, "/next")
+    expect(next.store.sync()).toBe(0)
+    expect(next.head[Head.FULL]).toBe(0)
+    isRight(next)
+  },
+)
 
 // ---- Damage ----
 

@@ -12,7 +12,8 @@ import {
   type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
-import { APART, R, readRoot, readRoots } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
+import { R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted as Opened } from "../mounted.ts"
@@ -243,21 +244,26 @@ test("a long log makes room before a full disk refuses anything", () => {
   allRight({ store, disk })
 })
 
-test("a write that the disk refuses is tried again when only the tree before this one waits to be free", () => {
+test("a write that the disk refuses is tried again, once the tree before this one is free", () => {
   const file = new MemoryFile()
   const { store, disk } = volume(file)
-  save(store, "/a", 1)
-  disk.checkpointAt = 1
-  while (disk.step());
-  const { checkpoints } = disk
-  expect(checkpoints).toBeGreaterThan(0)
-  expect(disk.volume.held.count).toBe(0)
-  let refusals = 0
+  for (let i = 0; i < 24; i++) {
+    save(store, `/${i}`, 1)
+    if (i % 12 !== 11) continue
+    disk.checkpointAt = 1
+    while (disk.step());
+    disk.checkpointAt = Infinity
+  }
+  expect([disk.checkpoints, disk.volume.held.count]).toEqual([2, 0])
+  /** How many flushes had returned at each try to write contents. */
+  const tries: number[] = []
   file.write = (from, options) => {
-    if (refusals++ === 0) throw new DOMException("no more room", "QuotaExceededError")
+    if (options.at >= 2 * PAGE && tries.push(file.flushes) === 1)
+      throw new DOMException("no more room", "QuotaExceededError")
     return MemoryFile.prototype.write.call(file, from, options)
   }
   save(store, "/b", 2)
+  expect(tries[1]).toBeGreaterThan(tries[0]!)
   expect(look(volume(file).store, "/b")).toBe(2)
 })
 
@@ -415,6 +421,7 @@ test.each([1, 2, 3, 4, 5].flatMap((end) => [1, 2, 3].map((seed) => [end, seed] a
     }
     const wipes = volume(file)
     expect(seen(wipes.store)).toEqual([1, 2, -Errno.NOENT])
+    put(wipes.store, "/new", 1)
     wipes.disk.save()
     expect(flushes).toBe(end)
     file.flush = Recorder.prototype.flush
@@ -424,29 +431,31 @@ test.each([1, 2, 3, 4, 5].flatMap((end) => [1, 2, 3].map((seed) => [end, seed] a
   60_000,
 )
 
-test("a volume that was closed as usual costs one flush before its first commit, and the one after a power cut five", () => {
-  const flushesOf = (file: Recorder): number => {
-    const before = file.steps.length
-    save(volume(file).store, "/new", 9)
-    return file.steps.length - before
-  }
-  const file = new Recorder()
-  const { store } = volume(file)
-  save(store, "/f0", 1)
-  const saved = file.steps.length - 1
+test("the first save of a tab writes nothing new before its record is safe, and every later one is a single flush", () => {
+  const before = new Recorder()
+  save(volume(before).store, "/f0", 1)
+  // The first two records of a volume are equally young, so the second tab waits for longer.
+  const { store } = volume(before)
   save(store, "/f0", 2)
-  const usual = flushesOf(new Recorder(file.after(() => true)))
-  const left = new Recorder(file.after((step, write) => step < saved || !isContents(write)))
-  expect(flushesOf(left) - usual).toBe(APART)
-  // The commit has gone over the mark.
-  expect(flushesOf(left)).toBe(usual)
-  // Also when the file was closed for a while after that commit.
-  const hidden = new Recorder(file.after((step, write) => step < saved || !isContents(write)))
-  const tab = volume(hidden)
-  save(tab.store, "/new", 9)
-  expect(tab.disk.isStillMine()).toBe(true)
-  tab.disk.save()
-  expect(flushesOf(hidden)).toBe(usual)
+  const saved = before.steps.length - 1
+  save(store, "/f0", 3)
+  const isCut = (step: number, write: Write): boolean => step < saved || !isContents(write)
+  // After an ordinary end and after a power cut, because nobody can tell them apart for sure.
+  for (const arrived of [() => true, isCut]) {
+    const file = new Recorder(before.after(arrived))
+    const { store, disk } = volume(file)
+    save(store, "/new", 9)
+    // Of a tab before it at most its last commit is written once more, with the first flush.
+    const wrote = file.steps.map((writes) => writes.some((write) => !isRoot(write)))
+    expect(wrote.indexOf(true, 1)).toBe(1 + APART)
+    const first = file.steps.length
+    save(store, "/new", 10)
+    expect(file.steps.length).toBe(first + 1)
+    // The same tab, after its file was closed for a while: only its mark is new.
+    expect(disk.isStillMine()).toBe(true)
+    save(store, "/new", 11)
+    expect(file.steps.length).toBe(first + 3)
+  }
 })
 
 /** The contents of a saved commit are missing, so the first mount begins a new tree. Of its last flushes only that tree is missing. */
@@ -544,6 +553,31 @@ test("a tab that only reads flushes once after a gap, and leaves the root record
     disk.step()
   }
   expect([file.steps.length - flushes, readRoots(file)]).toEqual([1, before])
+})
+
+test("the same when the crash has left a file without a name, which only the next commit drops", () => {
+  const first = new Recorder()
+  const { store } = volume(first)
+  const h = store.open(ROOT_INO, "/open", NEW, 0o644)
+  expect(store.write(h, new Uint8Array(PAGE).fill(1), 0)).toBe(PAGE)
+  expect(store.unlink(ROOT_INO, "/open")).toBe(0)
+  save(store, "/old", 1)
+  const missing = first.steps.length - 1
+  for (let i = 2; i < 5; i++) save(store, "/new", i)
+  const file = new Recorder(first.after((step) => step !== missing))
+  const before = readRoots(file)
+  const opened = volume(file)
+  expect([opened.disk.volume.hasGap, opened.disk.volume.nameless.length]).toEqual([true, 1])
+  const flushes = file.steps.length
+  for (let turn = 0; turn < 8; turn++) {
+    opened.disk.save()
+    opened.disk.step()
+  }
+  expect([file.steps.length - flushes, readRoots(file)]).toEqual([1, before])
+  save(opened.store, "/new", 5)
+  const next = volume(file)
+  expect([next.disk.volume.nameless.length, look(next.store, "/old")]).toEqual([0, 1])
+  allRight(next)
 })
 
 test.each([false, true])(
