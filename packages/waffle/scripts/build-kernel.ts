@@ -83,9 +83,10 @@ export function compile(
   repository: string,
   crate: string,
   features: readonly string[],
+  target = process.env.CARGO_TARGET_DIR ?? MADE,
 ): Uint8Array {
   const cwd = join(repository, CRATES)
-  const output = resolve(cwd, process.env.CARGO_TARGET_DIR ?? MADE)
+  const output = resolve(cwd, target)
   const args = [
     "build",
     "--locked",

@@ -12,7 +12,7 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Disposition, Errno, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
-import { AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
@@ -158,6 +158,32 @@ function waitsAlone(
   f.equal("a file that the thread still keeps", kept(h), 0)
   f.isWhole(h)
   return { h, reader }
+}
+/** How many steps a read of an empty pipe makes until it sleeps, after one that a handler has left while it slept, or without that. */
+function stepsUntilAsleep(f: Findings, isAfterLeft: boolean): number {
+  const h = new Hand(false)
+  const { kernel, at, tasks } = h.world
+  let steps = 0
+  h.with(newWorker(kernel.memory, at, WORKER, tasks, () => void steps++))
+  const program = new Program(h)
+  const { onPark } = program
+  program.pipe()
+  program.list([BUFFER, 5])
+  handles(h, program, () => {
+    throw JUMP
+  })
+  if (isAfterLeft) {
+    program.onPark = () => void kernel.kill(h.task.pid, Signal.INT)
+    f.isTrue(
+      "the handler jumped",
+      isLeft(() => program.read(0)),
+    )
+  }
+  program.onPark = onPark
+  steps = 0
+  f.equal("the read sleeps", program.read(0), undefined)
+  f.isWhole(h)
+  return steps
 }
 const startsProgram = (f: Findings, { task: { slot }, world }: Hand): void =>
   f.equal("the program is kept", keepProgram(world, slot), 0)
@@ -307,6 +333,7 @@ function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): 
 
 /** Its call keeps the file when it begins, and has no other thread any more when it waits. */
 const ALONE = "the other thread ends in the middle of a long write"
+const LEFT_WAIT = "a read was left while it slept, and the next one sleeps as soon as it has looked"
 const SEND = "a send of a long datagram broke down, and another program sends one"
 
 const cases: Readonly<Record<string, Case>> = {
@@ -505,6 +532,10 @@ const cases: Readonly<Record<string, Case>> = {
     calls.write = write
     f.equal("bytes in the file of the other process", sizeOf() - before, 0)
   },
+  // With what the one before has noted it would not sleep the first time, but look once more.
+  [LEFT_WAIT](f) {
+    f.equal("steps before it sleeps", stepsUntilAsleep(f, true), stepsUntilAsleep(f, false))
+  },
   "a write was left, and a short one to a file follows"(f) {
     const h = new Hand(false)
     const [writer, reader] = [new Program(h), new Program(h)]
@@ -533,4 +564,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set(
 stopClock()
 await chooseCore(chosen, coreFile)
 const isRust = chosen === Core.RUST || chosen === Core.CHECKED
-await runCases(cases, (name) => !isRust && NEEDS_RUST.has(name))
+await runCases(
+  cases,
+  (name) => (!isRust && NEEDS_RUST.has(name)) || (name === LEFT_WAIT && !answering.isStepped),
+)
