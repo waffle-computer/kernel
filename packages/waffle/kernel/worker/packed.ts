@@ -2,21 +2,22 @@
  * What the build writes into a packed program, and how the kernel reads it. Anybody can write such a file. So this counts
  * only in a program that the page vouches for.
  */
-import { WAFFLIFY_REVISION } from "../../core/wasi/prepared-receipt.ts"
+import { type PreparedIdentity, WAFFLIFY_REVISION } from "../../core/wasi/prepared-receipt.ts"
 import type { FirstMemory } from "./first-memory.ts"
 import type { ForkParts } from "./program.ts"
 import { Cursor, Section, sections } from "./wasm-code.ts"
 
 /** Of what `pack` makes of a program. Another one may mean other things, so each kernel runs only its own. A new one needs a new `waffleHostInterface`, see `docs/host-abi.md`. */
-export const PACK_VERSION = 1
+export const PACK_VERSION = 2
 
 /** What the kernel has to know of a program that forks. */
 export interface PackedFork extends Omit<ForkParts, "files"> {
   /**
-   * The SHA-256 of each file of copies that the build has made with this program, first the usual one. A copy fits only this
-   * program, and it runs with all that the program has. So the page takes no other file. Empty when the copies are inside.
+   * What is in each file of copies that the build has made with this program, first the usual one. A copy fits only this
+   * program, and it runs with all that the program has. So the page takes no other file, and reads none that is longer.
+   * Empty when the copies are inside.
    */
-  readonly copies: readonly string[]
+  readonly copies: readonly PreparedIdentity[]
 }
 /** What the kernel has to know about a packed program. It is the last section of its file, so a copy of the file still runs. */
 export interface Packed {

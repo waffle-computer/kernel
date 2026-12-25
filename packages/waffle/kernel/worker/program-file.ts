@@ -53,9 +53,11 @@ export class ProgramFile {
 
   /**
    * All of its bytes, for a call of `waiter`. `BLOCK` while the disk brings them, and what is there already is kept. When
-   * somebody has written to the file since it was opened they may be parts of two programs, and so nobody gets them.
+   * somebody has written to the file since it was opened they may be parts of two programs, and so nobody gets them. Nor
+   * when they are still to come: whoever found the program has waited for that, so this is another one by now.
    */
   readAll(waiter: number): Uint8Array | number {
+    if (this.isPending) return -ETXTBSY
     const bytes = this.read(this.size, waiter)
     if (typeof bytes === "number") return bytes
     const now = newStat()

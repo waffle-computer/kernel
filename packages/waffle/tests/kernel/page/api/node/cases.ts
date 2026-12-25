@@ -18,6 +18,8 @@ export interface Outside {
   readonly files: Readonly<Record<string, string>>
   /** What the build says about those that it has prepared. */
   readonly receipts: readonly PreparedReceipt[]
+  /** `bash` as a package has it, and the module with its receipt. */
+  readonly shell: { readonly wasm: string; readonly receipt: string }
 }
 export const outside: { all?: Outside } = {}
 
