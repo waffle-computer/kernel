@@ -102,22 +102,38 @@ function change(
   }
   kernel.commit()
 }
-/** One in which nothing else happens. With the core in Rust a Worker makes it there, and before that one that is refused. */
+/** One in which nothing else happens. With the core in Rust a Worker makes it there. */
 function changeAlone({ kernel, pair }: Tables, context: Context<LivesPlan>): void {
-  if (!pair) return change(kernel, context)
-  pair.refuse()
-  pair.change()
+  if (pair) return pair.change()
+  change(kernel, context)
 }
 class Halfway extends Error {}
-/** Each of its changes, which may close files that nobody names. */
+/** Each of its changes, which may close files that nobody names. In Rust one that is refused comes before each of the others. */
 function nextChange(tables: Tables, context: Context<LivesPlan>, frees = false): void {
-  const { kernel, files } = tables
-  if (!frees || !files) return changeAlone(tables, context)
+  const { kernel, files, pair } = tables
+  if (!frees || !files) {
+    pair?.refuse()
+    return changeAlone(tables, context)
+  }
   const handles = openNameless(files, context.me)
   change(kernel, context, () => {
     for (const handle of handles) files.release(handle)
     context.note(N.FREES)
   })
+}
+/**
+ * The one that breaks down. One that closes files may do so while it still opens them. In Rust every other one of the rest is one
+ * that is refused.
+ */
+function changeUntilCut(
+  tables: Tables,
+  cut: Cut,
+  context: Context<LivesPlan>,
+  frees: boolean | undefined,
+): void {
+  if (frees) return nextChange(tables, context, frees)
+  if (tables.pair && cut.change % 2 === 1) return tables.pair.refuse()
+  changeAlone(tables, context)
 }
 /** Tidies up after a call that broke down. False when that has broken down too. */
 function tidied({ kernel, files }: Tables, context: Context<LivesPlan>): boolean {
@@ -127,7 +143,7 @@ function tidied({ kernel, files }: Tables, context: Context<LivesPlan>): boolean
   say()
   return true
 }
-/** A change that is cut off somewhere, perhaps while it still opens the files that it would close. */
+/** A change that is cut off somewhere. */
 function cutChange(
   tables: Tables,
   cut: Cut,
@@ -138,7 +154,7 @@ function cutChange(
   const { plan, cutOff, wasCutOff, wasEnded } = context
   cutOff(cut.steps)
   try {
-    nextChange(tables, context, frees)
+    changeUntilCut(tables, cut, context, frees)
   } catch (error) {
     if (!wasCutOff(error) || wasEnded(error)) throw error
     kernel.chaos = undefined
@@ -147,7 +163,8 @@ function cutChange(
     // It may have heard there that it has to stop, before it was cut off again. That would hit the change instead.
     cutOff(Infinity)
     if (plan.asks) kernel.heed()
-    // This change finds the lock still taken by this very Worker, and repairs what it has left.
+    // This change finds the lock still taken by this very Worker, and repairs what it has left. One that is refused would do that
+    // by itself, with whatever the core does here.
     changeAlone(tables, context)
   } finally {
     cutOff(Infinity)
