@@ -311,6 +311,8 @@ const endCases: readonly PageCase[] = [
     async got(place) {
       const words = sharedWords()
       const programs: ConnectedProgram[] = []
+      // Then the shell is there, which only the page could bring later.
+      await place.sh("true")
       await addScripts(place, JS, {
         connect(program) {
           programs.push(program)
