@@ -154,7 +154,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: "26.14.0"
+          node-release: "26.14.0-46561881984"
 
       - name: Identify Wafflify Wasm inputs
         id: wafflify-key
@@ -323,7 +323,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: "26.14.0"
+          node-release: "26.14.0-46561881984"
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
