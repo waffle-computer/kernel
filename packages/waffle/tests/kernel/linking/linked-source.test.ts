@@ -34,13 +34,11 @@ test("nothing is loaded before the first run, and then all parts at the same tim
 })
 test("what the app changes in its plan after it has registered the program makes no difference", async () => {
   const mine = library()
-  const checkpoint = { ...member("library", mine).checkpoint }
   const initializeMemory: string[] = []
   const initialize = ["construct"]
-  const libraries = [member("library", mine, { checkpoint, initializeMemory, initialize })]
+  const libraries = [member("library", mine, { initializeMemory, initialize })]
   const load = linkedSource({ core: coreMember(core()), libraries, reserve: RESERVE })
   mine.fill(0)
-  checkpoint.name = "absent"
   initializeMemory.push("absent")
   initialize.pop()
   libraries.pop()
@@ -77,6 +75,16 @@ test("when one part cannot be had, the others are told to stop, and the next run
   expect(stopped.map(String)).toEqual(["TypeError: offline"])
   isBroken = false
   expect(await load(never)).toEqual(await whole())
+})
+test("a source that answers something else than bytes is named, and is no program that can't run", async () => {
+  const { buffer } = library()
+  const load = linkedSource({
+    core: coreMember(core()),
+    libraries: [{ ...member("library", library()), source: async () => buffer as never }],
+    reserve: RESERVE,
+  })
+  const failure = await load(never).catch((error: unknown) => error)
+  expect(failure).toEqual(new TypeError("link library: its source must return bytes"))
 })
 test("a load that nobody wants any more gives no program", async () => {
   const load = linkedSource({
