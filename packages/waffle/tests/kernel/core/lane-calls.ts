@@ -31,7 +31,7 @@ import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA, ROOM } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
-import { loadModules } from "../../../kernel/core/load.ts"
+import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf, roomOf } from "../../../kernel/core/tables.ts"
 import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
@@ -503,7 +503,7 @@ const cases: Cases = {
         files.push(file)
         return bytesOf(file)
       }
-      const { tables } = await loadModules(asked, at, hasLanes)
+      const { tables } = await loadModules(modulesFrom(asked), at, hasLanes)
       const spare = tables.buffer.byteLength - (roomOf(at) + ROOM.BYTES)
       return { files: files.join(), spare }
     }

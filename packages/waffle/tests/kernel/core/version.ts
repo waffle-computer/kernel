@@ -4,7 +4,7 @@ import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/source.ts"
-import { compileCore } from "../../../kernel/core/load.ts"
+import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import {
@@ -55,7 +55,7 @@ export async function chooseCore(
 ): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, typescript)
-  const modules = await compileCore(buildOf(core, bytesOf))
+  const modules = await compileCore(modulesFrom(buildOf(core, bytesOf)))
   const isStepped = core !== Core.RUST
   answering.isStepped = isStepped
   answering.isRepaired = true

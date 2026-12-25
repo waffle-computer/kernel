@@ -24,6 +24,8 @@ export interface Sources extends WorkerSources {
   readonly admission: string | undefined
   /** Makes what forked processes go on in, for programs that the build has not prepared. */
   readonly forkTool: () => string
+  /** The core in Rust, for a page that asks for it. */
+  readonly core: (() => string) | undefined
   /** Says which programs the system has. Their files lie beside it. */
   readonly manifest: string | undefined
 }
@@ -54,6 +56,7 @@ function filesIn(folder: URL): Sources {
     disk: file(DISK),
     admission: file(ADMISSION),
     forkTool: () => file(FORK_TOOL),
+    core: undefined,
     manifest: file(MANIFEST),
   }
 }

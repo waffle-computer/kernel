@@ -16,7 +16,7 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { type BytesOf, wordsOf } from "../../../kernel/core/source.ts"
-import { loadModules } from "../../../kernel/core/load.ts"
+import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { makePlace } from "../../../kernel/worker/program.ts"
@@ -99,7 +99,9 @@ const DEEP = "/open/one/two/three/four"
 async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
   const at = kernelLayout({ pages: PAGES, processes: PROCESSES })
   const modules =
-    core === Core.TYPESCRIPT ? undefined : await loadModules(buildOf(core, bytesOf), at)
+    core === Core.TYPESCRIPT
+      ? undefined
+      : await loadModules(modulesFrom(buildOf(core, bytesOf)), at)
   const memory = modules ? wordsOf(modules) : newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, WORKER)

@@ -1,7 +1,7 @@
 /** Gets the modules of the core ready for a kernel of a certain size. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { BRIDGE_SECTION, type CoreModules } from "./core.ts"
-import { type BytesOf, CORE_FILE, LANES_FILE } from "./source.ts"
+import { type BytesOf, CORE_FILE, LANES_FILE, type ModuleOf } from "./source.ts"
 import { newTables } from "./tables.ts"
 
 type Compiled = Omit<CoreModules, "tables">
@@ -23,22 +23,24 @@ function bridgesIn(kernel: WebAssembly.Module): Promise<WebAssembly.Module[]> {
   alone.set(ALONE, new DataView(section).getUint16(0, true))
   return Promise.all([alone, shared].map((bytes) => WebAssembly.compile(bytes)))
 }
-const compileFile = async (bytesOf: BytesOf, file: string): Promise<WebAssembly.Module> =>
-  WebAssembly.compile(await bytesOf(file))
-export async function compileCore(bytesOf: BytesOf): Promise<Compiled> {
-  const kernel = await compileFile(bytesOf, CORE_FILE)
+export const modulesFrom =
+  (bytesOf: BytesOf): ModuleOf =>
+  async (file) =>
+    WebAssembly.compile(await bytesOf(file))
+export async function compileCore(moduleOf: ModuleOf): Promise<Compiled> {
+  const kernel = await moduleOf(CORE_FILE)
   const [bridge, sharedBridge] = await bridgesIn(kernel)
   return { kernel, bridge: bridge!, sharedBridge: sharedBridge! }
 }
 /** Without lanes nothing of what they need is loaded or has room. */
 export async function loadModules(
-  bytesOf: BytesOf,
+  moduleOf: ModuleOf,
   at: KernelLayout,
   hasLanes = false,
 ): Promise<CoreModules> {
   const [compiled, lanes] = await Promise.all([
-    compileCore(bytesOf),
-    hasLanes ? compileFile(bytesOf, LANES_FILE) : undefined,
+    compileCore(moduleOf),
+    hasLanes ? moduleOf(LANES_FILE) : undefined,
   ])
   return { ...compiled, lanes, tables: newTables(at, hasLanes) }
 }

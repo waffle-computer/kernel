@@ -3,4 +3,9 @@ import { loadModules } from "../../../kernel/core/load.ts"
 import { PageInRust } from "../../../kernel/core/page-in-rust.ts"
 import type { BytesOf, CoreSource } from "../../../kernel/core/source.ts"
 
-export const sourceOf = (bytesOf: BytesOf): CoreSource => ({ bytesOf, loadModules, PageInRust })
+export const sourceOf = (bytesOf: BytesOf): CoreSource => ({
+  addressOf: (file) => file,
+  getModule: async (file) => ({ module: WebAssembly.compile(await bytesOf(file)) }),
+  loadModules,
+  PageInRust,
+})

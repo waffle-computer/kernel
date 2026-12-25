@@ -1,6 +1,7 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
 import type { RuntimeOptions } from "../../../runtime.ts"
 import type { FileWatches, Kernel, PageInRust } from "../../core.ts"
+import type { GetModule } from "../../core/source.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
 import type { MakeWorker } from "../first-workers.ts"
@@ -66,6 +67,8 @@ export interface Life extends Stages {
   readonly signal: AbortSignal
   /** Gives those that have begun already. Without it, each one begins when it is wanted. */
   readonly makeWorker?: MakeWorker
+  /** The same for the core in Rust. */
+  readonly getModule?: GetModule
 }
 /** `onError` hears of what no call can answer with. `supplies` knows the contents of files that come later. */
 export type StartMachine = (
