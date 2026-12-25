@@ -53,6 +53,8 @@ export interface ModuleProfile {
   readonly pie: boolean
   /** PIE core exports whose constant value is an address relative to __memory_base. */
   readonly relativeExports: ReadonlySet<string>
+  /** The function that an engine would call as soon as it has put the data into the memory. Only a library may have one. */
+  readonly start: number | undefined
 }
 
 export function invalid(member: string, message: string): never {
@@ -237,30 +239,33 @@ function imports(
   return { globals, functions }
 }
 
-function readImportInfo(reader: Reader, records: ImportInfo[]): void {
+/** A text for each import that no other one has. */
+const keyOf = (module: string, name: string): string => JSON.stringify([module, name])
+
+function readImportInfo(reader: Reader, records: Map<string, ImportInfo>): void {
   const count = reader.u32()
   for (let index = 0; index < count; index++) {
     const module = reader.name(),
       name = reader.name(),
       flags = reader.u32()
-    if (records.some((record) => record.module === module && record.name === name))
+    const key = keyOf(module, name)
+    if (records.has(key))
       invalid(reader.member, `duplicate or conflicting import-info ${module}.${name}`)
     if (flags !== 0x11) invalid(reader.member, `unsupported import-info flags ${flags}`)
-    records.push({ module, name, flags })
+    records.set(key, { module, name, flags })
   }
 }
 
 function bindImports(
   functions: readonly FunctionImport[],
   globals: readonly GlobalImport[],
-  records: readonly ImportInfo[],
+  records: ReadonlyMap<string, ImportInfo>,
   member: string,
   core: boolean,
 ): readonly FunctionImport[] {
-  for (const record of records) {
-    const functionImport =
-      record.module === "env" &&
-      functions.some((entry) => entry.module === record.module && entry.name === record.name)
+  const imported = new Set(functions.map(({ module, name }) => keyOf(module, name)))
+  for (const [key, record] of records) {
+    const functionImport = record.module === "env" && imported.has(key)
     const stackImport =
       core &&
       record.module === "env" &&
@@ -274,23 +279,24 @@ function bindImports(
   }
   for (const entry of globals) {
     if (!core || entry.module !== "GOT.mem") continue
-    if (!records.some((record) => record.module === "env" && record.name === entry.name))
+    if (!records.has(keyOf("env", entry.name)))
       invalid(member, `core GOT.mem.${entry.name} requires weak import-info`)
   }
   return functions.map((entry) => ({
     ...entry,
-    binding: records.some((record) => record.module === entry.module && record.name === entry.name)
-      ? "weak"
-      : "required",
+    binding: records.has(keyOf(entry.module, entry.name)) ? "weak" : "required",
   }))
 }
 
-function dylink(reader: Reader): { memory: MemoryInfo; importInfo: readonly ImportInfo[] } {
+function dylink(reader: Reader): {
+  memory: MemoryInfo
+  importInfo: ReadonlyMap<string, ImportInfo>
+} {
   const payload = reader.bytes.subarray(reader.position)
   reader.position = reader.bytes.length
   const fail = (message: string): never => invalid(reader.member, message)
   let info: MemoryInfo | undefined
-  const importInfo: ImportInfo[] = []
+  const importInfo = new Map<string, ImportInfo>()
   readDylinkSubsections(payload, fail, (kind, start, end) => {
     if (kind === 1 && !info) {
       info = decodeDylinkMemoryInfo(payload, start, end, fail)
@@ -575,12 +581,17 @@ function readSections(bytes: Uint8Array, member: string) {
     if (name === WasmCustomSection.Dylink0 && !linking) linking = dylink(section)
     else if (LINKING_SECTION.test(name)) invalid(member, `unsupported custom section ${name}`)
   }
-  if (sections.has(WasmSection.Start)) invalid(member, "true Wasm start sections are unsupported")
   if (sections.has(WasmSection.Tag)) invalid(member, "exception tags are unsupported")
   return { sections, linking }
 }
 
-/** A relocatable image shares the core's stack, table and memory; its segments fit dylink.0. */
+function startOf(section: Reader, sections: ReadonlyMap<number, Reader>, imported: number): number {
+  const start = section.u32()
+  const own = sectionReader(sections, WasmSection.Function, section.member).u32()
+  return start < imported + own ? start : invalid(section.member, "the start function is missing")
+}
+
+/** A relocatable image shares the core's table and memory, and its stack if it needs one; its segments fit dylink.0. */
 function relocatableLayout(
   sections: ReadonlyMap<number, Reader>,
   memory: MemoryInfo,
@@ -591,8 +602,6 @@ function relocatableLayout(
   const base = (name: string) =>
     globalImports.find((entry) => entry.module === WasmImportModule.Env && entry.name === name)
       ?.index
-  if (base("__stack_pointer") === undefined)
-    invalid(member, "side must import the core stack pointer")
   for (const id of [WasmSection.Table, WasmSection.Memory]) {
     const section = sections.get(id)
     if (section && section.u32() !== 0) invalid(member, "side cannot define tables or memory")
@@ -607,8 +616,10 @@ function relocatableLayout(
 export function inspectProfile(bytes: Uint8Array, member: string, side: boolean): ModuleProfile {
   const { sections, linking } = readSections(bytes, member)
   if (side && !linking) invalid(member, "side requires dylink.0")
+  const start = sections.get(WasmSection.Start)
+  if (start && !side) invalid(member, "a core with a true Wasm start section is unsupported")
   const memory = linking?.memory
-  const importInfo = linking?.importInfo ?? []
+  const importInfo = linking?.importInfo ?? new Map<string, ImportInfo>()
   // A core with dylink.0 is a PIE member image: relocated like a side, entered like a core.
   const relocatable = Boolean(memory)
   const pie = relocatable && !side
@@ -637,13 +648,14 @@ export function inspectProfile(bytes: Uint8Array, member: string, side: boolean)
   const profile = {
     pie,
     relativeExports,
+    start: start && startOf(start, sections, functionImports.length),
     baseOffsets: defined.offsets,
     functions,
     functionImports,
     memory,
     globalImports: entries.globals,
     globalExports: exportedGlobals,
-    importInfo,
+    importInfo: Array.from(importInfo.values()),
   }
   if (!memory) {
     coreLayout(sections, member)

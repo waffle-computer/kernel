@@ -26,7 +26,7 @@ The process directory holds up to 1,024 simultaneously enrolled entries by defau
 
 - **Reservation before launch.** A parent process reserves a child PID, snapshots `argv`, `env`, `cwd`, and inherited file descriptors synchronously, then lets the page-side broker launch the child worker asynchronously.
 - **Jobs and process groups.** Processes belong to a job. Shells (such as Bash Web) use jobs to deliver foreground interrupts (`SIGINT`) and wait on entire pipelines cleanly.
-- **Outcome tracking.** Every process terminates with a typed outcome: `exited` (code 0 to 255), `signaled` (signal number and wait status), or `start-failed` (`ENOENT`, `ENOTDIR`, `ELOOP`, `EACCES`, `ENOEXEC`, `EIO`, `EAGAIN`, `ENOMEM`, `ETXTBSY`).
+- **Outcome tracking.** Every process terminates with a typed outcome: `exited` (code 0 to 255), `signaled` (signal number and wait status), or `start-failed` (`ENOENT`, `ENOTDIR`, `ELOOP`, `EACCES`, `ENOEXEC`, `EIO`, `EAGAIN`, `ENOMEM`, `ETXTBSY`, `EADDRINUSE`).
 - **Process observation.** Enabling `observeOperations: true` on `createRuntime()` captures bounded post-entry operation diagnostics, and `(await runtime.processes()).startStates()` inspects stuck launches. See [Process observation](process-observation.md) and [Process identity](#process-identity).
 
 ## Process identity
