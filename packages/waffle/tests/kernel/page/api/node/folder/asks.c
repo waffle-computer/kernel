@@ -90,7 +90,7 @@ static long do_map(char **a) {
 }
 static long do_poll(char **a) {
   (void)a;
-  struct pollfd asked = {.fd = fd, .events = POLLIN};
+  struct pollfd asked = {.fd = fd, .events = POLLIN | POLLOUT};
   return poll(&asked, 1, 0) < 0 ? -1 : asked.revents;
 }
 /* Whether `epoll` can tell of it. */

@@ -21,6 +21,7 @@ import {
   type KernelFileType,
   Kind,
   P,
+  Ready,
 } from "../../core.ts"
 import type { Seen } from "./computer.ts"
 import { firstAfter, Listings, Place } from "./listing.ts"
@@ -38,7 +39,8 @@ const NO_INODE = 0
 /** What the kernel has to know of such files, in every thread and for the page. */
 export const kindFor = (kernel: Kernel, open: OpenFiles): KernelFileType => ({
   // As for all files with contents: nobody ever waits for them.
-  readiness: (_, want) => want & (Access.READ | Access.WRITE),
+  readiness: (_, want) =>
+    (want & Access.READ ? Ready.In : 0) | (want & Access.WRITE ? Ready.Out : 0),
   watch: () => {},
   closed: (file) => open.closeLater(kernel.fileWord(file, F.Aux)),
   handleOf: (file) => kernel.fileWord(file, F.Target),

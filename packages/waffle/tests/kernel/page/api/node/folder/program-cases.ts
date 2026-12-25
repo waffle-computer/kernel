@@ -49,16 +49,17 @@ const CASES: readonly FolderCase[] = [
       "seek: Invalid argument",
       "seek: 5",
       "map: inside",
-      "poll: 1",
+      "poll: 5",
       `write: ${NOT_OPEN}`,
       `pwrite: ${NOT_OPEN}`,
       "fsync: 0",
+      "pread: 0",
       "pread: 0",
       "pread: Invalid argument",
     ],
     got: ({ asks }) =>
       asks(
-        "open /host/a/file . read 100 read 100 seek 2 s read 2 pread 3 1 seek 0 c seek -1 e seek -9 c seek 0 c map 6 poll write x pwrite x 0 fsync pread 5 100 pread 5 -1",
+        "open /host/a/file . read 100 read 100 seek 2 s read 2 pread 3 1 seek 0 c seek -1 e seek -9 c seek 0 c map 6 poll write x pwrite x 0 fsync pread 5 100 pread 5 1152921504606846976 pread 5 -1",
       ),
   },
   {

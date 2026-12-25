@@ -79,6 +79,7 @@ test.each([
   [{ at: "/a", type: "host", hostPath: "b" }, Errno.EINVAL],
   [{ at: "/a", type: "host", hostPath: "/b\0c" }, Errno.EINVAL],
   [{ at: "/a", type: "host", hostPath: "/b", readOnly: "no" }, Errno.EINVAL],
+  [{ at: "/a", type: "host", hostPath: "/b", owner: null }, Errno.EINVAL],
   [{ at: "/a", type: "host", hostPath: "/b", owner: { uid: 1 } }, Errno.EINVAL],
   [{ at: "/a", type: "host", hostPath: "/b", owner: { uid: 1, gid: -1 } }, Errno.EINVAL],
   [{ at: "/a", type: "host", hostPath: "/b", owner: { uid: 2 ** 32 - 1, gid: 1 } }, Errno.EINVAL],

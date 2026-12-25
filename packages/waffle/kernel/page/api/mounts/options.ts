@@ -133,11 +133,12 @@ function folderOrder(
   const { readOnly = false, noexec = false, crossMounts = false } = spec
   for (const [name, value] of Object.entries({ readOnly, noexec, crossMounts }))
     if (typeof value !== "boolean") throw wrong(`${name} must be true or false`)
-  const { uid, gid } = owner
+  const { uid, gid } = owner ?? {}
   if (!isId(uid) || !isId(gid)) throw wrong("owner must have a uid and a gid")
   return { type, place, isMade, hostPath, readOnly, noexec, crossMounts, owner: { uid, gid } }
 }
-const isId = (id: number): boolean => Number.isInteger(id) && id >= 0 && id <= MOST_ID
+const isId = (id: number | undefined): id is number =>
+  id !== undefined && Number.isInteger(id) && id >= 0 && id <= MOST_ID
 function refusalOf(type: Exclude<MountSpec["type"], MountOrder["type"]>): VfsErrnoError {
   if (type === MountKind.Saved)
     return wrong('There is one saved file system, and it is at "/"', Errno.ENOTSUP)

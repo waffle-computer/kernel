@@ -146,7 +146,11 @@ export const computer: Computer = {
       return 0
     }),
   namesIn: (file) => tried(() => readdirSync(magic(file), "latin1")),
-  read: (file, into, position) => tried(() => readSync(file, into, 0, into.length, position)),
+  read(file, into, position) {
+    // A program may ask for that, and gets what is behind the end. Neither host takes such a number.
+    if (position > Number.MAX_SAFE_INTEGER) return 0
+    return tried(() => readSync(file, into, 0, into.length, position))
+  },
   pathOf: (file) => tried(() => readlinkSync(magic(file), "latin1")),
   close: closeSync,
   systemOfNames: () => systemAt(OF_PROCESS),

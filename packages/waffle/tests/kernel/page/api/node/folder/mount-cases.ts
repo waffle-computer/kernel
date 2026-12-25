@@ -92,7 +92,30 @@ const MOUNTED: readonly FolderCase[] = [
   },
 ]
 
+/** What a script says in a runtime that has the folder from the start. */
+async function beginWith(tree: Tree, script: string, options?: FolderOptions): Promise<string> {
+  const own = new Place({ mounts: [{ at: "/", type: "tmpfs" }, folder(tree, options)] })
+  try {
+    return await own.sh(script).then(
+      ({ out }) => out,
+      () => "refused",
+    )
+  } finally {
+    await own.runtime.dispose()
+  }
+}
 const APART: readonly PageCase[] = [
+  {
+    name: "a runtime can begin with a folder, and doesn't without it when it isn't there",
+    right: [INSIDE, "refused"],
+    async got(place) {
+      await place.runtime.dispose()
+      return inTree(async (tree) => [
+        await beginWith(tree, "cat /host/file"),
+        await beginWith(tree, "true", { hostPath: tree.at("none") }),
+      ])
+    },
+  },
   {
     name: "a folder that can't be mounted at its place is closed, and can be mounted at another one",
     right: [2, 0, INSIDE],
