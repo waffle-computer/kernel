@@ -504,7 +504,6 @@ export enum Errno {
 export enum Signal {
   HUP = 1,
   INT = 2,
-  QUIT = 3,
   ILL = 4,
   TRAP = 5,
   BUS = 7,
@@ -513,7 +512,6 @@ export enum Signal {
   SEGV = 11,
   PIPE = 13,
   ALRM = 14,
-  TERM = 15,
   CHLD = 17,
   CONT = 18,
   STOP = 19,
