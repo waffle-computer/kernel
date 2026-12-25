@@ -17,6 +17,8 @@ export const Trouble = {
   FULL: "full from some moment on",
   /** The volume's file cannot get longer. */
   NO_GROWTH: "no more room",
+  /** Every read takes some milliseconds. */
+  SLOW: "slow reads",
   /** The disk Worker stops before a step of the start until the page says `go`. */
   PAUSE_ROOT: "pause at the root",
   PAUSE_LOCK: "pause at the lock",
@@ -49,10 +51,12 @@ export interface Told {
 /**
  * The first message to a disk Worker that stops. It says with an empty message that it has stopped, and goes on after one.
  * One with a full disk says when `LAST_WORDS` are saved. It hears nothing while it sleeps, so it looks whether `room` is 1.
+ * One with slow reads counts them in `reads`.
  */
 export interface Gate {
   readonly gate: MessagePort
   readonly room: Int32Array
+  readonly reads: Int32Array
 }
 /** What the Worker that looks after the files of a test can do. */
 export const Deed = {

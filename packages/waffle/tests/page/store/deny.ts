@@ -95,6 +95,18 @@ function refuseGrowth(): void {
     truncate.call(this, size)
   }
 }
+const READ_MS = 5
+function slowReads(): void {
+  const { read } = FileSystemSyncAccessHandle.prototype
+  const never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  let reads: Int32Array | undefined
+  void gate.then((given) => ({ reads } = given))
+  FileSystemSyncAccessHandle.prototype.read = function (into, options) {
+    Atomics.wait(never, 0, 0, READ_MS)
+    if (reads) Atomics.add(reads, 0, 1)
+    return read.call(this, into, options)
+  }
+}
 const directories = FileSystemDirectoryHandle.prototype
 const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.NO_DIRECTORY]: () => failLookup(DENIED),
@@ -126,6 +138,7 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   },
   [Trouble.FULL]: fillDisk,
   [Trouble.NO_GROWTH]: refuseGrowth,
+  [Trouble.SLOW]: slowReads,
   [Trouble.PAUSE_ROOT]: () => pauseAt(StorageManager.prototype, "getDirectory"),
   [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),
