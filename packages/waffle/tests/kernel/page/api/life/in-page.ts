@@ -4,6 +4,7 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
+import { OVER, type Over } from "./over.ts"
 
 /** By then a program has its process, also when no Worker has room for it. */
 export const STARTED_MS = 300
@@ -32,6 +33,17 @@ export async function heldLocks(): Promise<string[]> {
     .filter((name) => /^(page|start|disk|volume)[-:]/.test(name))
 }
 
+export const volumeLock = (volume: string): string => `volume:${volume}`
+/** Somebody else has the volume until the answer is called. */
+export async function ownVolume(name: string): Promise<() => void> {
+  const taken = Promise.withResolvers<() => void>()
+  void navigator.locks.request(
+    volumeLock(name),
+    () => new Promise<void>((resolve) => taken.resolve(resolve)),
+  )
+  return taken.promise
+}
+
 interface Beside {
   readonly life: LifeOfPage
   /** One that this makes ends with that page. */
@@ -48,9 +60,10 @@ export async function openBeside(): Promise<Beside> {
   return { life, Worker, close: () => frame.remove() }
 }
 /** Doesn't keep it. */
-let left: WeakRef<LifeOfPage> | undefined
+let left: WeakRef<object> | undefined
 
 let runtime: Runtime | undefined
+let giveBack = (): void => {}
 const live = (): Runtime => {
   if (!runtime) throw new Error("nothing was begun")
   return runtime
@@ -85,6 +98,11 @@ const inPage = {
   },
   end: (): Promise<string | undefined> => codeOf(live().dispose()),
   heldLocks,
+  /** As if another page had it. */
+  async takeVolume(name: string): Promise<void> {
+    giveBack = await ownVolume(name)
+  },
+  giveVolume: (): void => giveBack(),
   storageTrouble,
   /** Another page has a runtime with a program that sleeps, and is closed. */
   async leaveOther(): Promise<void> {
@@ -95,7 +113,11 @@ const inPage = {
     left = new WeakRef(life)
     close()
   },
-  isOtherGone: (): boolean => left !== undefined && left.deref() === undefined,
+  /** It ends, and the page goes on. */
+  async leave(what: Over): Promise<void> {
+    left = new WeakRef(await OVER[what]())
+  },
+  isGone: (): boolean => left !== undefined && left.deref() === undefined,
   /**
    * Everything that the site has is deleted, and another page saves something after that. Then this one makes a file in a
    * folder from before. Tells how that page started and ended, how the next one did, and what that one finds.

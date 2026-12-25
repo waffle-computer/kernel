@@ -120,6 +120,20 @@ test("a file that is gone after the handle has ended is not made again", async (
   expect(storage.files.size).toBe(0)
 })
 
+test("a clear is noticed when Firefox answers only after it, and says that the root is the same", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  const answers = Promise.withResolvers<void>()
+  storage.answersAfter = answers.promise
+  const answer = file.isCurrent()
+  storage.clearAsFirefox()
+  answers.resolve()
+  expect(await answer).toBe(false)
+  expect(file.isLost).toBe(true)
+  expect(await file.reopen()).toBe(false)
+  expect(storage.files.size).toBe(0)
+})
+
 test("one wrong comparison and lookups that fail for a while are no clear", async () => {
   const storage = new FakeStorage()
   const file = await open(storage)

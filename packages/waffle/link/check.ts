@@ -15,11 +15,9 @@ import {
 export interface LinkMemberSource {
   readonly id: string
   readonly source: Uint8Array
-  readonly cooperative: true
-  readonly checkpoint: { readonly module: string; readonly name: string }
-  /** Ordered memory and relocation stages, completed before the instance escapes. */
+  /** Its exports that fill its memory and put addresses there, in the order in which they are called. */
   readonly initializeMemory: readonly string[]
-  /** Ordered constructor and registration stages, run by initialize(). */
+  /** Its exports that are called after those: constructors, and whatever tells the core about a library. */
   readonly initialize: readonly string[]
 }
 export interface LinkPlanSource {
@@ -30,7 +28,7 @@ export interface LinkPlanSource {
 interface OwnedMember extends LinkMemberSource {
   readonly source: Uint8Array<ArrayBuffer>
 }
-export interface CheckedMember extends Omit<OwnedMember, "cooperative" | "checkpoint"> {
+export interface CheckedMember extends OwnedMember {
   readonly profile: ModuleProfile
   readonly declarations: readonly MemoryDeclaration[]
   /** The relocations are no declared stage, and come before those. */
@@ -148,17 +146,12 @@ function snapshotPlan(source: LinkPlanSource): {
 
 function snapshot(member: LinkMemberSource): OwnedMember {
   if (!(member.source instanceof Uint8Array)) invalid(member.id, "source must be exact bytes")
-  // Untyped runtime input: only the literal `true` grants cooperative trust.
-  const cooperative: unknown = member.cooperative
-  if (cooperative !== true) invalid(member.id, "explicit cooperative trust is required")
   return {
     id: member.id,
     source:
       member.source.buffer instanceof ArrayBuffer
         ? new Uint8Array(member.source.buffer, member.source.byteOffset, member.source.byteLength)
         : new Uint8Array(member.source),
-    cooperative: true,
-    checkpoint: { module: member.checkpoint.module, name: member.checkpoint.name },
     initializeMemory: copyStageNames(member, "initializeMemory"),
     initialize: copyStageNames(member, "initialize"),
   }
@@ -220,18 +213,10 @@ export function formatError(id: string, error: unknown): never {
   throw error
 }
 
-function requireCheckpoint({ id, checkpoint }: OwnedMember, profile: ModuleProfile): void {
-  const { module, name } = checkpoint
-  if (profile.functionImports.some((entry) => entry.module === module && entry.name === name))
-    return
-  invalid(id, `checkpoint import ${module}.${name} is absent`)
-}
-
 function validateMember(member: OwnedMember, side: boolean): CheckedMember {
   const profile = inspectProfile(member.source, member.id, side)
   const automaticRelocation = validateStages(member, profile, side)
   if (profile.functions.has(RELOCATION)) requireSignature(profile, member.id, RELOCATION, [], [])
-  requireCheckpoint(member, profile)
   const { id, source, initializeMemory, initialize } = member
   try {
     return {

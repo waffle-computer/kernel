@@ -166,7 +166,6 @@ const PLACES = [
   {
     name: "a page without cross-origin isolation is told so, and stays free",
     work: withoutIsolation,
-    known: "createRuntime() doesn't look, and only its calls fail later",
   },
 ]
 const namesInPage = (): ReturnType<KnownCases["names"]> =>
@@ -174,9 +173,15 @@ const namesInPage = (): ReturnType<KnownCases["names"]> =>
 const runInPage = (name: string): Promise<string | undefined> =>
   (globalThis as unknown as InPage).knownCases.run(name)
 
+interface PlaceCase {
+  readonly name: string
+  /** What is wrong in the kernel, if the case is known to fail. */
+  readonly known?: string | undefined
+  readonly work: () => Promise<string | undefined>
+}
 async function pagePlaces(run: TestRun): Promise<void> {
   const tab = await TestPage.open(run, Site.Calls, { ready: READY })
-  const inPage = (await tab.evaluate(namesInPage, undefined)).map(({ name, known }) => ({
+  const inPage = (await tab.evaluate(namesInPage, undefined)).map(({ name, known }): PlaceCase => ({
     name,
     known,
     work: () => tab.evaluate(runInPage, name),

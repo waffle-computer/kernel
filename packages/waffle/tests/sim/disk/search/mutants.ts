@@ -17,6 +17,9 @@ const LOOP = diskFile("disk-loop.ts")
 const SAVE_WHILE_BUSY = "    disk.save(true, true)\n"
 const TRUSTED_UNTIL = "    const trustedUntil = this.askedAt + ASK_EVERY_MS\n"
 
+/** From how many flushes on the newest record can be left as the only one, in the eyes of whoever has just opened the volume. */
+const IS_THERE = "    const isThere = isThereFrom(1)\n"
+
 /** Every page that is read loses its last word. */
 const LAST_WORD_LOST: SuiteMutant = {
   name: "last-word-of-a-page-is-lost",
@@ -401,10 +404,19 @@ export const fixedMutants: readonly FixedMutant[] = [
     // The first tab ended before its first flush, and the first flush of the next one can be the first that has the only record.
     name: "only-record-counts-as-old-one-flush-early",
     file: ROOT,
-    find: " ? isRecordThereFrom(1) : isThereFrom(1)\n",
-    replace: " ? isRecordThereFrom(1) : isRecordThereFrom(1)\n",
+    find: IS_THERE,
+    replace: "    const isThere = older ? isThereFrom(1) : isRecordThereFrom(1)\n",
     caughtBy: FixedCheck.SAVED,
     foundIn: FixedSearch.YOUNG_FIRST_RECORD,
+  },
+  {
+    // Under the newest one can be a record without its tree. Only the tab that wrote over it knew that, and it is gone.
+    name: "newest-record-is-trusted-to-lie-over-a-good-one",
+    file: ROOT,
+    find: IS_THERE,
+    replace: "    const isThere = older ? isRecordThereFrom(1) : isThereFrom(1)\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.TORN_MARK,
   },
   {
     // The checksum fits, because it is made of what is written.
