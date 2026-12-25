@@ -15,10 +15,17 @@ const ownersOf = (owner: object | null): readonly object[] =>
   !owner || SHARED.has(owner)
     ? []
     : [owner].concat(ownersOf(Object.getPrototypeOf(owner) as object | null))
+/** A number or a text that cannot be taken away can do no harm. So a browser that adds one still runs programs. */
+function isConstant(owner: object, name: string): boolean {
+  const { configurable, get, value } = Object.getOwnPropertyDescriptor(owner, name)!
+  return !configurable && !get && Object(value) !== value
+}
 /** What the browser has put here. An adapter comes later, and what it adds stays. */
 const closing = ownersOf(globalThis).map((owner) => ({
   owner,
-  names: Object.getOwnPropertyNames(owner).filter((name) => !MAY_STAY.has(name)),
+  names: Object.getOwnPropertyNames(owner).filter(
+    (name) => !MAY_STAY.has(name) && !isConstant(owner, name),
+  ),
 }))
 
 /**
