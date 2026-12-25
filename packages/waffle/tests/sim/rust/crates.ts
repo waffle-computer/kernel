@@ -9,6 +9,7 @@ export const Crate = {
   BURIAL: join(CRATES, "core/src/burial.rs"),
   CALLS: join(CRATES, "core/src/calls.rs"),
   ENDS: join(CRATES, "core/src/ends.rs"),
+  HELD: join(CRATES, "core/src/held.rs"),
   EPOLL: join(CRATES, "core/src/epoll.rs"),
   PIPES: join(CRATES, "core/src/pipes.rs"),
   READS: join(CRATES, "core/src/reads.rs"),

@@ -6,6 +6,7 @@ import { LockProperty } from "../lock/properties.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
 import { Crate } from "./crates.ts"
 import { epollFaults } from "./epoll-faults.ts"
+import { keptFileFaults } from "./kept-file-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
 
@@ -268,6 +269,7 @@ export const RustFaults = {
   TURNS: turns,
   PIPE: pipeFaults,
   EPOLL: epollFaults,
+  KEPT_FILES: keptFileFaults,
   FILE_LOCKS: fileLockFaults,
 } as const
 export const RUST_FAULTS: readonly SuiteMutant[] = Object.values(RustFaults).flat()

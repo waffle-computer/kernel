@@ -69,6 +69,8 @@ export class ProgramInRust {
   constructor(
     private readonly kernel: Kernel,
     private readonly slot: number,
+    /** Somebody has called the thread. It may be told to leave, and then this throws. */
+    private readonly woken: () => void = () => {},
   ) {
     this.core = kernel.core!
     this.calls = this.core.kernel as unknown as ProgramExports
@@ -90,6 +92,7 @@ export class ProgramInRust {
       if (answer !== Answer.NOT_YET) return answer
       this.kernel.parkedAt = valueOf(reply) | 0
       untilWoken(this.kernel, this.slot)
+      this.woken()
       this.isKept = true
       now |= Step.AGAIN
     }

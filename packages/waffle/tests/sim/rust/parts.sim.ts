@@ -1,10 +1,16 @@
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
-import { epollInRust, fileLocksInRust, partSearchesInRust, pipeInRust } from "./suites.ts"
+import {
+  epollInRust,
+  fileLocksInRust,
+  keptFilesInRust,
+  partSearchesInRust,
+  pipeInRust,
+} from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
-const suites = [pipeInRust, epollInRust, fileLocksInRust]
+const suites = [pipeInRust, epollInRust, fileLocksInRust, keptFilesInRust]
 /**
  * The first four need the same lists there. In TypeScript a seed finds a block without a note, and that takes several times as
  * long. The last three faults are only planted here.
