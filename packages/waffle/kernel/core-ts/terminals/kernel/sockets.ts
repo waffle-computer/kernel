@@ -250,7 +250,8 @@ export class Sockets implements FileType {
     }
     return NONE
   }
-  private atPort(port: number, type: SocketType): number {
+  /** The socket that has this port, or `NONE`. */
+  atPort(port: number, type: SocketType): number {
     this.to.port = port
     return this.find(this.to, type)
   }

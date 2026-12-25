@@ -35,7 +35,8 @@ import {
 } from "../core.ts"
 import { ECANCELED } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
-import { IpFamily } from "../../browser/net/net-constants.ts"
+import { IpFamily, IPV4_BYTES } from "../../browser/net/net-constants.ts"
+import { unmapped } from "../../browser/net/own-address.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
 import { letGo, MOST_STALL_MS, opened, PIECE, relay } from "./far-side.ts"
@@ -49,6 +50,8 @@ const FIRST_PAUSE_MS = 5
 const LAST_PAUSE_MS = 1_000
 /** So often somebody who waits for another computer looks whether the program is still there. */
 const LOOK_MS = 1_000
+/** The same for the sender of a message. Nothing else says that it is gone. */
+const LOOK_FOR_SENDER_MS = 250
 /** A table is full, until somebody closes something. */
 export const FULL: ReadonlySet<number> = new Set([
   Errno.MFILE,
@@ -191,8 +194,8 @@ export class Outside {
   private woken: (() => void)[] = []
   /** Who can reach other computers, by the numbers that programs have. */
   private readonly ways = new Map<number, Gateway>()
-  /** One for each connection to another computer, to end it. */
-  private readonly carried = new Set<AbortController>()
+  /** One for each thing that page code does for a program, to end it. */
+  private readonly underWay = new Set<AbortController>()
   private names: KnownNames | undefined
   /** After a failure the next gateway begins again. */
   private readonly startNames: () => Promise<KnownNames>
@@ -243,7 +246,7 @@ export class Outside {
   async stop(): Promise<void> {
     if (this.isStopped) return
     this.isStopped = true
-    for (const each of this.carried) each.abort()
+    for (const each of this.underWay) each.abort()
     this.lookout.stop()
     const all = Array.from(this.open.values())
     this.open.clear()
@@ -452,6 +455,14 @@ export class Outside {
       await socket.news()
     }
   }
+  /** Whether the socket that sent a message is still there when `work` is over. The answer comes sooner when it is closed. */
+  async outlasts({ port }: Sender, work: Promise<unknown>): Promise<boolean> {
+    while (!(await endsWithin(work, LOOK_FOR_SENDER_MS))) {
+      const isThere = await this.call(() => this.sockets.atPort(port, SocketType.DGRAM) !== NONE)
+      if (!isThere) return false
+    }
+    return true
+  }
   /** Nobody hears of it when the message is lost. */
   async send(socket: Connection, bytes: Uint8Array, { domain, port }: Sender): Promise<void> {
     const to = { ...newAddress(), domain, port }
@@ -503,9 +514,9 @@ export class Outside {
     const listener = await this.socket()
     const number = await this.on(listener, (file) => this.sockets.openGateway(file))
     this.ways.set(number, { way, listener })
-    void this.acceptAll(listener, (inner) => void this.carry(inner, way).catch(ignore)).catch(
-      ignore,
-    )
+    const take = (inner: Connection): void =>
+      void this.endable((abort) => this.carry(inner, way, abort)).catch(ignore)
+    void this.acceptAll(listener, take).catch(ignore)
     return number
   }
   /** Nobody makes new connections through it any more. Those that are there go on. */
@@ -536,10 +547,23 @@ export class Outside {
     const slot = this.kernel.find(pid)
     return slot === NONE ? undefined : this.ways.get(this.kernel.proc(slot, P.Gateway))?.way
   }
-  /** One connection to another computer, from the program's `connect` to its end. Whatever breaks it is a reset for both sides. */
-  private async carry(inner: Connection, way: NetworkEgress): Promise<void> {
+  /** Does something for a program, with a controller that ends it. `stop` uses that too. */
+  async endable<T>(work: (abort: AbortController) => Promise<T>): Promise<T> {
     const abort = new AbortController()
-    this.carried.add(abort)
+    if (this.isStopped) abort.abort()
+    this.underWay.add(abort)
+    try {
+      return await work(abort)
+    } finally {
+      this.underWay.delete(abort)
+    }
+  }
+  /** One connection to another computer, from the program's `connect` to its end. Whatever breaks it is a reset for both sides. */
+  private async carry(
+    inner: Connection,
+    way: NetworkEgress,
+    abort: AbortController,
+  ): Promise<void> {
     // Before it is connected the program can send nothing, so all there may be to read is that it has given up.
     const first = inner.read(PIECE)
     let isOpen = false
@@ -550,7 +574,6 @@ export class Outside {
       isOpen = true
       if (outer) await relay(inner, outer, first, abort, this.mostStall)
     } finally {
-      this.carried.delete(abort)
       await inner.close()
       abort.abort()
     }
@@ -585,6 +608,17 @@ export class Outside {
   }
 }
 
+/** Whether `work` is over after this time, in whichever way. The answer comes as soon as it is. */
+function endsWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  const timer = setTimeout(() => resolve(false), ms)
+  const over = (): void => {
+    clearTimeout(timer)
+    resolve(true)
+  }
+  work.then(over, over)
+  return promise
+}
 /** Makes one change of the tables as soon as nobody else has their lock. Nothing when that took too long. */
 function whenTaken<T>(
   kernel: Kernel,
@@ -605,12 +639,8 @@ function unlessFull(error: unknown): undefined {
 }
 /** An address in the way that people write it. One of the old kind stays one when a program wraps it into a new one. */
 export function hostText(host: Uint8Array): string {
-  const isMapped =
-    host.length === 16 &&
-    host.subarray(0, 10).every((byte) => byte === 0) &&
-    host[10] === 0xff &&
-    host[11] === 0xff
-  if (host.length === 4 || isMapped) return host.subarray(-4).join(".")
+  const plain = unmapped(host)
+  if (plain.length === IPV4_BYTES) return plain.join(".")
   const view = new DataView(host.buffer, host.byteOffset, host.byteLength)
   const groups = Array.from({ length: host.length / 2 }, (_, i) =>
     view.getUint16(i * 2).toString(16),
