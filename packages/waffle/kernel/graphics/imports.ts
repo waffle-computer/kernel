@@ -1,6 +1,12 @@
 /** `runtime_gpu`: see docs/host-abi.md. What the calls do is loaded when a program first makes one. */
 import { BLOCK } from "../abi/calls.ts"
-import { type BlockingImport, NO_DEADLINE, Restart, type Seat } from "../abi/placement.ts"
+import {
+  type BlockingImport,
+  NO_DEADLINE,
+  type Note,
+  Restart,
+  type Seat,
+} from "../abi/placement.ts"
 import { EBADF, EIO, ENODEV, type Guest } from "../abi/wire.ts"
 import type { AddedImport, CombinedCalls, Kernel, Task } from "../core.ts"
 import type * as Calls from "./calls.ts"
@@ -12,27 +18,49 @@ type Load = () => Promise<GpuCalls>
 let loader: Load | undefined
 export const loadGraphicsWith = (load: Load): void => void (loader = load)
 let loaded: GpuCalls | undefined
-/** Processes that wait for it, and why it could not be loaded for them. */
-const waiting = new Map<number, Kernel>()
-const failed = new Set<number>()
+/** Those that wait for it, and those for whom it could not be loaded. The next process may have the same row. */
+const waiting = new Map<Task, Kernel>()
+const failed = new WeakSet<Task>()
 
 async function load(from: Load): Promise<void> {
   try {
     loaded = await from()
   } catch {
-    for (const slot of waiting.keys()) failed.add(slot)
+    for (const task of waiting.keys()) failed.add(task)
   }
   const woken = Array.from(waiting)
   waiting.clear()
-  for (const [slot, kernel] of woken) kernel.wakeProcess(slot)
+  for (const [{ slot }, kernel] of woken) kernel.wakeProcess(slot)
 }
 /** That it waits, or why there is no hope. The next call tries again. */
-function awaited({ kernel }: CombinedCalls, { slot }: Task, from: Load): number {
-  if (failed.delete(slot)) return -EIO
-  const asleep = kernel.blockUntil(slot)
+function awaited({ kernel }: CombinedCalls, task: Task, from: Load): number {
+  if (failed.delete(task)) return -EIO
+  const asleep = kernel.blockUntil(task.slot)
   if (waiting.size === 0) void load(from)
-  waiting.set(slot, kernel)
+  waiting.set(task, kernel)
   return asleep
+}
+
+/**
+ * What a call has noted ends with that call. A handler may leave it for good, with `siglongjmp`, `exec` or `pthread_exit`, so a
+ * call that reads lets others read while handlers run.
+ */
+export function noteOf(seat: Calls.Caller["seat"], noted: Calls.AllNoted): Note {
+  const forget = (): void => {
+    noted.get(seat.proc)?.reading?.turn?.endRead()
+    noted.delete(seat.proc)
+  }
+  return {
+    putAside() {
+      const { proc } = seat
+      const isReading = noted.get(proc)?.reading !== undefined
+      forget()
+      return () => {
+        if (isReading) noted.set(proc, { reading: {} })
+      }
+    },
+    forget,
+  }
 }
 
 export function gpuImports(
@@ -40,7 +68,9 @@ export function gpuImports(
   guest: Guest,
   calls: CombinedCalls,
 ): Readonly<Record<string, AddedImport>> {
-  const caller: Calls.Caller = { seat, guest, calls, page, BLOCK, NO_DEADLINE }
+  const noted: Calls.AllNoted = new WeakMap()
+  seat.notes.push(noteOf(seat, noted))
+  const caller: Calls.Caller = { seat, guest, calls, page, noted, BLOCK, NO_DEADLINE }
   const made = (none: number, work: (gpu: GpuCalls) => number): number => {
     if (!loader) return none
     return loaded ? work(loaded) : awaited(calls, seat.proc, loader)
@@ -53,7 +83,7 @@ export function gpuImports(
     arity: signature.length,
     signature,
   })
-  /** The same, but no handler runs in the middle of it: that one could not write any commands. */
+  /** The same, but no handler runs in the middle of it. One that left the call with `siglongjmp` would leave half of its commands. */
   const whole = (signature: string, call: BlockingImport["call"]): BlockingImport => ({
     ...waits(signature, call),
     isQuiet: () => true,
@@ -70,12 +100,9 @@ export function gpuImports(
         gpu.completions(caller, id >>> 0, ptr >>> 0, length >>> 0, ns, out >>> 0),
       ),
     ),
-    "runtime_gpu.payload": {
-      seldom: (id: number, handle: number, ptr: number, length: number) =>
-        made(-EBADF, (gpu) => gpu.payload(caller, id >>> 0, handle >>> 0, ptr >>> 0, length >>> 0)),
-    },
-    "runtime_gpu.close": {
-      seldom: (id: number) => made(-EBADF, (gpu) => gpu.close(caller, id >>> 0)),
-    },
+    "runtime_gpu.payload": whole("iiii", (id, handle, ptr, length) =>
+      made(-EBADF, (gpu) => gpu.payload(caller, id >>> 0, handle >>> 0, ptr >>> 0, length >>> 0)),
+    ),
+    "runtime_gpu.close": whole("i", (id) => made(-EBADF, (gpu) => gpu.close(caller, id >>> 0))),
   }
 }

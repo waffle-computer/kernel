@@ -288,6 +288,7 @@ export function makeRuntime(
     watches: () => addedTo(kernel).watches,
     bring,
     serveGraphics: () => {},
+    dropGraphics: () => {},
     stop: () => {
       worker.stop()
       return Promise.resolve(true)

@@ -31,7 +31,7 @@ import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { ForkTool } from "./fork-tool.ts"
-import { type Desk, type GraphicsRequest, NO_DESK } from "../graphics/messages.ts"
+import { type Desk, type Gone, type GraphicsRequest, NO_DESK } from "../graphics/messages.ts"
 import { sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
@@ -480,6 +480,11 @@ export class System {
     if (this.stopped || this.remotes.get(remote.number) !== remote) return
     if (!("number" in request)) return this.desk.hear(request.graphics)
     this.send(remote, { graphics: this.desk.answer(request.graphics), number: request.number })
+  }
+  /** The Worker may have ended meanwhile, and its memory with it. */
+  dropGraphics(worker: number, graphics: Gone): void {
+    const remote = this.remotes.get(worker)
+    if (remote && !this.stopped) this.send(remote, { graphics })
   }
   /** It runs nothing and never will. */
   private drop(remote: Remote): void {

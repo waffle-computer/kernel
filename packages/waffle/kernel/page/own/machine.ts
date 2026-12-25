@@ -31,6 +31,7 @@ export async function startMachine(
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
     serveGraphics: (desk) => void (system.desk = desk),
+    dropGraphics: (worker, gone) => system.dropGraphics(worker, gone),
     // Whoever has lost the volume was told of it, and has nothing left to save.
     stop: async () => (await system.stop()) || system.loss !== undefined,
   }

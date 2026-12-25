@@ -28,6 +28,7 @@ const GUESTS = BROUGHT.concat(
     "streams/yes.c",
     "terminals/glass.c",
     "windows/card.c",
+    "windows/card-signals.c",
     "windows/card-threads.c",
   ].map((file) => guestOf(join(API, file))),
   guestOf(join(import.meta.dir, "../../fixtures/pid1-boot-guest.c")),

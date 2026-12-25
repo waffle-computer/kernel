@@ -30,15 +30,26 @@ export interface OpenQuestion {
   readonly pid: number
   readonly slot: number
   readonly app: number
+  /** The thread that asks: its row, its number in the process, and its Worker. */
+  readonly by: number
+  readonly thread: number
+  readonly worker: number
 }
 export interface FindQuestion {
   readonly kind: typeof Ask.Find
   readonly pid: number
   readonly id: number
+  readonly worker: number
 }
 export type Question = OpenQuestion | FindQuestion
+export interface CloseNews {
+  readonly kind: typeof Tell.Close
+  readonly pid: number
+  readonly id: number
+  readonly worker: number
+}
 export type News =
-  | { readonly kind: typeof Tell.Close; readonly pid: number; readonly id: number }
+  | CloseNews
   | { readonly kind: typeof Tell.Replaced | typeof Tell.Ended; readonly pid: number }
 /** Or why there is none, as a negative errno. */
 export type Answer = Link | number
@@ -48,9 +59,13 @@ export type GraphicsRequest =
   | { readonly graphics: Question; readonly number: number }
   | { readonly graphics: News }
 /** From the page. */
-export interface GraphicsReply {
-  readonly graphics: Answer
-  readonly number: number
+export type GraphicsReply =
+  | { readonly graphics: Answer; readonly number: number }
+  /** Nobody uses this connection any more, so a Worker that knows it drops its memory. */
+  | { readonly graphics: Gone }
+export interface Gone {
+  readonly pid: number
+  readonly id: number
 }
 
 /** The page's half. */

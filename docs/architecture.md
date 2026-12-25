@@ -99,7 +99,7 @@ identity immediately and retains any in-flight attachment until its returned nat
 cleaned up. Pending and visible entries share the existing bounded owner; no disposed-ID history
 or new shared allocation supplies authority. Cleanup failures retain their actual resources.
 
-The page allocates the shared buffers of each connection and counts them in its ledger. It lets go
-of them, and takes them off the ledger, when the service has retired the connection or its Worker has
-ended. A program that opens the card a hundred times holds the memory of one connection. No guest
-holds any of these buffers, the fence or the join proof.
+The page allocates the shared buffers of each connection and counts them in its ledger. They are
+freed, and leave the ledger, as soon as the connection has ended and neither the service nor the
+program uses it any more. A program that opens the card a hundred times holds the memory of one
+connection. No guest holds any of these buffers, the fence or the join proof.

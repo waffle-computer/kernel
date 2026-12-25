@@ -15,6 +15,9 @@ import { count, type Counting } from "../files/leftovers.ts"
 const CARD = "/usr/bin/card"
 /** The same with a second thread, see card-threads.c. */
 const THREADS = "/usr/bin/card-threads"
+/** What signal handlers do meanwhile, see card-signals.c. */
+const SIGNALS = "/usr/bin/card-signals"
+const ROUNDS = 40
 const SIDE = 4
 const REOPENS = 40
 const MET = "met"
@@ -85,6 +88,8 @@ interface Desk {
   start(...steps: readonly string[]): RunningCommand
   /** Both of a program with two threads. */
   readonly threads: Pick<Desk, "card" | "start">
+  /** And of one with signal handlers. */
+  readonly signals: Pick<Desk, "card" | "start">
 }
 const resultOf = ({ stdout, exit }: CommandResult) =>
   [textOf(stdout.bytes).trim().split("\n"), exit?.status] as const
@@ -114,8 +119,8 @@ async function withCard<T>({ runtime }: Place, work: (desk: Desk) => Promise<T>)
       const start = startOf(path)
       return { start, card: async (...steps) => resultOf(await start(...steps).result) }
     }
-    const threads = both(THREADS)
-    return await work({ place, display, session, clients, heralds, threads, ...both(CARD) })
+    const more = { threads: both(THREADS), signals: both(SIGNALS) }
+    return await work({ place, display, session, clients, heralds, ...more, ...both(CARD) })
   } finally {
     await place.runtime.dispose()
   }
@@ -322,6 +327,34 @@ export const windowsCases: readonly PageCase[] = [
         await until(() => ended.every(({ aborted }) => aborted))
         return [lines, status, ended.map(({ aborted }) => aborted), await freedTo(before)]
       }),
+  },
+  {
+    name: "each program after an exec finds the card free, while a thread of the last one opens it all the time",
+    right: [["rounds 0, open 0"], 0],
+    got: (place) => withCard(place, ({ threads }) => threads.card("rounds", String(ROUNDS))),
+  },
+  {
+    name: "a handler that runs exec in the middle of a wait leaves the next program a card of its own",
+    right: [["open 0", "open 0", "ask 0"], 0],
+    got: (place) => withCard(place, ({ signals }) => signals.card("exec")),
+  },
+  {
+    name: "a program that jumps out of a wait opens the card again",
+    right: [["open 0", "close 0", "open 0", "ask 0"], 0],
+    got: (place) => withCard(place, ({ signals }) => signals.card("jump")),
+  },
+  {
+    name: "a thread that ends in the middle of its wait lets the others read",
+    right: [["open 0", "busy -10", "leave 0", "ask 0", "close 0", "open 0", "ask 0"], 0],
+    got: (place) =>
+      withCard(place, ({ threads }) =>
+        threads.card("open", "&wait", "busy", "leave", "ask", "close", "open", "ask"),
+      ),
+  },
+  {
+    name: "no handler runs in the middle of a command that waits for room",
+    right: [["open 0", "append 0", "inside 0", "ask 0"], 0],
+    got: (place) => withCard(place, ({ signals }) => signals.card("append")),
   },
   {
     name: "a killed program leaves no connection and no memory, and its session goes on",

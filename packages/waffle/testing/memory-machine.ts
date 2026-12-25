@@ -109,6 +109,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
     serveGraphics: () => {},
+    dropGraphics: () => {},
     bring: () => Promise.resolve(-StoreErrno.IO),
     stop: () => {
       disk?.stop()

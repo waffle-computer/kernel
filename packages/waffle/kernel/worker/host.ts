@@ -46,7 +46,7 @@ import {
   Task,
   type ThreadEntry,
 } from "../core.ts"
-import { programEnded, programReplaced } from "../graphics/questions.ts"
+import { page } from "../graphics/questions.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
@@ -99,6 +99,9 @@ const TIME_UNITS = 100
 const MOST_OTHERS = 32
 type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
 const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
+/** The same for a process whose last program may have had the graphics card. */
+const HAD_CARD = 1
+const startAfter = (hadCard: boolean): JobKind => (hadCard ? { ...START, value: HAD_CARD } : START)
 
 const MANY_LOOKS = 100
 /** What another Worker must have to go on with a process of `program` that this one has captured. */
@@ -688,7 +691,7 @@ export abstract class Host implements Lifecycle {
     this.kernel.setLoad(this.tasks.size)
     if (p.taken !== 0) this.kernel.giveBack(p.slot, p.taken)
     this.kernel.end(p.slot, p.over!)
-    programEnded(p)
+    page.programEnded(p)
   }
   /**
    * The process left its instance. Tell the tables, and say which process gets the instance back.
@@ -1107,7 +1110,7 @@ export abstract class Host implements Lifecycle {
     this.counters.execs++
     p.argv = request.argv
     p.environ = request.environ
-    programReplaced(this.kernel, p)
+    const hadCard = page.losesConnection(this.kernel, p)
     this.kernel.prepareExec(p.slot)
     this.kernel.commands.runs(
       p.slot,
@@ -1120,7 +1123,9 @@ export abstract class Host implements Lifecycle {
     // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
     p.alarm = alarmOf(this.kernel, p.slot)
     if (p.image) this.returnMemory(p.image, p)
-    if (program.id === NONE || !this.goesAway(p) || !this.send(p, program)) p.next = program
+    if (program.id !== NONE && this.goesAway(p) && this.send(p, program, hadCard)) return GONE
+    if (hadCard) page.programReplaced(p)
+    p.next = program
     return GONE
   }
   /**
@@ -1167,7 +1172,8 @@ export abstract class Host implements Lifecycle {
     const errno = program.id === NONE ? calls.keepProgram(p.slot, file!.handle) : 0
     if (errno < 0) return errno
     // Until the process has the file and these, they belong to the thread that asks, and end with its Worker.
-    const job = this.request(p, p.slot, program, START, pack(argv, environ))
+    const kind = startAfter(page.losesConnection(kernel, p))
+    const job = this.request(p, p.slot, program, kind, pack(argv, environ))
     if (!job) {
       kernel.releaseFiles(p.slot)
       return -ENOMEM
@@ -1175,7 +1181,6 @@ export abstract class Host implements Lifecycle {
     this.counters.execs++
     const path = this.absolute(p, executable)
     const runs = (): void => kernel.commands.runs(p.home, path, argv.bytes, name)
-    programReplaced(kernel, p)
     if (kernel.hasThreads(p.slot)) {
       kernel.replace(p.slot, job, this.onlyIn(program), runs)
       return GONE
@@ -1257,14 +1262,14 @@ export abstract class Host implements Lifecycle {
     return kind === FileKind.PipeRead || kind === FileKind.PipeWrite
   }
   /** Let another Worker start the program of `p`. False when it stays here. */
-  private send(p: Task, program: Program): boolean {
+  private send(p: Task, program: Program, hadCard: boolean): boolean {
     // Afterwards its row may only be written where it is then.
     this.stopClock(p)
     p.moved = this.handOver(
       p,
       program,
       this.mayQueue(p, program, Job.Exec),
-      START,
+      startAfter(hadCard),
       pack(p.argv, p.environ),
     )
     if (p.moved) this.counters.sent++
@@ -1385,6 +1390,10 @@ export abstract class Host implements Lifecycle {
       return this.failed(task, error)
     }
   }
+  /** The first that a Worker does for a program that it takes from another one, once all threads of the last program have left. */
+  protected endLastProgram(p: Task, { value }: JobRequest): void {
+    if (value === HAD_CARD) page.programReplaced(p)
+  }
   /** Something went wrong before `p` ran here. */
   private failed(p: Task, error: unknown): undefined {
     p.next = undefined
@@ -1412,6 +1421,7 @@ export abstract class Host implements Lifecycle {
     if (job.kind === Job.Exec) {
       const [argv, environ] = unpack(data)
       kernel.finishJob(slot)
+      this.endLastProgram(task, job)
       task.argv = argv
       task.environ = environ
       task.next = program
@@ -1500,7 +1510,8 @@ export abstract class Host implements Lifecycle {
   /** Whether another Worker has taken `p`. While its program was compiled, others may have begun to compute here. */
   private leaves(p: Task, program: Program): boolean {
     if (!program.module || program.id === NONE || !this.goesAway(p)) return false
-    if (!this.send(p, program)) return false
+    // What the last program had of the card was given back before this one was compiled.
+    if (!this.send(p, program, false)) return false
     this.forgetTask(p)
     return true
   }

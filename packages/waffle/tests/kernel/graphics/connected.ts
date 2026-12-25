@@ -14,7 +14,7 @@ import { NO_DEADLINE } from "../../../kernel/abi/placement.ts"
 import type { Caller } from "../../../kernel/graphics/calls.ts"
 import { Connection } from "../../../kernel/graphics/connection.ts"
 import type { Link } from "../../../kernel/graphics/messages.ts"
-import { known, page } from "../../../kernel/graphics/questions.ts"
+import { Questions } from "../../../kernel/graphics/questions.ts"
 import { P, PROC_BASE } from "../core.ts"
 import { makeWorld, WORKER } from "../world.ts"
 
@@ -48,11 +48,12 @@ export function connect() {
   guest.bind(memory)
   const pid = ++pids
   const connection = new Connection(kernel, link)
-  known.set(pid, new Map([[ID, connection]]))
+  const page = new Questions(() => {})
+  page.connectionsOf(pid).set(ID, connection)
   /** The commands of a new connection of the same process, with the same number. */
   const reopen = (): RecordRing => {
     const next = openLink()
-    known.set(pid, new Map([[ID, new Connection(kernel, next)]]))
+    page.connectionsOf(pid).set(ID, new Connection(kernel, next))
     return commandsOf(next)
   }
   const callerOf = (deadline = NO_DEADLINE): Caller => ({
@@ -60,6 +61,7 @@ export function connect() {
     guest,
     calls: { kernel, tick: () => 0 },
     page,
+    noted: new WeakMap(),
     BLOCK,
     NO_DEADLINE,
   })

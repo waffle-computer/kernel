@@ -85,6 +85,7 @@ export async function fileRuntime({
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
     serveGraphics: () => {},
+    dropGraphics: () => {},
     stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
   })
   return {

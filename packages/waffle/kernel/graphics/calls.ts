@@ -3,7 +3,7 @@
  * make a bundle of one file wrap modules that every call uses. They write commands into a ring of their connection and read replies from another one,
  * and the display's Worker is at the other end. The page only hears of a connection when it begins and ends.
  */
-import { GPU_ERRNO, GPU_TERMINAL } from "../../browser/display/protocol.ts"
+import { GPU_ERRNO, GPU_TERMINAL, ReaderLock } from "../../browser/display/protocol.ts"
 import { GpuResourceError, type Handle } from "../../browser/gpu/protocol.ts"
 import { LogicalAppend } from "../../browser/gpu/transport.ts"
 import { EBUSY, EINVAL, EPIPE } from "../../core/control/errno.ts"
@@ -13,7 +13,7 @@ import type { Guest } from "../abi/wire.ts"
 import { rethrowStackExhaustion } from "../../proc/intrinsics/core.ts"
 import type { Kernel, Task } from "../core.ts"
 import { Connection } from "./connection.ts"
-import type { Asked, page } from "./questions.ts"
+import type { Asked, Questions } from "./questions.ts"
 
 const WORD_BYTES = 4
 const HANDLE_BYTES = 8
@@ -21,68 +21,69 @@ const NS_PER_MS = 1e6
 
 /** The thread that calls. */
 type Asker = Pick<Task, "slot" | "pid" | "deadline">
-/** An `open` that waits: first for the page, then for the display's Worker. */
-interface Opening {
-  readonly asked: Asked
-  connection?: Connection
+/** What a call that waits has done so far. */
+interface Noted {
+  /** What an `open` asks the page. After that it waits for the display's Worker. */
+  readonly opening?: Asked
+  /** What it has not written yet. */
+  readonly writing?: LogicalAppend
+  /**
+   * It waits for replies. Nobody else may read those of `turn` meanwhile. After a handler it has none until it can go on, and doesn't
+   * keep the connection either, because the handler may have closed that.
+   */
+  readonly reading?: { readonly turn?: Connection }
 }
-const openings = new WeakMap<Asker, Opening>()
-/** What a thread has not written yet. */
-const appends = new WeakMap<Asker, LogicalAppend>()
-/** Whose replies a thread is waiting for. */
-const reading = new WeakMap<Asker, Connection>()
-
-/** The connections of one process, by their numbers, and those that this Worker has asked about. */
-type Connections = Map<number, Connection | Asked>
-function connectionsOf({ page: { known } }: Caller, pid: number): Connections {
-  const all = known as Map<number, Connections>
-  const found = all.get(pid)
-  if (found) return found
-  const made: Connections = new Map()
-  all.set(pid, made)
-  return made
-}
+/** By the thread that calls. One that finds nothing here begins its call. Handlers only run in the middle of `completions`. */
+export type AllNoted = WeakMap<Asker, Noted>
 
 /** The import's memory, and who calls it. */
 export interface Caller {
   readonly seat: Pick<Seat<Asker>, "proc" | "deadline">
   readonly guest: Guest
   readonly calls: { readonly kernel: Kernel; tick(proc: Asker): number }
-  readonly page: typeof page
+  readonly page: Questions
+  readonly noted: AllNoted
   readonly BLOCK: typeof BLOCK
   readonly NO_DEADLINE: typeof NO_DEADLINE
 }
 
 export function open(caller: Caller, flags: number, out: number): number {
-  const { guest, page } = caller
+  const { guest, page, noted } = caller
   const { proc } = caller.seat
   const { kernel } = caller.calls
   // Before anything is looked at, so that no wake-up is missed.
   const asleep = kernel.blockUntil(proc.slot)
-  let opening = openings.get(proc)
+  let opening = noted.get(proc)?.opening
   if (!opening) {
     if (!guest.holds(out, WORD_BYTES) || flags !== 0) return -EINVAL
-    opening = { asked: page.open(kernel, proc) }
-    openings.set(proc, opening)
+    opening = page.open(kernel, proc)
+    noted.set(proc, { opening })
   }
-  const { answer, waiting } = opening.asked
+  const { answer, waiting } = opening
   if (answer === undefined) {
     waiting.add(proc.slot)
     return asleep
   }
   if (typeof answer === "number") {
-    openings.delete(proc)
+    noted.delete(proc)
     return answer
   }
-  const connection = (opening.connection ??= new Connection(kernel, answer))
+  const connection = find(caller, answer.id)
+  if (typeof connection === "number") {
+    // Another thread has guessed its number and closed it already.
+    if (connection !== caller.BLOCK) noted.delete(proc)
+    return connection
+  }
   const { status } = connection
   if (connection.isPending) {
     connection.opening.add(proc.slot, status)
     return asleep
   }
-  openings.delete(proc)
-  if (status < 0) return status
-  connectionsOf(caller, proc.pid).set(connection.id, connection)
+  noted.delete(proc)
+  if (status < 0) {
+    page.close(kernel, proc.pid, connection.id)
+    return status
+  }
   guest.view.setUint32(out, connection.id, true)
   return 0
 }
@@ -92,7 +93,7 @@ function find(caller: Caller, id: number): Connection | number {
   const { proc } = caller.seat
   const { kernel } = caller.calls
   const asleep = kernel.blockUntil(proc.slot)
-  const connections = connectionsOf(caller, proc.pid)
+  const connections = caller.page.connectionsOf(proc.pid)
   let found = connections.get(id)
   if (found instanceof Connection) return found
   if (!found) {
@@ -113,25 +114,25 @@ function find(caller: Caller, id: number): Connection | number {
 }
 
 export function append(caller: Caller, id: number, ptr: number, length: number): number {
-  const { seat, guest } = caller
+  const { seat, guest, noted } = caller
   const { proc } = seat
   if (!guest.holds(ptr, length)) return -EINVAL
   const connection = find(caller, id)
   if (typeof connection === "number") return connection
   const bytes = guest.bytes.subarray(ptr, ptr + length)
-  let writing = appends.get(proc)
+  let writing = noted.get(proc)?.writing
   try {
     if (writing) writing.goOnWith(bytes)
     else if (connection.failure !== 0) return connection.failure
     else writing = new LogicalAppend(connection.commands, bytes)
     const result = write(caller, connection, writing)
-    if (result === caller.BLOCK) appends.set(proc, writing)
-    else appends.delete(proc)
+    if (result === caller.BLOCK) noted.set(proc, { writing })
+    else noted.delete(proc)
     return result
   } catch (error) {
     rethrowStackExhaustion(error)
     // The connection has ended when the program has changed its commands while they were copied.
-    appends.delete(proc)
+    noted.delete(proc)
     return error instanceof GpuResourceError ? GPU_ERRNO.resource : -EINVAL
   }
 }
@@ -163,39 +164,36 @@ export function completions(
   ns: number,
   out: number,
 ): number {
-  const { seat, guest, BLOCK, NO_DEADLINE } = caller
+  const { seat, guest, calls, noted, BLOCK, NO_DEADLINE } = caller
   const { proc } = seat
   if (!guest.holds(ptr, length) || !guest.holds(out, WORD_BYTES)) return -EINVAL
-  const connection = reading.get(proc) ?? find(caller, id)
-  if (typeof connection === "number") return connection
-  if (!reading.has(proc) && !connection.tryRead()) return -EBUSY
+  const reading = noted.get(proc)?.reading
+  const connection = reading?.turn ?? find(caller, id)
+  if (connection === BLOCK) return BLOCK
+  if (typeof connection === "number") return readEnds(caller, connection)
   if (seat.deadline === NO_DEADLINE)
     seat.deadline = ns < 0 ? Infinity : performance.now() + ns / NS_PER_MS
-  const result = read(caller, connection, guest.bytes.subarray(ptr, ptr + length))
-  if (result === BLOCK) {
-    reading.set(proc, connection)
-    return BLOCK
-  }
-  reading.delete(proc)
-  connection.endRead()
-  seat.deadline = NO_DEADLINE
-  if (result < 0) return result
-  guest.view.setUint32(out, result, true)
-  return 0
-}
-function read(
-  { seat, calls: { kernel } }: Caller,
-  connection: Connection,
-  into: Uint8Array,
-): number {
-  const { proc, deadline } = seat
-  const asleep = kernel.blockUntil(proc.slot)
+  const asleep = calls.kernel.blockUntil(proc.slot)
   const seen = connection.replies.sequence()
-  const result = connection.drain(into)
-  if (result !== 0 || performance.now() >= deadline) return result
-  connection.readers.add(proc.slot, seen)
-  proc.deadline = deadline
-  return asleep
+  const isTurn = reading?.turn !== undefined || connection.tryRead()
+  if (!isTurn && !reading) return readEnds(caller, -EBUSY)
+  const result = isTurn ? connection.drain(guest.bytes.subarray(ptr, ptr + length)) : 0
+  if (result === 0 && performance.now() < seat.deadline) {
+    // While its handlers ran, another thread has begun to read. That one is first then.
+    if (isTurn) connection.readers.add(proc.slot, seen)
+    else connection.turns.add(proc.slot, ReaderLock.held)
+    noted.set(proc, { reading: isTurn ? { turn: connection } : {} })
+    proc.deadline = seat.deadline
+    return asleep
+  }
+  if (isTurn) connection.endRead()
+  if (result >= 0) guest.view.setUint32(out, result, true)
+  return readEnds(caller, Math.min(result, 0))
+}
+function readEnds({ seat, noted, NO_DEADLINE }: Caller, result: number): number {
+  noted.delete(seat.proc)
+  seat.deadline = NO_DEADLINE
+  return result
 }
 
 export function payload(
@@ -220,11 +218,11 @@ export function payload(
 
 export function close(caller: Caller, id: number): number {
   const { pid } = caller.seat.proc
+  const { kernel } = caller.calls
   const connection = find(caller, id)
   // One that was closed before is no error.
   if (typeof connection === "number") return connection === -EPIPE ? 0 : connection
   connection.end(GPU_TERMINAL.closed)
-  connectionsOf(caller, pid).delete(id)
-  caller.page.close(pid, id)
+  caller.page.close(kernel, pid, id)
   return 0
 }

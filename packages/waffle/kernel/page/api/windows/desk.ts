@@ -21,6 +21,7 @@ import { P, PROC_BASE, ProcState } from "../../../core.ts"
 import {
   type Answer,
   Ask,
+  type CloseNews,
   type Desk,
   type FindQuestion,
   type Link,
@@ -37,18 +38,26 @@ const COMMAND_RING_BYTES = 4 * 1024 * 1024 + RECORD_RING_HEADER_BYTES
 const REPLY_RING_BYTES = 256 * 1024 + RECORD_RING_HEADER_BYTES
 const NO_CONNECTION = 0
 
+/** The memory of a connection. It is freed when neither the display's Worker nor the program uses it any more. */
+interface Held {
+  readonly link: Link
+  /** Whose threads have used it. */
+  readonly workers: Set<number>
+  /** The display's Worker is through with it. The program may still read the last replies. */
+  isOver: boolean
+}
 /** A process that has opened a connection, until it ends or goes on with another program. */
 interface Image {
+  readonly pid: number
   readonly slot: number
   readonly generation: number
-  /** All that the display's Worker may still use. */
-  readonly links: Map<number, Link>
-  /** The number of the open one, or `NO_CONNECTION`. A process has one at a time. */
+  readonly links: Map<number, Held>
+  /** The number of the one that the program has, or `NO_CONNECTION`. It has one at a time. */
   current: number
   lastId: number
   grant: GraphicsGrant | undefined
   /** Ends the watch over its row. */
-  readonly leave: () => void
+  readonly unwatch: () => void
 }
 type DisplayOwner = ReturnType<typeof createDisplayOwner>
 
@@ -61,7 +70,7 @@ export class GraphicsDesk implements Desk {
   constructor(
     private readonly owner: DisplayOwner,
     private readonly ledger: RuntimeReservations,
-    private readonly machine: Pick<Started, "kernel" | "notices">,
+    private readonly machine: Pick<Started, "kernel" | "notices" | "dropGraphics">,
   ) {}
 
   /** `program` has just been started. The page hears nothing of it before this, because its messages come later. */
@@ -76,17 +85,20 @@ export class GraphicsDesk implements Desk {
   }
   hear(news: News): void {
     const { kind, pid } = news
-    if (kind === Tell.Close) return this.close(pid, news.id)
+    if (kind === Tell.Close) return this.close(news)
     if (kind === Tell.Replaced) return this.forget(pid)
     this.look(pid)
   }
 
-  private open({ pid, slot, app }: OpenQuestion): Answer {
+  private open(question: OpenQuestion): Answer {
+    const { pid, slot, app, worker } = question
+    if (!this.isThere(question)) return -EPIPE
     const session = this.sessions.get(app)
     if (!session) return -ENODEV
     if (isRevoked(session)) return -EPIPE
     const image = this.images.get(pid) ?? this.meet(pid, slot)
-    if (image.current !== NO_CONNECTION) return -EMFILE
+    if (image.links.get(image.current)?.isOver === false) return -EMFILE
+    this.leave(image)
     try {
       image.grant ??= this.grantFor(image, pid, session)
     } catch {
@@ -97,40 +109,71 @@ export class GraphicsDesk implements Desk {
     if (!link) return -ENOMEM
     image.lastId = link.id
     image.current = link.id
-    image.links.set(link.id, link)
+    image.links.set(link.id, { link, workers: new Set([worker]), isOver: false })
     image.grant.open(link)
     return link
   }
-  private find({ pid, id }: FindQuestion): Answer {
+  /**
+   * The browser doesn't promise the order in which messages of several Workers come. So the thread that asks may have left with its
+   * program, and nobody would ever close this connection.
+   */
+  private isThere({ slot, by, thread, worker }: OpenQuestion): boolean {
+    const { words } = this.machine.kernel
+    const row = rowOf(by)
+    const isIn = (field: P, wanted: number): boolean => Atomics.load(words, row + field) === wanted
+    return isIn(P.Home, slot) && isIn(P.Thread, thread) && isIn(P.Worker, worker)
+  }
+  private find({ pid, id, worker }: FindQuestion): Answer {
     const image = this.images.get(pid)
     if (!image || id === NO_CONNECTION || id > image.lastId) return -EBADF
-    const link = image.links.get(id)
-    return link && image.current === id ? link : -EPIPE
+    const held = image.links.get(id)
+    if (!held || image.current !== id) return -EPIPE
+    held.workers.add(worker)
+    return held.link
   }
-  private close(pid: number, id: number): void {
+  /** `worker` has dropped it already. */
+  private close({ pid, id, worker }: CloseNews): void {
     const image = this.images.get(pid)
     if (image?.current !== id) return
-    image.current = NO_CONNECTION
+    image.links.get(id)?.workers.delete(worker)
     image.grant?.close(id)
+    this.leave(image)
+  }
+  /** The program has its connection no more. */
+  private leave(image: Image): void {
+    const id = image.current
+    image.current = NO_CONNECTION
+    if (image.links.get(id)?.isOver) this.free(image, id)
+  }
+  /** Also in the Workers whose threads have used it. */
+  private free({ links, pid }: Image, id: number): void {
+    const held = links.get(id)
+    if (!held) return
+    links.delete(id)
+    const { control, commands, replies, arena, reader } = held.link
+    this.release([control, commands, replies, arena, reader])
+    for (const worker of held.workers) this.machine.dropGraphics(worker, { pid, id })
   }
   private forget(pid: number): void {
     const image = this.images.get(pid)
     if (!image) return
     this.images.delete(pid)
-    image.leave()
+    image.unwatch()
+    this.leave(image)
     image.grant?.dispose()
   }
 
   /** The tables are watched too: a Worker that has crashed doesn't tell of its programs. */
   private meet(pid: number, slot: number): Image {
     const image: Image = {
+      pid,
       slot,
       generation: ++this.generations,
       links: new Map(),
       current: NO_CONNECTION,
       lastId: NO_CONNECTION,
       grant: undefined,
-      leave: this.machine.notices.watch(rowOf(slot) + P.State, () => this.look(pid)),
+      unwatch: this.machine.notices.watch(rowOf(slot) + P.State, () => this.look(pid)),
     }
     this.images.set(pid, image)
     return image
@@ -148,11 +191,10 @@ export class GraphicsDesk implements Desk {
   private grantFor(image: Image, pid: number, session: GraphicsSession): GraphicsGrant {
     const { generation, links } = image
     const grant = this.owner.grantIn(session, { pid, generation }, ({ id }) => {
-      const link = links.get(id)
-      if (!link) return
-      links.delete(id)
-      if (image.current === id) image.current = NO_CONNECTION
-      this.release([link.control, link.commands, link.replies, link.arena, link.reader])
+      const held = links.get(id)
+      if (!held) return
+      held.isOver = true
+      if (image.current !== id) this.free(image, id)
     })
     // It ends by itself with the display's Worker. The next connection gets a new one then.
     void grant.retired().then(() => {

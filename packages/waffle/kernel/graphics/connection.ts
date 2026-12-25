@@ -27,6 +27,8 @@ export class Connection {
   readonly opening: Sleepers
   readonly writers: Sleepers
   readonly readers: Sleepers
+  /** Those that wait until another thread has read. */
+  readonly turns: Sleepers
   private readonly control: Int32Array
   private readonly reader: Int32Array
   private readonly payload: PayloadDirectory
@@ -45,6 +47,9 @@ export class Connection {
     )
     this.writers = new Sleepers(kernel, (seen) => this.commands.waitAsync(seen))
     this.readers = new Sleepers(kernel, (seen) => this.replies.waitAsync(seen))
+    this.turns = new Sleepers(kernel, (seen) =>
+      Atomics.waitAsync(this.reader, ReaderControl.lock, seen),
+    )
   }
 
   get id(): number {
@@ -76,6 +81,7 @@ export class Connection {
   }
   endRead(): void {
     Atomics.store(this.reader, ReaderControl.lock, ReaderLock.free)
+    Atomics.notify(this.reader, ReaderControl.lock)
   }
   /**
    * How many bytes of whole replies it has put into `into`, 0 when there are none yet, or a negative errno. The service ends the

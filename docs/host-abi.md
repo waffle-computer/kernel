@@ -117,9 +117,12 @@ Pass the result of `display.createGraphicsSession(onOpen)` as the `graphics` opt
 outlives the command. The program and everything it starts can then open the graphics card.
 `open(0, out)` writes a connection ID to guest memory. The first ID of a program is 1, and an ID is
 never used again. All threads of a process share its connection. A process has one open connection
-at a time: `open` returns `-EMFILE` until it is closed, and opens the next one after that. The page
-receives `onOpen({ pid, generation, signal, bind })` after admission. `signal` aborts when that
-connection ends: on guest close, exit or exec, on revocation and on display shutdown.
+at a time: `open` returns `-EMFILE` until that one has ended, and opens the next one after that. A
+connection ends when the program closes it, and also when the display ends it, for example after a
+command that makes no sense. The page receives `onOpen({ pid, generation, signal, bind })` after
+admission. `signal` aborts when that connection ends: on guest close, exit or exec, on a broken
+command, on revocation and on display shutdown. Once a program has closed a connection, the other
+calls return `-EPIPE` for it, also when it had replies that nobody has read.
 A forked child does not have its parent's connection and opens its own. Exec ends the old
 connection, and the new program gets a higher `generation` with its first `open`. Session
 revocation ends all of its programs' connections, including pending opens, and wakes a thread that
@@ -2281,7 +2284,8 @@ These imports do not deliver as they return:
   `wait_job` in every mode but `CLEANUP`.
 - The fork imports, `sleep_reserve` and `sleep_resume`, while the guest's stack is being copied or restored.
 - `runtime_gpu` except `completions`: a handler that jumped out of one of these could leave a drawing
-  sequence half done.
+  sequence half done. No handler runs while one of them waits either. A signal that ends the program
+  still does so at once.
 - `wasi.thread-spawn`, which libc calls while it holds a lock.
 - `runtime_fs.cwd_route`, which returns a constant and never enters the kernel.
 

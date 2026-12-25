@@ -8,7 +8,9 @@ import { RingResultKind } from "../../../browser/gpu/ring.ts"
 import { GpuConnection } from "../../../browser/gpu/scheduler.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { EBADF, EBUSY, EINVAL, ENOBUFS, ENOMEM, EPIPE } from "../../../kernel/abi/wire.ts"
+import { NO_DEADLINE } from "../../../kernel/abi/placement.ts"
 import { append, close, completions, payload } from "../../../kernel/graphics/calls.ts"
+import { noteOf } from "../../../kernel/graphics/imports.ts"
 import { command, handle } from "../../fixtures/gpu/core-fixture.ts"
 import { serviceAccess } from "../../fixtures/gpu/service-access.ts"
 import { CallEnd, inSmallSteps } from "../../fixtures/stack-depths.ts"
@@ -177,6 +179,38 @@ test("a thread that waits keeps others from reading until it has something", asy
   await woken(connected, before)
   expect(completions(caller, ID, AT, LENGTH, FOREVER, OUT)).toBe(0)
   expect(completions(thread(), ID, AT, LENGTH, NOW, OUT)).toBe(0)
+})
+
+test("while a handler runs another thread may read, and the wait goes on when that one is through", async () => {
+  const connected = connect()
+  const { caller, thread, replies, wakes, view } = connected
+  const other = thread()
+  mustWait(completions(caller, ID, AT, LENGTH, FOREVER, OUT))
+  const bringBack = noteOf(caller.seat, caller.noted).putAside()
+  mustWait(completions(other, ID, AT, LENGTH, FOREVER, OUT))
+  bringBack()
+  mustWait(completions(caller, ID, AT, LENGTH, FOREVER, OUT))
+  publish(replies, closedReply(GPU_TERMINAL.closed))
+  const before = wakes()
+  expect(completions(other, ID, AT, LENGTH, FOREVER, OUT)).toBe(0)
+  await woken(connected, before)
+  view.setUint32(OUT, 99, true)
+  mustWait(completions(caller, ID, AT, LENGTH, FOREVER, OUT))
+  publish(replies, closedReply(GPU_TERMINAL.closed))
+  expect(completions(caller, ID, AT, LENGTH, FOREVER, OUT)).toBe(0)
+  expect(view.getUint32(OUT, true)).toBe(CLOSED_BYTES)
+})
+
+test("a wait that a handler leaves for good lets others read, and the next one reads the connection of then", () => {
+  const { caller, thread, commands, replies, reopen } = connect()
+  mustWait(completions(caller, ID, AT, LENGTH, FOREVER, OUT))
+  noteOf(caller.seat, caller.noted).forget()
+  caller.seat.deadline = NO_DEADLINE
+  expect(completions(thread(), ID, AT, LENGTH, NOW, OUT)).toBe(0)
+  commands.terminate(GPU_TERMINAL.closed)
+  replies.terminate(GPU_TERMINAL.closed)
+  reopen()
+  expect(completions(caller, ID, AT, LENGTH, NOW, OUT)).toBe(0)
 })
 
 test("a reply that is larger than the place for it stays", () => {

@@ -1,7 +1,7 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
 import type { RuntimeOptions } from "../../../runtime.ts"
 import type { FileWatches, Kernel } from "../../core.ts"
-import type { Desk } from "../../graphics/messages.ts"
+import type { Desk, Gone } from "../../graphics/messages.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
 import type { Directories } from "../own/directories.ts"
@@ -28,6 +28,8 @@ export interface Machine {
   readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
   /** From then on `desk` answers what programs ask about the graphics card. */
   readonly serveGraphics: (desk: Desk) => void
+  /** Tells a Worker that nobody uses a connection any more. */
+  readonly dropGraphics: (worker: number, gone: Gone) => void
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }
