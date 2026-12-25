@@ -47,6 +47,7 @@ mod reads;
 mod rights;
 mod rooted;
 mod saves;
+mod shares;
 mod signals;
 mod spawns;
 mod stat;

@@ -329,6 +329,9 @@ row! {
         mounts: [Mount; store::MAX_VOLUMES as usize] = MOUNTS;
         next_file: Word<i32> = NEXT_FILE;
         next_memory_file: Word<u32> = NEXT_MEMORY_FILE;
+        /// How many rows all files in memory have together, of the table of inodes and of that of names.
+        memory_inodes: Word<i32> = MEMORY_INODES;
+        memory_entries: Word<i32> = MEMORY_SLOTS;
         /// What somebody wants to hear of, as bits of `layout::told`.
         watched: Word<i32> = WATCHED;
         /// The time of the last change. Each one is later than all before it.

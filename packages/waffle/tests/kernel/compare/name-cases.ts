@@ -49,6 +49,12 @@ function fileInMemory(p: Program): void {
   p.write(0, 3 * PAGE)
   close(p, 0)
 }
+/** Names, links and texts there take rows, and somebody counts these too. */
+function namesInMemory(p: Program): void {
+  fileInMemory(p)
+  link(p, `${MEMORY}/file`, `${MEMORY}/${LONG}`)
+  symlink(p, winding("/open/", "a"), `${MEMORY}/link`)
+}
 const watched = ({ world: { files } }: Program): void =>
   void (files.w[Head.WATCHED] = Change.DELETED)
 /** Whoever changes something says that then. */
@@ -87,6 +93,10 @@ export const NAME_CASES: Cases = {
   "make a directory in a removed one": {
     prepare: workInRemoved,
     call: (p) => mkdir(p, "more", 0o755, 0),
+  },
+  "make a directory with a long name in memory": {
+    prepare: mountMemory,
+    call: (p) => mkdir(p, `${MEMORY}/${LONG}`),
   },
   "make a directory in memory": { prepare: mountMemory, call: (p) => mkdir(p, `${MEMORY}/more`) },
   "make a directory outside of the memory": {
@@ -206,6 +216,27 @@ export const NAME_CASES: Cases = {
       close(p, 0)
     },
     call: (p) => rename(p, `${MEMORY}/other`, `${MEMORY}/file`),
+  },
+  "rename to a longer name in memory": {
+    prepare: namesInMemory,
+    call: (p) => rename(p, `${MEMORY}/file`, `${MEMORY}/${LONG}2`),
+  },
+  "rename onto a longer name in memory": {
+    prepare: (p) => {
+      namesInMemory(p)
+      unlink(p, `${MEMORY}/file`)
+    },
+    call: (p) => rename(p, `${MEMORY}/link`, `${MEMORY}/${LONG}`),
+  },
+  "link, link with a text and remove both in memory": {
+    prepare: namesInMemory,
+    call: (p) =>
+      [
+        link(p, `${MEMORY}/${LONG}`, `${MEMORY}/${LONG}2`),
+        symlink(p, winding("/open/", "b"), `${MEMORY}/${LONG}3`),
+        unlink(p, `${MEMORY}/${LONG}2`),
+        unlink(p, `${MEMORY}/link`),
+      ].join(),
   },
   "rename with long paths": {
     call: (p) => rename(p, winding("/open/", "a"), winding("/home/u/", "a")),
