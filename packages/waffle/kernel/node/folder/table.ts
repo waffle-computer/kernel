@@ -52,7 +52,7 @@ const ROW_MASK = (1 << ROW_BITS) - 1
 const NONE = -1
 const MOUNT = ROWS * Row.WORDS
 /** Behind that, the words of each thread's `Turn`. When the kernel has as many as it can, as many again can still be on their way out. */
-const TURNS = 2 * MAX_WORKERS
+export const TURNS = 2 * MAX_WORKERS
 const FIRST_TURN = MOUNT + Mount.WORDS
 export const TABLE_BYTES = (FIRST_TURN + TURNS * TURN_WORDS) * Int32Array.BYTES_PER_ELEMENT
 
@@ -182,12 +182,20 @@ export class Table {
     const rows = this.taken().filter((row) => this.users(row) === 0)
     return rows.map((row) => this.fileOf(row)).filter((file) => file !== NONE)
   }
+  /** Whether anything has a row beside the folder itself. */
+  get hasFiles(): boolean {
+    for (let row = TOP + 1; row < ROWS; row++) if (this.isTaken(row)) return true
+    return false
+  }
   private users(row: number): number {
     return Atomics.load(this.words, at(row, Row.STATE)) & State.USERS
   }
   private taken(): readonly number[] {
     const rows = Array.from({ length: ROWS }, (_, row) => row)
-    return rows.filter((row) => (Atomics.load(this.words, at(row, Row.STATE)) & State.TAKEN) !== 0)
+    return rows.filter((row) => this.isTaken(row))
+  }
+  private isTaken(row: number): boolean {
+    return (Atomics.load(this.words, at(row, Row.STATE)) & State.TAKEN) !== 0
   }
   turnAt(turn: number): Int32Array {
     const first = FIRST_TURN + turn * TURN_WORDS

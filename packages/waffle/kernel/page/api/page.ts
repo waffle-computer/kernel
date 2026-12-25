@@ -24,8 +24,8 @@ import type { Use } from "./use.ts"
 export interface HostFolders {
   /** Opens it, so that it can be mounted. Throws when it can't be. */
   open(order: FolderOrder): void
-  /** It is not mounted any more, or wasn't in the end. */
-  close(): void
+  /** It is not mounted any more, or wasn't in the end. Settled once nothing of it is open. */
+  close(): Promise<void>
 }
 /** A system with its Workers. A test may give one without any. */
 export interface Machine {

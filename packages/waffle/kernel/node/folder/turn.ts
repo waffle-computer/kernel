@@ -5,7 +5,7 @@
  */
 import { Condemned } from "../../core.ts"
 
-const Word = { IS_BUSY: 0, IS_ENDED: 1 } as const
+export const Word = { IS_BUSY: 0, IS_ENDED: 1 } as const
 export const TURN_WORDS = 2
 const LOOK_MS = 1
 
@@ -51,11 +51,13 @@ export const beginTurns = (words: Int32Array): void => void words.fill(0)
 /** Tells the thread to begin no other call. True when it is in none either. */
 export function tellToStop(words: Int32Array): boolean {
   Atomics.store(words, Word.IS_ENDED, 1)
-  return Atomics.load(words, Word.IS_BUSY) === 0
+  return isOut(words)
 }
-/** Settled once it is out, or when that takes too long: the computer may never answer. */
-export async function whenOut(words: Int32Array, limitMs: number): Promise<void> {
+/** Whether the thread is in no call of the computer now. */
+export const isOut = (words: Int32Array): boolean => Atomics.load(words, Word.IS_BUSY) === 0
+/** Settled once `isSo` answers true, or when that takes too long: the computer may never answer. */
+export async function whenSo(isSo: () => boolean, limitMs: number): Promise<void> {
   const until = performance.now() + limitMs
-  while (Atomics.load(words, Word.IS_BUSY) === 1 && performance.now() < until)
+  while (!isSo() && performance.now() < until)
     await new Promise((resolve) => setTimeout(resolve, LOOK_MS))
 }

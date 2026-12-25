@@ -18,7 +18,8 @@ const LINUX = "linux"
 const refused = (why: string): VfsErrnoError => new VfsErrnoError(Errno.ENOTSUP, why)
 
 export class Folders implements HostFolders {
-  private table: Table | undefined
+  /** There once a folder was mounted. */
+  private shared: ForThreads | undefined
   constructor(
     private readonly kernel: Kernel,
     private readonly memory: Pick<CountedMemory, "make">,
@@ -62,7 +63,7 @@ export class Folders implements HostFolders {
     return seen
   }
   private enter(top: number, mount: number, order: FolderOrder): void {
-    const table = (this.table ??= this.newTable())
+    const { table } = (this.shared ??= this.newTable())
     // Also when a program is still in a call with the last one.
     if (!table.takeRow(TOP))
       throw new VfsErrnoError(
@@ -74,20 +75,28 @@ export class Folders implements HostFolders {
     table.set(TOP, top, false)
     table.leave(TOP)
   }
-  private newTable(): Table {
+  private newTable(): ForThreads {
     const table = new Table(this.memory.make(TABLE_BYTES))
     // Nobody ends the page, so nobody else has to see its turn.
     const turn = new Turn(new Int32Array(TURN_WORDS))
     folderOf(this.kernel).share({ table, turn, thread: PAGE_TURN })
-    this.threads.share(new ForThreads(table, this.computer))
-    return table
+    const shared = new ForThreads(table, this.computer)
+    this.threads.share(shared)
+    return shared
   }
-  close(): void {
-    folderOf(this.kernel).close(this.table!.ticketOf(TOP))
+  async close(): Promise<void> {
+    const shared = this.shared!
+    const { table } = shared
+    // Nobody gets in from now on. But the page stays until all others are out, and closes itself what it has opened itself: when it
+    // is a Worker of Node, that closes at its end each descriptor that it has opened and not closed, by its number.
+    table.dropFor(table.ticketOf(TOP), PAGE_TURN)
+    await shared.whenClosed()
+    const top = table.leave(TOP)
+    if (top >= 0) this.computer.close(top)
   }
   /** All threads have ended, and nobody uses anything any more. */
   end(): void {
-    for (const file of this.table?.left() ?? []) this.computer.close(file)
-    this.table = undefined
+    for (const file of this.shared?.table.left() ?? []) this.computer.close(file)
+    this.shared = undefined
   }
 }

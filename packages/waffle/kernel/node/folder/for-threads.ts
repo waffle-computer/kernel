@@ -4,8 +4,8 @@ import { receiveMessageOnPort } from "node:worker_threads"
 import { sleep } from "../../core.ts"
 import type { Computer } from "./computer.ts"
 import type { Shared } from "./open-files.ts"
-import { Table } from "./table.ts"
-import { beginTurns, tellToStop, Turn, whenOut } from "./turn.ts"
+import { Table, TURNS } from "./table.ts"
+import { beginTurns, isOut, tellToStop, Turn, whenSo } from "./turn.ts"
 
 /** What a thread gets. */
 export interface TableMessage {
@@ -32,11 +32,25 @@ export class ForThreads {
   /** Before this thread is ended. Undefined when that can be done at once, and otherwise settled when it can. */
   stop(thread: number): Promise<void> | undefined {
     const words = this.table.turnAt(thread)
-    return tellToStop(words) ? undefined : whenOut(words, LIMIT_MS)
+    return tellToStop(words) ? undefined : whenSo(() => isOut(words), LIMIT_MS)
   }
   /** The thread is gone. */
   ended(thread: number): void {
     for (const file of this.table.leftBy(thread)) this.computer.close(file)
+    beginTurns(this.table.turnAt(thread))
+  }
+  /**
+   * After the folder is unmounted: settled once all threads have closed what programs had open in it. A thread does that a little later
+   * than the kernel tells that a program has ended.
+   */
+  whenClosed(): Promise<void> {
+    // In this order. A row is free before its descriptor is closed, and its thread is in a call until then.
+    return whenSo(() => !this.table.hasFiles && !this.isAnybodyIn(), LIMIT_MS)
+  }
+  private isAnybodyIn(): boolean {
+    for (let thread = PAGE_TURN + 1; thread < TURNS; thread++)
+      if (!isOut(this.table.turnAt(thread))) return true
+    return false
   }
 }
 

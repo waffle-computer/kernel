@@ -178,7 +178,7 @@ export class Mounts {
       const root = files.w[mountRow(volume) + MountField.ROOT]!
       return this.enter({ type: order.type, readOnly: order.readOnly, volume, root, place })
     } catch (error) {
-      folders.close()
+      await folders.close()
       throw error
     }
   }
@@ -239,7 +239,7 @@ export class Mounts {
       throw new NotBuiltYet("mounts.unmount with detach, of a mount in use,")
     if (isThere) must(errno, path)
     this.all.splice(this.all.indexOf(mounted), 1)
-    if (mounted.type === MountKind.Host) this.folders!.close()
+    if (mounted.type === MountKind.Host) await this.folders!.close()
     await this.freeEnded()
   }
   /**
