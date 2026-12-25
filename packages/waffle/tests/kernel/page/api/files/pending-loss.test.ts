@@ -2,8 +2,10 @@
 import { expect, onTestFinished, test } from "bun:test"
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { installImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
+import { PageStore } from "../../../../../kernel/page/own/store.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { Errno } from "../../../../../vfs/errno.ts"
 import { OwnerLossReason, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import {
   DISK_OWNER,
@@ -21,6 +23,9 @@ import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
 const SAVED: RuntimeOptions = { filesystem: { storage: "opfs", name: "project" } }
 const LOSS = { reason: OwnerLossReason.Superseded, message: "somebody took it" }
 const LOST = { code: VfsErrorCode.OwnerLost }
+/** More than any file here has. */
+const MOST = 1000
+const encoder = new TextEncoder()
 type Files = Runtime["filesystem"]
 /** Also after a failure, so that the next test can have the page. */
 const endAfterwards = (runtime: Runtime): void =>
@@ -80,9 +85,22 @@ test("calls that wait behind another one when the workspace is lost say so", asy
     filesystem.readFile("/work/long"),
     // Neither of these has begun by then.
     filesystem.readText("/work/old"),
-    filesystem.remove("/work/old", { ifContent: new TextEncoder().encode("old") }),
+    filesystem.remove("/work/old", { ifContent: encoder.encode("old") }),
   ]
   for (const error of await Promise.all(waiting.map(errnoOf))) expect(error).toMatchObject(LOST)
+})
+test("a call after the loss changes nothing for the programs that go on", async () => {
+  const { runtime, filesystem, files, life } = await fileRuntime({
+    disk: Disk.CALM,
+    options: SAVED,
+  })
+  endAfterwards(runtime)
+  await filesystem.writeFile("/work/old", "old")
+  loseDisk(files.w, files.at, DISK_OWNER + 1)
+  life!.ownership.lose(LOSS)
+  expect(await errnoOf(filesystem.remove("/work/old"))).toMatchObject(LOST)
+  const { contents } = new PageStore(files)
+  expect(await contents.readAnyway("/work/old", MOST)).toEqual(encoder.encode("old"))
 })
 test("a start that has lost its workspace never says that it is ready", async () => {
   const at = kernelLayout({ pages: 1024, processes: 32 })
@@ -127,4 +145,25 @@ test("a name is still found after a loss, because a lookup is no file call", asy
   life!.ownership.lose(LOSS)
   expect(await network.lookup("box")).toEqual([{ address: "10.1.2.3", family: 4 }])
   expect(await errnoOf(filesystem.readText("/etc/hosts"))).toMatchObject(LOST)
+})
+test("the end waits for the file that a lookup reads, and later ones read none", async () => {
+  const { runtime, filesystem, files } = await fileRuntime()
+  endAfterwards(runtime)
+  await filesystem.writeFile("/etc/hosts", "10.1.2.3 box\n")
+  const store = new PageStore(files)
+  const goOn = Promise.withResolvers<void>()
+  const patient = files.patient.bind(files)
+  files.patient = async (work) => {
+    await goOn.promise
+    return patient(work)
+  }
+  const reading = store.contents.readAnyway("/etc/hosts", MOST)
+  let isOver = false
+  const end = store.end().then(() => void (isOver = true))
+  await Bun.sleep(0)
+  expect(isOver).toBe(false)
+  goOn.resolve()
+  expect(await reading).toEqual(encoder.encode("10.1.2.3 box\n"))
+  await end
+  expect(await errnoOf(store.contents.readAnyway("/etc/hosts", MOST))).toBe(Errno.ECANCELED)
 })
