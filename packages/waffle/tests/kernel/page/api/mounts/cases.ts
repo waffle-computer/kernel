@@ -8,7 +8,7 @@ import { until, withRuntime } from "../life/tools.ts"
 
 const MIB = 1024 * 1024
 const decoder = new TextDecoder()
-/** What `many` says, and then what a saved file has. */
+/** What `fills-mount` says, and then what a saved file has. */
 const FULL = [
   "2048 files at the most: No space left on device\nas many as were free, then 0\n",
   "saved\n",
@@ -134,7 +134,7 @@ export const mountCases: readonly PageCase[] = [
       await runtime.dispose()
       const fill = (dir: string, options: RuntimeOptions): Promise<string[]> =>
         inOwn(options, async ({ runtime: own }) => {
-          const said = await sh(own, `many ${dir}`)
+          const said = await sh(own, `fills-mount ${dir}`)
           return [
             said,
             await sh(own, "mkdir /work/new; echo saved > /work/new/file; cat /work/new/file"),
