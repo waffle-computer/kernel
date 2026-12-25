@@ -201,7 +201,7 @@ type OpenVolume<File> = (
   lock?: VolumeLock,
   site?: SiteStorage,
 ) => Promise<OwnVolume<File>>
-/** The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way. */
+/** The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way, or with `SiteCleared`. */
 export const openOwn: OpenVolume<VolumeFile> = (...given) => openWith(VolumeFile.open, ...given)
 /** The same, but it never makes a file. */
 export const openThere: OpenVolume<VolumeFile | undefined> = (...given) =>

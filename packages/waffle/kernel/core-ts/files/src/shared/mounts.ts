@@ -1,9 +1,15 @@
 /** Which volume an inode is in, and what a mounted one hides. */
-import { FIRST_VOLUME, Head, InodeField as I, type Layout, MAX_VOLUMES, MountField, MountState } from "./layout.ts"
+import { FIRST_VOLUME, Head, InodeField as I, type Layout, MAX_VOLUMES, MEMORY_SHARE, MountField, MountState } from "./layout.ts"
 
 /** The first word of a volume's row. */
 export const mountRow = (volume: number): number => Head.MOUNTS + volume * MountField.WORDS
 export const volumeIn = (w: Int32Array, at: Layout, ino: number): number => w[at.inode + ino * I.WORDS + I.VOLUME]!
+
+/** What all volumes in memory together count of a table whose rows nobody can take from them. */
+export type MemoryCount = Head.MEMORY_INODES | Head.MEMORY_SLOTS
+/** How many of them there may be beside a saved volume, which keeps the rest for itself. */
+export const mostInMemory = (at: Layout, count: MemoryCount): number =>
+  Math.floor((count === Head.MEMORY_INODES ? at.inodes : at.dentries) * MEMORY_SHARE)
 
 /** The volumes that somebody uses, beside the first. */
 export function volumesOf(w: Int32Array): number[] {

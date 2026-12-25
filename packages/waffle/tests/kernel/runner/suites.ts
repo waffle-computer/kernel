@@ -4,6 +4,7 @@ import cPrograms from "../suites/c-programs.ts"
 import clocks from "../suites/clocks.ts"
 import compare from "../suites/compare.ts"
 import contract from "../suites/contract.ts"
+import coreScripts from "../suites/core-scripts.ts"
 import costs from "../suites/costs.ts"
 import crash from "../suites/crash.ts"
 import faults from "../suites/faults.ts"
@@ -18,6 +19,7 @@ import pageCalls from "../suites/page-calls.ts"
 import pageLife from "../suites/page-life.ts"
 import packaged from "../suites/package.ts"
 import pageStore from "../../page/store/suite.ts"
+import pageTabs from "../suites/page-tabs.ts"
 import preview from "../suites/preview.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
@@ -52,11 +54,13 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   "fork-tool": forkTool,
   clocks,
   contract,
+  "core-scripts": coreScripts,
   sleepers,
   compare,
   "page-calls": pageCalls,
   costs,
   "page-life": pageLife,
+  "page-tabs": pageTabs,
   preview,
   speed,
   "runner-check": runnerCheck,
