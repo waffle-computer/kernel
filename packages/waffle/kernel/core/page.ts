@@ -70,6 +70,8 @@ export interface PageCalls {
   }
   readonly wasi_snapshot_preview1: {
     fd_close(fd: number): number
+    fd_read(fd: number, pieces: number, count: number, out: number): number
+    fd_write(fd: number, pieces: number, count: number, out: number): number
     fd_pwrite(fd: number, pieces: number, count: number, place: bigint, out: number): number
     fd_filestat_set_size(fd: number, bytes: bigint): number
     fd_readdir(fd: number, to: number, room: number, cookie: bigint, out: number): number
@@ -107,10 +109,6 @@ export interface PageCalls {
       otherPath: number,
       otherBytes: number,
     ): number
-  }
-  readonly wasi_snapshot_preview1: {
-    fd_read(fd: number, pieces: number, count: number, out: number): number
-    fd_write(fd: number, pieces: number, count: number, out: number): number
   }
 }
 /**
@@ -304,11 +302,11 @@ export class PageCore {
     call: (calls: PageCalls) => number,
     beside: Beside = AS_ITSELF,
   ): number | undefined {
-    const process = this.ready(slot, beside)
+    const process = this.prepared(slot, beside)
     return process === undefined ? undefined : this.run(this.instance!, process, call)
   }
   /** The process that calls, once the instance is there and knows what the page says beside the call. */
-  private ready(slot: number, beside: Beside): number | undefined {
+  private prepared(slot: number, beside: Beside): number | undefined {
     if (!this.current()) return undefined
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
     if (process !== undefined) this.say(beside)
@@ -429,7 +427,7 @@ export class PageCore {
     beside: Beside,
     call: (calls: ByteCalls, caller: number) => bigint,
   ): number | undefined {
-    const process = this.ready(slot, beside)
+    const process = this.prepared(slot, beside)
     if (process === undefined) return undefined
     const { core } = this.instance!
     const caller = core.caller(process)

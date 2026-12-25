@@ -7,7 +7,18 @@ import { AREA } from "../../../kernel/core/area.ts"
 import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Change, Errno, F, FOLLOW, HandleField, Head, P, PROC_BASE, ROOT_INO } from "../core.ts"
+import {
+  Change,
+  Errno,
+  F,
+  FOLLOW,
+  HandleField,
+  Head,
+  P,
+  PROC_BASE,
+  ROOT_INO,
+  StoreErrno,
+} from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -398,7 +409,7 @@ const cases: Cases = {
   },
   "of several things that are wrong, rename tells what Linux tells"(f) {
     const h = new Hand(false)
-    const { ACCES, INVAL, ISDIR, NAMETOOLONG, NOENT, NOTDIR, NOTEMPTY, BUSY } = Errno
+    const { ACCES, INVAL, ISDIR, NAMETOOLONG, NOENT, NOTDIR, NOTEMPTY, BUSY } = StoreErrno
     const LONG = "n".repeat(256)
     h.chmod("/open/d", 0o755)
     for (const path of [

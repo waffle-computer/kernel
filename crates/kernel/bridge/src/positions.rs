@@ -5,7 +5,7 @@ use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, once_free, once_free_long, registers, with_path};
 use abi::MORE;
 use abi::layout::kernel::NONE;
-use abi::layout::{Whence, access, step};
+use abi::layout::{Whence, access, open_how, step};
 
 mod kernel {
     use abi::{LongAnswer, Reply};

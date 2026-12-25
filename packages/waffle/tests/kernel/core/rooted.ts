@@ -29,6 +29,7 @@ import {
   OpenFlag,
   PAGE_OWNER,
   ROOT_INO,
+  StoreErrno,
   type StoreStat,
   USER,
   Volumes,
@@ -93,7 +94,7 @@ class Both extends OwnPage {
   /** What the walk has found. */
   seen(user: number): string {
     // The page says that of a name which cannot be taken away. For Rust it is only somewhere else.
-    if (user === -Errno.BUSY) return errno(Errno.XDEV)
+    if (user === -Errno.BUSY) return errno(StoreErrno.XDEV)
     if (user < 0) return errno(-user)
     const { directory, isThere } = this.walk
     return place(user, directory, isThere)
@@ -408,7 +409,7 @@ const cases: Cases = {
         .join(", ")}`,
     )
     const often = ["root, a file", "root, nothing", "the user, a file", "the user, nothing"]
-    for (const number of [Errno.NOENT, Errno.LOOP, Errno.ACCES, Errno.XDEV, Errno.NOTDIR])
+    for (const number of [Errno.NOENT, Errno.LOOP, Errno.ACCES, StoreErrno.XDEV, Errno.NOTDIR])
       often.push(errno(number))
     for (const what of often) f.isTrue(`hardly ever: ${what}`, (said.get(what) ?? 0) > 50)
   },
