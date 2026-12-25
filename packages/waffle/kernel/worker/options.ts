@@ -1,7 +1,7 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
 import type { Around, CoreModules, Question, RustCore } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
-import type { Admit } from "./admission.ts"
+import type { Admit } from "./admission/admitted.ts"
 import type { MemoryLimits } from "./memory-budget.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotLimits } from "./slots.ts"

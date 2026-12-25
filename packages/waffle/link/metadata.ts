@@ -442,7 +442,8 @@ export function requireSignature(
   results: readonly number[],
 ): void {
   const signature = profile.functions.get(name)
-  if (!signature || !sameSignature(signature, { params, results }))
+  if (!signature) invalid(member, `exports no function ${name}`)
+  if (!sameSignature(signature, { params, results }))
     invalid(member, `export ${name} has an unsupported Wasm signature`)
 }
 

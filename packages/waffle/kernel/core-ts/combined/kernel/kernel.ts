@@ -644,12 +644,12 @@ export class Kernel {
     this.wakeEveryone()
   }
 
-  /** The number of a process of `worker` that was told to end and is still there, or `NONE`. Only a hint. */
+  /** The number of a process of `worker` that has to end and is still there, or `NONE`. A stopped one only ends once it goes on. Only a hint. */
   dyingIn(worker: number): number {
     const { words } = this
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = rowOf(slot)
-      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && words[row + P.Kill] !== 0) return words[row + P.Pid]!
+      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && this.isEnding(slot)) return words[row + P.Pid]!
     }
     return NONE
   }

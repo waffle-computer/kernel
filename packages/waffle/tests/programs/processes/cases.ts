@@ -24,6 +24,8 @@ const FIRST_LINES = [
   { about: "with nothing but blanks behind it", line: `#!${SHOW} \t \n`, optional: [] },
   { about: "with blanks before it", line: `#! \t${SHOW} \t one\n`, optional: ["one"] },
   { about: "without an end of the line", line: `#!${SHOW} one`, optional: ["one"] },
+  // As in files from Windows. Only the newline ends the line.
+  { about: "with a carriage return at its end", line: `#!${SHOW} one\r\n`, optional: ["one\r"] },
 ] as const
 const firstLines = FIRST_LINES.map(({ about, line, optional }): Case => ({
   name: `a script names its interpreter ${about}`,
@@ -68,7 +70,6 @@ const scripts: readonly Case[] = firstLines.concat([
     },
     script: "try ./open; try ./longer",
     out: lines(...refused("ENOEXEC"), ...refused("ENOEXEC")),
-    fails: { new: "it takes what it has read for the whole path" },
   },
   {
     name: "an argument that is too long for the first 256 bytes is cut",
@@ -77,14 +78,41 @@ const scripts: readonly Case[] = firstLines.concat([
     out: lines(
       ...twice(shown(SHOW, longArgument.slice(`#!${SHOW} `.length, HEAD - 1), "./script")),
     ),
-    fails: { new: "it keeps one byte more" },
   },
   {
     name: "a zero byte ends the path of an interpreter",
     files: { script: `#!${SHOW}\0more\n` },
     script: "try ./script a",
     out: lines(...twice(shown(SHOW, "./script", "a"))),
-    fails: { new: "it looks for a path with everything up to the end of the line" },
+  },
+  {
+    name: "a zero byte ends the argument of an interpreter too",
+    files: { script: `#!${SHOW} one\0two\n`, empty: `#!${SHOW} \0two\n`, open: `#!${SHOW} ` },
+    script: "try ./script; try ./empty; try ./open",
+    out: lines(
+      ...twice(shown(SHOW, "one", "./script")),
+      ...twice(shown(SHOW, "", "./empty")),
+      // Behind the end of the file Linux finds zero bytes.
+      ...twice(shown(SHOW, "", "./open")),
+    ),
+  },
+  {
+    name: "a carriage return behind the path of an interpreter belongs to the path",
+    files: { script: `#!${SHOW}\r\n` },
+    script: "try ./script",
+    out: lines(...refused("ENOENT")),
+  },
+  {
+    name: "a script with carriage returns starts env, which finds no such shell",
+    files: { script: "#!/usr/bin/env dash\r\necho ran\n" },
+    script: "nodes mode 755 script; ./script 2>/dev/null; echo $?",
+    out: lines("127"),
+  },
+  {
+    name: "a first line without a path names the current folder, which can't run",
+    files: { zero: `#!\0${SHOW}\n`, over: "#! " },
+    script: "try ./zero; try ./over",
+    out: lines(...refused("EACCES"), ...refused("EACCES")),
   },
   {
     name: "a file without a format that the kernel knows is refused",
@@ -217,32 +245,26 @@ const BROKEN = {
   import: {
     about: "imports what nobody has",
     text: "AGFzbQEAAAABBAFgAAACEwEHbm93aGVyZQdub3RoaW5nAAADAgEABQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKBAECAAs=",
-    isStarted: true,
   },
   signature: {
     about: "imports `proc_exit` with an i64",
     text: "AGFzbQEAAAABCAJgAX4AYAAAAiQBFndhc2lfc25hcHNob3RfcHJldmlldzEJcHJvY19leGl0AAADAgEBBQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKBAECAAs=",
-    isStarted: false,
   },
   begin: {
     about: "has no `_start`",
     text: "AGFzbQEAAAABBAFgAAADAgEABQMBAAEHEgIGbWVtb3J5AgAFYmVnaW4AAAoEAQIACw==",
-    isStarted: true,
   },
   argument: {
     about: "wants an argument for `_start`",
     text: "AGFzbQEAAAABBQFgAX8AAwIBAAUDAQABBxMCBm1lbW9yeQIABl9zdGFydAAACgQBAgAL",
-    isStarted: true,
   },
   legacy: {
     about: "uses the old encoding of exceptions",
     text: "AGFzbQEAAAABBAFgAAADAgEABQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAAKCQEHAAZAARkLCw==",
-    isStarted: false,
   },
   memory: {
     about: "has no memory",
     text: "AGFzbQEAAAABBAFgAAADAgEABwoBBl9zdGFydAAACgQBAgAL",
-    isStarted: false,
   },
 } as const
 /** Catches everything around `proc_exit(7)`, and then would exit with 99. */
@@ -260,12 +282,11 @@ const NO_EXCEPTIONS = "it has none, and the jump of the program is undefined the
 const UNREACHABLE = "grep -ci unreachable"
 
 const failures: readonly Case[] = [
-  ...Object.entries(BROKEN).map(([name, { about, text, isStarted }]): Case => ({
+  ...Object.entries(BROKEN).map(([name, { about, text }]): Case => ({
     // Nothing is on stderr either: only who starts it hears of it.
     name: `a program that ${about} can't start, and only its parent hears of it`,
     script: `(nodes program ${name} ${text}; try ./${name}) 2>&1`,
     out: lines(...refused("ENOEXEC")),
-    ...(isStarted && { fails: { new: "it starts, and ends when it comes to that" } }),
   })),
   {
     name: "a program that isn't whole can't start",
