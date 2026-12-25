@@ -167,8 +167,8 @@ const lives = [
             let life = ground::Cut::at(lives, Owner::from(worker).word() as u32);
             life.without_lock().store(life.get() | abi::layout::store::IS_RETIRED);
         }
-        let (me, mut outside) = begin(caller);
-        lock::wake_everybody(&mut outside, me.worker);
+        let (crate::calls::Caller { worker, .. }, mut outside) = begin(caller);
+        lock::wake_everybody(&mut outside, worker);
         Answer::DONE
     }`,
   ),
