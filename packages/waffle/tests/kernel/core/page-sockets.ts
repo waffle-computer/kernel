@@ -328,11 +328,12 @@ export const PAGE_SOCKET_CASES: Cases = {
         f.equal("the one after that", program.connect(own, FAR), NetErrno.ISCONN)
       }
       f.equal("the gateway's close", kernel.close(slot, fd), 0)
-      // These get the row that the gateway's end had.
-      const [one, other] = program.pair()
+      // This one gets the row that the gateway's end had, and the first one has nothing to do with that any more.
+      const next = program.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+      f.equal("another connect", program.connect(next, FAR), NetErrno.INPROGRESS)
       meeting.closes(own)
-      meeting.sends(one, pattern(1))
-      f.equal("what comes to the other", meeting.takes(other, 1).length, 1)
+      f.equal("the page's word for it", page.settle(here(page.accept(gateway)), 0), 0)
+      f.equal("what the program hears of it", program.option(next, SocketOption.ERROR), 0)
       f.isWhole(h)
     }
   },

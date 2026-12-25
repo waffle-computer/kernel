@@ -344,6 +344,7 @@ test("whoever found no room asks again when it came before the wait began", asyn
   const program = dial()
   const connection = await outside.accept(listener)
   await connection.write(new Uint8Array(CHUNK))
+  const looked = Promise.withResolvers<void>()
   // Rust makes the call in one of these, and TypeScript in the other.
   const looks = (["whenFree", "whenTaken"] as const).map((name) => {
     const plain = page[name].bind(page)
@@ -352,10 +353,17 @@ test("whoever found no room asks again when it came before the wait began", asyn
       expect(read(program)).toBe(CHUNK)
       // Whoever is told that the process was woken has heard of it by then.
       await Bun.sleep(10)
+      looked.resolve()
       return answer
     })
   })
-  await connection.write(byte)
+  let isWritten = false
+  const writing = connection.write(byte).then(() => (isWritten = true))
+  await looked.promise
+  // The next look at the tables comes with a timer, and none runs out in here.
+  for (let turn = 0; turn < MOST_TURNS; turn++) await Promise.resolve()
+  expect(isWritten).toBe(true)
+  await writing
   for (const look of looks) look.mockRestore()
   expect(read(program)).toBe(1)
   await outside.stop()
