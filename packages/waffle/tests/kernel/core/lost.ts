@@ -11,6 +11,7 @@ class Stopped extends Error {}
 
 export class Doomed {
   private left = Infinity
+  private taken = 0
   private relic: Tables | undefined
   /** `make` makes the Worker, which says each of its steps to `step`. */
   constructor(
@@ -22,6 +23,7 @@ export class Doomed {
     this.relic = undefined
     const world = this.make(this.step)
     this.left = stop
+    this.taken = 0
     try {
       const errno = change(world)
       if (errno !== 0) throw new Error(`the change fails with ${errno}`)
@@ -35,7 +37,13 @@ export class Doomed {
       this.left = Infinity
     }
   }
+  /** Makes the whole change, and answers how many steps that takes. */
+  stepsOf(change: (world: World) => number): number {
+    if (this.isLostAt(Infinity, change)) throw new Error("the change has no end")
+    return this.taken
+  }
   private readonly step = (): void => {
+    this.taken++
     if (this.left-- > 0) return
     this.relic ??= copyOf(this.live)
     throw new Stopped()

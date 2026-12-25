@@ -7,7 +7,7 @@
 import { Doomed, inRust, inTypeScript } from "./lost.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { Head, LockTaken } from "../core.ts"
+import { Head } from "../core.ts"
 import {
   broken,
   clock,
@@ -43,11 +43,10 @@ import { chooseCore } from "./version.ts"
 const [TAKER, LATE] = [OTHER + 1, OTHER + 2]
 /** How often each change meets each look. */
 const TIMES = Number(process.argv[2] ?? 20)
-/** Most changes are over by then, and one that is over was not lost. */
-const MOST_STEPS = 260
+/** One change in so many is over before anybody is lost. */
+const OVER_EVERY = 9
 /** Everything is looked through once in so many times. */
 const LOOK_EVERY = 16
-const WAITS = "it has to wait"
 const SECOND = 1000
 
 stopClock()
@@ -112,7 +111,7 @@ const CHANGES: Readonly<Record<string, Change>> = {
 }
 
 /** How often everything happened that this is about. */
-const happened = { lost: 0, over: 0, waits: 0, old: 0, fresh: 0 }
+const happened = { lost: 0, over: 0, old: 0, fresh: 0 }
 let runs = 0
 
 /** One change that meets one look. */
@@ -123,6 +122,7 @@ class Meeting {
   private readonly old: string
   private readonly fresh: string
   private readonly steps: number
+  private readonly stepsOfChange: number
   private atStep = (): void => {}
   private readonly doomed = new Doomed(live, (step) => newWorker(memory, at, WORKER, tasks, step))
   constructor(
@@ -136,6 +136,8 @@ class Meeting {
     clock.now += SECOND
     must(act(newcomer()))
     this.fresh = look(newcomer())
+    restore(live, this.start)
+    this.stepsOfChange = this.doomed.stepsOf((world) => act(changers.with(world)))
     restore(live, this.start)
     let steps = 0
     this.tell(this.reader(), () => void steps++)
@@ -156,9 +158,6 @@ class Meeting {
     this.atStep = atStep
     try {
       return this.look(reader)
-    } catch (error) {
-      if (error instanceof LockTaken) return WAITS
-      throw error
     } finally {
       this.atStep = () => {}
     }
@@ -167,7 +166,7 @@ class Meeting {
     const reader = this.reader()
     const [from, stop, after] = [
       dice.below(this.steps),
-      dice.below(MOST_STEPS),
+      dice.below(Math.ceil((this.stepsOfChange * OVER_EVERY) / (OVER_EVERY - 1))),
       1 + dice.below(this.steps),
     ]
     const takeOver = dice.of([inRust, inTypeScript])
@@ -194,11 +193,9 @@ class Meeting {
     const { old, fresh, wrong } = this
     const late = newcomer()
     const now = this.look(late)
-    const isRight = [WAITS, old, fresh].includes(got)
-    if (got === WAITS) happened.waits++
-    else if (got === old) happened.old++
+    if (got === old) happened.old++
     else if (got === fresh) happened.fresh++
-    if (!isRight) wrong.add(`${where}: half of the change is seen: ${got}`)
+    else wrong.add(`${where}: half of the change is seen: ${got}`)
     if (got === fresh && got !== old && now === old)
       wrong.add(`${where}: it was told of a change that was taken back`)
     if (now !== old && now !== fresh) wrong.add(`${where}: a new Worker sees half: ${now}`)
