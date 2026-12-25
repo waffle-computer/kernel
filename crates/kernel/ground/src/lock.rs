@@ -143,6 +143,9 @@ pub fn abandon(_: &mut Outside, worker: Owner) {
         head().at_work().put(0);
         settle();
         unlock();
+    } else {
+        // The page doesn't wait for the lock, but breaks off its call. Whoever never had the lock has had no turn.
+        worker.area().has_waited().put(false);
     }
     wake_marked(worker);
 }
