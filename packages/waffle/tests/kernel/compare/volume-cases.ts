@@ -138,7 +138,10 @@ const OPEN: Cases = {
     prepare: (p) => p.call("tty_openpt", 0),
     call: (p) => fstatfs(p, 0),
   },
-  "the room of an epoll": { prepare: (p) => p.call("epoll_create1", 0), call: (p) => fstatfs(p, 0) },
+  "the room of an epoll": {
+    prepare: (p) => p.call("epoll_create1", 0),
+    call: (p) => fstatfs(p, 0),
+  },
   "the room of an eventfd": { prepare: (p) => p.call("eventfd", 0, 0), call: (p) => fstatfs(p, 0) },
   "the room of what is not open": {
     call: (p) => [fstatfs(p, NOBODY_HAS), fstatfs(p, -1), fstatfs(p, CWD)].join(),

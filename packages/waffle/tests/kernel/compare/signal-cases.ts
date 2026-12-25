@@ -363,7 +363,9 @@ enum Timer {
 type Time = readonly [seconds: bigint, rest: bigint]
 /** So long that the moment when it is set makes no difference. */
 const NEVER: Time = [2n ** 63n - 1n, 0n]
-const [NO_TIME, SHORT, QUARTER]: readonly Time[] = [
+/** The same in milliseconds. The kernel itself could take more, but no program can say that. */
+const LONGEST_MS = Number(NEVER[0]) * 1000
+const [NO_TIME, SHORT, QUARTER]: readonly [Time, Time, Time] = [
   [0n, 0n],
   [1n, 1n],
   [0n, 250_000n],
@@ -371,7 +373,7 @@ const [NO_TIME, SHORT, QUARTER]: readonly Time[] = [
 const OUTSIDE = { at: -8 } as const
 const setting = (left: Time, every: Time): Uint8Array =>
   new Uint8Array(BigInt64Array.from(every.concat(left)).buffer)
-const setTimer = (p: Program, left: Time, every: Time = NO_TIME!, old?: null | At): Answer =>
+const setTimer = (p: Program, left: Time, every: Time = NO_TIME, old?: null | At): Answer =>
   p.call("itimer_set", Timer.REAL, setting(left, every), old)
 const ring = (p: Program): number => ringAlarm(p.kernel, p.task.slot)
 const ALARMS: Cases = {
@@ -396,7 +398,7 @@ const ALARMS: Cases = {
     call: (p) => [setTimer(p, NEVER, SHORT), setTimer(p, NEVER, SHORT, null)].join(),
   },
   "a program sets its alarm in another thread": {
-    prepare: (p) => alarm(p, { slot: thread(p) }),
+    prepare: (p) => alarm(p, { slot: thread(p), left: LONGEST_MS }),
     call: (p) => setTimer(p, NEVER),
   },
   "a program stops its alarm": {

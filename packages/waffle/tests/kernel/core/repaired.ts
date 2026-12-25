@@ -3,6 +3,8 @@
  * keeps its faults. With `LAB_CORE=typescript` each case has to fail, and that shows that it sees the fault.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
+// First, because it takes the place of the browser's clock.
+import "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"

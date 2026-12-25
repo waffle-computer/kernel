@@ -268,7 +268,10 @@ const ADVICE: Cases = {
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => [advise(p, 0), advise(p, 0, NO_ADVICE), advise(p, 0, -1)].join(),
   },
-  "say how a directory will be read": { prepare: (p) => open(p, "/etc"), call: (p) => advise(p, 0) },
+  "say how a directory will be read": {
+    prepare: (p) => open(p, "/etc"),
+    call: (p) => advise(p, 0),
+  },
   "say how one will be read that is not open": {
     call: (p) => [advise(p, NOBODY_HAS), advise(p, -1, NO_ADVICE)].join(),
   },

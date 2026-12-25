@@ -266,7 +266,7 @@ const THREADS: Cases = {
       p.kernel.setTime(p.task.slot, 20 * HOUR + 2)
       p.kernel.setTime(second(p).slot, 30 * HOUR + 3)
       const third = thread(p)
-      p.kernel.setTime(third, 40 * HOUR + 4)
+      p.kernel.setTime(third, 4 * HOUR + 4)
       p.kernel.end(third, THREAD_OVER)
     },
     call: (p) =>

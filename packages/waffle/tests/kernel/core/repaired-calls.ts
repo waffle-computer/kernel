@@ -5,6 +5,7 @@ import { Program } from "../compare/program.ts"
 import { clock } from "../world.ts"
 import { Errno, W, WORKER_BASE } from "../core.ts"
 import type { Cases } from "./findings.ts"
+import { still } from "./still-clock.ts"
 
 const NO_ADVICE = 6
 const A_MINUTE_MS = 60_000
@@ -26,6 +27,8 @@ const setting = (left: readonly bigint[], every: readonly bigint[] = NO_TIME): U
 
 export const smallCases: Cases = {
   "`sysinfo` tells how busy the system is, and that memory is free"(f) {
+    const { now } = still
+    still.now = () => clock.now
     const h = new Hand(false)
     const { world } = h
     const program = new Program(world, false)
@@ -42,6 +45,7 @@ export const smallCases: Cases = {
       f.isTrue(`a load of ${load} instead of about ${wanted}`, Math.abs(load - wanted) <= 0.02)
     })
     f.equal("free memory", program.word(FREE_MEMORY), program.word(ALL_MEMORY))
+    still.now = now
     f.isWhole(h)
   },
   "`posix_fadvise` knows a pipe, a length below 0, and a descriptor that is only a name"(f) {
@@ -79,7 +83,10 @@ export const smallCases: Cases = {
     f.equal("set it to nothing", program.call("itimer_set", REAL, null), 0)
     f.equal("ask", program.call("itimer_get", REAL), 0)
     const left = program.bytes.slice(program.out, program.out + TIMER_BYTES)
-    f.isTrue("it is still set", left.every((byte) => byte === 0))
+    f.isTrue(
+      "it is still set",
+      left.every((byte) => byte === 0),
+    )
     f.isWhole(h)
   },
 }

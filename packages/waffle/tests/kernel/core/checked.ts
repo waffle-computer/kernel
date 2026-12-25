@@ -112,6 +112,15 @@ export const CALLS = [
   "getcwd",
   "tty_ioctl",
   "tty_openpt",
+  "path_statfs",
+  "fd_statfs",
+  "itimer_get",
+  "itimer_set",
+  "sysinfo",
+  "reboot",
+  "fd_advise",
+  "fd_prestat_get",
+  "fd_prestat_dir_name",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */
