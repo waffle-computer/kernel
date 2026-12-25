@@ -1,11 +1,13 @@
 /** What a page does for a test that stands outside of it, see `../../../suites/page-life.ts`, or in another page. */
-import { pageView } from "../../../../../kernel/page/api/life/parking.ts"
+import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { openSign } from "../../../../../store/disk/site-sign.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { ADAPTERS } from "../../../adapters/folder.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
+import { holdSign } from "./held-sign.ts"
 import { OVER, type Over } from "./over.ts"
 
 /** By then a program has its process, also when no Worker has room for it. */
@@ -40,6 +42,23 @@ export async function heldLocks(): Promise<string[]> {
     .filter((name) => /^(page|start|disk|volume)[-:]/.test(name))
 }
 
+const LOOK_MS = 10
+/** All browsers but Firefox have cleared a site by then. */
+const CLEAR_MS = 1000
+
+/** A browser that hasn't opened a database by then never does. */
+const NEVER_OPENS_MS = 10_000
+
+/** A disk Worker gives databases up that have said nothing for 20 s. */
+const NOT_EXPECTED_MS = 21_000
+
+/** Something that a disk Worker asks the browser for, for the first or a later time. */
+export interface Step {
+  readonly owner: string
+  readonly method: string
+  readonly time: number
+}
+
 export const volumeLock = (volume: string): string => `volume:${volume}`
 /** Somebody else has the volume until the answer is called. */
 export async function ownVolume(name: string): Promise<() => void> {
@@ -49,6 +68,26 @@ export async function ownVolume(name: string): Promise<() => void> {
     () => new Promise<void>((resolve) => taken.resolve(resolve)),
   )
   return taken.promise
+}
+
+/** As on a phone, where a page that nobody looks at gives its volume away. */
+function createHiding(options: RuntimeOptions) {
+  let tell = (_: Sight): void => {}
+  const listen: PageView["listen"] = (listener) => {
+    tell = listener
+    return () => {}
+  }
+  const created = createRuntime(options, undefined, {
+    ...pageView()!,
+    isStoppedWhenHidden: () => true,
+    listen,
+  })
+  runtime = created
+  const hide = async (): Promise<void> => {
+    tell(Sight.Hidden)
+    while ((await heldLocks()).some((name) => name.startsWith(volumeLock("")))) await sleep(LOOK_MS)
+  }
+  return { ready: created.filesystem.ready(), hide }
 }
 
 interface Beside {
@@ -120,6 +159,84 @@ const inPage = {
     runtime = createRuntime(options)
     return codeOf(runtime.filesystem.ready())
   },
+  /**
+   * The same, and everything that the site has is deleted between the opening of the volume and the moment when the page hears of
+   * that. Firefox finishes this only when the page does something about it.
+   */
+  beginAcrossClear(options: RuntimeOptions, path: string): Promise<string | undefined> {
+    const disk = (): Worker => {
+      const worker = new Worker("/disk-worker.js", { type: "module" })
+      const holdBack = (event: MessageEvent<object>): void => {
+        if (!("ready" in event.data)) return
+        event.stopImmediatePropagation()
+        worker.removeEventListener("message", holdBack)
+        const { data } = event
+        void Promise.race([fetch(path), sleep(CLEAR_MS)]).then(() =>
+          worker.dispatchEvent(new MessageEvent("message", { data })),
+        )
+      }
+      worker.addEventListener("message", holdBack)
+      return worker
+    }
+    return inPage.begin({ ...options, workers: { disk } })
+  },
+  /** The same, and the site is cleared just before the disk Worker takes this step. */
+  beginIntoClear(
+    options: RuntimeOptions,
+    path: string,
+    { owner, method, time }: Step,
+  ): Promise<string | undefined> {
+    const script = `
+      import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
+      const { prototype } = ${owner}
+      const { ${method}: real } = prototype
+      let calls = 0
+      prototype.${method} = async function (...given) {
+        if (++calls === ${time}) await fetch(${JSON.stringify(new URL(path, location.href).href)})
+        return real.apply(this, given)
+      }`
+    const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+    const disk = (): Worker => new Worker(url, { type: "module" })
+    return inPage.begin({ ...options, workers: { disk } })
+  },
+  /**
+   * The same on a site whose databases answer only once that is ready. When this is over, the page and its disk Worker know the
+   * site's sign, and nobody looks at the page any more if it `isLeft`.
+   */
+  async beginBeforeSign(options: RuntimeOptions, isLeft: boolean): Promise<string | undefined> {
+    const letGo = await holdSign()
+    const { ready, hide } = createHiding(options)
+    const failure = await codeOf(ready)
+    await letGo()
+    if (failure !== undefined) return failure
+    // The page has told its disk Worker by now, and that one answers no sync before it has looked itself.
+    await sh(live(), "echo old >/work/file; sync")
+    if (isLeft) await hide()
+    return undefined
+  },
+  /** Nobody looks at the page any more, and its disk Worker expects no answer of the databases when they do answer. */
+  async beginLongBeforeSign(options: RuntimeOptions): Promise<string | undefined> {
+    const letGo = await holdSign()
+    const { ready, hide } = createHiding(options)
+    const failure = await codeOf(ready)
+    if (failure === undefined) {
+      await sh(live(), "echo old >/work/file; sync")
+      await hide()
+      await sleep(NOT_EXPECTED_MS)
+    }
+    await letGo()
+    return failure
+  },
+  /** Another page starts with the same volume and ends again. Tells how it started. */
+  async beginBeside(options: RuntimeOptions): Promise<string | undefined> {
+    const { life, close } = await openBeside()
+    const failure = await life.begin(options)
+    if (failure === undefined) await life.end()
+    close()
+    return failure
+  },
+  /** The browser has taken its volume away. */
+  isLost: (): boolean => live().filesystem.ownershipLost,
   sh: (script: string): Promise<string> => sh(live(), script),
   /** What a call of this kind says when the page has written something just before, and hasn't waited for that. */
   async found(kind: string): Promise<unknown> {
@@ -167,6 +284,15 @@ const inPage = {
       .catch(() => {})
   },
   end: (): Promise<string | undefined> => codeOf(live().dispose()),
+  /** Whether this page can have the site's sign. */
+  signOpens: (): Promise<boolean> =>
+    Promise.race([
+      openSign(indexedDB).then((database) => {
+        database.close()
+        return true
+      }),
+      sleep(NEVER_OPENS_MS).then(() => false),
+    ]),
   heldLocks,
   /** As if another page had it. */
   async takeVolume(name: string): Promise<void> {

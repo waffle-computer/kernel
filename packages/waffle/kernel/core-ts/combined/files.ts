@@ -7,7 +7,8 @@ import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
 import {
-  COMPUTED, DentryField as D, DentryFlag, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, PAGE, ROOM_TRIES,
+  COMPUTED, DentryField as D, DentryFlag, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField,
+  NAME_REMOVED, PAGE, ROOM_TRIES,
 } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
@@ -823,17 +824,34 @@ export class Files extends SharedStore implements Handles {
     const errno = this.consistent(Head.NAMES, this.anyName, ino)
     return errno < 0 ? errno : this.said
   }
+  /** The same for an open file, by the name that it was opened by, or `-ENOENT` when that is gone. */
+  pathOfOpen(ino: number, handle: number): string | number {
+    if (ino >= COMPUTED || this.typeOf(ino) === FileType.DIR) return this.pathOf(ino)
+    const errno = this.consistent(Head.NAMES, this.openedName, ino, handle)
+    return errno < 0 ? errno : this.said
+  }
+  /** Any name will do for a file that was opened here, because only the core in Rust notes by which one it opens. */
+  private openedName(ino: number, handle: number): number {
+    const entry = this.w[this.at.handle + handle * H.WORDS + H.DIR_AT]!
+    if ((entry & NAME_REMOVED) !== 0) return -Errno.NOENT
+    return this.isNameOf(entry, ino) ? this.nameText(entry) : this.anyName(ino)
+  }
   private anyName(ino: number): number {
-    const { w, at } = this
-    for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++) {
-      const r = at.dentry + d * D.WORDS
-      if (w[r + D.PARENT] === 0 || w[r + D.CHILD] !== ino || (w[r + D.LENGTH]! & DentryFlag.GONE) !== 0) continue
-      const errno = this.pathText(w[r + D.PARENT]!)
-      if (errno < 0) return errno
-      this.said = `${this.said === "/" ? "" : this.said}/${this.nameOf(d)}`
-      return 0
-    }
+    const high = this.w[Head.DENTRY_HIGH]!
+    for (let d = 1; d < high; d++) if (this.isNameOf(d, ino)) return this.nameText(d)
     return -Errno.NOENT
+  }
+  private isNameOf(entry: number, ino: number): boolean {
+    const { w, at } = this
+    if (entry <= 0 || entry >= at.dentries) return false
+    const r = at.dentry + entry * D.WORDS
+    return w[r + D.PARENT] !== 0 && w[r + D.CHILD] === ino && (w[r + D.LENGTH]! & DentryFlag.GONE) === 0
+  }
+  private nameText(entry: number): number {
+    const errno = this.pathText(this.w[this.at.dentry + entry * D.WORDS + D.PARENT]!)
+    if (errno < 0) return errno
+    this.said = `${this.said === "/" ? "" : this.said}/${this.nameOf(entry)}`
+    return 0
   }
   private entryOf(parent: number, child: number): number {
     const { w, at } = this

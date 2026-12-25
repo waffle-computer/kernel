@@ -65,7 +65,7 @@ const SHIPPED: Entries = {
   "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
   "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
   // What a program brings along that runs JavaScript.
-  "adapter.js": join(HOSTS, "adapter.ts"),
+  "adapter.js": join(HOSTS, "../vite-app/adapter.ts"),
   // Only for a case that asks for it.
   "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }
@@ -157,7 +157,15 @@ const testsInPage: BunPlugin = {
     build.onResolve({ filter: /^bun:test$/ }, () => ({ path }))
   },
 }
-const COMMON: readonly BunPlugin[] = [receipts, testsInPage]
+/** The runtime's files are at the root of the site, with the names in `Entries`. */
+const filesAtRoot: BunPlugin = {
+  name: "the runtime's files at the root",
+  setup(build) {
+    const path = join(HOSTS, "bundled.ts")
+    build.onResolve({ filter: /^\.\/bundled\.ts$/ }, () => ({ path }))
+  },
+}
+const COMMON: readonly BunPlugin[] = [receipts, testsInPage, filesAtRoot]
 /** What asks for the core in Rust, in the place of what asks for none. */
 const coreOfSite: BunPlugin = {
   name: "the core of the site",
