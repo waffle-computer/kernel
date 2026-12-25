@@ -353,7 +353,6 @@ const first: readonly Case[] = [
       "a folder without search, for reading: ok",
       "the same, for searching: EACCES",
     ),
-    fails: { typescript: "it asks for no permission" },
   },
   {
     name: "the name of a path-only descriptor opens its file",

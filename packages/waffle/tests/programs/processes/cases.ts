@@ -895,14 +895,19 @@ const proc: readonly Case[] = [
     ),
     fails: { typescript: "it counts two links, and nobody may write pid_max" },
   },
+  scene(
+    "/proc still counts a process that has been collected",
+    "machine counts",
+    "the newest process is the child: 1",
+    "and still when it is collected: 1, fewer began: 0",
+  ),
   {
-    name: "/proc still counts a process that has been collected",
-    script: "machine counts",
-    out: lines(
-      "the newest process is the child: 1",
-      "and still when it is collected: 1, fewer began: 0",
-    ),
-    fails: { typescript: "it says the highest number that is alive" },
+    name: "/proc has no process without a name",
+    script: `for each in /proc/[0-9]*/comm; do
+  if read -r name <"$each" && [ -z "$name" ]; then echo "none in $each"; fi
+done 2>/dev/null
+echo looked`,
+    out: lines("looked"),
   },
   {
     name: "the load in /proc rises while a program computes",

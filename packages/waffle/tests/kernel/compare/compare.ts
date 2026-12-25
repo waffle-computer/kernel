@@ -113,8 +113,8 @@ interface Left {
   readonly tables: Tables
   readonly onTerminals: Int32Array
 }
-function leftBy(side: Side): Left {
-  const tables = comparable(side.live)
+function leftBy(side: Side, room?: Tables): Left {
+  const tables = comparable(side.live, room)
   clearListHints(tables)
   return { tables, onTerminals: side.onTerminals() }
 }
@@ -138,16 +138,20 @@ async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case):
   const [name, other] = sides.map(({ version }) => version.name)
   const bad: string[] = []
   const known: Left[] = []
+  let room: Tables | undefined
   const steps = await stopEverywhere(one, (step) => {
     bad.push(...brokenAt(one, step))
-    const left = leftBy(one)
-    if (!known.some((state) => isSame(left, state))) known.push(left)
+    const left = leftBy(one, room)
+    const isNew = !known.some((state) => isSame(left, state))
+    if (isNew) known.push(left)
+    room = isNew ? undefined : left.tables
     return bad.length === 0
   })
   if (bad.length > 0) return { text: "", bad }
   const others = await stopEverywhere(two, (step) => {
     bad.push(...brokenAt(two, step))
-    const left = leftBy(two)
+    const left = leftBy(two, room)
+    room = left.tables
     if (isInPieces || known.some((state) => isSame(left, state))) return bad.length === 0
     const all = known.map((state) => differencesAfter(left, state))
     const nearest = all.reduce((least, some) => (some.length < least.length ? some : least))

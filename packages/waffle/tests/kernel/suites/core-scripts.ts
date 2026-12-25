@@ -111,6 +111,7 @@ const suite: Suite = {
   kernels: ONLY_NEW,
   parts: Array.from(PARTS.keys()),
   limitMs: 5 * MINUTE_MS,
+  makesManyMemories: true,
   when: When.Night,
   run: runScript,
 }

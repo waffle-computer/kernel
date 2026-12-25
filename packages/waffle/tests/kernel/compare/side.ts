@@ -30,6 +30,7 @@ import {
   clearFreeHandles,
   clearOldLinks,
   clock,
+  copyInto,
   copyOf,
   joinWaiting,
   makeWorld,
@@ -66,10 +67,11 @@ const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
  * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
  * for a word that doesn't any more, what is left of a step that is over, what free files and handles say, a question for the disk that
  * nobody has asked yet, and how many changes the call was. TypeScript frees a file in a change of its own, after the one that takes
- * its last name.
+ * its last name. They go to `into`, when somebody has room for them: to make some takes five times as long.
  */
-export function comparable(live: Tables): Tables {
-  const tables = copyOf(live)
+export function comparable(live: Tables, into?: Tables): Tables {
+  const tables = into ?? copyOf(live)
+  if (into) copyInto(into, live)
   const { kernel: words, at } = tables
   for (let slot = 0; slot < at.processes; slot++) {
     const row = PROC_BASE + slot * P.WORDS
