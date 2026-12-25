@@ -8,6 +8,7 @@
 //! terminal, see `notes`.
 mod line;
 mod master;
+mod names;
 mod notes;
 mod open;
 mod page;
@@ -17,8 +18,9 @@ mod settings;
 mod slave;
 
 pub use master::{has_output, is_left, takes_keys};
+pub use names::{TerminalName, may_use, say_name, tell_named, tell_open};
 pub use notes::note_all;
-pub use open::{TerminalName, close_slave, open_named};
+pub use open::{close_slave, open_named};
 pub use sessions::{control, for_new_session, hang_up as close_master, leader_ends, leads};
 pub use slave::{can_print, can_read, end_call, is_hung_up, wait_to_print};
 

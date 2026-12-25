@@ -97,7 +97,10 @@ export const PATH = 512
 const STAT = 1024
 /** Where the size, the user and the group are in what `stat` tells. */
 const STAT_SIZE = STAT + 32
-const [STAT_DEVICE, STAT_FILE, STAT_LINKS, STAT_MODE, STAT_UID, STAT_GID] = [0, 8, 24, 68, 72, 76]
+const [STAT_DEVICE, STAT_FILE, STAT_TYPE, STAT_LINKS] = [0, 8, 16, 24]
+const [STAT_MODE, STAT_UID, STAT_GID, STAT_IS_DEVICE] = [68, 72, 76, 88]
+/** An entry of a directory has the number of the file and the length of the name in front of that. */
+const [ENTRY_FILE, ENTRY_NAME_BYTES, ENTRY_BYTES] = [8, 16, 24]
 const COUNT_UNTOUCHED = 0xdead
 /** Of a file that `open` makes. */
 const FILE_MODE = 0o644
@@ -271,10 +274,18 @@ export class Program {
     const [start, length] = [8, 16].map((at) => this.view.getBigInt64(LOCK + at, true))
     return [mode, pid, start, length].join(" ")
   }
-  stat(path: string, where = PATH): number | undefined {
+  stat(path: string, where = PATH, follow = FOLLOW): number | undefined {
     this.view.setBigInt64(STAT_SIZE, -1n, true)
     const [at, bytes] = this.path(path, where)
-    return this.call(FS, "path_filestat_ext", this.from, FOLLOW, at, bytes, STAT, STAT_BYTES)
+    return this.call(FS, "path_filestat_ext", this.from, follow, at, bytes, STAT, STAT_BYTES)
+  }
+  /** What a link says of itself. */
+  lstat(path: string): number | undefined {
+    const NO_FOLLOW = 0
+    return this.stat(path, PATH, NO_FOLLOW)
+  }
+  fstat(fd: number): number | undefined {
+    return this.call(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES)
   }
   access(path: string, mode = 0): number | undefined {
     return this.call(FS, "path_access", this.from, ...this.path(path), mode, FOLLOW)
@@ -296,28 +307,54 @@ export class Program {
     if (errno !== 0) return errno
     return String.fromCharCode(...this.bytes.subarray(BUFFER, BUFFER + (this.moved ?? 0)))
   }
+  /** The names in an open directory, each with the number of its file, or the errno. */
+  names(fd: number): ReadonlyMap<string, number> | number | undefined {
+    const errno = this.call(WASI, "fd_readdir", fd, BUFFER, PAGE - BUFFER, 0n, OUT)
+    if (errno !== 0) return errno
+    const names = new Map<string, number>()
+    const end = BUFFER + this.moved!
+    for (let at = BUFFER; at < end;) {
+      const name = at + ENTRY_BYTES
+      const bytes = this.view.getUint32(at + ENTRY_NAME_BYTES, true)
+      const text = String.fromCharCode(...this.bytes.subarray(name, name + bytes))
+      names.set(text, this.view.getUint32(at + ENTRY_FILE, true))
+      at = name + bytes
+    }
+    return names
+  }
   truncate(path: string, size: number): number | undefined {
     return this.call(FS, "path_truncate", this.from, ...this.path(path), BigInt(size))
   }
   mkdir(path: string): number | undefined {
     return this.call(WASI, "path_create_directory", this.from, ...this.path(path))
   }
-  /** What the last `stat` said about the file. No two have the same `file`. */
+  /** What the last `stat` or `fstat` said about the file. No two have the same `file`. A device has a number of its own. */
   get facts(): {
     readonly file: string
+    readonly type: number
     readonly links: number
     readonly mode: number
     readonly uid: number
+    readonly gid: number
+    readonly device: number
   } {
     const word = (at: number): number => this.view.getUint32(STAT + at, true)
-    const file = `${word(STAT_DEVICE)}:${word(STAT_FILE)}`
-    return { file, links: word(STAT_LINKS), mode: word(STAT_MODE), uid: word(STAT_UID) }
+    return {
+      file: `${word(STAT_DEVICE)}:${word(STAT_FILE)}`,
+      type: word(STAT_TYPE),
+      links: word(STAT_LINKS),
+      mode: word(STAT_MODE),
+      uid: word(STAT_UID),
+      gid: word(STAT_GID),
+      device: word(STAT_IS_DEVICE),
+    }
   }
   /** The user and the group that `fstat` names for a descriptor, or its errno. */
   ownerOf(fd: number): string {
-    const errno = this.call(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES)
+    const errno = this.fstat(fd)
     if (errno !== 0) return `errno ${errno}`
-    return [STAT_UID, STAT_GID].map((at) => this.view.getUint32(STAT + at, true)).join(":")
+    const { uid, gid } = this.facts
+    return `${uid}:${gid}`
   }
   /** The size of the file that the last `stat` found, or `undefined` when it did not say. */
   get size(): number | undefined {

@@ -1,4 +1,5 @@
 //! Opening both sides of a terminal, and what is left of it when they close.
+use super::names::{TerminalName, console, has_master};
 use super::notes::show_page;
 use super::sessions::{NOBODY, control, leads, own};
 use crate::calls::{Caller, begin};
@@ -6,8 +7,8 @@ use crate::files::{bind, free_file};
 use crate::held::{Step, opened};
 use crate::pipes::{allocate, free_block};
 use crate::waits::wake_waiters;
-use abi::layout::{Device, Errno, FileKind, Master, access, fd_flag, kept_rows, pty, pty_flag};
-use abi::{Answer, Numbered, Refusal};
+use abi::layout::{Errno, FileKind, Master, access, fd_flag, kept_rows, pty_flag};
+use abi::{Answer, Refusal};
 use ground::free::Fresh;
 use ground::ids::{Fd, FileId, TerminalId};
 use ground::lock::{self, Locked};
@@ -24,6 +25,8 @@ pub struct How {
     closes_with_exec: bool,
     /// It may become the terminal of a session that has none, if it can also be read.
     takes: bool,
+    /// The number of the device by whose name somebody opens it, or 0 when that is its own name, or none.
+    by: i32,
 }
 impl How {
     /// As `posix_openpt` and `TIOCGPTPEER` say it, in the bits of `layout::pty_flag`.
@@ -49,32 +52,13 @@ impl How {
             flags: FileFlags::new(nonblock, access, false),
             closes_with_exec: flags & pty_flag::CLOEXEC != 0,
             takes: flags & pty_flag::NOCTTY == 0,
+            by: ITS_OWN,
         })
     }
 }
 
-/// What the name of a terminal leads to.
-#[derive(Clone, Copy)]
-pub enum TerminalName {
-    /// `/dev/tty`: the terminal of the caller's session.
-    Own,
-    /// `/dev/ptmx`: a new one, and its master.
-    New,
-    Other(TerminalId),
-}
-impl TerminalName {
-    /// None for a device that is no terminal.
-    #[inline(always)]
-    pub fn of(device: i32) -> Option<TerminalName> {
-        if device == Device::Tty.number() {
-            return Some(TerminalName::Own);
-        }
-        if device == pty::PTMX {
-            return Some(TerminalName::New);
-        }
-        TerminalId::from_number(device.wrapping_sub(pty::PTY_MAJOR)).map(TerminalName::Other)
-    }
-}
+/// In the place of the number of a device, for a side that was opened by its own name or without one.
+const ITS_OWN: i32 = 0;
 /// `open` for a name that leads to a terminal. Not inlined, because every other `open` does without it.
 #[inline(never)]
 pub fn open_named(
@@ -89,6 +73,7 @@ pub fn open_named(
         flags,
         closes_with_exec,
         takes,
+        by: ITS_OWN,
     };
     Packed::new(open_as(locked, Caller::of(caller), name, how))
 }
@@ -96,10 +81,17 @@ pub fn open_named(
 fn open_as(locked: Locked, me: Caller, name: TerminalName, how: How) -> Result<Fd, Errno> {
     let terminal = match name {
         TerminalName::New => return make(locked, me, how),
-        TerminalName::Own => own(me.process).ok_or(Errno::ENXIO)?,
-        TerminalName::Other(terminal) => terminal,
+        TerminalName::Other(terminal) => return open_slave(locked, me, terminal, how),
+        TerminalName::Own => own(me.process),
+        TerminalName::Console => console(),
     };
-    open_slave(locked, me, terminal, how)
+    // As on Linux, neither of these becomes the terminal of a session that way.
+    let how = How {
+        takes: false,
+        by: name.device(),
+        ..how
+    };
+    open_slave(locked, me, terminal.ok_or(Errno::ENXIO)?, how)
 }
 /// `posix_openpt`: a new terminal, and its master.
 #[unsafe(no_mangle)]
@@ -140,8 +132,7 @@ pub fn open_other_side(
 #[inline(always)]
 pub fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) -> Result<Fd, Errno> {
     let row = terminal.row();
-    // Its name goes with the master, also when somebody still has this side open.
-    if !row.is_used().get() || row.master().is(Master::Nobody) {
+    if !has_master(row) {
         return Err(Errno::ENOENT);
     }
     if row.is_locked().get() {
@@ -214,7 +205,7 @@ fn new_file(
     locked.fill(new.field(File::refs), 0);
     locked.fill(new.field(File::flags), how.flags);
     locked.fill(new.field(File::terminal), terminal);
-    locked.fill(new.field(File::aux), 0);
+    locked.fill(new.field(File::aux), how.by);
     locked.fill(new.field(File::mark), 0);
     locked.set(file.row().kind(), side);
     locked.fill(global::file_hint(), file.next());
