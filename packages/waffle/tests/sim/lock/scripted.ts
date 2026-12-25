@@ -45,7 +45,7 @@ export class Scripted<Plan> {
   }
 }
 
-export interface OrdersReport {
+interface OrdersReport {
   readonly runs: number
   /** False when the time was over before the end of the list. */
   readonly isWhole: boolean
@@ -54,7 +54,7 @@ export interface OrdersReport {
   /** What no run has come to although the search is made for it. Only the whole list can say that. */
   readonly missing: readonly string[]
 }
-export interface OrdersOptions {
+interface OrdersOptions {
   readonly mutant?: string | undefined
   readonly seconds?: number
 }
