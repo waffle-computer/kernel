@@ -19,6 +19,15 @@ export interface ThreadEntry {
   readonly argument: number
 }
 
+/** What a call remembers that waits for room in memory. All Workers have been asked to give up what they only keep. */
+export interface Rounds {
+  /** What all programs had then, and until when this call waits for them to have less. */
+  readonly held: number
+  readonly until: number
+  /** How often it may still ask. */
+  readonly left: number
+}
+
 export class Task {
   argv = NO_STRINGS
   environ = NO_STRINGS
@@ -38,6 +47,10 @@ export class Task {
   restarts = false
   /** The functions on its stack when it asked to fork, until that is answered. `undefined` when nobody has looked, see `Callers`. */
   callers: { readonly functions: Callers } | undefined
+  /** Of its `fork`, while that waits for room. */
+  rounds: Rounds | undefined
+  /** What it waits for next is room in memory. */
+  needsRoom = false
   /** What `fork` returns in this process. */
   forkResult = 0
 

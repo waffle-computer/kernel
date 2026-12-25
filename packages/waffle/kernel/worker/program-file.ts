@@ -3,7 +3,14 @@
  * file that was opened, because by then the name, or a link on the way to it, may lead to another one.
  */
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
-import { type Files, newStat, type StoreStat as Stat, Time } from "../core.ts"
+import {
+  type Files,
+  newStat,
+  type Rounds,
+  type StoreStat as Stat,
+  type Task,
+  Time,
+} from "../core.ts"
 import { nsAt } from "../../store/time.ts"
 import type { Held, MemoryBudget } from "./memory-budget.ts"
 
@@ -34,6 +41,8 @@ export class ProgramFile {
   private readonly size: number
   private bytes = new Uint8Array(0)
   private held: Held | undefined
+  /** Of a call that waits for room for them. */
+  rounds: Rounds | undefined
   /** So many of them are there. */
   private at = 0
 
@@ -51,10 +60,11 @@ export class ProgramFile {
   }
 
   /**
-   * All of its bytes, for a call of `waiter`. `BLOCK` while the disk brings them, and what is there already is kept. When
-   * somebody has written to the file since it was opened they may be parts of two programs, and so nobody gets them.
+   * All of its bytes, for a call of `waiter`. `BLOCK` while the disk brings them or others make room for them, and what is
+   * there already is kept. When somebody has written to the file since it was opened they may be parts of two programs, and
+   * so nobody gets them.
    */
-  readAll(waiter: number): Uint8Array | number {
+  readAll(waiter: Task): Uint8Array | number {
     const bytes = this.read(this.size, waiter)
     if (typeof bytes === "number") return bytes
     const now = newStat()
@@ -63,32 +73,36 @@ export class ProgramFile {
     return keyOf(now) === this.key ? bytes : -ETXTBSY
   }
   /** The same for the first `length` bytes, or for all when there are fewer, whatever they are by now. */
-  read(length: number, waiter: number): Uint8Array | number {
+  read(length: number, waiter: Task): Uint8Array | number {
     const { files, handle } = this
     const end = Math.min(length, this.size)
-    if (!this.hasRoom(end)) return -ENOMEM
+    const errno = this.makeRoom(waiter, end)
+    if (errno !== 0) return errno
     for (let n = 1; n > 0 && this.at < end; this.at += n) {
-      files.waiter = waiter
+      files.waiter = waiter.slot
       const into = this.bytes.subarray(this.at, Math.min(end, this.at + READ_BYTES))
       n = files.waited(files.readAt(handle, into, this.at))
       if (n < 0) return n
     }
     return this.bytes.subarray(0, Math.min(end, this.at))
   }
-  private hasRoom(length: number): boolean {
-    if (this.bytes.length >= length) return true
+  /** 0 when there is room for `length` bytes, `BLOCK` while `waiter` has to wait for that, or why there is none. */
+  private makeRoom(waiter: Task, length: number): number {
+    if (this.bytes.length >= length) return 0
     // A file can be as long as this and take no room anywhere, because nobody has written into it.
-    const held = length > MOST_BYTES ? undefined : this.budget.hold(length)
-    const bytes = held && roomFor(length)
+    if (length > MOST_BYTES) return -ENOMEM
+    const held = this.budget.hold(waiter, this, length)
+    if (typeof held === "number") return held
+    const bytes = roomFor(length)
     if (!bytes) {
-      held?.back()
-      return false
+      held.back()
+      return -ENOMEM
     }
     bytes.set(this.bytes.subarray(0, this.at))
     this.held?.back()
     this.bytes = bytes
     this.held = held
-    return true
+    return 0
   }
   /** All that `readAll` has read, without a copy. If somebody needs the bytes again, they are read again. */
   lend(): Lent {

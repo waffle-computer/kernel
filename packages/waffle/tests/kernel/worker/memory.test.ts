@@ -5,7 +5,7 @@ import { packed } from "../packed.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { P, brokenRules } from "../core.ts"
+import { brokenRules, Kernel, P } from "../core.ts"
 import { type Image, spareMemory } from "../../../kernel/worker/program.ts"
 import type { MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -71,8 +71,11 @@ const growOnce = (pages: number): Shape => ({
   pages: 1,
 })
 
-async function withPrograms(shapes: Readonly<Record<string, Shape>>): Promise<SuspendHost> {
-  const host = await bootReleased({ memory: LIMITS, diagnostic: () => {} })
+async function withPrograms(
+  shapes: Readonly<Record<string, Shape>>,
+  memory = LIMITS,
+): Promise<SuspendHost> {
+  const host = await bootReleased({ memory, diagnostic: () => {} })
   host.files.makeDirs("/work")
   for (const [name, shape] of Object.entries(shapes))
     await host.files.put(`/work/${name}`, build(shape), 0o755)
@@ -112,9 +115,10 @@ testReleased(
   60_000,
 )
 
-/** A shell with 16 MiB that forks three times. */
-const FORKS =
-  "y=0123456789abcdef; for i in $(seq 20); do y=$y$y; done; for i in 1 2 3; do x=$(echo $i); done; echo $x ${#y}"
+/** A shell with 16 MiB. */
+const GROWS = "y=0123456789abcdef; for i in $(seq 20); do y=$y$y; done"
+/** It forks three times. */
+const FORKS = `${GROWS}; for i in 1 2 3; do x=$(echo $i); done; echo $x \${#y}`
 testReleased(
   "what a large program that forks leaves for its next fork counts, and goes when others need room",
   async () => {
@@ -151,13 +155,67 @@ testReleased("a shell forks when what its Worker only keeps is in the way", asyn
   const host = await bootReleased({ memory, diagnostic: () => {} })
   const { kernel, counters } = host
   // Whoever has run twice keeps its memory.
-  await sh(host, "for each in cat head tail sort wc; do $each /dev/null; $each /dev/null; done")
+  const names = "cat head tail sort wc uniq tr cut"
+  await sh(host, `for each in ${names}; do $each x </dev/null; $each x </dev/null; done 2>/dev/null`)
   // The shell needs room for itself once more. That is there only without what the others have left.
   memory.pages = kernel.memoryHeld() + 32
   expect(counters.starved).toBe(0)
-  const { out, err } = await sh(host, "seq 3; seq 4 | tail -n 1")
-  expect([out, err]).toEqual(["1\n2\n3\n4\n", ""])
+  // One after the other, because a second child would need room beside the first.
+  const { out, err } = await sh(host, "seq 1; seq 2; seq 3")
+  expect([out, err]).toEqual(["1\n1\n2\n1\n2\n3\n", ""])
   expect(counters.starved).toBeGreaterThan(0)
+  isRight(host)
+})
+
+/** Another Worker that keeps `pages` until somebody needs them. It is on this thread, so it hears nothing while a call stops that. */
+function keeping({ kernel: { memory, at } }: SuspendHost, pages: number): Disposable {
+  const kernel = new Kernel(memory, at, 1)
+  kernel.countMemory(pages)
+  kernel.onStarving = () => void kernel.countMemory(-pages)
+  const looks = setInterval(() => kernel.helpStarving(), 1)
+  return { [Symbol.dispose]: () => clearInterval(looks) }
+}
+/** Room for `GROWS` and a child of it, but for no third one of that size. */
+async function roomForTwo() {
+  const memory = { pages: 1 << 17, spare: 0, small: 0 }
+  const host = await bootReleased({ memory, diagnostic: () => {} })
+  const { out } = await sh(host, `${GROWS}; (:); read pages rest </proc/$$/statm; echo $pages`)
+  const size = Number(out)
+  memory.pages = Math.floor(size * 2.5)
+  return { host, size }
+}
+testReleased("a fork that waits for the other Workers doesn't stop its own", async () => {
+  const { host, size } = await roomForTwo()
+  using _ = keeping(host, size)
+  const { out, err } = await sh(host, `${GROWS}; x=$(echo a); echo $x`)
+  expect([out, err]).toEqual(["a\n", ""])
+  isRight(host)
+})
+testReleased("nor does an exec that waits for room for the bytes of its program", async () => {
+  const filler = new Uint8Array(320 << 16)
+  const long: Shape = { ...growOnce(1), customs: [["filler", filler]] }
+  const host = await withPrograms({ long }, { pages: 1200, spare: 0, small: 0 })
+  using _ = keeping(host, 800)
+  const { out, err } = await sh(host, "/work/long; echo $?")
+  expect([out, err]).toEqual(["0\n", ""])
+  isRight(host)
+})
+testReleased("nor does the start of a program that waits for room for its memory", async () => {
+  const host = await withPrograms(
+    { large: { ...growOnce(1), pages: 600 } },
+    { pages: 1200, spare: 0, small: 0 },
+  )
+  using _ = keeping(host, 800)
+  const { out, err } = await sh(host, "/work/large; echo $?")
+  expect([out, err]).toEqual(["0\n", ""])
+  isRight(host)
+})
+testReleased("a fork without room is refused to the child that asks, and its parent goes on", async () => {
+  const { host } = await roomForTwo()
+  const { out, err } = await sh(host, `${GROWS}; (x=$(echo a); echo child); echo parent $? \${#y}`)
+  expect(out).toBe("parent 2 16777216\n")
+  expect(err).toContain("Cannot fork")
+  expect(host.counters.starved).toBeGreaterThan(0)
   isRight(host)
 })
 

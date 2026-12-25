@@ -22,6 +22,17 @@ const INTERRUPTED = 130
 /** What runs beside a shell that starts one short command after the other. */
 const NEIGHBOURS = ["none", "spin", "calls", "stats", "reads"]
 const RUNS = 30
+/** Room for one program of so many pages, but not for two, and some for small ones. */
+const LITTLE = { pages: 4096, spare: 512, small: 256 }
+const HALF = 2000
+/** What a large program could have alone. A shell beside it is too much. */
+const MOST = LITTLE.pages - LITTLE.spare
+const KILLED = 137
+interface Insisting {
+  /** What asks for more than there is room for, until somebody ends it, and what it says on the first refusal. */
+  readonly script: string
+  readonly says: string
+}
 const MIB = [64, 1024]
 
 interface Abused {
@@ -45,6 +56,28 @@ async function beside(page: KernelPage, guest: string): Promise<string | undefin
   const { runsMs } = await page.call<Neighbour>("neighbour", guest, RUNS)
   return runsMs.length === RUNS ? undefined : `only ${runsMs.length} of ${RUNS} commands ran`
 }
+/** The one who asks begins where the shell does. Everybody else goes on, and a kill ends it. */
+async function insists(
+  page: KernelPage,
+  way: string,
+  { script, says }: Insisting,
+): Promise<string | undefined> {
+  const { host, ...options } = WAYS[way]!
+  await page.boot({ ...options, host: { ...host, memory: LITTLE } })
+  // `long` has 200 MiB, and only a few bytes of that are anywhere.
+  await page.sh(
+    `${NEW}; cp x long; ${print(ends(MOST))} >x; dd if=/dev/null of=long bs=1M seek=200 count=0 2>/dev/null`,
+  )
+  const asks = page.sh(`echo $$ >pid; ${script}`)
+  const { out, err } = await page.sh(
+    `until [ -s said ]; do clear; done >/dev/null; for i in $(seq ${RUNS}); do clear; done >/dev/null; kill -9 $(cat pid); head -n 1 said`,
+  )
+  const { status } = await asks
+  const wrong = await page.call<readonly string[]>("pageAudit")
+  await page.boot(WAYS[way])
+  if (out === `${says}\n` && status === KILLED && wrong.length === 0) return undefined
+  return JSON.stringify({ out, err, status, wrong })
+}
 /** Ends at once. */
 const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] = []) =>
   build({
@@ -60,6 +93,11 @@ const print = (bytes: Uint8Array): string =>
 /** The image has no `chmod`, but a copy may run like what it was copied from. */
 const NEW = "cp /usr/bin/clear x"
 const TEN = Array(10).fill("p").join(" ")
+const INSISTS: Readonly<Record<string, Insisting>> = {
+  "a fork": { script: `exec memory insist ${HALF} >said`, says: "Out of memory" },
+  "an exec": { script: `exec memory insist ${HALF} ./long >said`, says: "Out of memory" },
+  "a program that is too large": { script: "while :; do ./x; done 2>said", says: "Killed" },
+}
 /** 100,000 pieces of data, as many as engines allow. All are the same, so the shell can make ten times as many of them at once. */
 function pieces(): string {
   const [all, one] = [100_000, 100].map((count) =>
@@ -111,6 +149,12 @@ async function abuse(run: TestRun): Promise<void> {
     ),
     ...Object.fromEntries(
       MIB.map((mib) => [`a program that grows to ${mib} MiB`, (page) => page.call("grow", mib)]),
+    ),
+    ...Object.fromEntries(
+      Object.entries(INSISTS).map(([what, insisting]) => [
+        `a shell beside one that keeps asking for ${what}`,
+        (page) => insists(page, part, insisting),
+      ]),
     ),
     "programs that no compiler made": outside,
     "the kernel afterwards": afterwards,

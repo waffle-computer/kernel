@@ -3,7 +3,8 @@
  * it. Each Worker counts its own in the tables, so the count is right when a Worker lives longer than its programs, and
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
-import { type Kernel } from "../core.ts"
+import { ENOMEM } from "../abi/wire.ts"
+import type { Kernel, Rounds, Task } from "../core.ts"
 import { dropLarge, type Image, PAGE, sizeOf } from "./program.ts"
 
 /** In pages of 64 KiB. */
@@ -17,8 +18,9 @@ export interface MemoryLimits {
 /** 8 GiB, and 256 MiB of it for programs of up to 16 MiB. */
 export const MEMORY: MemoryLimits = { pages: 1 << 17, spare: 1 << 12, small: 1 << 8 }
 
-/** How often somebody asks again for memory after everybody has made room. */
+/** How often somebody who needs memory asks all Workers to make room, and how long each time takes. */
 export const ROOM_TRIES = 8
+export const ROOM_WAIT_MS = 25
 
 /** Memory that counts although no program has it. */
 export interface Held {
@@ -26,22 +28,30 @@ export interface Held {
   back(): void
 }
 
+/** Where a call that waits for room keeps what it remembers. */
+export interface Waiting {
+  rounds: Rounds | undefined
+}
+
+/** All programs together have as much as they may. An engine that has no memory left throws a `RangeError` of its own. */
+export class NoRoom extends RangeError {
+  constructor() {
+    super("the programs of this page have no memory left")
+  }
+}
+
 export class MemoryBudget {
-  /**
-   * `makeRoom` gives up what this Worker and the others only keep. With `checked` it throws when a Worker has given back more
-   * than it had.
-   */
+  /** `giveUp` drops what this Worker only keeps. With `checked` it throws when a Worker has given back more than it had. */
   constructor(
     private readonly kernel: Kernel,
-    private readonly makeRoom: () => void,
+    private readonly giveUp: () => void,
     private readonly limits: MemoryLimits = MEMORY,
     private readonly checked = false,
   ) {}
 
-  /** `make` an instance that begins with `pages`. Throws a `RangeError` when there are none left, like an engine. */
+  /** `make` an instance that begins with `pages`. */
   made(pages: number, make: () => Image): Image {
-    if (!this.reserve(pages, this.mostFor(pages)))
-      throw new RangeError("the programs of this page have no memory left")
+    if (!this.reserve(pages, this.mostFor(pages))) throw new NoRoom()
     return this.counted(pages, make)
   }
   /** The same in a `memory` that another program has left. It is counted already. */
@@ -50,7 +60,7 @@ export class MemoryBudget {
     const missing = Math.max(0, pages - has)
     const isRoom = this.reserve(missing, this.mostFor(pages))
     return this.counted(isRoom ? has + missing : has, () => {
-      if (!isRoom) throw new RangeError("the programs of this page have no memory left")
+      if (!isRoom) throw new NoRoom()
       memory.grow(missing)
       return make()
     })
@@ -68,11 +78,12 @@ export class MemoryBudget {
       throw error
     }
   }
-  /** Count `bytes` that are needed before a program runs. Undefined when there is no room. */
-  hold(bytes: number): Held | undefined {
+  /** Count `bytes` that are needed before a program runs, for a call of `p`. A number when there is no room, see `room`. */
+  hold(p: Task, at: Waiting, bytes: number): Held | number {
     // What is smaller than a page doesn't count, so that a script can start when others have taken everything.
     let pages = Math.floor(bytes / PAGE)
-    if (pages > 0 && !this.orMakeRoom(pages, (most) => this.reserve(pages, most))) return undefined
+    const errno = pages === 0 ? 0 : this.room(p, at, pages, (most) => this.reserve(pages, most))
+    if (errno !== 0) return errno
     return {
       back: () => {
         this.count(-pages)
@@ -95,17 +106,24 @@ export class MemoryBudget {
     return this.add(image, missing + ahead) || this.add(image, missing)
   }
   /** Make it `pages` large, for a saved program that comes in. That was let in before, so it may have everything. */
-  fit(image: Image, pages: number): boolean {
+  fit(image: Image, pages: number): void {
     const missing = pages - sizeOf(image)
-    return missing <= 0 || this.add(image, missing, this.limits.pages)
+    if (missing <= 0) return
+    if (!this.reserve(missing, this.limits.pages)) throw new NoRoom()
+    try {
+      image.memory.grow(missing)
+    } catch (error) {
+      this.count(-missing)
+      throw error
+    }
   }
   /** What all programs may have together when one of them gets this large. */
   private mostFor(pages: number): number {
     const { pages: all, spare, small } = this.limits
     return pages > small ? all - spare : all
   }
-  private add(image: Image, pages: number, most = this.mostFor(sizeOf(image) + pages)): boolean {
-    if (!this.reserve(pages, most)) return false
+  private add(image: Image, pages: number): boolean {
+    if (!this.reserve(pages, this.mostFor(sizeOf(image) + pages))) return false
     try {
       image.memory.grow(pages)
       return true
@@ -114,22 +132,43 @@ export class MemoryBudget {
       return false
     }
   }
-  /** Whether a program of this size can be saved when it forks, if need be after everybody has made room. */
-  hasRoom(pages: number): boolean {
-    return this.orMakeRoom(pages, (most) => {
+  /** Whether there is room for a program of this size, which `p` starts or forks. The answer is that of `room`. */
+  roomFor(p: Task, at: Waiting, pages: number): number {
+    return this.room(p, at, pages, (most) => {
       const has = (): boolean => this.kernel.memoryHeld() + pages <= most
       return has() || (dropLarge() && has())
     })
   }
-  /** `isRoom` hears how much all may have. The start of an instance gets a `RangeError` and does the same. */
-  private orMakeRoom(pages: number, isRoom: (most: number) => boolean): boolean {
+  /**
+   * 0 when `isRoom`, which hears how much all may have, or `-ENOMEM`. `BLOCK` while the other Workers give up what they only
+   * keep. A call of `p` that is made again after that asks them once more, until they have nothing left to give.
+   */
+  private room(
+    p: Task,
+    at: Waiting,
+    pages: number,
+    isRoom: (most: number) => boolean,
+  ): number {
+    const { kernel } = this
+    const { rounds } = at
     const most = this.mostFor(pages)
-    if (pages > most) return false
-    for (let tries = 0; !isRoom(most); tries++) {
-      if (tries === ROOM_TRIES) return false
-      this.makeRoom()
-    }
-    return true
+    at.rounds = undefined
+    if (pages > most) return -ENOMEM
+    if (isRoom(most)) return 0
+    if (rounds && performance.now() < rounds.until) return this.waitFor(p, at, rounds)
+    if (rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)) return -ENOMEM
+    this.giveUp()
+    if (isRoom(most)) return 0
+    kernel.starve()
+    const left = (rounds?.left ?? ROOM_TRIES) - 1
+    const until = performance.now() + ROOM_WAIT_MS
+    return this.waitFor(p, at, { held: kernel.memoryHeld(), until, left })
+  }
+  private waitFor(p: Task, at: Waiting, rounds: Rounds): number {
+    at.rounds = rounds
+    p.needsRoom = true
+    p.deadline = rounds.until
+    return this.kernel.blockUntil(p.slot)
   }
   /** What this Worker only keeps for its next fork goes first. */
   private reserve(pages: number, most: number): boolean {

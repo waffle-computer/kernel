@@ -1,4 +1,5 @@
 /* What a program finds in its memory, and what one leaves behind that keeps to no rule. */
+#include <errno.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -77,6 +78,18 @@ static int beyond(size_t pages) {
   spoil(end, end + pages * PAGE);
   leave(4);
 }
+/* Takes `pages` and asks for a fork, or for the program in `file`, until somebody ends it. Says once why it gets none. */
+static int insist(size_t pages, char *file) {
+  if (strcmp(grow(pages), "zeros")) return 2;
+  for (int refused = 0;; refused++) {
+    pid_t child = file ? execl(file, file, NULL) : fork();
+    if (child == 0) _exit(0);
+    if (child > 0) return puts("there was room") < 0;
+    if (refused > 0) continue;
+    puts(strerror(errno));
+    fflush(stdout);
+  }
+}
 
 int main(int argc, char **argv) {
   const char *what = argc > 1 ? argv[1] : "", *arg = argc > 2 ? argv[2] : "";
@@ -87,5 +100,6 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "clean")) return clean();
   if (!strcmp(what, "stray")) return stray(arg);
   if (!strcmp(what, "beyond")) return beyond((size_t)atol(arg));
+  if (!strcmp(what, "insist")) return insist((size_t)atol(arg), argc > 3 ? argv[3] : NULL);
   return 64;
 }

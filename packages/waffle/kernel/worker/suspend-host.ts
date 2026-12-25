@@ -28,6 +28,7 @@ import {
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
+import type { Waiting } from "./memory-budget.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
 import { arenaOf, type Image, Mode, type Program, rewind, type Snapshot } from "./program.ts"
@@ -306,10 +307,11 @@ export class SuspendHost extends Host {
     this.counters.suspends++
     this.current = undefined
     const seen = this.kernel.parkedAt
-    const { image, yielding } = p
-    // While its child waits, the parent can go on. It needs an instance of its own for that.
+    const { image, yielding, needsRoom } = p
+    p.needsRoom = false
+    // While its child waits, the parent can go on. It needs an instance of its own for that, and must not end for want of room.
     const isFirstTurn = yielding && !this.computing.has(p) && this.mayBeThrough(p)
-    if (image && image.lenders.length > 0 && !isFirstTurn) {
+    if (image && image.lenders.length > 0 && !isFirstTurn && !needsRoom) {
       tryStack(FRAMES_AHEAD)
       this.split(image, yielding)
     }
@@ -525,6 +527,21 @@ export class SuspendHost extends Host {
     }
     // In the same turn, before others who wait look.
     this.kernel.closeProgram(p.slot)
+    const image = this.startCompiled(p, program, result === BLOCK ? 0 : -result)
+    if (image) this.enter(image)
+    else this.suspended()
+  }
+  protected launchWithRoom(p: Task, program: Program): undefined {
+    this.resumed()
+    void this.startWithRoom(p, program)
+  }
+  private async startWithRoom(p: Task, program: Program): Promise<void> {
+    const at: Waiting = { rounds: undefined }
+    let result = BLOCK
+    while (result === BLOCK && !this.calls.gone(p)) {
+      result = this.budget.roomFor(p, at, program.first.pages)
+      if (result === BLOCK) await this.pause(p)
+    }
     const image = this.startCompiled(p, program, result === BLOCK ? 0 : -result)
     if (image) this.enter(image)
     else this.suspended()
