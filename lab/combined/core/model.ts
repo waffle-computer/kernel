@@ -143,6 +143,12 @@ export class Model {
   }
   /** For a new file, a slash behind the name counts before its length, as on Linux. */
   private leaf(from: Node, path: string, way: { readonly person: Person; links: number }, isNewFile = false): Leaf | Failed {
+    const leaf = this.wayTo(from, path, way)
+    if (failed(leaf)) return leaf
+    return isTooLong(leaf) && !(isNewFile && leaf.hasSlash) ? -ENAMETOOLONG : leaf
+  }
+  /** The name may be longer than one can be. */
+  private wayTo(from: Node, path: string, way: { readonly person: Person; links: number }): Leaf | Failed {
     if (path === "") return -ENOENT
     const bare = path.replace(/(?<=.)\/+$/, "")
     const cut = bare.lastIndexOf("/") + 1
@@ -150,10 +156,7 @@ export class Model {
     if (failed(directory)) return directory
     if (directory.type !== FileType.DIR) return -ENOTDIR
     if (!this.may(way.person, directory, May.SEARCH)) return -EACCES
-    const name = bare.slice(cut)
-    const hasSlash = bare.length < path.length
-    const isTooLong = name.length > LONGEST_NAME && !(isNewFile && hasSlash)
-    return isTooLong ? -ENAMETOOLONG : { directory, name, hasSlash }
+    return { directory, name: bare.slice(cut), hasSlash: bare.length < path.length }
   }
   private add(person: Person, { directory, name }: Leaf, make: () => Node | Failed): Node | Failed {
     if (directory.nlink === 0) return -ENOENT
@@ -386,15 +389,17 @@ export class Model {
   rename(p: Process, dirfd: number, path: string, to: string): number {
     const [from, target] = [this.base(p, dirfd, path), this.base(p, AT_CWD, to)]
     if (failed(from)) return from
-    if (failed(target)) return target
-    const old = this.leaf(from, path, { person: p, links: 0 })
+    const old = this.isRepaired ? this.wayTo(from, path, { person: p, links: 0 }) : this.leaf(from, path, { person: p, links: 0 })
     if (failed(old)) return old
+    if (failed(target)) return target
     // As on Linux, the way to both names comes before the names.
-    const next = this.leaf(target, to, { person: p, links: 0 })
+    const next = this.isRepaired ? this.wayTo(target, to, { person: p, links: 0 }) : this.leaf(target, to, { person: p, links: 0 })
     if (failed(next)) return next
     if ([old.name, next.name].some((name) => ["", ".", ".."].includes(name))) return -BUSY
+    if (isTooLong(old)) return -ENAMETOOLONG
     const node = old.directory.names.get(old.name)
     if (!node) return -ENOENT
+    if (isTooLong(next)) return -ENAMETOOLONG
     const isDirectory = node.type === FileType.DIR
     const over = next.directory.names.get(next.name)
     const refused = this.isRepaired ? this.refusesMove(p, old, next, node, over) : this.refusesMoveInTypeScript(p, old, next, node, over)
@@ -518,17 +523,20 @@ export class Model {
     }
   }
   private readonly asRoot = () => ({ person: SYSTEM, links: 0 })
-  /** Each directory that is missing belongs to whoever has the one above. */
+  /** Each directory that is missing belongs to whoever has the one above. TypeScript goes on as that one, and may not get far. */
   private makeDirectories(path: string): number {
     let above = this.root
+    let person: Person = SYSTEM
     for (const [i, name] of path.split("/").entries()) {
       if (name === "") continue
       const part = path.split("/").slice(0, i + 1).join("/")
       const isMissing = !["", ".", ".."].includes(name) && above.type === FileType.DIR && !above.names.has(name)
-      if (isMissing) this.add(SYSTEM, { directory: above, name, hasSlash: false }, () => this.node(FileType.DIR, 0o755, above))
-      const next = this.walk(this.root, part, true, this.asRoot())
+      const made = isMissing ? this.add(person, { directory: above, name, hasSlash: false }, () => this.node(FileType.DIR, 0o755, above)) : above
+      if (failed(made)) return made
+      const next = this.walk(this.root, part, true, { person, links: 0 })
       if (failed(next)) return next
       above = next
+      if (!this.isRepaired) person = { uid: next.uid, gid: next.gid }
     }
     return 0
   }
@@ -567,6 +575,7 @@ export class Model {
   }
 }
 
+const isTooLong = ({ name }: Leaf): boolean => name.length > LONGEST_NAME
 function signalsIn(set: bigint): Set<number> {
   const signals = new Set(Array.from({ length: MAX_SIGNAL }, (_, i) => i + 1).filter((signal) => ((set >> BigInt(signal - 1)) & 1n) !== 0n))
   return ((set >> CANCEL_BIT) & 1n) !== 0n ? signals.add(Signal.CANCEL) : signals

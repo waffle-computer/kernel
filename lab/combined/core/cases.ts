@@ -33,7 +33,7 @@ interface How {
   readonly appends?: boolean
   readonly mode?: number
 }
-interface Seen { readonly type: number; readonly ino: number; readonly mode: number; readonly uid: number; readonly gid: number; readonly nlink: number; readonly size: number; readonly rdev: number; readonly has: number }
+interface Seen { readonly dev: number; readonly type: number; readonly ino: number; readonly mode: number; readonly uid: number; readonly gid: number; readonly nlink: number; readonly size: number; readonly rdev: number; readonly has: number }
 
 /** The calls as a program would make them, and what else happens in the system meanwhile. */
 export class Hand {
@@ -85,7 +85,7 @@ export class Hand {
     const { view } = this.world.guest
     const long = (at: number): number => Number(view.getBigUint64(OUT_AT + at, true))
     const word = (at: number): number => view.getUint32(OUT_AT + at, true)
-    return { ino: long(8), type: long(16), nlink: long(24), size: long(32), has: word(64), mode: word(68), uid: word(72), gid: word(76), rdev: long(88) }
+    return { dev: long(0), ino: long(8), type: long(16), nlink: long(24), size: long(32), has: word(64), mode: word(68), uid: word(72), gid: word(76), rdev: long(88) }
   }
   /** Sets the mask, and returns the old one, or a negative result. */
   mask(how: number, set: bigint): bigint | number {

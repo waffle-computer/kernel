@@ -42,7 +42,7 @@ import {
 import { FileSystem } from "../../kernel/core-ts/combined/devices.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
-import { Callers, Root } from "./callers.ts"
+import { Callers, Root, type Seen } from "./callers.ts"
 import { makerInTypeScript, takeOverInTypeScript } from "./in-typescript.ts"
 import { WORKER } from "./workers.ts"
 
@@ -144,10 +144,10 @@ export class World implements Parts {
   with(more: Partial<Parts>): World {
     return new World({ ...this, ...more })
   }
-  /** The row of the file at this path. Programs only see its number. */
-  rowOf(path: string): number {
+  /** The row of the file at this path, or of one that `stat` has told about. Programs only see its number. */
+  rowOf(file: string | Pick<Seen, "dev" | "ino">): number {
     const { store, at } = this
-    const { dev, ino } = this.root.look(path)
+    const { dev, ino } = typeof file === "string" ? this.root.look(file) : file
     for (let row = 1; row < store[Head.INODE_HIGH]!; row++) {
       const words = at.inode + row * I.WORDS
       // Files in memory have numbers of their own, which files on disk may have too.
@@ -155,7 +155,7 @@ export class World implements Parts {
         store[words + I.MODE] !== 0 && FileSystem.FILES + store[words + I.VOLUME]! === dev
       if (isThere && (store[words + I.FILE]! & ~ON_DISK) === ino) return row
     }
-    throw new Error(`${path} has no row`)
+    throw new Error(`file ${ino} has no row`)
   }
   /** The number of the Worker that has the lock, one more than its own, or 0. */
   get lockHolder(): number {
@@ -382,7 +382,7 @@ export function inOneMoment({ store, at }: World): void {
 
 /** A process of its own, with `/open` as its working directory. */
 export function newTask({ kernel, by }: Pick<World, "kernel" | "by">, { uid, gid }: User): Task {
-  const slot = kernel.createHost(WORKER, uid, gid)
+  const slot = kernel.createHost(WORKER)
   if (slot < 0) throw new Error(`no process: ${slot}`)
   // It stands for a program, which gets no more than one.
   kernel.setProc(slot, P.IsPage, 0)
@@ -390,6 +390,9 @@ export function newTask({ kernel, by }: Pick<World, "kernel" | "by">, { uid, gid
   // The steps before may have moved or removed the first one.
   if (by.chdir(task, "/open") !== 0 && by.chdir(task, "/") !== 0)
     throw new Error("no directory to work in")
+  // Root has gone there, because the user may not be allowed to.
+  kernel.setProc(slot, P.Uid, uid)
+  kernel.setProc(slot, P.Gid, gid)
   return task
 }
 

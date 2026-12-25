@@ -93,7 +93,11 @@ const OPENS: Readonly<Record<string, Stop>> = {
 }
 const PROGRAM = "/open/program"
 const programFiles = (h: Hand): ProgramFiles => new ProgramFiles(h.world.calls)
-const putProgram = (h: Hand): void => h.world.root.put(PROGRAM, new Uint8Array(100), 0o755)
+/** Somebody has had it open before. So the handle that the call takes and gives back is on the list of free ones already. */
+function putProgram(h: Hand): void {
+  h.world.root.put(PROGRAM, new Uint8Array(100), 0o755)
+  h.world.by.close(h.task, h.open(PROGRAM))
+}
 const openProgram = (h: Hand): ProgramFacts | number =>
   programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot))
 /** The handle by which a Worker has it open. */
