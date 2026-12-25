@@ -1,6 +1,7 @@
 /** Files and names that come late: what a page brings, when, and what programs see of it. Run in browsers. */
 import type { Result } from "../combined/driver.ts"
 import { Errno } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { ending } from "../../packages/waffle/tests/kernel/apps/one-file/programs.ts"
 import { CannotBring, type Supplier } from "./pending.ts"
 import { hexOf, sourceOf } from "./source.ts"
 import type { MountOptions } from "../../packages/waffle/kernel/core-ts/late/volumes.ts"
@@ -213,6 +214,10 @@ export const CASES: readonly Case[] = [
     await s.file("/work/a", await s.machine.program("cat"), 0o755)
     await s.file("/work/in", HELLO)
   }, "late spawn ./a once in; ls", { out: "hello\nended 0\na\nin\nonce\n", asked: ["1", "2"] }],
+  ["posix_spawn of a program that nobody knows", async (s) => {
+    await s.file("/work/a", ending(3), 0o755)
+    await s.file("/work/in", HELLO)
+  }, "late spawn ./a once in", { out: "ended 3\n", asked: ["1", "2"] }],
   ["posix_spawn gets no file", async (s) => s.file("/work/in", HELLO, 0o644, Errno.IO), "late spawn /usr/bin/cat once in; echo $?", { out: "I/O error\n1\n", asked: ["1"] }],
   ["the parent ends in posix_spawn", async (s) => {
     s.hold()

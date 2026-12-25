@@ -63,7 +63,7 @@ function lacking(): Uint8Array {
   return new Uint8Array(whole.slice(0, afterTypes).concat(section, whole.slice(afterTypes)))
 }
 const EXEC: Import = { module: "runtime_proc", name: "exec", params: [I32, I32], results: [I32] }
-/** Goes on as `/work/lacking`: a record with the addresses of its path, its arguments and its environment. */
+/** Tries to go on as `/work/lacking`, and ends when that fails: a record with the addresses of its path, its arguments and its environment. */
 const GOES_ON = build({
   imports: [EXEC],
   functions: [{ code: constant(0).concat(constant(12), call(0), DROP), export: "_start" }],
@@ -184,13 +184,11 @@ test(
   HANG_MS,
 )
 test(
-  "what fails after the first program has begun is no failed start",
+  "an `exec` that fails is no failed start of the program that has made it",
   async () => {
     const { start, ended, kernel } = await open()
     const pid = start("/work/goes-on")
-    const [over, status] = await ended()
-    expect([over, startErrnoOf(status)]).toEqual([pid, 0])
-    expect(status).not.toBe(exited(0))
+    expect(await ended()).toEqual([pid, exited(0)])
     expect(kernel.audit()).toEqual([])
   },
   HANG_MS,
