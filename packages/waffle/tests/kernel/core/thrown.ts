@@ -7,10 +7,9 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
-import { FdFlag, RIGHT_READ } from "../../../kernel/abi/wire.ts"
+import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Disposition, Errno, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
 import { answering, AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
@@ -31,7 +30,8 @@ const ROOM = 9000
 /** Fits into one step of the module, but goes out in parts when the pipe has only `LITTLE` room. */
 const PARTED = 6000
 const LITTLE = 3000
-const RANDOM = "/dev/urandom"
+/** Only TypeScript opens a program of the image. */
+const TOOL = "/bin/tool"
 const [OWN, THIRD] = [0x41, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
@@ -230,17 +230,15 @@ const BROKEN: Readonly<Record<string, Broken>> = {
   },
   "a call of TypeScript": {
     needsRust: false,
-    // Rust begins with it, and has no random bytes.
-    call: ({ world: { calls, files } }, program) => {
-      files.device(RANDOM, Device.URANDOM)
-      if (program.open(RANDOM, RIGHT_READ) !== 0) throw new Error(`${RANDOM} doesn't open`)
-      const { read } = calls
-      calls.read = (...asked) => {
-        calls.read = read
-        read.apply(calls, asked)
+    // Rust begins with it.
+    call: ({ world: { calls } }, program) => {
+      const { open } = calls
+      calls.open = (...asked) => {
+        calls.open = open
+        open.apply(calls, asked)
         throw new RangeError("Maximum call stack size exceeded.")
       }
-      program.read(program.opened!)
+      program.open(TOOL)
     },
   },
 }

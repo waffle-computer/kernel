@@ -247,7 +247,6 @@ export const FILE_CASES: Cases = {
     call: (p) => p.read(0, 5000),
   },
   "read a directory": {
-    notInRust: true,
     prepare: (p) => open(p, "/etc"),
     call: (p) => p.read(0, 100),
   },
