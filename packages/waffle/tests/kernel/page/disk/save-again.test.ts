@@ -62,8 +62,8 @@ async function refused(worker?: QuietWorker) {
   const seen: boolean[] = []
   const stuck = { isThere: async () => true, free: async () => void seen.push(true) }
   const disk = await startMounted({ stuck }, worker)
-  const closing = (limitMs: number): Promise<boolean> => {
-    const answer = disk.close({ w, at }, limitMs)
+  const closing = (limitMs: number, gone?: Promise<void>): Promise<boolean> => {
+    const answer = disk.close({ w, at }, limitMs, gone)
     setFileState(w, FileState.CLOSED)
     return answer
   }
@@ -92,5 +92,13 @@ test("a page whose volume was changed by somebody else meanwhile waits no longer
   while (!isHeld(w)) await Bun.sleep(1)
   setFileState(w, FileState.CHANGED)
   worker.say({ trouble: { code: "OWNER_LOST", message: "somebody else wrote to it" } })
+  expect(await answer).toBe(false)
+})
+test("nor does one whose disk Worker is gone by then", async () => {
+  const gone = Promise.withResolvers<void>()
+  const { w, closing } = await refused()
+  const answer = closing(NEVER, gone.promise)
+  while (!isHeld(w)) await Bun.sleep(1)
+  gone.resolve()
   expect(await answer).toBe(false)
 })

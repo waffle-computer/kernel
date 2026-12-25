@@ -50,6 +50,8 @@ export class OwnDisk {
   private movedAt = -Infinity
   /** It has given its file and its lock back, and won't take them again. */
   private hasLetGo = false
+  /** The browser has ended it, and nothing else says so. */
+  private isGone = false
   private ending: Promise<void> | undefined
   private readonly here = Promise.withResolvers<void>()
   private readonly opened = Promise.withResolvers<void>()
@@ -138,12 +140,13 @@ export class OwnDisk {
   }
 
   /**
-   * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`. Answers
-   * whether all is saved: a file that takes long only to close has its last save behind it. A page that has given its file to
-   * others before doesn't take it back for that: what its programs wrote since is lost as in a crash, and like what the disk
-   * refused by then, it is not saved.
+   * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`, but no longer
+   * than until the Worker is `gone`. Answers whether all is saved: a file that takes long only to close has its last save behind
+   * it. A page that has given its file to others before doesn't take it back for that: what its programs wrote since is lost as in
+   * a crash, and like what the disk refused by then, it is not saved.
    */
-  async close(store: StoreWords, limitMs: number): Promise<boolean> {
+  async close(store: StoreWords, limitMs: number, gone?: Promise<void>): Promise<boolean> {
+    void gone?.then(() => (this.isGone = true))
     const isKept = await this.saveLast(store, limitMs)
     this.hasLetGo = isAway(store.w)
     return isKept
@@ -170,7 +173,7 @@ export class OwnDisk {
    */
   private async tryAgain(store: StoreWords, limitMs: number): Promise<void> {
     const { w } = store
-    const canHelp = (): boolean => !isAllKept(store) && !hasFailed(w) && !this.trouble
+    const canHelp = (): boolean => !isAllKept(store) && !hasFailed(w) && this.isWorking
     if (!canHelp()) return
     const end = performance.now() + limitMs
     takeBack(w)
@@ -179,13 +182,16 @@ export class OwnDisk {
     letGo(w)
     await this.whileIn(w, isOpen, limitMs)
   }
+  private get isWorking(): boolean {
+    return !this.trouble && !this.isGone
+  }
   private async whileIn(
     w: Int32Array,
     isSo: (w: Int32Array) => boolean,
     limitMs: number,
   ): Promise<void> {
     const started = performance.now()
-    while (isSo(w) && !this.trouble) {
+    while (isSo(w) && this.isWorking) {
       const quietFrom = Math.max(started, this.movedAt + TELL_EVERY_MS)
       const left = quietFrom + limitMs - performance.now()
       if (left <= 0) return

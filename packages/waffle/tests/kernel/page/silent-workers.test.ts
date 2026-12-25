@@ -295,6 +295,17 @@ test("a disk Worker that ends while it waits for the volume ends the start", asy
   expect(await word).toBe("the disk Worker has ended")
   expect(endedOf(disks)).toEqual([true])
 })
+test("a disk Worker that ends after it has mounted the volume ends the start, and nobody waits for its last save", async () => {
+  const word = wordOf(boot({ volume: "one", saveLimitMs: 4 * PATIENT_MS }))
+  const disk = await started(disks, 1)
+  const { setup, end } = lives(disk)
+  SharedStore.format(setup.memory, setup.at, false)
+  disk.says({ ready: 1, lostSince: undefined })
+  await started(workers, 1)
+  end()
+  expect(await word).toBe("the disk Worker has ended")
+  expect([endedOf(disks), endedOf(workers)]).toEqual([[true], [true]])
+})
 /** A volume that somebody else has mounted. `stick`: somebody takes the store's lock, and never gives it back. */
 function mounted(isStuck = false) {
   const { promise, resolve } = Promise.withResolvers<void>()

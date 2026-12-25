@@ -900,7 +900,7 @@ export class System {
     if (!volume) return true
     if (!own) return isAllSaved(files)
     await this.finishReaping()
-    return own.close(files, saveLimitMs)
+    return own.close(files, saveLimitMs, this.diskGone)
   }
   /**
    * Deleted files are freed in steps, and each step is a change. What the last save doesn't have of that is left to whoever

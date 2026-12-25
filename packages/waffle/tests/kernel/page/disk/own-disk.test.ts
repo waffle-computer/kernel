@@ -285,6 +285,25 @@ test("a disk that fails at the end is not waited for", async () => {
   worker.say({ trouble: DEVICE })
   expect(await closing).toBe(false)
 })
+/** Not told by itself: the browser has ended it. */
+test.each([
+  { what: "saves", first: FileState.OPEN, last: FileState.OPEN, isSaved: false },
+  { what: "closes its file", first: FileState.OPEN, last: FileState.CLOSING, isSaved: true },
+  { what: "opens it again", first: FileState.CLOSED, last: FileState.CLOSED, isSaved: true },
+])(
+  "a disk Worker that is gone while it $what is not waited for",
+  async ({ first, last, isSaved }) => {
+    const w = words()
+    const disk = await mountedDisk()
+    const gone = Promise.withResolvers<void>()
+    setFileState(w, first)
+    const closing = disk.close({ w, at }, NEVER, gone.promise)
+    await Bun.sleep(QUIET_MS)
+    setFileState(w, last)
+    gone.resolve()
+    expect(await closing).toBe(isSaved)
+  },
+)
 test.each([0, Errno.NOSPC])(
   "a page that had given its volume away ends without it, and knows whether that was saved: %p",
   async (errno) => {
