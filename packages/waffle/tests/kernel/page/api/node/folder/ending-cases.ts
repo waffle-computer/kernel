@@ -138,9 +138,13 @@ async function endedInSlowCall(tree: Tree): Promise<readonly unknown[]> {
   const ticket = open.openOwn(() => openSync(path, constants.O_RDWR))
   const read = `postMessage(0); ${moveIn(ticket, "readSync(file, new Uint8Array(1))")}`
   const slow = new Scene(threadWith(path, read), table)
-  const isIn = await until(() => open.using(ticket, (row) => open.markOf(row)) === Step.IS_IN)
-  const waits = `${moveIn(ticket)}; postMessage("has moved")`
+  const step = (): unknown => open.using(ticket, (row) => open.markOf(row))
+  const isIn = await until(() => step() === Step.IS_IN)
+  const isComing = `open.using(${ticket}, (row) => open.mark(row, ${Step.COMES}))`
+  const waits = `${isComing}; ${moveIn(ticket)}; postMessage("has moved")`
   const next = new Scene(threadWith(path, waits), table, THREAD + 1)
+  // It has to wait already when the first one ends, so that somebody must wake it.
+  const isNext = await until(() => step() === Step.COMES)
   const over = slow.over(SOON_MS)
   await sleep(SOON_MS + 2 * LIMIT_MS)
   // Only now its call ends, and the thread with it.
@@ -149,7 +153,7 @@ async function endedInSlowCall(tree: Tree): Promise<readonly unknown[]> {
   const said = await next.says()
   await next.end()
   open.close(ticket)
-  return [isIn, said, openIn(tree)]
+  return [isIn, isNext, said, openIn(tree)]
 }
 
 export const endingCases: readonly PageCase[] = [
@@ -212,7 +216,7 @@ export const endingCases: readonly PageCase[] = [
   },
   {
     name: "ending: a thread that is ended in a slow call at the position leaves it to the next one",
-    right: [true, "has moved", []],
+    right: [true, true, "has moved", []],
     got: () => inTree(endedInSlowCall),
   },
   {
