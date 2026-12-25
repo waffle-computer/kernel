@@ -33,6 +33,7 @@ import {
   Head,
   I as Pipe,
   InodeField,
+  leftInMemory,
   LoadField,
   LoadState,
   LOCK_WAITERS,
@@ -46,6 +47,7 @@ import {
   PAGE_OWNER,
   PIPE_BASE,
   PIPE_BUF,
+  ROOM_TRIES,
   ROOT_INO,
   type StoreStat,
   Task,
@@ -473,9 +475,11 @@ class ColdPage {
   readonly forgotten: number
   readonly page: Page
   private readonly state: number
-  constructor() {
+  constructor(most?: number) {
     const disks: NearDisk[] = []
-    const world = worldOn((memory, at) => void disks.push(new NearDisk(memory, at, false)))
+    const world = worldOn(
+      (memory, at) => void disks.push(new NearDisk(memory, at, false, undefined, most)),
+    )
     this.near = disks[0]!
     this.h = new Hand(false).with(world)
     this.other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
@@ -497,14 +501,17 @@ class ColdPage {
   look(): number | undefined {
     return this.page.files.stat("/home/u/pub/deep", true, newStat())
   }
+  get words(): Int32Array {
+    return this.h.world.files.w
+  }
   get question(): number {
-    return this.h.world.files.w[this.state]!
+    return this.words[this.state]!
   }
   /** What the disk says about it, without bringing anything. */
   answer(errno: number): void {
-    const { w } = this.h.world.files
-    w[this.state - LoadField.STATE + LoadField.ERRNO] = errno
-    w[this.state] = LoadState.DONE
+    const { words } = this
+    words[this.state - LoadField.STATE + LoadField.ERRNO] = errno
+    words[this.state] = LoadState.DONE
   }
 }
 
@@ -514,6 +521,9 @@ const processesOf = ({ kernel, at }: World): number =>
     (state) => state !== 0,
   ).length
 
+const PAGE = 4096
+/** For all files of a system that saves nothing. */
+const FEW_PAGES = 100
 const [NAME, OF_SYSTEM] = ["/open/a", "/etc/shadow"]
 /** One of `USERS`, who may change what is in `/open`. */
 const STRANGER = 3
@@ -930,6 +940,32 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the question afterwards", cold.question, LoadState.NONE)
     f.equal("a new look", cold.look(), BLOCK)
     f.equal("its question", cold.question, LoadState.ASKED)
+  },
+  // It goes away to wait, and makes the call from its start again. So the core counts for it.
+  "the page asks for room only so often"(f) {
+    const cold = new ColdPage(FEW_PAGES)
+    const { files } = cold.page
+    const flags = OpenFlag.CREAT | OpenFlag.WRITE
+    const handle = files.open("/open/much", flags, MODE, { acts: ActsAs.Itself })!
+    let end = 0
+    while (leftInMemory(cold.words) > 1) end += files.write(handle, new Uint8Array(PAGE), end)!
+    /** Each answer is `errno`, and saves nothing. */
+    const write = (bytes: number, errno: number): { answer: number | undefined; asked: number } => {
+      for (let asked = 0; ; asked++) {
+        const answer = files.write(handle, new Uint8Array(bytes), end)
+        if (answer !== BLOCK || asked > 2 * ROOM_TRIES) return { answer, asked }
+        cold.answer(errno)
+      }
+    }
+    for (const bytes of [BYTES_AT_ONCE, 3 * BYTES_AT_ONCE]) {
+      const helpless = write(bytes, 0)
+      f.equal(`${bytes} bytes`, helpless.answer, -Errno.NOSPC)
+      f.equal(`${bytes} bytes: so often it asked`, helpless.asked, ROOM_TRIES)
+      const refused = write(bytes, -Errno.IO)
+      f.equal(`${bytes} bytes that the disk refuses`, refused.answer, -Errno.IO)
+      f.equal(`${bytes} bytes: it asked again`, refused.asked, 1)
+    }
+    f.isWhole(cold.h)
   },
   "a question that somebody with the lock kept from waiting is answered too"(f) {
     const cold = new ColdPage()

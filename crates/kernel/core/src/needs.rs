@@ -10,7 +10,7 @@ use crate::saves::{ask_for_save, is_done, outcome};
 use crate::waits::wait_on;
 use abi::layout::{Errno, LoadState, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
-use ground::ids::InodeId;
+use ground::ids::{InodeId, Owner};
 use ground::lock::{self, Outside};
 use ground::tables::area::Area;
 use ground::tables::global;
@@ -69,6 +69,14 @@ fn ask(me: Caller, asked: u32) -> Result<u64, Refusal> {
         return Err(Errno::EIO.into());
     }
     let area = me.area();
+    let asked = if me.worker == Owner::PAGE {
+        // The page goes away to wait, and then makes the call from its start again. So it can't count.
+        let before = area.asked_before();
+        before.put(before.get() + 1);
+        before.get() - 1
+    } else {
+        asked
+    };
     let first = area.need_first().get();
     let (most, errno) = if first == store::LOAD_NAMES {
         (MOST_NAMES, Errno::ENOMEM)

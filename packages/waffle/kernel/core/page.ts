@@ -462,8 +462,10 @@ export class PageCore {
         this.waiting.add(process)
         return BLOCK
       }
+      // The caller goes on with smaller steps, and those need what the disk has answered.
+      if (answer === Answer.NEEDS) return undefined
       if (this.waiting.delete(process)) core.fileOver(process)
-      if (answer === Answer.NOT_HERE || answer === Answer.NEEDS) return undefined
+      if (answer === Answer.NOT_HERE) return undefined
       return answer < 0 ? answer : Number(BigInt.asUintN(COUNT_BITS, reply))
     }
   }
