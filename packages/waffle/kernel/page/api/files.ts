@@ -35,10 +35,10 @@ export type FilesApi = Pick<
   | "writeFileDurable"
 >
 const decoder = new TextDecoder()
-const NEVER = new AbortController().signal
 
 export function filesOf(page: Page): FilesApi {
-  const { ending, started, options } = page
+  const { ending, life, options, started, supplies } = page
+  const { lost } = life.ownership
   const state = new FilesState(page)
   // Registered before any other hook, so it is the last: hooks may use files, and none is open when they are saved.
   ending.onDispose(async () => {
@@ -71,8 +71,7 @@ export function filesOf(page: Page): FilesApi {
       const index = image.find(found.source)
       // Nobody puts those into the store before somebody writes to the file.
       if (index !== NONE) return new Uint8Array(image.bytesOf(index))
-      const { supplies } = page
-      await bringLate({ bring, files, supplies }, found, toStore(path), signal ?? NEVER)
+      await bringLate({ bring, files, supplies, lost }, found, toStore(path), signal)
     }
   }
   const write = async (path: string, order: WriteOrder): Promise<void> => {
@@ -106,7 +105,7 @@ export function filesOf(page: Page): FilesApi {
     stat: async (path, { follow = true } = {}) => {
       const { image, store } = await running()
       const found = await store.tree.find(path, follow)
-      return found && statOf(found, isPending({ image, supplies: page.supplies }, found.stat))
+      return found && statOf(found, isPending({ image, supplies }, found.stat))
     },
     lookup: async (path) => {
       const found = await (await running()).store.tree.lookup(path)

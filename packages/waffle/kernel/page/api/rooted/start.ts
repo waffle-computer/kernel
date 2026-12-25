@@ -20,14 +20,16 @@ export interface Rooted {
   end(): Promise<void>
 }
 
-const NEVER = new AbortController().signal
-
 export function startRooted(
   { bring, core, files, image, kernel, notices, tellWatchers }: Started,
   supplies: Supplies,
+  /** Aborted when the runtime loses its volume. */
+  lost: AbortSignal,
 ): Rooted {
   const session = new Session(files)
   const locks = new FileLocks(kernel, files, notices, core && new LocksInRust(core))
+  // Whoever waits for one hears of the loss then, and not once somebody gives it back.
+  lost.addEventListener("abort", () => locks.interrupt(), { once: true })
   const imageBytes = (source: Int32Array): Uint8Array => {
     const index = image.find(source)
     if (index === NONE) throw contentPending(files.isDurable)
@@ -36,7 +38,7 @@ export function startRooted(
   const bringContents = async (stat: StoreStat, name: string): Promise<boolean> => {
     const { aux, source, type } = stat
     if (type !== FileType.FILE || aux === 0 || image.find(source) !== NONE) return false
-    await bringLate({ bring, files, supplies }, stat, name, NEVER)
+    await bringLate({ bring, files, supplies, lost }, stat, name)
     return true
   }
   const { steps, saving } = session

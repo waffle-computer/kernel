@@ -52,8 +52,9 @@ import {
   type TellStage,
 } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
+import { hasLostVolume, lossOf } from "./loss.ts"
 import { formatInMemory, memoryLimit, startWhenNeeded } from "./memory-files.ts"
-import { DISK_ENDED, isAllSaved, lossOf, type OwnDisk } from "./own-disk.ts"
+import { diskEnded, isAllSaved, type OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
@@ -364,9 +365,16 @@ export class System {
   private async openWithDisk(): Promise<void> {
     const opening = this.open()
     const lost = this.diskGone?.then(() => {
-      throw this.own?.trouble ? errorOf(this.own.trouble) : new Error(DISK_ENDED)
+      throw this.own?.trouble ? errorOf(this.own.trouble) : diskEnded()
     })
-    await unlessAborted(lost ? Promise.race([opening, lost]) : opening, this.options.signal)
+    try {
+      await unlessAborted(lost ? Promise.race([opening, lost]) : opening, this.options.signal)
+    } catch (error) {
+      // The disk Worker marks its end before this page hears of it, and the stop that follows would keep it from being told. That
+      // stop also ends the wait for the lock, which somebody may keep for good.
+      if (hasLostVolume(this.files)) void this.tellDiskLost()
+      throw error
+    }
   }
   private async open(): Promise<void> {
     const { volume, warm = 1, tellStage, startLimit } = this.options
@@ -464,8 +472,10 @@ export class System {
   private async tellDiskLost(): Promise<void> {
     if (this.stopped) return
     this.loss = lossOf(this.files.w, this.own?.trouble)
+    // Marked first. So whoever hears of it finds no file any more, also in the same moment.
+    const marking = this.undertaker.loseDisk(DISK_OWNER)
     this.options.onLost?.(this.loss)
-    await this.undertaker.loseDisk(DISK_OWNER)
+    await marking
   }
 
   /** Resolves when the Worker takes programs, or was ended before. A system that was given up starts none. */
