@@ -2,11 +2,10 @@
 import { type PageCase, Place, sleep, textOf } from "../case.ts"
 import { builtProgram, until, Watch, withOptions } from "../catalog/cases.ts"
 import { LATE_ADAPTER, SCRIPTS } from "./asked.ts"
-import { bytesAt, endOf, moduleOf } from "./cases.ts"
+import { bytesAt, endOf, LANE_WORKERS, lanesIn, moduleOf } from "./cases.ts"
 
 const JS = "/usr/bin/js"
 const SAYS = ["-e", "os.write('here\\n')"]
-const LANE_WORKERS = ["/lane-worker.js", "/runner.js"]
 const LAST_LOOK_MS = 300
 const LOOK_MS = 5
 /** `tool` under another name. */
@@ -56,8 +55,8 @@ export const aheadCases: readonly PageCase[] = [
         return await withOptions(place, {}, async (own) => {
           const seen = await registerAhead(own)
           await until(() => seen.states.includes("loaded"))
-          await until(() => LANE_WORKERS.every((url) => watch.urls.includes(url)))
-          const there = LANE_WORKERS.filter((url) => watch.urls.includes(url))
+          await until(() => lanesIn(watch).length === LANE_WORKERS.length)
+          const there = lanesIn(watch)
           const states = seen.states.slice()
           return [there, states, await say(own), await say(own), seen.loads]
         })
