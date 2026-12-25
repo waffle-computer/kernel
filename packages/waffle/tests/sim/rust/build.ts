@@ -23,6 +23,14 @@ const NAMES = ["core", "checks"] as const
 /** Of the tables of the core and its sources. */
 const [AT_FILE, LIB_FILE] = ["ground/src/at.rs", "ground/src/lib.rs"] as const
 
+/** What else decides about a build: which compiler, with which flags, and what is refused of what it makes. */
+const BUILT_WITH = [
+  "rust-toolchain.toml",
+  "packages/waffle/scripts/build-kernel.ts",
+  "packages/waffle/scripts/kernel-module.ts",
+] as const
+const builtWith = BUILT_WITH.map((path) => readFileSync(join(REPOSITORY, path), "utf8")).join("\0")
+
 /** By their paths below the folder of the crates. */
 type Sources = Map<string, string>
 function sources(): Sources {
@@ -71,7 +79,7 @@ function plantAll(all: Sources): void {
 }
 
 function hashOf(all: Sources): string {
-  const hasher = new Bun.CryptoHasher("sha256")
+  const hasher = new Bun.CryptoHasher("sha256").update(`${builtWith.length}\0${builtWith}`)
   for (const [path, text] of all) hasher.update(`${path}\0${text.length}\0${text}`)
   return hasher.digest("hex")
 }

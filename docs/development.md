@@ -191,10 +191,11 @@ unnoticed. These are known, and there may be more:
 ### Simulate threads with the core in Rust
 
 `lock-lives-in-rust` and `lock-turns-in-rust` are the two suites of the lock once more, with the same plans
-and the same rules. There the Workers make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md),
-and so does the page as long as it does not have the lock itself. The lists of orders are there too, with
-`-in-rust` behind their names. All of them need the compiler from `rust-toolchain.toml`, so they run by name
-only:
+and the same rules. In the first the Workers make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md),
+and so does the page as long as it does not have the lock itself. In the second only those Workers do that
+wait for the lock. The ones that take it again and again step aside after each change, and that is
+TypeScript, as is all that the page does there. The lists of orders are there too, with `-in-rust` behind
+their names. All of them need the compiler from `rust-toolchain.toml`, so they run by name only:
 
 ```sh
 bun run sim --suite lock-lives-in-rust --seed 0x40
@@ -207,13 +208,21 @@ bun run sim:long --only in-rust --jobs 4    # many more seeds, and all lists
 simulator makes a step of it. The planted faults are in `tests/sim/rust/planted.ts`. One build has all of
 them, and is told with its start which one counts.
 
+In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because
+both keep the same rules. Here that fails the run, whichever call it is, so these suites can't pass by
+looking at the other core. `tests/sim/rust/core.ts` lists the calls for which the same number means something
+else.
+
 A run that finds nothing says less there than the words "the core passes" would:
 
 - Nobody comes in between in the middle of `memory.copy` or `memory.fill`, and whoever ends there has done
   all of it or nothing.
-- The only change of a Worker is one of two words, made by a function that is there for tests. Besides that
-  the page tells Workers to stop, clears away what they leave, and gives up the system. No other call of the
-  core runs in these suites, so they test the lock and the undo log, and not what the kernel does with them.
+- The only change of a Worker is one of two words, and in `lock-lives-in-rust` the same change before it,
+  which is refused. Functions that are there for tests make them. Besides that the page tells Workers to stop,
+  clears away what they leave, and gives up the system. No other call of the core runs in these suites, so
+  they test the lock and the undo log, and not what the kernel does with them. How the undo log keeps readers
+  of files out isn't tested either.
+- A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
 - Nobody has a program, so the part of the core that stands beside programs is not there.
 - Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
   makes with the lock in hand, waiting for the lock, and writers that step aside.
