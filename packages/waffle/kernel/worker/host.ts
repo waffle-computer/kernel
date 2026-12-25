@@ -82,7 +82,7 @@ import {
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
 import { keyOf, type Lent, ProgramFile } from "./program-file.ts"
 import { Starting } from "./starting.ts"
-import { isShort, MemoryBudget } from "./memory-budget.ts"
+import { MemoryBudget, type Waiting } from "./memory-budget.ts"
 import { Room } from "./room.ts"
 import { type Copies, type Counters, type HostOptions, Spread } from "./options.ts"
 import { forkInside, OtherVersion } from "./packed.ts"
@@ -479,6 +479,10 @@ export abstract class Host implements Lifecycle {
     if (memory) this.slots.begun(image)
     return image
   }
+  /** What every later run of the program must find. This instance has not run yet. */
+  protected firstBytes({ program: { first }, place: { guest } }: Image): Uint8Array {
+    return guest.bytes.slice(first.from, first.from + first.length)
+  }
   /** Give up what nobody uses here. */
   private giveUpKept(): void {
     this.counters.starved++
@@ -536,8 +540,9 @@ export abstract class Host implements Lifecycle {
   /** An instance for the program that `p` has become. Undefined when there is none, or not yet. */
   protected launch(p: Task): Image | undefined {
     const program = p.next!
-    const errno = this.room.reserve(p, program)
-    if (isShort(errno)) return this.launchWithRoom(p, program)
+    const at: Waiting = { rounds: undefined }
+    const errno = this.room.toGoOn(p, program, at)
+    if (errno === BLOCK) return this.launchWithRoom(p, program, at)
     p.next = undefined
     if (errno !== 0) return this.notLaunched(p, -errno)
     const image = this.room.take(p, program)!
@@ -548,7 +553,7 @@ export abstract class Host implements Lifecycle {
     return image
   }
   /** Starts `p` once there is room for its program, or ends it when there will be none. */
-  protected abstract launchWithRoom(p: Task, program: Program): undefined
+  protected abstract launchWithRoom(p: Task, program: Program, at: Waiting): undefined
   /** The program before it is gone, so only a command of the page can still say why. */
   private notLaunched(p: Task, errno: number): undefined {
     p.over = isBeginning(this.kernel, p.slot) ? notStarted(errno) : signaled(Signal.KILL)

@@ -6,7 +6,7 @@ import { BLOCK } from "../abi/calls.ts"
 import { ENOMEM } from "../abi/wire.ts"
 import { type Kernel, NONE, type Task } from "../core.ts"
 import { startErrno } from "./fork-errno.ts"
-import { isShort, type MemoryBudget, NoRoom, type Waiting } from "./memory-budget.ts"
+import { type MemoryBudget, NoRoom, type Waiting } from "./memory-budget.ts"
 import { type Image, pagesOf, type Program, sizeOf } from "./program.ts"
 import { grow } from "./shared-images.ts"
 
@@ -30,6 +30,8 @@ export interface Supply {
 
 export class Room {
   private scarceUntil = 0
+  /** Why the last attempt has failed, unless all programs together have too much. */
+  private failure: unknown
   private readonly reserved = new Map<Task, Image>()
   constructor(
     private readonly kernel: Kernel,
@@ -69,7 +71,7 @@ export class Room {
     this.supply.giveBack(image)
   }
   /** Tries once to reserve an instance for `program`, see `Supply.make`. 0, or why there is none. */
-  reserve(p: Task, program: Program, pages = 0): number {
+  private reserve(p: Task, program: Program, pages = 0): number {
     if (this.reserved.get(p)?.program === program) return 0
     this.drop(p)
     program.runs++
@@ -80,10 +82,8 @@ export class Room {
       // That run is still to come.
       program.runs--
       if (error instanceof NoRoom) return BLOCK
-      const errno = -startErrno(error)
-      if (isShort(errno)) this.isScarce = true
-      else this.supply.diagnostic?.(`no instance of ${program.name}: ${error}\n`)
-      return errno
+      this.failure = error
+      return -startErrno(error)
     }
   }
 
@@ -96,7 +96,7 @@ export class Room {
    */
   toBecome(p: Task, program: Program, caller: Task, at: Waiting): number {
     const attempt = (): number => this.reserveNext(p, program)
-    return this.told(this.budget.roomFor(caller, at, countedOf(program), attempt), program)
+    return this.asked(program, () => this.budget.roomFor(caller, at, countedOf(program), attempt))
   }
   private reserveNext(p: Task, program: Program): number {
     const { image } = p
@@ -128,7 +128,7 @@ export class Room {
   /** The same when another Worker starts it, which reserves it there. */
   toBecomeElsewhere(p: Task, program: Program, caller: Task, at: Waiting): number {
     const attempt = (): number => (this.fitsElsewhere(p, program) ? 0 : BLOCK)
-    return this.told(this.budget.roomFor(caller, at, countedOf(program), attempt), program)
+    return this.asked(program, () => this.budget.roomFor(caller, at, countedOf(program), attempt))
   }
   /** All Workers have one amount of memory together. Shared memories don't count. */
   fitsElsewhere(p: Task, { shared, first: { pages } }: Program): boolean {
@@ -160,10 +160,7 @@ export class Room {
    */
   toFork(p: Task, image: Image): number {
     const pages = pagesOf(image)
-    return this.told(
-      this.budget.roomFor(p, p, pages, () => this.canSave(p, image, pages)),
-      image.program,
-    )
+    return this.budget.roomFor(p, p, pages, () => this.canSave(p, image, pages))
   }
   private canSave(p: Task, { program, number }: Image, pages: number): number {
     if (!this.budget.hasRoom(pages)) return BLOCK
@@ -176,17 +173,21 @@ export class Room {
   /** One for a program that `p` goes on with, which had `pages`. Nobody can tell it any more that there is none. */
   toGoOn(p: Task, program: Program, at: Waiting, pages?: number): number {
     const attempt = (): number => this.reserve(p, program, pages)
-    return this.told(this.budget.roomToGoOn(p, at, countedOf(program, pages), attempt), program)
+    const needed = countedOf(program, pages)
+    return this.asked(program, () => this.budget.roomToGoOn(p, at, needed, attempt))
   }
   /** The same in a Worker that can't let it wait. */
   toGoOnNow(p: Task, program: Program, pages: number): number {
     const attempt = (): number => this.reserve(p, program, pages)
-    return this.told(this.budget.roomNow(p, countedOf(program, pages), attempt), program)
+    const needed = countedOf(program, pages)
+    return this.asked(program, () => this.budget.roomNow(p, needed, attempt))
   }
-  private told(errno: number, { name }: Program): number {
-    if (errno !== -ENOMEM) return errno
-    this.isScarce = true
-    this.supply.diagnostic?.(`no memory left for ${name}\n`)
+  private asked({ name }: Program, ask: () => number): number {
+    this.failure = undefined
+    const errno = ask()
+    if (errno === 0 || errno === BLOCK) return errno
+    if (errno === -ENOMEM) this.isScarce = true
+    this.supply.diagnostic?.(`no instance of ${name}: ${this.failure ?? new NoRoom()}\n`)
     return errno
   }
 }

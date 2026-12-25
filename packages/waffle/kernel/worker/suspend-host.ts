@@ -28,7 +28,7 @@ import {
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
-import { isShort, type Waiting } from "./memory-budget.ts"
+import type { Waiting } from "./memory-budget.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
 import { arenaOf, type Image, Mode, type Program, rewind, type Snapshot } from "./program.ts"
@@ -531,25 +531,30 @@ export class SuspendHost extends Host {
     if (image) this.enter(image)
     else this.suspended()
   }
-  protected launchWithRoom(p: Task, program: Program): undefined {
+  protected launchWithRoom(p: Task, program: Program, at: Waiting): undefined {
     this.resumed()
-    void this.startWithRoom(p, program)
+    void this.startWithRoom(p, program, at)
   }
-  private async startWithRoom(p: Task, program: Program): Promise<void> {
-    const result = await this.waitForRoom(p, program)
+  private async startWithRoom(p: Task, program: Program, at: Waiting): Promise<void> {
+    const result = await this.waitForRoom(p, program, at)
     const image = this.startCompiled(p, program, result === BLOCK ? 0 : -result)
     if (image) this.enter(image)
     else this.suspended()
   }
-  /** 0 once `p` has reserved an instance for `program`, or why there is none. `BLOCK` when somebody has ended `p` first. */
-  private async waitForRoom(p: Task, program: Program, pages?: number): Promise<number> {
-    const at: Waiting = { rounds: undefined }
-    while (!this.calls.gone(p)) {
-      const result = this.room.toGoOn(p, program, at, pages)
-      if (result !== BLOCK) return result
+  /** Goes on after `Room.toGoOn` has answered `BLOCK`, until it answers something else. `BLOCK` when somebody has ended `p` first. */
+  private async waitForRoom(
+    p: Task,
+    program: Program,
+    at: Waiting,
+    pages?: number,
+  ): Promise<number> {
+    let result = BLOCK
+    while (result === BLOCK) {
       await this.pause(p)
+      if (this.calls.gone(p)) return BLOCK
+      result = this.room.toGoOn(p, program, at, pages)
     }
-    return BLOCK
+    return result
   }
   protected startCommand(p: Task, given: StartedAs): void {
     this.resumed()
@@ -878,8 +883,9 @@ export class SuspendHost extends Host {
   /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is none ends. */
   private moveIn(program: Program, lenders: Snapshot[]): void {
     for (let lender = this.nextLender(lenders); lender; lender = this.nextLender(lenders)) {
-      const errno = this.room.reserve(lender.proc, program, lender.pages)
-      if (isShort(errno)) return void this.moveInWithRoom(program, lenders, lender)
+      const at: Waiting = { rounds: undefined }
+      const errno = this.room.toGoOn(lender.proc, program, at, lender.pages)
+      if (errno === BLOCK) return void this.moveInWithRoom(program, lenders, lender, at)
       if (errno === 0) {
         this.resumed()
         return this.goHome(program, lenders, lender)
@@ -892,9 +898,10 @@ export class SuspendHost extends Host {
     program: Program,
     lenders: Snapshot[],
     first: Snapshot,
+    at: Waiting,
   ): Promise<void> {
     this.resumed()
-    if ((await this.waitForRoom(first.proc, program, first.pages)) === 0)
+    if ((await this.waitForRoom(first.proc, program, at, first.pages)) === 0)
       return this.goHome(program, lenders, first)
     this.suspended()
     this.bury(first, lenders)
