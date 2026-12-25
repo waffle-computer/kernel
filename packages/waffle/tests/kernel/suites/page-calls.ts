@@ -22,6 +22,7 @@ const BROUGHT: readonly Guest[] = [
 /** What the groups' cases run beside the system's programs, in a page as in Node and Bun. */
 export const OF_CASES: readonly Guest[] = [
   "../../../fixtures/pid1-boot-guest.c",
+  "../../guests/memory/many-files.c",
   "boot/first.c",
   "commands/tree.c",
   "life/ticking-threads.c",

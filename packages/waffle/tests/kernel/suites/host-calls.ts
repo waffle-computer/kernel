@@ -33,6 +33,8 @@ const LEAVE_MS = 10_000
 const ONLY_IN_PAGE: readonly string[] = [
   "boot: a system that restarts itself finds its files again",
   "life: when a Worker ends by itself while its programs write, their files stay whole and are saved",
+  "life: a file of the volume goes before the page's, which comes back once that is gone",
+  "life: an /etc that is missing or a link has the page's files after the next start",
   "files: saved files are there in the next runtime, whole and with their modes",
   "files: a durable write is on the disk before the page goes on",
   "files: nothing is left after the end, although calls still ran",
