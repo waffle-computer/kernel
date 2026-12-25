@@ -296,7 +296,8 @@ export class System {
   private async open(): Promise<void> {
     const { volume, warm = 1, tellStage, startLimit } = this.options
     if (volume) {
-      this.diskGone = whenReleased(this.locks, lifeLock(this.pageLock.name))
+      const isReleased = whenReleased(this.locks, lifeLock(this.pageLock.name))
+      this.diskGone = this.own ? Promise.race([isReleased, this.own.whenLost]) : isReleased
       this.diskLost = this.diskGone.then(() => this.tellDiskLost())
       if (!this.options.startDisk)
         void watchSite(this.files.w, this.ended.signal).catch((error: unknown) =>
