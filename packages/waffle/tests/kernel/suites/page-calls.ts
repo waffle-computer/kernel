@@ -10,6 +10,8 @@ import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runn
 import type { TestRun } from "../runner/test-run.ts"
 
 const API = join(import.meta.dir, "../page/api")
+const FIXTURES = join(import.meta.dir, "../../fixtures")
+const OUTSIDE = join(import.meta.dir, "../../page/network")
 const tool = guestOf(join(API, "catalog/tool.c"))
 /** The page brings these itself, as it would programs from somewhere else. All but the first are prepared, and have a receipt. */
 const BROUGHT: readonly Guest[] = [
@@ -31,7 +33,12 @@ const GUESTS = BROUGHT.concat(
     "terminals/glass.c",
     "../../guests/terminals/names.c",
   ].map((file) => guestOf(join(API, file))),
-  guestOf(join(import.meta.dir, "../../fixtures/pid1-boot-guest.c")),
+  ["libc-dns", "libc-egress", "libc-egress-spawner", "libc-udp-egress", "pid1-boot-guest"].map(
+    (name) => guestOf(join(FIXTURES, `${name}.c`)),
+  ),
+  ["ways", "thread-ways", "outside-datagrams", "saves"].map((name) =>
+    guestOf(join(OUTSIDE, `${name}.c`)),
+  ),
 )
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
@@ -63,14 +70,20 @@ async function pageCalls(run: TestRun): Promise<void> {
     () => (globalThis as unknown as InPage).pageCases.names(),
     undefined,
   )
-  const inPage = names.map((name) => ({ name, work: () => tab.evaluate(runInPage, name) }))
+  const inPage = names.map(([name, known]) => ({
+    name,
+    known,
+    work: () => tab.evaluate(runInPage, name),
+  }))
   const programs = (await olderPrograms()).map((program) => ({
     name: `run: ${program.name}`,
+    known: undefined,
     work: () => check(tab, program),
   }))
-  for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs))))
+  for (const { name, work, known } of run.choose(shareOf(run, inPage.concat(programs))))
     await run.test(name, work, {
       limitMs: HANG_MS,
+      known,
       describe: () => tab.evaluate(describeInPage, undefined),
       recover: () => tab.reload(),
     })

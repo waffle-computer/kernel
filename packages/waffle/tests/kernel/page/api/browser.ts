@@ -11,6 +11,7 @@ import { lifeCases } from "./life/cases.ts"
 import { endCases } from "./life/end-cases.ts"
 import { lostCases } from "./life/lost-cases.ts"
 import { networkCases } from "./network/cases.ts"
+import { outsideCases } from "../../../page/network/cases.ts"
 import { observeCases } from "./observe/cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
 import { streamCases } from "./streams/cases.ts"
@@ -26,6 +27,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   terminals: terminalCases,
   life: lifeCases.concat(endCases, lostCases),
   network: networkCases,
+  outside: outsideCases,
   observe: observeCases,
   rooted: rootedCases,
   streams: streamCases,
@@ -57,7 +59,9 @@ async function locks(): Promise<(string | undefined)[]> {
 }
 
 const pageCases = {
-  names: (): string[] => Array.from(all.keys()),
+  /** The names, each with the reason why the kernel fails it. */
+  names: (): [name: string, fails: string | undefined][] =>
+    Array.from(all, ([name, { fails }]) => [name, fails]),
   /** Answers what is wrong, or nothing. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!
