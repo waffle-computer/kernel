@@ -97,6 +97,19 @@ testReleased("a parent for which there is never room ends after a while", async 
   engine.doing = doing
   await goesOn(host)
 })
+testReleased("an instance that was only kept doesn't mean that there is memory again", async () => {
+  const host = await bootOne()
+  // This leaves two of the shell, with their copies. The third one is refused.
+  await sh(host, "(sleep 0.05; :); :")
+  const { refused } = refuseCopies(() => true, Infinity)
+  const twice = `${UNTIL_ALONE} & ${UNTIL_ALONE} & echo parent`
+  expect((await sh(host, twice)).status).toBe(KILLED)
+  expect(refused()).toBeGreaterThan(1)
+  const next = await sh(host, twice)
+  expect([next.out, next.status]).toEqual(["", CANNOT_FORK])
+  engine.doing = doing
+  await goesOn(host)
+})
 testReleased("a child from the queue that finds no room waits for some", async () => {
   const host = await bootOne({ spread: Spread.CROWDED })
   const { refused } = refuseCopies(() => host.counters.taken > 0)

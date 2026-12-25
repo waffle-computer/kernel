@@ -9,17 +9,11 @@ import { type Image, pagesOf, type Program, weightOf } from "../program.ts"
 import { MOST_PAGES } from "../shared-images.ts"
 import type { Instances } from "./instances.ts"
 import type { Attempt, MemoryBudget, Waiting } from "./memory-budget.ts"
-import { isExhausted } from "./refusal.ts"
 
 /** What a new instance of `program` counts with a memory of its own, in pages. */
 const newOf = ({ first, tables }: Program): number => first.pages + tables
 
 export class Room {
-  /**
-   * So many pages the engine itself has refused here, and has given nobody as many since. The budget says nothing about that, so a
-   * fork reserves an instance then instead of asking it.
-   */
-  private refused = Infinity
   /** Why the last attempt has failed. */
   private failure: unknown
   private readonly reserved = new Map<Task, Image>()
@@ -35,7 +29,7 @@ export class Room {
 
   /** Whether there is room for a program of which nobody knows yet how large it is. Hardly any begins with more. */
   get isAmple(): boolean {
-    return this.refused === Infinity && !this.budget.refusal(MOST_PAGES)
+    return this.instances.refused === Infinity && !this.budget.refusal(MOST_PAGES)
   }
 
   // Instances
@@ -66,15 +60,12 @@ export class Room {
   private reserve(p: Task, program: Program, pages = 0): unknown {
     if (this.reserved.get(p)?.program === program) return undefined
     this.drop(p)
-    const needed = Math.max(pages, program.first.pages)
     const hadShared = this.kernel.memoryOf(p.slot) !== NONE
     try {
       this.reserved.set(p, this.instances.get(program, p, pages))
-      if (needed >= this.refused) this.refused = Infinity
       return undefined
     } catch (error) {
       if (!hadShared) this.kernel.releaseMemory(p.slot)
-      if (isExhausted(error)) this.refused = Math.min(this.refused, needed)
       return error
     }
   }
@@ -171,8 +162,9 @@ export class Room {
   toFork(p: Task, image: Image, isApart: boolean): number {
     const { program, number } = image
     const pages = pagesOf(image)
-    // A process has one shared memory, so the child has to be there before it can get its own.
-    const reserves = number === NONE && (isApart || pages >= this.refused)
+    // A process has one shared memory, so the child has to be there before it can get its own. When the engine has refused as much
+    // before, only an instance that is there tells whether the parent can go on.
+    const reserves = number === NONE && (isApart || pages >= this.instances.refused)
     const attempt = this.noted(() =>
       reserves
         ? this.reserveForFork(p, image, isApart)

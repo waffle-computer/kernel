@@ -49,9 +49,9 @@ const SHARED = 64
 /** What a large program could have beside that. A shell is too much then. */
 const MOST = LITTLE.pages - LITTLE.spare - SHARED
 const KILLED = 137
-/** The most that a program of this size has, which grows by half as much again, with some small ones and what a Worker keeps. */
-const SIXTH = 600
-const HELD_WITH_ONE = 1400
+/** Between what one program that grows by this has, together with all that Workers keep, and what two of them have. */
+const QUARTER = 900
+const LESS_THAN_TWO = 2400
 interface Insisting {
   /** What asks for more than there is room for, until somebody ends it, and what it says on each refusal. */
   readonly script: string
@@ -171,14 +171,14 @@ async function workersOf(page: KernelPage, count: number): Promise<ReadonlySet<s
 async function forksInHandler(page: KernelPage, way: string): Promise<string | undefined> {
   await bootLittle(page, way)
   await page.sh(TOO_LARGE)
-  const staying = page.sh(`./x 2>/dev/null; exec memory stay ${SIXTH} >said`)
+  const staying = page.sh(`./x 2>/dev/null; exec memory stay ${QUARTER} >said`)
   const { out } = await page.sh("until [ -s said ]; do clear; done >/dev/null; cat said")
   const held = await page.call<number>("memoryHeld")
   await page.sh(">stop")
   const { status } = await staying
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  const isRight = out === "forked\n" && status === 0 && held < HELD_WITH_ONE
+  const isRight = out === "forked\n" && status === 0 && held < LESS_THAN_TWO
   return isRight && wrong.length === 0 ? undefined : JSON.stringify({ out, held, status, wrong })
 }
 /** Each of these forks leaves a parent without room, which ends by that. A shell and the last child go on. */
@@ -222,8 +222,8 @@ const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] 
 const LARGE = ends(1600)
 /** The image has no `chmod`, but a copy may run like what it was copied from. */
 const NEW = "cp /usr/bin/clear x"
-/** Makes `x`, which no program may be as large as beside a shell. */
-const TOO_LARGE = `${NEW}; ${print(ends(MOST + 1))} >x`
+/** Makes `x`, which is larger than any program may be. */
+const TOO_LARGE = `${NEW}; ${print(ends(LITTLE.pages))} >x`
 const TEN = Array(10).fill("p").join(" ")
 const INSISTS: Readonly<Record<string, Insisting>> = {
   "a fork": {

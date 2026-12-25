@@ -4,6 +4,7 @@
  */
 import { type Kernel, NONE, type Task } from "../../core.ts"
 import { MemoryBudget } from "./memory-budget.ts"
+import { isExhausted } from "./refusal.ts"
 import type { Counters, HostOptions } from "../options.ts"
 import {
   fillMemory,
@@ -20,10 +21,18 @@ import { Slots } from "./slots.ts"
 /** Makes an instance, in `memory` when there is one already. `given` is as for `instantiate`. */
 type Begin = (program: Program, given: SharedMemory | Grow, memory?: WebAssembly.Memory) => Image
 
+/** How many pages a memory for `program` has at least. A saved one had `pages`. */
+const neededFor = ({ first }: Program, pages: number): number => Math.max(pages, first.pages)
+
 export class Instances {
   readonly budget: MemoryBudget
   readonly slots: Slots
   readonly shared: SharedImages
+  /**
+   * So many pages the engine itself has refused in this Worker, and has given nobody as many since. The budget says nothing about
+   * that.
+   */
+  refused = Infinity
   /** What every later run of its program must find. This one has not run yet. A test refuses it. */
   firstBytes = ({ program: { first }, place: { guest } }: Image): Uint8Array =>
     guest.bytes.slice(first.from, first.from + first.length)
@@ -70,6 +79,7 @@ export class Instances {
     } catch (error) {
       // That run is still to come.
       program.runs--
+      if (isExhausted(error)) this.refused = Math.min(this.refused, neededFor(program, pages))
       throw error
     }
   }
@@ -102,7 +112,14 @@ export class Instances {
     return image
   }
   private own(program: Program, pages: number): Image {
-    return this.forSaved(this.slots.take(program) ?? this.made(program), pages)
+    const kept = this.slots.take(program)
+    if (kept) return this.forSaved(kept, pages)
+    // Nobody has measured yet whether this is faster with the core in TypeScript too.
+    const memory = this.kernel.core && this.slots.takeMemory(program)
+    const image = this.forSaved(this.made(program, memory), pages)
+    // What was here before says nothing about what the engine still has.
+    if (!memory && neededFor(program, pages) >= this.refused) this.refused = Infinity
+    return image
   }
   /** With `pages` a saved program goes on in `image`. It needs all its memory, and its copies. */
   private forSaved(image: Image, pages: number): Image {
@@ -118,10 +135,9 @@ export class Instances {
       throw error
     }
   }
-  private made(program: Program): Image {
+  /** A new one, in the `memory` that another program has left or in one of its own. */
+  private made(program: Program, memory: WebAssembly.Memory | undefined): Image {
     const { first } = program
-    // Nobody has measured yet whether this is faster with the core in TypeScript too.
-    const memory = this.kernel.core && this.slots.takeMemory(program)
     const make = (): Image => {
       const image = this.make(program, memory)
       if (first.bytes.length < first.length)
@@ -138,7 +154,7 @@ export class Instances {
   /** The first instance of a process on a shared memory. With `pages` the caller puts a program into it. */
   private firstOnShared(program: Program, p: Task, pages: number): Image {
     const memory = this.shared.memoryFor(program, p.home)
-    const size = Math.max(pages, program.first.pages)
+    const size = neededFor(program, pages)
     // The program may say how large its memory is at least, and the engine compares.
     const had = Math.min(this.shared.grow(memory.memory, size), size)
     const image = this.onShared(program, memory)
