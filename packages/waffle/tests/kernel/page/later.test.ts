@@ -22,6 +22,7 @@ const LATE: Readonly<Record<string, string>> = {
   "its end of connections": "class Outside ",
   "its services for programs": "class LocalService ",
   "its list of servers": "class ServerList ",
+  "what finds addresses for it": "class NameService ",
 }
 const AT_ONCE = "import-statement"
 
