@@ -1,8 +1,11 @@
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import type { RunReport } from "../engine.ts"
-import type { Search } from "./scripted.ts"
-import { searchNamed, searches } from "./searches.ts"
+import type { RunReport } from "./engine.ts"
+import type { Search } from "./lock/scripted.ts"
+import { searches as lockSearches } from "./lock/searches.ts"
+import { partSearches } from "./parts/searches.ts"
+
+const searches: Readonly<Record<string, Search>> = { ...lockSearches, ...partSearches }
 
 /**
  * `bun try-orders.ts [--part I/N] [--seconds S] [--mutant NAME] [NAME …]`: all orders of these searches, or of all. With
@@ -15,17 +18,19 @@ const { values, positionals } = parseArgs({
     part: { type: "string", default: "0/1" },
     seconds: { type: "string", default: "Infinity" },
     mutant: { type: "string" },
-    out: { type: "string", default: join(import.meta.dir, "..", "failures") },
+    out: { type: "string", default: join(import.meta.dir, "failures") },
   },
 })
 type Named = readonly [name: string, search: Search]
+function named(name: string): Named {
+  const search = searches[name]
+  if (search) return [name, search]
+  throw new Error(`No search ${name}, only: ${Object.keys(searches).join(", ")}`)
+}
 function share(): readonly Named[] {
   const [part = NaN, parts = NaN] = values.part.split("/").map(Number)
   if (!(part >= 0 && part < parts)) throw new Error(`Not a part like 0/4: ${values.part}`)
-  const chosen =
-    positionals.length > 0
-      ? positionals.map((name): Named => [name, searchNamed(name)])
-      : Object.entries(searches)
+  const chosen = positionals.length > 0 ? positionals.map(named) : Object.entries(searches)
   return chosen.filter((_, i) => i % parts === part)
 }
 async function show([name, { suite }]: Named, { violation, lines }: RunReport): Promise<void> {
@@ -36,13 +41,13 @@ async function show([name, { suite }]: Named, { violation, lines }: RunReport): 
   console.log(`    bun run sim --trace ${path}`)
 }
 /** True when it has looked, and nothing was wrong. */
-async function isRight(named: Named, seconds: number): Promise<boolean> {
-  const [name, search] = named
+async function isRight(one: Named, seconds: number): Promise<boolean> {
+  const [name, search] = one
   const { runs, isWhole, failure, missing } = await search.tryAll({
     mutant: values.mutant,
     seconds,
   })
-  if (failure) await show(named, failure)
+  if (failure) await show(one, failure)
   if (failure) return false
   console.log(`  ${name}: ${runs} orders${isWhole ? "" : ", and not all of them"}`)
   if (missing.length > 0) console.log(`  ${name} has not come to ${missing.join(", ")}`)

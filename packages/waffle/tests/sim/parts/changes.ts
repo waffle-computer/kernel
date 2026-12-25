@@ -9,6 +9,7 @@ export const Source = {
   EPOLL: kernel("epoll.ts"),
   EVENTS: kernel("events.ts"),
   FILE_LOCKS: kernel("locks.ts"),
+  JOBS: coreFile("combined", "kernel", "jobs.ts"),
   LINE: kernel("line.ts"),
   TTY: kernel("tty.ts"),
 } as const

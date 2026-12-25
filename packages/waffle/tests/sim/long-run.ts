@@ -1,6 +1,7 @@
 import { join } from "node:path"
 import { type AnySuite, formatSeed, printCampaign, runCampaign, type Seed } from "./engine.ts"
 import { isKnown } from "./known.ts"
+import type { Search } from "./lock/scripted.ts"
 
 /** What the processes of a campaign start. It knows every suite. */
 const MAIN = join(import.meta.dir, "main.ts")
@@ -144,6 +145,11 @@ export const listOf = (name: string, program: string, ...args: readonly string[]
     return codes.every((code) => code === 0)
   },
 })
+
+const TRY_ORDERS = join(import.meta.dir, "try-orders.ts")
+/** All orders of these searches. */
+export const ordersOf = (what: string, searches: Readonly<Record<string, Search>>): Part =>
+  listOf(`orders of ${what}`, TRY_ORDERS, ...Object.keys(searches))
 
 /** One part after the other, until one fails. */
 export async function runParts(parts: readonly Part[], run: LongRun): Promise<boolean> {

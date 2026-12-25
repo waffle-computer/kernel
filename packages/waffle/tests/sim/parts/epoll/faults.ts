@@ -4,7 +4,7 @@ import { Source } from "../changes.ts"
 import { PartProperty } from "../rules.ts"
 import { EpollProperty } from "./rules.ts"
 
-const { EPOLL, KERNEL } = Source
+const { EPOLL } = Source
 const { TELLS } = EpollProperty
 
 export const faults = [
@@ -42,13 +42,6 @@ export const faults = [
     EPOLL,
     "    if (this.newsOf(row, slot) !== 0) this.ready(watch)\n    return 0\n",
     "    return 0\n",
-  ),
-  fault(
-    "nobody-looks-again-after-a-death",
-    TELLS,
-    KERNEL,
-    "    this.wakeEveryone()\n    if (this.handles?.mayReap) await this.handles.reapLater()\n",
-    "    if (this.handles?.mayReap) await this.handles.reapLater()\n",
   ),
   fault(
     "news-without-a-call",

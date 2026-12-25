@@ -82,14 +82,12 @@ export const faults = [
     "worker-called-before-its-process",
     ThreadProperty.PROGRESS,
     KERNEL,
-    `    Atomics.add(words, at, 1)
-    if (at < PROC_BASE) return void Atomics.notify(words, at)
-    const slot = Math.floor((at - PROC_BASE) / P.WORDS)
-    const worker = Atomics.load(words, PROC_BASE + slot * P.WORDS + P.Worker)
-`,
-    `    const slot = Math.floor((at - PROC_BASE) / P.WORDS)
-    const worker = Atomics.load(words, PROC_BASE + slot * P.WORDS + P.Worker)
-    if (worker !== this.worker) this.wakeWorker(worker)
+    "    Atomics.add(words, at, 1)\n    if (at < PROC_BASE) return void Atomics.notify(words, at)\n",
+    `    const called = Atomics.load(words, at - P.Wake + P.Worker)
+    if (called >= 0 && called < MAX_WORKERS && called !== this.worker) {
+      this.wakeWorker(called)
+      return void Atomics.add(words, at, 1)
+    }
     Atomics.add(words, at, 1)
 `,
   ),
