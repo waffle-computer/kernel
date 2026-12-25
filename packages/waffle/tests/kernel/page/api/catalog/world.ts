@@ -40,6 +40,7 @@ export class World {
   readonly started: readonly string[]
   readonly compiled: readonly string[]
   readonly sent: readonly number[]
+  readonly loseWorkspace: () => void
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
     const made = makeRuntime({}, options, undefined, later)
     const { runtime, files, image, placed, started, compiled, sent } = made
@@ -50,6 +51,7 @@ export class World {
     this.started = started
     this.compiled = compiled
     this.sent = sent
+    this.loseWorkspace = made.loseWorkspace
     worlds.push(this)
   }
   exit = async (path: string, args: readonly string[] = []) =>
