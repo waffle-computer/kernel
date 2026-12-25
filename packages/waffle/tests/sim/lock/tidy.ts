@@ -13,11 +13,16 @@ export function tidy(
   kernel: Kernel,
   { plan, wasCutOff }: Pick<Context<Tidies>, "plan" | "wasCutOff">,
   files?: Files,
+  /** Called once the core in Rust has tidied up, before the one in TypeScript would put right what is left. */
+  afterRust?: () => void,
 ): boolean {
   try {
     if (plan.asks) kernel.heed()
     if (files) files.waiter = Waiter.NOBODY
-    kernel.core?.abandon()
+    if (kernel.core) {
+      kernel.core.abandon()
+      afterRust?.()
+    }
     kernel.abandon()
     files?.closeKept()
   } catch (error) {

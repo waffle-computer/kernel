@@ -109,8 +109,15 @@ class Story {
     return this.waits.block !== NONE && this.stream.held > 0
   }
   private sleeps(actor: number): void {
-    if (this.waits.isWriter(actor)) this.rules.sometimes(PipeMoment.FULL)
-    else this.rules.sometimes(PipeMoment.EMPTY)
+    if (this.waits.isWriter(actor)) return this.rules.sometimes(PipeMoment.FULL)
+    this.rules.sometimes(PipeMoment.EMPTY)
+    const moved = this.moved.get(actor) ?? 0
+    this.rules.always(
+      PipeProperty.WAITS,
+      moved === 0,
+      "a reader sleeps although it has bytes for its program",
+      `actor ${actor}, with ${moved} bytes`,
+    )
   }
   private move(actor: number, bytes: number): void {
     this.moved.set(actor, (this.moved.get(actor) ?? 0) + bytes)

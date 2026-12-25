@@ -5,7 +5,7 @@ import { PipeProperty } from "../parts/pipe/rules.ts"
 import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
-const { LOCK, PIPES, READS, WRITES } = Crate
+const { CALLS, ENDS, LOCK, PIPES, READS, WRITES } = Crate
 const { ANSWERS, BLOCKS, END, LEFT, ORDER, WAITS, WHOLE } = PipeProperty
 
 export const pipeFaults = [
@@ -64,6 +64,14 @@ export const pipeFaults = [
     PIPES,
     "need == 0 || least < need",
     "need == 0 || least > need",
+  ),
+  // In the second step of a long read. The first one never waits with bytes in hand.
+  fault(
+    "reader-waits-until-all-is-there",
+    WAITS,
+    PIPES,
+    "            if is_over {\n                return Ok(0);\n            }\n",
+    "            if is_over && row.writers().is(0) {\n                return Ok(0);\n            }\n",
   ),
   fault(
     "write-says-that-all-went-in",
@@ -125,5 +133,28 @@ export const pipeFaults = [
     }
     row.wake().add_one();
 `,
+  ),
+  // The core in TypeScript would do the same, so only the look at each answer finds these.
+  fault(
+    "end-left-to-typescript",
+    ThreadProperty.NO_ERROR,
+    ENDS,
+    "!can_leave(locked.quiet(), me.slot)",
+    "true",
+  ),
+  fault(
+    "close-left-to-typescript",
+    ThreadProperty.NO_ERROR,
+    CALLS,
+    "files::close(&mut outside, me, fd)",
+    "Err::<(), _>(Refusal::NotHere)",
+  ),
+  // The part beside a program would go on as if the pipe had places.
+  fault(
+    "pipe-taken-for-a-file",
+    ThreadProperty.NO_ERROR,
+    READS,
+    "        me.area().rest().put(NO_FILE);\n",
+    "",
   ),
 ]

@@ -106,7 +106,7 @@ export interface Subject<Plan> {
 export interface Watch {
   /** After an atomic access that changed a word. */
   changed(address: number, old: number, now: number): void
-  /** After a plain store that changed a word, also when `fill` or a copy did it. Those of single bytes are not told. */
+  /** After a plain store that changed a word, also when `fill` or a copy did it. Those of one, two or eight bytes are not told. */
   stored?(address: number, old: number, now: number): void
   /** After `Atomics.load`. */
   loaded?(address: number, value: number): void
