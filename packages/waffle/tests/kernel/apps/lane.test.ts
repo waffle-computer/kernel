@@ -450,19 +450,27 @@ test(
   HANG_MS,
 )
 test.each([
-  ["waits for its port", NEVER],
-  ["computes", { wanted: played((caller) => caller.begins()) }],
-] satisfies [string, Plan][])(
+  ["waits for its port", (isThere) => ({ ...NEVER, starting: isThere })],
+  [
+    "computes",
+    (isThere) => ({
+      wanted: played((caller) => {
+        caller.begins()
+        isThere()
+      }),
+    }),
+  ],
+] satisfies [string, (isThere: () => void) => Plan][])(
   "a program that %s ends when the page has ended its Worker",
-  async (_, plan) => {
+  async (_, planOf) => {
+    const there = Promise.withResolvers<void>()
     const { start, ended, send, newsUntil, kernel } = await open({
-      ...plan,
+      ...planOf(there.resolve),
       adapters: [CONNECTED],
     })
     const pid = start(LANE)
-    const slot = slotOf(kernel, pid)
-    while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)
-      await Bun.sleep(1)
+    await there.promise
+    // The Worker that answers has nothing to do now, and sleeps.
     await Bun.sleep(SETTLE_MS)
     send({ killed: 0 })
     expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
