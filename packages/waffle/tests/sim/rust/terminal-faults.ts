@@ -65,8 +65,8 @@ const ofOutput = [
     "output-shown-before-it-counts",
     SCREEN,
     TERMINALS,
-    "        locked.savepoint();\n        let word = self.ends().shown();\n        if !word.is(shown) {\n            word.store(shown);\n        }\n",
-    "        let word = self.ends().shown();\n        if !word.is(shown) {\n            word.store(shown);\n        }\n        locked.savepoint();\n",
+    "        locked.savepoint();\n",
+    "        self.ends().shown().store(shown);\n        locked.savepoint();\n",
   ),
   fault(
     "page-told-of-output-only-when-it-has-all-before",
@@ -154,6 +154,42 @@ const ofInput = [
     "    if what != Flush::Output {\n        is_through(locked, id);\n    }\n",
     "    if what != Flush::Output {\n        let end = id.row().ends().raw_head().load();\n        locked.set(id.row().line().raw_tail(), end);\n    }\n",
   ),
+  fault(
+    "typed-over-keys-that-may-come-back",
+    INPUT,
+    TERMINAL_PAGE,
+    "    let taken = row.ends().taken().load();\n",
+    "    let taken = row.line().raw_tail().load();\n",
+  ),
+  fault(
+    "keys-said-to-be-taken-before-it-counts",
+    INPUT,
+    LINE,
+    "        editing.line().put(Line::raw_tail, raw_tail.wrapping_add(1));\n",
+    "        editing.line().put(Line::raw_tail, raw_tail.wrapping_add(1));\n        terminal.ends().taken().without_lock().put(raw_tail.wrapping_add(1));\n",
+  ),
+  fault(
+    "page-not-told-of-room-for-the-rest-of-a-paste",
+    GOES_ON,
+    LINE,
+    "    if typed >= ring::RAW && !line.raw_tail().is(first) {\n        // The page may have more than there was room for, and goes on now.\n        show_page(locked, id);\n    }\n",
+    "",
+  ),
+  // Whoever took the keys has ended before the page could see that, or before it was told.
+  fault(
+    "next-one-does-not-tell-of-room-for-keys",
+    GOES_ON,
+    NOTES,
+    "    if !row.ends().taken().is(taken) {\n        show_page(locked, terminal);\n    }\n",
+    "",
+  ),
+  fault(
+    "page-not-told-again-when-a-worker-ends",
+    GOES_ON,
+    NOTES,
+    "            show_page_again(locked, terminal);\n",
+    "",
+  ),
   // Beside what the key that interrupts may throw away for want of room.
   fault(
     "keys-before-an-interrupt-always-left-out",
@@ -213,7 +249,7 @@ const ofTheRow = [
     "notes-of-the-page-forgotten-when-a-worker-ends",
     SETTINGS,
     NOTES,
-    "    for terminal in TerminalId::first(TerminalId::MOST) {\n        if terminal.row().is_used().get() {\n            terminal.note(locked);\n        }\n    }\n",
+    "            terminal.note(locked);\n",
     "",
   ),
   fault(

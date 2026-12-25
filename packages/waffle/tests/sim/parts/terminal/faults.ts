@@ -145,6 +145,27 @@ const ofInput = [
     "    if (what !== Flush.OUTPUT) this.takesKeys(terminal, this.line(terminal))\n",
     "    if (what !== Flush.OUTPUT) this.put(terminal, T.Rules + L.RawTail, Atomics.load(this.kernel.words, rowOf(terminal) + T.Rules + L.RawHead))\n",
   ),
+  fault(
+    "typed-over-keys-that-may-come-back",
+    INPUT,
+    LINE,
+    "size - ((head - Atomics.load(words, this.row + L.Taken)) | 0)",
+    "size - ((head - Atomics.load(words, this.row + L.RawTail)) | 0)",
+  ),
+  fault(
+    "keys-said-to-be-taken-before-it-counts",
+    INPUT,
+    LINE,
+    "    this.putState()\n    store.savepoint()\n",
+    "    this.putState()\n    Atomics.store(words, row + L.Taken, this.s[L.RawTail]!)\n    store.savepoint()\n",
+  ),
+  fault(
+    "page-not-told-of-room-for-the-rest-of-a-paste",
+    GOES_ON,
+    TTY,
+    "    if (isFull && words[row + L.RawTail] !== tail) this.showPage(terminal)\n",
+    "",
+  ),
   // Beside what the key that interrupts may throw away for want of room.
   fault(
     "keys-before-an-interrupt-always-left-out",

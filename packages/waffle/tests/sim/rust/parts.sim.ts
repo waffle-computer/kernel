@@ -28,6 +28,11 @@ const ONLY_IN_ORDERS = {
   "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page-in-rust",
   "newer-size-forgotten": "a-writer-that-sees-to-the-page-in-rust",
   "no-second-look-at-the-room": "every-stop-of-a-writer-without-room-in-rust",
+  "typed-over-keys-that-may-come-back": "a-paste-longer-than-its-ring-in-rust",
+  "keys-said-to-be-taken-before-it-counts": "a-paste-longer-than-its-ring-in-rust",
+  "page-not-told-of-room-for-the-rest-of-a-paste": "a-paste-longer-than-its-ring-in-rust",
+  "next-one-does-not-tell-of-room-for-keys": "a-paste-longer-than-its-ring-in-rust",
+  "page-not-told-again-when-a-worker-ends": "a-paste-longer-than-its-ring-in-rust",
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
@@ -45,6 +50,7 @@ const SHORT_LISTS = [
   "every-end-of-one-epoll-change-in-rust",
   "a-writer-that-sees-to-the-page-in-rust",
   "every-stop-of-a-writer-without-room-in-rust",
+  "a-paste-longer-than-its-ring-in-rust",
   "keys-after-the-output-is-stopped-in-rust",
   "keys-while-the-settings-change-in-rust",
   "keys-while-the-input-is-thrown-away-in-rust",
