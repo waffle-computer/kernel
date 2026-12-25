@@ -1,7 +1,6 @@
 /** The two ends of a terminal go away. The programs beside this say what they do, and what they print is what Linux prints. */
 import { type Case, lines } from "../case.ts"
 
-
 const cases: readonly Case[] = [
   {
     name: "what a waiting read gets when the terminal hangs up",
