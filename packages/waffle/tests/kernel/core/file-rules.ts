@@ -287,35 +287,6 @@ const cases: Cases = {
         f.isWhole(h)
       }
   },
-  "a file that somebody neither owns nor may write gets no other name"(f) {
-    const h = new Hand(false)
-    h.open("/open/set-user", { flags: Open.CREAT, write: true })
-    h.chmod("/open/set-user", 0o4777)
-    h.open("/open/set-group", { flags: Open.CREAT, write: true })
-    h.chmod("/open/set-group", 0o2676)
-    symlink(h, "a", "/open/way")
-    const { ACCES, PERM } = Errno
-    for (const [user, path, want] of [
-      [STRANGER, "/etc/passwd", PERM],
-      [STRANGER, "/open/a", 0],
-      [STRANGER, "/open/set-user", PERM],
-      [STRANGER, "/open/set-group", PERM],
-      [STRANGER, "/open/way", PERM],
-      [STRANGER, "/dev/null", PERM],
-      [OWNER, "/home/u/ro", 0],
-      [ROOT, "/etc/shadow", 0],
-      [ROOT, "/open/set-user", 0],
-    ] as const)
-      f.equal(
-        `${path} for user ${user}`,
-        link(h.as(user), path, `/open/${user}${path.length}`),
-        want,
-      )
-    h.as(STRANGER)
-    f.equal("the directory is asked last", link(h, "/etc/passwd", "/etc/other"), PERM)
-    f.equal("and it says no", link(h, "/open/a", "/etc/other"), ACCES)
-    f.isWhole(h)
-  },
   "in a directory with the sticky bit, only who owns a file or the directory takes its name away"(
     f,
   ) {

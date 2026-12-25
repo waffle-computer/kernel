@@ -38,6 +38,10 @@ const COLD_TRIES = 8
 /** Links that lead one to the next, on the way to a file that is made. */
 const LOOP_MAX = 40
 const SEARCH_BITS = 0o111
+/** Whoever runs such a file does it as its owner. */
+const SET_USER = 0o4000
+/** The same for its group, when the group may run it: both bits together. */
+const RUNS_AS_GROUP = 0o2010
 /** Bytes of a file. Its page map has no place for more. */
 export const SIZE_MOST = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
 /** What of `from` still fits into a file at `start`. */
@@ -2016,6 +2020,7 @@ export class SharedStore implements Store {
     const parent = this.placeForOther(toDir, to)
     if (parent < 0) return this.abort(parent)
     if (ino >= COMPUTED || this.volumeOf(ino) !== this.volumeOf(parent)) return this.abort(-Errno.XDEV)
+    if (!this.mayNameAgain(ino)) return this.abort(-Errno.PERM)
     const refused = this.refuseNew(parent)
     if (refused !== 0) return this.abort(refused)
     if (this.isDirectory(ino)) return this.abort(-Errno.PERM)
@@ -2035,6 +2040,15 @@ export class SharedStore implements Store {
     this.tell(Change.ATTRIBUTES, ino, ALONE)
     this.tell(Change.CREATED, ino, d)
     return this.end()
+  }
+
+  /** Only the owner of a file may give it another name, or whoever can read and write it anyway, as on Linux. `names.rs` has the same. */
+  private mayNameAgain(ino: number): boolean {
+    const r = this.inode(ino)
+    if (this.owns(r)) return true
+    const mode = this.w[r + I.MODE]!
+    const runsAsOwner = (mode & SET_USER) !== 0 || (mode & RUNS_AS_GROUP) === RUNS_AS_GROUP
+    return mode >>> 16 === FileType.FILE && !runsAsOwner && this.may(ino, May.READ | May.WRITE)
   }
 
   symlink(target: string, dir: number, path: string): number {

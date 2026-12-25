@@ -327,7 +327,7 @@
           // The core's tests that a suite or CI starts by path, or somebody by hand: with other sizes than in the suites, in V8,
           // and to time two builds.
           "tests/kernel/core/{borders-node,file-rules,hard-tests,listed,long-writes,meeting,mid-look,needs,page,page-contents,readers,refused,repaired}.ts",
-          "tests/kernel/core/{rights,rooted,second-module,shares,thrown,times,two-builds,waiting}.ts",
+          "tests/kernel/core/{rights,rooted,second-module,second-names,shares,thrown,times,two-builds,waiting}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.

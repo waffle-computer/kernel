@@ -141,6 +141,9 @@ export const NAME_CASES: Cases = {
   "give a file another name": {
     call: (p) => link(p.as(OWNER), "/homel/pub/../file", `/open/${LONG}2`),
   },
+  "give a file another name that somebody may only read": {
+    call: (p) => link(p.as(STRANGER), "/etc/passwd", "/open/c"),
+  },
   "give a link another name": { call: (p) => link(p, "/l1", "/open/l1") },
   "give a device another name": { call: (p) => link(p, "/dev/null", "/dev/zero") },
   "give a file another name in an empty directory": {

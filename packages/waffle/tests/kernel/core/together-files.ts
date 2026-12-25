@@ -169,15 +169,6 @@ function call(
 /** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
 const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
   texts.includes("") ? AT_CWD : directory
-/** Rust gives no other name to a file that the caller neither owns nor may write, as Linux. TypeScript does. */
-const mayName = ({ runners }: Side, { slot }: Now, directory: number, path: string): boolean => {
-  const { worker, task } = runners.get(slot)!
-  const uid = worker.kernel.proc(task.home, P.Uid)
-  const found = new Stat()
-  const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, false, found))
-  const isFile = found.type === FileType.FILE && (found.mode & 0o6666) === 0o666
-  return errno !== 0 || uid === 0 || found.uid === uid || isFile
-}
 const isEmpty = ({ runners }: Side, { slot, directory, path }: Now, follows: boolean): boolean => {
   const { worker, task } = runners.get(slot)!
   const found = new Stat()
@@ -360,9 +351,8 @@ const withTwoPaths =
     const to = [from.startsWith("/") ? AT_CWD : directory, PATH, path.length]
     const args = [[directory], flags, [OTHER, from.length], to].flat()
     const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
+    if (isLink) return step
     const other = stat(now)
-    if (isLink)
-      return { ...step, run: (at) => (mayName(at, now, directory, from) ? step : other).run(at) }
     const move = withAnyErrno(step, now.slot)
     return { ...move, run: (at) => (mayMove(at, now, directory, from) ? move : other).run(at) }
   }
