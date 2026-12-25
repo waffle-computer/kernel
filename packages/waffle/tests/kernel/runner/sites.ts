@@ -65,7 +65,7 @@ const SHIPPED: Entries = {
   "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
   "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
   // What a program brings along that runs JavaScript.
-  "adapter.js": join(HOSTS, "adapter.ts"),
+  "adapter.js": join(HOSTS, "../vite-app/adapter.ts"),
   // Only for a case that asks for it.
   "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }

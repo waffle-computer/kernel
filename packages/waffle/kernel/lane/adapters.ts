@@ -36,7 +36,8 @@ export function textOf(error: unknown): string {
 
 /** Rejects when the module doesn't load, or has no such export. */
 export async function makerAt(url: string): Promise<MakeAdapter> {
-  const { default: make } = (await import(url)) as { readonly default?: unknown }
+  // Vite would warn that it can't tell what this is.
+  const { default: make } = (await import(/* @vite-ignore */ url)) as { readonly default?: unknown }
   if (typeof make === "function") return make as MakeAdapter
   throw new TypeError("its default export is no function")
 }

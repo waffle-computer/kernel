@@ -18,7 +18,6 @@ export interface LanesOptions extends RunnersOptions {
   readonly spins?: number | undefined
   /** What makes their calls in Rust, in a page that has its core in Rust. */
   readonly module?: WebAssembly.Module | undefined
-  readonly onError: (error: unknown) => void
 }
 const SPARE = 1
 

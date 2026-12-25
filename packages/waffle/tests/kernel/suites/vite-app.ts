@@ -20,6 +20,8 @@ const LOOPBACK = "127.0.0.1"
 const LIMIT_MS = 60_000
 const PLAIN = "plain"
 const FORKER = "forker"
+/** Runs JavaScript in its Worker. */
+const LANE_GUEST = "jsguest"
 /** The same as `plain`, with a section without a meaning behind it. That makes it one for the Worker that checks large programs. */
 const LARGE = "large"
 const LARGE_BYTES = 1 << 18
@@ -30,6 +32,8 @@ const PROGRAM_WORKER = "worker.js"
 /** The admission Worker is called like the one for programs. Only what Vite puts behind the name tells them apart. */
 const ADMISSION_WORKER = "worker.js"
 const DISK_WORKER = "disk-worker.js"
+/** The one that answers programs with JavaScript of their own is called like the one for programs too. */
+const LANE_WORKERS = ["runner.js", "worker.js"]
 const FORK_TOOL = "wafflify.wasm"
 const OF_RUNTIME = /(?:worker|runner|wafflify)-[\w-]{8}\.\w+$/
 /** Vite answers it with the app's page. */
@@ -116,6 +120,27 @@ interface Case {
   readonly says: string | RegExp
   work(ask: Ask, run: TestRun, reload: () => Promise<void>): Promise<string | undefined>
 }
+/** What becomes of a program with JavaScript of its own, what the app hears, and what becomes of another program after it. */
+async function runBoth(ask: Ask): Promise<string> {
+  await ask("adapt", LANE_GUEST)
+  await ask("install", PLAIN)
+  const said = await ask("run", LANE_GUEST, "-e", "here")
+  const heard = await ask("heard")
+  return [said, ...heard, await ask("run", PLAIN, "too")].join("\n")
+}
+/** The server has lost this file. The app hears the address, and other programs run. */
+const without = (what: string, file: string, wanted: string): Case => ({
+  name: `a program with JavaScript of its own can't start when ${what} is missing, and others run`,
+  missing: new RegExp(`/${file}-`),
+  loads: LANE_WORKERS.concat(PROGRAM_WORKER),
+  says: new RegExp(
+    `^ended with start-failed\n(Error: ${wanted}\n)+plain too\nended with 0$`.replace(
+      "ADDRESS",
+      `http://127\\.0\\.0\\.1:\\d+/assets/${file}-[\\w-]{8}\\.js`,
+    ),
+  ),
+  work: runBoth,
+})
 const CASES: readonly Case[] = [
   {
     name: "a program runs",
@@ -145,6 +170,22 @@ const CASES: readonly Case[] = [
       return ask("run", LARGE, "too")
     },
   },
+  {
+    name: "a program with JavaScript of its own",
+    loads: LANE_WORKERS.concat(PROGRAM_WORKER),
+    says: "adapter: here\nended with 0\nplain too\nended with 0",
+    work: runBoth,
+  },
+  without(
+    "that JavaScript",
+    "adapter",
+    `/usr/bin/${LANE_GUEST} can't run, because its adapter ${LANE_GUEST} \\(ADDRESS\\) failed: .+`,
+  ),
+  without(
+    "the file of its Worker",
+    "runner",
+    "the Worker for a program with an adapter: cannot load ADDRESS\\. .+",
+  ),
   {
     name: "files are there again in the next page",
     volume: "app",
@@ -229,7 +270,7 @@ const suite: Suite = {
   // Each browser needs the app built once more, which takes longer than the cases.
   onChange: { [Engine.Chromium]: [Served.Dev, Served.Linked], [Engine.WebKit]: [Served.Preview] },
   site: () => Site.Package,
-  guests: () => guestsApart(PLAIN, FORKER),
+  guests: () => guestsApart(PLAIN, FORKER, LANE_GUEST),
   build: buildViteApp,
   run: viteApp,
 }

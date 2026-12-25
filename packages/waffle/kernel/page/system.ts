@@ -782,9 +782,8 @@ export class System {
     const { kernel, bell, options, startLimit, locks, pageLock } = this
     const { core, counted, runners: spare, laneSpins: spins, onError = console.error } = options
     const { adapted } = new SystemImage(this.image)
-    const { runner } = options.sources
     const own = {
-      make: () => createModuleWorker(runner),
+      source: options.sources.runner,
       counted,
       locks,
       pageLock,

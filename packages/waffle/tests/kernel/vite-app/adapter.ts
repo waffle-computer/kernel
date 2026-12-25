@@ -1,6 +1,5 @@
-/** What the program `jsguest` brings along in the suite `package`. It prints the script that it is given, instead of running it. */
-import type { GuestMemory } from "../../../kernel/abi/wire.ts"
-import type { MakeAdapter } from "../../../kernel/lane/adapters.ts"
+/** What the program `jsguest` brings along in an app that has the package. It prints the script that it is given, instead of running it. */
+import type { GuestMemory, MakeAdapter } from "@waffle-os/runtime/adapter"
 
 /** Of what the program offers to its JavaScript, see `jsguest.c`. */
 interface Offered {
