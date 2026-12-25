@@ -24,6 +24,8 @@ const [OTHER, GONE] = [2, 3] as const
 /** In the lock, as the two before are not. */
 const DISK = DISK_OWNER + 1
 const HALF_MADE = 77
+/** No test here takes so long. */
+const HANG_MS = 60_000
 
 class Ended extends Error {}
 
@@ -257,11 +259,18 @@ test("two at work: the message says what became of the first one, and who took t
   early.mutex.releaseFor(early.mutex.owner)
   const error = thrownBy(() => other.lock())
   expect(error).toBeInstanceOf(LockMisused)
-  const [what, first, now, lost, ...stacks] = String(error).split("\n")
+  const [what, numbers = "", ...stacks] = String(error).split("\n")
   expect(what).toBe("Error: lock misused: 3 has the lock, and 5 is at work under it")
-  expect(first).toMatch(/^5 in turn 1 began \d+ ms ago, and the undo log has 1 entries$/)
-  expect(now).toMatch(/^5 in turn 1 is not told to stop, and somebody was last told so \d+ ms ago$/)
-  expect(lost).toMatch(/^5 in turn 1 was the last to lose the lock, to 5 in turn 0, \d+ ms ago$/)
+  const [word, mark, entries, now, began, told, lostBy, lostTo, lostAt] = numbers
+    .split(/[ ,]/)
+    .map(Number)
+  expect({ word, mark, entries }).toEqual({
+    word: late.mutex.mine,
+    mark: late.mutex.alive,
+    entries: 1,
+  })
+  expect({ lostBy, lostTo }).toEqual({ lostBy: late.mutex.mine, lostTo: early.mutex.mine })
+  for (const time of [began, told, lostAt]) expect((now! - time!) | 0).toBeWithin(0, HANG_MS)
   const found = stacks.findIndex((line) => line.startsWith("now: "))
   expect(stacks.slice(0, found).join("\n")).toContain("releaseFor")
   expect(stacks.slice(found).join("\n")).toContain("thrownBy")

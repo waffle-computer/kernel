@@ -1,4 +1,4 @@
-import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS, ONE_TURN, ownerWord, PAGE_WAITS, TURN_SHIFT } from "./layout.ts"
+import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS, ONE_TURN, ownerWord, PAGE_WAITS } from "./layout.ts"
 import { nextTurn, sleep } from "./sleep.ts"
 
 const SPINS = 200
@@ -22,8 +22,6 @@ const isChecked = typeof LOCK_CHECKS !== "undefined" && LOCK_CHECKS
 const clock = (): number => Date.now() | 0
 /** From where a lock was last taken from somebody in this thread. A page has two objects for the same lock. */
 let tookIn: string | undefined
-/** Whom a word of the lock names. */
-const inWords = (word: number): string => `${word & LOCK_NUMBER} in turn ${(word & LOCK_OWNER) >>> TURN_SHIFT}`
 
 /** A page found the lock taken, and may not wait for it. It has changed nothing yet, so it can do all of it again later. */
 export class LockTaken extends Error {}
@@ -182,19 +180,16 @@ export class SharedLock {
     this.words[Head.LOST_AT] = clock()
     tookIn = new Error().stack
   }
-  /** What the tables still know of the one that `word` names, which is at work without the lock. */
+  /**
+   * What the tables still know of the one that `word` names, which is at work without the lock. Only numbers, because every bundle
+   * has this function: `word`, its mark in `Head.RETIRED`, the entries in the undo log, `clock` now, and then the words from
+   * `Head.WORK_AT` to `LOST_AT`. Below them is from where this thread last took the lock from somebody, and where it is now.
+   */
   private historyOf(word: number): string {
     const w = this.words
-    const number = word & LOCK_NUMBER
-    const mark = Atomics.load(w, Head.RETIRED + number)
-    const ago = (at: Head): string => `${(clock() - w[at]!) | 0} ms ago`
-    return [
-      `\n${inWords(word)} began ${ago(Head.WORK_AT)}, and the undo log has ${w[Head.UNDO]} entries`,
-      `${inWords(ownerWord(number, mark))} is ${(mark & IS_RETIRED) === 0 ? "not " : ""}told to stop, and somebody was last told so ${ago(Head.STOP_AT)}`,
-      `${inWords(w[Head.LOST_BY]!)} was the last to lose the lock, to ${inWords(w[Head.LOST_TO]!)}, ${ago(Head.LOST_AT)}`,
-      `the last time that this thread took it from somebody: ${tookIn ?? "never"}`,
-      `now: ${new Error().stack}`,
-    ].join("\n")
+    const mark = Atomics.load(w, Head.RETIRED + (word & LOCK_NUMBER))
+    const notes = w.subarray(Head.WORK_AT, Head.LOST_AT + 1)
+    return `\n${[word, mark, w[Head.UNDO], clock(), notes].join(" ")}\ntook it: ${tookIn}\nnow: ${new Error().stack}`
   }
   onMisused = (what: string): void => {
     throw new LockMisused(`${LOCK_MISUSED}: ${what}`)
