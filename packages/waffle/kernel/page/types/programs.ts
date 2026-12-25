@@ -208,8 +208,8 @@ export interface ConnectedProgram {
   readonly ended: AbortSignal
   /**
    * Ends the process as SIGKILL does, also when it runs another program by now, and its Worker in the same step. After that
-   * `port.onmessage` hears nothing more. The `kill` of a command needs more turns of the page's event loop, which a program that sends without end may never
-   * leave it.
+   * `port.onmessage` hears nothing more. The `kill` of a command needs more turns of the page's event loop, which a program that
+   * sends without end may never leave it.
    */
   kill(): void
 }
