@@ -9,6 +9,7 @@ import {
 } from "../../types/programs.ts"
 import { readCopies } from "../../../../core/wasi/prepared-receipt.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
+import { ErrnoName } from "../../../../core/control/errno-name.ts"
 import { tell } from "../../own/callbacks.ts"
 import { refuse } from "../not-built.ts"
 import type { Machine, Page } from "../page.ts"
@@ -134,8 +135,16 @@ export class Installer {
   async preload(path: string): Promise<void> {
     const entry = this.owners.get(path)
     if (!entry) throw new Error(`Program is not installed: ${path}`)
-    const { compileAhead } = await this.parts
-    await settleAll(this.chainOf(entry).map((each) => preloadOne(each, compileAhead)))
+    const { compileAhead, places } = await this.parts
+    const chain = this.chainOf(entry)
+    const { interpreter } = chain.at(-1)!
+    // The file of an installed one may still wait for its bytes, and is there all the same.
+    if (interpreter !== undefined && !(await places.isThere(interpreter))) {
+      const error = new NoInterpreter(path, interpreter)
+      entry.payload.refuse(error)
+      throw error
+    }
+    await settleAll(chain.map((each) => preloadOne(each, compileAhead)))
   }
   /** The runtime ends, and no program runs any more. What was installed stays in a saved volume, but nothing goes on for it. */
   async close(): Promise<void> {
@@ -256,6 +265,13 @@ export class Installer {
   }
 }
 
+class NoInterpreter extends Error {
+  /** What a start of the script says. */
+  readonly code = ErrnoName.ENOENT
+  constructor(path: string, interpreter: string) {
+    super(`Program ${path} needs ${interpreter}, which isn't there`)
+  }
+}
 async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): Promise<void> {
   const [path] = entry.paths
   await entry.payload.preload()
