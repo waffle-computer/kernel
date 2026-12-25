@@ -2,6 +2,8 @@ import { expect, test } from "bun:test"
 import { type SignBook, SiteSign } from "../../../store/disk/site-sign.ts"
 import { PlayedDatabases } from "./played-databases.ts"
 
+const NEVER = new Promise<never>(() => {})
+
 const found = async (databases: PlayedDatabases): Promise<SiteSign> => {
   const sign = await SiteSign.find(databases)
   expect(sign).toBeDefined()
@@ -58,6 +60,16 @@ test("a clear that ends the first look is over at the next one", async () => {
   expect(await says(await found(databases))).toEqual([true, true])
 })
 
+test("a clear during a look is seen at once, though Firefox never answers that look", async () => {
+  const databases = new PlayedDatabases()
+  const sign = await found(databases)
+  databases.ready = NEVER
+  const looking = sign.isUnbroken()
+  databases.clears()
+  databases.ready = Promise.resolve()
+  expect([await looking, await sign.isKept()]).toEqual([false, false])
+})
+
 test("two who look at once open the database once", async () => {
   const databases = new PlayedDatabases()
   const sign = await found(databases)
@@ -66,7 +78,6 @@ test("two who look at once open the database once", async () => {
   expect([databases.opens, databases.connected]).toEqual([2, 1])
 })
 
-const NEVER = new Promise<never>(() => {})
 const TROUBLES: Record<string, (databases: PlayedDatabases) => void> = {
   "always fail": (databases) => void (databases.failures = Infinity),
   "never answer": (databases) => void (databases.ready = NEVER),

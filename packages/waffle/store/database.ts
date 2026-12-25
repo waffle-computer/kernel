@@ -12,12 +12,19 @@ export const finished = (transaction: IDBTransaction): Promise<void> =>
   })
 /**
  * What is under this key, or nothing. The transaction is over by then, because a Worker may go to sleep right after this, and one that
- * it still had open would keep everybody else from writing there until it wakes up.
+ * it still had open would keep everybody else from writing there until it wakes up. Fails once the browser has ended the connection.
  */
 export async function readKey(database: IDBDatabase, store: string, key: string): Promise<unknown> {
   const transaction = database.transaction(store)
   const reading = transaction.objectStore(store).get(key)
   transaction.commit()
-  await finished(transaction)
+  // Firefox never says how a transaction ends that was begun while it ended the connection, only that this is over.
+  const ended = Promise.withResolvers<never>()
+  database.addEventListener("close", ended.reject)
+  try {
+    await Promise.race([finished(transaction), ended.promise])
+  } finally {
+    database.removeEventListener("close", ended.reject)
+  }
   return reading.result
 }

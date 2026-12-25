@@ -1,3 +1,7 @@
+class Connection extends EventTarget {
+  onclose = (): void => {}
+}
+
 /** What the browser has for the one database with the site's sign. It answers when the test lets it. */
 export class PlayedDatabases {
   /** What is in the database, or nothing while there is none. */
@@ -9,7 +13,7 @@ export class PlayedDatabases {
   unfinished = 0
   /** Requests wait for this. */
   ready: Promise<void> = Promise.resolve()
-  private readonly connections = new Set<{ onclose: () => void }>()
+  private readonly connections = new Set<Connection>()
   get connected(): number {
     return this.connections.size
   }
@@ -23,7 +27,10 @@ export class PlayedDatabases {
   ends(): void {
     const ended = Array.from(this.connections)
     this.connections.clear()
-    for (const connection of ended) connection.onclose()
+    for (const connection of ended) {
+      connection.dispatchEvent(new Event("close"))
+      connection.onclose()
+    }
   }
   clears(): void {
     this.text = undefined
@@ -56,15 +63,14 @@ export class PlayedDatabases {
     return request as unknown as IDBRequest<T>
   }
   private connect(): IDBDatabase {
-    const connection = {
-      onclose: () => {},
+    const connection = Object.assign(new Connection(), {
       close: () => void this.connections.delete(connection),
       createObjectStore: () => ({ put: (text: unknown) => void (this.text = text) }),
       transaction: () => {
         if (this.connections.has(connection)) return this.transaction()
         throw new DOMException("the connection has ended", "InvalidStateError")
       },
-    }
+    })
     this.connections.add(connection)
     return connection as unknown as IDBDatabase
   }
