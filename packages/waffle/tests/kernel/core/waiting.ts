@@ -82,6 +82,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a sleep for a time that is none",
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
+  "a call that waits for a lock puts that aside for a handler",
   // What Linux does, and the TypeScript core never did.
   "an exception ends a read that waits, and an open of a FIFO follows",
   "a FIFO that a handler finds isn't open",
@@ -2006,9 +2007,10 @@ const cases: Readonly<Record<string, Case>> = {
     let last: number | undefined = 0
     // What is done before a handler runs whose signal comes after the call has looked, and before it sleeps.
     onFirstWait(one, () => {
-      const restores = one.place.seat.notes.map((note) => note.putAside())
+      // TypeScript's own note of a lock does the same. Only the last one is asked, which is for the calls in Rust.
+      const restore = one.place.seat.notes.at(-1)!.putAside()
       last = two.lock(0, Command.SET_WAIT, WRITE, 0, 1)
-      for (const restore of restores) restore()
+      restore()
       f.equal("unlock", two.lock(0, Command.SET, NONE_THERE), 0)
     })
     f.equal("the first gets on", one.lock(0, Command.SET_WAIT, WRITE, 1, 1), 0)
