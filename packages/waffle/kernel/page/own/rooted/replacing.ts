@@ -6,7 +6,15 @@
  * make it again: it is done once, and answered the same way each time, for as long as its volume remembers the operation.
  */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
-import { FileType, Head, newStat, StoreErrno, type StoreStat } from "../../../core.ts"
+import {
+  ActsAs,
+  type FilesInRust,
+  FileType,
+  Head,
+  newStat,
+  StoreErrno,
+  type StoreStat,
+} from "../../../core.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
 import type { Saved } from "../files/saving.ts"
@@ -82,6 +90,9 @@ function admit({ ifVersion, exclusive, ifSize, ifSingleLink }: Conditions, walk:
   const errno = walk.mayChangeNames()
   return errno < 0 ? errno : user
 }
+/** Whether the file that is replaced must be as somebody has seen it, and not only the same one. */
+const hasSeen = ({ ifVersion, ifSize, ifSingleLink }: Conditions): boolean =>
+  ifVersion !== undefined || ifSize !== undefined || ifSingleLink === true
 const printOf = ({ path, follow, ...order }: Order, { ino }: Folder, content: string) => {
   const { ifVersion: version, exclusive, ifSize, ifSingleLink } = order
   const seen = version && [version.file, version.content, version.metadata, version.entry]
@@ -212,23 +223,35 @@ export class Replacing {
     const { area, file, folder, order } = job
     const { files } = this.steps
     const walk = new Walk(files)
-    let isSame = false
+    let same: StoreStat | undefined
     const look = (): number => {
       const own = this.look(walk, folder, order, area, file)
       if (typeof own === "number") return own
-      isSame = isOf(walk, own) && isSameVersion(entryVersion(own, walk), receipt.version)
+      const isSame = isOf(walk, own) && isSameVersion(entryVersion(own, walk), receipt.version)
+      same = isSame ? own : undefined
       return ROOT
     }
-    const change = (): number => {
-      if (!isSame) return 0
-      const errno = files.rename(area.row, file, walk.directory, walk.name)
+    const counted = (errno: number | undefined): number | undefined => {
       if (errno === 0) this.mutations.set(receipt, this.changes)
       return errno
     }
+    const change = (): number =>
+      same ? counted(files.rename(area.row, file, walk.directory, walk.name))! : 0
+    const inRust = (rust: FilesInRust): number | undefined => {
+      if (!same) return 0
+      const own = { from: area.row, expected: same, unchanged: same, changed: same }
+      const acts = walk.user === ROOT ? ActsAs.Itself : ActsAs.ForUser
+      return counted(
+        walk.again(
+          (path, other) => rust.rename(file, path, { acts, ...own, other }),
+          hasSeen(order),
+        ),
+      )
+    }
     // When the disk is full, that has to come out before anybody sees the file.
     if (order.isDurable) await this.session.saving.sync()
-    must(await this.steps.inOneHold(look, change), order.path)
-    return isSame
+    must(await this.steps.lookAndChange(look, change, inRust), order.path)
+    return same !== undefined
   }
   /** For the first half of a hold: follows the path once more, and answers what waits, or an errno. */
   private look(
