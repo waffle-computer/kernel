@@ -3,6 +3,7 @@ import { FileActionKind, type StringBlock } from "../../../kernel/abi/calls.ts"
 import {
   candidates,
   interpreterArguments,
+  HEAD_BYTES,
   interpreterOf,
   MAX_STRING,
   MAX_STRINGS,
@@ -225,6 +226,28 @@ test("spawn reads the actions in order, the search path and the signal sets", ()
   memory.guest.view.setUint32(loop, loop, true)
   expect(spawn(0, loop)).toBe(-E2BIG)
 })
+test("only the first 256 bytes of a script say what its interpreter is", () => {
+  const line = (text: string): unknown => interpreterOf(new TextEncoder().encode(text))
+  const path = (length: number): string => "/".repeat(length)
+  const [longest, tooLong] = [path(HEAD_BYTES - 3), path(HEAD_BYTES - 2)]
+  for (const end of ["", "\n", "\0more\n", " more\n", "\tmore"])
+    expect(line(`#!${longest}${end}`)).toEqual([longest])
+  for (const end of ["", "\n", " more\n"]) expect(line(`#!${tooLong}${end}`)).toBeUndefined()
+  expect(line(`#!/a ${"b".repeat(HEAD_BYTES)}`)).toEqual(["/a", "b".repeat(HEAD_BYTES - 6)])
+  expect(line(`#!${path(HEAD_BYTES - 5)} bc\n`)).toEqual([path(HEAD_BYTES - 5), "b"])
+  expect(line(`#!/a${" ".repeat(HEAD_BYTES)}b\n`)).toEqual(["/a"])
+})
+test("a zero byte ends the path or the argument of a script's interpreter", () => {
+  const line = (text: string): unknown => interpreterOf(new TextEncoder().encode(text))
+  expect(line("#!/bin/sh\0 -e\n")).toEqual(["/bin/sh"])
+  expect(line("#!/bin/sh -e\0-u\n")).toEqual(["/bin/sh", "-e"])
+  expect(line("#!/bin/sh -e \0-u\n")).toEqual(["/bin/sh", "-e "])
+  // On Linux it gets an argument without a byte then.
+  expect(line("#!/bin/sh \0-e\n")).toEqual(["/bin/sh", ""])
+  expect(line("#!/bin/sh ")).toEqual(["/bin/sh", ""])
+  // The current folder.
+  expect(line("#! \0/bin/sh\n")).toEqual(["."])
+})
 test("a script's interpreter gets one argument, the script and its arguments", () => {
   const line = (text: string): unknown => interpreterOf(new TextEncoder().encode(text))
   expect(line("#!/bin/sh\necho")).toEqual(["/bin/sh"])
@@ -233,6 +256,7 @@ test("a script's interpreter gets one argument, the script and its arguments", (
   expect(line("#!\n")).toBeUndefined()
   expect(line("#!  \n/bin/sh")).toBeUndefined()
   expect(line("echo #!/bin/sh")).toBeUndefined()
+  expect(line(`#!${" ".repeat(HEAD_BYTES)}/bin/sh\n`)).toBeUndefined()
   const argv = { bytes: Uint8Array.from([0x73, 0, 0xff, 0, 0]), count: 3 }
   expect(plain(interpreterArguments(["/bin/sh", "-e", "./\xe9"], argv))).toEqual([
     "/bin/sh\0-e\0./\xe9\0\xff\0\0",

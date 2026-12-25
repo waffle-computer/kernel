@@ -10,7 +10,7 @@ import {
   Section,
   u32,
 } from "../../../kernel/worker/wasm-code.ts"
-import type { LinkMemberSource } from "../../../link/index.ts"
+import type { LinkMemberSource } from "../../../link/check.ts"
 
 const HEADER = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
 const FUNCTION_TYPE = 0x60
@@ -280,7 +280,6 @@ export function library({
   )
 }
 
-const CHECK = { module: "env", name: "check" }
 export const member = (
   id: string,
   source: Uint8Array,
@@ -288,15 +287,10 @@ export const member = (
 ): LinkMemberSource => ({
   id,
   source,
-  cooperative: true,
-  checkpoint: CHECK,
   initializeMemory: [],
   initialize: ["construct"],
   ...more,
 })
 /** What the core has of its own. */
 export const coreMember = (source: Uint8Array): LinkMemberSource =>
-  member("core", source, {
-    checkpoint: { module: "host", name: "tell" },
-    initialize: ["prepare"],
-  })
+  member("core", source, { initialize: ["prepare"] })
