@@ -10,6 +10,7 @@ import {
   ENOTSUP,
   ERANGE,
   type GuestMemory,
+  KERNEL_RELEASE,
   pickTime,
   SetTime,
   writeByteString,
@@ -32,7 +33,6 @@ import {
 
 const ITIMER_BYTES = 32
 const FOLLOW = 1
-const RELEASE = "6.12.0-waffle"
 const RESOLUTION_NS = 1_000_000
 const MAX_ADVICE = 5
 /** Linux's `struct sysinfo` on a 32-bit system. What the kernel does not know stays 0. */
@@ -177,8 +177,8 @@ export function moreImports(
       "ii",
       (out: number, capacity: number) => {
         if (!guest.holds(out >>> 0, capacity >>> 0)) return EFAULT
-        if (capacity >>> 0 <= RELEASE.length) return ERANGE
-        writeByteString(`${RELEASE}\0`, guest.bytes, out >>> 0)
+        if (capacity >>> 0 <= KERNEL_RELEASE.length) return ERANGE
+        writeByteString(`${KERNEL_RELEASE}\0`, guest.bytes, out >>> 0)
         return 0
       },
     ],
