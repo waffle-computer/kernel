@@ -1,13 +1,19 @@
 /** `runtime.registerProgram`: one program without a package. */
+import { ProgramLoadKind } from "../../../../proc/types.ts"
 import type { PackageProgram, ProgramDefinition } from "../../types/programs.ts"
+import { tell } from "../../own/callbacks.ts"
 import { NotBuiltYet } from "../not-built.ts"
 import type { Page } from "../page.ts"
-import { afterFirstCommand } from "./first-command.ts"
-import type { Installer } from "./installer.ts"
+import type { Catalog } from "./catalog.ts"
+import type { Registered } from "./installer.ts"
+import { plansOf } from "./plan.ts"
 
-/** The file is there as soon as a command looks for it, and gets its contents when it is first run. Its release takes the file away again. */
+/**
+ * The file is there as soon as a command looks for it, and gets its contents when it is first run. Its release takes the file away
+ * again. It throws at once when something is wrong or the path is taken. Whatever goes wrong later, `onLoad` hears of it.
+ */
 export const registering =
-  (page: Page, installer: Installer) =>
+  (page: Page, catalog: Catalog) =>
   (path: string, definition: ProgramDefinition): (() => void) => {
     const { adapter, script, source, prepared, preload, onLoad } = definition
     if (adapter !== undefined) throw new NotBuiltYet("registerProgram with an adapter")
@@ -19,11 +25,25 @@ export const registering =
       source: async (signal) => (typeof own === "function" ? own(signal) : own),
       prepared,
     }
+    page.ending.mustGoOn()
+    const [plan] = plansOf([program])
+    const { owners } = catalog
+    owners.claim([path])
     const hear =
       onLoad && ((_: PackageProgram, state: Parameters<typeof onLoad>[0]) => onLoad(state))
-    const { placed, release } = installer.register(program, hear)
+    const enter = async (): Promise<Registered | undefined> => {
+      try {
+        const { installer } = await catalog.parts()
+        return installer.register(plan!, hear)
+      } catch (error) {
+        owners.free([path])
+        if (onLoad) tell(onLoad, { kind: ProgramLoadKind.ERROR, error })
+        return undefined
+      }
+    }
+    const entered = enter()
+    const placed = entered.then((registered) => registered?.placed)
     page.installed = Promise.all([page.installed, placed])
-    // `onLoad` hears of a failure, and the first start tries again.
-    if (preload) placed.then(() => installer.preload(path, afterFirstCommand(page))).catch(() => {})
-    return release
+    if (preload) void placed.then(() => entered).then((registered) => registered?.preload())
+    return () => void entered.then((registered) => registered?.release())
   }

@@ -11,22 +11,19 @@ import type { SystemImage } from "../../../late/system-image.ts"
 import { unlessAborted } from "../../own/aborts.ts"
 import { tell } from "../../own/callbacks.ts"
 import { KernelError } from "../../own/kernel-error.ts"
-import type { PageStore } from "../../own/store.ts"
 import type { Supplies } from "../../own/supplies.ts"
+import type { Later } from "../later.ts"
 import type { Machine } from "../page.ts"
 import { check, type Load, NotRunnable } from "./loads.ts"
 import type { Contents, Places } from "./places.ts"
+import type { ProgramPlan } from "./plan.ts"
 
 export interface PayloadParts extends Pick<Machine, "image" | "bring"> {
   readonly places: Places
-  readonly store: PageStore
+  readonly later: Pick<Later, "files">
 }
-export interface PayloadPlan {
-  /** The first one is the program's own, the others are its aliases. */
-  readonly paths: readonly [string, ...string[]]
+export interface PayloadPlan extends Omit<ProgramPlan, "program"> {
   readonly load: Load
-  /** What the build says that the bytes are. */
-  readonly receipt: unknown
   readonly onLoad: ((state: ProgramLoadState) => void) | undefined
 }
 const NOTHING = new Uint8Array(0)
@@ -179,7 +176,8 @@ export class Payload {
   }
   /** From one of the files. Programs can write to those, also while the page reads, so only the hash says that these are the bytes. */
   private async read(source: Int32Array): Promise<Uint8Array | undefined> {
-    const { places, store } = await this.parts
+    const { places, later } = await this.parts
+    const { store } = await later.files()
     for (const path of this.plan.paths) {
       if (!(await places.isFilled(path))) continue
       const bytes = await store.contents.read(path)

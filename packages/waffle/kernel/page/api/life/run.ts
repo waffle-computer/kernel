@@ -14,6 +14,7 @@ import { Supplies } from "../../own/supplies.ts"
 import { loading } from "../../runtime-files.ts"
 import type { StartLimit } from "../../start-limit.ts"
 import { vouchForAll } from "../catalog/receipts.ts"
+import { type Download, Later } from "../later.ts"
 import { sharedDirectories } from "../mounts/directories.ts"
 import type { Life, Machine, Page, Started, StartMachine } from "../page.ts"
 import { Use } from "../use.ts"
@@ -38,6 +39,7 @@ export interface Surroundings {
   readonly leavePage: () => void
   /** Only a test has its own ones. */
   readonly load?: LoadFurnished
+  readonly loadLater?: Download
   readonly startLimit?: StartLimit
 }
 /** Starts it. What it answers is there at once, and `page.started` says how the start went. */
@@ -46,7 +48,7 @@ export function live(
   plan: LifePlan,
   around: Surroundings,
 ): { readonly page: Page; readonly api: LifeApi } {
-  const { view, leavePage } = around
+  const { view, leavePage, loadLater, startLimit } = around
   // First, because a wrong declaration of the memory throws, and nobody would end the others.
   const memory = new CountedMemory(openLedger(options))
   const ending = new Ending()
@@ -71,6 +73,7 @@ export function live(
     life.memory.endUnused()
   })
   const use = new Use()
+  const later = new Later(started, ending, loadLater, startLimit)
   const directories = sharedDirectories(started, ending)
   const page: Page = {
     options,
@@ -79,6 +82,7 @@ export function live(
     life,
     supplies,
     use,
+    later,
     directories,
     installed: started,
   }

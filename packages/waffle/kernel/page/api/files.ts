@@ -1,6 +1,10 @@
-/** The plain file calls of the page, on the whole file tree. See `own/store.ts` for whom they act. */
-import { NONE } from "../../core.ts"
-import type { Elsewhere } from "../own/files/contents.ts"
+/**
+ * The plain file calls of the page, on the whole file tree. See `own/store.ts` for whom they act. This checks and copies what the
+ * caller gives, which may change it right after the call, and `files/calls.ts` does the work.
+ */
+import { memoizeLoad } from "../../../core/control/memoize-load.ts"
+import { unlessAborted } from "../own/aborts.ts"
+import { canceled } from "../own/last-calls.ts"
 import {
   checkLimit,
   checkMode,
@@ -10,10 +14,9 @@ import {
   writeOrder,
 } from "./files/options.ts"
 import { FilesState } from "./files/state.ts"
-import { entryOf, resolvedOf, statOf, syncResults } from "./files/views.ts"
-import { notBuilt } from "./not-built.ts"
+import type { FileCalls } from "./files/calls.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
-import type { Page, Started } from "./page.ts"
+import type { Page } from "./page.ts"
 
 export type FilesApi = Pick<
   RuntimeFilesystem,
@@ -37,12 +40,17 @@ export type FilesApi = Pick<
 const decoder = new TextDecoder()
 
 export function filesOf(page: Page): FilesApi {
-  const { ending, started, options } = page
+  const { ending, started, options, later } = page
   const state = new FilesState(page)
+  /** Aborted when no call gets files any more. */
+  const over = new AbortController()
+  // All calls wait for the same promise, so none overtakes one before it.
+  const calls = memoizeLoad(() => unlessAborted(later.files(), over.signal))
   // Registered before any other hook, so it is the last: hooks may use files, and none is open when they are saved.
   ending.onDispose(async () => {
     const all = await started.catch(() => undefined)
-    await all?.store.end()
+    over.abort(canceled())
+    await all?.steps.end()
     state.end()
   })
   const storage = options.filesystem?.storage ?? "memory"
@@ -52,27 +60,18 @@ export function filesOf(page: Page): FilesApi {
     storage,
   })
 
-  const running = async (): Promise<Started> => {
+  const running = async (): Promise<FileCalls> => {
     ending.mustHaveFiles()
-    return started
+    return calls()
   }
   const readFile: FilesApi["readFile"] = async (path, asked = {}) => {
     checkLimit(asked)
     const { signal, maxBytes } = asked
     signal?.throwIfAborted()
-    const all = await running()
-    signal?.throwIfAborted()
-    const found = await all.store.contents.read(path, maxBytes)
-    signal?.throwIfAborted()
-    return found && "source" in found ? fromImage(all, found) : found
+    return (await running()).read(path, maxBytes, signal)
   }
-  const write = async (path: string, order: WriteOrder): Promise<void> => {
-    const { contents, saving } = (await running()).store
-    const { bytes, ifContent, isDurable: toDisk } = order
-    if (ifContent) await contents.writeIf(path, ifContent, bytes, toDisk)
-    else await contents.write(path, bytes, { ...order, toDisk })
-    if (toDisk) await saving.sync()
-  }
+  const write = async (path: string, order: WriteOrder): Promise<void> =>
+    (await running()).write(path, order)
   return {
     readFile,
     readText: async (path, asked) => {
@@ -84,32 +83,19 @@ export function filesOf(page: Page): FilesApi {
       durably(path, async () => write(path, { ...writeOrder(content, asked), isDurable: true })),
     remove: async (path, condition) => {
       const expected = removeOrder(condition)
-      const { contents, tree } = (await running()).store
-      return expected ? contents.removeIf(path, expected) : tree.remove(path)
+      return (await running()).remove(path, expected)
     },
-    mkdirp: async (path) => (await running()).store.tree.makeDirs(path),
+    mkdirp: async (path) => (await running()).store.ways.makeDirs(path),
     move: async (from, to) => (await running()).store.tree.move(from, to),
     chmod: async (path, mode) => {
       checkMode(mode)
       await (await running()).store.tree.chmod(path, mode)
     },
     listFiles: async (path = "/") => (await running()).store.tree.paths(path),
-    stat: async (path, { follow = true } = {}) => {
-      const found = await (await running()).store.tree.find(path, follow)
-      return found && statOf(found)
-    },
-    lookup: async (path) => {
-      const found = await (await running()).store.tree.lookup(path)
-      return found && entryOf(found)
-    },
-    resolvePath: async (path) => {
-      const found = await (await running()).store.tree.resolve(path)
-      return found && resolvedOf(found)
-    },
-    sync: async () => {
-      const { saving } = (await running()).store
-      return syncResults(await saving.all())
-    },
+    stat: async (path, { follow = true } = {}) => (await running()).stat(path, follow),
+    lookup: async (path) => (await running()).lookup(path),
+    resolvePath: async (path) => (await running()).resolve(path),
+    sync: async () => (await running()).sync(),
     get onStateChange() {
       return state.observer
     },
@@ -121,10 +107,4 @@ export function filesOf(page: Page): FilesApi {
     },
     vfs,
   }
-}
-/** The files of the system image are not in the store until somebody writes to them. */
-function fromImage({ image }: Started, { source }: Elsewhere): Uint8Array<ArrayBuffer> {
-  const index = image.find(source)
-  if (index === NONE) return notBuilt("filesystem.readFile of a file that comes later")()
-  return new Uint8Array(image.bytesOf(index))
 }

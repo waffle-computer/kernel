@@ -1,0 +1,41 @@
+/**
+ * The page's calls whose code no first prompt needs: those about files, and whatever installs and loads programs. They are one
+ * piece. It begins to load when a program has first said something, because all that a prompt needs is there by then. A call that
+ * comes earlier begins it, and one that comes while it loads waits for it.
+ */
+import { memoizeLoad } from "../../../core/control/memoize-load.ts"
+import type { Ending } from "../own/ending.ts"
+import { loading } from "../runtime-files.ts"
+import type { StartLimit } from "../start-limit.ts"
+import type { FileCalls } from "./files/calls.ts"
+import type { Started } from "./page.ts"
+
+export type LaterCode = typeof import("./later/code.ts")
+export type Download = () => Promise<LaterCode>
+const download: Download = () => import("./later/code.ts")
+
+export class Later {
+  /** One that failed is asked for again. A server that doesn't answer holds no call up for good. */
+  readonly code: () => Promise<LaterCode>
+  /** For all groups the same, because it lets those who use whole files in one after another. */
+  readonly files: () => Promise<FileCalls>
+
+  constructor(
+    started: Promise<Started>,
+    private readonly ending: Pick<Ending, "hasBegun">,
+    get = download,
+    startLimit?: StartLimit,
+  ) {
+    // The browser doesn't say which file it waits for, so the error names this one, which has asked.
+    this.code = memoizeLoad(() => loading((load) => load(get, import.meta.url), { startLimit }))
+    this.files = memoizeLoad(async () => {
+      const [all, { FileCalls }] = await Promise.all([started, this.code()])
+      return new FileCalls(all)
+    })
+    started.then(({ process }) => process.spoken.then(this.prepare)).catch(() => {})
+  }
+  /** For calls that may come. When it fails, the first of them tries again. */
+  private readonly prepare = (): void => {
+    if (!this.ending.hasBegun) this.code().catch(() => {})
+  }
+}
