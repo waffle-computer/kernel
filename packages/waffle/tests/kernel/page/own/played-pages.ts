@@ -1,7 +1,7 @@
 /** A site whose pages are closed too early, for tests of what the next one tells. The volume is a real one, in memory. */
 import { expect } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
-import { foundIn } from "../../../../kernel/page/disk-mount.ts"
+import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
 import { LostChanges, type NoteStorage } from "../../../../kernel/page/own/lost-changes.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
 import { OpenFlag, ROOT_INO, type StoreSizes } from "../../core.ts"
@@ -80,7 +80,7 @@ export class Page {
     readonly file: MemoryFile,
     { name = NAME, storage = () => site.storage }: Opening,
   ) {
-    this.tab = mounted(file, SIZES)
+    this.tab = mounted(file, SIZES, EMPTIED)
     this.tab.disk.loader.names(ROOT_INO)
     this.isAlive = new Promise((held) => {
       const keep = (): Promise<void> => new Promise((end) => held((this.die = end)))
@@ -103,7 +103,13 @@ export class Page {
   get w(): Int32Array {
     return this.tab.store.w
   }
+  /** It leaves something in `/tmp` as well, which the next page begins without. */
   change(path: string): void {
+    this.tab.store.mkdir(ROOT_INO, "/tmp", 0o777)
+    this.create(`/tmp${path}`)
+    this.create(path)
+  }
+  private create(path: string): void {
     const { store } = this.tab
     const file = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     expect(file).toBeGreaterThanOrEqual(0)

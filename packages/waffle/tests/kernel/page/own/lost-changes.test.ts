@@ -128,6 +128,17 @@ test("what only the start has changed is no loss, and neither is a page that is 
   page.changes.left()
   expect(notesIn(site)).toHaveLength(1)
 })
+test("what a start throws away from `/tmp` is no loss", async () => {
+  const site = new Site()
+  setSystemTime(SAVED_AT)
+  await (await site.open()).close()
+  setSystemTime(CHANGED_AT)
+  const page = await site.begin()
+  expect(page.has("/tmp/start1")).toBe(false)
+  page.changes.started()
+  page.changes.left()
+  expect(notesIn(site)).toEqual([])
+})
 test("a disk Worker that finishes after its page leaves nothing to tell", async () => {
   const { site, page } = await changed()
   page.changes.left()

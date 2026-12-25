@@ -8,6 +8,7 @@ import {
   type StoreSizes,
   Volumes,
 } from "../../kernel/core.ts"
+import type { Emptied } from "../../../store/disk/emptied.ts"
 import { lastChange } from "../../../store/disk/unsaved.ts"
 import { nsAt } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -17,13 +18,16 @@ const SIZES: StoreSizes = { inodes: 256, dentries: 512, handles: 16, pages: 128 
 const NOON = Date.UTC(2026, 11, 25, 12)
 const DAY_MS = 86_400_000
 const ONE = new Uint8Array([1])
+/** Each visit begins without what is in there, and says so in memory only. */
+const EMPTIED: Emptied = { name: "tmp", mode: 0o1777, owner: 1000 }
 afterEach(() => void setSystemTime())
 
 const wordsOf = ({ store }: Mounted) => ({ w: store.w, at: store.at })
 const inMemory = (tab: Mounted): bigint => lastChange(wordsOf(tab)).time
 const onDisk = ({ disk }: Mounted): bigint => nsAt(disk.index.latest, 0)
 /** As a page finds it that opens the volume now. */
-const foundIn = (file: MemoryFile): bigint => onDisk(mounted(new MemoryFile(file), SIZES))
+const foundIn = (file: MemoryFile): bigint =>
+  mounted(new MemoryFile(file), SIZES, EMPTIED).disk.volume.latest
 
 function put(store: SharedStore, path: string, at = 0): number {
   const handle = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
@@ -60,9 +64,10 @@ const CHANGES: Readonly<Record<string, Change>> = {
 function saved(file = new MemoryFile()): Mounted & { readonly file: MemoryFile } {
   const tab = mounted(file, SIZES)
   const { store } = tab
-  for (const path of ["/a", "/b", "/a/empty", "/m"]) store.mkdir(ROOT_INO, path, 0o755)
+  for (const path of ["/a", "/b", "/a/empty", "/m", "/tmp"]) store.mkdir(ROOT_INO, path, 0o755)
   put(store, "/a/file")
   put(store, "/b/file")
+  put(store, "/tmp/file")
   expect(store.sync()).toBe(0)
   expect(new Volumes(store).mount("/m")).toBeGreaterThan(0)
   return { ...tab, file }
@@ -138,7 +143,17 @@ function randomFrom(seed: number): (end: number) => number {
     return (state >>> 8) % end
   }
 }
-const PATHS = ["/a/file", "/a/x", "/b/file", "/b/y", "/a/empty", "/b/d", "/m/file", "/m/z"]
+const PATHS = [
+  "/a/file",
+  "/a/x",
+  "/b/file",
+  "/b/y",
+  "/a/empty",
+  "/b/d",
+  "/m/file",
+  "/m/z",
+  "/tmp/x",
+]
 
 /** Several visits, each with changes and saves in any order. The clock is set forward and back, also between two visits. */
 test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (seed) => {
@@ -149,6 +164,7 @@ test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (se
   let { file, ...tab }: Mounted & { readonly file: MemoryFile } = saved()
   let found = foundIn(file)
   let isChanged = false
+  let hasWritten = true
   for (let step = 0; step < 300; step++) {
     now += [0, 0, 1, 40, DAY_MS, -DAY_MS, -3][random(7)]!
     setSystemTime(now)
@@ -163,15 +179,18 @@ test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (se
     }
     if (random(4) === 0) {
       expect(tab.store.sync()).toBe(0)
-      expectSaved(tab, file)
+      hasWritten ||= isChanged
+      // A visit that has changed nothing writes nothing, so the file doesn't have the time at which it has emptied `/tmp`.
+      if (hasWritten) expectSaved(tab, file)
+      else expect(foundIn(file)).toBe(found)
       found = foundIn(file)
       isChanged = false
     }
     if (random(20) !== 0) continue
     // Another visit. What wasn't saved is gone.
     file = new MemoryFile(file)
-    tab = mounted(file, SIZES)
+    tab = mounted(file, SIZES, EMPTIED)
     tab.disk.loader.names(ROOT_INO)
-    isChanged = false
+    isChanged = hasWritten = false
   }
 })

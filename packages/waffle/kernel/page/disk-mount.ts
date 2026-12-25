@@ -3,7 +3,6 @@ import { Damaged, VolumeError } from "../../store/disk/damage.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { volumeId } from "../../store/disk/root.ts"
 import { openWithRetries } from "../../store/disk/volume.ts"
-import { nsAt } from "../../store/time.ts"
 import { type KernelLayout, newStat, ROOT_INO, SharedStore, StoreErrno, USER } from "../core.ts"
 import { OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
 import type { FoundVolume } from "./disk-messages.ts"
@@ -31,10 +30,10 @@ export async function mountVolume(
     throw error instanceof VolumeError && file.unread ? file.unread.error : error
   }
 }
-/** Right after the mount, before anything is changed. */
-export const foundIn = ({ volume, index }: SharedDisk): FoundVolume => ({
+/** What the file had, without what the mount has changed. */
+export const foundIn = ({ volume }: SharedDisk): FoundVolume => ({
   id: volumeId(volume.root.words),
-  latest: nsAt(index.latest, 0),
+  latest: volume.latest,
   isNew: volume.isNew,
 })
 /**

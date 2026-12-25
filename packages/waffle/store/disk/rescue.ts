@@ -26,6 +26,7 @@ import { type Group, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { Space } from "./space.ts"
 import { Tree } from "./tree.ts"
 import { idOf, logPlace, open, startIndex, toldBy } from "./volume.ts"
+import { nsAt } from "../time.ts"
 
 /** What a rescued volume does not have any more. */
 export interface Missing {
@@ -180,6 +181,7 @@ function show(
     leftovers: new Int32Array(0),
     nameless: [],
     isNew: false,
+    latest: nsAt(index.latest, 0),
     loss: undefined,
     kept: new Kept(space, undefined, []),
     held: new Held(space),

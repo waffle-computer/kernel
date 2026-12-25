@@ -40,6 +40,7 @@ import {
 import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
+import { nsAt } from "../time.ts"
 
 /** The largest number that a word of the tables can have. A larger budget says only that there shall be no limit. */
 const MOST_PAGES = 0x7fffffff
@@ -65,6 +66,7 @@ export function openVolume(
   const w = new Int32Array(memory, base)
   const roots = readRoots(file)
   const found = roots.length > 0 ? open(file, roots) : create(file)
+  const latest = nsAt(found.index.latest, 0)
   const given = emptied ? giveAway(found.index, emptied) : new Int32Array(0)
   const leftovers = new Words()
   leftovers.push(...given)
@@ -74,7 +76,8 @@ export function openVolume(
   w[Head.DURABLE] = Durable.DISK
   const limit = mountRow(FIRST_VOLUME) + MountField.LIMIT
   w[limit] = Math.min(w[limit]! + places, MOST_PAGES)
-  const volume = { ...found, leftovers: leftovers.taken(), nameless: found.index.orphans() }
+  const nameless = found.index.orphans()
+  const volume = { ...found, latest, leftovers: leftovers.taken(), nameless }
   return new SharedDisk(memory, at, owner, volume, places)
 }
 
@@ -92,7 +95,7 @@ export function openInMemory(
 ): SharedDisk {
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }
-  const volume = { ...found, leftovers: new Int32Array(0), nameless: [] }
+  const volume = { ...found, latest: 0n, leftovers: new Int32Array(0), nameless: [] }
   return new SharedDisk(memory, at, owner, volume, places)
 }
 
@@ -121,7 +124,7 @@ export async function openWithRetries(
   }
 }
 
-type Found = Omit<Volume, "leftovers" | "nameless">
+type Found = Omit<Volume, "latest" | "leftovers" | "nameless">
 /** Where a mount begins to read the log. */
 export const logPlace = (root: Int32Array): LogPlace => ({
   segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS),

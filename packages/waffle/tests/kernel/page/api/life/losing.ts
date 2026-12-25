@@ -80,12 +80,12 @@ const losing = {
     await runtime.filesystem.ready()
     return runtime
   },
-  /** Saves one file, and then makes another one that this disk doesn't take, or not in time. */
+  /** Saves one file, and one that the next start throws away. Then it makes another one that this disk doesn't take, or not in time. */
   async change(volume: string, disk: Disk, view?: PageView): Promise<Times> {
     const runtime = createRuntime(onDisk(volume, disk), undefined, view)
     await runtime.filesystem.ready()
     const begun = Date.now()
-    await sh(runtime, "echo saved >/work/first; sync")
+    await sh(runtime, "echo old >/tmp/old; echo saved >/work/first; sync")
     const saved = Date.now()
     await sleep(2 * CLOCK_MS)
     const changed = Date.now()
