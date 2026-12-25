@@ -186,14 +186,16 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
         sender = (pid, status);
         reply
     })?;
-    Some(taken.map(|taken| {
-        let taken = taken - 1;
-        signal.put_word::<0>(taken & claimed::SIGNAL);
-        if let Some(info) = info {
-            tell(info, taken, sender);
-        }
-        0
-    }))
+    // A closure would keep both places on a stack in memory.
+    let taken = match taken {
+        Ok(taken) => taken - 1,
+        Err(failure) => return Some(Err(failure)),
+    };
+    signal.put_word::<0>(taken & claimed::SIGNAL);
+    if let Some(info) = info {
+        tell(info, taken, sender);
+    }
+    Some(Ok(0))
 }
 /// The next signal whose handler is due, or 0, and who sent it. The program asks this to call the handler itself, so none runs
 /// before it returns.

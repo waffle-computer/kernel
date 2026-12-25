@@ -11,6 +11,7 @@
  */
 import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, KEPT } from "../kernel/core/area.ts"
+import { WINDOW_BYTES } from "../kernel/lane/layout.ts"
 import {
   Answer,
   Caller,
@@ -313,6 +314,7 @@ const core: readonly Numbers[] = [
   values("wait_how", WaitHow),
   values("taken_over", TakenOver),
   unsigned("area", AREA),
+  unsigned("lane", { WINDOW_BYTES }),
   fields("kept", KEPT),
 ]
 

@@ -44,8 +44,12 @@ export const memories = new WeakMap<SharedArrayBuffer, WebAssembly.Memory>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
 const typescript = { ...answering }
-/** From now on this core answers. */
-export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
+/** From now on this core answers. With lanes, the tables have the room for their calls too. */
+export async function chooseCore(
+  chosen: string | undefined,
+  bytesOf: BytesOf,
+  hasLanes = false,
+): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, typescript)
   const modules = await compileCore(buildOf(core, bytesOf))
@@ -53,7 +57,7 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
   answering.isStepped = isStepped
   answering.isRepaired = true
   answering.tables = (at) => {
-    const tables = newTables(at)
+    const tables = newTables(at, hasLanes)
     const words = tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words

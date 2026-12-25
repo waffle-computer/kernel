@@ -2,6 +2,7 @@
 import { MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import { begin, type KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { DentryField, HandleField, InodeField } from "../core-ts/files/src/shared/layout.ts"
+import { WINDOW_BYTES } from "../lane/layout.ts"
 import { AREA, ROOM } from "./area.ts"
 
 const WORD_BYTES = 4
@@ -10,8 +11,10 @@ const ALIGNED = 64
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
 /** Behind the tables, the areas of the modules and the page's room. */
 const areasOf = (at: KernelLayout): number => upTo(at.base * WORD_BYTES + at.bytes, ALIGNED)
-export const newTables = (at: KernelLayout): WebAssembly.Memory => {
-  const pages = Math.ceil((areasOf(at) + ROOM.FROM + ROOM.BYTES) / PAGE)
+/** With lanes, their room comes last. */
+export const newTables = (at: KernelLayout, hasLanes = false): WebAssembly.Memory => {
+  const end = hasLanes ? laneRoomOf(at) + WINDOW_BYTES : roomOf(at) + ROOM.BYTES
+  const pages = Math.ceil(end / PAGE)
   const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
   begin(tables.buffer as unknown as SharedArrayBuffer)
   return tables
@@ -21,6 +24,8 @@ export const areaOf = (tables: WebAssembly.Memory, at: KernelLayout, worker: num
   new Uint8Array(tables.buffer, areasOf(at) + worker * AREA.BYTES, AREA.BYTES)
 /** Where the page's room begins. */
 export const roomOf = (at: KernelLayout): number => areasOf(at) + ROOM.FROM
+/** And that for the calls of all lanes, which is as large as the window of one. Only the Worker that answers lanes uses it. */
+export const laneRoomOf = (at: KernelLayout): number => upTo(roomOf(at) + ROOM.BYTES, ALIGNED)
 
 /** The bits that a row's number has at most. A torn number is cut down to them, and may then name a row behind its table. */
 const maskOf = (rows: number): number => 2 ** Math.ceil(Math.log2(rows)) - 1

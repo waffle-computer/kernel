@@ -1,8 +1,10 @@
 //! The second half of an `open` that is on a FIFO: it waits until somebody has opened the other end.
+#[cfg(feature = "lane")]
+use crate::host;
 use crate::turns::caller;
 use crate::waits::{Handled, Tries};
 use crate::{Here, or_negative};
-use abi::layout::step;
+use abi::layout::{Errno, step};
 use abi::{Answer, HALF_OPEN, RefusalOf};
 
 mod kernel {
@@ -18,16 +20,41 @@ mod kernel {
 #[inline(always)]
 pub fn whole(mut open: impl FnMut() -> Here<u32>) -> Here<u32> {
     loop {
-        let opened = open()?;
-        let Ok(half @ HALF_OPEN..) = opened else {
-            return Some(opened);
+        let half = match kept() {
+            Some(half) => half,
+            None => match open()? {
+                Ok(half @ HALF_OPEN..) => half,
+                opened => return Some(opened),
+            },
         };
+        if leaves(half) {
+            return Some(Err(Errno::EINTR.into()));
+        }
         match finish(half - HALF_OPEN).result() {
             Ok(fd) => return Some(Ok(fd)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
             Err(RefusalOf::NotHere | RefusalOf::Busy) => {}
         }
     }
+}
+/// What an earlier try of this call has opened, see [`leaves`].
+#[inline(always)]
+fn kept() -> Option<u32> {
+    #[cfg(feature = "lane")]
+    let half = Some(host::kept_open()).filter(|half| *half >= HALF_OPEN);
+    #[cfg(not(feature = "lane"))]
+    let half = None;
+    half
+}
+/// Whether this try ends here because it can't wait. The next one, which can, goes on with the open file: opened twice, others would
+/// see an end that is there and goes away again.
+#[inline(always)]
+fn leaves(_half: u32) -> bool {
+    #[cfg(feature = "lane")]
+    let is_left = host::leaves_open(_half);
+    #[cfg(not(feature = "lane"))]
+    let is_left = false;
+    is_left
 }
 /// The thread keeps the open file, so it lets go of that when this ends without a descriptor. `NotHere` when a handler already has.
 #[inline(never)]

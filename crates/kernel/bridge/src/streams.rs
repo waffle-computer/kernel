@@ -56,6 +56,19 @@ struct Moved {
     bytes: u32,
     end: Here<()>,
 }
+impl Moved {
+    /// What a call has moved is its answer, also when the rest is not for here.
+    #[inline(always)]
+    fn over_with_a_part(self) -> Moved {
+        if self.bytes == 0 {
+            return self;
+        }
+        Moved {
+            bytes: self.bytes,
+            end: Some(self.end.unwrap_or(Ok(()))),
+        }
+    }
+}
 /// Tells the program what came of its call. When that isn't over, the import that was there before goes on behind what is moved
 /// already.
 #[inline(always)]
@@ -111,6 +124,12 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     };
     let mut tries = tries_for(total > READ_AT_ONCE);
     let (moved, taken) = read_pieces(&mut tries, fd, None, list, total);
+    // JavaScript makes a call of a lane only when this module is through with it, and then nobody would put the position right.
+    let moved = if cfg!(feature = "lane") {
+        moved.over_with_a_part()
+    } else {
+        moved
+    };
     let Some(taken) = taken else {
         return settle(Call::Read, fd, out_there, tries, moved, make);
     };
