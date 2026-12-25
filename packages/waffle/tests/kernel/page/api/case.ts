@@ -2,9 +2,9 @@
  * A case for the page's calls, as a product would write it. It runs in a real browser, with a runtime of its own on the real
  * programs. The suite `page-calls` finds it through `browser.ts`.
  */
-import type { Machine } from "../../../../kernel/page/api/page.ts"
+import type { Machine, StartMachine } from "../../../../kernel/page/api/page.ts"
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
-import { createRuntime } from "../../../../kernel/page/api/start.ts"
+import { createRuntime, startWith } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import type { Kernel } from "../../core.ts"
 
@@ -26,10 +26,11 @@ export class Place {
   private machine: Machine | undefined
   readonly runtime: Runtime
   constructor(options: RuntimeOptions = {}) {
-    this.runtime = createRuntime(options, async (...given) => {
-      this.machine = await startMachine(...given)
-      return this.machine
-    })
+    const start: StartMachine = async (...given) => (this.machine = await startMachine(...given))
+    this.runtime = createRuntime(
+      options,
+      startWith(async () => ({ startMachine: start })),
+    )
   }
   /** Its output as text and how it ended. */
   async sh(script: string, options = {}): Promise<{ out: string; err: string; exit: unknown }> {

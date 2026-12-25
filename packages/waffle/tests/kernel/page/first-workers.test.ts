@@ -1,0 +1,291 @@
+/** The Workers that begin before the page can speak to them. The tables are real, and all Workers, locks and answers of the server are played. */
+import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
+import { addedTo } from "../../../kernel/core-install.ts"
+import { SystemImage } from "../../../kernel/late/system-image.ts"
+import type { StartMachine } from "../../../kernel/page/api/page.ts"
+import { createRuntime, startWith } from "../../../kernel/page/api/start.ts"
+import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
+import { FirstWorkers } from "../../../kernel/page/first-workers.ts"
+import { System } from "../../../kernel/page/system.ts"
+import type { RuntimeOptions } from "../../../runtime.ts"
+import { lifeLock } from "../../../store/disk/disk-watch.ts"
+import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
+import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
+import { SharedStore } from "../core.ts"
+import { PlayedLocks, PlayedWorker } from "./played.ts"
+
+const PROGRAM = "/worker.js"
+const DISK = "/disk-worker.js"
+const SHORT_MS = 20
+const SAVED: RuntimeOptions = {
+  filesystem: { storage: "opfs", name: "one", shutdownTimeoutMs: SHORT_MS },
+}
+const READY = { ready: true }
+
+/** Keeps where it is from and what the page has told it. */
+class StartedWorker extends PlayedWorker {
+  readonly told: unknown[] = []
+  private readonly gone = Promise.withResolvers<void>()
+  constructor(readonly from: string) {
+    super()
+    workers.push(this)
+  }
+  override postMessage(message?: unknown): void {
+    super.postMessage(message)
+    this.told.push(message)
+  }
+  override terminate(): void {
+    super.terminate()
+    this.gone.resolve()
+  }
+  says(data: unknown): void {
+    this.onmessage!({ data })
+  }
+  /** As the browser says it when there is no script. Answers whether the page's own `onerror` is told too. */
+  fails(): boolean {
+    const event = new Event("error", { cancelable: true })
+    this.dispatchEvent(event)
+    this.onerror?.({ message: "" })
+    return !event.defaultPrevented
+  }
+  /** A disk Worker has a lock as long as it lives, and says that it is there. */
+  lives(): DiskSetup {
+    const setup = this.told[0] as DiskSetup
+    void locks.request(lifeLock(setup.life), {}, () => this.gone.promise)
+    this.says({ here: true })
+    return setup
+  }
+  mounts(): void {
+    const { memory, at } = this.told[0] as DiskSetup
+    SharedStore.format(memory, at, false)
+    this.says({ ready: 1, lostSince: undefined })
+  }
+}
+const workers: StartedWorker[] = []
+const from = (source: string): StartedWorker[] => workers.filter((worker) => worker.from === source)
+const endedOf = (source: string): boolean[] => from(source).map(({ isEnded }) => isEnded)
+const until = async (isTrue: () => boolean): Promise<void> => {
+  while (!isTrue()) await Bun.sleep(1)
+}
+/** Waits until the page has spoken to number `count` of them. */
+async function told(source: string, count = 1): Promise<StartedWorker> {
+  await until(() => (from(source)[count - 1]?.told.length ?? 0) > 0)
+  return from(source)[count - 1]!
+}
+
+let locks: PlayedLocks
+let fetches: Mock<typeof fetch>
+let errors: Mock<typeof console.error>
+const ends: (() => Promise<void>)[] = []
+useGlobalWorkerRestore(afterEach)
+beforeEach(() => {
+  workers.length = 0
+  locks = new PlayedLocks()
+  swapGlobalWorker(StartedWorker)
+  serve(async () => Response.json({ programs: [] }))
+  // There is no database here that would tell when the site is cleared.
+  errors = spyOn(console, "error").mockImplementation(() => {})
+})
+afterEach(async () => {
+  for (const end of ends.splice(0)) await end().catch(() => {})
+  fetches.mockRestore()
+  errors.mockRestore()
+})
+function serve(answer: () => Promise<Response>): void {
+  fetches = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(answer, { preconnect: () => {} }),
+  )
+}
+
+/** As `own/machine.ts`, but with played locks. */
+const startMachine: StartMachine = async ({ workers: sources }, onError, life) => {
+  const { plan, signal, tellStage, memory, lastCalls, makeWorker } = life
+  const system = await System.boot({
+    sources,
+    makeWorker,
+    volume: plan.volume,
+    patience: plan,
+    saveLimitMs: plan.shutdownTimeoutMs,
+    counted: memory,
+    lastCalls,
+    tellStage,
+    signal,
+    onError,
+    locks,
+  })
+  const { kernel, files } = system
+  return {
+    kernel,
+    files,
+    image: new SystemImage(system.image),
+    watches: () => addedTo(kernel).watches,
+    bring: (...file) => system.pending.bringContents(...file),
+    stop: () => system.stop(),
+  }
+}
+type Loaded = { readonly startMachine: StartMachine }
+const loadNow = (): Promise<Loaded> => Promise.resolve({ startMachine })
+const early = startWith(loadNow)
+/** The start without any Worker ahead. */
+const late: StartMachine = (options, onError, life, supplies) =>
+  startMachine(options, onError, life, supplies)
+
+function begin(options: RuntimeOptions = SAVED, start: StartMachine = early) {
+  const runtime = createRuntime(options, start, undefined)
+  ends.push(() => runtime.dispose())
+  const word = runtime.filesystem.ready().then(
+    () => "ready",
+    (error: Error) => error.message,
+  )
+  return { runtime, word }
+}
+/** Its last step is the first program Worker's word. */
+async function finish(count = 1): Promise<void> {
+  const program = await told(PROGRAM, count)
+  program.says(READY)
+}
+
+test("both Workers begin before the page has loaded what starts them, and the start uses these two", async () => {
+  const loading = Promise.withResolvers<Loaded>()
+  const { word } = begin(
+    SAVED,
+    startWith(() => loading.promise),
+  )
+  expect(workers.map((worker) => worker.from)).toEqual([DISK, PROGRAM])
+  loading.resolve({ startMachine })
+  const disk = await told(DISK)
+  disk.lives()
+  disk.mounts()
+  await finish()
+  expect(await word).toBe("ready")
+  expect(workers.map(({ from: source, isEnded }) => [source, isEnded])).toEqual([
+    [DISK, false],
+    [PROGRAM, false],
+  ])
+})
+test("files in memory need no disk Worker, so none begins", async () => {
+  const { word } = begin({})
+  await finish()
+  expect(await word).toBe("ready")
+  expect(workers.map((worker) => worker.from)).toEqual([PROGRAM])
+})
+
+/** What happens until the end comes, and each step goes on from the one before. */
+const STEPS: readonly (readonly [string, (loaded: () => void, sent: () => void) => unknown])[] = [
+  ["at once", () => {}],
+  ["while the page loads what starts the Workers", () => Bun.sleep(1)],
+  ["while the server sends no programs", (loaded) => (loaded(), Bun.sleep(1))],
+  ["while the disk Worker is silent", async (_, sent) => (sent(), await told(DISK))],
+  ["while the disk Worker waits for the volume", async () => (await told(DISK)).lives()],
+  [
+    "while the program Worker is silent",
+    async () => ((await told(DISK)).mounts(), await told(PROGRAM)),
+  ],
+  ["when it is ready", () => finish()],
+]
+test.each(STEPS.map(([name], at) => [name, at] as const))(
+  "a runtime that ends %s leaves no Worker behind",
+  async (_, last) => {
+    const loading = Promise.withResolvers<Loaded>()
+    const sending = Promise.withResolvers<Response>()
+    serve(() => sending.promise)
+    const { runtime, word } = begin(
+      SAVED,
+      startWith(() => loading.promise),
+    )
+    const loaded = (): void => loading.resolve({ startMachine })
+    const sent = (): void => sending.resolve(Response.json({ programs: [] }))
+    for (const [, step] of STEPS.slice(0, last + 1)) await step(loaded, sent)
+    const isReady = last === STEPS.length - 1
+    if (isReady) expect(await word).toBe("ready")
+    // Nobody saves anything here, and an end that has lost something says so.
+    await runtime.dispose().catch(() => {})
+    if (!isReady) expect(await word).toBe("Runtime is disposed")
+    expect([endedOf(DISK), endedOf(PROGRAM)]).toEqual([[true], [true]])
+    expect(Array.from(locks.held)).toEqual([])
+  },
+)
+
+/** What the start says when neither the first Worker from there nor any other one loads. */
+async function wordWithout(source: string, start: StartMachine): Promise<string> {
+  const { runtime, word } = begin(SAVED, start)
+  // Nobody listens to the one that has begun already.
+  const isTold = from(source).map((worker) => worker.fails())
+  expect(isTold).toEqual(start === early ? [false] : [])
+  if (source === PROGRAM) {
+    const disk = await told(DISK)
+    disk.lives()
+    disk.mounts()
+  }
+  const next = await told(source, isTold.length + 1)
+  expect(next.fails()).toBe(true)
+  const said = await word
+  await runtime.dispose().catch(() => {})
+  expect(workers.filter(({ isEnded }) => !isEnded)).toEqual([])
+  workers.length = 0
+  return said
+}
+test.each([DISK, PROGRAM])(
+  "a Worker that fails before anybody listens: the start says that %s is missing, as it always did",
+  async (source) => {
+    const said = await wordWithout(source, early)
+    expect(said).toContain(`cannot load ${source}. The app has to serve it.`)
+    expect(await wordWithout(source, late)).toBe(said)
+  },
+)
+test("a Worker that failed once is made again, and the start goes on", async () => {
+  const { word } = begin({})
+  from(PROGRAM)[0]!.fails()
+  await finish(2)
+  expect(await word).toBe("ready")
+  expect(endedOf(PROGRAM)).toEqual([true, false])
+})
+
+const TAKEN = "Workspace is open in another owner"
+test("a start that is refused because another tab has the volume leaves no Worker behind", async () => {
+  const { word } = begin()
+  const disk = await told(DISK)
+  disk.lives()
+  expect(endedOf(PROGRAM)).toEqual([false])
+  disk.says({ trouble: { code: VfsErrorCode.WorkspaceBusy, message: TAKEN } })
+  expect(await word).toBe(TAKEN)
+  expect([endedOf(DISK), endedOf(PROGRAM)]).toEqual([[true], [true]])
+})
+test("a start that waits for another tab keeps no program Worker, and makes one when it goes on", async () => {
+  const { word } = begin({ ...SAVED, workspaceOwnership: { onBusy: "wait" } })
+  const disk = await told(DISK)
+  disk.lives()
+  disk.says({ stage: "lock-waiting" })
+  await until(() => from(PROGRAM)[0]!.isEnded)
+  expect(from(PROGRAM)).toHaveLength(1)
+  disk.mounts()
+  await finish(2)
+  expect(await word).toBe("ready")
+  expect([endedOf(DISK), endedOf(PROGRAM)]).toEqual([[false], [true, false]])
+})
+
+test("a start that is over before it begins makes no Worker", async () => {
+  const reason = new Error("closed the window")
+  const { word } = begin({ ...SAVED, workspaceOwnership: { signal: AbortSignal.abort(reason) } })
+  expect(await word).toBe(reason.message)
+  const wrong: Record<string, unknown> = { ...SAVED, sharedMemory: {} }
+  await Promise.all(ends.splice(0).map((end) => end().catch(() => {})))
+  expect(() => createRuntime(wrong, early, undefined)).toThrow(/memory/i)
+  expect(workers).toEqual([])
+})
+test("an app that makes its Workers itself is asked for one at a time, and hears its own error", () => {
+  const first = new FirstWorkers()
+  let asked = 0
+  const failing = (): Worker => {
+    throw new Error(`no Worker number ${++asked}`)
+  }
+  first.begin(failing)
+  expect(() => first.make(failing)).toThrow("no Worker number 2")
+  const make = (): Worker => new Worker(`own ${++asked}`)
+  first.begin(make)
+  const [one, two] = [first.make(make), first.make(make)]
+  expect(workers.map((worker) => worker.from)).toEqual(["own 3", "own 4"])
+  expect(one).not.toBe(two)
+  first.end()
+  expect(workers.map(({ isEnded }) => isEnded)).toEqual([false, false])
+})

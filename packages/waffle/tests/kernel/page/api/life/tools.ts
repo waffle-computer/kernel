@@ -5,7 +5,7 @@ import type { PageView, Sight } from "../../../../../kernel/page/api/life/parkin
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { sleep } from "../case.ts"
-import { heldLocks, sh } from "./in-page.ts"
+import { heldLocks, sh, volumeLock } from "./in-page.ts"
 
 const LOOK_MS = 10
 export const SETTLE_MS = 10_000
@@ -15,7 +15,6 @@ const TIMER_MS = 50
 export const MARK = "please go wrong here"
 export const TICKS = "/tmp/ticks"
 export const encoder = new TextEncoder()
-export const volumeLock = (volume: string): string => `volume:${volume}`
 
 /** Counts the page's timers that are still to come. */
 export class Timers {
@@ -110,15 +109,6 @@ export const inVolume = (name: string, more: RuntimeOptions = {}): RuntimeOption
   ...more,
   filesystem: { storage: "opfs", name, ...more.filesystem },
 })
-/** Somebody else has the volume until the answer is called. */
-export async function ownVolume(name: string): Promise<() => void> {
-  const taken = Promise.withResolvers<() => void>()
-  void navigator.locks.request(
-    volumeLock(name),
-    () => new Promise<void>((resolve) => taken.resolve(resolve)),
-  )
-  return taken.promise
-}
 /** The real disk Worker, with something changed before it opens a file. */
 function changedDisk(change: string): Worker {
   const script = `

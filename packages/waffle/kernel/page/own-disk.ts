@@ -6,6 +6,7 @@ import { FileState, Head, isSaved } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script-error.ts"
+import type { MakeWorker } from "./first-workers.ts"
 import type {
   DiskTrouble,
   EraseSetup,
@@ -23,6 +24,7 @@ const NO_ERROR = 0
 
 export interface DiskHooks {
   readonly source: WorkerSource
+  readonly makeWorker?: MakeWorker | undefined
   readonly tellStage: TellStage
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
@@ -61,13 +63,9 @@ export class OwnDisk {
   }
   /** Settled when the volume is mounted, or erased. Rejects with why it can't be, or with `OTHER_LOCKS`, once the Worker is ended. */
   static async start(setup: OwnDiskSetup | EraseSetup, hooks: DiskHooks): Promise<OwnDisk> {
-    const { signal } = hooks
+    const { signal, makeWorker = createModuleWorker } = hooks
     signal?.throwIfAborted()
-    const disk = new OwnDisk(
-      createModuleWorker(hooks.source),
-      hooks,
-      hooks.stuck ?? stuckVolume(setup),
-    )
+    const disk = new OwnDisk(makeWorker(hooks.source), hooks, hooks.stuck ?? stuckVolume(setup))
     const over = new AbortController()
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })

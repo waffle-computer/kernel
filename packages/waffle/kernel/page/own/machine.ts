@@ -37,7 +37,7 @@ export async function startMachine(
 async function boot(
   given: Pick<SystemOptions, "sources" | "supplier">,
   onError: (error: unknown) => void,
-  { plan, ownership, tellStage, memory, signal, lastCalls }: Life,
+  { plan, ownership, tellStage, memory, signal, lastCalls, makeWorker }: Life,
 ): Promise<System> {
   try {
     return await System.boot({
@@ -48,6 +48,7 @@ async function boot(
       lastCalls,
       tellStage,
       signal,
+      makeWorker,
       counted: memory,
       onLost: (loss) => ownership.lose(loss),
       onError,

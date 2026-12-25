@@ -17,6 +17,7 @@ import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater as begunLater } from "../start-later.ts"
 import { PAGE_OWNER } from "../../../core.ts"
+import { PlayedWorker } from "../../played.ts"
 import { machineOf } from "./machine.ts"
 
 const NO_PROCESS = "no room for the page's process"
@@ -42,6 +43,17 @@ function startLater(options: RuntimeOptions = {}) {
   const signal = life?.signal
   signal?.addEventListener("abort", () => reject(signal.reason))
   return { runtime, life: life!, resolve, reject }
+}
+
+/** The page starts these for programs. */
+function playedWorkers() {
+  const made: PlayedWorker[] = []
+  const program = (): Worker => {
+    const worker = new PlayedWorker()
+    made.push(worker)
+    return worker as unknown as Worker
+  }
+  return { workers: { program }, made }
 }
 
 test("files in memory open and are ready, and that is told before the first call is answered", async () => {
@@ -211,8 +223,9 @@ test("wrong words about it throw, and nothing has begun", () => {
   expect(runtimeAvailability().state).toBe("free")
 })
 test("a server that never sends what starts the Workers ends the start, and names who has asked for it", async () => {
+  const { workers, made } = playedWorkers()
   const runtime = createRuntime(
-    {},
+    { workers },
     startWith(() => new Promise(() => {}), { limitMs: 40 }),
   )
   ends.push(() => runtime.dispose())
@@ -222,11 +235,13 @@ test("a server that never sends what starts the Workers ends the start, and name
     reason: "unreachable",
     cause: { message: "nothing came from the server for 0.04 s" },
   })
+  expect(made.map(({ isEnded }) => isEnded)).toEqual([true])
 })
 test("a runtime ends while its page still loads what starts the Workers, and that starts nothing then", async () => {
   const loading = Promise.withResolvers<Awaited<ReturnType<Parameters<typeof startWith>[0]>>>()
+  const { workers, made } = playedWorkers()
   const runtime = createRuntime(
-    {},
+    { workers },
     startWith(() => loading.promise),
   )
   const waiting = reasonOf(runtime.filesystem.ready())
@@ -241,6 +256,7 @@ test("a runtime ends while its page still loads what starts the Workers, and tha
   })
   await Bun.sleep(1)
   expect(starts).toBe(0)
+  expect(made.map(({ isEnded }) => isEnded)).toEqual([true])
 })
 /** A runtime whose Workers have started, and whose page still loads the rest of its code. */
 function beginWith(load: Surroundings["load"], startLimit?: Surroundings["startLimit"]) {

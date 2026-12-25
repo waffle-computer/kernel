@@ -3,6 +3,7 @@ import type { RuntimeOptions } from "../../../runtime.ts"
 import type { FileWatches, Kernel } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
+import type { MakeWorker } from "../first-workers.ts"
 import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
 import type { LastCalls } from "../own/last-calls.ts"
@@ -39,6 +40,8 @@ export interface Life extends Stages {
   readonly ending: AbortSignal
   /** Aborted when nobody waits for the start any more. It then ends what it has begun, and rejects with the reason. */
   readonly signal: AbortSignal
+  /** Gives those that have begun already. Without it, each one begins when it is wanted. */
+  readonly makeWorker?: MakeWorker
 }
 /** `onError` hears of what no call can answer with. `supplies` knows the contents of files that come later. */
 export type StartMachine = (
