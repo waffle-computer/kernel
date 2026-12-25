@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1413601820;
+pub const VERSION: i32 = 1492120916;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -33,6 +33,14 @@ pub mod global {
     pub const IDLE: u32 = 284;
     pub const DISK_WAIT: u32 = 288;
     pub const WORDS: u32 = 420;
+    pub const GROUP_ROWS: u32 = 160;
+    pub const GROUP_ROW_COUNT: u32 = 164;
+    pub const MOST_MEMBERS: u32 = 168;
+    pub const GROUP_ROW_HINT: u32 = 172;
+    pub const GROUP_ROW_HIGH: u32 = 184;
+    pub const MOST_MEMBER_PAGES: u32 = 188;
+    pub const LOSSES: u32 = 176;
+    pub const RUNNERS: u32 = 180;
 }
 pub mod proc {
     pub const STATE: u32 = 0;
@@ -118,6 +126,8 @@ pub mod proc {
     pub const FDS: u32 = 384;
     pub const LIMIT_PAIRS: u32 = 4480;
     pub const WORDS: u32 = 4736;
+    pub const RUNNER: u32 = 332;
+    pub const LOST_AT: u32 = 336;
 }
 pub mod file {
     pub const KIND: u32 = 0;
@@ -400,6 +410,51 @@ pub mod kernel {
     pub const EVERYBODY: i32 = -1;
     pub const INIT_PID: i32 = 1;
     pub const MODULE_TAG: i32 = 2113;
+}
+crate::numbered! { GroupRowKind
+    Free = 0,
+    Memory = 1,
+    Pages = 2,
+    Area = 3,
+    Kept = 4,
+    Hold = 5,
+    Publication = 6,
+    Retired = 7,
+}
+pub mod group_row {
+    pub const USED_FOR: u32 = 0;
+    pub const TIMES: u32 = 4;
+    pub const NEXT: u32 = 8;
+    pub const PLACE: u32 = 12;
+    pub const LENGTH: u32 = 16;
+    pub const MADE: u32 = 20;
+    pub const OWNER: u32 = 24;
+    pub const PINS: u32 = 28;
+    pub const MEMBERS: u32 = 24;
+    pub const ROWS: u32 = 28;
+    pub const WAITERS: u32 = 4;
+    pub const TURNS: u32 = 20;
+    pub const USES: u32 = 24;
+    pub const AREA: u32 = 8;
+    pub const HELD: u32 = 28;
+    pub const TOPIC: u32 = 12;
+    pub const META: u32 = 16;
+    pub const WORDS: u32 = 32;
+}
+crate::numbered! { Pinned
+    Never = 0,
+    Before = 1,
+    Now = 2,
+}
+pub mod group {
+    pub const GROUP_KIND_BITS: i32 = 8;
+    pub const GROUP_ROW_BITS: i32 = 14;
+    pub const MOST_GROUP_ROWS: i32 = 16384;
+    pub const MOST_LOSSES: i32 = 2147483647;
+    pub const MOST_TIMES: i32 = 262143;
+    pub const PAGE_BYTES: i32 = 65536;
+    pub const STRIDE_BYTES: i32 = 4194304;
+    pub const UNIT_BYTES: i32 = 64;
 }
 pub mod head {
     pub const LOCK: u32 = 4;
@@ -1484,6 +1539,7 @@ pub mod spawn_how {
     pub const BEGINS_SESSION: u32 = 1;
     pub const HAS_GROUP: u32 = 2;
     pub const HAS_MASK: u32 = 4;
+    pub const SHARES_MEMORY: u32 = 8;
 }
 pub mod job_for {
     pub const ANYBODY: i32 = -1;
@@ -1594,6 +1650,9 @@ pub mod area {
     pub const KEPT_BITS: u32 = 9;
     pub const KEPT_BYTES: u32 = 160;
     pub const BYTES: u32 = 95424;
+}
+pub mod lane {
+    pub const WINDOW_BYTES: u32 = 131072;
 }
 pub mod kept {
     pub const VERSION: u32 = 0;

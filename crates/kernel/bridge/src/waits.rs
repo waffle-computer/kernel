@@ -7,7 +7,7 @@
 //! let heard = tries.until_over(|how| kernel::listen(caller(), fd, how))?;
 //! ```
 use crate::turns::{self, caller};
-use crate::{Here, disk, host, once_free};
+use crate::{Here, again, disk, host, once_free};
 use abi::layout::{Errno, answer, step};
 pub use abi::times::Handled;
 use abi::{Failure, RefusalOf, Reply, Seen, StopOf};
@@ -113,6 +113,31 @@ impl Tries {
     pub fn has_done_a_part(&mut self, bytes: u32) {
         self.state |= state::ENDS | state::FILE;
         self.goes_on(bytes);
+    }
+    /// The call has moved so many bytes and needs more, for which it may have to wait. Behind a lane this try is over if it can't,
+    /// see `again`. Then it leaves the next one all that the thread has kept for the call.
+    #[inline(always)]
+    pub fn hands_on(&mut self, bytes: u32) -> bool {
+        let is_over = again::hands_on(bytes);
+        if is_over {
+            self.state &= !state::FILE;
+        }
+        is_over
+    }
+    /// The try before this one has moved so many bytes and handed on the call, or 0. This one goes on behind them.
+    #[inline(always)]
+    pub fn behind(mut self, bytes: u32) -> Tries {
+        if bytes > 0 {
+            self.state |= step::AGAIN;
+            self.paid = bytes;
+            self.has_done_a_part(bytes);
+        }
+        self
+    }
+    /// How many bytes the call has moved and paid for. Before its first step, those of the try before.
+    #[inline(always)]
+    pub fn paid(&self) -> u32 {
+        self.paid
     }
     /// The same for a call that nothing ends before it is through.
     #[inline(always)]

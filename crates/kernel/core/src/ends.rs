@@ -11,6 +11,7 @@ use crate::groups::leave_groups;
 use crate::locks;
 use crate::long_times::{add_time, time_of};
 use crate::memories::free_memory;
+use crate::memory_groups::{self, Writer};
 use crate::pipes::close_end;
 use crate::signals::{
     pass_on, release, rows_in_use, send, stands_still, status_of, threads_of, wake_threads,
@@ -341,12 +342,27 @@ pub fn finish_or_go_on(me: Locked, home: Slot, now: Moment) {
     let process = home.row();
     match process.after().get() {
         Some(Job::None) | None => finish_when_left(me, home),
-        // The Worker of the first thread may still write into this row. Then the program waits until `bury`.
-        Some(after) if has_left(process) && process.held_by().is(None) => {
-            go_on(me, home, after, now);
+        Some(after) if has_left(process) => {
+            leave_for_next(me, home);
+            // Somebody may still write into this row, or into the memory of the program before. Then the next one waits until `bury`
+            // or `runner_gone`.
+            if !memory_groups::has_writer(process, None) {
+                go_on(me, home, after, now);
+            }
         }
         Some(_) => {}
     }
+}
+/// The program that a process had is over, so it leaves its group before the next one begins, which may have to wait for that.
+fn leave_for_next(me: Locked, home: Slot) {
+    let row = home.row();
+    if memory_groups::group_of(row).is_none() {
+        return;
+    }
+    // If this Worker is ended before it is through, whoever buries it goes on from here.
+    me.set(row.worker(), me.worker().into());
+    memory_groups::leave_group(me, home);
+    me.set(row.worker(), Lives::Nowhere);
 }
 /// Whoever takes the last thread away ends the process, when no other program follows.
 pub fn finish_when_left(me: Locked, home: Slot) {
@@ -450,7 +466,7 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
     drop_from(me, row.program());
     me.savepoint();
     me.set(row.job(), Job::None);
-    free_memory(me, row);
+    free_memory(me, slot);
     // Blocks for a job, or reserved for one that was never handed over.
     free_blocks(me, slot);
     me.savepoint();
@@ -508,6 +524,7 @@ pub fn let_go(me: Locked, slot: Slot, now: Moment) {
             me.savepoint();
         }
     }
+    memory_groups::writer_gone(me, slot, Writer::Worker);
     me.set(row.held_by(), None);
     if goes_on {
         finish_or_go_on(me, slot, now);

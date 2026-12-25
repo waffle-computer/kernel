@@ -3,6 +3,12 @@ import {
   terminalImports,
   addTerminalCalls,
 } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
+import {
+  Cc,
+  CC_BYTE,
+  defaultTermios,
+  TermiosWord,
+} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Terminals } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { type Kernel, modules } from "../core.ts"
 import { audits } from "../world.ts"
@@ -20,3 +26,14 @@ modules.imports.push((seat, guest, calls) =>
   terminalImports(seat, guest, calls, terminalsOf(calls.kernel)),
 )
 audits.push(({ kernel }) => terminalsOf(kernel).audit())
+
+/** Settings without line mode, where a read has a least count and a time limit in tenths of a second. */
+export function raw(least: number, tenths: number, local = 0): Uint8Array {
+  const words = defaultTermios()
+  words[TermiosWord.LFLAG] = local
+  words[TermiosWord.OFLAG] = 0
+  const bytes = new Uint8Array(words.buffer)
+  bytes[CC_BYTE + Cc.MIN] = least
+  bytes[CC_BYTE + Cc.TIME] = tenths
+  return bytes
+}

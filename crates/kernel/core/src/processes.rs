@@ -1,6 +1,7 @@
 //! `fork`: a row for the child, with what it has from its parent. Its memory and its instance are JavaScript's to copy.
 use crate::calls::{Caller, begin};
 use crate::limits;
+use crate::memory_groups::group_of;
 use crate::signals::rows_in_use;
 use abi::layout::{Errno, Over, ProcessState, kept_rows, kernel};
 use abi::{Answer, Refusal};
@@ -16,6 +17,10 @@ use ground::tables::processes::{Command, Controls, Gid, Lives, Pid, Process, Uid
 pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        // Its memory is not its own, so nobody can copy it.
+        if group_of(me.process).is_some() {
+            return Err(Errno::ENOSYS.into());
+        }
         let slot = make_child(locked, me)?;
         be_born(Some(me.thread.home().get()), slot, now);
         Ok::<Slot, Refusal>(slot)

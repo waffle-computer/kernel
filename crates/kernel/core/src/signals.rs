@@ -170,7 +170,7 @@ fn act(me: Locked, home: Slot, signal: Signal) {
     }
 }
 /// A signal ends the whole process. The first one counts, and after it only SIGKILL still says something else.
-fn kill(me: Locked, home: Slot, signal: Signal) {
+pub fn kill(me: Locked, home: Slot, signal: Signal) {
     let row = home.row();
     // Its first thread may be the last that leaves for the next program. Then that one must not begin.
     let goes_on = !row.after().is(Job::None);

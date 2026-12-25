@@ -1,5 +1,6 @@
 //! The words that there is one of for the whole page. They are at the start of the memory.
 use super::files::WaitList;
+use super::memory_groups::{Loss, RunnerId};
 use super::processes::{Pid, Status, Workers};
 use crate::ids::{FileId, PipeId, Slot, WorkerId};
 use crate::layout::{Over, global};
@@ -72,6 +73,16 @@ globals! {
     locks: Word<u32> = LOCKS;
     /// All rows from here on are free.
     proc_high: Word<u32> = PROC_HIGH;
+    /// So many processes may share one memory, and so many of them were lost.
+    most_members: Word<u32> = MOST_MEMBERS;
+    /// So many pages may they have for themselves together.
+    most_member_pages: Word<u32> = MOST_MEMBER_PAGES;
+    losses: Word<Loss> = LOSSES;
+    /// The last one that got a number.
+    runners: Word<OrZero<RunnerId>> = RUNNERS;
+    /// Where to look first for a free row of the memory groups. All from the second number on were never used.
+    group_row_hint: Hint<u32> = GROUP_ROW_HINT;
+    group_row_high: Word<u32> = GROUP_ROW_HIGH;
     /// Who waits for the disk Worker.
     disk_wait: WaitList = DISK_WAIT;
 }

@@ -1,6 +1,7 @@
 //! Processes and threads, and the Workers that run them. Each thread has a row. That of the first is the row of its process, and
 //! has what all of them share.
 use super::files::Descriptor;
+use super::memory_groups::{Loss, RunnerId};
 use super::terminals::AtTerminal;
 use crate::abi::Small;
 use crate::abi::layout::{
@@ -130,6 +131,10 @@ row! {
         version: Word<i64> = VERSION;
         /// The Worker that was told to stop and may still write here.
         held_by: Word<OrZero<WorkerId>> = HELD_BY;
+        /// The Worker where its program runs, when that is not the one of `worker`. It may still write into the memory.
+        runner: Word<OrZero<RunnerId>> = RUNNER;
+        /// Which loss of a member its own was. None while it isn't over.
+        lost_at: Word<Loss> = LOST_AT;
         /// The command or app that it belongs to.
         app: Word<OrZero<AppId>> = APP;
         /// It is the page's own agent, which may take the last rows.

@@ -4,13 +4,14 @@ use crate::abi::layout::{FileKind, MemoryState, ProcessState, SocketState};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::ids::{
-    EntryId, EpollId, EventId, FifoId, FileId, HandleId, InodeId, MemoryId, PageId, PipeId,
-    SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId,
+    EntryId, EpollId, EventId, FifoId, FileId, GroupRowId, HandleId, InodeId, MemoryId, PageId,
+    PipeId, SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId,
 };
 use crate::lock::{Locked, Quiet};
 use crate::tables::events::{Epoll, Event, SignalFile, Timer};
 use crate::tables::fifos::Fifo;
 use crate::tables::files::{File, Pipe};
+use crate::tables::memory_groups::{GroupRow, UsedFor};
 use crate::tables::processes::{Memory, Process};
 use crate::tables::sockets::Socket;
 use crate::tables::store::{Entry, Handle, Inode, PageRow, head};
@@ -54,12 +55,15 @@ tables! {
     SignalFileId: SignalFile;
     EpollId: Epoll;
     PageId: PageRow;
+    GroupRowId: GroupRow;
 }
 impl HasState for Slot {
-    /// A Worker that was told to stop may still write where its last process was.
+    /// A Worker that was told to stop may still write where its last process was. And somebody still has to say that the runner of
+    /// its last program is gone, which has its number here.
     #[inline(always)]
     fn is_free(self) -> bool {
-        self.row().state().is(ProcessState::Free) && self.row().held_by().is(None)
+        let row = self.row();
+        row.state().is(ProcessState::Free) && row.held_by().is(None) && row.runner().is(None)
     }
 }
 impl HasState for FileId {
@@ -104,6 +108,12 @@ impl HasState for MemoryId {
     #[inline(always)]
     fn is_free(self) -> bool {
         self.row().state().is(MemoryState::None)
+    }
+}
+impl HasState for GroupRowId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().used_for().is(UsedFor::NOTHING)
     }
 }
 

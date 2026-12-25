@@ -32,6 +32,7 @@ import { FIRST_VOLUME, LoadState } from "../../../kernel/core-ts/files/src/share
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
+import type { Task } from "../core.ts"
 import {
   Disposition,
   Errno,
@@ -43,7 +44,6 @@ import {
   NONE,
   P,
   Signal as KernelSignal,
-  Task,
   THREAD_OVER,
   W,
   WaitResult,
@@ -57,7 +57,7 @@ import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { kill, Rights, setpgid, signal, threadKill } from "./programs.ts"
-import { childOf, NEXT, START, thread } from "./relatives.ts"
+import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -105,6 +105,8 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a program that was told to end doesn't hear that it can't start a thread",
   "a stop that comes between two calls holds before the next one comes back",
   "a write with O_SYNC of nothing, or to a file in memory, does not wait",
+  // As `docs/host-abi.md` says. The TypeScript core takes 8 bytes for the mask whatever the length is, unless that is 0.
+  "a wait whose mask has another length is refused",
 ])
 /** With calls left before the next look at the clock, and with none. */
 const BUDGETS = [1000, 0] as const
@@ -116,13 +118,6 @@ const CLAIM = "claim_signal"
 const EXITED_WITH_3 = 3 << 8
 
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
-/** A second thread of the first process. */
-function secondThread(h: Hand): Task {
-  const { kernel } = h.world
-  const slot = thread(h, h.task, true)
-  h.task.threaded = true
-  return new Task(slot, h.task.pid, h.task.slot, kernel.proc(slot, P.Thread))
-}
 /** A program that takes the place of the one that runs. */
 const NEXT_PROGRAM = {
   kind: Job.Exec,
@@ -909,6 +904,23 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "sigsuspend")
     isInRust(f, h, "signal_pending")
+  },
+  "a wait whose mask has another length is refused"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const mask = (): number => h.world.kernel.proc(h.task.slot, P.Blocked)
+    const handled = handles(h, program, RAN)
+    program.mask(MaskChange.Block, bitOf(Signal.INT))
+    const own = mask()
+    // It would end a wait that lets it in.
+    send(h)
+    for (const bytes of [1, 7, 9, 16, -8]) {
+      f.equal(`the wait with ${bytes} bytes`, program.suspend(0n, bytes), -Errno.INVAL)
+      f.equal(`the mask after ${bytes} bytes`, mask(), own)
+    }
+    f.equal("handlers that ran", handled(), 0)
+    f.isWhole(h)
+    isInRust(f, h, "sigsuspend")
   },
   "a program doesn't hear that pthread_cancel's signal waits"(f) {
     const h = new Hand(false)
@@ -2243,19 +2255,61 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "fd_lock")
   },
   "another thread closes the descriptor while a lock on bytes waits"(f) {
-    const h = new Hand(false)
-    const [program, other] = lockers(h, 2) as [Program, Program]
-    const helper = secondThread(h)
-    f.equal("a lock on other bytes", program.lock(0, Command.SET, WRITE, 20, 1), 0)
-    f.equal("bytes of the other", other.lock(0, Command.SET, WRITE, 0, 10), 0)
-    onFirstWait(program, () => {
-      f.equal("close", h.world.calls.close(helper, 0), 0)
-      f.equal("unlock", other.lock(0, Command.SET, NONE_THERE), 0)
-    })
-    f.equal("the wait", program.lock(0, Command.SET_WAIT, WRITE, 0, 1), Errno.BADF)
-    f.equal("nothing is left", h.world.words[G.Locks], 0)
-    f.equal("a file that the thread still keeps", kept(h), 0)
-    f.isWhole(h)
+    const ways = {
+      close: (h: Hand, helper: Task) => h.world.calls.close(helper, 0),
+      "another file there": (h: Hand, helper: Task) => h.world.calls.dup(helper, 1, 0, true, false),
+    } as const
+    for (const [way, closes] of Object.entries(ways)) {
+      const h = new Hand(false)
+      const [program, other] = lockers(h, 2) as [Program, Program]
+      f.equal("open", program.open(FILES.other, Rights.BOTH, 0, Open.CREAT), 0)
+      const helper = secondThread(h)
+      f.equal("a lock on other bytes", program.lock(0, Command.SET, WRITE, 20, 1), 0)
+      f.equal("bytes of the other", other.lock(0, Command.SET, WRITE, 0, 10), 0)
+      onFirstWait(program, () => {
+        f.equal(way, closes(h, helper), 0)
+        f.equal("unlock", other.lock(0, Command.SET, NONE_THERE), 0)
+      })
+      const answer = program.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+      f.equal(`${way}: the wait`, answer, Errno.BADF)
+      f.equal(`${way}: nothing is left`, h.world.words[G.Locks], 0)
+      f.equal(`${way}: a file that the thread still keeps`, kept(h), 0)
+      f.isWhole(h)
+    }
+  },
+  "another thread puts another file at the descriptor while a lock of the open file waits"(f) {
+    const locks = {
+      fd_flock: {
+        takes: (program: Program, fd: number) =>
+          program.flock(fd, Flock.EXCLUSIVE | Flock.NONBLOCK),
+        waits: (program: Program) => program.flock(0, Flock.EXCLUSIVE),
+        gives: (program: Program) => program.flock(0, Flock.UNLOCK),
+      },
+      fd_lock: {
+        takes: (program: Program, fd: number) => program.lock(fd, Command.SET_FILE, WRITE, 0, 1),
+        waits: (program: Program) => program.lock(0, Command.SET_WAIT_FILE, WRITE, 0, 1),
+        gives: (program: Program) => program.lock(0, Command.SET_FILE, NONE_THERE),
+      },
+    } as const
+    for (const [what, { takes, waits, gives }] of Object.entries(locks)) {
+      const h = new Hand(false)
+      const [program, other] = lockers(h, 2) as [Program, Program]
+      for (const each of [program, other])
+        f.equal("open", each.open(FILES.other, Rights.BOTH, 0, Open.CREAT), 0)
+      f.equal("the first file stays open", program.dup(0, 2), 2)
+      const helper = secondThread(h)
+      f.equal(`${what}: the other has it`, takes(other, 0), 0)
+      onFirstWait(program, () => {
+        f.equal(`${what}: dup`, h.world.calls.dup(helper, 1, 0, true, false), 0)
+        f.equal(`${what}: unlock`, gives(other), 0)
+      })
+      f.equal(`${what}: the wait`, waits(program), 0)
+      f.equal(`${what}: the first file is locked`, takes(other, 0), LockErrno.AGAIN)
+      f.equal(`${what}: the other file is not`, takes(other, 1), 0)
+      f.equal(`${what}: a file that the thread still keeps`, kept(h), 0)
+      f.isWhole(h)
+      isInRust(f, h, what)
+    }
   },
   "flock looks at the operation before the descriptor"(f) {
     const h = new Hand(false)

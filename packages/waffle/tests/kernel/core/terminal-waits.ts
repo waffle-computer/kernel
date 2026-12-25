@@ -11,7 +11,6 @@ import {
   Ioctl,
   Lflag,
   PtyFlag,
-  TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { FILE_ACCESS, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -30,7 +29,7 @@ import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { kill } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { pageSide } from "./page-terminals.ts"
-import { terminalsOf } from "./with-terminals.ts"
+import { raw, terminalsOf } from "./with-terminals.ts"
 
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const RAN = 1
@@ -97,16 +96,6 @@ function handles(
     return answer
   }
   return () => handled
-}
-/** Settings without line mode, where a read has a least count and a time limit in tenths of a second. */
-function raw(least: number, tenths: number, local = 0): Uint8Array {
-  const words = defaultTermios()
-  words[TermiosWord.LFLAG] = local
-  words[TermiosWord.OFLAG] = 0
-  const bytes = new Uint8Array(words.buffer)
-  bytes[CC_BYTE + Cc.MIN] = least
-  bytes[CC_BYTE + Cc.TIME] = tenths
-  return bytes
 }
 /** What a `read` on the terminal behind this master waits for. */
 function leastOf(program: Program, master: number): number | string {
