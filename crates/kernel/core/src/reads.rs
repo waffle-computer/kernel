@@ -74,14 +74,32 @@ fn read_elsewhere(
         _ => pipes::read(outside, me, fd, bytes, step),
     }
 }
-/// A read for no bytes at all. A descriptor of `inotify` refuses that when it has something to tell, and waits as long as it has
-/// nothing. All others are for TypeScript.
+/// A read for no bytes at all. When that is a list without bytes, as `readv` may have it, it only asks whether the file may be read.
+/// `read` hears of a directory too. A descriptor of `inotify` refuses it when it has something to tell, and waits as long as it has
+/// nothing.
 #[unsafe(no_mangle)]
-pub extern "C" fn read_nothing(caller: u32, fd: i32, how: u32) -> Reply {
-    let (_, mut outside) = begin(caller);
-    notices::read(&mut outside, caller, fd, 0, Step(how))
-        .unpack()
-        .into()
+pub extern "C" fn read_nothing(caller: u32, fd: i32, is_list: bool, how: u32) -> Reply {
+    let (me, mut outside) = begin(caller);
+    ask_to_read(&mut outside, me, fd, is_list, Step(how)).into()
+}
+#[inline(always)]
+fn ask_to_read(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    is_list: bool,
+    step: Step,
+) -> Result<u32, Stop> {
+    let row = opened(me, fd, step)?.row();
+    if !row.flags().get().may_read() {
+        return Err(Errno::EBADF.into());
+    }
+    match row.kind().get() {
+        _ if is_list => Ok(0),
+        Some(FileKind::Inotify) => notices::read(outside, me.number(), fd, 0, step).unpack(),
+        Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
+        _ => Ok(0),
+    }
 }
 #[inline(always)]
 fn read_stored(

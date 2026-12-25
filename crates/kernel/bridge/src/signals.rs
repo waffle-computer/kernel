@@ -155,11 +155,14 @@ impl Masked {
     }
     /// The same with the mask at this address of the program. At 0 there is none, and this does nothing.
     #[inline(always)]
-    pub fn at(address: u32) -> Option<Masked> {
+    pub fn at(address: u32) -> Here<Masked> {
         if address == 0 {
-            return Some(Masked { has_mask: false });
+            return Some(Ok(Masked { has_mask: false }));
         }
-        Masked::with(Some(mask_at(address)?))
+        let Some(mask) = mask_at(address) else {
+            return bad_address();
+        };
+        Masked::with(Some(mask)).map(Ok)
     }
 }
 impl Drop for Masked {

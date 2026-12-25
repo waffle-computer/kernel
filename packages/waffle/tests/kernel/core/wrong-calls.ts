@@ -4,7 +4,8 @@
  * becomes of the descriptor. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/wrong-calls.ts [CASE...]`.
  */
-import { ENOTSUP, Open, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
+import { Sub } from "../../../kernel/abi/poll-wire.ts"
+import { ENOTSUP, MOST_PIECES, Open, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
 import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, F, StoreErrno } from "../core.ts"
@@ -14,7 +15,7 @@ import { CheckedCore, type Tally } from "./checked.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
-import { BUFFER, FS, OUT, PATH, PROC, SECOND_PATH, WASI } from "./program.ts"
+import { ANSWERS, BUFFER, FS, OUT, PATH, PROC, QUESTIONS, SECOND_PATH, WASI } from "./program.ts"
 import { putText } from "./put-text.ts"
 import { secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
@@ -154,6 +155,16 @@ const inFiles = ({ file, folder }: Opened): readonly Wrong[] => [
     errno: FAULT,
   },
   { module: WASI, name: "path_unlink_file", args: [AT_CWD, OUTSIDE, 4], errno: FAULT },
+  { module: WASI, name: "fd_read", args: [file, OUTSIDE, 1, OUT], errno: FAULT },
+  { module: WASI, name: "fd_read", args: [file, ZEROS, 1, OUTSIDE], errno: FAULT },
+  { module: WASI, name: "fd_read", args: [file, ZEROS, MOST_PIECES + 1, OUT], errno: INVAL },
+  { module: WASI, name: "fd_write", args: [file, OUTSIDE, 1, OUT], errno: FAULT },
+  { module: WASI, name: "fd_write", args: [file, ZEROS, 1, OUTSIDE], errno: FAULT },
+  { module: WASI, name: "fd_write", args: [file, ZEROS, MOST_PIECES + 1, OUT], errno: INVAL },
+  { module: WASI, name: "fd_pread", args: [file, ZEROS, 1, -1n, OUT], errno: INVAL },
+  { module: WASI, name: "fd_pread", args: [file, OUTSIDE, 1, 0n, OUT], errno: FAULT },
+  { module: WASI, name: "fd_pwrite", args: [file, ZEROS, 1, -1n, OUT], errno: INVAL },
+  { module: WASI, name: "fd_pwrite", args: [file, OUTSIDE, 1, 0n, OUT], errno: FAULT },
   {
     module: WASI,
     name: "path_unlink_file",
@@ -180,6 +191,14 @@ const inProcesses = ({ epoll, timer, file }: Opened): readonly Wrong[] => [
   { module: PROC, name: "epoll_pwait", args: [epoll, ZEROS, 0, 0n, 0, OUT], errno: INVAL },
   { module: PROC, name: "epoll_pwait", args: [epoll, OUTSIDE, 4, 0n, 0, OUT], errno: FAULT },
   { module: PROC, name: "epoll_pwait", args: [epoll, ZEROS, 4, 0n, 0, OUTSIDE], errno: FAULT },
+  { module: PROC, name: "epoll_pwait", args: [epoll, ZEROS, 4, 0n, OUTSIDE, OUT], errno: FAULT },
+  { module: WASI, name: "poll_oneoff", args: [ZEROS, ANSWERS, 0, OUT], errno: INVAL },
+  { module: WASI, name: "poll_oneoff", args: [ZEROS, ANSWERS, MOST_PIECES + 1, OUT], errno: INVAL },
+  { module: WASI, name: "poll_oneoff", args: [OUTSIDE, ANSWERS, 1, OUT], errno: FAULT },
+  { module: WASI, name: "poll_oneoff", args: [ZEROS, OUTSIDE, 1, OUT], errno: FAULT },
+  { module: WASI, name: "poll_oneoff", args: [ZEROS, ANSWERS, 1, OUTSIDE], errno: FAULT },
+  { module: PROC, name: "ppoll", args: [ZEROS, ANSWERS, 0, OUT, 0], errno: INVAL },
+  { module: PROC, name: "ppoll", args: [ZEROS, ANSWERS, 1, OUT, OUTSIDE], errno: FAULT },
   { module: PROC, name: "timerfd_settime", args: [timer, 0, OUTSIDE, 0], errno: FAULT },
   { module: PROC, name: "timerfd_settime", args: [timer, 0, ZEROS, OUTSIDE], errno: FAULT },
   { module: PROC, name: "timerfd_settime", args: [timer, 0, 0, 0], errno: FAULT, isNull: true },
@@ -213,6 +232,52 @@ function tryAll(f: Findings, list: (opened: Opened) => readonly Wrong[]): void {
     f.equal(what, caller.make(wrong), errno)
     f.equal(`${what} in TypeScript`, missed(tally) - before, 0)
   }
+  f.isWhole(h)
+}
+/** A question of a kind that nobody knows has its answer, and so has one about such a clock. Then nobody waits for the others. */
+function unknownQuestions(f: Findings): void {
+  const [KIND, CLOCK, TIME] = [8, 16, 24] as const
+  const AN_HOUR = 3_600_000_000_000n
+  const h = new Hand(false)
+  const caller = new Caller(h)
+  const { view } = caller
+  const ask = (index: number, name: bigint, kind: number, clock: number): void => {
+    const at = QUESTIONS + index * Sub.BYTES
+    view.setBigUint64(at, name, true)
+    view.setUint8(at + KIND, kind)
+    view.setUint32(at + CLOCK, clock, true)
+    view.setBigUint64(at + TIME, AN_HOUR, true)
+  }
+  ask(0, 5n, UNKNOWN, 0)
+  ask(1, 6n, Sub.CLOCK, MONOTONIC)
+  ask(2, 7n, Sub.CLOCK, UNKNOWN)
+  f.equal("a poll", caller.make(asks(3)), 0)
+  f.equal("how many it answers", caller.moved, 2)
+  const told = [0, 1].map((index) => {
+    const at = ANSWERS + index * Sub.EVENT_BYTES
+    return `${view.getBigUint64(at, true)}: ${view.getUint16(at + KIND, true)}`
+  })
+  f.equal("what it says", told.join(", "), `5: ${INVAL}, 7: ${INVAL}`)
+  isInRust(f, h, "poll_oneoff")
+  f.isWhole(h)
+}
+const asks = (count: number): Wrong => ({
+  module: WASI,
+  name: "poll_oneoff",
+  args: [QUESTIONS, ANSWERS, count, OUT],
+  errno: 0,
+})
+/** Linux looks at all addresses of a list before it moves anything. TypeScript moves what comes before the wrong one. */
+function wrongPiece(f: Findings): void {
+  if (chosen === Core.TYPESCRIPT) return
+  const h = new Hand(false)
+  const caller = new Caller(h)
+  const { file } = caller.prepare()
+  caller.list([BUFFER, 4], [OUTSIDE, 4])
+  f.equal("write", caller.write(file), FAULT)
+  f.equal("write at a place", caller.writeAt(file, 0), FAULT)
+  f.equal("the size of the file", h.look("/open/file").size, 0)
+  isInRust(f, h, "fd_write", "fd_pwrite")
   f.isWhole(h)
 }
 /** More than one step of a write takes. */
@@ -330,6 +395,8 @@ const cases: Cases = {
   "wrong calls for processes": (f) => tryAll(f, inProcesses),
   "reads and writes of what isn't open for that": readsAndWrites,
   "calls for a descriptor that nobody has open": movesAtNothing,
+  "questions of a poll that nobody knows": unknownQuestions,
+  "a list with a wrong piece in the middle": wrongPiece,
   "a call that waits, and whose descriptor is closed": (f) => leftMeanwhile(f, "is closed"),
   "a call that waits, and whose descriptor stands for another file": (f) =>
     leftMeanwhile(f, "stands for another file"),

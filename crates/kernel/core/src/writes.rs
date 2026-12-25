@@ -22,7 +22,7 @@ use ground::bytes::Bytes;
 use ground::edit::{Edit, edit, edit_hot};
 use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
-use ground::lock::Outside;
+use ground::lock::{self, Outside};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::processes::Process;
@@ -106,6 +106,60 @@ fn write_elsewhere(
             Err(Errno::EINVAL.into())
         }
         _ => pipes::write(outside, me, fd, staged, step),
+    }
+}
+/// A write of no bytes at all, which moves nothing. When that is a list without bytes, as `writev` may have it, it only asks whether
+/// the file may be written.
+#[unsafe(no_mangle)]
+pub extern "C" fn write_nothing(
+    caller: u32,
+    fd: i32,
+    place: f64,
+    is_list: bool,
+    how: u32,
+) -> Reply {
+    let (me, mut outside) = begin(caller);
+    ask_to_write(&mut outside, me, fd, Spot(place), is_list, Step(how)).into()
+}
+#[inline(always)]
+fn ask_to_write(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    spot: Spot,
+    is_list: bool,
+    step: Step,
+) -> Result<u32, Stop> {
+    let row = opened(me, fd, step)?.row();
+    if !row.flags().get().may_write() {
+        return Err(Errno::EBADF.into());
+    }
+    let kind = row.kind().get();
+    let behind = Behind::of(kind);
+    if !spot.is_position() {
+        behind.stored_or(Errno::ESPIPE)?;
+    }
+    if is_list {
+        return Ok(0);
+    }
+    match behind {
+        Behind::Store if kind == Some(FileKind::Device) => Ok(write_device(row, 0)?),
+        Behind::Store if kind == Some(FileKind::Computed) => {
+            // The name of a process is empty then.
+            lock::with(outside, me.worker, |locked| {
+                proc::write_name(locked, me, fd, 0, step)
+            })
+        }
+        Behind::Store | Behind::Pipe(_) | Behind::Fifo | Behind::Master => Ok(0),
+        Behind::Socket => sockets::write(outside, me.number(), fd, 0, step).unpack(),
+        Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Watching
+        | Behind::Process => Err(Errno::EINVAL.into()),
+        // Who may print is a question for TypeScript here.
+        Behind::Tty | Behind::Terminal | Behind::Elsewhere => Err(Refusal::NotHere.into()),
     }
 }
 /// What `pwrite` hears of something that has no positions.

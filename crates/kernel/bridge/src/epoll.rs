@@ -108,7 +108,10 @@ fn wait(epoll: i32, events: u32, most: i32, timeout: i64, mask: u32, count: u32)
     let (Some(mut events), Some(count)) = (room, Span::of(count, size_of::<u32>() as u32)) else {
         return bad_address();
     };
-    let _masked = Masked::at(mask)?;
+    let _masked = match Masked::at(mask)? {
+        Ok(masked) => masked,
+        Err(failure) => return Some(Err(failure)),
+    };
     let time = if timeout < 0 {
         f64::INFINITY
     } else {

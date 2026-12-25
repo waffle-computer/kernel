@@ -19,7 +19,14 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
-        pub safe fn read_nothing(caller: u32, fd: i32, how: u32) -> Reply;
+        pub safe fn read_nothing(caller: u32, fd: i32, is_list: bool, how: u32) -> Reply;
+        pub safe fn write_nothing(
+            caller: u32,
+            fd: i32,
+            place: f64,
+            is_list: bool,
+            how: u32,
+        ) -> Reply;
         pub safe fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn rest(caller: u32) -> LongAnswer;
         pub safe fn rest_at(caller: u32) -> f64;
@@ -138,19 +145,43 @@ fn save_only(call: Call, out: u32, done: u32) -> Done {
     }
     finish(call, 0, errno)
 }
-/// Where the count goes, the list and how much is in it. With nothing to move there is still a descriptor to look at, so that is
-/// for the import that was there before. So is a list that is not in the memory.
+/// Where the count goes, the list and how much is in it. With nothing to move there is still a descriptor to look at.
 #[inline(always)]
-fn begin(pieces: u32, count: u32, out: u32) -> Here<(Span, Pieces, u32)> {
+fn begin(pieces: u32, count: u32, out: u32) -> Result<(Span, Pieces, u32), Errno> {
     turns(0);
-    let Some(out) = Span::of(out, size_of::<u32>() as u32) else {
-        return Some(Err(Errno::EFAULT.into()));
-    };
     let (pieces, total) = Pieces::of(pieces, count)?;
-    if total > 0 {
-        Some(Ok((out, pieces, total)))
-    } else {
-        None
+    let out = Span::of(out, size_of::<u32>() as u32).ok_or(Errno::EFAULT)?;
+    Ok((out, pieces, total))
+}
+/// The same for a call with a place, which can't be before the start of the file.
+#[inline(always)]
+fn begin_at(
+    position: i64,
+    pieces: u32,
+    count: u32,
+    out: u32,
+) -> Result<(Span, Pieces, u32), Errno> {
+    if position < 0 {
+        return Err(Errno::EINVAL);
+    }
+    begin(pieces, count, out)
+}
+/// A call that has nothing to move, and asks the file all the same. `read` and `write` have one piece for that. A list with none or
+/// several asks less.
+#[inline(always)]
+fn move_nothing(tries: &mut Tries, ask: impl Fn(u32) -> Reply) -> Moved {
+    let end = loop {
+        match tries.after(ask(tries.how())) {
+            Tried::Done(_) => break Some(Ok(())),
+            Tried::Again => {}
+            Tried::Failed(failure) => break Some(Err(failure)),
+            Tried::NotHere => break None,
+        }
+    };
+    Moved {
+        bytes: 0,
+        end,
+        has_to_save: false,
     }
 }
 
@@ -158,10 +189,12 @@ fn begin(pieces: u32, count: u32, out: u32) -> Here<(Span, Pieces, u32)> {
 pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let make = || slow::fd_read(fd, pieces, count, out);
     let (out_there, list, total) = match begin(pieces, count, out) {
-        Some(Ok(begun)) => begun,
-        Some(Err(failure)) => return finish(Call::Read, 0, failure.number()),
-        None => return read_nothing(fd, pieces, count, out),
+        Ok(begun) => begun,
+        Err(errno) => return finish(Call::Read, 0, errno as i32),
     };
+    if total == 0 {
+        return read_nothing(fd, out_there, count, make);
+    }
     let mut tries = tries_for(total > READ_AT_ONCE).behind(again::done_before().unwrap_or(0));
     let mut taken: Option<Taken> = None;
     let moved = read_pieces(
@@ -220,30 +253,14 @@ fn settle_taken(
         errno
     })
 }
-/// What is left of a read that has nothing to move, or that this module can't make. `read` for no bytes asks the file all the same,
-/// and it has one piece. `readv` for nothing asks nobody.
+/// A read that has nothing to move.
 #[inline(never)]
-fn read_nothing(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
-    let make = || slow::fd_read(fd, pieces, count, out);
-    let places = Span::of(out, size_of::<u32>() as u32).zip(Pieces::of(pieces, count));
-    let Some((out_there, (_, 0))) = places.filter(|_| count == 1) else {
-        return elsewhere(Call::Read, 0, 0, make);
-    };
+fn read_nothing(fd: i32, out: Span, count: u32, make: impl FnOnce() -> i32) -> Done {
     let mut tries = tries_for(false);
-    let end = loop {
-        match tries.after(kernel::read_nothing(caller(), fd, tries.how())) {
-            Tried::Done(_) => break Some(Ok(())),
-            Tried::Again => {}
-            Tried::Failed(failure) => break Some(Err(failure)),
-            Tried::NotHere => break None,
-        }
-    };
-    let moved = Moved {
-        bytes: 0,
-        end,
-        has_to_save: false,
-    };
-    settle(Call::Read, fd, out_there, tries, moved, make)
+    let moved = move_nothing(&mut tries, |how| {
+        kernel::read_nothing(caller(), fd, count != 1, how)
+    });
+    settle(Call::Read, fd, out, tries, moved, make)
 }
 /// What the first step of a long read or write of a file has taken for the whole call. The position of the file is behind it.
 #[derive(Clone, Copy)]
@@ -285,10 +302,9 @@ impl Taken {
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_pread")]
 pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> Done {
     let make = || slow::fd_pread(fd, pieces, count, position, out);
-    let (out_there, list, total) = match begin(pieces, count, out).filter(|_| position >= 0) {
-        Some(Ok(begun)) => begun,
-        Some(Err(failure)) => return finish(Call::ReadAt, 0, failure.number()),
-        None => return elsewhere(Call::ReadAt, 0, 0, make),
+    let (out_there, list, total) = match begin_at(position, pieces, count, out) {
+        Ok(begun) => begun,
+        Err(errno) => return finish(Call::ReadAt, 0, errno as i32),
     };
     let mut tries = tries_at_place(total);
     let from = position as f64;
@@ -389,9 +405,8 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     }
     let make = || slow::fd_write(fd, pieces, count, out);
     let (out_there, list, total) = match begin(pieces, count, out) {
-        Some(Ok(begun)) => begun,
-        Some(Err(failure)) => return finish(Call::Write, 0, failure.number()),
-        None => return elsewhere(Call::Write, 0, 0, make),
+        Ok(begun) => begun,
+        Err(errno) => return finish(Call::Write, 0, errno as i32),
     };
     let mut tries = tries_for(total > WRITE_AT_ONCE).behind(done_before);
     if total > area::STAGE_BYTES {
@@ -405,7 +420,11 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
             return settle(Call::Write, fd, out_there, tries, moved, make);
         }
     }
-    let mut moved = write_at_position(&mut tries, fd, list, total);
+    let mut moved = if total > 0 {
+        write_at_position(&mut tries, fd, list, total)
+    } else {
+        write_nothing(&mut tries, fd, AT_POSITION, count)
+    };
     // A socket for datagrams says at the first try that it is one.
     if !moved.has_begun() && !tries.has_begun() {
         tries.let_go();
@@ -425,13 +444,17 @@ pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out
         return save_only(Call::WriteAt, out, done_before);
     }
     let make = || slow::fd_pwrite(fd, pieces, count, position, out);
-    let (out_there, list, total) = match begin(pieces, count, out).filter(|_| position >= 0) {
-        Some(Ok(begun)) => begun,
-        Some(Err(failure)) => return finish(Call::WriteAt, 0, failure.number()),
-        None => return elsewhere(Call::WriteAt, 0, 0, make),
+    let (out_there, list, total) = match begin_at(position, pieces, count, out) {
+        Ok(begun) => begun,
+        Err(errno) => return finish(Call::WriteAt, 0, errno as i32),
     };
     let mut tries = tries_at_place(total).behind(done_before);
-    let moved = write_at(&mut tries, fd, position as f64, list, total);
+    let from = position as f64;
+    let moved = if total > 0 {
+        write_at(&mut tries, fd, from, list, total)
+    } else {
+        write_nothing(&mut tries, fd, from, count)
+    };
     settle(Call::WriteAt, fd, out_there, tries, moved, make)
 }
 /// All steps of a write that does not go by the position of the open file.
@@ -445,6 +468,12 @@ fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> 
     }
     write_pieces(tries, list, total, |done, wanted, how| {
         kernel::write(caller(), fd, from + done as f64, wanted, how)
+    })
+}
+#[inline(always)]
+fn write_nothing(tries: &mut Tries, fd: i32, place: f64, count: u32) -> Moved {
+    move_nothing(tries, |how| {
+        kernel::write_nothing(caller(), fd, place, count != 1, how)
     })
 }
 /// Says to the kernel that the bytes go where the position of the open file is.

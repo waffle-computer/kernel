@@ -436,22 +436,24 @@ pub struct Pieces {
     current: Span,
 }
 impl Pieces {
-    /// The list, and how many bytes all pieces have together, cut to what one call moves. Nothing when the list or a piece is not
-    /// in the memory.
+    /// The list, and how many bytes all pieces have together, cut to what one call moves. As on Linux, nothing is moved when any
+    /// piece is outside the memory, also when those before it are right.
     #[inline(always)]
-    pub fn of(at: u32, count: u32) -> Option<(Pieces, u32)> {
+    pub fn of(at: u32, count: u32) -> Result<(Pieces, u32), Errno> {
         if count > wire::MOST_PIECES as u32 {
-            return None;
+            return Err(Errno::EINVAL);
         }
-        let list = Span::of(at, count * PIECE_BYTES)?;
+        let list = Span::of(at, count * PIECE_BYTES).ok_or(Errno::EFAULT)?;
         let mut left = list;
         let mut total = 0;
         while !left.is_empty() {
-            let bytes = piece(left.split_off(PIECE_BYTES))?.bytes;
+            let bytes = piece(left.split_off(PIECE_BYTES))
+                .ok_or(Errno::EFAULT)?
+                .bytes;
             // Neither is over 4 GiB, so the sum of two is right in 64 bits.
             total = (total as u64 + bytes as u64).min(LONGEST_CALL as u64) as u32;
         }
-        Some((
+        Ok((
             Pieces {
                 list,
                 current: Span::NONE,
