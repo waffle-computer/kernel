@@ -259,6 +259,54 @@ const UMASK: Cases = {
   },
 }
 
+/** `posix_fadvise`: how the program will read, and one number more than there are. */
+const [WILL_NEED, NO_ADVICE] = [3, 6] as const
+const advise = (p: Program, fd: number, advice: number = WILL_NEED): Answer =>
+  p.call("fd_advise", fd, 0, 4096, advice)
+const ADVICE: Cases = {
+  "say how a file will be read": {
+    prepare: (p) => open(p, "/etc/passwd"),
+    call: (p) => [advise(p, 0), advise(p, 0, NO_ADVICE), advise(p, 0, -1)].join(),
+  },
+  "say how a directory will be read": { prepare: (p) => open(p, "/etc"), call: (p) => advise(p, 0) },
+  "say how one will be read that is not open": {
+    call: (p) => [advise(p, NOBODY_HAS), advise(p, -1, NO_ADVICE)].join(),
+  },
+}
+
+/** Its name is `/`. */
+const NAME_BYTES = 1
+const HOST: Cases = {
+  "what the host has opened": {
+    prepare: openRoot,
+    call: (p) => p.call("fd_prestat_get", 0),
+  },
+  "the name of what the host has opened": {
+    prepare: openRoot,
+    call: (p) =>
+      [0, NAME_BYTES, NAME_BYTES + 7].map((room) => p.call("fd_prestat_dir_name", 0, room)).join(),
+  },
+  "what the program itself has opened is not the host's": {
+    prepare: (p) => [openRoot(p), open(p, "/")],
+    call: (p) =>
+      [1, NOBODY_HAS, -1]
+        .flatMap((fd) => [
+          p.call("fd_prestat_get", fd),
+          p.call("fd_prestat_dir_name", fd, NAME_BYTES),
+        ])
+        .join(),
+  },
+  "what the host has opened, with a wrong pointer": {
+    prepare: openRoot,
+    call: (p) =>
+      [
+        p.call("fd_prestat_get", 0, { at: FAR + 6 }),
+        p.call("fd_prestat_dir_name", 0, { at: FAR, length: NAME_BYTES }),
+        p.call("fd_prestat_get", NOBODY_HAS, { at: FAR + 6 }),
+      ].join(),
+  },
+}
+
 export const DESCRIPTOR_CASES: Cases = {
   ...AT_EXEC,
   ...FLAGS,
@@ -266,4 +314,6 @@ export const DESCRIPTOR_CASES: Cases = {
   ...ENDS,
   ...COPIES,
   ...UMASK,
+  ...ADVICE,
+  ...HOST,
 }

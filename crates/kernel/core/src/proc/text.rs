@@ -280,7 +280,7 @@ pub fn say_machine(me: Locked, text: Text, entry: ProcEntry, now: f64) {
             }
         }
         ProcEntry::Loadavg => {
-            load::count(me, ticks(up), ran_together());
+            count_load(me, now);
             say_load(text, global::load_one());
             say_load(text, global::load_five());
             say_load(text, global::load_fifteen());
@@ -342,6 +342,13 @@ fn last_pid() -> u64 {
 #[inline(always)]
 fn up_time(now: f64) -> f64 {
     (now - global::began().get()).max(0.0)
+}
+/// The averages of the load are of now after this. Answers how long the system runs.
+#[inline(always)]
+pub fn count_load(me: Locked, now: f64) -> f64 {
+    let up = up_time(now);
+    load::count(me, ticks(up), ran_together());
+    up
 }
 #[inline(always)]
 fn say_load(text: Text, average: &Word<u32>) {

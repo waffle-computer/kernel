@@ -381,9 +381,11 @@ row! {
         is_committing: Word<bool> = COMMITTING;
         /// No other tab can take back what this one has found on the disk.
         is_marked: Word<bool> = MARKED;
-        /// How many pages the disk Worker has room for, and how many of them it had free after it saved last.
+        /// How many pages the disk Worker has room for, and how many of them it had free after it saved last. Of those the site may
+        /// fill the ones that are available.
         disk_pages: Word<i32> = DISK_BLOCKS;
         disk_free: Word<i32> = DISK_FREE;
+        disk_available: Word<i32> = DISK_AVAILABLE;
         /// Whether the site's data was cleared.
         site: Word<SiteState> = SITE;
         /// Why the disk takes no more than what is unsaved now, as an errno, or 0. And what `changes` said when it was tried last.

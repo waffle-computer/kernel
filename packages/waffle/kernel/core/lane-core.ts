@@ -47,6 +47,7 @@ import { SHAPES } from "../lane/shapes.ts"
 import { type Imports, offeredBy, type RustCore } from "./core.ts"
 import { Answer } from "./shared-numbers.ts"
 import { laneRoomOf } from "./tables.ts"
+import { seeToAlarm } from "./waits.ts"
 
 /** An import of a program, called for its lane. */
 export type LaneImport = (...args: Args) => number
@@ -364,6 +365,7 @@ export class LaneCore {
       of_wall: as(ofWall),
       wait_for_lock: as(() => core.around.awaitLock()),
       let_go: as(() => kernel.releaseFiles(slotOf())),
+      alarm_is_set: as(() => seeToAlarm(calls, this.now.lane.seat.proc)),
       handles: as((signal: number) => calls.handles(this.now.lane.seat.proc, signal)),
       // The signal waits by then, so `called` runs its handler.
       broken_pipe: as(() => {

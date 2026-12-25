@@ -1,12 +1,41 @@
 //! How long programs have run, in hundredths of a millisecond. A word of 32 bits begins again at 0 after 12 hours, so a byte beside
 //! it says how long it is at least. `long-times.ts` has the same for TypeScript, and says why no lock is needed to read them.
-use abi::Numbered;
+use crate::calls::begin;
+use crate::signals::threads_of;
 use abi::layout::{LongTime, long_time};
-use ground::lock::Locked;
+use abi::times::Milliseconds;
+use abi::{Answer, Numbered, Refusal};
+use ground::ids::Slot;
+use ground::lock::{self, Locked, Quiet};
 use ground::tables::processes::Process;
 use ground::word::Word;
 
 const BYTE: u32 = 0xff;
+const UNITS_PER_MS: f64 = 100.0;
+
+/// Puts onto the stage how long the caller has run, or with `is_whole` all threads of its process. Its Worker has counted until now
+/// before that, and others until they last waited.
+#[unsafe(no_mangle)]
+pub extern "C" fn run_time(caller: u32, is_whole: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let units = if is_whole == 0 {
+        Ok(time_of(me.thread, LongTime::Cpu))
+    } else {
+        lock::with(&mut outside, me.worker, |locked| {
+            Ok::<_, Refusal>(time_together(locked.quiet(), me.thread.home().get()))
+        })
+    };
+    let told = units.map(|units| me.tell_time(0, Milliseconds(units as f64 / UNITS_PER_MS)));
+    told.into()
+}
+/// How long all threads of a process have run, also those that have left.
+#[inline(always)]
+fn time_together(quiet: Quiet, home: Slot) -> u64 {
+    let past = time_of(home.row(), LongTime::Past);
+    threads_of(quiet, home).fold(past, |sum, thread| {
+        sum + time_of(thread.row(), LongTime::Cpu)
+    })
+}
 
 #[inline(always)]
 pub fn time_of(row: &Process, which: LongTime) -> u64 {

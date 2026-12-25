@@ -273,6 +273,11 @@ impl Span {
         take(offset, self);
     }
 }
+/// A number that a call has left on the stage for this module.
+#[inline(always)]
+pub fn take_long(offset: u32) -> u64 {
+    kernel::take_long(caller(), offset)
+}
 /// Bytes of the program onto the stage.
 #[inline(never)]
 pub fn put(mut offset: u32, mut from: Span) {

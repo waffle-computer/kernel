@@ -7,6 +7,8 @@
  * hours between them.
  */
 export const LONG_TIME = { STEP: 2 ** 31, MARGIN: 2 ** 30, MOST_STEPS: 0xff } as const
+/** So many of them are a millisecond. */
+export const TIME_UNITS = 100
 const { STEP, MARGIN, MOST_STEPS } = LONG_TIME
 /** Which byte of `P.LongTimes` belongs to which time. */
 export enum LongTime {

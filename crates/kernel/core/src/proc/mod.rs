@@ -27,6 +27,7 @@ pub use names::{
 };
 pub use reads::{AT_POSITION, has_end, read, write};
 pub use stats::stat;
+pub use text::count_load;
 
 /// What a file of `/proc` is about a process, or about the machine.
 #[derive(Clone, Copy, PartialEq, Eq)]
