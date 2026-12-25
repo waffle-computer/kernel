@@ -4,7 +4,7 @@
  */
 import { type PreparedIdentity, WAFFLIFY_REVISION } from "../../core/wasi/prepared-receipt.ts"
 import { type FirstMemory, MEMORY_IMPORT, type OutsideMemory } from "./first-memory.ts"
-import { isPacked, PACKED_END } from "./packed-end.ts"
+import { isPacked, PACKED_END } from "./prepare/packed-end.ts"
 import type { ForkParts } from "./program.ts"
 import { Cursor, HAS_MAXIMUM, Kind, limits, Section, sections } from "./wasm-code.ts"
 

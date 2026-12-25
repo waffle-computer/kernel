@@ -19,7 +19,7 @@ import {
   packedOf,
   versionProblem,
 } from "./packed.ts"
-import { isPacked } from "./packed-end.ts"
+import { isPacked } from "./prepare/packed-end.ts"
 import { prepare, prepareCompanion } from "./prepare/prepare.ts"
 import type { Compiled, ForkParts } from "./program.ts"
 import { wantedBy } from "./wanted.ts"

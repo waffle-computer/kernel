@@ -1,7 +1,7 @@
 // What a packed program needs from its host: the memory that it imports, and the answers to what it
 // asks through its own table. The runtime's names for this are in `kernel/worker/first-memory.ts`,
 // which Node can't load without a build because it has enums.
-import { isPacked } from "../packages/waffle/kernel/worker/packed-end.ts"
+import { isPacked } from "../packages/waffle/kernel/worker/prepare/packed-end.ts"
 import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
 import { wasmImports, type WasmLimits } from "./wasm-function-imports.ts"
 
