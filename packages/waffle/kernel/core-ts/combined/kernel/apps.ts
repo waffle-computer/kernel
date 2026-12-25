@@ -15,9 +15,11 @@ export enum Start {
   Gid = 1,
   /** The number of its terminal, or `NONE`. */
   Terminal = 2,
+  /** Where its connections to other computers leave, see `Outside.gateway`. With 0 there are none. */
+  Gateway = 3,
   /** The page's descriptors that the program gets as 0, 1 and 2, or `NONE` for one that is closed. */
-  Descriptors = 3,
-  WORDS = 6,
+  Descriptors = 4,
+  WORDS = 7,
 }
 const START_BYTES = Start.WORDS * Int32Array.BYTES_PER_ELEMENT
 const STANDARD = Start.WORDS - Start.Descriptors
@@ -64,9 +66,9 @@ export class Starting {
   private beginInRust(): number | undefined {
     const { kernel, page, request, bytes } = this
     if (!kernel.core || bytes <= 0) return undefined
-    const [uid, gid, terminal, ...descriptors] = new Int32Array(request.slice(0, START_BYTES).buffer) as unknown as StartWords
+    const [uid, gid, terminal, gateway, ...descriptors] = new Int32Array(request.slice(0, START_BYTES).buffer) as unknown as StartWords
     if (!this.reserve()) return bytes > kernel.at.blocks * BLOCK_BYTES ? -Errno.NOMEM : -Errno.AGAIN
-    const pid = kernel.core?.startFor(page, this.block, bytes, { uid, gid, terminal, descriptors, isFirst: this.startFirst !== undefined })
+    const pid = kernel.core?.startFor(page, this.block, bytes, { uid, gid, terminal, gateway, descriptors, isFirst: this.startFirst !== undefined })
     if (pid === undefined || pid < 0) {
       this.giveUp()
       return pid
@@ -96,7 +98,7 @@ export class Starting {
     this.block = NONE
   }
 }
-type StartWords = readonly [uid: number, gid: number, terminal: number, input: number, output: number, errors: number]
+type StartWords = readonly [uid: number, gid: number, terminal: number, gateway: number, input: number, output: number, errors: number]
 /** Sends a signal to all processes of an app, or none to see whether there are any. */
 export function endApp(kernel: Kernel, app: number, signal: number): number {
   return kernel.core?.endApp(app, signal) ?? kernel.update(() => signalApp(kernel, app, signal))
@@ -146,7 +148,7 @@ function furnish(kernel: Kernel, page: number, slot: number, head: Int32Array): 
   const from = rowOf(page)
   words[row + P.Uid] = head[Start.Uid]!
   words[row + P.Gid] = head[Start.Gid]!
-  words[row + P.Gateway] = words[from + P.Gateway]!
+  words[row + P.Gateway] = head[Start.Gateway]!
   words[row + P.Cwd] = words[from + P.Cwd]!
   if (words[row + P.Cwd]) kernel.addRef(words[row + P.Cwd]! - 1)
   for (let fd = 0; fd < STANDARD; fd++) give(kernel, kernel.fdWord(page, head[Start.Descriptors + fd]!) & ~FD_PREOPEN, row, fd)

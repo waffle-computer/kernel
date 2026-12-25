@@ -14,7 +14,7 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { FILE_ACCESS, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { clearSeat } from "../../../kernel/abi/placement.ts"
+import { endLeft } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Disposition, Errno, P, ProcState, type Task, THREAD_OVER } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
@@ -137,10 +137,7 @@ async function answerOf(call: Promise<number>): Promise<number | string> {
   }
 }
 /** An exception has ended the program's call, and the program goes on. */
-function cutOff({ place: { seat } }: Program): void {
-  clearSeat(seat)
-  for (const note of seat.notes) note.forget(true)
-}
+const cutOff = ({ place: { seat } }: Program): void => endLeft(seat)
 /** Makes a call that would sleep. An exception ends it there. */
 function endsInWait(f: Findings, what: string, program: Program, call: () => unknown): void {
   program.onPark = () => {

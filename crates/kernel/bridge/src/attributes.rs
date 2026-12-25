@@ -4,8 +4,8 @@ use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, with_path};
-use abi::Answer;
-use abi::layout::{Errno, store, wire};
+use abi::layout::{Errno, may, store, wire};
+use abi::{Answer, follow};
 
 mod kernel {
     use abi::Answer;
@@ -139,6 +139,11 @@ pub extern "C" fn fd_filestat_ext(fd: i32, out: u32, size: u32) -> Done {
 
 // Modes
 
+/// `bit` when the flags of a program say to follow a link at the end of the path.
+#[inline(always)]
+fn follow_bit(flags: i32, bit: i32) -> i32 {
+    if flags & wire::FOLLOW != 0 { bit } else { 0 }
+}
 #[unsafe(export_name = "runtime_fs.path_filestat_set_mode")]
 pub extern "C" fn path_filestat_set_mode(
     directory: i32,
@@ -148,10 +153,7 @@ pub extern "C" fn path_filestat_set_mode(
     mode: i32,
 ) -> Done {
     const CALL: Call = Call::SetMode;
-    /// It goes above the permissions.
-    const FOLLOW_SHIFT: i32 = 12;
-    const _: () = assert!(store::PERMISSIONS >> FOLLOW_SHIFT == 0);
-    let asked = mode & store::PERMISSIONS | (flags & wire::FOLLOW) << FOLLOW_SHIFT;
+    let asked = mode & store::PERMISSIONS | follow_bit(flags, follow::WITH_MODE);
     match with_path(path, bytes, |path| registers::chmod(directory, asked, path)) {
         Some(set) => finish(CALL, bytes, errno_of(set)),
         None => elsewhere(CALL, path, bytes, || {
@@ -217,10 +219,8 @@ pub extern "C" fn path_access(
     flags: i32,
 ) -> Done {
     const CALL: Call = Call::Access;
-    /// To read, to write and to run it. `FOLLOW` goes above them.
-    const ANY: i32 = 7;
-    const FOLLOW_SHIFT: i32 = 3;
-    let asked = wanted & ANY | (flags & wire::FOLLOW) << FOLLOW_SHIFT;
+    const ANY: i32 = may::READ | may::WRITE | may::SEARCH;
+    let asked = wanted & ANY | follow_bit(flags, follow::WITH_RIGHTS);
     match with_path(path, bytes, |path| {
         registers::access(directory, asked, path)
     }) {

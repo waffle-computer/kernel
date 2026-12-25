@@ -10,14 +10,19 @@
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
 import { RebootCommand } from "../core/control/boot-types.ts"
-import { AREA, KEPT } from "../kernel/core/area.ts"
+import { AREA, ASKED, KEPT, PROGRAM } from "../kernel/core/area.ts"
+import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
 import {
+  ActsAs,
   Answer,
   Caller,
   Claimed,
   JobFor,
   NEEDS_MORE,
+  OpenHas,
   OpenHow,
+  PageErrno,
+  PathHow,
   PipeEnds,
   SpawnHow,
   Step,
@@ -160,7 +165,7 @@ const states = (name: string, all: object): Numbers => ({
  * names for one number, such as those for "not supported", the first counts.
  */
 function errnos(): Readonly<Record<string, unknown>> {
-  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno].flatMap((part) =>
+  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno, PageErrno].flatMap((part) =>
     Object.entries(part).filter(([, value]) => typeof value === "number"),
   )
   const named = Object.entries(wire).filter(([name]) => /^E[A-Z\d]+$/.test(name))
@@ -200,7 +205,10 @@ const newTermios = Array.from(defaultTermios(), (word, index) => [`WORD_${index}
 const processes: readonly Numbers[] = [
   fields("global", kernel.G),
   fields("proc", kernel.P),
-  fields("file", kernel.F),
+  fields("file", kernel.F, [
+    ["Aux", "Uid"],
+    ["Own", "Gid"],
+  ]),
   fields("pipe", kernel.I),
   fields("worker", kernel.W),
   fields("memory", kernel.M),
@@ -219,6 +227,8 @@ const processes: readonly Numbers[] = [
   states("MaskChange", MaskChange),
   states("Disposition", Disposition),
   states("Over", Over),
+  states("LongTime", LongTime),
+  unsigned("long_time", LONG_TIME),
   unsigned("reboot_command", RebootCommand),
   states("FileKind", kindsOfFiles()),
   values("access", kernel.Access),
@@ -248,6 +258,8 @@ const files: readonly Numbers[] = [
   values("map_page", store.MapPage),
   values("dentry_flag", store.DentryFlag),
   states("DiskState", store.DiskState),
+  states("Durable", store.Durable),
+  states("SiteState", store.SiteState),
   states("FileType", FileType),
   values("open_flag", OpenFlag),
   values("mode_flag", store.ModeFlag),
@@ -328,6 +340,7 @@ const program: readonly Numbers[] = [
   states("Whence", wire.Whence),
   states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
+  unsigned("mode_bit", wire.ModeBit),
   values("signal_mode", {
     ...wire.SignalMode,
     NO_CHILD_STOP: SPACE_CHILD_STOP,
@@ -358,14 +371,19 @@ const core: readonly Numbers[] = [
   unsigned("step", Step),
   unsigned("moved", { NEEDS_MORE }),
   values("open_how", OpenHow),
+  unsigned("open_has", OpenHas),
   unsigned("spawn_how", SpawnHow),
   values("job_for", JobFor),
   unsigned("claimed", Claimed),
   unsigned("pipe_ends", PipeEnds),
   values("wait_how", WaitHow),
   values("taken_over", TakenOver),
+  states("ActsAs", ActsAs),
+  unsigned("path_how", PathHow),
   unsigned("area", AREA),
   fields("kept", KEPT),
+  fields("asked", ASKED),
+  fields("program", PROGRAM),
 ]
 
 export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)

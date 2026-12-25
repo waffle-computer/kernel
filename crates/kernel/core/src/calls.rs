@@ -3,14 +3,15 @@
 use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
+use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
 use crate::terminals;
-use abi::layout::{Errno, FileKind, Job, VERSION, caller, open_how};
-use abi::{Answer, Refusal, Small};
+use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
+use abi::{Answer, ON_STAGE, Opened, REGISTERS, Refusal, Small};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Owner, Slot, WorkerId};
-use ground::lock::{Outside, Quiet};
+use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, SignalSet};
@@ -29,6 +30,13 @@ pub extern "C" fn version() -> i32 {
 #[expect(clippy::disallowed_methods, reason = "this is the start of the call")]
 pub fn begin(caller: u32) -> (Caller, Outside) {
     (Caller::of(caller), Outside::at_the_start())
+}
+
+/// A call of this Worker was cut off, whoever made it. See [`lock::abandon`].
+#[unsafe(no_mangle)]
+pub extern "C" fn abandon(caller: u32) {
+    let (me, mut outside) = begin(caller);
+    lock::abandon(&mut outside, me.worker);
 }
 
 /// Who makes a call.
@@ -53,6 +61,11 @@ impl Caller {
             thread,
             worker: owner_of(caller),
         }
+    }
+    /// The number that says all of this, for a function that isn't inlined.
+    #[inline(always)]
+    pub fn number(self) -> u32 {
+        self.slot.index() | self.worker.index() << caller::SLOT_BITS
     }
     #[inline(always)]
     pub fn area(self) -> &'static Area {
@@ -87,7 +100,7 @@ impl Caller {
         !self.has_threads() && self.thread.home().is(self.slot)
     }
     #[inline(always)]
-    fn directory(self, directory: i32) -> Option<FileId> {
+    pub fn directory(self, directory: i32) -> Option<FileId> {
         if directory == AT_CWD {
             return self.process.cwd().get();
         }
@@ -96,7 +109,7 @@ impl Caller {
 }
 /// The directory of the store that is open there.
 #[inline(always)]
-fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
+pub fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
     let open = file.row();
     if !is_stored(open.kind().get()) {
         return Err(Errno::ENOTDIR.into());
@@ -204,8 +217,10 @@ pub struct Given {
     /// Where it starts when it is relative: a descriptor or `AT_CWD`.
     pub directory: i32,
     pub follow: bool,
-    pub bytes: u32,
-    pub path: Head64,
+    bytes: u32,
+    path: Head64,
+    /// It is the second text of a call. Those wait beside the stage, see `Aside`.
+    is_aside: bool,
 }
 impl Given {
     #[inline(always)]
@@ -215,22 +230,56 @@ impl Given {
             follow,
             bytes,
             path,
+            is_aside: false,
+        }
+    }
+    /// Puts its text beside the stage, because a walk along the first path writes on it. Answers how many bytes that are, and what
+    /// finds them there.
+    #[inline(always)]
+    pub fn put_aside(self, area: &Area) -> (u32, Given) {
+        let bytes = self.bytes & !ON_STAGE;
+        if self.bytes > REGISTERS {
+            let text = area.stage().part(area::PATH_BYTES, bytes.min(LONGEST_PATH));
+            area.aside().take(text);
+        } else {
+            self.path.put(area.aside());
+        }
+        let is_aside = true;
+        (bytes, Given { is_aside, ..self })
+    }
+    /// The same with the start of the path, when that is not in registers yet.
+    #[inline(always)]
+    fn loaded(self, me: Caller) -> Given {
+        if self.bytes & ON_STAGE == 0 {
+            return self;
+        }
+        let area = me.area();
+        let from = if self.is_aside {
+            area.aside()
+        } else {
+            area.staged(0)
+        };
+        Given {
+            bytes: self.bytes & !ON_STAGE,
+            path: Head64::at(from),
+            ..self
         }
     }
     /// What it asks. Under the lock nobody changes the directory where it starts.
     #[inline(always)]
-    pub fn by(self, _: Quiet, me: Caller) -> Result<Question, Refusal> {
-        self.asked(me)
+    pub fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
+        settled(quiet, me, self.loaded(me).asked(me)?, self.is_aside)
     }
     /// The same without the lock. Nothing when another thread could go to another directory meanwhile, or put another file at the
     /// descriptor: then somebody else gets the rows that lead to the old one. To read them again wouldn't show that for certain,
     /// because the same row may be there again.
     #[inline(always)]
     pub fn alone(self, me: Caller) -> Option<Result<Question, Refusal>> {
-        if me.has_threads() && !self.is_absolute() {
+        let given = self.loaded(me);
+        if me.has_threads() && !given.is_absolute() {
             None
         } else {
-            Some(self.asked(me))
+            Some(given.asked(me))
         }
     }
     #[inline(always)]
@@ -258,6 +307,15 @@ impl Given {
     fn start(self, me: Caller) -> Result<InodeId, Refusal> {
         if self.is_absolute() {
             return Ok(InodeId::ROOT);
+        }
+        if me.worker == Owner::PAGE
+            && let Some(directory) = me.area().asked().at(self.is_aside as u32).from().get()
+        {
+            return if directory.is_computed() {
+                Err(Refusal::NotHere)
+            } else {
+                Ok(directory)
+            };
         }
         inode_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
     }
@@ -288,12 +346,7 @@ pub extern "C" fn stat_into(
     d: v128,
 ) -> Loaded {
     let (me, mut outside) = begin(caller);
-    let given = Given {
-        directory,
-        follow: follow != 0,
-        bytes,
-        path: Head64(a, b, c, d),
-    };
+    let given = Given::new(directory, follow != 0, bytes, Head64(a, b, c, d));
     stat(&mut outside, me, given).into()
 }
 
@@ -317,26 +370,31 @@ pub extern "C" fn open(
         access: how & open_how::ACCESS,
         fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
-        is_whole: how & open_how::WHOLE != 0,
+        is_for_call: how & open_how::FOR_CALL != 0,
     };
-    let given = Given {
+    let given = Given::new(
         directory,
-        follow: how & open_how::FOLLOW != 0,
+        how & open_how::FOLLOW != 0,
         bytes,
-        path: Head64(a, b, c, d),
-    };
+        Head64(a, b, c, d),
+    );
     match files::open(&mut outside, me, given, wanted) {
         Err(Refusal::NotHere) => {
-            terminals::open_named(&mut outside, me, given, wanted).map(files::Opened::At)
+            terminals::open_named(&mut outside, me, given, wanted).map(|fd| Opened::At(fd.index()))
         }
         opened => opened,
     }
     .into()
 }
-/// The same for a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+/// The path of a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+#[inline(always)]
+pub fn staged_path(caller: u32) -> Head64 {
+    Head64::at(owner_of(caller).area().staged(0))
+}
+/// The same for a call that JavaScript makes.
 #[unsafe(no_mangle)]
 pub extern "C" fn open_staged(caller: u32, flags: i32, how: i32, mode: i32, bytes: u32) -> Answer {
-    let Head64(a, b, c, d) = Head64::at(owner_of(caller).area().staged(0));
+    let Head64(a, b, c, d) = staged_path(caller);
     open(caller, AT_CWD, flags, how, mode, bytes, a, b, c, d)
 }
 

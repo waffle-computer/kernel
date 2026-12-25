@@ -5,7 +5,7 @@ import { between } from "../core/between.ts"
 import { Core } from "../core/builds.ts"
 import { elsewhere } from "../core/elsewhere.ts"
 import { noted } from "../core/noted.ts"
-import { stopped } from "../core/stopped.ts"
+import { cutOff, stopped } from "../core/stopped.ts"
 import { FILES } from "../core/together-files.ts"
 import { SHARED } from "../core/together-shared.ts"
 import { TERMINALS } from "../core/together-terminals.ts"
@@ -25,6 +25,7 @@ const Kind = {
   Elsewhere: "elsewhere",
   Walks: "walks",
   Stopped: "stopped",
+  CutOff: "cut-off",
   Together: "together",
   Files: "files",
   Terminals: "terminals",
@@ -47,11 +48,13 @@ const spread = (kind: string, among = SHARES): string[] =>
   Array.from({ length: among }, (_, at) => `${kind} ${at + 1}`)
 /** What each version is tried with. The build that a page gets has no place where it could be stopped. */
 const TRIED: Readonly<Record<Core, readonly string[]>> = {
-  [Core.TYPESCRIPT]: PARTS.concat(spread(Kind.Stopped)),
+  [Core.TYPESCRIPT]: PARTS.concat(spread(Kind.Stopped), spread(Kind.CutOff)),
   [Core.RUST]: PARTS.filter((part) => !part.startsWith("stops")).concat(Kind.Noted),
   [Core.CHECKED]: PARTS.concat(
     Kind.Noted,
-    [Kind.Stopped, Kind.Together, Kind.Files, Kind.Terminals].flatMap((kind) => spread(kind)),
+    [Kind.Stopped, Kind.CutOff, Kind.Together, Kind.Files, Kind.Terminals].flatMap((kind) =>
+      spread(kind),
+    ),
     spread(Kind.Shared, FEW_SHARES),
   ),
   [Core.LOADS]: spread(Kind.Elsewhere).concat(Kind.Between, Kind.Walks),
@@ -79,5 +82,6 @@ export async function tryPart({ core, part }: Part, bytesOf: BytesOf): Promise<P
   if (kind === Kind.Between) return between()
   if (kind === Kind.Elsewhere) return elsewhere(share, SHARES)
   if (kind === Kind.Walks) return walks()
+  if (kind === Kind.CutOff) return cutOff(share, SHARES)
   return kind === Kind.Stopped ? stopped(share, SHARES) : runPart(part)
 }

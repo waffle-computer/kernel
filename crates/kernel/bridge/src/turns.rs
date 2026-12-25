@@ -26,6 +26,22 @@ global_asm!(
     ".globaltype masks, i32",
     "masks:",
 );
+// Every call of a program ends here when it breaks down, as by a full stack: `scripts/kernel-module.ts` puts a `catch` around
+// each exported function that comes to this. A program could catch the exception and go on although the call is only half done,
+// but it cannot catch a trap. The host finds the exception in `broken` when the program has left.
+global_asm!(
+    ".globaltype broken, externref",
+    ".import_module broken, turns",
+    ".import_name broken, broken",
+    ".globl cut_off",
+    ".type cut_off, @function",
+    "cut_off:",
+    ".functype cut_off (externref) -> ()",
+    "local.get 0",
+    "global.set broken",
+    "unreachable",
+    "end_function",
+);
 macro_rules! global {
     ($get:ident $name:literal) => {
         #[inline(always)]
@@ -209,9 +225,11 @@ pub enum Call {
     Flock = 66,
     Lock = 67,
     MakeFifo = 68,
-    Poll = 69,
-    Terminal = 70,
-    OpenTerminal = 71,
+    GoTo = 69,
+    GoToOpen = 70,
+    Poll = 71,
+    Terminal = 72,
+    OpenTerminal = 73,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

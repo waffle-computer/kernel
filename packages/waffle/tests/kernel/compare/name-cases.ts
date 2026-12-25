@@ -49,6 +49,12 @@ function fileInMemory(p: Program): void {
   p.write(0, 3 * PAGE)
   close(p, 0)
 }
+/** Names, links and texts there take rows, and somebody counts these too. */
+function namesInMemory(p: Program): void {
+  fileInMemory(p)
+  link(p, `${MEMORY}/file`, `${MEMORY}/${LONG}`)
+  symlink(p, winding("/open/", "a"), `${MEMORY}/link`)
+}
 const watched = ({ world: { files } }: Program): void =>
   void (files.w[Head.WATCHED] = Change.DELETED)
 /** Whoever changes something says that then. */
@@ -88,6 +94,10 @@ export const NAME_CASES: Cases = {
     prepare: workInRemoved,
     call: (p) => mkdir(p, "more", 0o755, 0),
   },
+  "make a directory with a long name in memory": {
+    prepare: mountMemory,
+    call: (p) => mkdir(p, `${MEMORY}/${LONG}`),
+  },
   "make a directory in memory": { prepare: mountMemory, call: (p) => mkdir(p, `${MEMORY}/more`) },
   "make a directory outside of the memory": {
     notInRust: true,
@@ -117,6 +127,9 @@ export const NAME_CASES: Cases = {
   },
   "make a link without a text": { call: (p) => symlink(p, "", "/open/link") },
   "make a link where a file is": { call: (p) => symlink(p, "b", "/open/a") },
+  // A slash asks for a directory, and no link is one.
+  "make a link with a slash behind its name": { call: (p) => symlink(p, "b", "/open/more/") },
+  "make a link with a slash where a file is": { call: (p) => symlink(p, "b", "/open/a/") },
   "make a link where one leads nowhere": { call: (p) => symlink(p, "b", "/open/new") },
   "make a link where only root may": { call: (p) => symlink(p.as(OWNER), "b", "/etc/link") },
   "make a link behind a link with a long text": {
@@ -140,6 +153,8 @@ export const NAME_CASES: Cases = {
     prepare: mountMemory,
     call: (p) => link(p, "/open/a", `${MEMORY}/a`),
   },
+  "give a file a name with a slash behind it": { call: (p) => link(p, "/open/a", "/open/c/") },
+  "give a file a taken name with a slash": { call: (p) => link(p, "/open/a", "/open/b/") },
   "give a file a name where only root may": { call: (p) => link(p.as(OWNER), "/open/a", "/etc/a") },
   "give a file a name in a removed directory": {
     prepare: workInRemoved,
@@ -206,6 +221,27 @@ export const NAME_CASES: Cases = {
       close(p, 0)
     },
     call: (p) => rename(p, `${MEMORY}/other`, `${MEMORY}/file`),
+  },
+  "rename to a longer name in memory": {
+    prepare: namesInMemory,
+    call: (p) => rename(p, `${MEMORY}/file`, `${MEMORY}/${LONG}2`),
+  },
+  "rename onto a longer name in memory": {
+    prepare: (p) => {
+      namesInMemory(p)
+      unlink(p, `${MEMORY}/file`)
+    },
+    call: (p) => rename(p, `${MEMORY}/link`, `${MEMORY}/${LONG}`),
+  },
+  "link, link with a text and remove both in memory": {
+    prepare: namesInMemory,
+    call: (p) =>
+      [
+        link(p, `${MEMORY}/${LONG}`, `${MEMORY}/${LONG}2`),
+        symlink(p, winding("/open/", "b"), `${MEMORY}/${LONG}3`),
+        unlink(p, `${MEMORY}/${LONG}2`),
+        unlink(p, `${MEMORY}/link`),
+      ].join(),
   },
   "rename with long paths": {
     call: (p) => rename(p, winding("/open/", "a"), winding("/home/u/", "a")),
@@ -311,6 +347,8 @@ export const NAME_CASES: Cases = {
   },
   // The names of both come from its row, so the next one that gets it must not find them.
   "make a file where a directory was before": {
+    // The write takes its pages first. Whoever clears up after a Worker that is gone gives them back.
+    isInPieces: true,
     prepare: (p) => {
       mkdir(p, "/open/went")
       for (const name of ["a", "b"]) mkdir(p, `/open/went/${name}`)

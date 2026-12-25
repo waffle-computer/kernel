@@ -8,6 +8,8 @@ import {
   Head,
   LineWord,
   MAX_TERMINALS,
+  LoadField,
+  LoadState,
   MAX_WORKERS,
   P,
   PROC_BASE,
@@ -24,7 +26,9 @@ import {
   type Answering,
   answering,
   broken,
+  clearFreeFiles,
   clearFreeHandles,
+  clearOldLinks,
   clock,
   copyOf,
   joinWaiting,
@@ -60,8 +64,9 @@ const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
 
 /**
  * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
- * for a word that doesn't any more, what is left of a step that is over, what free handles say, and how many changes the call was.
- * TypeScript frees a file in a change of its own, after the one that takes its last name.
+ * for a word that doesn't any more, what is left of a step that is over, what free files and handles say, a question for the disk that
+ * nobody has asked yet, and how many changes the call was. TypeScript frees a file in a change of its own, after the one that takes
+ * its last name.
  */
 export function comparable(live: Tables): Tables {
   const tables = copyOf(live)
@@ -88,7 +93,10 @@ export function comparable(live: Tables): Tables {
   }
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
+  clearNotAsked(tables)
+  clearFreeFiles(tables)
   clearFreeHandles(tables)
+  clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0
   joinWaiting(tables)
   return tables
@@ -115,6 +123,12 @@ const RINGS_AT = [
   },
 ] as const
 
+/** What a call has written down of a question, before the word that asks it. The next question writes over that. */
+function clearNotAsked({ store, at }: Tables): void {
+  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
+    if (store[row + LoadField.STATE] === LoadState.NONE)
+      store.fill(0, row + LoadField.INODE, row + LoadField.ERRNO)
+}
 /** A system in which a case has made its preparations. */
 export class Side {
   readonly program: Program
@@ -189,7 +203,8 @@ export class Side {
     const { words } = this.program.world
     const notes = words[G.Notes]!
     words[G.Notes] = 0
-    const wrong = broken(this.judge)
+    // A start has the file of its program open for its Worker.
+    const wrong = broken(this.judge, this.judge.files.orphansOf(WORKER))
     words[G.Notes] = notes
     return wrong
   }

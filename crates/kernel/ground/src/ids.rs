@@ -118,9 +118,10 @@ impl Fd {
 pub struct Owner(NonZeroU32);
 impl Owner {
     pub const MOST: u32 = kernel::PAGE_OWNER as u32 + 1;
+    pub const PAGE: Owner = Owner::at(kernel::PAGE_OWNER as u32);
     /// The one with this number. A larger one than there is becomes the page.
     #[inline(always)]
-    pub fn at(number: u32) -> Owner {
+    pub const fn at(number: u32) -> Owner {
         const { assert!(kernel::PAGE_OWNER as u32 == WorkerId::MOST) };
         let number = if number < Owner::MOST {
             number

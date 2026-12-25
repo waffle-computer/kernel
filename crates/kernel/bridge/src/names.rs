@@ -2,9 +2,9 @@
 use crate::program::{Path, Span};
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free, with_path};
+use crate::{Here, errno_of, host, once_free, with_path};
 use abi::layout::{Errno, wire};
-use abi::{Answer, MAKE_FIFO};
+use abi::{Answer, MAKE_FIFO, RefusalOf};
 
 mod kernel {
     use abi::Answer;
@@ -94,7 +94,14 @@ fn and_reap(changed: Here<u32>) -> Here<u32> {
 }
 #[inline(never)]
 fn reap() {
-    while let Some(Ok(1..)) = once_free(|| kernel::reap(caller())) {}
+    loop {
+        match kernel::reap(caller()).result() {
+            Ok(1..) => {}
+            // The page may not wait, and would make its call again after that. Whoever comes here next goes on with this.
+            Err(RefusalOf::Busy) if host::may_sleep() => host::wait_for_lock(),
+            _ => return,
+        }
+    }
 }
 
 /// `path_create_directory` has no mode. Nobody else may use what it makes.

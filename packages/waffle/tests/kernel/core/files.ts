@@ -14,6 +14,8 @@ export const bridgesAlone = (): ReturnType<typeof compileCore> =>
 export async function copyCore(out: string, from = CORE_MODULES): Promise<void> {
   await Promise.all(FILES.map((path) => Bun.write(join(out, path), Bun.file(join(from, path)))))
 }
+/** Whether the new kernel runs the calls of programs in Rust here. */
+export const isInRust = (): boolean => coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
 /** The folder for pages that get the core in Rust, which `LAB_CORE=rust` asks for. A page can't have the other builds. */
 export function modulesForPages(): string | undefined {
   const core = coreNamed(process.env.LAB_CORE)

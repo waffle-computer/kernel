@@ -1,6 +1,7 @@
 /** A large program that nobody vouches for is prepared in a Worker of its own. */
 import { expect, test } from "bun:test"
-import { AdmissionOffice } from "../../../kernel/worker/admission-office.ts"
+import { AdmissionOffice } from "../../../kernel/worker/admission/office.ts"
+import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
@@ -9,9 +10,16 @@ import { large } from "./hog-programs.ts"
 /** The store in memory takes 16 MiB, for both of them. */
 const LARGE = 5 << 20
 const start = (): Worker =>
-  new Worker(new URL("../../../kernel/worker/admission-worker.ts", import.meta.url).href, {
+  new Worker(new URL("../../../kernel/worker/admission/worker.ts", import.meta.url).href, {
     type: "module",
   })
+const thrownBy = (work: () => unknown): unknown => {
+  try {
+    return work()
+  } catch (error) {
+    return error
+  }
+}
 const broken = (bytes: number): Uint8Array => large(bytes).fill(0xff, bytes >> 1)
 
 testReleased(
@@ -59,4 +67,57 @@ test("who waits for a Worker that breaks down is told, and the next one gets a n
     office.prepare(large(1000), false),
   ])
   expect([first.status, second.status]).toEqual(["rejected", "fulfilled"])
+})
+
+testReleased(
+  "the check of a program that was killed before anybody asked for it holds nobody up",
+  async () => {
+    let started = 0
+    const office = new AdmissionOffice(() => {
+      started++
+      return start()
+    })
+    const host = await bootReleased({
+      diagnostic: () => {},
+      away: (source, checked, signal) => office.prepare(source, checked, signal),
+    })
+    const { files, image } = host
+    files.makeDirs("/work")
+    await files.put("/work/good", large(LARGE), 0o755)
+    // Before its check a Worker finds out whether the page vouches for it.
+    const { vouched } = image
+    const numberOf = vouched.numberOf.bind(vouched)
+    const killed = Promise.withResolvers<void>()
+    vouched.numberOf = async (bytes) => {
+      await files.put("/work/looks", new Uint8Array(0), 0o644)
+      await killed.promise
+      return numberOf(bytes)
+    }
+    const kills =
+      "/work/good & until test -e /work/looks; do sleep 0.01; done; kill -9 $!; wait $!; echo $?"
+    expect(await sh(host, kills)).toMatchObject({ out: "137\n" })
+    killed.resolve()
+    await Bun.sleep(1)
+    expect(started).toBe(0)
+    expect(await sh(host, "/work/good; echo $?")).toMatchObject({ out: "0\n" })
+    expect(started).toBe(1)
+  },
+  60_000,
+)
+
+test("without memory to prepare it, a program is not called wrong", () => {
+  const source = large(1000)
+  const failing = (error: unknown) => () =>
+    admitted(
+      source,
+      () => {
+        throw error
+      },
+      false,
+    )
+  const full = new RangeError("Array buffer allocation failed")
+  expect(thrownBy(failing(full))).toBe(full)
+  // Firefox throws nothing but this text.
+  expect(thrownBy(failing("out of memory"))).toBe("out of memory")
+  expect(thrownBy(failing(new Error("no such number")))).toBeInstanceOf(WebAssembly.CompileError)
 })

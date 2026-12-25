@@ -1,9 +1,9 @@
 //! `kill`: a program sends a signal to a process, to a group, or to everybody.
 use crate::calls::{Caller, begin};
 use crate::ends::can_signal;
-use crate::groups::{OWN, find, processes};
+use crate::groups::{INIT, OWN, find, missing, processes};
 use crate::signals::send;
-use abi::layout::{Errno, ProcessState, kernel};
+use abi::layout::{Errno, kernel};
 use abi::{Answer, Refusal};
 use ground::ids::Slot;
 use ground::lock::{self, Outside};
@@ -12,7 +12,6 @@ use ground::tables::processes::{Pid, Process, Signal, Status, Uid};
 use ground::word::Named;
 
 const EVERYBODY: Pid = Pid(kernel::EVERYBODY);
-const INIT: Pid = Pid(kernel::INIT_PID);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kill(caller: u32, pid: i32, signal: i32) -> Answer {
@@ -76,7 +75,10 @@ impl Sent {
 fn kill_one(outside: &mut Outside, me: Caller, pid: Pid, what: Sent) -> Result<(), Refusal> {
     lock::with(outside, me.worker, |locked| {
         let Some(home) = find(locked, me.thread.home().get(), pid) else {
-            return missing(pid, what);
+            return match what {
+                Sent::Nothing if pid == INIT => Ok(()),
+                _ => Err(missing(pid).into()),
+            };
         };
         let row = home.row();
         if !what.may_go(me.process, row) {
@@ -96,31 +98,19 @@ fn kill_one(outside: &mut Outside, me: Caller, pid: Pid, what: Sent) -> Result<(
         Ok(())
     })
 }
-/// A page that only runs programs has no process number 1, but to a program it seems to be there and to belong to root.
-#[inline(always)]
-fn missing(pid: Pid, what: Sent) -> Result<(), Refusal> {
-    match what {
-        _ if pid != INIT => Err(Errno::ESRCH.into()),
-        Sent::Nothing => Ok(()),
-        Sent::Signal(_) => Err(Errno::EPERM.into()),
-    }
-}
-/// All that the caller may signal, but neither itself nor process number 1. Only a system with a process number 1 has this.
+/// All but the caller and process number 1. Only a system with a process number 1 has this. As on Linux it is an error only when
+/// there is nobody else, not even one that has ended, and none when the caller may signal nobody of them.
 #[inline(always)]
 fn kill_everybody(outside: &mut Outside, me: Caller, what: Sent) -> Result<(), Refusal> {
     let own = me.thread.home().get();
     let Some(first) = global::first().load() else {
         return Err(Errno::ENOSYS.into());
     };
-    kill_each(outside, me, Some(me.process), what, |slot| {
-        let row = slot.row();
-        let is_over = row.state().is(ProcessState::Zombie);
-        slot != own
-            && slot != first
-            && !is_over
-            && !row.is_page().get()
-            && what.may_go(me.process, row)
-    })
+    let is_meant = |slot: Slot| slot != own && slot != first && !slot.row().is_page().get();
+    match kill_each(outside, me, Some(me.process), what, is_meant) {
+        Err(Refusal::Errno(Errno::EPERM)) => Ok(()),
+        answer => answer,
+    }
 }
 /// An error when there is nobody, or nobody that `from` may signal. The system may signal everybody, and so it is nobody here.
 #[inline(always)]

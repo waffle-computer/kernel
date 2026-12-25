@@ -27,6 +27,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "open both ends of a FIFO",
   ],
   open_staged: ["open a file for a child"],
+  finish_open_for: ["open a FIFO for a child, whose other end is open"],
+  chdir_staged: ["the directory of a child"],
   close: [
     "close one of two",
     "close the last",
@@ -132,6 +134,9 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   seek: ["seek", "seek in a file that others have"],
   leave_position: ["read that finds no place for its end"],
   read_at: ["pread", "pread of several steps in a thread"],
+  take_pages: ["long write", "long write in a thread"],
+  write_pages: ["long write", "long write in a thread", "long write at the end of a full file"],
+  give_pages_back: ["what an exception has left of a long write"],
   truncate: [
     "ftruncate to less",
     "ftruncate to more",
@@ -142,6 +147,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   readlink: ["readlink"],
   save: ["fsync that has to wait"],
   save_all: ["sync that has to wait"],
+  ask_disk: ["stat that has to wait for names"],
+  is_brought: ["stat that has to wait for names"],
   saved: ["fsync that has to wait"],
   close_program: ["close the program that was read"],
   wait: ["wait for one that has ended"],
@@ -173,6 +180,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   set_flags: ["write a file at the end from now on", "a pipe that never waits from now on"],
   renumber: ["move a file to the number of another"],
   umask: ["another umask"],
+  chdir: ["chdir", "chdir out of a directory where a child works too"],
+  fchdir: ["fchdir"],
   retire: ["the last call of a thread"],
   enter_wait: ["wait for a word"],
   waited: ["wait for a word until it is late"],
@@ -208,6 +217,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   wake_again: ["say again that a thread was woken"],
   stood_still: ["the last thread of a stopped program stands still"],
   create_host: ["a process of the page"],
+  settle_in: ["the page's process begins in the root directory"],
+  open_program: ["open the file of a program"],
+  keep_program: ["keep the open file of a program"],
+  forget_program: ["close the open file of a program"],
   signal_group: ["the page signals a group"],
   start_for: [
     "start a program of the page",
@@ -220,6 +233,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   reboot: ["turn a system off"],
   force_stop: ["stop a system"],
   end_everybody: ["end all programs"],
+}
+/** Another script stops in the middle of these. */
+const STOPPED_BY: Readonly<Record<string, string>> = {
+  abandon: "second-module.ts, because a call that was cut off comes before it",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
@@ -238,6 +255,9 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   limit: "a number that the Worker left for itself",
   rest: "a number of the Worker's own",
   rest_at: "another one",
+  find_program: "it only reads",
+  opened_program: "it only reads",
+  read_program: "it only reads",
   getpid: "it only reads",
   getppid: "it only reads",
   getpgid: "it only reads",
@@ -306,7 +326,7 @@ const offered = WebAssembly.Module.exports(module)
   .filter(({ kind }) => kind === "function")
   .map(({ name }) => name)
 for (const name of offered)
-  if (!(name in STOPPED_IN) && !(name in CHANGE_NOTHING))
+  if (!(name in STOPPED_IN) && !(name in STOPPED_BY) && !(name in CHANGE_NOTHING))
     wrong.push(`${name}: no stop test. Add one to stopped.ts, and its name here`)
 for (const name of Object.keys({ ...STOPPED_IN, ...CHANGE_NOTHING }))
   if (!offered.includes(name)) wrong.push(`${name}: the module doesn't offer it any more`)

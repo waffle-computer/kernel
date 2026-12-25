@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
+import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
   type BellOf,
@@ -19,16 +19,10 @@ import { coreNamed, Core, modulesFor } from "./core/builds.ts"
 import { CheckedCore } from "./core/checked.ts"
 import { coreFile } from "./core/files.ts"
 import { CASES } from "./cases/shell-cases.ts"
-import type { Admit } from "../../kernel/worker/admission.ts"
-import {
-  type Admission,
-  companionOf,
-  compile,
-  forkFile,
-  forkInside,
-  isPacked,
-  packedOf,
-} from "../../kernel/worker/compile.ts"
+import type { Admit } from "../../kernel/worker/admission/admitted.ts"
+import { admit } from "../../kernel/worker/admission/admit.ts"
+import { type Admission, companionOf, compile } from "../../kernel/worker/compile.ts"
+import { forkInside, isPackedModule, packedOf } from "../../kernel/worker/packed.ts"
 import { sh } from "../../kernel/worker/driver.ts"
 import { addFeatures } from "../../kernel/features.ts"
 import { nearDisk, openNear } from "./late/near-disk.ts"
@@ -59,6 +53,8 @@ type Options = Partial<
       /** A Worker that differs from the real one, or its files. */
       readonly Host: typeof SuspendHost
       readonly Files: typeof Files
+      /** A file of copies for `fork` of a program that the build has packed. */
+      readonly copiesOf: (module: WebAssembly.Module, file: number) => Promise<Buffer>
     }
 >
 
@@ -82,6 +78,10 @@ export async function boot(
 export const bootReleased = async (more?: Options): Promise<SuspendHost> =>
   bootWith(await releasedPrograms(RELEASE), (id) => `${RELEASE}/${id}.wasm`, undefined, more)
 export async function releasedPrograms(folder = PROGRAMS): Promise<ProgramRow[]> {
+  if (!folder)
+    throw new Error(
+      "no folder of programs: `boot` needs LAB_PROGRAMS, `bootReleased` needs WAFFLE_TEST_PROGRAMS",
+    )
   return (
     JSON.parse(await readFile(`${folder}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
   ).programs
@@ -98,6 +98,24 @@ export async function bootWith(
   rows: readonly ProgramRow[],
   fileOf: (id: string) => string | Uint8Array,
   trace?: (line: string) => void,
+  more: Options = {},
+): Promise<SuspendHost> {
+  const load = async (id: string): Promise<Uint8Array> => {
+    const file = fileOf(id)
+    return typeof file === "string" ? new Uint8Array(await readFile(file)) : file
+  }
+  const copiesOf = (module: WebAssembly.Module, file: number): Promise<Buffer> => {
+    const { id } = packedOf(module)
+    const from = fileOf(id)
+    if (typeof from !== "string") throw new Error(`nothing is beside ${id}, which is no file`)
+    return readFile(join(dirname(from), `${id}${programCopySuffixes[file]!}`))
+  }
+  return bootImage(new SystemImage(await loadImage(rows, load)), trace, { copiesOf, ...more })
+}
+const noCopies = (): Promise<Buffer> => Promise.reject(new Error("the copies have no place"))
+export async function bootImage(
+  image: SystemImage,
+  trace?: (line: string) => void,
   {
     away,
     bell,
@@ -106,16 +124,11 @@ export async function bootWith(
     disk = Boolean(process.env.LAB_DISK),
     Host = SuspendHost,
     Files: OwnFiles = Files,
+    copiesOf = noCopies,
     ...more
   }: Options = {},
 ): Promise<SuspendHost> {
   const openStore = disk ? openNear : openInMemory
-  const image = new SystemImage(
-    await loadImage(rows, async (id) => {
-      const file = fileOf(id)
-      return typeof file === "string" ? new Uint8Array(await readFile(file)) : file
-    }),
-  )
   const at = kernelLayout({
     pages: chosen("LAB_PAGES") ?? pages,
     rows: chosen("LAB_ROWS") ?? fileRows,
@@ -128,13 +141,7 @@ export async function bootWith(
   const files = new OwnFiles(memory, at, 1)
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
-  const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
-  const copiesOf = (module: WebAssembly.Module, file: number): Promise<Buffer> => {
-    const { id } = packedOf(module)
-    const from = fileOf(id)
-    if (typeof from !== "string") throw new Error(`nothing is beside ${id}, which is no file`)
-    return readFile(join(dirname(from), forkFile(id, file)))
-  }
+  const admitter = async (): Promise<Admit> => admit
   addFeatures()
   const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
     spread: Spread.NONE,
@@ -146,13 +153,11 @@ export async function bootWith(
     }),
     compile: (id, source, checked, signal) =>
       compile(id, source, { admitter, away, outside: core !== undefined }, checked, signal),
-    companion: async (source, module, file) =>
-      WebAssembly.compile(
-        forkInside(module) ??
-          (isPacked(source)
-            ? await copiesOf(module, file)
-            : companionOf(source, (from) => synthesize(from).bytes)),
-      ),
+    companion: async ({ module, bytes }, file) => {
+      const built = isPackedModule(module) && (forkInside(module) ?? (await copiesOf(module, file)))
+      const copies = built || companionOf(bytes(), (from) => synthesize(from).bytes)
+      return { module: await WebAssembly.compile(copies), hasAll: !built }
+    },
     diagnostic: (text) => process.stderr.write(text),
     ...more,
   })

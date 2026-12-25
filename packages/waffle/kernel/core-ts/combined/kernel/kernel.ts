@@ -1,7 +1,9 @@
 // The kernel's tables and the operations on them. Every Worker runs this code on the same shared
 // words. One lock guards all of it, and the file store too. Every change to a live word is first noted in the
 // undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
+import { AT_CWD } from "../../abi/calls.ts"
 import { sharedNow } from "../../../../store/clock.ts"
+import { nsAt, putNs } from "../../../../store/time.ts"
 import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock, type UnderLock } from "../../files/src/shared/lock.ts"
 import { sleep } from "../../files/src/shared/sleep.ts"
@@ -84,9 +86,11 @@ import {
   WORKER_BASE,
   WorkerState,
   WOULD_BLOCK,
+  WORD_BYTES,
 } from "./layout.ts"
 import { beganIn, type KernelLayout } from "./memory.ts"
 import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
+import { LongTime, longTime, stepsOf } from "../../../core/long-times.ts"
 import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../late/commands.ts"
 import { ring } from "../../threads/lane/layout.ts"
@@ -119,6 +123,8 @@ function eachOf(mask: number, base: number, on: (index: number) => void): void {
   for (let left = mask; left !== 0; left &= left - 1) on(base + lowest(left))
 }
 const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
+/** The byte beside the word of one of its times. */
+const byteOf = (slot: number, which: LongTime): number => (rowOf(slot) + P.LongTimes) * WORD_BYTES + which
 
 const bitOf = (signal: number) => 1 << signal
 /** Milliseconds for all agents of the page. Only differences mean something, and it wraps around. */
@@ -218,6 +224,8 @@ export interface DescriptorLocks {
   descriptorClosed(slot: number, file: number, inode: number): void
   /** The last descriptor is closed. */
   closed(file: number, inode: number): void
+  /** The thread waits for no lock any more. */
+  stopWaiting(slot: number): void
 }
 export interface JobRequest {
   readonly kind: Job
@@ -548,10 +556,12 @@ export class Kernel {
   /**
    * Undoes an update that threw, or finishes it if it was over but for what follows it. If the throw came after the unlock, somebody else may hold the lock
    * already, and there is nothing left to undo. This may run out of stack too: then the lock stays
-   * ours, and the next call finishes the job.
+   * ours, and the next call finishes the job. A fast call does not catch what cuts it off, so the host comes here for it.
    */
-  private abandon(): void {
+  abandon(): void {
     if (this.mutex.held()) {
+      // It may have been cut short before it noted its work.
+      this.mutex.noteWork(this.mutex.owner)
       this.mend()
       this.mutex.drop()
     }
@@ -718,12 +728,12 @@ export class Kernel {
     this.wakeEveryone()
   }
 
-  /** The number of a process of `worker` that was told to end and is still there, or `NONE`. Only a hint. */
+  /** The number of a process of `worker` that has to end and is still there, or `NONE`. A stopped one only ends once it goes on. Only a hint. */
   dyingIn(worker: number): number {
     const { words } = this
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = rowOf(slot)
-      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && words[row + P.Kill] !== 0) return words[row + P.Pid]!
+      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && this.isEnding(slot)) return words[row + P.Pid]!
     }
     return NONE
   }
@@ -1057,7 +1067,10 @@ export class Kernel {
     this.set(row + P.JobBytes, job.bytes)
     this.set(row + P.JobArena, job.arena)
     this.set(row + P.JobFrom, job.from)
-    if (job.kind !== Job.Exec || job.module !== NONE) return
+    if (job.kind !== Job.Exec) return
+    // That of the program before, whose threads need it no more.
+    this.closeProgramLocked(row)
+    if (job.module !== NONE) return
     this.set(row + P.Program, this.words[rowOf(opener) + P.Uses]!)
     this.set(rowOf(opener) + P.Uses, 0)
   }
@@ -1405,7 +1418,7 @@ export class Kernel {
     this.set(row + P.Suspended, 0)
     this.set(row + P.Taken, 0)
     this.set(row + P.LastThread, 0)
-    this.set(row + P.Executed, 1)
+    this.set(row + P.Executed, this.words[row + P.Executed]! + 1)
   }
 
   /**
@@ -1886,6 +1899,10 @@ export class Kernel {
     if (pending === 0 || words[row + P.Critical] !== 0 || words[home + P.After] !== Job.None) return 0
     return pending & words[home + P.Caught]! & ~words[row + P.Blocked]!
   }
+  /** The handler of one of these signals is due, one bit each. */
+  isDue(slot: number, signals: number): boolean {
+    return (this.due(slot) & signals) !== 0
+  }
   deliverable(slot: number): boolean {
     return this.due(slot) !== 0 && this.proc(this.proc(slot, P.Home), P.Stopped) === 0
   }
@@ -1912,8 +1929,10 @@ export class Kernel {
   }
   /** One of those has been told by other means than a handler. Part of an update. */
   takeSignal(slot: number, signal: number): void {
+    const home = rowOf(this.homeOf(slot))
     const isOwn = (this.proc(slot, P.Pending) & bitOf(signal)) !== 0
-    this.drop(isOwn ? rowOf(slot) + P.Pending : rowOf(this.homeOf(slot)) + P.Shared, bitOf(signal))
+    this.isFromThread = isOwn && this.words[home + P.Threads] !== 0
+    this.drop(isOwn ? rowOf(slot) + P.Pending : home + P.Shared, bitOf(signal))
   }
   /** The last signal that was taken came from a thread of the same process. */
   isFromThread = false
@@ -1976,11 +1995,18 @@ export class Kernel {
     return at
   }
 
-  /** Another thread for the process of `caller`. An idle Worker gets it, or it waits in the queue. Answers its number. */
-  spawnThread(caller: number, module: number, argument: number): number {
-    return this.core?.spawnThread(caller, module, argument) ?? this.change(this, this.spawnThreadLocked, caller, module, argument)
+  /**
+   * Another thread for the process of `caller`. An idle Worker gets it, or it waits in the queue. Answers its number. `version`
+   * says which contents of the file `P.Program` the process runs, when that is where its program is.
+   */
+  spawnThread(caller: number, module: number, argument: number, version = 0n): number {
+    return this.core?.spawnThread(caller, module, argument, version) ?? this.change(this, this.spawnThreadLocked, caller, module, argument, version)
   }
-  private spawnThreadLocked(caller: number, module: number, argument: number): number {
+  /** The `version` that this thread was started with. */
+  versionFor(slot: number): bigint {
+    return nsAt(this.words, rowOf(slot) + P.Version)
+  }
+  private spawnThreadLocked(caller: number, module: number, argument: number, version: bigint): number {
     const { words } = this
     const own = rowOf(caller)
     const home = words[own + P.Home]!
@@ -2003,6 +2029,7 @@ export class Kernel {
       this.set(row + P.Shared, words[row + P.Shared]! | words[row + P.Pending]!)
       this.set(row + P.Pending, 0)
     }
+    putNs(words, at + P.Version, version)
     this.setJob(slot, { kind: Job.Thread, module, block: 0, value: argument, bytes: 0, arena: number, from: words[row + P.Memory]! - 1 })
     this.place(slot)
     return number
@@ -2049,6 +2076,8 @@ export class Kernel {
     const home = words[row + P.Home]!
     const process = rowOf(home)
     this.releaseLocked(row)
+    // Its call never came back to say so, and its process may go on with another program.
+    this.locks?.stopWaiting(slot)
     this.onAway?.(slot)
     // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
     const isOver = slot === home && words[row + P.Threads] === 0 && words[row + P.After] === Job.None
@@ -2284,6 +2313,10 @@ export class Kernel {
   /** How long a thread has run. No lock: only the thread's own Worker writes it, and not after it has handed the process over. */
   setTime(slot: number, units: number): void {
     this.words[rowOf(slot) + P.Cpu] = units
+    const at = byteOf(slot, LongTime.Cpu)
+    const before = this.bytes[at]!
+    const steps = stepsOf(units, before)
+    if (steps !== before) this.bytes[at] = steps
   }
   /** How large the memory of a process is, for `/proc`. No lock: whichever thread writes it last is right. */
   setPages(home: number, pages: number): void {
@@ -2291,11 +2324,18 @@ export class Kernel {
   }
   /** The time that a thread has run, or with `all` every thread of its process, in units of 0.01 ms. */
   timeOf(slot: number, all: boolean): number {
-    if (!all) return this.proc(slot, P.Cpu)
+    if (!all) return this.longTime(slot, P.Cpu, LongTime.Cpu)
     const home = this.proc(slot, P.Home)
-    let sum = this.proc(home, P.CpuPast)
-    for (let at = home; at !== NONE; at = this.nextThread(at)) sum += this.proc(at, P.Cpu)
+    let sum = this.longTime(home, P.CpuPast, LongTime.Past)
+    for (let at = home; at !== NONE; at = this.nextThread(at)) sum += this.longTime(at, P.Cpu, LongTime.Cpu)
     return sum
+  }
+  /** The time of the children that the process of a thread has waited for, with that of their own children. */
+  childrenTime(slot: number): number {
+    return this.longTime(this.proc(slot, P.Home), P.CpuChildren, LongTime.Children)
+  }
+  private longTime(slot: number, field: P, which: LongTime): number {
+    return longTime(this.proc(slot, field), this.bytes[byteOf(slot, which)]!)
   }
   /** Programs have run here for so many more milliseconds. No lock: only this Worker writes it. */
   countRun(ms: number): void {
@@ -2595,6 +2635,20 @@ export class Kernel {
     if (file !== NONE) this.fillFile(file, kind, object, 0, flags)
     return file
   }
+  /** For a new pipe or socket. */
+  setMaker(file: number, slot: number): void {
+    const { words } = this
+    const [row, maker] = [FILE_BASE + file * F.WORDS, rowOf(slot)]
+    words[row + F.Uid] = words[maker + P.Uid]!
+    words[row + F.Gid] = words[maker + P.Gid]!
+  }
+  /** One end of a pipe, see `newPipe`. */
+  newEnd(kind: FileKind.PipeRead | FileKind.PipeWrite, pipe: number, slot: number): number {
+    const access = kind === FileKind.PipeRead ? Access.Read : Access.Write
+    const file = this.newFile(kind, pipe, access << FILE_ACCESS, slot)
+    if (file !== NONE) this.setMaker(file, slot)
+    return file
+  }
 
   private fdLimit(slot: number): number {
     return descriptorsIn(this.words[PROC_BASE + slot * P.WORDS + P.FileLimit]!)
@@ -2704,15 +2758,16 @@ export class Kernel {
   }
 
   /**
-   * Keeps the open file behind `fd` for a call of the thread `slot`, whoever closes the descriptor meanwhile. Answers its
-   * row, or `NONE`. A call uses two at most.
+   * Keeps the open file behind `fd` for a call of the thread `slot`, whoever closes the descriptor meanwhile, or the working
+   * directory when that is `AT_CWD`. Answers its row, or `NONE`. A call uses two at most.
    */
   useFile(slot: number, fd: number): number {
     return this.change(this, this.useFileLocked, slot, fd)
   }
   private useFileLocked(slot: number, fd: number): number {
     const row = rowOf(slot)
-    const file = this.file(this.words[row + P.Home]!, fd)
+    const home = this.words[row + P.Home]!
+    const file = fd === AT_CWD ? this.proc(home, P.Cwd) - 1 : this.file(home, fd)
     if (file === NONE) return NONE
     const at = row + (this.words[row + P.Uses] === 0 ? P.Uses : P.UsesToo)
     if (this.words[at] !== 0) throw new Error("a call uses three open files")
@@ -2818,7 +2873,7 @@ export class Kernel {
     const pipe = this.newPipe(slot)
     if (pipe === NONE) return -Errno.NFILE
     const flags = cloexec ? FD_CLOEXEC : 0
-    const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS, slot), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS, slot)]
+    const ends = [this.newEnd(FileKind.PipeRead, pipe, slot), this.newEnd(FileKind.PipeWrite, pipe, slot)]
     const read = ends.includes(NONE) ? -Errno.NFILE : this.bind(slot, 0, ends[0]!, flags)
     const write = read < 0 ? read : this.bind(slot, 0, ends[1]!, flags)
     if (write >= 0) return [read, write] as const

@@ -132,7 +132,9 @@ export class Changes {
     while (page !== END) {
       const r = this.at.pageTable + page * P.WORDS
       const next = w[r + P.NEXT]!
-      if ((w[r + P.STATE]! & PageState.DROPPED) !== 0) freePage(w, r, page)
+      const state = w[r + P.STATE]!
+      if ((state & PageState.DROPPED) !== 0) freePage(w, r, page)
+      else if ((state & PageState.HELD) !== 0) w[r + P.STATE] = PageState.HELD
       else {
         w[r + P.STATE] = PageState.FROZEN
         copies.push({ page, file: fileAt(w, this.at, w[r + P.INODE]!), index: w[r + P.INDEX]! })
@@ -140,6 +142,8 @@ export class Changes {
       page = next
     }
     w[Head.DIRTY_PAGES] = END
+    // The disk Worker counts them only once they are written. Until then nobody else gets their room.
+    Atomics.sub(w, Head.DISK_FREE, w[Head.DIRTY_PAGE_COUNT]!)
     w[Head.DIRTY_PAGE_COUNT] = 0
     w[Head.PAGE_AGAIN] = 0
     // The list is newest first. Turned round, what was written in a row gets blocks in a row.

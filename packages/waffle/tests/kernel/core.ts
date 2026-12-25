@@ -52,6 +52,7 @@ export {
   InodeField,
   LAST_COOKIE,
   LAST_FILE,
+  LOCK_NUMBER,
   LOCK_OWNER,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
@@ -63,6 +64,7 @@ export {
   PLACES_LOST_LEAST,
   PageField,
   PageState,
+  SiteState,
   STEP_LOOKS,
   STEP_PAGES,
   type Sizes as StoreSizes,
@@ -73,8 +75,10 @@ export {
   stayWord,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
 export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
+export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.ts"
 export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
+export { after as afterSteps, Mishap } from "../../../../lab/combined/core/mishap.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { Waiter } from "../../kernel/core-ts/late/askings.ts"

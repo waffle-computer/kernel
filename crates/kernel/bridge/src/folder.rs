@@ -1,0 +1,42 @@
+//! `chdir` and `fchdir`.
+use crate::registers;
+use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
+use crate::{errno_of, once_free, with_path};
+
+mod kernel {
+    use abi::Answer;
+    // SAFETY: the kernel's module offers a function with this type. It takes numbers.
+    #[link(wasm_import_module = "kernel")]
+    unsafe extern "C" {
+        pub safe fn fchdir(caller: u32, fd: i32) -> Answer;
+    }
+}
+/// The imports as they were. Each has the name of the export that stands in for it.
+mod slow {
+    // SAFETY: the program was made for these types. The host looks at every address.
+    #[link(wasm_import_module = "slow")]
+    unsafe extern "C" {
+        #[link_name = "runtime_fs.chdir"]
+        pub safe fn chdir(path: u32, bytes: u32) -> i32;
+        #[link_name = "runtime_fs.fchdir"]
+        pub safe fn fchdir(fd: i32) -> i32;
+    }
+}
+
+#[unsafe(export_name = "runtime_fs.chdir")]
+pub extern "C" fn chdir(path: u32, bytes: u32) -> Done {
+    const CALL: Call = Call::GoTo;
+    match with_path(path, bytes, |path| registers::chdir(0, 0, path)) {
+        Some(gone) => finish(CALL, bytes, errno_of(gone)),
+        None => elsewhere(CALL, path, bytes, || slow::chdir(path, bytes)),
+    }
+}
+#[unsafe(export_name = "runtime_fs.fchdir")]
+pub extern "C" fn fchdir(fd: i32) -> Done {
+    const CALL: Call = Call::GoToOpen;
+    turns(0);
+    match once_free(|| kernel::fchdir(caller(), fd)) {
+        Some(gone) => finish(CALL, 0, errno_of(gone)),
+        None => elsewhere(CALL, 0, 0, || slow::fchdir(fd)),
+    }
+}

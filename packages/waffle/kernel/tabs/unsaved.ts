@@ -1,9 +1,17 @@
 /** What a tab has only in its memory, and how the person hears of it when that memory goes. */
 import { Flag, NO_ERROR } from "../../store/disk/head-values.ts"
-import { Head, isDirty, isSaved, StoreErrno } from "../core.ts"
+import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
+import { Head, StoreErrno } from "../core.ts"
 
-const hasUnsaved = (w: Int32Array): boolean =>
-  isDirty(w) || Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
+/**
+ * Why the disk did not take the last changes, or 0. `SYNC_ERRNO` says it only if a sync waited for that save. `FULL` always does,
+ * but it is also there when a full disk has taken everything.
+ */
+function refusalOf(w: Int32Array): number {
+  const errno = Atomics.load(w, Head.SYNC_ERRNO)
+  if (errno !== NO_ERROR || Atomics.load(w, Head.COMMITTING) === Flag.DOWN) return errno
+  return Atomics.load(w, Head.FULL)
+}
 /** The store has failed. What is in memory can still be read, but nothing will be saved any more. */
 export const isOver = (w: Int32Array): boolean => Atomics.load(w, Head.FAILED) !== Flag.DOWN
 
@@ -11,12 +19,12 @@ export const isOver = (w: Int32Array): boolean => Atomics.load(w, Head.FAILED) !
  * To be put behind the reason why a system ends. `refusal` is what the disk Worker said last: the error of a disk that did not
  * take the changes, or 0. The store cannot be asked for it later, because a mount that is over puts an error of its own there.
  */
-function lossOf(w: Int32Array, refusal: number): string {
+function lossOf(store: StoreWords, refusal: number): string {
   if (refusal === StoreErrno.NOSPC)
     return ". The last changes in this tab were not saved, because the disk was full"
   if (refusal !== NO_ERROR)
     return ". The last changes in this tab were not saved, because the disk did not take them"
-  return hasUnsaved(w) ? ". What this tab had not saved yet is lost" : ""
+  return hasUnsaved(store) ? ". What this tab had not saved yet is lost" : ""
 }
 
 /** Where notes are kept: `sessionStorage`, which belongs to one tab and outlives its pages. */
@@ -31,7 +39,7 @@ export class Losses {
   /** What this tab has put there last, or has found there. */
   private noted = ""
   /** The store of the system that runs. */
-  private w: Int32Array | undefined
+  private words: StoreWords | undefined
   /** What stands in the way of saving the last changes: the error of the disk, or 0 when the file was given up before them. */
   private refusal: number | undefined
   /** What went while nobody was looking. */
@@ -39,7 +47,7 @@ export class Losses {
   /** Something of that was this page's own, and not what the page before has left. */
   private hasLost = false
   /** The store of a system that was told to end, when nothing was unsaved in it. */
-  private ending: Int32Array | undefined
+  private ending: StoreWords | undefined
   private isCleared = false
 
   constructor(
@@ -49,7 +57,8 @@ export class Losses {
     this.note = `unsaved in ${volume}`
   }
   private keepNote(): void {
-    const loss = this.unseen + (this.w && this.refusal !== undefined ? this.now(this.w) : "")
+    const loss =
+      this.unseen + (this.words && this.refusal !== undefined ? this.now(this.words) : "")
     try {
       if (loss !== "") this.store.setItem(this.note, loss)
       // Any other is of the next tab in this page, which may begin before this one has ended.
@@ -60,8 +69,8 @@ export class Losses {
       console.error(error)
     }
   }
-  private now(w: Int32Array): string {
-    return lossOf(w, this.refusal ?? 0)
+  private now(words: StoreWords): string {
+    return lossOf(words, this.refusal ?? NO_ERROR)
   }
   /** What the last page in this tab has left. It stays there until somebody looks. */
   take(): string {
@@ -73,8 +82,8 @@ export class Losses {
   mounted(): void {
     this.refusal = undefined
   }
-  begin(w: Int32Array): void {
-    this.w = w
+  begin(words: StoreWords): void {
+    this.words = words
     this.keepNote()
   }
   hear(refusal: number | undefined): void {
@@ -86,17 +95,17 @@ export class Losses {
    * ended since somebody looked last.
    */
   left(): boolean {
-    const { w } = this
-    if (!w) return !this.hasLost
-    if (isSaved(w)) {
+    const { words } = this
+    if (!words) return !this.hasLost
+    if (isAllKept(words)) {
       // The disk may have refused it before, and the note still says so.
       this.hear(undefined)
       return !this.hasLost
     }
     // A mount that is over has put an error of its own there.
-    const isMounted = Atomics.load(w, Head.DISK_GONE) === Flag.DOWN
-    this.hear(isMounted ? Atomics.load(w, Head.SYNC_ERRNO) : (this.refusal ?? NO_ERROR))
-    return !this.hasLost && this.now(w) === ""
+    const isMounted = Atomics.load(words.w, Head.DISK_GONE) === Flag.DOWN
+    this.hear(isMounted ? refusalOf(words.w) : (this.refusal ?? NO_ERROR))
+    return !this.hasLost && this.now(words) === ""
   }
   /** The tab is closed, and its programs have ended. The same answer. From here on the note belongs to the next tab of this page. */
   close(): boolean {
@@ -107,8 +116,8 @@ export class Losses {
   }
   /** The system is told to end. Answers what goes with it. Until it has ended, `late` can find more. */
   end(isSeen: boolean): string {
-    const loss = this.w ? this.now(this.w) : ""
-    this.ending = loss === "" ? this.w : undefined
+    const loss = this.words ? this.now(this.words) : ""
+    this.ending = loss === "" ? this.words : undefined
     this.lose(loss, isSeen)
     this.forget()
     return loss
@@ -144,7 +153,7 @@ export class Losses {
     return isRefused ? loss : ""
   }
   private forget(): void {
-    this.w = undefined
+    this.words = undefined
     this.refusal = undefined
     this.keepNote()
   }

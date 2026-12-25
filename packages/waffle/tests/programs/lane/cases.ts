@@ -12,6 +12,11 @@ export const OPENED = lines(
 )
 /** What it prints about a name that the page has to be asked for. */
 export const INTERRUPTED = lines("without SA_RESTART: EINTR", "with SA_RESTART: ENOENT")
+/** What `rings.c` prints when an alarm has ended its command. */
+export const RANG = {
+  waits: lines("the other half: signal 14"),
+  reads: lines("its pipe has ended", "the other half: signal 14"),
+}
 /** Something comes only after the program has begun to wait for it. */
 const LATER = "(sleep 0.4; echo x) |"
 const UNTAKEN_MS = 20_000
@@ -29,15 +34,48 @@ const cases: readonly Case[] = [
     limitMs: UNTAKEN_MS,
   },
   {
+    name: "calls with a mask end in time beside a signal that a program leaves for later",
+    script: "leaves-limited",
+    out: lines(
+      "ppoll with 0 ms: 0, not early",
+      "epoll_pwait with 0 ms: 0, not early",
+      "ppoll with 200 ms: 0, not early",
+      "epoll_pwait with 200 ms: 0, not early",
+      "something to read: 1 1",
+    ),
+    limitMs: UNTAKEN_MS,
+  },
+  {
     name: "a FIFO that is opened for the first time",
     script: "mkdir deep; first make deep/fifo; first read deep/fifo; rm -r deep",
     out: OPENED,
+  },
+  {
+    // One call for one piece, one for two empty pieces, and one for none.
+    name: "only one empty piece is refused for a folder",
+    script: "empty",
+    out: lines("a folder: EISDIR 0 0", "closed: EBADF EBADF EBADF"),
   },
   {
     name: "an alarm while the program computes",
     script: "alarm-computes",
     out: lines("with a handler: rang 1", "in the next program: rang 1"),
     status: 142,
+  },
+  {
+    name: "a program whose Worker has waited for it",
+    script: "sleep 1.2; begins",
+    out: lines("it has just begun"),
+  },
+  {
+    name: "a program that starts another one",
+    script: "starts echo hello",
+    out: lines("hello", "exit 0"),
+  },
+  {
+    name: "an alarm that ends a child",
+    script: "rings wait sh -c 'while :; do :; done'; rings read sleep 100",
+    out: RANG.waits + RANG.reads,
   },
 ]
 export default cases

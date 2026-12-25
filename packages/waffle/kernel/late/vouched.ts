@@ -8,6 +8,9 @@
 import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../core.ts"
 import { isSameSource, sourceOf } from "./source.ts"
 
+/** Stands for every program that has no number of its own, where the tables want one: any Worker can start a thread of such a program. */
+export const FOREIGN = MAX_PROGRAMS - 1
+
 const COUNT = 0
 const ROWS = 1
 /** What a row has: the size of the program, and what stands for its bytes. */
@@ -16,7 +19,7 @@ const SOURCE = 1
 const ROW_WORDS = SOURCE + SOURCE_WORDS
 
 export const makeVouched = (): SharedArrayBuffer =>
-  new SharedArrayBuffer((ROWS + MAX_PROGRAMS * ROW_WORDS) * Int32Array.BYTES_PER_ELEMENT)
+  new SharedArrayBuffer((ROWS + FOREIGN * ROW_WORDS) * Int32Array.BYTES_PER_ELEMENT)
 
 /** Each program has a number, as those of the system image do, and keeps it. Workers tell each other of compiled programs by it. */
 export class Vouched {
@@ -28,17 +31,18 @@ export class Vouched {
   ) {
     this.words = new Int32Array(buffer)
   }
-  /** Only the page does this, and before it puts the bytes into a file. False when no number is left. */
-  add(source: Int32Array, size: number): boolean {
+  /** Only the page does this, and before it puts the bytes into a file. Answers the program's number, or `NONE` when none is left. */
+  add(source: Int32Array, size: number): number {
     const { words, count } = this
-    if (this.find(source, size) !== NONE) return true
-    if (this.first + count === MAX_PROGRAMS) return false
+    const known = this.find(source, size)
+    if (known !== NONE) return known
+    if (this.first + count === FOREIGN) return NONE
     const at = rowAt(count)
     words[at + SIZE] = size
     words.set(source, at + SOURCE)
     // Whoever sees the new count sees the row.
     Atomics.store(words, COUNT, count + 1)
-    return true
+    return this.first + count
   }
   /** How many there are. It only grows, so a Worker need not look for a stranger again before it has. */
   get count(): number {

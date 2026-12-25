@@ -163,6 +163,16 @@ impl Marked<'_> {
     }
 }
 
+/// What a word said before the change that this Worker makes. That looks through all that is written down, so it is for what happens
+/// seldom.
+#[inline(never)]
+pub(crate) fn before(word: &Word<i32>) -> i32 {
+    let place = word.place() / WORD;
+    let first = (0..head().undo().get() as u32)
+        .map(entry)
+        .find(|entry| entry.place.is(place));
+    first.map_or_else(|| word.get(), |entry| entry.before.get())
+}
 /// Puts back what this Worker's own change has marked, the newest first. No reader waits for any of it.
 #[inline(never)]
 pub(crate) fn undo() {
@@ -181,8 +191,8 @@ pub(crate) fn undo_with_readers() {
 }
 
 /// Whoever had the lock stopped in the middle: takes its change back, or finishes it when it was done but for its readers. The
-/// lock is the caller's, see `lock::take_over`. Answers how many words were put back, or minus the number of a finished change.
-/// Twice does no harm.
+/// lock is the caller's, see `lock::take_over` and `lock::abandon`. Answers how many words were put back, or minus the number of a
+/// finished change. Twice does no harm.
 #[inline(never)]
 pub(crate) fn settle() -> i32 {
     let count = head().undo().load();

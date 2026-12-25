@@ -23,6 +23,7 @@ import {
   TermiosWord,
   THREAD_OVER,
 } from "../core.ts"
+import { PTY_MAJOR } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { terminalsOf } from "../core/with-terminals.ts"
 import { GONE } from "../world.ts"
 import { as, type Cases, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
@@ -31,6 +32,7 @@ import type { Answer, At, Given, Program } from "./program.ts"
 const [MASTER, SLAVE] = [0, 1] as const
 /** The number of the first terminal that somebody makes. */
 const FIRST = 0
+const NAME = "/open/terminal"
 const LF = 0x0a
 const CR = 0x0d
 const STATUS = 5 << 8
@@ -57,6 +59,13 @@ function terminal(p: Program, flags = 0): void {
 }
 /** The same, but the terminal belongs to no session. */
 const strange = (p: Program): void => terminal(p, PtyFlag.NOCTTY)
+/** The same, and it has a name. */
+function named(p: Program): void {
+  strange(p)
+  p.world.files.device(NAME, PTY_MAJOR + FIRST)
+}
+const openNamed = (p: Program): Answer => open(p, NAME)
+const lock = (p: Program): Answer => ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(1))
 const type = (p: Program, keys: string): Answer => p.writeText(MASTER, keys)
 const print = (p: Program, what: string): Answer => p.writeText(SLAVE, what)
 interface Changes {
@@ -1284,6 +1293,37 @@ const SETTING: Cases = {
       print(p, "one\n")
     },
     call: (p) => ioctl(p, MASTER, Ioctl.FIONREAD),
+  },
+  "open a terminal by its name": { prepare: named, call: openNamed },
+  "open a terminal by its name while it is locked": {
+    prepare(p) {
+      named(p)
+      lock(p)
+    },
+    call: openNamed,
+  },
+  "open a terminal by its name whose master has gone": {
+    prepare(p) {
+      named(p)
+      close(p, MASTER)
+    },
+    call: openNamed,
+  },
+  "open a terminal by its name that was locked when its master went": {
+    prepare(p) {
+      named(p)
+      lock(p)
+      close(p, MASTER)
+    },
+    call: openNamed,
+  },
+  "open a terminal by its name that nobody has": {
+    prepare(p) {
+      named(p)
+      close(p, MASTER)
+      close(p, SLAVE)
+    },
+    call: openNamed,
   },
   "ask for the number of a terminal": {
     prepare: terminal,

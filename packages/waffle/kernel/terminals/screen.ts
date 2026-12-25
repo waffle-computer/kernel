@@ -33,6 +33,8 @@ export class Screen {
   /** Of the one who waits for output. */
   private goOn: (() => void) | undefined
   private closed = false
+  /** What is there is all that is still wanted. */
+  isLast = false
 
   constructor(
     private readonly screens: Screens,
@@ -44,14 +46,15 @@ export class Screen {
   get isClosed(): boolean {
     return this.closed
   }
-  /** The next output, or nothing when there won't be any. Only one may wait at a time. */
+  /** The next output, all that is there. Nothing when there won't be any, or when there is none at `last`. Only one may wait at a time. */
   async read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
     if (this.left <= 0) await this.nextShare()
     while (!this.isClosed) {
       // Whoever prints or leaves after this sets it again. So it comes before both questions, or the last one leaves unseen.
       this.screens.forget(this.terminal)
       // The last program may print before it leaves, so this question comes first.
-      const isLast = this.endsWhenLeft && this.screens.terminals.isLeft(this.terminal)
+      const isLast =
+        this.isLast || (this.endsWhenLeft && this.screens.terminals.isLeft(this.terminal))
       const bytes = this.screens.take(this.terminal)
       if (bytes) {
         this.left -= Math.max(bytes.length, LEAST_BYTES)
@@ -65,6 +68,11 @@ export class Screen {
   private async nextShare(): Promise<void> {
     await nextTurn()
     this.left = TURN_BYTES
+  }
+  /** From now on `read` waits for nothing more, though some program may still print. */
+  last(): void {
+    this.isLast = true
+    this.wake()
   }
   /** There is more input. Its echo is usually there at once. */
   typed(): void {

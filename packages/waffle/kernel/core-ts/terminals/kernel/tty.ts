@@ -222,7 +222,9 @@ export class Terminals implements FileType {
   /** Gives `slot` a descriptor for it. */
   open(slot: number, terminal: number, flags: number, fdFlags: number, takes: boolean): number {
     const { kernel } = this
-    if (!this.isOpen(terminal) || this.get(terminal, Y.Master) === Master.NOBODY || this.get(terminal, Y.Locked)) return -Errno.IO
+    // Its name goes with the master, also when somebody still has this end open.
+    if (!this.isOpen(terminal) || this.get(terminal, Y.Master) === Master.NOBODY) return -Errno.NOENT
+    if (this.get(terminal, Y.Locked)) return -Errno.IO
     const file = kernel.newFile(Kind.TERMINAL as number, terminal, flags, slot)
     const fd = file === NONE ? -Errno.MFILE : kernel.bind(slot, 0, file, fdFlags)
     if (fd < 0) {

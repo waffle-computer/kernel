@@ -7,7 +7,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { MaskChange, WaitFor } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import {
   defaultTermios,
   Ioctl,
@@ -15,7 +15,6 @@ import {
   PtyFlag,
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { PTY_MAJOR } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { Disposition, Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
 import { stopClock, USERS, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -42,12 +41,17 @@ import "./with-terminals.ts"
 import { chooseCore } from "./version.ts"
 
 const FIRST_THREAD = 1
-/** Which of the first processes belong to somebody else than root. */
-const [OWNER, STRANGER] = [1, 3]
+/** Which of the first processes belong to somebody else than root, and the one that is number 1 where there is one. */
+const [FIRST, OWNER, STRANGER] = [0, 1, 3]
+const EVERYBODY = -1
 /** Where `waitid` writes the time of the child, in nanoseconds. */
 const TIME_IN_INFO = 24
+const NS_PER_UNIT = 10_000n
+/** An hour in the units of 0.01 ms in which the kernel counts. A word of 32 bits has room for 12 of them. */
+const HOUR = 360_000_000
+const ENDED = WaitOption.EXITED | WaitOption.WUSAGE
 /** Signals that the list for programs doesn't have. */
-const Rare = { HUP: 1, TSTP: 20, TTIN: 21, XCPU: 24, SYS: 31 } as const
+const Rare = { TSTP: 20, TTIN: 21, XCPU: 24, SYS: 31 } as const
 /** Limits that are only remembered: how large a core dump may be, and all memory of a program. */
 const [CORE, MEMORY] = [4, 9]
 /** Signals in a mask of the tables. */
@@ -262,6 +266,31 @@ const cases: Cases = {
     f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
     f.isWhole(h)
   },
+  "a program that has computed for days leaves all of its time to its parent"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    const child = childOf(h, h.task)
+    const below = childOf(h, child)
+    kernel.setTime(below.slot, 50 * HOUR + 1)
+    kernel.end(below.slot, 0)
+    f.equal("its own child", kernel.wait(child.slot, WaitFor.Any, 0, false, new Int32Array(2)), 0)
+    f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
+    const second = thread(h, child, true)
+    kernel.setTime(child.slot, 20 * HOUR + 2)
+    kernel.setTime(second, 30 * HOUR + 3)
+    kernel.replace(second, START, NEXT)
+    for (const slot of [child.slot, second]) kernel.end(slot, kernel.exitOf(slot))
+    f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
+    f.equal("the process", kernel.timeOf(child.slot, true), 50 * HOUR + 5)
+    kill(h, child.pid, Signal.KILL)
+    kernel.end(child.slot, kernel.exitOf(child.slot))
+    f.equal("the wait", program.waitid(WaitId.PID, child.pid, ENDED), 0)
+    const nanoseconds = program.view.getBigUint64(OUT + TIME_IN_INFO, true)
+    f.equal("what it tells", Number(nanoseconds / NS_PER_UNIT), 100 * HOUR + 6)
+    f.equal("what the parent has", kernel.childrenTime(h.task.slot), 100 * HOUR + 6)
+    f.isWhole(h)
+  },
   "a wait takes a thread's own signal before one of the process, and tells who sent it"(f) {
     const h = new Hand(false)
     const { task, world } = h
@@ -394,6 +423,9 @@ const cases: Cases = {
     f.equal("of nobody", limitsOf(h, CORE, nobody), -Errno.SRCH)
     f.equal("of a negative number", limitsOf(h, CORE, -1), -Errno.SRCH)
     f.equal("of nobody, and of nothing", limitsOf(h, 16, nobody), -Errno.SRCH)
+    // To a program it seems to be there, and to be root's.
+    f.isTrue("nobody has number 1", h.world.kernel.find(1) < 0)
+    f.equal("of number 1", limitsOf(h, CORE, 1), -Errno.PERM)
     f.equal("of nothing", limitsOf(h, 16), -Errno.INVAL)
     h.as(STRANGER)
     f.equal("of another user", limitsOf(h, CORE, owner.pid), -Errno.PERM)
@@ -447,30 +479,21 @@ const cases: Cases = {
     f.equal("the terminal of root's session", terminal(), 1)
     f.isWhole(h)
   },
-  "the name of a terminal leads nowhere without its master, and to an error while that is locked"(
-    f,
-  ) {
-    for (const isLocked of [false, true]) {
-      const h = new Hand(false)
-      const program = new Program(h)
-      const name = "/open/terminal"
-      const opens = (when: string, want: number): void =>
-        f.equal(`${when}, locked in the end: ${isLocked}`, h.open(name), want)
-      // It leads a session, so it gets the terminal, and hears of the end of that.
-      h.world.kernel.dispose(h.task.slot, Rare.HUP, Disposition.Ignore, false)
-      f.equal(`make ${name}`, h.world.files.device(name, PTY_MAJOR), 0)
-      opens("before there is one", -Errno.NOENT)
-      const [master, slave] = program.terminal(PtyFlag.NOCTTY)
-      opens("with its master", slave + 1)
-      const lock = (byte: number): number | undefined =>
-        program.ioctl(master, Ioctl.TIOCSPTLCK, new Uint8Array([byte, 0, 0, 0]))
-      f.equal("lock it", lock(1), 0)
-      opens("while it is locked", -Errno.IO)
-      if (!isLocked) f.equal("unlock it", lock(0), 0)
-      f.equal("close the master", program.close(master), 0)
-      opens("without its master, with the other side open", -Errno.NOENT)
-      f.isWhole(h)
+  "a signal to everybody is no error, unless there is nobody else"(f) {
+    const h = new Hand(false).as(OWNER)
+    const { kernel, tasks } = h.world
+    const sent = (): number => kill(h, EVERYBODY, Signal.TERM)
+    const others = tasks.filter((_, at) => at !== FIRST && at !== OWNER)
+    kernel.beFirst(tasks[FIRST]!.slot)
+    f.equal("to others, none of which it may signal", sent(), 0)
+    for (const { slot } of others) {
+      f.equal(`a signal of ${slot}`, kernel.proc(slot, P.Kill), 0)
+      kernel.end(slot, 0)
     }
+    f.equal("to nobody", sent(), -Errno.SRCH)
+    kernel.end(childOf(h, h.task).slot, 0)
+    f.equal("to a child that has ended", sent(), 0)
+    f.isWhole(h)
   },
   "a flag or a mode without a meaning is refused, and nothing changes"(f) {
     const h = new Hand(false)

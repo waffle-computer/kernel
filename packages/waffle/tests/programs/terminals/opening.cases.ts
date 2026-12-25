@@ -71,6 +71,14 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    name: "a terminal can't be opened by its name when its master has gone",
+    script: "opening gone; echo status $?",
+    out: lines(
+      "locked again: open EIO, without its master ENOENT, with nobody at all ENOENT",
+      "status 0",
+    ),
+  },
+  {
     name: "a terminal is listed while its master is open",
     script: "opening listed; echo status $?",
     out: lines(
@@ -90,7 +98,6 @@ const cases: readonly Case[] = [
       "then it is free: 1",
       "status 0",
     ),
-    fails: { typescript: NAMES },
   },
   {
     name: "many terminals at once",

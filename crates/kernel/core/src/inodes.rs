@@ -1,10 +1,14 @@
 //! What every change of a file does to its inode: its times, and that the disk Worker has to save it.
+use crate::create::runs_as_group;
+use crate::needs::Need;
+use crate::path::Who;
 use abi::Refusal;
-use abi::layout::{Errno, mode_flag, store};
+use abi::layout::{Durable, Errno, mode_bit, mode_flag, store};
 use ground::edit::Edit;
 use ground::ids::InodeId;
 use ground::lock::Quiet;
-use ground::tables::store::{Inode, head};
+use ground::tables::processes::{Process, Uid};
+use ground::tables::store::{Inode, Mode, head};
 use ground::word::{Named, Word};
 
 /// The time that programs are told, and the one that no other change has. The same, unless the clock was put back.
@@ -32,24 +36,34 @@ impl Times {
     }
 }
 
-/// Whether the disk has the files of this volume.
+/// Whether a disk Worker takes changes out of the shared memory, onto a disk or into its own. Without one nothing ever leaves it.
+#[inline(always)]
+pub fn has_disk_worker() -> bool {
+    !head().durable().is(Durable::No)
+}
+/// Whether the disk Worker has the files of this volume.
 #[inline(always)]
 pub fn is_kept(volume: i32) -> bool {
-    volume == store::FIRST_VOLUME && head().is_durable().get()
+    volume == store::FIRST_VOLUME && has_disk_worker()
 }
 /// The disk has no room for more than what is unsaved now, and that is where files of this volume are.
 #[inline(always)]
 pub fn lacks_room(volume: i32) -> bool {
-    head().is_full().load() && volume == store::FIRST_VOLUME
+    head().full().load() != 0 && volume == store::FIRST_VOLUME
 }
-/// What a call says that finds no free page or row. The disk Worker may make room, and TypeScript asks it for that.
+/// What a call says that finds no free row for something in this volume, or not the `pages` that it needs. The disk Worker may make
+/// room.
 #[inline(always)]
-pub fn no_room() -> Refusal {
-    if head().is_durable().get() {
-        Refusal::NotHere
-    } else {
-        Errno::ENOSPC.into()
+pub fn no_room(edit: Edit, volume: i32, pages: u32) -> Refusal {
+    if !has_disk_worker() {
+        return Errno::ENOSPC.into();
     }
+    let need = if lacks_room(volume) {
+        Need::Save
+    } else {
+        Need::Room(pages)
+    };
+    need.note(edit.worker().area())
 }
 /// Tells the disk Worker to save a row, whose list `list` is. Only what is in its volume.
 #[inline(always)]
@@ -82,9 +96,12 @@ pub fn touch_directory(edit: Edit, inode: InodeId, times: Times) {
     marked.put(changed, times.latest);
     dirty_inode(edit, inode);
 }
-/// The bytes of a file changed, and with them its size. Its readers wait already.
+/// The bytes of a file changed, and with them its size. Its readers wait already. `by` is the program that has done it, and nobody
+/// when the file is gone.
 #[inline(always)]
-pub fn touch_file(edit: Edit, inode: InodeId, size: f64, times: Times) {
+pub fn touch_file(edit: Edit, inode: InodeId, size: f64, times: Times, by: Option<&Process>) {
+    // Hardly any file has one of these, so one look is enough for all.
+    const MARKS: i32 = mode_flag::OF_IMAGE | (mode_bit::SET_USER | mode_bit::SET_GROUP) as i32;
     let row: &Inode = inode.row();
     let mut notes = edit.notes();
     let old_size = notes.note(row.size());
@@ -97,8 +114,22 @@ pub fn touch_file(edit: Edit, inode: InodeId, size: f64, times: Times) {
     marked.put(changed, times.latest);
     marked.put(contents, times.latest);
     let mode = row.mode().get();
-    if mode.has(mode_flag::OF_IMAGE) {
-        edit.set(row.mode(), mode.without(mode_flag::OF_IMAGE));
+    if mode.has(MARKS) {
+        let mode = mode.without(mode_flag::OF_IMAGE);
+        let left = by.map_or(mode, |by| mode_after(Who::of(by), row, mode));
+        edit.set(row.mode(), left);
     }
     dirty_inode(edit, inode);
+}
+/// What is left of a file's mode when `who` changes its bytes. Only root can put other bytes into a program that runs as somebody
+/// else and leave it one, as on Linux.
+#[inline(always)]
+fn mode_after(who: Who, row: &Inode, mode: Mode) -> Mode {
+    if who.uid == Uid::ROOT {
+        return mode;
+    }
+    let bits = mode.bits() & !mode_bit::SET_USER;
+    let keeps_group = row.gid().is(who.gid) && !runs_as_group(bits);
+    let gone = if keeps_group { 0 } else { mode_bit::SET_GROUP };
+    mode.permitting(bits & !gone)
 }

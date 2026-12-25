@@ -11,7 +11,7 @@
  * 5. the path, name by name: not a directory, no permission to search it, a name above 255 bytes, no such name;
  * 6. `open`: a link, not a directory, a directory opened for writing, no permission.
  */
-import { GONE } from "../../abi/calls.ts"
+import { AT_CWD, GONE } from "../../abi/calls.ts"
 import { resultOf } from "../../abi/imports.ts"
 import type { Seat } from "../../abi/placement.ts"
 import type { Guest } from "../../abi/wire.ts"
@@ -60,7 +60,11 @@ export enum StatHas {
 export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest): FiveCalls {
   const { fast } = calls
   /** Another thread may close the directory where a path starts, so the call holds it, see `Fast.base`. */
-  const held = (dirfd: number): number => (dirfd < 0 || !seat.proc.threaded ? 0 : calls.fileOf(seat.proc, dirfd) + 1)
+  const held = (dirfd: number): number => {
+    if (!seat.proc.threaded) return 0
+    if (dirfd === AT_CWD) return calls.keptCwd(seat.proc)
+    return dirfd < 0 ? 0 : calls.fileOf(seat.proc, dirfd) + 1
+  }
   const over = (length: number, errno: number): number => {
     calls.followed(length)
     return errno
@@ -70,8 +74,11 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
     return over(length >>> 0, fast.open(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
   }
   // Apart from the quick ones, so that only a call that is made in the general way makes a function or a string.
-  const openWaiting: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
-    resultOf(calls.openWaiting(seat.proc, () => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)))
+  const openWaiting: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) => {
+    // The quick one has changed nothing, so the lookup may as well begin here, and only one that waits pays for this.
+    if (dirfd === AT_CWD) calls.keepCwd(seat.proc)
+    return resultOf(calls.openWaiting(seat.proc, () => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)))
+  }
   // The quick one has looked whether the path is inside the memory, and a memory never becomes smaller.
   const statWaiting = (dirfd: number, flags: number, path: number, length: number, out: number): number =>
     resultOf(calls.statTo(seat.proc, dirfd, guest.path(path, length)!, (flags & FOLLOW) !== 0, guest.view, out))

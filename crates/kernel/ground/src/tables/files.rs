@@ -7,6 +7,7 @@ use crate::ids::{
     TimerId, WatchId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
+use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrMinusOne, OrZero, Word};
 use core::num::NonZeroU32;
 
@@ -35,6 +36,9 @@ row! {
         name: Word<OrZero<HandleId>> = AUX;
         /// How often the other end of a FIFO had been opened when this one was. Whoever finds another number there has met somebody.
         others: Word<u32> = OWN;
+        /// Who made it. Only a pipe and a socket have this, in the place of `aux` and `others`.
+        uid: Word<Uid> = UID;
+        gid: Word<Gid> = GID;
         /// How many want to hear of it as long as it is open.
         watches: Word<u32> = WATCHES;
         mark: Word<i32> = MARK;
@@ -60,9 +64,11 @@ crate::abi::stored_as! { FileFlags: i32, |bits: i32| FileFlags(bits as u32), |fl
 impl FileFlags {
     /// It is only a name. Nothing can be read or written.
     pub const PATH_ONLY: FileFlags = FileFlags(kernel::FILE_PATH_ONLY as u32);
+    /// It is a program that starts. Whoever may execute it needs no right to read it.
+    pub const TO_RUN: FileFlags = FileFlags(0);
     /// `access` is of the numbers in `layout::access`.
     #[inline(always)]
-    pub fn new(flags: i32, access: i32, is_path_only: bool) -> FileFlags {
+    pub const fn new(flags: i32, access: i32, is_path_only: bool) -> FileFlags {
         let path_only = if is_path_only {
             kernel::FILE_PATH_ONLY
         } else {
@@ -138,6 +144,11 @@ impl Descriptor {
     #[inline(always)]
     pub fn closes_with_exec(self) -> bool {
         self.0.get() & kernel::FD_CLOEXEC as u32 != 0
+    }
+    /// The same descriptor, but the host has opened it, see `is_of_host`.
+    #[inline(always)]
+    pub fn of_host(self) -> Descriptor {
+        Descriptor(self.0 | kernel::FD_PREOPEN as u32)
     }
     /// The host has opened it, for paths that start at the root. It stays open with `exec`, whatever the program says.
     #[inline(always)]

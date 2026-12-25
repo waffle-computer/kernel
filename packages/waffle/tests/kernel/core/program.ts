@@ -1,7 +1,7 @@
 /** A program without code: a test makes its calls and looks into its memory. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
-import { Jspi, jspiPlacement, parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, Jspi, jspiPlacement, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
@@ -16,7 +16,7 @@ const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 const FS = "runtime_fs"
 const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
-/** Without `fd_pread`, which `makePlace` has to give to a program that reads. */
+/** Without `fd_pread` and `fd_pwrite`, which `makePlace` has to give to a program that reads and writes. */
 const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
@@ -88,8 +88,20 @@ export const threadsMemory = (pages = 1): WebAssembly.Memory =>
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 
-/** What a test throws where a program would sleep. Nothing else may come out of a call. */
+/** What a test throws where a program would sleep. */
 export class Asleep extends Error {}
+/** What `siglongjmp` throws. Of all that comes out of a call only this is the program's own, and it goes on after that. */
+export const JUMP = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
+/** Whether a handler jumped out of `call`. */
+export function isLeft(call: () => unknown): boolean {
+  try {
+    call()
+    return false
+  } catch (error) {
+    if (error !== JUMP) throw error
+    return true
+  }
+}
 
 export class Program {
   readonly place: Place
@@ -155,17 +167,24 @@ export class Program {
   }
   /** A call of a program that gets its answers from promises. */
   promised(name: "fd_read" | "fd_write", fd: number): Promise<number> {
-    return Jspi.promising(wrapped("iiii", this.begin(WASI, name)))(fd, LIST, this.pieces, OUT)
+    return this.promising("iiii", this.begin(WASI, name))(fd, LIST, this.pieces, OUT)
   }
   promisedIoctl(fd: number, request: Ioctl): Promise<number> {
-    return Jspi.promising(wrapped("iii", this.begin(PROC, "tty_ioctl")))(fd, request, OUT)
+    return this.promising("iii", this.begin(PROC, "tty_ioctl"))(fd, request, OUT)
+  }
+  private promising(
+    signature: string,
+    call: WebAssembly.ImportValue,
+  ): (...args: number[]) => Promise<number> {
+    return Jspi.promising(wrapped(signature, call, this.place.seat.broken))
   }
   /** `undefined` when the program would sleep. */
   private call(module: string, name: string, ...args: (number | bigint)[]): number | undefined {
     const call = this.begin(module, name) as unknown as (...args: (number | bigint)[]) => number
     try {
       return call(...args)
-    } catch (error) {
+    } catch (thrown) {
+      const error = causeOf(this.place.seat, thrown)
       if (error instanceof Asleep) return undefined
       throw error
     }
@@ -272,6 +291,9 @@ export class Program {
   write(fd: number): number | undefined {
     return this.call(WASI, "fd_write", fd, LIST, this.pieces, OUT)
   }
+  writeAt(fd: number, position: number): number | undefined {
+    return this.call(WASI, "fd_pwrite", fd, LIST, this.pieces, BigInt(position), OUT)
+  }
   sync(fd: number): number | undefined {
     return this.call(WASI, "fd_sync", fd)
   }
@@ -350,14 +372,14 @@ export class Program {
   /** Until a time of the clock, or with `isLong` for so many milliseconds. */
   sleep(clock: Clock, milliseconds: number, isLong: boolean): number | undefined {
     const seconds = Math.floor(milliseconds / MS_PER_SECOND)
-    return this.sleepFor(clock, seconds, (milliseconds % MS_PER_SECOND) * NS_PER_MS, isLong)
+    const rest = (milliseconds % MS_PER_SECOND) * NS_PER_MS
+    return this.sleepFor(clock, seconds, rest, isLong ? 0 : TIMER_ABSTIME)
   }
-  /** The same with seconds and nanoseconds, as a program says it. */
-  sleepFor(clock: Clock, seconds: number, rest: number, isLong: boolean): number | undefined {
+  /** The same with seconds, nanoseconds and flags, as a program says it. */
+  sleepFor(clock: Clock, seconds: number, rest: number, flags: number): number | undefined {
     this.view.setBigInt64(TIME, BigInt(seconds), true)
     this.view.setInt32(TIME + 8, rest, true)
     this.view.setBigInt64(TIME_LEFT, -1n, true)
-    const flags = isLong ? 0 : TIMER_ABSTIME
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
   }
   startThread(argument: number): number | undefined {

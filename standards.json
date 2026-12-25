@@ -278,7 +278,8 @@
       // The kernel's test runner finds the cases of each folder and imports them by path.
       "packages/waffle/tests/programs/*/{,*.}cases.ts": ["exports"],
       // The simulator builds these programs by path, and calls what they export.
-      "packages/waffle/tests/sim/disk/**/*-program.ts": ["exports"]
+      "packages/waffle/tests/sim/**/*-program.ts": ["exports"],
+      "tools/waffle-sim/tests/programs/{gate,scenes}.ts": ["exports"]
     },
     "tags": ["-@browserEntry", "-@compileFixture", "-@public"],
     // `standards` comes from @shaulavo/standards in the monorepo root package.json; the host
@@ -299,13 +300,17 @@
           "**/*.test.ts",
           // The simulator's suites, and the programs they build by path.
           "tests/sim/{main,long}.ts",
-          "tests/sim/disk/**/*{.sim,-program}.ts",
+          "tests/sim/{disk,lock}/**/*{.sim,-program}.ts",
+          // Started by path, for all orders of the lock.
+          "tests/sim/lock/try-orders.ts",
           // For work on what the suites of the disk try.
           "tests/sim/disk/{case,rates,sweep,torn-pairs}.ts",
           // The kernel's Workers are started by path.
-          "kernel/worker/{worker,admission-worker}.ts",
+          "kernel/worker/{worker,admission/worker}.ts",
           "kernel/lane/{runner,worker}.ts",
           "kernel/page/disk-worker.ts",
+          // What a thread of Node or Bun loads first, and what `#host` names there and in a page.
+          "kernel/node/{entry,machine,none}.ts",
           // The program tools load it by path, as a part of the runtime.
           "kernel/worker/pack.ts",
           // A part of the kernel that nothing starts yet: several tabs on one workspace. It goes when its caller comes.
@@ -314,14 +319,15 @@
           "tests/*-browser{,-runner}.ts",
           // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
           "tests/kernel/run.ts",
-          "tests/kernel/runner/{part,fork-copies}.ts",
+          "tests/kernel/runner/{part,fork-copies,shell-package,check-names}.ts",
           // Started by hand, when a recipe needs a new list of functions.
           "tests/kernel/runner/fork-functions.ts",
           "tests/kernel/hosts/{adapter,core-page,new-page,system}.ts",
-          // The core's tests that CI starts by path, or somebody by hand: with other sizes than in the suites, in V8, and to time
-          // two builds.
-          "tests/kernel/core/{borders,borders-node,file-rules,hard-tests,listed,meeting,page,polls,readers,refused,repaired}.ts",
-          "tests/kernel/core/{second-module,terminal-waits,thrown,times,two-builds,waiting}.ts",
+          "tests/kernel/page/api/node/host.ts",
+          // The core's tests that a suite or CI starts by path, or somebody by hand: with other sizes than in the suites, in V8,
+          // and to time two builds.
+          "tests/kernel/core/{borders,borders-node,file-rules,hard-tests,listed,long-writes,meeting,mid-look,needs,page,page-contents,polls,readers,refused,repaired}.ts",
+          "tests/kernel/core/{rights,rooted,second-module,shares,terminal-waits,thrown,times,two-builds,waiting}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.

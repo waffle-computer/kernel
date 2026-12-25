@@ -1,15 +1,17 @@
 //! Changes of names: `mkdir`, `mkfifo`, `symlink`, `link`, `rename`, `unlink` and `rmdir`. Each is one change under the lock, so nobody sees a
 //! file with two names during a `rename`, or with none.
+use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, with_paths};
-use crate::create::{Maker, NewFile, put_link_text};
-use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
+use crate::create::{Maker, NewFile, put_link_text, runs_as_group};
+use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
 use crate::files::{find, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
-use crate::path::{Name, Who};
+use crate::path::{Name, Who, count_links_anew};
+use crate::shares::count_rows;
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
-use abi::layout::{Errno, FileType, area, may, store};
+use abi::layout::{Errno, FileType, may, mode_bit, store};
 use abi::{Answer, MAKE_FIFO, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
@@ -74,7 +76,7 @@ pub extern "C" fn rename(
     let given = named(from, from_bytes, Head64(a, b, c, d));
     let other = named(to, to_bytes, Head64(e, f, g, h));
     with_paths(caller, |outside, me| {
-        move_name(outside, me, given, other, Aside::put(me, other))
+        move_name(outside, me, given, Aside::put(me, other))
     })
 }
 /// Gives the file at the first path the second as another name. `follow` is for a link at the end of the first.
@@ -98,7 +100,7 @@ pub extern "C" fn link(
     let given = Given::new(from, follow != 0, from_bytes, Head64(a, b, c, d));
     let other = named(to, to_bytes, Head64(e, f, g, h));
     with_paths(caller, |outside, me| {
-        add_name(outside, me, given, other, Aside::put(me, other))
+        add_name(outside, me, given, Aside::put(me, other))
     })
 }
 /// Makes a link at the path that says `text`. No directory belongs to that.
@@ -146,20 +148,27 @@ fn named(directory: i32, bytes: u32, path: Head64) -> Given {
 struct Aside {
     area: &'static Area,
     bytes: u32,
+    given: Given,
 }
 impl Aside {
     /// Its first 64 bytes came in registers. A longer one is on the stage, behind the room for the first path.
     #[inline(always)]
     fn put(me: Caller, given: Given) -> Aside {
-        let (area, bytes) = (me.area(), given.bytes);
-        if bytes > abi::REGISTERS {
-            let bytes = bytes.min(area::LONGEST_PATH);
-            area.aside()
-                .take(area.stage().part(area::PATH_BYTES, bytes));
-        } else {
-            given.path.put(area.aside());
-        }
-        Aside { area, bytes }
+        let area = me.area();
+        let (bytes, given) = given.put_aside(area);
+        Aside { area, bytes, given }
+    }
+    /// What it asks as a path, see [`Given::by`].
+    #[inline(always)]
+    fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
+        self.given.by(quiet, me)
+    }
+    /// Puts it where a walk reads it. What the first path named must be found by then.
+    #[inline(always)]
+    fn lay_out(self, question: Question) {
+        let text = self.area.aside().part(0, question.bytes);
+        self.area.path(Side::First).take(text);
+        count_links_anew(self.area);
     }
     #[inline(always)]
     fn text(self) -> &'static Bytes {
@@ -171,15 +180,15 @@ impl Aside {
 /// directory may have a slash behind it.
 #[inline(always)]
 fn new_name(
-    quiet: Quiet,
+    edit: Edit,
     question: Question,
     of_directory: bool,
 ) -> Result<(InodeId, Name<'static>), Refusal> {
-    let leaf = Leaf::of(quiet, question)?;
+    let leaf = Leaf::of(edit.quiet(), question)?;
     let Last::Name(name) = leaf.last else {
         return Err(Errno::EEXIST.into());
     };
-    match entry_of(quiet, leaf.parent, name)? {
+    match entry_of(edit, leaf.parent, name)? {
         Some(_) => Err(Errno::EEXIST.into()),
         None if leaf.has_slash && !of_directory => Err(Errno::ENOENT.into()),
         None => Ok((leaf.parent, name)),
@@ -224,8 +233,8 @@ fn make_node(outside: &mut Outside, me: Caller, given: Given, mode: u32) -> Resu
         unwatched()?;
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit.quiet(), question, kind == FileType::Dir)?;
-        let new = NewFile::plan(edit.quiet(), question.who, parent, name, 0)?;
+        let (parent, name) = new_name(edit, question, kind == FileType::Dir)?;
+        let new = NewFile::plan(edit, question.who, parent, name, 0)?;
         new.make(
             edit,
             Maker {
@@ -249,8 +258,8 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
         unwatched()?;
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit.quiet(), question, false)?;
-        let new = NewFile::plan(edit.quiet(), question.who, parent, name, text.bytes)?;
+        let (parent, name) = new_name(edit, question, false)?;
+        let new = NewFile::plan(edit, question.who, parent, name, text.bytes)?;
         let maker = Maker {
             kind: FileType::Link,
             who: question.who,
@@ -263,13 +272,7 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
 }
 /// Another name for a file. A link gets one itself.
 #[inline(always)]
-fn add_name(
-    outside: &mut Outside,
-    me: Caller,
-    given: Given,
-    other: Given,
-    text: Aside,
-) -> Result<(), Refusal> {
+fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Result<(), Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         unwatched()?;
@@ -277,8 +280,8 @@ fn add_name(
         let inode = find(quiet, given.by(quiet, me)?)?;
         // What is wrong with the first path is told before anything about the second, as on Linux.
         let second = other.by(quiet, me)?;
-        text.lay_out();
-        let (parent, name) = new_name(quiet, second, false)?;
+        other.lay_out(second);
+        let (parent, name) = new_name(edit, second, false)?;
         if !is_same_volume(inode, parent) {
             return Err(Errno::EXDEV.into());
         }
@@ -289,10 +292,11 @@ fn add_name(
         if is_directory(inode) {
             return Err(Errno::EPERM.into());
         }
-        if lacks_room(parent.row().volume().get()) {
-            return Err(no_room());
+        let volume = parent.row().volume().get();
+        if lacks_room(volume) {
+            return Err(no_room(edit, volume, 0));
         }
-        let entry = NewEntry::plan(quiet, parent, name, 0)?;
+        let entry = NewEntry::plan(edit, parent, name, 0, 0)?;
         edit.open_names(Names::Come, inode, parent);
         entry.give(edit, inode);
         let times = Times::take(quiet, ms);
@@ -308,23 +312,13 @@ fn add_name(
 /// this as `protected_hardlinks`, and all large distributions turn it on.
 #[inline(always)]
 fn may_name_again(who: Who, inode: InodeId) -> bool {
-    const SET_USER: u32 = 0o4000;
-    const SET_GROUP_AND_RUN: u32 = 0o2010;
     let row = inode.row();
     let mode = row.mode().get();
     if who.uid == Uid::ROOT || row.uid().is(who.uid) {
         return true;
     }
-    let runs_as_owner =
-        mode.bits() & SET_USER != 0 || mode.bits() & SET_GROUP_AND_RUN == SET_GROUP_AND_RUN;
+    let runs_as_owner = mode.bits() & mode_bit::SET_USER != 0 || runs_as_group(mode.bits());
     mode.is(FileType::File) && !runs_as_owner && who.may(row, mode, may::READ | may::WRITE)
-}
-impl Aside {
-    /// Puts it where a walk reads it. What the first path named must be found by then.
-    #[inline(always)]
-    fn lay_out(self) {
-        self.area.path(Side::First).take(self.text());
-    }
 }
 
 // Moving
@@ -335,8 +329,7 @@ fn move_name(
     outside: &mut Outside,
     me: Caller,
     given: Given,
-    other: Given,
-    text: Aside,
+    other: Aside,
 ) -> Result<bool, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
@@ -346,12 +339,16 @@ fn move_name(
         first.lay_out();
         let source = Leaf::of(quiet, first)?;
         let entry = match source.last {
-            Last::Name(name) => entry_of(quiet, source.parent, name)?.ok_or(Errno::ENOENT),
+            Last::Name(name) => match entry_of(edit, source.parent, name) {
+                Ok(entry) => entry.ok_or(Errno::ENOENT),
+                Err(Refusal::Errno(errno)) => Err(errno),
+                Err(elsewhere) => return Err(elsewhere),
+            },
             Last::Nothing | Last::Here | Last::Above => Err(Errno::EBUSY),
         };
-        // As in `add_name`. Whether the first name is there comes after both directories.
+        // As in `add_name`. What is wrong with the first name comes after both directories.
         let second = other.by(quiet, me)?;
-        text.lay_out();
+        other.lay_out(second);
         let target = Leaf::of(quiet, second)?;
         let (from, to) = (source.parent, target.parent);
         if !is_same_volume(from, to) {
@@ -362,36 +359,47 @@ fn move_name(
         };
         let entry = entry?;
         let inode = child_of(entry)?;
-        if (source.has_slash || target.has_slash) && !is_directory(inode) {
-            return Err(Errno::ENOTDIR.into());
-        }
-        if !is_same_volume(from, inode) {
-            return Err(Errno::EBUSY.into());
-        }
         if to.row().links().is(0) {
             return Err(Errno::ENOENT.into());
         }
-        if is_directory(inode) && is_within(to, inode) {
-            return Err(Errno::EINVAL.into());
-        }
-        let over = match entry_of(quiet, to, name)? {
+        let over = match entry_of(edit, to, name)? {
             Some(there) => Some((there, child_of(there)?)),
             None => None,
         };
-        if let Some((_, old)) = over {
-            if old == inode {
-                return Ok(false);
-            }
-            may_replace(to, old, is_directory(inode))?;
+        // What Linux asks, in its order. First whether one of them is somewhere in the other.
+        if is_directory(inode) && is_within(to, inode) {
+            return Err(Errno::EINVAL.into());
         }
-        if !first
-            .who
-            .may(from.row(), from.row().mode().get(), MAY_CHANGE)
-        {
+        if over.is_some_and(|(_, old)| is_directory(old) && is_within(from, old)) {
+            return Err(Errno::ENOTEMPTY.into());
+        }
+        if (source.has_slash || target.has_slash) && !is_directory(inode) {
+            return Err(Errno::ENOTDIR.into());
+        }
+        if over.is_some_and(|(_, old)| old == inode) {
+            return Ok(false);
+        }
+        let who = first.who;
+        may_take(who, from, inode)?;
+        match over {
+            Some((_, old)) => {
+                may_take(who, to, old)?;
+                has_type(old, is_directory(inode))?;
+            }
+            None => may_add(who, to, name)?,
+        }
+        // A directory changes itself when it gets another one above it.
+        let gets_parent = is_directory(inode) && from != to;
+        if gets_parent && !who.may(inode.row(), inode.row().mode().get(), may::WRITE) {
             return Err(Errno::EACCES.into());
         }
-        may_add(first.who, to, name)?;
-        let new = NewEntry::plan(quiet, to, name, 0)?;
+        has_no_volume(from, inode)?;
+        if let Some((_, old)) = over {
+            has_no_volume(to, old)?;
+            is_empty(old)?;
+        }
+        let leaving = rows_of(entry) + over.map_or(0, |(there, _)| rows_of(there));
+        let new = NewEntry::plan(edit, to, name, 0, leaving)?;
 
         edit.open_names(Names::Move, from, to);
         edit.open(inode);
@@ -404,7 +412,7 @@ fn move_name(
         let times = Times::take(quiet, ms);
         edit.set(inode.row().changed(), times.latest);
         dirty_inode(edit, inode);
-        if is_directory(inode) && from != to {
+        if gets_parent {
             edit.set(inode.row().parent(), Some(to));
             edit.add(from.row().links(), -1);
             edit.add(to.row().links(), 1);
@@ -434,17 +442,44 @@ fn is_within(directory: InodeId, other: InodeId) -> bool {
     }
     true
 }
-/// Whether something else, which may be a directory, can take the place of `old` in `parent`.
+/// An errno when a call wants a directory and this is none, or the other way round.
 #[inline(always)]
-fn may_replace(parent: InodeId, old: InodeId, by_directory: bool) -> Result<(), Errno> {
-    if !is_same_volume(parent, old) {
-        return Err(Errno::EBUSY);
-    }
-    match (is_directory(old), by_directory) {
+fn has_type(inode: InodeId, wants_directory: bool) -> Result<(), Errno> {
+    match (is_directory(inode), wants_directory) {
         (true, false) => Err(Errno::EISDIR),
         (false, true) => Err(Errno::ENOTDIR),
-        (true, true) if !old.row().count().is(0) => Err(Errno::ENOTEMPTY),
         _ => Ok(()),
+    }
+}
+/// `EBUSY` when another volume has its place at the name in `parent` that leads to this one.
+#[inline(always)]
+fn has_no_volume(parent: InodeId, inode: InodeId) -> Result<(), Errno> {
+    if is_same_volume(parent, inode) {
+        Ok(())
+    } else {
+        Err(Errno::EBUSY)
+    }
+}
+/// `ENOTEMPTY` for a directory with names in it.
+#[inline(always)]
+fn is_empty(inode: InodeId) -> Result<(), Errno> {
+    if is_directory(inode) && !inode.row().count().is(0) {
+        Err(Errno::ENOTEMPTY)
+    } else {
+        Ok(())
+    }
+}
+/// Whether `who` may take the name of `inode` out of `directory`. In one with the sticky bit, such as `/tmp`, everybody can make files,
+/// and only who owns the file or the directory takes names away.
+#[inline(always)]
+pub fn may_take(who: Who, directory: InodeId, inode: InodeId) -> Result<(), Errno> {
+    let row = directory.row();
+    may_change(who, row)?;
+    let is_free = row.mode().get().bits() & mode_bit::STICKY == 0;
+    if is_free || owns(who, inode.row()) || owns(who, row) {
+        Ok(())
+    } else {
+        Err(Errno::EPERM)
     }
 }
 
@@ -472,7 +507,7 @@ fn remove_name(
             Last::Here => return Err(Errno::EINVAL.into()),
             Last::Above => return Err(Errno::ENOTEMPTY.into()),
         };
-        let entry = entry_of(edit.quiet(), parent, name)?.ok_or(Errno::ENOENT)?;
+        let entry = entry_of(edit, parent, name)?.ok_or(Errno::ENOENT)?;
         let inode = child_of(entry)?;
         if leaf.has_slash && !wants_directory {
             // Only a directory has such a name, and this call removes none.
@@ -483,11 +518,10 @@ fn remove_name(
             };
             return Err(errno.into());
         }
-        let row = parent.row();
-        if !question.who.may(row, row.mode().get(), MAY_CHANGE) {
-            return Err(Errno::EACCES.into());
-        }
-        may_remove(parent, inode, wants_directory)?;
+        may_take(question.who, parent, inode)?;
+        has_type(inode, wants_directory)?;
+        has_no_volume(parent, inode)?;
+        is_empty(inode)?;
 
         edit.open_names(Names::Move, parent, inode);
         take_away(edit, entry);
@@ -496,22 +530,6 @@ fn remove_name(
         touch_directory(edit, parent, times);
         Ok(is_gone && reap_step(edit, ms))
     })
-}
-#[inline(always)]
-fn may_remove(parent: InodeId, inode: InodeId, wants_directory: bool) -> Result<(), Errno> {
-    match (is_directory(inode), wants_directory) {
-        (true, false) => return Err(Errno::EISDIR),
-        (false, true) => return Err(Errno::ENOTDIR),
-        _ => {}
-    }
-    // Another volume has its place there.
-    if !is_same_volume(parent, inode) {
-        return Err(Errno::EBUSY);
-    }
-    if wants_directory && !inode.row().count().is(0) {
-        return Err(Errno::ENOTEMPTY);
-    }
-    Ok(())
 }
 /// `parent` has lost a name of this one. Answers whether nothing names or holds it any more.
 #[inline(always)]
@@ -568,15 +586,16 @@ fn take_what_it_has(edit: Edit, inode: InodeId, ms: f64) -> bool {
             true
         }
         Some(FileType::Link) => {
-            free_pieces(edit, row.text().get());
+            free_pieces(edit, row.volume().get(), row.text().get());
             edit.set(row.text(), None);
             true
         }
         kind => {
-            let left = empty(edit, inode, ms);
+            let left = empty(edit, inode, ms, None);
             if kind == Some(FileType::File) && !row.aux().is(0) {
                 // Its contents were elsewhere, and this says where.
-                free_pieces(edit, EntryId::from_word(row.aux().get()));
+                let first = EntryId::from_word(row.aux().get());
+                free_pieces(edit, row.volume().get(), first);
                 edit.set(row.aux(), 0);
             }
             left == 0
@@ -590,10 +609,12 @@ fn forget(edit: Edit, inode: InodeId) {
     edit.set(row.mode(), Mode::FREE);
     edit.set(head().dying(), row.next_dying().get());
     edit.set(row.next_dying(), None);
-    if is_kept(row.volume().get()) {
+    let volume = row.volume().get();
+    if is_kept(volume) {
         // The disk Worker frees the row when it has written that the file is gone.
         return dirty_inode(edit, inode);
     }
+    count_rows::<InodeId>(edit, volume, -1);
     edit.set(row.next_free(), head().inode_free().get());
     edit.set(head().inode_free(), Some(inode));
 }
