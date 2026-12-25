@@ -2,6 +2,7 @@
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { MOST_ROWS, PROGRAMS, type Row, siteBook } from "../../../../../kernel/page/remembered.ts"
 import { answerOf } from "../../../../../store/database.ts"
+import { SITE_SIGN } from "../../../../../store/disk/disk-watch.ts"
 import { type PageCase, type Place, sleep } from "../case.ts"
 import { digestOf, PROGRAM, REFUSED, runIn, saved, withOptions } from "./cases.ts"
 import {
@@ -103,12 +104,12 @@ export const rememberedCases: readonly PageCase[] = [
     },
   },
   {
-    name: "without its database a site knows no copies any more, and says so",
+    name: "without its databases a site still has its files, but knows no copies any more, and says so",
     right: [REFUSED, [NO_RECEIPT]],
     async got(place) {
       await leaveCopy(place, "cleared")
       await place.runtime.dispose()
-      await answerOf(indexedDB.deleteDatabase(PROGRAMS))
+      for (const name of [PROGRAMS, SITE_SIGN]) await answerOf(indexedDB.deleteDatabase(name))
       return runLater(place, "cleared")
     },
   },

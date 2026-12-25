@@ -71,7 +71,7 @@ export function watchDisk(
 }
 
 /** A database of its own with a random text in it. After a clear there is none, or a new one with another text. */
-export const SITE_SIGN = "site-sign"
+export const SITE_SIGN = "waffle-site-sign"
 /** A page whose databases always fail waits this long for its first look, and so does its first sync. */
 const FIRST_LOOK_MS = 1000
 interface Sign {

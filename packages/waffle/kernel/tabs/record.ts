@@ -8,7 +8,7 @@ export interface VolumeRecord {
   /** Random, so that a tab from before a clear can never open or make the file of one from after it. */
   readonly file: string
 }
-const DATABASE = "volumes"
+const DATABASE = "waffle-volumes"
 const STORE = "volumes"
 
 /** What a tab and its disk Worker need of the records. */
