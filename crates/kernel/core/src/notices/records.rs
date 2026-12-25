@@ -1,12 +1,12 @@
 //! What was told and not read yet. The records of each reader are in blocks, in the form in which it gets them.
 use super::new_block;
 use super::telling::{Called, is_path, length_of, put_path};
-use crate::calls::Caller;
+use crate::calls::{ANOTHER_BY_NOW, Caller};
 use crate::held::{Step, opened};
 use crate::pipes::{free_block, has_spare_block};
 use crate::waits::{wait_if_it_may, wake_waiters};
+use abi::Stop;
 use abi::layout::{Errno, FileKind, InotifyState, notice, notice_block, notices, watch_bit};
-use abi::{Refusal, Stop};
 use ground::bytes::Bytes;
 use ground::ids::{BlockId, FileWatchId, InotifyId};
 use ground::lock::{self, Locked, Outside};
@@ -163,7 +163,7 @@ pub fn read(
     let answer = lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         if !file.row().kind().is(FileKind::Inotify) {
-            return Err(Refusal::NotHere.into());
+            return Err(ANOTHER_BY_NOW.into());
         }
         let inotify = file.row().inotify().get();
         if can_read(inotify) {

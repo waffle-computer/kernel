@@ -88,11 +88,10 @@ fn write_elsewhere(
 ) -> Result<u32, Stop> {
     let row = file.row();
     let kind = row.kind().get();
-    if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
-        let is_whole = !step.is_later() && bytes <= STAGE_BYTES;
-        if kind == Some(FileKind::Device) && is_whole {
-            return Ok(write_device(row, bytes)?);
-        }
+    if kind == Some(FileKind::Device) {
+        return Ok(write_device(row, bytes.min(STAGE_BYTES))?);
+    }
+    if kind == Some(FileKind::Regular) {
         return Err(Refusal::NotHere.into());
     }
     if !spot.is_position() {
@@ -113,7 +112,7 @@ fn write_elsewhere(
 #[inline(always)]
 fn without_places(row: &File) -> Refusal {
     if !row.flags().get().may_write() {
-        return Refusal::NotHere;
+        return Errno::EBADF.into();
     }
     let is_stored = Behind::of(row.kind().get()).stored_or(Errno::ESPIPE);
     is_stored.err().unwrap_or(Refusal::NotHere)
@@ -122,7 +121,7 @@ fn without_places(row: &File) -> Refusal {
 #[inline(always)]
 fn write_device(row: &File, bytes: u32) -> Result<u32, Refusal> {
     if !row.flags().get().may_write() {
-        return Err(Refusal::NotHere);
+        return Err(Errno::EBADF.into());
     }
     if row.aux().is(Device::Full.number()) {
         return Err(Errno::ENOSPC.into());

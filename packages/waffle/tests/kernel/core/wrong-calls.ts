@@ -3,7 +3,7 @@
  * itself, and says the same as TypeScript. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/wrong-calls.ts [CASE...]`.
  */
-import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, Open, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, StoreErrno } from "../core.ts"
 import { AT_CWD, stopClock } from "../world.ts"
@@ -11,7 +11,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
-import { FS, OUT, PATH, PROC, Program, SECOND_PATH, WASI } from "./program.ts"
+import { BUFFER, FS, OUT, PATH, PROC, Program, SECOND_PATH, WASI } from "./program.ts"
 import { putText } from "./put-text.ts"
 import { chooseCore } from "./version.ts"
 
@@ -22,7 +22,7 @@ const OUTSIDE = 0xffff_fff0 | 0
 const ZEROS = 2048
 const NOTHING_OPEN = 77
 const LONGEST_PATH = 4095
-const { BADF, FAULT, INVAL, NOENT } = Errno
+const { BADF, FAULT, INVAL, NOENT, NOSPC, SPIPE } = Errno
 const { NAMETOOLONG } = StoreErrno
 /** As in `prlimit` for the caller itself, and `RLIMIT_NOFILE`. */
 const [OWN, OPEN_FILES] = [0, 7] as const
@@ -54,6 +54,15 @@ class Caller extends Program {
     const result = this.call(module, name, ...args)
     // Preview 1 returns an errno, and Waffle's own calls for processes one below zero.
     return module === PROC && result !== undefined ? 0 - result : result
+  }
+  /** A new `eventfd`. */
+  event(): number {
+    return this.call(PROC, "eventfd", 0, 0)!
+  }
+  /** Opens a file for writing alone. */
+  openToWrite(path: string): number {
+    this.open(path, RIGHT_WRITE)
+    return this.opened!
   }
   /** What a call needs that is right. */
   prepare(): Opened {
@@ -199,9 +208,48 @@ function tryAll(f: Findings, list: (opened: Opened) => readonly Wrong[]): void {
   }
   f.isWhole(h)
 }
+/** More than one step of a write takes. */
+const LONG = 150_000
+const EVENT_BYTES = 8
+
+function readsAndWrites(f: Findings): void {
+  const h = new Hand(false)
+  const caller = new Caller(h)
+  const { core } = h.world.kernel
+  const tally = core instanceof CheckedCore ? core.tally : undefined
+  caller.prepare()
+  const written = caller.openToWrite("/open/file")
+  const read = h.open("/open/file")
+  const nothing = caller.openToWrite("/dev/null")
+  const full = caller.openToWrite("/dev/full")
+  f.equal("a pipe", caller.pipe(), 0)
+  const { view } = caller
+  const [from, to] = [view.getUint32(OUT, true), view.getUint32(OUT + 4, true)]
+  const event = caller.event()
+  const before = missed(tally)
+  caller.list([BUFFER, 4])
+  f.equal("read what is open for writing", caller.read(written), BADF)
+  f.equal("read it at a place", caller.readAt(written, 0), BADF)
+  f.equal("write what is open for reading", caller.write(read), BADF)
+  f.equal("write it at a place", caller.writeAt(read, 0), BADF)
+  f.equal("read the end of a pipe for writing", caller.read(to), BADF)
+  f.equal("write the end for reading", caller.write(from), BADF)
+  f.equal("read a pipe at a place", caller.readAt(from, 0), SPIPE)
+  f.equal("write a pipe at a place", caller.writeAt(to, 0), SPIPE)
+  f.equal("write half a number", caller.write(event), INVAL)
+  caller.list([BUFFER, EVENT_BYTES / 2], [BUFFER, EVENT_BYTES / 2])
+  f.equal("write a number in two pieces", caller.write(event), INVAL)
+  caller.list([BUFFER, LONG])
+  f.equal("write a lot to /dev/null", caller.write(nothing), 0)
+  f.equal("how much that was", caller.moved, LONG)
+  f.equal("write a lot to /dev/full", caller.write(full), NOSPC)
+  f.equal("calls in TypeScript", missed(tally) - before, 0)
+  f.isWhole(h)
+}
 const cases: Cases = {
   "wrong calls for files": (f) => tryAll(f, inFiles),
   "wrong calls for processes": (f) => tryAll(f, inProcesses),
+  "reads and writes of what isn't open for that": readsAndWrites,
 }
 
 stopClock()

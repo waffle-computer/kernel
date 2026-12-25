@@ -7,7 +7,7 @@
 //! One that another process has too moves under the lock, together with the copy.
 //!
 //! For a page that is only on disk a read waits.
-use crate::calls::{Behind, Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::has_disk_worker;
 use crate::loads::ask_for;
@@ -94,7 +94,7 @@ fn read_stored(
 ) -> Result<u32, Stop> {
     let row = file.row();
     if !row.flags().get().may_read() {
-        return Err(Refusal::NotHere.into());
+        return Err(Errno::EBADF.into());
     }
     if row.kind().is(FileKind::Device) {
         return Ok(read_device(me, row.aux().get(), bytes)?);
@@ -125,7 +125,7 @@ pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: 
 fn read_at_no_place(me: Caller, file: FileId, bytes: u32) -> Result<u32, Refusal> {
     let row = file.row();
     if !row.flags().get().may_read() {
-        return Err(Refusal::NotHere);
+        return Err(Errno::EBADF.into());
     }
     match row.kind().get() {
         Some(FileKind::Device) => read_device(me, row.aux().get(), bytes),
@@ -147,7 +147,7 @@ fn read_at_place(
     step: Step,
 ) -> Result<u32, Stop> {
     if !file.row().flags().get().may_read() {
-        return Err(Refusal::NotHere.into());
+        return Err(Errno::EBADF.into());
     }
     for _ in 0..TRIES {
         let copied = if me.is_alone() && !is_heard(told::READ) {
@@ -156,7 +156,7 @@ fn read_at_place(
             lock::with_hot(outside, me.worker, |locked| {
                 let file = opened(me, fd, step)?;
                 if !file.row().kind().is(FileKind::Regular) {
-                    return Err(Halt::Refused(Refusal::NotHere));
+                    return Err(Halt::Refused(ANOTHER_BY_NOW));
                 }
                 keep(locked, me, file, step);
                 let reader = Reader::of(file)?;
@@ -387,7 +387,7 @@ fn step_shared(
         let file = opened(me, fd, step)?;
         let row = file.row();
         if !row.kind().is(FileKind::Regular) || !row.flags().get().may_read() {
-            return Err(Halt::Refused(Refusal::NotHere));
+            return Err(Halt::Refused(ANOTHER_BY_NOW));
         }
         let reader = Reader::of(file)?;
         if !reader.is_file() {

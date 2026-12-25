@@ -1,5 +1,5 @@
 //! `eventfd`: a number that programs add to and take away.
-use crate::calls::Caller;
+use crate::calls::{ANOTHER_BY_NOW, Caller};
 use crate::held::{Step, opened};
 use crate::waits::{wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, object_flag};
@@ -84,8 +84,11 @@ pub fn write(
     let answer = lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let event = event_of(file)?;
-        // Each piece is a write of its own then, as on Linux.
-        if bytes != BYTES || step.is_split() {
+        // Each piece is a write of its own, as on Linux, and none may be shorter.
+        if bytes < BYTES || step.is_split() {
+            return Err(Errno::EINVAL.into());
+        }
+        if bytes > BYTES {
             return Err(Refusal::NotHere.into());
         }
         let more = me.area().staged(0).long(0);
@@ -112,7 +115,7 @@ fn event_of(file: FileId) -> Result<&'static Event, Refusal> {
     if row.kind().is(FileKind::Event) {
         Ok(row.event().get().row())
     } else {
-        Err(Refusal::NotHere)
+        Err(ANOTHER_BY_NOW)
     }
 }
 #[inline(always)]
