@@ -1769,8 +1769,10 @@ export class Kernel {
   }
   /** One of those has been told by other means than a handler. Part of an update. */
   takeSignal(slot: number, signal: number): void {
+    const home = rowOf(this.homeOf(slot))
     const isOwn = (this.proc(slot, P.Pending) & bitOf(signal)) !== 0
-    this.drop(isOwn ? rowOf(slot) + P.Pending : rowOf(this.homeOf(slot)) + P.Shared, bitOf(signal))
+    this.isFromThread = isOwn && this.words[home + P.Threads] !== 0
+    this.drop(isOwn ? rowOf(slot) + P.Pending : home + P.Shared, bitOf(signal))
   }
   /** The last signal that was taken came from a thread of the same process. */
   isFromThread = false
