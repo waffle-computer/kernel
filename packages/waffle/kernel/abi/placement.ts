@@ -31,6 +31,8 @@ export interface Seat<P> {
   /** What the call that is waiting has done so far. A new call finds the initial values. */
   progress: number
   deadline: number
+  /** The program has just left a signal that is due where it is. The call goes on as if there were none, and its time limit counts. */
+  isLeft: boolean
   /** What `exec` or `spawn` copied out of the program when it was first made. */
   request: ExecRequest | undefined
   /** What else calls note for themselves while they wait. */
@@ -49,6 +51,7 @@ export const newSeat = <P>(proc: P): Seat<P> => ({
   dispatch: undefined,
   progress: 0,
   deadline: NO_DEADLINE,
+  isLeft: false,
   request: undefined,
   notes: [],
 })
@@ -66,6 +69,7 @@ export const ENDLESS = 0x7fffffff
 export function clearSeat<P>(seat: Seat<P>): void {
   seat.progress = 0
   seat.deadline = NO_DEADLINE
+  seat.isLeft = false
   seat.request = undefined
 }
 /** The one end of all calls that had to wait. Of a program that has left, nothing is used again. */
@@ -378,8 +382,6 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   ): Promise<number> {
     try {
       let result = first === NOT_MADE ? await afterHandlers(seat, spec, a, b, c, d, e) : first
-      /** The program has left a signal that is due, and the call waits all the same. */
-      let isLeft = false
       while (result === BLOCK) {
         // The signal that ended it may have come before the call could note that it waits.
         if (calls.gone(seat.proc)) throw LEAVE
@@ -387,11 +389,11 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (isLeft || !calls.deliverable(seat.proc)) await wait(seat.proc)
+        if (seat.isLeft || !calls.deliverable(seat.proc)) await wait(seat.proc)
         if (calls.gone(seat.proc)) throw LEAVE
         const isUp = calls.deliverable(seat.proc)
         const ran = isUp ? await handlers(seat) : 0
-        isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
+        seat.isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
         // Made again before that wait, because what it waits for may have come meanwhile.
         result = repeats(spec.restart, ran)
           ? spec.call(a, b, c, d, e)
@@ -635,7 +637,6 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   ): number {
     try {
       let result = first === NOT_MADE ? afterHandlers(seat, spec, a, b, c, d, e) : first
-      let isLeft = false
       while (result === BLOCK) {
         // As above.
         if (calls.gone(seat.proc)) throw LEAVE
@@ -643,11 +644,11 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (isLeft || !calls.deliverable(seat.proc)) park(seat.proc)
+        if (seat.isLeft || !calls.deliverable(seat.proc)) park(seat.proc)
         if (calls.gone(seat.proc)) throw LEAVE
         const isUp = calls.deliverable(seat.proc)
         const ran = isUp ? handlers(seat) : 0
-        isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
+        seat.isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
         result = repeats(spec.restart, ran)
           ? spec.call(a, b, c, d, e)
           : spec.interrupted(a, b, c, d, e)
