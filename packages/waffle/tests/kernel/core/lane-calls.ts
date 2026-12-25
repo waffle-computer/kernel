@@ -23,9 +23,16 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { AREA } from "../../../kernel/core/area.ts"
-import { type Imports, LANES_FILE, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
-import { laneRoomOf } from "../../../kernel/core/tables.ts"
+import { AREA, ROOM } from "../../../kernel/core/area.ts"
+import {
+  CORE_FILE,
+  type Imports,
+  LANES_FILE,
+  offeredBy,
+  type RustCore,
+} from "../../../kernel/core/core.ts"
+import { loadCore } from "../../../kernel/core/load.ts"
+import { laneRoomOf, roomOf } from "../../../kernel/core/tables.ts"
 import { type Args, LaneCore, type LaneImport } from "../../../kernel/lane/lane-core.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { Kind, SHAPES } from "../../../kernel/lane/shapes.ts"
@@ -62,12 +69,23 @@ const PIPE_BYTES = 65536
 /** What one step of a read brings. */
 const STEP = AREA.STAGE_BYTES
 const PAGE = 4096
+const WASM_PAGE = 65536
 /** What a dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const [RAN, RAN_AND_RESTARTS] = [1, 1 | 2]
 const HANG_MS = 10_000
+/** What `LaneCore` knows how to bring into the room, or that goes over the stage. */
+const COPIED: ReadonlySet<Kind> = new Set([
+  Kind.I32,
+  Kind.I64,
+  Kind.Fixed,
+  Kind.Input,
+  Kind.Output,
+  Kind.Partial,
+])
 const WASI = "wasi_snapshot_preview1"
 const [FS, PROC] = ["runtime_fs", "runtime_proc"]
-const module = await WebAssembly.compile(await buildOf(Core.RUST, coreFile)(LANES_FILE))
+const bytesOf = buildOf(Core.RUST, coreFile)
+const module = await WebAssembly.compile(await bytesOf(LANES_FILE))
 const NAMES = offeredBy(module)
 
 const bit = (signal: Signal): bigint => 1n << BigInt(signal - 1)
@@ -318,6 +336,30 @@ async function readWithHandler(
 }
 
 const cases: Cases = {
+  async "only a system with lanes loads this and has room for it"(f) {
+    const { at } = (new Hand(false).world.kernel.core as unknown as RustCore).around
+    const load = async (hasLanes: boolean): Promise<{ files: string; spare: number }> => {
+      const files: string[] = []
+      const asked = (file: string): Promise<BufferSource> => {
+        files.push(file)
+        return bytesOf(file)
+      }
+      const { tables } = await loadCore(asked, at, hasLanes)
+      const spare = tables.buffer.byteLength - (roomOf(at) + ROOM.BYTES)
+      return { files: files.join(), spare }
+    }
+    const [without, having] = [await load(false), await load(true)]
+    f.equal("files without lanes", without.files, CORE_FILE)
+    f.isTrue(`${without.spare} bytes are left without lanes`, without.spare < WASM_PAGE)
+    f.equal("files with lanes", having.files, `${CORE_FILE},${LANES_FILE}`)
+    f.isTrue(`${having.spare} bytes are left with lanes`, having.spare >= WINDOW_BYTES)
+  },
+  "every call names only what can be copied"(f) {
+    const others = NAMES.filter(({ whole }) =>
+      SHAPES.get(whole)?.parts.some(({ kind }) => !COPIED.has(kind)),
+    )
+    f.equal("calls that need more", others.map(({ whole }) => whole).join(), "")
+  },
   "only what a call names is copied"(f) {
     const lanes = new Lanes()
     const program = lanes.program()

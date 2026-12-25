@@ -51,7 +51,9 @@ export async function measureCosts(run: TestRun): Promise<void> {
   const only = run.plan.wanted.flatMap((word) => ONLY.exec(word)?.[1]?.split(",") ?? [])
   for (const [call, count] of Object.entries(CALLS))
     if (only.length === 0 || only.includes(call)) rows.push(await row(ways, call, count))
-  const log = await Bun.file(run.plan.log).text()
+  // A page that says nothing leaves no file.
+  const file = Bun.file(run.plan.log)
+  const log = (await file.exists()) ? await file.text() : ""
   rows.push(
     Array.from(new Set(log.match(/lane: \d+ calls left/g)))
       .slice(0, LEFT_LINES)
