@@ -185,6 +185,12 @@ export const besideKnown: Readonly<Record<string, TabsInput>> = {
       step(Act.SHOW, 0, REST_MS),
     ],
   },
+  // The second tab's page is busy for seven seconds. Half a second before that ends, the first tab is hidden and seen again.
+  "gives-up-too-soon-on-its-volume": phone(
+    step(Act.STALL, 1, 6500, 1),
+    step(Act.HIDE, 0, 60),
+    step(Act.SHOW, 0, REST_MS),
+  ),
   "opens-its-volume-without-a-second-look-at-the-folder": waitsThroughClear,
   "looks-for-the-folder-only-with-the-lock": waitsThroughClear,
   "does-not-watch-the-sites-data": {

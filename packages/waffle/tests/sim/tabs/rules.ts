@@ -25,8 +25,6 @@ const ENDING_MS = 2000
 const OPENING_MS = 8000
 /** A page that comes back waits so long for whoever has the volume, and once more if nobody has it at that moment. */
 const RETURN_MS = 1000
-/** So long ago somebody had the volume when a page hears that it was refused: it may wait twice, and then its Worker ends. */
-const REFUSED_MS = 2 * RETURN_MS + ENDING_MS + LAG_MS
 /** After so long without a word, a tab that waits calls its leader silent. */
 const SILENCE_MS = 5000
 /** The page hears of a clear at once. One that has not hears of it from its disk Worker, once that has saved the next change. */
@@ -155,12 +153,16 @@ export class Rules {
       (tab.hasCrashed && CRASHED.test(error.message))
     this.check(Rule.TELLS_WHY, isTold, `a presence ends with "${error.message}"`, tab)
   }
-  /** A tab that has come back loses its runtime, and begins anew. `writer`: who has written last. */
+  /**
+   * A tab that has come back loses its runtime, and begins anew. `writer`: who has written last. If that was the tab itself, it has
+   * to have waited in line for its whole time, and somebody had the lock meanwhile.
+   */
   loses(tab: Tab, writer: Tab | undefined): void {
-    const since = this.site.now - REFUSED_MS
-    const others = this.site.tabs.filter((other) => other !== tab)
+    const hasWaited = tab.lineMs >= RETURN_MS - 3 * LOOK_MS
+    const since = tab.lineAt - tab.lineMs - 2 * LOOK_MS
+    const others = hasWaited ? this.site.tabs.filter((other) => other !== tab) : []
     const hasOwner = others.some((other) => other.hadLockIn(tab.page.locks, since))
-    const hasReason = writer !== tab || hasOwner || isHarmed(tab)
+    const hasReason = writer !== tab || hasOwner || isOld(tab) || tab.hasCrashed
     if (!hasReason && others.some(({ heldUpAt }) => heldUpAt >= since))
       return this.reach(Known.LOSES_TO_THE_LINE)
     this.check(Rule.KEEPS_RUNTIME, hasReason, "a tab loses its runtime to nobody", tab)
@@ -214,8 +216,9 @@ export class Rules {
   }
   look(): void {
     const open = this.site.tabs.filter(({ isOpen }) => isOpen)
+    // The Worker of a tab that is closed can have the lock for a while.
+    for (const tab of this.site.tabs) tab.lookAtLock(this.site.now, LOOK_MS)
     for (const tab of open) {
-      tab.lookAtLock(this.site.now, LOOK_MS)
       if (this.hasOldRival(tab)) tab.oldRivalAt = this.site.now
       this.lookAt(tab)
     }

@@ -34,6 +34,14 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.KEEPS_RUNTIME,
   },
   {
+    // Beside the same: here the follower has time again before the tab may give up.
+    name: "gives-up-too-soon-on-its-volume",
+    file: DISK_OPEN,
+    find: "const RETURN_MS = 1000\n",
+    replace: "const RETURN_MS = 350\n",
+    caughtBy: Rule.KEEPS_RUNTIME,
+  },
+  {
     name: "leads-while-parked",
     file: PRESENCE,
     find: "    if (hadLease && this.turn === turn) this.isParked()\n",

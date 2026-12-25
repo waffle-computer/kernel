@@ -83,6 +83,10 @@ export class Tab {
   private pageHeldMs = 0
   /** When its page last had that lock for too long because it was busy, in ms. See `Known.LOSES_TO_THE_LINE`. */
   heldUpAt = -Infinity
+  /** The last wait in line of its disk Worker since it has parked: how long it was, and when it ended, in ms. */
+  lineMs = 0
+  lineAt = -Infinity
+  private wasInLine = false
   /** When a tab from before a clear last had the new file, in ms. See `Known.OLD_TAB_HAS_NEW_FILE`. */
   oldRivalAt = -Infinity
   /** When the browser stopped it, its disk Worker was at work on a save. */
@@ -139,11 +143,24 @@ export class Tab {
   /** Called every `passedMs`. */
   lookAtLock(now: number, passedMs: number): void {
     const { holder, page } = this
+    this.lookAtLine(now, passedMs)
     this.pageHeldMs = holderIn(page.locks) === this.name ? this.pageHeldMs + passedMs : 0
     if (page.isBusy && this.pageHeldMs > HELD_UP_MS) this.heldUpAt = now
     if (!holder) return
     this.heldAt = now
     this.heldIn = holder.locks
+  }
+  /** It has given its volume up. How long it once waited for it says nothing about the way back. */
+  hasParked(): void {
+    this.lineMs = 0
+  }
+  private lookAtLine(now: number, passedMs: number): void {
+    const isWaiting = this.isDiskInLine
+    if (isWaiting && !this.wasInLine) this.lineMs = 0
+    this.wasInLine = isWaiting
+    if (!isWaiting) return
+    this.lineMs += passedMs
+    this.lineAt = now
   }
   /** Whether it has the volume by these locks, or had it at this time or later. */
   hadLockIn(locks: FakeLocks, since: number): boolean {

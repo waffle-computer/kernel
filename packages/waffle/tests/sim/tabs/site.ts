@@ -120,6 +120,7 @@ export class Site {
     tab.state = state
     if (role === Role.Leader || role === Role.Parked) tab.id = leaderId
     tab.lookAtLock(this.now, 0)
+    if (role === Role.Parked) tab.hasParked()
     if (before === Role.Parked && role === Role.Leader) {
       this.world.sometimes(Witness.CAME_BACK)
       // Its programs go on where they were.

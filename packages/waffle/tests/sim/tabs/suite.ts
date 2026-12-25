@@ -61,7 +61,7 @@ const NEWER: Mutant = {
 
 const PAGE = join(import.meta.dir, "page-program.ts")
 const DISK = join(import.meta.dir, "disk-program.ts")
-/** Only the disk Worker's program has these files, and only the page's has the others in which faults are planted. */
+/** A fault in one of these files goes into the disk Worker's program alone, and any other one into the page's alone. */
 const IN_DISK: readonly string[] = [
   DISK_LOOP,
   DISK_OPEN,
