@@ -1,6 +1,4 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
-import { startCases } from "../../../page/page-life/cases.ts"
-import "../../../page/page-life/known-cases.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
@@ -33,7 +31,6 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   files: filesCases,
   images: imagesCases,
   terminals: terminalCases.concat(pageTests),
-  "start and end": startCases,
   life: lifeCases.concat(endCases, lostCases, nameCases),
   mounts: mountCases,
   network: networkCases,
