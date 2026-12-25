@@ -5,9 +5,11 @@ import { Guest } from "../../kernel/abi/wire.ts"
 import {
   beganIn,
   check,
+  COMPUTED,
   DentryField as D,
   Durable,
   END,
+  FileType,
   FIRST_VOLUME,
   HandleField as H,
   Head,
@@ -23,6 +25,7 @@ import {
   ROOT_INO,
   SOURCE_WORDS,
   auditFiles,
+  BLOCK_BYTES,
   type BellOf,
   CombinedCalls,
   type Lifecycle,
@@ -41,8 +44,7 @@ import {
   MAX_FILES,
   MAX_SOCKETS,
   MAX_TERMINALS,
-  ModuleRows,
-  MODULE_BASE,
+  ModuleRows as features,
   MOST_PROCS,
   OpenFlag,
   P,
@@ -68,8 +70,7 @@ import {
 } from "./core.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
-const { Fifo, FIFO_BASE, INOTIFY_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } =
-  ModuleRows
+const { Fifo, FIFO_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } = features
 export const AT_CWD = -2
 /** The Worker whose calls are tried, and one that recovers what it leaves. */
 export const WORKER = 1
@@ -116,8 +117,8 @@ export interface World {
   readonly isForOneCall: boolean
 }
 
-/** Times are part of the tables, so the tests set the clock. */
-export const clock = { now: 1_700_000_000_000 }
+/** Times are part of the tables, so the tests set the clock. The one that nobody can set is `ahead` of it when a system begins. */
+export const clock = { now: 1_700_000_000_000, ahead: 0 }
 /** Answers what starts it again. A test file has to do that at its end: the next one may run in the same process. */
 export function stopClock(): () => void {
   const { now } = Date
@@ -128,7 +129,7 @@ export function stopClock(): () => void {
 /** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
 export function tablesFor(at: KernelLayout): SharedArrayBuffer {
   const memory = answering.tables(at)
-  beganIn(memory)[0] = clock.now
+  beganIn(memory)[0] = clock.now + clock.ahead
   return memory
 }
 
@@ -405,21 +406,55 @@ export interface Tables {
   readonly at: KernelLayout
   readonly kernel: Int32Array
   readonly store: Int32Array
+  /** Those blocks of the kernel that have the rows of watches on files. */
+  readonly watches: Int32Array[]
+}
+const BLOCK_WORDS = BLOCK_BYTES / WORD_BYTES
+const { FileWatch, Watching, WATCHING_BASE } = features
+/** So many rows were used, of which some may be free again. */
+const watchWords = (kernel: Int32Array): number =>
+  kernel[WATCHING_BASE + Watching.High]! * FileWatch.WORDS
+function watchBlocks(words: Int32Array, at: KernelLayout): Int32Array[] {
+  const count = Math.ceil(watchWords(words) / BLOCK_WORDS)
+  const first = WATCHING_BASE + Watching.Blocks
+  return Array.from(words.subarray(first, first + count), (block) => {
+    const from = at.blockBytes / WORD_BYTES + (block - 1) * BLOCK_WORDS
+    return words.subarray(from, from + BLOCK_WORDS)
+  })
 }
 export function tablesOf({ words, at }: World): Tables {
   return {
     at,
     kernel: words.subarray(0, at.ringBytes / WORD_BYTES),
     store: words.subarray(at.base, at.base + at.page + at.pages * PAGE_WORDS),
+    get watches() {
+      return watchBlocks(words, at)
+    },
   }
 }
-export function copyOf({ at, kernel, store }: Tables): Tables {
-  return { at, kernel: kernel.slice(), store: store.slice() }
+export function copyOf({ at, kernel, store, watches }: Tables): Tables {
+  return {
+    at,
+    kernel: kernel.slice(),
+    store: store.slice(),
+    watches: watches.map((block) => block.slice()),
+  }
 }
-/** Puts every word of `from` there. Whoever copies at each step keeps one copy, because to make one takes longer than to fill it. */
-export function copyInto(into: Tables, { kernel, store }: Tables): void {
+/**
+ * Puts every word of `from` there, also those of the blocks that it has. Whoever copies at each step keeps one copy, because to make
+ * one takes longer than to fill it.
+ */
+export function copyInto(into: Tables, { kernel, store, watches }: Tables): void {
   into.kernel.set(kernel)
   into.store.set(store)
+  // In a system these are the blocks that its tables name now. A copy may have had more or less of them.
+  const blocks = into.watches
+  for (const [i, block] of watches.entries()) {
+    const own = blocks[i]
+    if (own) own.set(block)
+    else blocks.push(block.slice())
+  }
+  blocks.length = watches.length
 }
 let restored = 0
 /** More than one call can add to a version word. */
@@ -440,7 +475,7 @@ export function restore(into: Tables, from: Tables): void {
 
 interface Table {
   readonly name: string
-  readonly of: "kernel" | "store"
+  readonly of: "kernel" | "store" | "watches"
   readonly from: number
   readonly rows: number
   readonly words: number
@@ -454,6 +489,58 @@ interface Table {
   /** Fields that hold a time of day, or a note that says nothing about the system. */
   readonly times?: readonly number[]
 }
+/** Rows of what programs wait for like files. The first word of each is 0 when it is free. */
+const FEATURES = [
+  {
+    name: "eventfd",
+    first: features.EVENT_BASE,
+    words: features.Event.WORDS,
+    count: features.MAX_EVENTS,
+    state: features.Event.State,
+  },
+  {
+    name: "timerfd",
+    first: features.TIMER_BASE,
+    words: features.Timer.WORDS,
+    count: features.MAX_TIMERS,
+    state: features.Timer.State,
+  },
+  {
+    name: "signalfd",
+    first: features.SIGNAL_BASE,
+    words: features.SignalFile.WORDS,
+    count: features.MAX_SIGNAL_FILES,
+    state: features.SignalFile.State,
+  },
+  {
+    name: "epoll",
+    first: features.EPOLL_BASE,
+    words: features.Epoll.WORDS,
+    count: features.MAX_EPOLLS,
+    state: features.Epoll.State,
+  },
+  {
+    name: "watch",
+    first: features.WATCH_BASE,
+    words: features.Watch.WORDS,
+    count: features.MAX_WATCHES,
+    state: features.Watch.Epoll,
+  },
+  {
+    name: "inotify",
+    first: features.INOTIFY_BASE,
+    words: features.Inotify.WORDS,
+    count: features.MAX_INOTIFY,
+    state: features.Inotify.State,
+  },
+  {
+    name: "process file",
+    first: features.PROCESS_FILE_BASE,
+    words: features.ProcessFile.WORDS,
+    count: features.MAX_PROCESS_FILES,
+    state: features.ProcessFile.Life,
+  },
+] as const
 /** What a new file fills in. The other fields are as they have to be in a free inode already. */
 const IDLE_INODE = [
   I.UID,
@@ -554,6 +641,20 @@ export function clearFreeHandles({ at, store }: Tables): void {
   for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++)
     if (!isFree.has(handle)) store[rowOf(handle) + H.NEXT] = 0
 }
+/**
+ * By which name a file was opened. Only Rust notes that, for `/proc/PID/fd/N`. The core in TypeScript says any name of the file, as it
+ * always did, because it goes when the last call is in Rust. `core/repaired.ts` has the cases for it.
+ */
+export function clearOpenedNames({ at, store }: Tables): void {
+  for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++) {
+    const row = at.handle + handle * H.WORDS
+    const ino = store[row + H.INODE]!
+    // Of a file of `/proc` this word says how far somebody has read.
+    if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
+  }
+}
+const isDirectoryIn = (store: Int32Array, at: Layout, ino: number): boolean =>
+  ino > 0 && ino < COMPUTED && store[at.inode + ino * I.WORDS + I.MODE]! >>> 16 === FileType.DIR
 /** Where an open directory was listed last is only a hint, and TypeScript stores it in no step. */
 export function clearListHints({ at, store }: Tables): void {
   for (let handle = 1; handle < at.handles; handle++)
@@ -660,6 +761,15 @@ export function nextDifference(
   return end
 }
 
+/** The rows of watches on files that were used, one behind the other. */
+function watchRows({ kernel, watches }: Tables): Int32Array {
+  const rows = new Int32Array(watchWords(kernel))
+  for (const [i, block] of watches.entries()) {
+    const from = i * BLOCK_WORDS
+    rows.set(block.subarray(0, rows.length - from), from)
+  }
+  return rows
+}
 /**
  * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
  * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
@@ -669,6 +779,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
   // Of the bytes behind the end of a file some may be cleared by now.
   const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
   const { at } = a
+  const [watchesA, watchesB] = [watchRows(a), watchRows(b)]
   const [freeA, freeB] = [once(() => freeNames(a)), once(() => freeNames(b))]
   const [unusedA, unusedB] = [once(() => unusedPages(a)), once(() => unusedPages(b))]
   const tables: readonly Table[] = [
@@ -743,7 +854,15 @@ export function differences(left: Tables, right: Tables, undone = false): string
       idle: upTo(COMMAND_WORDS),
       isFree: hasNoProcess,
     },
-    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: SOCKET_BASE - MODULE_BASE },
+    ...FEATURES.map(({ name, first, words, count, state }) => ({
+      name,
+      of: "kernel" as const,
+      from: first,
+      rows: count,
+      words,
+      idle: upTo(words),
+      isFree: (table: Int32Array, row: number) => table[row + state] === 0,
+    })),
     {
       name: "socket",
       of: "kernel",
@@ -780,11 +899,34 @@ export function differences(left: Tables, right: Tables, undone = false): string
       isFree: (table, row) => table[row + Fifo.Inode] === 0,
     },
     {
-      name: "modules behind FIFOs",
+      name: "watches on files",
       of: "kernel",
-      from: INOTIFY_BASE,
+      from: features.WATCHING_BASE,
       rows: 1,
-      words: PROC_BASE - INOTIFY_BASE,
+      words: features.NETWORK_BASE - features.WATCHING_BASE,
+    },
+    {
+      name: "network and apps",
+      of: "kernel",
+      from: features.NETWORK_BASE,
+      rows: 1,
+      words: features.PROCESS_FILE_BASE - features.NETWORK_BASE,
+    },
+    {
+      name: "after the process files",
+      of: "kernel",
+      from: features.PROCESS_FILES_OPEN,
+      rows: 1,
+      words: PROC_BASE - features.PROCESS_FILES_OPEN,
+    },
+    {
+      name: "watch on a file",
+      of: "watches",
+      from: 0,
+      rows: Math.min(watchesA.length, watchesB.length) / FileWatch.WORDS,
+      words: FileWatch.WORDS,
+      idle: [FileWatch.Number, FileWatch.Inode, FileWatch.Mask, FileWatch.NextHere],
+      isFree: (table, row) => table[row + FileWatch.Owner] === 0,
     },
     {
       name: "store head",
@@ -847,7 +989,8 @@ export function differences(left: Tables, right: Tables, undone = false): string
   ]
   const bad: string[] = []
   for (const { name, of, from, rows, words, idle, busy, isFree, isUnused, times } of tables) {
-    const [one, two, end] = [a[of], b[of], from + rows * words]
+    const [one, two] = of === "watches" ? [watchesA, watchesB] : [a[of], b[of]]
+    const end = from + rows * words
     const next = (word: number): number => nextDifference(one, two, word, end)
     for (let word = next(from); word < end && bad.length < MOST; word = next(word + 1)) {
       if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue

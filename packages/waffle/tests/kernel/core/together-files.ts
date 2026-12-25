@@ -5,9 +5,9 @@ import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
 import { FILE_PATH_ONLY } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { F, FOLLOW, P, STAT_BYTES } from "../core.ts"
 import { AT_CWD, LONG } from "../world.ts"
+import type { Dice } from "./dice.ts"
 import {
   BUFFER,
-  type Dice,
   FILE_WRITE,
   GUEST_PAGES,
   type Habits,
@@ -169,15 +169,6 @@ function call(
 /** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
 const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
   texts.includes("") ? AT_CWD : directory
-/** Rust gives no other name to a file that the caller neither owns nor may write, as Linux. TypeScript does. */
-const mayName = ({ runners }: Side, { slot }: Now, directory: number, path: string): boolean => {
-  const { worker, task } = runners.get(slot)!
-  const uid = worker.kernel.proc(task.home, P.Uid)
-  const found = new Stat()
-  const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, false, found))
-  const isFile = found.type === FileType.FILE && (found.mode & 0o6666) === 0o666
-  return errno !== 0 || uid === 0 || found.uid === uid || isFile
-}
 const isEmpty = ({ runners }: Side, { slot, directory, path }: Now, follows: boolean): boolean => {
   const { worker, task } = runners.get(slot)!
   const found = new Stat()
@@ -261,10 +252,10 @@ function moveAt(now: Now, name: "pread" | "pwrite"): Step {
 }
 /** Rust refuses these for a name that is open and for nothing, as Linux does. TypeScript works on the file behind the name. */
 const withFile =
-  (make: Make): Make =>
+  (make: Make, may = hasFile): Make =>
   (now) => {
     const [step, other] = [make(now), stat(now)]
-    return { ...step, run: (at) => (hasFile(at, now) ? step : other).run(at) }
+    return { ...step, run: (at) => (may(at, now) ? step : other).run(at) }
   }
 const hasFile = ({ runners }: Side, { slot, fd }: Now): boolean => {
   const { worker, task } = runners.get(slot)!
@@ -282,6 +273,14 @@ const truncate: Make = (now) => {
   const { dice, path } = now
   const args = [directoryFor(now, path), PATH, path.length, dice.of(PLACES)]
   return call(now, "truncate", args, path, putText(path))
+}
+/** In a directory that is gone Rust lists nothing, as Linux, and TypeScript the directory itself and the one above. `file-rules.ts` has that. */
+const mayList = (side: Side, now: Now): boolean => {
+  const { worker, task } = side.runners.get(now.slot)!
+  const found = new Stat()
+  const errno = worker.calls.letGo(task, worker.calls.fstat(task, now.fd, found))
+  const isGone = errno === 0 && found.type === FileType.DIR && found.nlink === 0
+  return hasFile(side, now) && !isGone
 }
 /** From some name on, into some room. */
 const readdir: Make = (now) => {
@@ -360,9 +359,8 @@ const withTwoPaths =
     const to = [from.startsWith("/") ? AT_CWD : directory, PATH, path.length]
     const args = [[directory], flags, [OTHER, from.length], to].flat()
     const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
+    if (isLink) return step
     const other = stat(now)
-    if (isLink)
-      return { ...step, run: (at) => (mayName(at, now, directory, from) ? step : other).run(at) }
     const move = withAnyErrno(step, now.slot)
     return { ...move, run: (at) => (mayMove(at, now, directory, from) ? move : other).run(at) }
   }
@@ -409,7 +407,7 @@ const CHOICES: readonly (readonly [number, Make])[] = [
   [1, (now) => moveAt(now, "pread")],
   [1, (now) => moveAt(now, "pwrite")],
   [2, (now) => call(now, "fstat", [now.fd, BUFFER, STAT_BYTES])],
-  [2, withFile(readdir)],
+  [2, withFile(readdir, mayList)],
   [1, readlink],
   [1, access],
   [1, withFile(futimens)],

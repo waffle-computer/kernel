@@ -90,7 +90,7 @@ async function page(disk: Omit<RefusingDisk, "memory">, then: Then = {}): Promis
   const parking = new Parking(eyes, Park.Auto)
   parking.opened(store.w)
   const close = async (limitMs: number): Promise<boolean> => {
-    parking.end()
+    parking.end(false)
     const answer = await Promise.race([own.close(words, limitMs), failed])
     await own.end()
     return answer

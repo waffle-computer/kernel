@@ -93,6 +93,8 @@ class LooseVolume {
   private later: readonly number[] = []
   /** What was written here. Commits after a gap can have it. */
   private readonly written: Commit[] = []
+  /** The numbers of commits that only took names out of the old folder. */
+  private readonly withoutFile = new Set<number>()
   /** What programs before that have called the files of commits that are missing now. */
   private readonly taken = new Set<number>()
   /** Contents that could not be read once. */
@@ -309,10 +311,11 @@ class LooseVolume {
     world.sometimes(OrderWitness.RESCUED)
     for (const number of row.slice(index + 1).flatMap((state) => state.numbers())) taken.add(number)
     const rescued = program.mount({ ...this.copy, isLater: true }).survey()
-    const lines = written.map(({ line }) => line)
+    const old = linesOf(program, program.oldEntries())
+    const lines = written.map(({ line }) => line).concat(old)
     const wrong =
       wrongInRescue(program, rescued, this.options, lines) ??
-      leftOutOfRescue(program, rescued, later, written)
+      leftOutOfRescue(program, rescued, later, written, this.withoutFile)
     const commits = written.map(({ group, path, number }) => `${group}: ${path} is ${number}`)
     const why = (): string =>
       `${wrong}\nshows ${rescued.map(({ path, errno, facts }) => `${path} is ${facts.number}, errno ${errno}`).join("; ")}\ncommits ${later.join(" ")} of ${commits.join("; ")}\n${this.trail.join("\n")}`
@@ -372,6 +375,7 @@ class LooseVolume {
     if (!this.expect(OrderCheck.GIVES, isFree, "a new file is called like a missing one", why))
       return false
     volume.rest()
+    for (let number = group + 1; number <= volume.group; number++) this.withoutFile.add(number)
     const file = { path, type: program.FileType.FILE, mode: FILE_MODE, links: 1, errno: 0 }
     const [line] = linesOf(program, [{ ...file, bytes, target: "", facts }])
     written.push({ group, path, line: line!, number })

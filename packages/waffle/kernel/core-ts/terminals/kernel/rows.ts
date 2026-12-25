@@ -208,7 +208,7 @@ export enum Inotify {
   Wait = 11,
   WORDS = Wait + LIST_WORDS,
 }
-export const MAX_INOTIFY = 64
+export const MAX_INOTIFY = 256
 /** One watch on one file. These rows are in blocks too, and are named by their number plus one. */
 export enum FileWatch {
   /** Its `Inotify` plus one, or 0 when the row is free. */
@@ -228,8 +228,10 @@ export enum Watching {
   /** Rows from here on were never used. */
   High = 1,
   Count = 2,
+  /** The block with the last names of files that somebody has open, plus one, or 0. Only Rust writes it. */
+  Names = 3,
   /** Blocks with rows, each plus one. */
-  Blocks = 3,
+  Blocks = 4,
   WORDS = Blocks + 8,
 }
 export const MAX_WATCH_BLOCKS = Watching.WORDS - Watching.Blocks
@@ -250,6 +252,24 @@ export enum App {
   WORDS = 16,
 }
 export const MAX_APPS = 256
+/** What somebody who has a descriptor for a process has heard of it. */
+export enum Life {
+  /** The row is free. */
+  None = 0,
+  Runs = 1,
+  /** It has ended, and its parent can still ask how. */
+  Ended = 2,
+  Gone = 3,
+}
+/** An open file that stands for a process, see `process-files.ts`. */
+export enum ProcessFile {
+  /** A `Life`. */
+  Life = 0,
+  Pid = 1,
+  Wait = 2,
+  WORDS = Wait + LIST_WORDS,
+}
+export const MAX_PROCESS_FILES = 64
 
 export const EVENT_BASE = MODULE_BASE
 /** Doubles stand at even words. */
@@ -269,4 +289,7 @@ export const WATCH_LIST_BASE = WATCHING_BASE + Watching.WORDS
 export const NETWORK_BASE = WATCH_LIST_BASE + WATCH_LISTS
 /** Each row has a cache line of its own. */
 export const APP_BASE = (NETWORK_BASE + Network.WORDS + 15) & ~15
-if (APP_BASE + MAX_APPS * App.WORDS > MODULE_BASE + MODULE_WORDS) throw new RangeError("the tables of modules are too small")
+export const PROCESS_FILE_BASE = APP_BASE + MAX_APPS * App.WORDS
+/** How many of them there are, so that a process that ends looks at the rows only then. */
+export const PROCESS_FILES_OPEN = PROCESS_FILE_BASE + MAX_PROCESS_FILES * ProcessFile.WORDS
+if (PROCESS_FILES_OPEN >= MODULE_BASE + MODULE_WORDS) throw new RangeError("the tables of modules are too small")

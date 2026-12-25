@@ -21,7 +21,6 @@ import { childOf, thread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
 import { kept, keptToo, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
-import { Watching } from "./watching.ts"
 
 /** More than one step of the module. */
 const LONG = 16384
@@ -31,6 +30,8 @@ const ROOM = 9000
 /** Fits into one step of the module, but goes out in parts when the pipe has only `LITTLE` room. */
 const PARTED = 6000
 const LITTLE = 3000
+/** No program has as much memory. */
+const NOWHERE = 0xffff_fff0
 const [OWN, THIRD] = [0x41, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
@@ -184,7 +185,7 @@ function writesOn(
 /** In which call a program breaks down, and how. Only Rust copies in such a way that `cutCopy` ends it. */
 interface Broken {
   readonly needsRust: boolean
-  readonly call: (h: Hand, program: Program, epoll: number) => void
+  readonly call: (h: Hand, program: Program, file: number) => void
 }
 const BROKEN: Readonly<Record<string, Broken>> = {
   "a long read": {
@@ -201,16 +202,17 @@ const BROKEN: Readonly<Record<string, Broken>> = {
       program.write(1)
     },
   },
-  "a seek": {
+  "a call of TypeScript": {
     needsRust: false,
-    // For an epoll Rust asks TypeScript.
-    call: ({ world: { calls } }, program, epoll) => {
-      const { seek } = calls
-      calls.seek = () => {
-        calls.seek = seek
+    // When there is no place for the answer, Rust asks TypeScript.
+    call: ({ world: { calls } }, program, fd) => {
+      const { fdstat } = calls
+      calls.fdstat = (...asked) => {
+        calls.fdstat = fdstat
+        fdstat.apply(calls, asked)
         throw new RangeError("Maximum call stack size exceeded.")
       }
-      program.seekTo(epoll, 1)
+      program.flagsTo(fd, NOWHERE)
     },
   },
 }
@@ -230,7 +232,6 @@ function breakDown(f: Findings, call: Broken["call"]): void {
   const [doomed, next] = [new Program(h), new Program(h)]
   next.pipe()
   const file = fileOf(h, next, OWN)
-  const epoll = new Watching(h).create()
   const victim = childOf(h, h.task, WORKER)
   const other = thread(h, victim, true)
   victim.threaded = true
@@ -240,7 +241,7 @@ function breakDown(f: Findings, call: Broken["call"]): void {
   doomed.list([BUFFER, LONG])
   f.isTrue(
     "it broke down",
-    isThrown(() => call(h, doomed, epoll)),
+    isThrown(() => call(h, doomed, file)),
   )
   bury(f, h, victim.slot, other)
   next.fill(0)

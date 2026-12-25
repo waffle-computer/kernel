@@ -11,7 +11,7 @@ import {
   type KernelLayout,
   kernelLayout,
   newMemory,
-  PageCore,
+  PageInRust,
   wordsOf,
 } from "../../core.ts"
 
@@ -31,9 +31,9 @@ const fail = (error: unknown): never => {
   throw error
 }
 /** As `System` makes it for the page's `kernel`. Here a core that doesn't start is an error of the test. */
-export function pageCore(kernel: Kernel, modules: CoreModules | undefined): PageCore | undefined {
+export function pageCore(kernel: Kernel, modules: CoreModules | undefined): PageInRust | undefined {
   if (!modules) return undefined
-  const core = new PageCore(kernel, modules, fail)
+  const core = new PageInRust(kernel, modules, fail)
   kernel.pageCore = core
   return core
 }

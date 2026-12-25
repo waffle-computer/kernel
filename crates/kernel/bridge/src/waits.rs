@@ -47,24 +47,24 @@ pub struct Tries {
 /// What there is to know about a call between two tries. In one register, because [`go_on`] takes it and gives it back.
 mod state {
     /// The bits of `layout::step`.
-    pub const HOW: u32 = 0xff;
+    pub const HOW: u32 = 0x1ff;
     /// What there is to do when the call is over: let go of the open file that its thread keeps for it, and of its question to
     /// the disk.
-    pub const FILE: u32 = 1 << 8;
-    pub const QUESTION: u32 = 1 << 9;
+    pub const FILE: u32 = 1 << 9;
+    pub const QUESTION: u32 = 1 << 10;
     pub const LEFT: u32 = FILE | QUESTION;
     /// Every handler ends it, and not only one without `SA_RESTART`.
-    pub const ENDS: u32 = 1 << 10;
-    pub const IS_FOR_CHILD: u32 = 1 << 11;
+    pub const ENDS: u32 = 1 << 11;
+    pub const IS_FOR_CHILD: u32 = 1 << 12;
     /// The call has begun to wait. Its limit counts as it was then, and is in `until` since.
-    pub const HAS_WAITED: u32 = 1 << 12;
+    pub const HAS_WAITED: u32 = 1 << 13;
     /// No handler ends it, unless it says [`ENDS`] later.
-    pub const GOES_ON: u32 = 1 << 13;
+    pub const GOES_ON: u32 = 1 << 14;
     /// From here on is how often it has waited for the disk.
     pub const ONE_LOAD: u32 = 1 << 16;
 }
 // The highest bit of `layout::step` that a program's call has. The one above it is for the page, which makes its calls without this.
-const _: () = assert!(step::ALL <= state::HOW);
+const _: () = assert!(step::SPLIT <= state::HOW);
 impl Drop for Tries {
     #[inline(always)]
     fn drop(&mut self) {
@@ -88,6 +88,13 @@ impl Tries {
     #[inline(always)]
     pub fn until(mut self, until: f64) -> Tries {
         self.state |= late(until);
+        self.until = until;
+        self
+    }
+    /// The same, but the next try doesn't know when that is over already. So the call comes to a wait, which sees a signal that has
+    /// come.
+    #[inline(always)]
+    pub fn until_after_a_look(mut self, until: f64) -> Tries {
         self.until = until;
         self
     }
@@ -306,7 +313,9 @@ fn handled(state: u32) -> Handled {
 fn go_on(state: u32, until: f64, reply: Reply) -> Next {
     match reply.result() {
         Ok(_) => Next::new(state, AGAIN),
-        Err(StopOf::Refused(RefusalOf::NotHere)) => Next::new(state, answer::NOT_HERE),
+        Err(StopOf::Refused(RefusalOf::NotHere | RefusalOf::FromPage)) => {
+            Next::new(state, answer::NOT_HERE)
+        }
         Err(StopOf::Refused(RefusalOf::Errno(failure))) => Next::new(state, failure.number()),
         // Everything below waits, for the lock too.
         Err(_) if ends_here(state) => Next::new(state, Failure::from(Errno::EINTR).number()),
@@ -351,8 +360,9 @@ const MOST_LOADS: u32 = 32;
 /// Sleeps until `wakes`, or until somebody wakes the caller. The call itself is late from `until` on.
 #[inline(never)]
 fn wait(state: u32, until: f64, wakes: f64, seen: Seen, handled: Handled) -> Next {
+    let (is_for_child, is_again) = (state & state::IS_FOR_CHILD != 0, state & step::AGAIN != 0);
     let state = state | step::AGAIN | state::FILE;
-    match host::wait(seen, wakes, state & state::IS_FOR_CHILD != 0, handled) {
+    match host::wait(seen, wakes, is_for_child, is_again, handled) {
         Ok(()) => Next::new(state | late(until), AGAIN),
         Err(failure) => Next::new(state, failure.number()),
     }

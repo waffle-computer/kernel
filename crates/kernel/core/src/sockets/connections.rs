@@ -9,6 +9,7 @@ use crate::calls::{Caller, begin};
 use crate::held::Step;
 use crate::pipes::{End, close_end, new_pipe_within};
 use crate::waits::wake_waiters;
+use crate::watches::follow;
 use abi::layout::{Domain, Errno, SocketState, SocketType, socket_wire};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::ids::{FileId, SocketId};
@@ -164,10 +165,6 @@ impl Try {
         if there.queued().get() >= there.backlog().get() {
             return Err(self.wait(me, there, row));
         }
-        // Whoever watches this file is on the list of a socket without pipes.
-        if !self.file.row().watches().is(0) {
-            return Err(Refusal::NotHere.into());
-        }
         self.reach(me, socket, listener, address)
     }
     #[inline(always)]
@@ -219,6 +216,7 @@ impl Try {
         me.set(new.peer_port(), row.port().get());
         enqueue(me, there, child);
         wake_waiters(me, there.wait());
+        follow(me, self.file)?;
         if !is_out {
             me.set(new.port(), there.port().get());
             let name = there.name().part(0, there.name_length().get());
@@ -269,9 +267,6 @@ impl Try {
     /// The socket is as new afterwards.
     #[inline(always)]
     fn hear_of_refusal(self, me: Locked, row: &Socket) -> Stop {
-        if !self.file.row().watches().is(0) {
-            return Refusal::NotHere.into();
-        }
         let error = row.error().get().unwrap_or(Errno::ECONNABORTED);
         let (from, to) = (row.incoming().get(), row.outgoing().get());
         me.set(row.error(), None);
@@ -281,6 +276,9 @@ impl Try {
         me.set(row.peer_port(), 0);
         me.set(row.name_length(), 0);
         me.set(row.state(), SocketState::New);
+        if let Err(errno) = follow(me, self.file) {
+            return errno.into();
+        }
         if let Some(pipe) = from {
             close_end(me, pipe, End::Read);
         }

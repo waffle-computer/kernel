@@ -2,9 +2,11 @@
 //!
 //! A number can come from a word that somebody else is changing, or from a program. So whoever makes one of these from a number
 //! cuts it to the size of its table: a wrong number leads to a wrong row, and never out of the tables.
-use crate::layout::{feature, group, kernel, store};
+use crate::layout::{feature, group, kernel, proc_file, store};
 use crate::word::Named;
 use core::num::NonZeroU32;
+
+const FILE_WATCH_BYTES: i32 = crate::layout::file_watch::WORDS as i32;
 
 /// Ids of tables whose size never changes, where rows count from 0. Inside is one more, so that an `Option` is one register.
 macro_rules! rows_of {
@@ -90,7 +92,15 @@ rows_of! {
     TimerId below feature::MAX_TIMERS;
     /// A `signalfd`.
     SignalFileId below feature::MAX_SIGNAL_FILES;
+    /// An open file that stands for a process.
+    ProcessFileId below feature::MAX_PROCESS_FILES;
     SocketId below feature::MAX_SOCKETS;
+    /// Somebody who hears of changes to files.
+    InotifyId below feature::MAX_INOTIFY;
+    /// One file that they watch.
+    FileWatchId below feature::MAX_WATCH_BLOCKS * (kernel::BLOCK_BYTES / FILE_WATCH_BYTES);
+    /// A part of the tree of names that is mounted. The first one is what a disk can save.
+    VolumeId below store::MAX_VOLUMES;
     /// A FIFO that somebody has open.
     FifoId below feature::MAX_FIFOS;
     /// A lock on a file.
@@ -230,9 +240,95 @@ impl InodeId {
         Some(number) => InodeId(number),
         None => panic!(),
     };
-    /// A file of `/proc` has a number, and no row.
+    /// A file of `/proc` has a number, and no row. Only `Node` meets one.
     #[inline(always)]
-    pub fn is_computed(self) -> bool {
+    fn is_computed(self) -> bool {
         self.number() >= store::COMPUTED as u32
+    }
+}
+
+/// A file of `/proc`. It has no row: its number says which process it is about, and what about it. So it never means another
+/// process later, as long as numbers of processes don't begin again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+// Safety invariant: none. Any number leads to a process that is looked for, and to an entry that is cut to how many there are.
+pub struct ProcId(NonZeroU32);
+impl ProcId {
+    const FIRST: u32 = store::COMPUTED as u32;
+    /// So many files of a process have a number.
+    pub const ENTRIES: u32 = proc_file::ENTRIES as u32;
+    /// The root, which is an inode of the store. Only as the directory of a name does it have this number.
+    pub const TOP: ProcId = match NonZeroU32::new(ProcId::FIRST) {
+        Some(number) => ProcId(number),
+        None => panic!(),
+    };
+    /// The numbers of processes that fit between `COMPUTED` and the end of a word.
+    pub const PIDS: u32 = ProcId::FIRST / ProcId::ENTRIES;
+    /// The file of a process, or of the machine when `pid` is 0. `about` says which one, and is cut to how many there are.
+    /// Nothing for a process whose number has no room.
+    #[inline(always)]
+    pub fn new(pid: u32, about: u32) -> Option<ProcId> {
+        const { assert!(ProcId::ENTRIES.is_power_of_two()) };
+        if pid >= ProcId::PIDS {
+            return None;
+        }
+        NonZeroU32::new(ProcId::FIRST + pid * ProcId::ENTRIES + about % ProcId::ENTRIES).map(ProcId)
+    }
+    #[inline(always)]
+    pub fn number(self) -> u32 {
+        self.0.get()
+    }
+    #[inline(always)]
+    pub fn pid(self) -> u32 {
+        self.number().wrapping_sub(ProcId::FIRST) / ProcId::ENTRIES
+    }
+    #[inline(always)]
+    pub fn about(self) -> u32 {
+        self.number() % ProcId::ENTRIES
+    }
+}
+/// What a name leads to, or a handle: a row of the store, or a file of `/proc`, which has none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Node {
+    Stored(InodeId),
+    Computed(ProcId),
+}
+impl Node {
+    pub const ROOT: Node = Node::Stored(InodeId::ROOT);
+}
+impl Named for Node {
+    #[inline(always)]
+    fn from_word(word: i32) -> Option<Node> {
+        InodeId::from_word(word).map(|inode| NodeWord(inode).node())
+    }
+    #[inline(always)]
+    fn word(self) -> i32 {
+        match self {
+            Node::Stored(inode) => inode.word(),
+            Node::Computed(file) => file.number() as i32,
+        }
+    }
+}
+/// A `Node` in one register, so that a result has room for something beside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct NodeWord(InodeId);
+impl NodeWord {
+    #[inline(always)]
+    pub fn node(self) -> Node {
+        if self.0.is_computed() {
+            Node::Computed(ProcId(self.0.0))
+        } else {
+            Node::Stored(self.0)
+        }
+    }
+}
+impl From<Node> for NodeWord {
+    #[inline(always)]
+    fn from(node: Node) -> NodeWord {
+        NodeWord(match node {
+            Node::Stored(inode) => inode,
+            Node::Computed(file) => InodeId(file.0),
+        })
     }
 }

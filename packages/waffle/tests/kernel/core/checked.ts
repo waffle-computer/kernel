@@ -95,8 +95,21 @@ export const CALLS = [
   "recv",
   "recvfrom",
   "recvmsg",
+  "eventfd",
+  "timerfd_create",
+  "timerfd_settime",
+  "timerfd_gettime",
+  "signalfd",
+  "epoll_create1",
+  "epoll_ctl",
+  "epoll_pwait",
+  "inotify_init1",
+  "inotify_add_watch",
+  "inotify_rm_watch",
+  "pidfd_open",
   "chdir",
   "fchdir",
+  "getcwd",
   "tty_ioctl",
   "tty_openpt",
 ] as const
@@ -156,6 +169,8 @@ export class Tally {
 
 export class CheckedCore extends RustCore {
   readonly tally = new Tally()
+  /** What the module hears when it asks for the time. A test may let something happen meanwhile. */
+  readMoment: () => number = () => super.moment()
   /** `before` runs before every store and every atomic access. It may throw, and nothing in the module can catch that. */
   constructor(
     modules: CoreModules,
@@ -184,7 +199,7 @@ export class CheckedCore extends RustCore {
   }
   protected override moment(): number {
     this.mustBeFree("moment")
-    return super.moment()
+    return this.readMoment()
   }
   protected override woken(slot: number): void {
     this.mustBeFree("woken")
@@ -197,6 +212,20 @@ export class CheckedCore extends RustCore {
   protected override notes(): void {
     this.mustBeFree("notes")
     super.notes()
+  }
+  protected override measure(slot: number): void {
+    this.mustBeFree("measure")
+    super.measure(slot)
+  }
+  protected override request(
+    slot: number,
+    ino: number,
+    what: number,
+    hash: number,
+    name: string,
+  ): number {
+    this.mustBeFree("request")
+    return super.request(slot, ino, what, hash, name)
   }
   /** For what the host asks for by itself. No call that a program makes in Wasm comes here. */
   private byHost<T>(work: () => T): T {

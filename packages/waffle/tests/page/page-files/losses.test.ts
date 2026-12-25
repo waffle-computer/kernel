@@ -7,7 +7,6 @@ import { System } from "../../../kernel/page/system.ts"
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { OwnerLossReason } from "../../../vfs/runtime-error.ts"
 import { machineOf } from "../../kernel/page/api/life/machine.ts"
 import { startLater } from "../../kernel/page/api/start-later.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "../../kernel/page/played.ts"
@@ -75,39 +74,14 @@ test("a start with the page's own signal reaches the disk Worker too", async () 
   const setup = await setupIn(withDisk({ workspaceOwnership: { onBusy: "wait", signal } }))
   expect(setup).toMatchObject({ patience: { onBusy: "wait" } })
 })
-// The start fails with an `Error` that has no code.
-test.failing(
-  "a disk Worker that ends by itself during the start is a storage failure",
-  async () => {
-    const { runtime, disk } = withDisk()
-    const starting = reasonOf(runtime.filesystem.ready())
-    await disk.setup
-    disk.says({ here: true })
-    disk.vanish()
-    expect(await starting).toMatchObject({ name: "VfsErrnoError", errno: Errno.EIO })
-  },
-)
-// The status stays `ready`, reads still answer from memory, and writes fail with `EIO`.
-test.failing(
-  "a runtime that has lost its volume has failed, and says so to each call",
-  async () => {
-    const { runtime, life, resolve } = startLater({ filesystem: SAVED })
-    onTestFinished(() => runtime.dispose().catch(() => {}))
-    const { filesystem } = runtime
-    resolve(machineOf())
-    await filesystem.ready()
-    life!.ownership.lose({ reason: OwnerLossReason.Fault, message: "the disk is gone" })
-    expect(filesystem.ownershipLost).toBe(true)
-    const calls = [
-      filesystem.readFile("/tmp/file"),
-      filesystem.writeFile("/tmp/file", "late"),
-      filesystem.sync(),
-    ]
-    const lost = calls.map(() => ({ code: "OWNER_LOST" }))
-    expect(filesystem.state.status).toBe("failed")
-    expect(await Promise.all(calls.map(reasonOf))).toMatchObject(lost)
-  },
-)
+test("a disk Worker that ends by itself during the start is a storage failure", async () => {
+  const { runtime, disk } = withDisk()
+  const starting = reasonOf(runtime.filesystem.ready())
+  await disk.setup
+  disk.says({ here: true })
+  disk.vanish()
+  expect(await starting).toMatchObject({ name: "VfsErrnoError", errno: Errno.EIO })
+})
 test("an end that could not save a volume names it", async () => {
   const { runtime, resolve } = startLater({ filesystem: SAVED })
   resolve(machineOf(() => Promise.resolve(false)))

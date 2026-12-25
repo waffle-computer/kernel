@@ -76,10 +76,11 @@ export class Parking {
    * The runtime ends. That can take as long as the disk refuses its last save, so a page that is hidden or left meanwhile still gives the
    * volume to others. It never takes it back any more, which would keep the end from its own.
    */
-  end(): void {
+  end(isLost: boolean): void {
     if (this.isEnding) return
     this.isEnding = true
-    tellOfVolume({ fate: Fate.Ended })
+    // Whoever shares the volume hears of the loss, perhaps only after this. For them it is no app that has finished.
+    if (!isLost) tellOfVolume({ fate: Fate.Ended })
   }
   stop(): void {
     this.isOver = true

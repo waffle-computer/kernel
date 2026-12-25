@@ -24,6 +24,7 @@ import {
   exited,
   hasBegun,
   isBeginning,
+  type LanesInRust,
   NONE,
   notStarted,
   P,
@@ -53,7 +54,6 @@ import {
   Turn,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
-import { LaneCore } from "./lane-core.ts"
 import type { RunnerInit, RunnerLost } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
@@ -95,6 +95,8 @@ export interface LaneOptions extends HostOptions {
   readonly spare: number
   /** How long to look for the next call before going to sleep, in tries. */
   readonly spins?: number
+  /** Makes the calls that are in Rust, in a Worker that has a core for them. */
+  readonly LaneCore?: typeof LanesInRust | undefined
 }
 type Answer = number | Promise<number>
 type LaneImport = (...args: readonly (number | bigint)[]) => Answer
@@ -197,7 +199,7 @@ export class LaneHost extends Host {
    */
   private late: Promise<number> | undefined
   /** Makes the calls that are in Rust. */
-  private readonly rust: LaneCore | undefined
+  private readonly rust: LanesInRust | undefined
 
   constructor(
     kernel: Kernel,
@@ -216,8 +218,8 @@ export class LaneHost extends Host {
       return WAITS
     }
     const { core } = this
-    if (core?.modules.lanes)
-      this.rust = new LaneCore(core, core.modules.lanes, this.calls, waits, {
+    if (core?.modules.lanes && own.LaneCore)
+      this.rust = new own.LaneCore(core, core.modules.lanes, this.calls, waits, {
         note,
         take: () => this.takeLate(),
       })
@@ -611,8 +613,10 @@ export class LaneHost extends Host {
       const go = (): void => {
         runner.moving = true
         p.deadline = Infinity
+        this.kernel.wakesUp(p.slot)
         resolve()
       }
+      this.kernel.fallsAsleep(p.slot, p.seen)
       this.waiting.set(p.slot, { p, runner, go })
       if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
     })

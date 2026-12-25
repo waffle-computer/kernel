@@ -29,17 +29,10 @@ import {
 } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EINTR, MOST_PIECES } from "../abi/wire.ts"
-import {
-  Answer,
-  type CombinedCalls,
-  type Imports,
-  laneRoomOf,
-  offeredBy,
-  PIPE_BUF,
-  type RustCore,
-  type Task,
-} from "../core.ts"
-import { WINDOW_BYTES } from "./layout.ts"
+import type { CombinedCalls } from "../core-ts/combined/calls.ts"
+import { PIPE_BUF } from "../core-ts/combined/kernel/layout.ts"
+import type { Task } from "../core-ts/combined/task.ts"
+import { WINDOW_BYTES } from "../lane/layout.ts"
 import {
   type Args,
   type Bytes,
@@ -49,8 +42,11 @@ import {
   copyIn,
   copyOut,
   unsigned,
-} from "./room.ts"
-import { SHAPES } from "./shapes.ts"
+} from "../lane/room.ts"
+import { SHAPES } from "../lane/shapes.ts"
+import { type Imports, offeredBy, type RustCore } from "./core.ts"
+import { Answer } from "./shared-numbers.ts"
+import { laneRoomOf } from "./tables.ts"
 
 /** An import of a program, called for its lane. */
 export type LaneImport = (...args: Args) => number
@@ -103,10 +99,12 @@ interface Call {
   errno: number
   /** What the plain try has done already, as the module says it, or 0. */
   done: number
+  /** Whether the program has left alone the signals that are due. All tries of a call have the same. */
+  readonly left: { isLeft: boolean }
 }
 
 const PIECE_BYTES = 8
-const WAIT_SIGNATURE = "idi"
+const WAIT_SIGNATURE = "idii"
 /** `fd_read` and the others that move bytes have a list of pieces as their second argument. */
 const LIST = 1
 const MOVES: ReadonlySet<string> = new Set(["fd_read", "fd_write", "fd_pread", "fd_pwrite"])
@@ -126,7 +124,7 @@ const as = (call: unknown): WebAssembly.ImportValue => call as WebAssembly.Impor
 /** The engine takes longer to pass a list on than numbers. A function in Wasm does not look at those that it has no name for. */
 const passed = (call: LaneImport, a: Args): number =>
   call(a[0]!, a[1]!, a[2]!, a[3]!, a[4]!, a[5]!, a[6]!, a[7]!, a[8]!, a[9]!)
-const newCall = (lane: Lane, made: Offered, args: Args): Call => ({
+const newCall = (lane: Lane, made: Offered, args: Args, left = { isLeft: false }): Call => ({
   lane,
   made,
   args,
@@ -136,6 +134,7 @@ const newCall = (lane: Lane, made: Offered, args: Args): Call => ({
   isCalled: false,
   errno: 0,
   done: 0,
+  left,
 })
 
 export class LaneCore {
@@ -226,8 +225,14 @@ export class LaneCore {
     const answer = this.make(lane, made, slow, args)
     return typeof answer === "number" ? answer : this.later.note(answer)
   }
-  private make(lane: Lane, made: Offered, slow: LaneImport, args: Args): number | Promise<number> {
-    const call = newCall(lane, made, args)
+  private make(
+    lane: Lane,
+    made: Offered,
+    slow: LaneImport,
+    args: Args,
+    left?: Call["left"],
+  ): number | Promise<number> {
+    const call = newCall(lane, made, args, left)
     this.enter(call)
     if (made.isLong(args)) return this.makeWaiting(call, slow)
     const result = passed(made.plain, args)
@@ -250,18 +255,18 @@ export class LaneCore {
     return typeof rest === "number" ? result : rest.then(() => result)
   }
   private async makeAnew(
-    { lane, made, args }: Call,
+    { lane, made, args, left }: Call,
     { seldom, seen }: FirstWait,
     slow: LaneImport,
   ): Promise<number> {
     this.waitsFor(lane, seen, Infinity, false)
     const came = await this.waits.again(lane.seat, seldom)
-    return came === BLOCK ? this.make(lane, made, slow, args) : came
+    return came === BLOCK ? this.make(lane, made, slow, args, left) : came
   }
   /** From the start. The module goes on behind what is done. */
   private async makeWaiting(plain: Call, slow: LaneImport): Promise<number> {
-    const { lane, made, args, done } = plain
-    const call = { ...newCall(lane, made, args), mayWait: true, done }
+    const { lane, made, args, done, left } = plain
+    const call = { ...newCall(lane, made, args, left), mayWait: true, done }
     made.waiting ??= Jspi.promising(made.plain) as WaitingImport
     this.enter(call)
     return this.end(call, slow, await made.waiting(...args))
@@ -325,9 +330,10 @@ export class LaneCore {
     const { kernel } = calls
     const suspend = as(new Jspi.Suspending(() => this.handed()))
     const wait = (restart: Restart): WebAssembly.ImportValue => {
-      const seldom = { restart, interrupted }
-      const first = (seen: number, until: number, isForChild: number): number =>
-        this.beginWait(seldom, seen, until, isForChild !== 0)
+      const first = (seen: number, until: number, isForChild: number): number => {
+        const seldom = { restart, interrupted, left: this.now.left }
+        return this.beginWait(seldom, seen, until, isForChild !== 0)
+      }
       return returning(WAIT_SIGNATURE, as(first), suspend, this.goOn)
     }
     const slotOf = (): number => this.now.lane.seat.proc.slot

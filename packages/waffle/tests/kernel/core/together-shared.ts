@@ -5,9 +5,10 @@ import { LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks
 import { FOLLOW } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { Command, FIFO, Flock } from "./added.ts"
+import type { Dice } from "./dice.ts"
 import { Rights } from "./programs.ts"
+import { putText } from "./put-text.ts"
 import {
-  type Dice,
   GUEST_PAGES,
   habitsOf,
   type Name,
@@ -76,8 +77,7 @@ const withPath = (
   text: `${name}(${path}, ${after.join()})`,
   run: (at) => {
     const bytes = new Uint8Array(at.runners.get(slot)!.place.memory!.buffer)
-    const { written } = new TextEncoder().encodeInto(path, bytes.subarray(PATH))
-    return at.call(slot, name, before.concat(PATH, written, after))
+    return at.call(slot, name, before.concat(PATH, putText(bytes, PATH, path), after))
   },
 })
 const open = (slot: number, path: string, rights: number, fdFlags: number): Step =>
