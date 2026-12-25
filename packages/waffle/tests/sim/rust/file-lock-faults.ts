@@ -1,4 +1,10 @@
-/** Faults in the file locks of the core in Rust. Those with the name of one in `parts/file-locks/faults.ts` do the same. */
+/**
+ * Faults in the file locks of the core in Rust. Those with the name of one in `parts/file-locks/faults.ts` do the same.
+ *
+ * `row-used-again-without-a-note` is missing, because it does no harm here. An undo brings back the lock in such a row only when
+ * the same call has given it up before, and then both locks have the same owner. The core in TypeScript clears all words of the row
+ * first, so nobody may own what comes back. This one stores the same owner once more. It has ended, so it loses all its locks.
+ */
 import { ThreadProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"
 import { FileLocksProperty } from "../parts/file-locks/rules.ts"
@@ -80,8 +86,15 @@ export const fileLockFaults = [
     "        lock::wake_everybody(&mut outside, me.worker);\n",
     "",
   ),
-  // Whoever ends between the two leaves only one of them. In TypeScript `row-used-again-without-a-note` and
-  // `lock-counted-without-a-note` do that. The types of the core in Rust let nobody change such a word without a note.
+  // It counts one that is given up. Whoever ends right after that leaves the lock, and nobody counts it any more.
+  fault(
+    "lock-counted-without-a-note",
+    LEFT,
+    FILE_LOCKS,
+    "    me.add_hot(global::locks(), -1);\n",
+    "    global::locks().without_lock().count(-1);\n",
+  ),
+  // Whoever ends between the two leaves only one of them.
   fault(
     "given-up-and-counted-in-two-changes",
     LEFT,
