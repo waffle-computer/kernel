@@ -64,15 +64,17 @@ async function toolImage(tool: Uint8Array<ArrayBuffer> | undefined): Promise<Sys
   const row: ProgramRow = { id: "tool", path: "/bin/tool", aliases: [] }
   return new SystemImage(await loadImage([row], () => Promise.resolve(tool)))
 }
-/** What a page without a volume has: its files may take `pages`, and a Worker, played here, keeps what has no room. */
-function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number): void {
+/** What a page without a volume has: its files may take `pages`, and a Worker, played here, keeps what has no room. Answers how to end it. */
+function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number): () => void {
   formatInMemory(memory, at, pages)
   const disk = openInMemory(memory, at, DISK_OWNER + 1, new FileInMemory(), pages)
   const kernel = new Kernel(memory, at, DISK_OWNER)
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  let hasEnded = false
   const turn = (): void => {
+    if (hasEnded) return
     disk.serveLoads()
     const isAsked = Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)
     if (isAsked || w[Head.DIRTY_PAGE_COUNT]! > pages >> 2) disk.commit()
@@ -80,6 +82,20 @@ function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number
     setTimeout(turn, 1).unref()
   }
   turn()
+  return () => void (hasEnded = true)
+}
+interface DiskWanted extends Pick<Wanted, "file">, Required<Pick<Wanted, "disk" | "pages">> {
+  /** How many pages all files in memory may have, when the test says it. */
+  readonly budget: number | undefined
+}
+/** Begins the disk that a test wants, and answers how to end it. */
+function startDisk(
+  { memory, at }: Pick<FileRuntime, "memory" | "at">,
+  { disk, file, pages, budget }: DiskWanted,
+): () => void {
+  if (disk === Disk.NONE) return keepInMemory(memory, at, budget ?? pages)
+  const near = new NearDisk(memory, at, disk === Disk.FORGETFUL, file, budget)
+  return () => near.end()
 }
 /** In pages, when the options have one. */
 function budgetIn({ filesystemBudget }: RuntimeOptions): number | undefined {
@@ -95,9 +111,7 @@ export async function fileRuntime({
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
   const memory = newMemory(at)
-  const budget = budgetIn(options)
-  if (disk === Disk.NONE) keepInMemory(memory, at, budget ?? pages)
-  else new NearDisk(memory, at, disk === Disk.FORGETFUL, file, budget)
+  const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, resolve } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
@@ -112,9 +126,15 @@ export async function fileRuntime({
     image,
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
+    compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
     packedProblem: () => undefined,
-    stop: () => (disk === Disk.NONE ? Promise.resolve(true) : saved(files)),
+    // As the disk's Worker, it goes on until everything is saved.
+    stop: async () => {
+      const isSaved = disk === Disk.NONE || (await saved(files))
+      endDisk()
+      return isSaved
+    },
   })
   return {
     runtime,

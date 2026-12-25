@@ -27,6 +27,8 @@ export interface Machine {
   readonly watches: () => FileWatches | undefined
   /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */
   readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
+  /** Compiles the program at `path` before anybody starts it. Never rejects. */
+  readonly compileAhead: (path: string) => Promise<void>
   /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
   readonly placeCopies: (program: number, addresses: readonly string[]) => void
   /** Why a program can't run here, or not with these addresses. It is here because only a page that runs programs loads the code for that. */

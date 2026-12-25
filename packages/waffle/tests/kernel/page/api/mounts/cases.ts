@@ -131,15 +131,15 @@ export const mountCases: readonly PageCase[] = [
           await write("/work/on-disk", 16),
         ]
       })
-      // Less than what the cache has for them.
-      const small = await inBudget(4, async ({ filesystem }) => {
+      // Less than what the cache has for them. The pages that say where contents are count too, so no sum is the budget itself.
+      const small = await inBudget(5, async ({ filesystem }) => {
         const write = (path: string, mib: number): Promise<unknown> =>
           errnoOf(filesystem.writeFile(path, new Uint8Array(mib * MIB).fill(1)))
         return [
           await write("/run/most", 3),
-          await write("/dev/shm/much", 2),
+          await write("/dev/shm/much", 3),
           await write("/dev/shm/rest", 1),
-          await write("/run/more", 1),
+          await write("/run/more", 2),
           await write("/work/on-disk", 16),
         ]
       })

@@ -79,6 +79,7 @@ export class NearDisk {
   private left = 0
   private askedAt = 0
   private random = Number(process.env.SEED ?? 1)
+  private hasEnded = false
   /** How often it forgot everything that it could. */
   forgot = 0
   constructor(
@@ -101,7 +102,12 @@ export class NearDisk {
     const [least, most] = FORGETS_AFTER
     return least + ((this.random >> 8) % (most - least))
   }
+  /** It answers nobody any more. Without this it goes on beside all later tests of the process. */
+  end(): void {
+    this.hasEnded = true
+  }
   private readonly turn = (): void => {
+    if (this.hasEnded) return
     const isAsked =
       this.serve() || Atomics.load(this.w, Head.SYNC_WANT) !== Atomics.load(this.w, Head.SYNC_DONE)
     if (Atomics.load(this.w, Head.SYNC_WANT) !== Atomics.load(this.w, Head.SYNC_DONE))
