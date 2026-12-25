@@ -7,7 +7,7 @@ import type {
 } from "../../types/files.ts"
 import { DurableWriteError } from "../../types/files.ts"
 import { absolute } from "../../own/files/paths.ts"
-import { ownBytes } from "../../../own-bytes.ts"
+import { ownBytes } from "../../../../core/own-bytes.ts"
 
 const Most = { FILE_MODE: 0o777, MODE: 0o7777 } as const
 const encoder = new TextEncoder()

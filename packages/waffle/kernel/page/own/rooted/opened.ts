@@ -7,7 +7,7 @@ import { failure, type Steps } from "../files/steps.ts"
 import { type Change, type Folder, isDirectory, type Look, UMASK } from "./folder.ts"
 import type { Entry } from "./versions.ts"
 import { End } from "./walk.ts"
-import { ownBytes } from "../../../own-bytes.ts"
+import { ownBytes } from "../../../../core/own-bytes.ts"
 
 /** So much is read or written in one go, so that others get the lock in between. */
 const STEP = 256 * 1024
