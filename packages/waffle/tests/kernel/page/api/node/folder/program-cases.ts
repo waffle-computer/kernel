@@ -296,6 +296,26 @@ const CASES: readonly FolderCase[] = [
     },
   },
   {
+    name: "a listing goes on from a place that the program has noted",
+    right: [`${MANY + 2 - FIRST} names`, true],
+    prepare: fillMany,
+    async got({ asks }) {
+      const lines = await asks(`open /host/many d dir skip ${FIRST} tell count back count`)
+      const [first, again] = lines.filter((line) => line.startsWith("count: "))
+      return [again!.slice("count: ".length).split(",")[0], first === again]
+    },
+  },
+  {
+    name: "epoll takes no files and directories, which are always ready",
+    right: [
+      "open: 4",
+      "epoll: Operation not permitted",
+      "open: 5",
+      "epoll: Operation not permitted",
+    ],
+    got: ({ asks }) => asks("open /host/a/file . epoll open /host/a d epoll"),
+  },
+  {
     name: "a listing that begins again shows what is there now",
     right: ["open: 4", "dir: 0", "count: 4 names, 0", "wait: 1", "dir: 0", "count: 5 names, 0"],
     got: ({ asks, tree }) =>

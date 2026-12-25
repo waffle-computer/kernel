@@ -43,10 +43,10 @@ const MOUNTED: readonly FolderCase[] = [
       const { mounts } = place.runtime
       const { at, id, readOnly, type } = hostMounts(place)[0]!
       const said: unknown[] = [`${new TextDecoder().decode(at)} ${type} ${readOnly}`]
-      const tries: Promise<unknown>[] = []
-      const unmount = (): void => void tries.push(errnoOf(mounts.unmount(id)))
+      // The program waits for the answer. Otherwise it could have left the folder before the page looks.
+      const unmount = async (): Promise<void> => void said.push(await errnoOf(mounts.unmount(id)))
       await asks("open /host/a/file . wait close 4 chdir /host/a wait", [unmount, unmount])
-      said.push(...(await Promise.all(tries)), await errnoOf(mounts.unmount(id)))
+      await unmount()
       return said.concat(openIn(tree).length, hostMounts(place).length)
     },
   },
@@ -93,6 +93,20 @@ const MOUNTED: readonly FolderCase[] = [
 ]
 
 const APART: readonly PageCase[] = [
+  {
+    name: "a folder that can't be mounted at its place is closed, and can be mounted at another one",
+    right: [2, 0, INSIDE],
+    got: (place) =>
+      inTree(async (tree) => {
+        const { mounts } = place.runtime
+        const nowhere = folder(tree, { at: "/none/host", createMountPoint: false })
+        const said: unknown[] = [await errnoOf(mounts.mount(nowhere)), openIn(tree).length]
+        const { id } = await mounts.mount(folder(tree))
+        said.push(await sh(place.runtime, "cat /host/file"))
+        await mounts.unmount(id)
+        return said
+      }),
+  },
   {
     name: "what is no folder of a disk, or would be written, is refused in words",
     right: [

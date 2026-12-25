@@ -352,7 +352,7 @@ export class Epolls implements FileType {
 const SETTINGS = EpollBit.ET | EpollBit.ONESHOT | EpollBit.EXCLUSIVE
 const nothing = (): void => {}
 /** Files, directories and devices are always ready, and Linux refuses to watch them. */
-const canWatch = (kind: number): boolean => kind >= (Kind.TERMINAL as number) || (kind > 0 && kind < 4)
+const canWatch = (kind: number): boolean => (kind >= (Kind.TERMINAL as number) && kind !== (Kind.FOLDER as number)) || (kind > 0 && kind < 4)
 const isLooked = (kind: number): boolean => kind === (Kind.TIMER as number) || kind === (Kind.SIGNAL as number) || kind === (Kind.EPOLL as number)
 
 /** A descriptor for a new object, or an errno with everything of this update taken back. */

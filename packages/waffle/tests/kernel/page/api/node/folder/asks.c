@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -17,6 +18,7 @@
 static int at = AT_FDCWD;
 static int fd = -1;
 static DIR *listed;
+static long told;
 /* What a call says beside its number. */
 static char text[SHOWN];
 
@@ -90,6 +92,15 @@ static long do_poll(char **a) {
   (void)a;
   struct pollfd asked = {.fd = fd, .events = POLLIN};
   return poll(&asked, 1, 0) < 0 ? -1 : asked.revents;
+}
+/* Whether `epoll` can tell of it. */
+static long do_epoll(char **a) {
+  (void)a;
+  int epoll = epoll_create1(0);
+  struct epoll_event asked = {.events = EPOLLIN};
+  int answer = epoll_ctl(epoll, EPOLL_CTL_ADD, fd, &asked), error = errno;
+  close(epoll);
+  return errno = error, answer;
 }
 static long do_stat(char **a) {
   struct stat seen;
@@ -175,6 +186,23 @@ static long do_names(char **a) {
   }
   return 0;
 }
+/* Reads so many names and says nothing of them. */
+static long do_skip(char **a) {
+  int left = atoi(a[0]);
+  while (left > 0 && readdir(listed)) left--;
+  return left;
+}
+/* Notes the place in the listing, and goes on there later. */
+static long do_tell(char **a) {
+  (void)a;
+  told = telldir(listed);
+  return told < 0;
+}
+static long do_back(char **a) {
+  (void)a;
+  seekdir(listed, told);
+  return 0;
+}
 /* How many names are left, and a sum of them that says whether each has come once. */
 static long do_count(char **a) {
   (void)a;
@@ -224,7 +252,8 @@ static const struct {
     {"rename", 2, do_rename},     {"chmod", 1, do_chmod},     {"truncate", 1, do_truncate}, {"ftruncate", 0, do_ftruncate},
     {"times", 1, do_times},       {"futimes", 0, do_futimes}, {"fsync", 0, do_fsync},     {"dir", 0, do_dir},
     {"names", 1, do_names},       {"count", 0, do_count},     {"fork", 0, do_fork},       {"wait", 0, do_wait},
-    {"exec", 0, do_exec},         {"flags", 0, do_flags},
+    {"exec", 0, do_exec},         {"flags", 0, do_flags},     {"epoll", 0, do_epoll},     {"skip", 1, do_skip},
+    {"tell", 0, do_tell},         {"back", 0, do_back},
 };
 
 int main(int count, char **given) {
