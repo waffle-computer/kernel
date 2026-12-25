@@ -25,19 +25,22 @@ runtime no longer has.
 The process and file code of release 0.0.212 has been removed, and `createRuntime()` starts the
 kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. The other
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
-`mounts.mount is not built yet`.
+`mounts.bind is not built yet`.
 
 | Works now                                                                                                                                    | Not built yet                                                                               |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                                                                                   | A runtime in Node or Bun, see below                                                         |
 | Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                               |
-| `run()` and commands with input, output and error streams                                                                                    | `boot()`, `joinWorkspace()` and `shareTerminal()`                                           |
+| `run()` and commands with input, output and error streams                                                                                    |                                                                                             |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                             |
-| Whole files by path: every `filesystem` call except those on the right                                                                       | Every `mounts` call                                                                         |
+| `boot()` with its console, further terminals, `result` and `forceStop()`                                                                     | The option `graphics` of `boot()`                                                           |
+| Whole files by path: every `filesystem` call except those on the right                                                                       | `mounts.bind()`, `noexec`, `maxBytes` of the root, and `detach` of a mount in use           |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
-| Files in memory or OPFS, and `workspaces.eraseCorrupt()`                                                                                     | Sharing a workspace between tabs                                                            |
-| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `generation` of a local listener, every other `network()` call |
+| Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` for tabs that share a workspace                | Terminals of another tab: `shareTerminal()` and `lease.serve()`                             |
+| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `generation` of a local listener                               |
+| `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                             |
+| `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           | Ways out of a command to other computers                                                    |
 |                                                                                                                                              | Windows, graphics and sound                                                                 |
 | Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
 | `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told    |
@@ -52,6 +55,15 @@ These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/previe
 In Bun, `createRuntime()` returns a runtime, but its calls reject with
 `a runtime without a page is not built yet`. In Node, importing `@waffle-os/runtime` already fails
 with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript source is exported.
+
+### Booted systems
+
+Two things differ from the release:
+
+- `boot()` doesn't reject when its executable doesn't exist. The system is over at once, and `result`
+  says that process number 1 failed to start.
+- `dispose()` keeps the output that nobody has read yet. Each terminal of the system can still be read
+  to its end afterwards.
 
 ### Files the app has to serve
 

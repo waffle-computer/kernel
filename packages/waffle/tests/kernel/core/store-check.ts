@@ -17,6 +17,7 @@ import {
 } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LOCK_NUMBER, UNDO_PAIRS } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
+import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type CombinedCalls, Head } from "../core.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -161,6 +162,18 @@ export async function checkStores(core: string | undefined): Promise<void> {
       if (!isFill(site)) say("something that is not written down")
       else if (isLost(word, site)) say("into a row that the same change has freed")
     }
+  }
+}
+/** The same for one of several parts in this process. What stores and may not is wrong in that part. */
+export async function withStoresChecked(part: () => Promise<PartResult>): Promise<PartResult> {
+  strayStores.clear()
+  await checkStores(Core.CHECKED)
+  try {
+    const { text, bad } = await part()
+    return { text, bad: bad.concat(Array.from(strayStores)) }
+  } finally {
+    watch.stores = undefined
+    await saveReached()
   }
 }
 /** For `listed.ts`, when it asks for that. Each process has a file of its own there. */

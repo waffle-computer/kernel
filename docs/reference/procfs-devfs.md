@@ -160,7 +160,7 @@ are estimates based on guest activity and reservations.
   `cpuN` row per processor after the aggregate row. Each `cpuinfo` block contains only the
   `processor` number, starting at zero.
 - `/proc/sys/kernel/pid_max` is one past the largest PID the kernel issues.
-  `/proc/sys/kernel/osrelease` reports `6.12.0`.
+  `/proc/sys/kernel/osrelease` reports `6.18.0-waffle`.
 
 The [Waffle libc profile](../host-abi.md#libc-profile-imports) reads that CPU count for both
 `sysconf` processor queries and that release for `uname`. Plain Preview 1 links keep one CPU

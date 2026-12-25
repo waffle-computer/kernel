@@ -4,6 +4,7 @@ import { OrderCheck, OrderWitness } from "./checks.ts"
 import { describeSurvivors } from "./device.ts"
 import { wrongAgainst } from "./harm.ts"
 import { Known } from "./known.ts"
+import { lackingIn, Lacks } from "./last-commit.ts"
 import { type Medium, type Pick, Survival, type Survivors } from "./medium.ts"
 import { hasOnlyTornRoot } from "./new-volume.ts"
 import { pagesOf, rootsOf, type Shown, whyNone } from "./order-report.ts"
@@ -39,12 +40,16 @@ const KINDS: readonly Survival[] = [
 ]
 const DEPTH = 6
 
-/** For a case that somebody writes: at each power cut the same happens to every flush, and all the rest goes the plain way. */
-export function sameFate(kind: Survival, at: number): { readonly pick: Pick } {
-  const answers = [KINDS.indexOf(kind), at, 0]
+/** For a case that somebody writes: what happens to each flush, one after the other and then from the start again. All the rest goes the plain way. */
+export function fates(...flushes: readonly (readonly [Survival, number])[]): {
+  readonly pick: Pick
+} {
+  const answers = flushes.flatMap(([kind, at]) => [KINDS.indexOf(kind), at, 0])
   let asked = 0
   return { pick: (stream) => (stream === "fate" ? answers[asked++ % answers.length]! : 0) }
 }
+/** The same happens to every flush at each power cut. */
+export const sameFate = (kind: Survival, at: number): { readonly pick: Pick } => fates([kind, at])
 function fate(pick: Pick): Survivors {
   return {
     kind: KINDS[pick("fate", KINDS.length)]!,
@@ -234,17 +239,24 @@ class LooseVolume {
     return `since ${volume.lostSince}, told before ${this.heardSince}, opened ${volume.group}, saw ${traces.highest}, saved ${traces.saved}\n${this.cut}`
   }
 
+  private lacks({ volume, found }: Look): Lacks {
+    return lackingIn(this.program, this.medium, volume.group, found)
+  }
+
   /** Only what is nowhere in the file cannot be told. Once the page has heard of a gap, it has to, unless that has come back. */
   private maySayNothing(look: Look, match: Match, hasTrace: boolean): boolean {
     const { world, states, hasToHear } = this
-    const { volume, traces } = look
+    const { volume, traces, shown } = look
     // When the record of a new beginning is lost, nothing leads to its groups, whose numbers are far above.
     const isOfNewBeginning =
       traces.highest > volume.group + NUMBERS_LEFT_OUT / 2 && traces.saved <= volume.group
     const isKnown = hasTrace && !isOfNewBeginning
     const isLost = match.isBack || match.index < states.confirmed
     if (isLost && !isKnown) world.sometimes(OrderWitness.SILENT)
-    const isRight = (!hasToHear || match.isBack) && !(isLost && isKnown)
+    // Every mount reads what the last commit has written, unless a tree has it. A root record says that it was saved.
+    const isHurt =
+      shown.unread.length > 0 && traces.saved >= volume.group && this.lacks(look) === Lacks.CONTENTS
+    const isRight = (!hasToHear || match.isBack) && !(isLost && isKnown) && !isHurt
     const cause = "changes are missing, and nobody is told"
     const isExpected = this.expect(OrderCheck.TELLS, isRight, cause, () => this.whyTold(look))
     this.heardSince = undefined
@@ -254,7 +266,7 @@ class LooseVolume {
 
   /** The page hears of a loss only when there is one, and since when. After that it has to hear the same again. */
   private tellsRight(look: Look, match: Match, since: number, hasTrace: boolean): boolean {
-    const { states, heardSince } = this
+    const { world, states, heardSince } = this
     const { volume, traces, shown, isLike } = look
     const { TELLS } = OrderCheck
     const why = (): string => this.whyTold(look)
@@ -266,10 +278,18 @@ class LooseVolume {
       shown.unread.length > 0 ||
       match.isBack ||
       match.index < states.confirmed
+    // Only a flush that had returned makes a mount say so. A commit behind this one proves that too.
+    const wasFlushed = traces.saved >= volume.group || traces.highest > volume.group
+    const isKnown = !isMissing && wasFlushed && this.lacks(look) === Lacks.PAGES_TO_COME
+    if (isKnown) world.sometimes(Known.PAGES_TO_COME)
     const isTime = since === heardSince || isTimeOf(since, match, isLike)
     const isRight =
-      this.expect(TELLS, isMissing, "the page is told of a loss, and nothing is missing", why) &&
-      this.expect(TELLS, isTime, "changes are missing since another time than it is told", why)
+      this.expect(
+        TELLS,
+        isMissing || isKnown,
+        "the page is told of a loss, and nothing is missing",
+        why,
+      ) && this.expect(TELLS, isTime, "changes are missing since another time than it is told", why)
     // When only contents are missing, the next look may find them in the tree. Then nothing but reading that file tells it.
     this.hasToHear ||= hasTrace || traces.highest > volume.group
     this.heardSince = since

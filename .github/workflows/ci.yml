@@ -17,7 +17,7 @@ concurrency:
 env:
   GITHUB_TOKEN: ${{ github.token }}
   BUN_VERSION: "1.4.4"
-  NODE_VERSION: "26.14.0"
+  NODE_RELEASE: "26.14.0-46561881984"
   WASI_SDK_SHA256: 92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72
 
 jobs:
@@ -32,12 +32,14 @@ jobs:
     outputs:
       push_base: ${{ steps.base.outputs.push_base }}
       fast_path: ${{ steps.verify.outcome == 'success' && steps.verify.outputs.fast_path == 'true' && 'true' || 'false' }}
+      # The run that has passed with the same files, when there is one. Then no other job runs.
+      tested_by: ${{ steps.same-tree.outputs.tested_by }}
     steps:
       # Never install dependencies or run local actions before the trusted verifier.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: history
         if: >-
-          (github.event_name == 'pull_request' && github.base_ref == 'main') ||
+          github.event_name == 'pull_request' ||
           (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced)
         continue-on-error: true
         with:
@@ -45,7 +47,7 @@ jobs:
           persist-credentials: false
       - name: Install verified standards CLI
         id: install-standards
-        if: steps.history.outcome == 'success'
+        if: steps.history.outcome == 'success' && (github.event_name != 'pull_request' || github.base_ref == 'main')
         continue-on-error: true
         timeout-minutes: 2
         env: &standards-pin
@@ -108,6 +110,12 @@ jobs:
             echo 'fast_path=true' >> "$GITHUB_OUTPUT"
           fi
           rm -f "$proof_file"
+      - name: Find a run that has passed with the same files
+        id: same-tree
+        if: github.event_name == 'pull_request' && steps.history.outcome == 'success' && steps.verify.outputs.fast_path != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: node tools/ci-same-tree.ts >> "$GITHUB_OUTPUT"
       - name: Find the nearest main ancestor that passed full CI
         id: base
         if: github.event_name == 'push' && steps.history.outcome == 'success' && steps.verify.outputs.fast_path != 'true'
@@ -142,7 +150,7 @@ jobs:
     needs: classify
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.classify.outputs.fast_path != 'true'
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.classify.outputs.fast_path != 'true' && needs.classify.outputs.tested_by == ''
     outputs:
       paths_outcome: ${{ steps.paths.outcome }}
       selection_valid: ${{ steps.select.outputs.selection_valid }}
@@ -691,7 +699,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       # Needs only Bun and the full history fetched above, so it fails before the install.
       - name: Require a changeset for published package changes
         if: github.event_name == 'pull_request'
@@ -967,7 +975,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1045,7 +1053,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1149,7 +1157,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1400,7 +1408,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1593,7 +1601,7 @@ jobs:
     name: Kernel core in Rust
     needs: artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
     env:
       LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules
@@ -1632,33 +1640,16 @@ jobs:
           cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
       - name: Build the core and look at what came out
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
-      - name: Check that the build refuses a module with data of its own
-        run: bun packages/waffle/tests/kernel/core/refused.ts
-      - name: Test the borders of the core, and calls that an exception cuts off
+      # Every part is a process with tables of its own that keeps one processor busy. Bun has the engine of Safari, and every
+      # browser has `contract` and `compare` too, for whoever changes the core. Each part leaves in a folder which lines of the
+      # core it came to. The last script names every line that changes the tables and that none of them came to.
+      - name: Try the core alone and beside the one in TypeScript, stop it at each store, and name the stores without a test
         env:
-          LAB_CORE: rust
-        run: |
-          bun packages/waffle/tests/kernel/core/borders.ts
-          bun packages/waffle/tests/kernel/core/thrown.ts
-      # Each test leaves in a folder which lines of the core it came to. The last one names every line that changes the tables
-      # and that none of them came to.
-      - name: Test the same on the build with checks, stop it at each store, and name the stores without a test
-        env:
-          LAB_CORE: rust-checked
           LAB_REACHED: ${{ runner.temp }}/reached
         run: |
           mkdir "$LAB_REACHED"
-          bun packages/waffle/tests/kernel/core/borders.ts
-          bun packages/waffle/tests/kernel/core/thrown.ts
-          bun packages/waffle/tests/kernel/core/second-module.ts
-          bun packages/waffle/tests/kernel/core/readers.ts
-          bun packages/waffle/tests/kernel/core/hard-tests.ts noted
-          bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
+          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)")
           bun packages/waffle/tests/kernel/core/listed.ts
-      # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.
-      - name: Try both versions of the core, also stopped at each step
-        working-directory: packages/waffle
-        run: bun tests/kernel/run.ts contract,compare bun
       - name: Get the programs that the kernel's tests start
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
       # The package's tests in the Core job are the same with the core in TypeScript.
@@ -1703,6 +1694,7 @@ jobs:
         env:
           CLASSIFY: ${{ needs.classify.result }}
           FAST_PATH: ${{ needs.classify.outputs.fast_path }}
+          TESTED_BY: ${{ needs.classify.outputs.tested_by }}
           RELEASE_SMOKE: ${{ needs.release-smoke.result }}
           ARTIFACTS: ${{ needs.artifacts.result }}
           PATHS_OUTCOME: ${{ needs.artifacts.outputs.paths_outcome }}
@@ -1743,6 +1735,23 @@ jobs:
           if [[ "$FAST_PATH" != false || "$RELEASE_SMOKE" != skipped ]]; then
             echo "::error::Invalid release selection ($FAST_PATH, smoke $RELEASE_SMOKE)."
             exit 1
+          fi
+          if [[ -n "$TESTED_BY" ]]; then
+            if [[ ! "$TESTED_BY" =~ ^https://github\.com/$GITHUB_REPOSITORY/actions/runs/[0-9]+$ ]]; then
+              echo "::error::Invalid earlier run ($TESTED_BY)."
+              exit 1
+            fi
+            for result in "$ARTIFACTS" "$CORE" "$PROGRAM_SMOKE" "$BROWSER_PARALLEL" "$BROWSER_WEBKIT" \
+              "$RUST_SDK" "$RELAY_SERVER" "$WAFFLIFY" "$KERNEL_CORE"; do
+              if [[ "$result" != skipped ]]; then
+                echo "::error::A run that relies on an earlier one must skip every other job ($result)."
+                exit 1
+              fi
+            done
+            message="Nothing was tested again. These are exactly the files, on the same base, that passed in $TESTED_BY. All checks and the sizes are in that run."
+            echo "::notice title=Tested before::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           if [[ "$ARTIFACTS" != success ]]; then
             echo "::error::Complete CI requires artifacts ($ARTIFACTS) to succeed."
@@ -1814,8 +1823,22 @@ jobs:
           check_conditional relay-server "$RELAY_SERVER" "$RELAY_SERVER_SELECTED"
           check_conditional wafflify "$WAFFLIFY" "$WAFFLIFY_SELECTED"
           check_conditional kernel-core "$KERNEL_CORE" "$KERNEL_CORE_SELECTED"
+      # tools/ci-same-tree.ts looks for it. Only the name counts, because an artifact can't be empty.
+      - name: Name the commit that was tested
+        id: tested
+        if: github.event_name == 'pull_request' && needs.classify.outputs.fast_path != 'true' && needs.classify.outputs.tested_by == '' && success() && steps.required.outcome == 'success'
+        continue-on-error: true
+        run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/tested-commit"
+      - uses: actions/upload-artifact@v4
+        if: steps.tested.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: ci-tested-${{ github.sha }}
+          path: ${{ runner.temp }}/tested-commit
+          retention-days: 30
+          overwrite: true
       - name: Full CI verified
-        if: needs.classify.outputs.fast_path != 'true' && success() && steps.required.outcome == 'success'
+        if: needs.classify.outputs.fast_path != 'true' && needs.classify.outputs.tested_by == '' && success() && steps.required.outcome == 'success'
         run: echo "All selected CI checks passed."
 
   publish-report:
@@ -1869,6 +1892,7 @@ jobs:
           GITHUB_TOKEN: ""
           STANDARDS_CLI: ${{ runner.temp }}/standards-cli/package/dist/cli.js
           STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
+          TESTED_BY: ${{ needs.classify.outputs.tested_by }}
           CLASSIFY_RESULT: ${{ needs.classify.result }}
           RELEASE_SMOKE_RESULT: ${{ needs.release-smoke.result }}
           ARTIFACTS_RESULT: ${{ needs.artifacts.result }}
@@ -1883,7 +1907,7 @@ jobs:
         run: |
           set -euo pipefail
           record_job() {
-            local gate="$1" result="$2" status exit_code
+            local gate="$1" result="$2" summary="${3:-$2}" status exit_code
             case "$result" in
               success) status="pass"; exit_code=0 ;;
               skipped) return 0 ;;
@@ -1892,12 +1916,15 @@ jobs:
             timeout 15 env -u GITHUB_JOB -u GITHUB_RUN_ATTEMPT node "$STANDARDS_CLI" report record \
               --gate "$gate" \
               --status "$status" \
-              --summary "$result" \
+              --summary "$summary" \
               --exit-code "$exit_code" \
               --producer-job "$gate" \
               || echo "::warning::failed to record $gate ($result) in standards report"
           }
           record_job "classify" "$CLASSIFY_RESULT"
+          if [[ -n "$TESTED_BY" ]]; then
+            record_job "tested-before" success "Same files: all other checks and the sizes are in $TESTED_BY"
+          fi
           record_job "release-smoke" "$RELEASE_SMOKE_RESULT"
           record_job "artifacts" "$ARTIFACTS_RESULT"
           record_job "core" "$CORE_RESULT"

@@ -884,6 +884,7 @@ const proc: readonly Case[] = [
     out: lines(...MACHINE.map((name) => `${name}: ${name.startsWith("sys/") ? "ok" : "EINVAL"}`)),
     fails: { new: NO_SEQUENCES },
   },
+  scene("uname and /proc say the same release", "machine release", "one release: 1"),
   {
     name: "the folders of /proc/sys look as on Linux",
     script: "machine folders",
