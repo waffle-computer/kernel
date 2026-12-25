@@ -29,17 +29,10 @@ import {
 } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EINTR, MOST_PIECES } from "../abi/wire.ts"
-import {
-  Answer,
-  type CombinedCalls,
-  type Imports,
-  laneRoomOf,
-  offeredBy,
-  PIPE_BUF,
-  type RustCore,
-  type Task,
-} from "../core.ts"
-import { WINDOW_BYTES } from "./layout.ts"
+import type { CombinedCalls } from "../core-ts/combined/calls.ts"
+import { PIPE_BUF } from "../core-ts/combined/kernel/layout.ts"
+import type { Task } from "../core-ts/combined/task.ts"
+import { WINDOW_BYTES } from "../lane/layout.ts"
 import {
   type Args,
   type Bytes,
@@ -49,8 +42,11 @@ import {
   copyIn,
   copyOut,
   unsigned,
-} from "./room.ts"
-import { SHAPES } from "./shapes.ts"
+} from "../lane/room.ts"
+import { SHAPES } from "../lane/shapes.ts"
+import { type Imports, offeredBy, type RustCore } from "./core.ts"
+import { Answer } from "./shared-numbers.ts"
+import { laneRoomOf } from "./tables.ts"
 
 /** An import of a program, called for its lane. */
 export type LaneImport = (...args: Args) => number

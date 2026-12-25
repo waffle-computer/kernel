@@ -10,12 +10,8 @@ import { AREA } from "./area.ts"
 import { HostCalls } from "./host-calls.ts"
 import { Answer } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages } from "./tables.ts"
-import type { Waits } from "./waits.ts"
+import { type Waits, waitsOf } from "./waits.ts"
 
-/** The file that a page loads, which `scripts/build-kernel.ts` makes. */
-export const CORE_FILE = "kernel.wasm"
-/** The small module for programs behind lanes, which a page loads only when it has lanes. */
-export const LANES_FILE = "kernel-lanes.wasm"
 /** The custom section of `CORE_FILE` with the small module beside programs, because each file that a page asks for delays its start. */
 export const BRIDGE_SECTION = "bridge"
 
@@ -236,6 +232,8 @@ export class RustCore extends HostCalls {
       pour: pour as WebAssembly.ImportValue,
     }
   }
+  /** How a program that sleeps in its calls waits, for `beside`. */
+  readonly waitsOf = waitsOf
   /** What the part beside a program imports for a test. */
   protected test(_memory: WebAssembly.Memory): Imports {
     return {}

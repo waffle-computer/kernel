@@ -1,5 +1,5 @@
 /** Everything behind `filesystem.root()`. The page loads it with the first folder that it opens. */
-import { FileType, LocksInRust, NONE, type StoreStat } from "../../../core.ts"
+import { FileType, NONE, type StoreStat } from "../../../core.ts"
 import { bringLate, contentPending, isPending } from "../../own/late/elsewhere.ts"
 import { Folder } from "../../own/rooted/folder.ts"
 import { FileLocks } from "../../own/rooted/locks.ts"
@@ -27,7 +27,7 @@ export function startRooted(
   lost: AbortSignal,
 ): Rooted {
   const session = new Session(files)
-  const locks = new FileLocks(kernel, files, notices, core && new LocksInRust(core))
+  const locks = new FileLocks(kernel, files, notices, core?.locks)
   // Whoever waits for one hears of the loss then, and not once somebody gives it back.
   lost.addEventListener("abort", () => locks.interrupt(), { once: true })
   const imageBytes = (source: Int32Array): Uint8Array => {

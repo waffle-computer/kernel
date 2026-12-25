@@ -38,9 +38,9 @@ import { ECANCELED } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
 import { IpFamily, IPV4_BYTES } from "../../browser/net/net-constants.ts"
 import { unmapped } from "../../browser/net/own-address.ts"
-import type { PageCore } from "../core/page.ts"
+import type { PageInRust } from "../core/page-in-rust.ts"
 import type { SocketLook } from "../core/host-calls.ts"
-import { type Arrived, type Here, SocketsInRust } from "../core/sockets-in-rust.ts"
+import type { Arrived, Here, SocketsInRust } from "../core/sockets-in-rust.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
 import { letGo, MOST_STALL_MS, opened, relay } from "./far-side.ts"
@@ -191,7 +191,7 @@ export interface OutsideOptions {
   /** See `MOST_STALL_MS`. */
   readonly mostStall?: number
   /** The page's calls in Rust. A Worker has none, nor has a system whose core is in TypeScript. */
-  readonly core?: PageCore | undefined
+  readonly core?: PageInRust | undefined
 }
 
 export class Outside {
@@ -248,7 +248,7 @@ export class Outside {
       }),
     )
     if (epoll < 0) throw new SocketError(-epoll)
-    const rust = core && new SocketsInRust(core, slot)
+    const rust = core?.socketsOf(slot)
     return new Outside(kernel, sockets, epolls, slot, epoll, load, patience, mostStall, rust)
   }
   /** Every connection that it holds is lost. */

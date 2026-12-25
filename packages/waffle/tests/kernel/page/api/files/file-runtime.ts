@@ -13,14 +13,13 @@ import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   DISK_OWNER,
   Files,
-  FilesInRust,
   Head,
   isDirty,
   Kernel,
   type KernelLayout,
   kernelLayout,
   PAGE_OWNER,
-  type PageCore,
+  type PageInRust,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -59,7 +58,7 @@ export interface FileRuntime {
   /** What the page asks for changes. */
   readonly watches: FileWatches
   /** Nothing when all of it is in TypeScript. */
-  readonly core: PageCore | undefined
+  readonly core: PageInRust | undefined
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -114,7 +113,7 @@ export async function fileRuntime({
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve } = startLater(options)
   const core = pageCore(kernel, modules)
-  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
+  const files = new PageFiles(memory, at, lastCalls, core?.files)
   const watches = watchesFor(kernel, files)
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)

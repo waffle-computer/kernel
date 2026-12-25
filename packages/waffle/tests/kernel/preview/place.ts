@@ -1,6 +1,6 @@
 /** A page and a Worker on the same tables, without programs. The test says what a server there does, one call at a time. */
 import { addedTo } from "../../../kernel/core-install.ts"
-import type { PageCore } from "../../../kernel/core/page.ts"
+import type { PageInRust } from "../../../kernel/core/page-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside, type Server as Listener } from "../../../kernel/sockets/outside.ts"
 import { memoryFor, pageCore } from "../page/api/memory.ts"
@@ -39,7 +39,7 @@ export class Place {
     readonly worker: Kernel,
     readonly outside: Outside,
     /** The way to the core in Rust. Without it the page asks the one in TypeScript. */
-    readonly core: PageCore | undefined,
+    readonly core: PageInRust | undefined,
   ) {}
   static async open(): Promise<Place> {
     const { memory, core: modules } = memoryFor(at)

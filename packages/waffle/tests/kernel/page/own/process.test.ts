@@ -1,7 +1,8 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StartPlan } from "../../../../kernel/page/own/process.ts"
-import { Errno, G, Kernel, NONE, P, PIPE_BUF, PipesInRust, PROC_BASE } from "../../core.ts"
+import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
+import { Errno, G, Kernel, NONE, P, PIPE_BUF, PROC_BASE } from "../../core.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
 
 const OTHER = 7
