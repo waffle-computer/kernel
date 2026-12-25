@@ -1,7 +1,7 @@
 /** Two words that only change together, under the lock, and what is noted of a change that code in Rust makes to them. */
 import { BLOCK_BYTES, Head, MAX_WORKERS, WORD_BYTES } from "../../kernel/core.ts"
 import { AT, TABLES_BYTES } from "./tables.ts"
-import { LockWatch } from "./watch.ts"
+import { LOCK, LockWatch } from "./watch.ts"
 
 /** Words of the last block of memory, which nobody asks for here. */
 export const FIRST = (AT.blockBytes + (AT.blocks - 1) * BLOCK_BYTES) / WORD_BYTES
@@ -29,7 +29,7 @@ export const isBehindTables = (address: number): boolean => address >= END_OF_TA
 
 /** Such code can't say anything itself. */
 export abstract class PairWatch extends LockWatch {
-  /** Until the change is whole or taken back. */
+  /** Until the change is whole, or the lock is given back without it. */
   private found: readonly [first: number, second: number] | undefined
   /** Somebody has the lock and has found this. */
   protected abstract enters(first: number, second: number): void
@@ -39,6 +39,10 @@ export abstract class PairWatch extends LockWatch {
     super.stored(address, old, now)
     this.begins(address)
     if (address === COUNT && now === 0) this.ends()
+  }
+  override changed(address: number, old: number, now: number): void {
+    super.changed(address, old, now)
+    if (address === LOCK) this.found = undefined
   }
   private begins(address: number): void {
     const { watching } = this

@@ -7,7 +7,8 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
 import { newTables } from "../../../kernel/core/tables.ts"
-import { buildPauses, compile } from "../../../scripts/build-kernel.ts"
+import { buildPauses, compile, KERNEL } from "../../../scripts/build-kernel.ts"
+import { finishModule } from "../../../scripts/kernel-module.ts"
 import type { Mutant } from "../engine.ts"
 import { AT } from "../lock/tables.ts"
 import { CRATES, RUST_FAULTS } from "./planted.ts"
@@ -50,6 +51,9 @@ function choice({ name, file, find, replace }: Mutant, number: number): string {
   if (right?.[1] !== wrong?.[1]) throw new Error(`${name}: both have to give the same name`)
   if (right && wrong) return `${right[1]}if ${isWrong} { ${wrong[2]} } else { ${right[2]} };\n`
   if (/[;}]\s*$/.test(find)) return `if ${isWrong} {\n${replace}} else {\n${find}}\n`
+  // Only once there: the compiler doesn't inline a function that has two callers, and its answer would need a stack.
+  if (replace.startsWith(find))
+    return `{ let right = ${find}; if ${isWrong} { right${replace.slice(find.length)} } else { right } }`
   return `(if ${isWrong} { ${replace} } else { ${find} })`
 }
 function plantAll(all: Sources): void {
@@ -81,7 +85,10 @@ function build(all: Sources, folder: string): void {
   const tool = buildPauses(REPOSITORY)
   for (const name of NAMES) {
     const plain = join(folder, `plain-${name}.wasm`)
-    writeFileSync(plain, compile(folder, name, [], join(folder, "target")))
+    const compiled = compile(folder, name, [], join(folder, "target"))
+    // Only for what it refuses: a planted fault can make a function use a stack, and there is none.
+    finishModule(name, compiled, KERNEL)
+    writeFileSync(plain, compiled)
     const made = [plain, join(folder, `${name}.wasm`), join(folder, `${name}.json`), "loads"]
     execFileSync(tool, made, { stdio: "inherit" })
   }
