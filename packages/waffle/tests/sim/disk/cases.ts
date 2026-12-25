@@ -130,6 +130,7 @@ const later = (request: Op, skip: number): Op => ({ ...meanwhile(request), skip 
 const other = op(OpKind.WRITE, { path: "/b", length: BLOCK })
 /** Too long for the gaps between other blocks. */
 const large = op(OpKind.WRITE, { path: "/b", length: 4 * BLOCK })
+const sixteenBlocks = op(OpKind.WRITE, { path: "/b", length: 16 * BLOCK })
 const unlink = op(OpKind.UNLINK)
 const third = op(OpKind.WRITE, { path: "/c", length: BLOCK })
 /** More than the file itself has places for. */
@@ -376,6 +377,42 @@ export const lastPagesArrive = losesPagesOf(
 const deletesOpenFile = [third, op(OpKind.KEEP, { path: "/c" }), op(OpKind.UNLINK, { path: "/c" })]
 export const pagesWithoutName = losesPagesOf([writeKept], deletesOpenFile)
 export const pagesWithoutNameBesideFile = losesPagesOf([writeKept, third], deletesOpenFile)
+
+/**
+ * The first tab is killed in a commit that frees some of an old folder. The next one frees the rest, and meanwhile saves
+ * enough for a new tree. Before each flush the power is cut once, and any of the last flushes can be lost.
+ */
+export const oldFolderOnLooseDisk: DiskInput = {
+  ...withOld(
+    packed(
+      CHROMIUM,
+      turn([write, sync], { ...killedAtCommit(2), probes: 1 }),
+      turn([sixteenBlocks, sync, ...chmodAndSync(APART), rest, chmod, sync], {
+        ...NEW_TREES,
+        probes: 1,
+      }),
+    ),
+  ),
+  loose: APART,
+}
+/** The same first tab. The root record of the second one, which goes on with the folder, arrives only in part. Two more go on after it. */
+export const oldFolderWithTornRecord = (loose: number): DiskInput => ({
+  ...withOld(
+    packed(
+      CHROMIUM,
+      turn([write, sync], { ...killedAtCommit(2), probes: loose }),
+      turn([sixteenBlocks, sync, chmod, sync], {
+        ...SECOND,
+        ...HIDDEN,
+        probes: loose,
+        faults: [tears(1, WITH_FIRST_OF_MARK, { kind: FaultKind.TORN_ENDED })],
+      }),
+      turn([chmod, sync], { ...HIDDEN, probes: loose }),
+      turn([read], { tab: 2 }),
+    ),
+  ),
+  loose,
+})
 
 /** On a disk that keeps what a flush has saved: of the first root record only two bytes arrive, before anything is saved. */
 export const firstRecordCut = scenario(

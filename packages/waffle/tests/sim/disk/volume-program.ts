@@ -639,6 +639,22 @@ export async function openFile(storage: SiteStorage): Promise<VolumeFile> {
 export function mount(options: MountOptions): Volume {
   return new Volume(options)
 }
+const NO_FACTS: Facts = { number: 0, changed: 0n, modified: 0n, contents: 0n }
+/** Every other file of the old folder has a page. */
+const oldBytes = (index: number): Uint8Array =>
+  index % 2 === 0 ? new Uint8Array(PAGE).fill(index) : new Uint8Array(0)
+/** What the files of the old folder have. Nobody sees them any more, but a rescue puts them into `lost+found`. */
+export const oldEntries = (): readonly FoundEntry[] =>
+  Array.from({ length: oldFiles }, (_, index) => ({
+    path: `${OLD}/${Math.floor(index / OLD_FOLDER)}/${index}`,
+    type: FileType.FILE,
+    mode: 0o644,
+    links: 1,
+    bytes: oldBytes(index),
+    target: "",
+    errno: 0,
+    facts: NO_FACTS,
+  }))
 /** The folder that later mounts empty, with so many files, half of them with contents. */
 export function fillOld(options: MountOptions, files: number): void {
   const volume = new Volume(options)
@@ -648,7 +664,7 @@ export function fillOld(options: MountOptions, files: number): void {
     if (i % OLD_FOLDER === 0) done.push(volume.saveNow(), volume.mkdir(folder, 0o755))
     const handle = volume.open(`${folder}/${i}`, 0o644)
     done.push(Math.min(handle, 0))
-    if (i % 2 === 0) done.push(Math.min(volume.write(handle, new Uint8Array(PAGE).fill(i), 0), 0))
+    if (i % 2 === 0) done.push(Math.min(volume.write(handle, oldBytes(i), 0), 0))
     done.push(volume.close(handle))
   }
   done.push(volume.saveNow())
