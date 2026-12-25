@@ -11,7 +11,7 @@ import {
 } from "../../../../kernel/core/memory-groups.ts"
 import { P } from "../../core.ts"
 import { FAR, group, ONE, TWO } from "./cases.ts"
-import { MEMORY_PAGES, Play } from "./play.ts"
+import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
 import { brokenTable, memberAt, PROCESSES, rowsOf, rowWord } from "./table.ts"
 import { FIRST, type GroupCalls, workerOf, Workers } from "./workers.ts"
 
@@ -74,8 +74,8 @@ export const STOPS: Readonly<Record<string, Stop>> = {
     call: (calls, caller) => calls.grow_pages(caller, 2),
   },
   "more pages elsewhere": {
-    prepare: shared,
-    call: (calls, caller) => calls.grow_pages(caller, 100),
+    prepare: (play) => group(play, ONE, TWO),
+    call: (calls, caller) => calls.grow_pages(caller, STRIDE_PAGES),
   },
   "make an area": {
     prepare: shared,
@@ -190,8 +190,8 @@ export const STOPS: Readonly<Record<string, Stop>> = {
     several,
   },
   "pages for a member while others are lost": {
-    prepare: (play) => (shared(play), play.over(TWO), play.over(FAR), undefined),
-    call: (calls, caller) => calls.grow_pages(caller, 90),
+    prepare: (play) => (group(play, ONE, TWO), play.over(TWO)),
+    call: (calls, caller) => calls.grow_pages(caller, STRIDE_PAGES),
   },
 }
 

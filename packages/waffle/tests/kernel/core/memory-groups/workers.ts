@@ -161,19 +161,30 @@ export class Workers {
   restore(saved: readonly Int32Array[]): void {
     for (const [index, part] of this.parts.entries()) part.set(saved[index]!)
   }
-  /** Whether all is as it was, but for hints and for what counts how often somebody was lost. */
+  /** Whether all is as it was, but for hints, for what counts how often somebody was lost, and for what is left in a free row. */
   isAs(saved: readonly Int32Array[]): boolean {
     return this.parts.every((part, index) =>
-      part.every((word, at) => word === saved[index]![at] || (index === 0 && MAY_DIFFER.has(at))),
+      part.every((word, at) => word === saved[index]![at] || MAY_DIFFER[index]?.(part, at)),
     )
   }
 }
-const MAY_DIFFER: ReadonlySet<number> = new Set([
+const IN_HEAD: ReadonlySet<number> = new Set([
   GroupsHead.GroupRowHint,
   G.LocksRecovered,
   G.UpdatesUndone,
   G.WordsUndone,
 ])
+const IN_FREE_ROW: ReadonlySet<number> = new Set([GroupRow.UsedFor, GroupRow.Times])
+/** For each of the parts that `save` keeps, in the same order. */
+const MAY_DIFFER: readonly (undefined | ((part: Int32Array, at: number) => boolean))[] = [
+  (_, at) => IN_HEAD.has(at),
+  undefined,
+  undefined,
+  (rows, at) => {
+    const field = at % GroupRow.WORDS
+    return !IN_FREE_ROW.has(field) && rows[at - field + GroupRow.UsedFor] === 0
+  },
+]
 const VALUE_BITS = 32n
 /** The two halves of an answer: what the call says, and one more number. */
 export const halvesOf = (reply: bigint): readonly [number, number] => [
