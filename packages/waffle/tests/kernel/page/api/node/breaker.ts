@@ -9,7 +9,7 @@ const STATUS = 3
 /** The kernel may start a third one, and then nobody could say which of them has a program. So that one never comes up. */
 const LAST = 1
 /** What the kernel starts for programs, which also does what the page tells it by the kernel's number for it. */
-const code = `import ${JSON.stringify(PROGRAM.href)}
+const code = (isShort: boolean): string => `import ${JSON.stringify(PROGRAM.href)}
 const orders = new BroadcastChannel("${ORDERS}")
 const say = globalThis.postMessage.bind(globalThis)
 let own
@@ -20,7 +20,9 @@ globalThis.postMessage = (message, more) => {
   const isReady = "ready" in message
   if (isReady && own > ${LAST}) return
   say(message, more)
-  if (isReady) orders.postMessage({ ready: own })
+  if (!isReady) return
+  orders.postMessage({ ready: own })
+  if (${isShort}) setTimeout(() => process.exit(${STATUS}), 1)
 }
 orders.onmessage = ({ data }) => {
   if (!("to" in data) || data.to !== own) return
@@ -28,21 +30,25 @@ orders.onmessage = ({ data }) => {
   setTimeout(() => { throw new Error("broken on purpose") }, 0)
 }`
 
+const lasting = new URL(moduleOf(code(false)))
+const shortLived = new URL(moduleOf(code(true)))
+
 export function breakerInHost(firstPrograms: Parameters<typeof startWithPrograms>[0]): Breaker {
   const channel = new BroadcastChannel(ORDERS)
-  let [ready, isShort] = [0, false]
+  let [made, ready, next] = [0, 0, lasting]
   const tell = (number: number, order: Order): void => channel.postMessage({ to: number, order })
-  channel.onmessage = ({ data }: MessageEvent<{ readonly ready: number }>) => {
-    ready++
-    if (isShort) tell(data.ready, Order.Close)
+  channel.onmessage = () => void ready++
+  const nextModule = (): URL => {
+    made++
+    return next
   }
   return {
-    start: startWithPrograms(firstPrograms, new URL(moduleOf(code))),
+    start: startWithPrograms(firstPrograms, nextModule),
     ready: () => ready,
     tell,
-    shorten(isNowShort) {
-      isShort = isNowShort
-      return ready
+    shorten(isShort) {
+      next = isShort ? shortLived : lasting
+      return made
     },
     end: () => channel.close(),
   }
