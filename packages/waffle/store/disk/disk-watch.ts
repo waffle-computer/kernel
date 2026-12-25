@@ -20,6 +20,9 @@ export const holdVolume = (volume: string, signal?: AbortSignal): Promise<GiveBa
   holdLock(navigator.locks, volumeLock(volume), signal)
 export const isVolumeTaken = (volume: string): Promise<boolean> =>
   isTaken(navigator.locks, volumeLock(volume))
+/** Resolves when nobody has the volume. Whoever waits stands in line for it, and holds up those behind while its page is frozen. */
+export const whenVolumeFree = (volume: string, signal: AbortSignal): Promise<void> =>
+  whenReleased(navigator.locks, volumeLock(volume), signal)
 
 /**
  * Takes the volume's lock away from the disk Worker with this `life`, for one that the browser doesn't end. Nobody can tell the
