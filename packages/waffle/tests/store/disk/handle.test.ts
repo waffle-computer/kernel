@@ -1433,47 +1433,74 @@ test("a store that fails for good after the disk has refused a save is told once
   expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
 })
 
-test.each([false, true])(
-  "the first change while another tab still has the lock is told. The tab is hidden once more: %p",
-  async (isHiddenAgain) => {
-    const file = new EndingFile(new MemoryFile())
-    const told: (number | undefined)[] = []
-    const lock = Promise.withResolvers<void>()
-    const waits = Promise.withResolvers<System>()
-    const how = run(
-      file,
-      function* (system) {
-        const { store, w } = system
-        put(store, "/before", 1)
-        letGo(w)
-        while (fileState(w) !== FileState.CLOSED) yield
-        waits.resolve(system)
-        takeBack(w)
-        yield* sync(system)
-        expect(told).toEqual([0, undefined])
-        expect(valueOf(afterCrash(file.memory), "/while")).toBe(2)
-      },
-      undefined,
-      { onUnsaved: (refusal) => void told.push(refusal), takeLock: () => lock.promise },
-    )
-    const { store, w } = await waits.promise
-    if (isHiddenAgain) letGo(w)
-    await Bun.sleep(20)
-    expect(told).toEqual([])
-    const asleep = w[Head.DISK_WAKE]!
+test("the first change while another tab still has the lock is told", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const told: (number | undefined)[] = []
+  const lock = Promise.withResolvers<void>()
+  const waits = Promise.withResolvers<System>()
+  const how = run(
+    file,
+    function* (system) {
+      const { store, w } = system
+      put(store, "/before", 1)
+      letGo(w)
+      while (fileState(w) !== FileState.CLOSED) yield
+      waits.resolve(system)
+      takeBack(w)
+      yield* sync(system)
+      expect(told).toEqual([0, undefined])
+      expect(valueOf(afterCrash(file.memory), "/while")).toBe(2)
+    },
+    undefined,
+    { onUnsaved: (refusal) => void told.push(refusal), takeLock: () => lock.promise },
+  )
+  const { store, w } = await waits.promise
+  await Bun.sleep(20)
+  expect(told).toEqual([])
+  const asleep = w[Head.DISK_WAKE]!
+  put(store, "/while", 2)
+  expect(w[Head.DISK_WAKE]).not.toBe(asleep)
+  for (let i = 0; told.length === 0 && i < 100; i++) await Bun.sleep(10)
+  expect(told).toEqual([0])
+  // Nobody has to hear of another one.
+  const wakes = w[Head.DISK_WAKE]
+  put(store, "/later", 3)
+  expect(w[Head.DISK_WAKE]).toBe(wakes!)
+  lock.resolve()
+  expect(await how).toBe(FINISHED)
+})
+test("the first change is told also when the tab was hidden once more before it had the lock", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const told: (number | undefined)[] = []
+  let isFree = false
+  const program: Program = function* (system) {
+    const { store, w } = system
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    setTimeout(() => letGo(w))
+    takeBack(w)
+    yield
+    expect([fileState(w), told]).toEqual([FileState.CLOSED, []])
     put(store, "/while", 2)
-    expect(w[Head.DISK_WAKE]).not.toBe(asleep)
-    for (let i = 0; told.length === 0 && i < 100; i++) await Bun.sleep(10)
-    expect(told).toEqual([0])
-    // Nobody has to hear of another one.
-    const wakes = w[Head.DISK_WAKE]
+    yield
     put(store, "/later", 3)
-    expect(w[Head.DISK_WAKE]).toBe(wakes!)
-    if (isHiddenAgain) takeBack(w)
-    lock.resolve()
-    expect(await how).toBe(FINISHED)
-  },
-)
+    yield
+    expect(told).toEqual([0])
+    isFree = true
+    takeBack(w)
+    yield* sync(system)
+    expect(told).toEqual([0, undefined])
+    expect(valueOf(afterCrash(file.memory), "/while")).toBe(2)
+  }
+  const takeLock = (signal: AbortSignal): Promise<void> => {
+    const { promise, resolve, reject } = Promise.withResolvers<void>()
+    signal.addEventListener("abort", () => reject(signal.reason))
+    if (isFree) resolve()
+    return promise
+  }
+  const onUnsaved = (refusal: number | undefined): void => void told.push(refusal)
+  expect(await run(file, program, undefined, { onUnsaved, takeLock })).toBe(FINISHED)
+})
 
 test("a volume that was let go is taken back, with what programs did meanwhile", async () => {
   const file = new EndingFile(new MemoryFile())
@@ -1506,7 +1533,7 @@ test("a volume that was let go is taken back, with what programs did meanwhile",
     expect(w[Head.SYNC_DONE]! - ticket).toBeLessThan(0)
     expect(w[load + LoadField.STATE]).toBe(LoadState.ASKED)
     // These words come right after the requests, and are none.
-    expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
+    expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.HEARD)
     takeBack(w)
     while (w[Head.SYNC_DONE]! - ticket < 0) yield
     expect(w[load + LoadField.STATE]).toBe(LoadState.DONE)
