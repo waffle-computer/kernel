@@ -50,10 +50,13 @@ export const partsCases: readonly PageCase[] = [
   },
   {
     name: "a signal ends a program whose library computes and never looks for one",
-    right: "the library: 6\n143\n",
+    right: "143\nthe library: 6\n",
     async got(place) {
       await installPrograms(place.runtime, [program().pkg])
-      return (await place.sh("parts compute & sleep 1; kill $!; wait $!; echo $?")).out
+      // The signal comes once the program has said something, however long its start takes.
+      const untilTold = "until [ -s /tmp/told ]; do sleep 0.1; done"
+      const script = `parts compute >/tmp/told & ${untilTold}; kill $!; wait $!; echo $?; cat /tmp/told`
+      return (await place.sh(script)).out
     },
   },
 ]

@@ -1,5 +1,8 @@
 import { type Case, lines } from "../case.ts"
 
+/** The program says how far it is, and no length of time decides whether the signal comes too early or too late. */
+const UNTIL_TOLD = "until [ -s told ]; do sleep 0.1; done"
+
 const cases: readonly Case[] = [
   {
     name: "a constructor of a library waits",
@@ -13,13 +16,14 @@ const cases: readonly Case[] = [
   },
   {
     name: "a signal ends a program while a library computes",
-    script: "echo now | waits compute & sleep 0.3; kill $!; wait $!; echo $?",
-    out: lines("the constructor read: now", 143),
+    script: `echo now | waits compute >told & ${UNTIL_TOLD}; kill $!; wait $!; echo $?; cat told`,
+    out: lines(143, "the constructor read: now"),
   },
   {
     name: "a signal ends a program while a constructor of a library waits",
-    script: "sleep 2 | waits & sleep 0.3; kill $!; wait $!; echo $?",
-    out: "143\n",
+    // The shell holds the other end, so there is never a line, nor an end of the input.
+    script: `fifo in; waits <in 2>told & exec 3>in; ${UNTIL_TOLD}; kill $!; wait $!; echo $?; cat told`,
+    out: lines(143, "the constructor reads"),
   },
   {
     name: "the same program many times, one after the other and side by side",
