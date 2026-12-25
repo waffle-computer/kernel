@@ -19,6 +19,7 @@ import {
   type Question,
   ROOT_INO,
   Signal,
+  type StoreStat,
   THREAD_OVER,
 } from "../core.ts"
 import { AT_CWD, newWorker, OTHER, stopClock, type World } from "../world.ts"
@@ -93,8 +94,16 @@ class Page {
     this.own.files.rmdir(1, `${FOLDER}/${name}`)
   }
   /** The same as a file. */
-  putFile(folder = FOLDER): void {
-    this.own.files.putNow(`${folder}/${NAME}`, CONTENTS, 0o666)
+  putFile(): void {
+    this.promise()
+    const { source, row } = this.look(PATH)
+    this.fill({ ino: row, source })
+  }
+  look(path: string): StoreStat {
+    const stat = newStat()
+    const errno = this.own.files.stat(ROOT_INO, path, true, stat)
+    if (errno < 0) throw new Error(`${path} is not there: ${errno}`)
+    return stat
   }
   /** Only what the file is like is there, and its contents come when somebody wants them. */
   promise(): void {
@@ -102,7 +111,7 @@ class Page {
     const errno = this.own.files.pend(PATH, source.fill(7), CONTENTS.length, 0o666)
     if (errno < 0) throw new Error(`it cannot be promised: ${errno}`)
   }
-  fill({ ino, source }: Question): void {
+  fill({ ino, source }: Pick<Question, "ino" | "source">): void {
     const errno = this.own.files.fillContents(ino, source!, CONTENTS)
     if (errno !== 0) throw new Error(`it cannot be filled: ${errno}`)
   }
@@ -111,11 +120,15 @@ class Page {
     const errno = this.own.calls.enter(this.h.task.home, ROOT_INO, path)
     if (errno !== 0) throw new Error(`nobody can work in ${path}: ${errno}`)
   }
-  /** The process has another thread, which leaves the directory where the paths of the first one begin. Answers how. */
-  leftBy(way: Way): () => void {
+  /**
+   * The process has another thread, which leaves the directory where the paths of the first one begin. Answers how. The one where it
+   * goes has a file with the same name when it `hasOther`.
+   */
+  leftBy(way: Way, hasOther = false): () => void {
     const { program, h } = this
     const { kernel } = h.world
     this.own.files.makeDirs(ELSEWHERE)
+    if (hasOther) this.own.files.putNow(`${ELSEWHERE}/${NAME}`, CONTENTS, 0o666)
     this.goTo(FOLDER)
     if (way === Way.REUSES) program.from = h.open(FOLDER)
     const other = thread(h, h.task, true)
@@ -319,7 +332,7 @@ const cases: Record<string, Case> = {
     f.equal("stat", page.program.stat(PATH), 0)
     page.hasAsked(f, NAME, NAME)
   },
-  "a signal handler wants another name, and the call that waits asks again"(f) {
+  "a signal handler wants another name, and the question of the call that waits stays"(f) {
     const page = new Page()
     const { program } = page
     let handled = 0
@@ -327,14 +340,19 @@ const cases: Record<string, Case> = {
       handled++
       f.equal("stat of the handler", program.stat(`${FOLDER}/other`, SECOND_PATH), 0)
     }
-    page.interrupt(handler, (question) => {
+    page.interrupt(handler, () => {
+      const question = page.questions[page.waits === 2 ? 1 : 0]!
       page.put(question.name)
-      page.answer(question)
+      f.equal(`an answer about ${question.name}`, page.answer(question), true)
     })
     f.equal("stat", program.stat(PATH), 0)
     f.equal("handlers", handled, 1)
-    f.equal("an answer to the first question", page.answer(page.questions[0]!), false)
-    page.hasAsked(f, NAME, "other", NAME)
+    f.equal(
+      "what waits below the handler's question",
+      page.questions[1]!.below!.join(),
+      `${page.questions[0]!.number}`,
+    )
+    page.hasAsked(f, NAME, "other")
   },
   "a signal handler wants the same name in a directory of another volume with the same number"(f) {
     const page = new Page()
@@ -342,15 +360,16 @@ const cases: Record<string, Case> = {
     page.mount()
     const handler = (): void =>
       f.equal("stat of the handler", program.stat(`${VOLUME}/${NAME}`, SECOND_PATH), NOENT)
-    page.interrupt(handler, (question) => {
-      if (page.questions.length === 2) return void page.answer(question, NOENT)
+    page.interrupt(handler, () => {
+      const [first, second] = page.questions
+      if (page.waits === 2) return void page.answer(second!, NOENT)
       page.put()
-      page.answer(question)
+      page.answer(first!)
     })
     f.equal("stat", program.stat(PATH), 0)
     const [first, second] = page.questions
     f.equal("numbers of the directories", second!.what, -first!.what)
-    page.hasAsked(f, NAME, NAME, NAME)
+    page.hasAsked(f, NAME, NAME)
   },
   "a process doesn't believe what the page has told another one"(f) {
     const page = new Page()
@@ -392,21 +411,19 @@ const cases: Record<string, Case> = {
   },
   "a call whose directory was left has it no longer after that"(f) {
     const page = new Page()
-    const leaves = page.leftBy(Way.REUSES)
+    const leaves = page.leftBy(Way.REUSES, true)
     page.act = (question) => {
       leaves()
       page.answer(question, NOENT)
     }
     f.equal("stat", page.program.stat(NAME), NOENT)
     page.keepsNothing(f)
-    page.putFile(ELSEWHERE)
     f.equal("stat of the other one", page.program.stat(NAME), 0)
     page.hasAsked(f, NAME)
   },
   "after a handler a call begins where the process is by then"(f) {
     const page = new Page()
-    page.leftBy(Way.LEAVES)
-    page.putFile(ELSEWHERE)
+    page.leftBy(Way.LEAVES, true)
     const handler = (): void => {
       page.keepsNothing(f)
       page.goTo(ELSEWHERE)

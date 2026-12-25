@@ -880,6 +880,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the same again", questions.answer(asked, 0), false)
     f.equal("wakes afterwards", wakes(), after)
     f.equal("what the asker hears", files.questions.answerFor(asker, ROOT_INO, 77), -Errno.IO)
+    files.questions.withdraw(asker)
     f.equal("that it is there", questions.answer(asks(h), 0), true)
     f.equal("then the asker looks again", files.questions.stateOf(asker), -Errno.AGAIN)
     f.isWhole(h)
