@@ -17,7 +17,7 @@ import { Kind } from "./kernel/kinds.ts"
 import { type Address, Domain, newAddress, newReceived, Option, type Sockets, SocketState, SocketType } from "./kernel/sockets.ts"
 import { Socket as K } from "./kernel/rows.ts"
 
-/** Of a socket without a name. */
+/** Of one without a name. */
 const SOCKET_MODE = 0o777
 const NONBLOCK_FILE = 4
 const LOOPBACK4 = 127

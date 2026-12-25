@@ -34,8 +34,7 @@ unsafe extern "C" {
     pub safe fn handles(signal: i32);
     #[link_name = "broken_pipe"]
     safe fn tell_broken_pipe() -> i32;
-    /// The `read` or `write` with `fd` that is made next has moved so many bytes already. It goes on in the open file that this
-    /// call kept.
+    /// The call with `fd` that is made next has moved so many bytes already. It goes on in the open file that this call kept.
     pub safe fn progress(bytes: u32, fd: i32);
     /// The call with paths that is made next has waited already. It goes on from the directories that this one has kept for the
     /// descriptors `from` and `to`, or `start::AT_CWD`.

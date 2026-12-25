@@ -265,6 +265,8 @@ pub fn node_of(file: FileId) -> Option<Node> {
         Behind::Fifo => row.name(),
         Behind::Pipe(_)
         | Behind::Terminal
+        | Behind::Tty
+        | Behind::Master
         | Behind::Event
         | Behind::Timer
         | Behind::Signals

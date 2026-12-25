@@ -30,6 +30,7 @@ import {
   Device,
   Files,
   Kernel,
+  Kind,
   Locks,
   COMMAND_BASE,
   COMMAND_WORDS,
@@ -675,6 +676,10 @@ const hasNoProcess = (table: Int32Array, row: number): boolean =>
 /** What is behind the name of a socket. */
 const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
   field >= Socket.Name + Math.ceil(table[row + Socket.NameLength]! / WORD_BYTES)
+/** `Own` says who made these, or whom a FIFO has met. In the row of any other file it is what the last one has left there. */
+const WITH_OWN: readonly number[] = [FileKind.PipeRead, FileKind.PipeWrite, Kind.SOCKET, Kind.FIFO]
+const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean =>
+  field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
 /** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
 const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
@@ -774,6 +779,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       words: F.WORDS,
       idle: [F.Refs, F.Flags, F.Target, F.Aux, F.Own],
       isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
+      isUnused: isLeftByAnother,
     },
     {
       name: "pipe",
@@ -973,9 +979,13 @@ export function differences(left: Tables, right: Tables, undone = false): string
   }
   return bad
 }
+/** What else a test file wants to have looked at in every world. */
+export const audits: ((world: World) => readonly string[])[] = []
 /** `own` are the handles that a Worker has for itself. */
-export function broken({ kernel, files }: World, own: readonly number[] = []): string[] {
-  return kernel.audit().concat(auditFiles(kernel, files, own), check(files))
+export function broken(world: World, own: readonly number[] = []): string[] {
+  const { kernel, files } = world
+  const more = audits.flatMap((audit) => audit(world))
+  return kernel.audit().concat(auditFiles(kernel, files, own), check(files), more)
 }
 /**
  * As on a page without storage: the disk Worker keeps everything itself, a few pages already, and all files together may get so

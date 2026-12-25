@@ -220,6 +220,7 @@ function sendWhileReplaced(bad: string[]): string {
     if (errno !== 0) bad.push(`send, at step ${step}: errno ${errno}`)
   })
 }
+
 /** All that is told of a file was true at one moment. */
 function lookWhileChanged(bad: string[]): string {
   const h = new Hand(false)

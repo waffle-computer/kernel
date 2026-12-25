@@ -110,6 +110,8 @@ export const CALLS = [
   "chdir",
   "fchdir",
   "getcwd",
+  "tty_ioctl",
+  "tty_openpt",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

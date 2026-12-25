@@ -10,13 +10,13 @@ import {
   kernelLayout,
   NetErrno,
   newAddress,
-  newMemory,
   P,
   PAGE_OWNER,
   SharedStore,
   Shut,
   SocketType,
 } from "../core.ts"
+import { memoryFor, pageCore } from "../page/api/memory.ts"
 
 const PORT = 443
 const HOST = Uint8Array.of(203, 0, 113, 20)
@@ -90,11 +90,14 @@ async function until(isSo: () => boolean): Promise<void> {
   while (!isSo()) await Bun.sleep(1)
 }
 async function world() {
-  const memory = newMemory(at)
+  const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const [page, one] = [new Kernel(memory, at, PAGE_OWNER), new Kernel(memory, at, 0)]
   const { sockets } = addedTo(one)
-  const outside = await Outside.start(page, undefined, undefined, LIMIT_MS)
+  const outside = await Outside.start(page, {
+    mostStall: LIMIT_MS,
+    core: pageCore(page, modules),
+  })
   running.push(outside)
   const to = { ...newAddress(), port: PORT, isLocal: false, host: HOST }
 

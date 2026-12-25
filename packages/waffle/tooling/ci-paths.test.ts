@@ -1866,7 +1866,14 @@ test("a change of the kernel's core or of what its tests need starts the job tha
       ["hosts/contract", "hosts/compare", "run"].map(
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
-      ["core/*", "worker/*.test", "apps/*.test", "page/**/*.test"].flatMap(testsOfKernel),
+      [
+        "core/*",
+        "worker/*.test",
+        "apps/*.test",
+        "page/**/*.test",
+        "sockets/*.test",
+        "preview/*.test",
+      ].flatMap(testsOfKernel),
     ),
   )
   expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")

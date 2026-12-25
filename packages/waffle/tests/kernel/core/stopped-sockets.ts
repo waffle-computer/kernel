@@ -29,7 +29,7 @@ const NOBODY = Uint8Array.of(NO_DOMAIN)
 /** On, for 7 seconds. */
 const LINGERS = Uint8Array.of(1, 0, 0, 0, 7, 0, 0, 0)
 /** Another process makes calls, and then the one that called before goes on. */
-function as(h: Hand, task: Task, act: () => void): void {
+export function as(h: Hand, task: Task, act: () => void): void {
   const { seat } = h.world
   const before = seat.proc
   seat.proc = task

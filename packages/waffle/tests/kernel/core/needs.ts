@@ -10,6 +10,7 @@ import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { DiskState, FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { Domain } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
@@ -73,6 +74,8 @@ import {
 } from "./programs.ts"
 import { Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
+import { inet, putAddress, unix } from "./socket-steps.ts"
+import { Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
@@ -968,6 +971,37 @@ const cases: Cases = {
     f.equal("handlers that ran", handled, 1)
     f.isTrue("it waited on", parks > 1)
     f.isWhole(h)
+  },
+  // A Worker runs its other programs while one of them waits.
+  "a socket gets the address that its program gave, however long the disk takes"(f) {
+    const OWN = "/home/u/pub/socket"
+    for (const isAlone of [true, false]) {
+      const cold = new Cold(f)
+      const { h } = cold
+      const talker = new Talker(f, h)
+      talker.program.onPark = () => parking.park!()
+      const other = new Talker(f, h, childOf(h, h.task))
+      const waits = (): void => {
+        if (!isAlone) other.bind(other.socket(), inet(0))
+        cold.serve()
+      }
+      const sockets = [Domain.UNIX, Domain.UNIX, Domain.UNIX].map((domain) => talker.socket(domain))
+      const [client, server, second] = sockets as [number, number, number]
+      const binds = (fd: number, path: string) => (): number => {
+        const there = putAddress(talker.program.place.memory!, unix(path))
+        return talker.net("bind", fd, ...there) ?? NO_ANSWER
+      }
+      const connects = (): number =>
+        talker.connect(client, unix("/home/u/pub/nothing")) ?? NO_ANSWER
+      const beside = isAlone ? "" : " beside another program"
+      cold.cold(`connect to nothing${beside}`, connects, Errno.NOENT, waits)
+      cold.cold(`bind${beside}`, binds(server, OWN), 0, waits)
+      f.equal("its name", talker.name(server, "getsockname"), unix(OWN).join())
+      cold.fillUp(true)
+      cold.gives(`bind on a full disk${beside}`, binds(second, "/open/second"), 0, waits)
+      f.isTrue("it waited for nothing", cold.parks > 0)
+      f.isWhole(h)
+    }
   },
   "the disk answers at any step of a call that waits for it, and nobody sleeps after that"(f) {
     for (const [what, [prepare, call]] of Object.entries(MISSING)) {

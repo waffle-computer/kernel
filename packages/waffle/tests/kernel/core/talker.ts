@@ -28,8 +28,9 @@ export class Talker {
     readonly f: Findings,
     readonly h: Hand,
     by?: Task,
+    pages = 8,
   ) {
-    this.program = new Program(h, 8)
+    this.program = new Program(h, pages)
     if (by) this.program.by = by
   }
   net(name: SocketName, ...args: readonly number[]): number | undefined {

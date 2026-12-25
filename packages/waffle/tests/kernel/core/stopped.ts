@@ -145,6 +145,7 @@ import {
   write,
 } from "./programs.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
+import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { eventsOf } from "./eventful.ts"
 import {
@@ -153,6 +154,7 @@ import {
   SOCKETS_KEEP_FIRST,
   SOCKETS_ONLY_IN_RUST,
 } from "./stopped-sockets.ts"
+import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
 import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
 import { Watching } from "./watching.ts"
@@ -341,6 +343,7 @@ function aChild(h: Hand): void {
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
   ...SOCKET_STOPS,
+  ...GATEWAY_STOPS,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -1243,6 +1246,7 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => wait(h, WaitOption.STOPPED),
   },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
+  ...TERMINAL_STOPS,
   kill: { prepare: aChild, call: (h) => kill(h, LAST.pid, Signal.INT), wakes: true },
   "kill with SIGCHLD": {
     prepare: (h) => {
@@ -1547,6 +1551,8 @@ interface End {
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
+  /** What somebody else still has to get done after each stop, and what is wrong with it. */
+  afterwards?(h: Hand): readonly string[]
 }
 const STATUS = 5 << 8
 /** Of a child that has `signal` still to take, in a group of its own. */
@@ -1885,6 +1891,7 @@ const ends: Readonly<Record<string, End>> = {
       goesOn(h, h.task)
     },
   },
+  ...TERMINAL_ENDS,
 }
 
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
@@ -1897,7 +1904,9 @@ export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
-  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+  for (let slot = 0; slot < at.processes; slot++)
+    for (const word of [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall])
+      words[PROC_BASE + slot * P.WORDS + word] = 0
   for (let worker = 0; worker < MAX_WORKERS; worker++)
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0
@@ -1906,6 +1915,7 @@ function comparable(live: Tables): Tables {
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of [
     G.OverWake,
+    G.ScreenWake,
     G.Demand,
     G.Deaths,
     G.LocksRecovered,
@@ -1920,7 +1930,7 @@ function comparable(live: Tables): Tables {
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
 async function tryEnd(
   name: string,
-  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS }: End,
+  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, afterwards }: End,
   fate: Fate,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
@@ -1999,6 +2009,7 @@ async function tryEnd(
     if (notOld.length > 0 && notDone.length > 0)
       for (const text of notOld.concat("or", notDone)) say(text)
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
+    for (const text of afterwards?.(hand.with(judge)) ?? []) say(text)
   }
   return {
     steps,
@@ -2063,6 +2074,11 @@ const OPENS_FIRST = [
   "set the times of a file that is watched",
   "cut a file that is watched",
 ]
+/** It takes the output for the page, and then hangs up or lets somebody else print. */
+const TAKES_OUTPUT_FIRST = [
+  "the page takes the last output, and hangs up",
+  "the page takes a part of the last output",
+]
 const IN_TWO_CHANGES = new Set(
   KEEPS_FIRST.concat(
     TELLS_APART,
@@ -2071,6 +2087,7 @@ const IN_TWO_CHANGES = new Set(
     SETS_BOTH,
     SPAWNS_FIRST,
     OPENS_FIRST,
+    TAKES_OUTPUT_FIRST,
   ),
 )
 /** TypeScript stores where a list goes on in no step, and of a file of `/proc` nothing but the position. */

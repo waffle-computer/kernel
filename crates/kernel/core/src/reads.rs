@@ -14,7 +14,7 @@ use crate::loads::ask_for;
 use crate::needs::Need;
 use crate::notices::{is_heard, tell_open};
 use crate::pages::{Halt, page_index, page_offset, place_of};
-use crate::{events, notices, pipes, proc, signal_files, sockets, timers};
+use crate::{events, notices, pipes, proc, signal_files, sockets, terminals, timers};
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
@@ -37,6 +37,7 @@ pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
         Ok(file) => file,
         Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
     };
+    // `read_file` says something else when it has taken more than its first step brings.
     if bytes > STAGE_BYTES {
         me.area().rest().put(NO_FILE);
     }
@@ -47,6 +48,9 @@ pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     }
     if kind == Some(FileKind::Computed) {
         return proc::read(caller, fd, proc::AT_POSITION, bytes, step);
+    }
+    if kind == Some(FileKind::Tty) || kind == Some(FileKind::Master) {
+        return terminals::read(caller, fd, bytes, step);
     }
     read_elsewhere(&mut outside, me, kind, fd, bytes, step).into()
 }

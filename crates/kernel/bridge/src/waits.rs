@@ -63,7 +63,7 @@ mod state {
     /// From here on is how often it has waited for the disk.
     pub const ONE_LOAD: u32 = 1 << 16;
 }
-// The highest bit of `layout::step`.
+// The highest bit of `layout::step` that a program's call has. The one above it is for the page, which makes its calls without this.
 const _: () = assert!(step::SPLIT <= state::HOW);
 impl Drop for Tries {
     #[inline(always)]
@@ -114,10 +114,11 @@ impl Tries {
         self
     }
     /// The call has moved so many bytes by now and goes on, and they are its answer when a handler has run. A read also ends with
-    /// them where it would wait. A write waits until everything is out. When it is the turn of others they run first.
+    /// them where it would wait. A write waits until everything is out. What the call has begun with them is over with it. When it
+    /// is the turn of others they run first.
     #[inline(always)]
     pub fn has_done_a_part(&mut self, bytes: u32) {
-        self.state |= state::ENDS;
+        self.state |= state::ENDS | state::FILE;
         self.goes_on(bytes);
     }
     /// The same for a call that nothing ends before it is through.
@@ -154,7 +155,21 @@ impl Tries {
     }
     /// Makes a call of one step until it is over. When it is not for here after all, the import that was there before begins anew.
     #[inline(always)]
-    pub fn until_over(mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
+    pub fn until_over(mut self, make: impl FnMut(u32) -> Reply) -> Here<u32> {
+        self.over(make)
+    }
+    /// The same for a call on the open file of `fd`. Once it has waited, `fd` may mean another file, so the import that was there
+    /// before gets the one that this call has kept.
+    #[inline(always)]
+    pub fn until_over_on(mut self, fd: i32, make: impl FnMut(u32) -> Reply) -> Here<u32> {
+        let over = self.over(make);
+        if over.is_none() {
+            self.hand_over(0, fd);
+        }
+        over
+    }
+    #[inline(always)]
+    fn over(&mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
         loop {
             match self.after(make(self.how())) {
                 Tried::Done(value) => return Some(Ok(value)),
@@ -165,6 +180,11 @@ impl Tries {
         }
     }
 
+    /// The call has waited or moved something, so it goes on in the open file that it had then.
+    #[inline(always)]
+    pub fn has_begun(&self) -> bool {
+        self.state & (step::LATER | step::AGAIN) != 0
+    }
     /// Lets go of the open file and of the question to the disk. Only a call that isn't over, but may never come back, says so
     /// itself.
     #[inline(always)]
@@ -179,7 +199,7 @@ impl Tries {
     /// has kept. A call that has not begun leaves nothing to it.
     #[inline(always)]
     pub fn hand_over(mut self, bytes: u32, fd: i32) {
-        let has_begun = self.state & (step::LATER | step::AGAIN) != 0;
+        let has_begun = self.has_begun();
         if has_begun {
             self.state &= !state::FILE;
         }

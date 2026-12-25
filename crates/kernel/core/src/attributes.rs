@@ -97,11 +97,11 @@ fn tell(quiet: Option<Quiet>, me: Caller, fd: i32) -> Result<Option<&'static Fou
             out.uid().put(row.uid().get());
             out.gid().put(row.gid().get());
         }
-        Behind::Elsewhere => return Err(Refusal::NotHere),
+        Behind::Tty | Behind::Master | Behind::Elsewhere => return Err(Refusal::NotHere),
     }
     Ok(Some(out))
 }
-/// A file that has no name anywhere. Its number is that of the row at `index`, and it has no times.
+/// A file that has no name anywhere. Its number is that of the row at `index`, it has no times, and it belongs to root.
 #[inline(always)]
 fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
     const PRIVATE: u32 = 0o600;

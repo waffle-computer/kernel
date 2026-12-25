@@ -15,11 +15,12 @@ import {
   Shut,
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, P, Signal } from "../core.ts"
+import { Errno, Signal } from "../core.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram } from "./eventful-program.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { forEnd, forErrors, toRead, toWrite } from "./polling.ts"
+import { BUFFER } from "./program.ts"
 import {
   ADDRESS,
   ADDRESS_ROOM,
@@ -28,23 +29,26 @@ import {
   LENGTH,
   putAddress,
   putRoom,
+  RESULT,
   unix,
   VALUE,
 } from "./socket-steps.ts"
 import { locksAll } from "./programs.ts"
-import { socketsOf } from "./sockets.ts"
 import { handles, interrupt, onWaits, onWakes, Talker, two } from "./talker.ts"
 
 const PORT = 5000
 const HERE = inet(PORT)
 /** On another computer. */
-const FAR = inet(PORT, [10, 0, 0, 1])
 const ONE = 0x4f
 /** What a handler with `SA_RESTART` answers. */
 const RAN_AND_RESTARTS = 1 | 2
 const LONG_MS = 7000
 /** More than a connection has room for. */
 const TOO_MUCH = 100_000
+/** One call moves no more, as on Linux. */
+const LONGEST_CALL = 0x7ffff000
+/** The largest memory, in pages. */
+const FOUR_GIB = 65536
 const KINDS = [
   [Domain.INET4, "of the internet"],
   [Domain.UNIX, "of this computer"],
@@ -108,26 +112,16 @@ function turn(talker: Talker, fd: number, level: OptionLevel, option: number, on
 const share = (talker: Talker, fd: number, on = true): void =>
   turn(talker, fd, OptionLevel.SOCKET, SocketOption.REUSEADDR, on)
 const listen = (talker: Talker, fd: number): number | undefined => talker.net("listen", fd, 4)
-/**
- * Two new sockets with the same port. The second one got it while the first one, which has the lower number, was connecting to
- * another computer, and that came to nothing.
- */
+const bindAgain = (talker: Talker, fd: number, address = HERE): number | undefined =>
+  talker.net("bind", fd, ...putAddress(talker.program.place.memory!, address))
+/** Two sockets with the same port, which both share it. The first one has the lower number. */
 function atOnePort(talker: Talker): readonly [number, number] {
-  const { f, h } = talker
-  const { kernel } = h.world
-  const sockets = socketsOf(kernel)
-  const fileOf = (fd: number): number => kernel.file(h.task.slot, fd)
-  const first = talker.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
-  const [second, gate] = [talker.socket(), talker.socket()]
-  kernel.setProc(h.task.slot, P.Gateway, sockets.openGateway(fileOf(gate)))
-  for (const fd of [first, second]) share(talker, fd)
-  talker.bind(first, HERE)
-  f.equal("connect to another computer", talker.connect(first, FAR), NetErrno.INPROGRESS)
-  talker.bind(second, HERE)
-  f.equal("accept of the gateway", talker.accept(gate), 0)
-  f.equal("settle", sockets.settle(fileOf(talker.told), NetErrno.CONNREFUSED), 0)
-  f.equal("the next connect", talker.connect(first, FAR), NetErrno.CONNREFUSED)
-  return [first, second]
+  const both = [talker.socket(), talker.socket()] as const
+  for (const fd of both) {
+    share(talker, fd)
+    talker.bind(fd, HERE)
+  }
+  return both
 }
 /** A case for each kind of connection. */
 const ofBoth = (name: string, run: (f: Findings, domain: Domain) => void): Cases =>
@@ -149,6 +143,15 @@ export const socketCases: Cases = {
     onWakes(writer, () => other.must("shutdown", one, Shut.WRITE))
     f.equal("poll", writer.program.poll(toWrite(one)), 0)
     f.equal("what poll says", writer.program.heard, "1 out")
+    f.isWhole(h)
+  },
+  "a send of 2 GiB and more says how much has gone, when nobody can read it any more"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h, undefined, FOUR_GIB)
+    const [one, there] = ends(talker, Domain.INET4)
+    f.equal("close", talker.program.close(there), 0)
+    f.equal("send", talker.net("send", one, BUFFER, 2 ** 31 + 5, 0, RESULT), 0)
+    f.equal("how much", talker.told, LONGEST_CALL)
     f.isWhole(h)
   },
   ...ofBoth("a poll for errors hears of a reset after the end of the bytes", (f, domain) => {
@@ -391,6 +394,34 @@ export const socketCases: Cases = {
     f.equal("what poll says", server.program.heard, domain === Domain.UNIX ? "1 in" : "1 hup")
     f.isWhole(h)
   }),
+  "a second shutdown fails only when both sides of the internet are over"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const isShutTwice = (domain: Domain, port: number, end: (fd: number) => void): void => {
+      const [one, there] = ends(talker, domain, inet(port))
+      const errno = domain === Domain.UNIX ? 0 : NetErrno.NOTCONN
+      f.equal("send", talker.send(there, ONE), 0)
+      talker.must("shutdown", one, Shut.WRITE)
+      f.equal("shutdown of one side again", talker.net("shutdown", one, Shut.WRITE), 0)
+      end(there)
+      for (const how of [Shut.WRITE, Shut.READ, Shut.BOTH])
+        f.equal(`${domain}, ${port}, shutdown ${how}`, talker.net("shutdown", one, how), errno)
+      talker.receives(one, ONE, 100)
+    }
+    for (const [domain] of KINDS) {
+      isShutTwice(domain, 1, (fd) => talker.must("shutdown", fd, Shut.WRITE))
+      isShutTwice(domain, 2, (fd) => f.equal("close", talker.program.close(fd), 0))
+    }
+    f.isWhole(h)
+  },
+  "a listener of this computer connects to nobody, and a new socket there receives nothing"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const address = addressFor(Domain.UNIX)
+    f.equal("connect", talker.connect(talker.listener(address), address), Errno.INVAL)
+    f.equal("receive", talker.receive(talker.socket(Domain.UNIX)), Errno.INVAL)
+    f.isWhole(h)
+  },
   "a listener of the internet that was shut down is as before its listen"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
@@ -444,6 +475,34 @@ export const socketCases: Cases = {
     f.equal("SO_ACCEPTCONN", talker.option(listener, SocketOption.ACCEPTCONN), 1)
     talker.must("listen", listener, 4)
     f.equal("connect after another listen", talker.connect(late, address), NetErrno.CONNREFUSED)
+    f.isWhole(h)
+  },
+  "two sockets have one port only when both share it and neither listens"(f) {
+    for (const [first, second] of [
+      [false, false],
+      [false, true],
+      [true, false],
+      [true, true],
+    ] as const) {
+      const h = new Hand(false)
+      const talker = new Talker(f, h)
+      const [one, other] = [talker.socket(), talker.socket()]
+      share(talker, one, first)
+      share(talker, other, second)
+      talker.bind(one, HERE)
+      const want = first && second ? 0 : NetErrno.ADDRINUSE
+      f.equal(`bind with ${first} and ${second}`, bindAgain(talker, other), want)
+      f.isWhole(h)
+    }
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [first] = atOnePort(talker)
+    const third = talker.socket()
+    share(talker, third)
+    f.equal("listen", listen(talker, first), 0)
+    f.equal("bind beside a listener", bindAgain(talker, third), NetErrno.ADDRINUSE)
+    f.equal("close of the listener", talker.program.close(first), 0)
+    f.equal("bind after that", bindAgain(talker, third), 0)
     f.isWhole(h)
   },
   "nobody listens at a port where somebody else does"(f) {
@@ -510,8 +569,7 @@ export const socketCases: Cases = {
     for (const fd of [client, other]) share(talker, fd)
     talker.bind(client, name)
     f.equal("connect", talker.connect(client, there), 0)
-    const again = talker.net("bind", other, ...putAddress(talker.program.place.memory!, name))
-    f.equal("bind", again, NetErrno.ADDRINUSE)
+    f.equal("bind", bindAgain(talker, other, name), NetErrno.ADDRINUSE)
     f.isWhole(h)
   },
 }

@@ -95,7 +95,7 @@ fn is_by_ipv4(row: &Socket, to: Option<Address>) -> bool {
     to.map_or(has_ipv4, Address::is_ipv4)
 }
 /// Puts a part of a large one behind the others. The thread keeps the pipe for it as the second open file of its call, so it goes
-/// with the call, however that ends.
+/// with the call, however that ends. A call that begins has none yet, see `opened`.
 #[inline(never)]
 fn collect(
     me: Locked,
@@ -240,6 +240,16 @@ fn put_down(me: Locked, target: SocketId, sender: Sender, from: Source, length: 
 }
 
 // Receiving
+
+/// The process that has sent the first datagram that waits, or none.
+pub fn sender_of_first(row: &Socket) -> Pid {
+    let waits = |pipe: &PipeId| held(pipe.row()) > 0;
+    row.incoming().get().filter(waits).map_or(Pid(0), |pipe| {
+        let tail = pipe.row().tail().get();
+        let told = word_at(pipe, tail.wrapping_add(datagram::DOMAIN));
+        Pid((told >> PID) as i32)
+    })
+}
 
 /// A part of the first datagram onto the stage, from `from` on. `bytes` is all that the call still wants. The last step takes the
 /// datagram away, with whatever nobody wanted.

@@ -1,13 +1,13 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StartPlan } from "../../../../kernel/page/own/process.ts"
-import { Errno, G, Kernel, NONE, P, type PageCore, PIPE_BUF, PROC_BASE } from "../../core.ts"
+import { Errno, G, Kernel, NONE, P, PIPE_BUF, PipesInRust, PROC_BASE } from "../../core.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
 
 const OTHER = 7
 /** What a pipe holds. */
 const ROOM = 64 * 1024
-/** What Rust moves for the page at once. */
+/** What Rust takes from the page in one step. */
 const PIECE = 8 * 1024
 const KILL = 9
 const PLAN: StartPlan = {
@@ -56,14 +56,31 @@ function afterReserving(): Rival {
   })
   return rival
 }
-/** Takes it after each piece that Rust has moved. */
-function afterPieces(core: PageCore): Rival {
+/** Takes it after each step of a write, until `moves` is over. */
+async function afterSteps(moves: (rival: Rival) => Promise<void>): Promise<void> {
   const rival = new Rival()
-  const make = core.make.bind(core)
-  spyOn(core, "make").mockImplementation((slot, call) => {
-    const result = make(slot, call)
+  const { writeStep } = PipesInRust.prototype
+  const steps = spyOn(PipesInRust.prototype, "writeStep").mockImplementation(function (
+    this: PipesInRust,
+    ...given
+  ) {
+    const count = writeStep.apply(this, given)
     rival.take()
-    return result
+    return count
+  })
+  await moves(rival).finally(() => steps.mockRestore())
+}
+/** Takes it when the next long read has copied its bytes and has not taken them yet. */
+function afterCopy(): Rival {
+  const rival = new Rival()
+  const { copied } = PipesInRust.prototype
+  spyOn(PipesInRust.prototype, "copied").mockImplementationOnce(function (
+    this: PipesInRust,
+    ...given
+  ) {
+    const bytes = copied.apply(this, given)
+    rival.take()
+    return bytes
   })
   return rival
 }
@@ -134,17 +151,19 @@ test("somebody has the lock in the middle of a long write and a long read: what 
   const { process, core } = page
   if (!core) return
   const [read, write] = await onePipe()
-  const rival = afterPieces(core)
   const sent = bytesOf(30_000)
-  for (let at = 0, count = 0; at < sent.length; at += count) {
-    count = await process.give(write, sent.subarray(at))
-    expect(count).toBe(Math.min(sent.length - at, PIECE))
-    expect(rival.giveBack()).toBe(true)
-  }
-  for (let at = 0; at < sent.length; at += PIECE) {
-    expect(await process.take(read, ROOM)).toEqual(sent.slice(at, at + PIECE))
-    expect(rival.giveBack()).toBe(true)
-  }
+  await afterSteps(async (rival) => {
+    for (let at = 0, count = 0; at < sent.length; at += count) {
+      count = await process.give(write, sent.subarray(at))
+      expect(count).toBe(Math.min(sent.length - at, PIECE))
+      expect(rival.giveBack()).toBe(true)
+    }
+  })
+  const rival = afterCopy()
+  const taking = process.take(read, ROOM)
+  await Bun.sleep(5)
+  expect(rival.giveBack()).toBe(true)
+  expect(await taking).toEqual(sent)
 })
 test("somebody has the lock between two steps of a start: it goes on, and leaves nothing behind", async () => {
   const { process, core } = page

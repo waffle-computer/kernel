@@ -220,7 +220,7 @@ impl Span {
 }
 /// Bytes of the program onto the stage.
 #[inline(never)]
-fn put(mut offset: u32, mut from: Span) {
+pub fn put(mut offset: u32, mut from: Span) {
     if from.bytes >= FOR_JAVASCRIPT {
         return stage::fill(from.at, offset, from.bytes);
     }
@@ -243,7 +243,7 @@ fn put(mut offset: u32, mut from: Span) {
 }
 /// Bytes from the stage into the program.
 #[inline(never)]
-fn take(mut offset: u32, mut to: Span) {
+pub fn take(mut offset: u32, mut to: Span) {
     if to.bytes >= FOR_JAVASCRIPT {
         return stage::empty(offset, to.at, to.bytes);
     }
@@ -359,7 +359,7 @@ fn send_whole(mut path: Span, mut offset: u32) {
 /// An address and a length.
 const PIECE_BYTES: u32 = 8;
 /// One call moves no more, as on Linux: the largest count that ends with a page.
-const LONGEST_CALL: u32 = 0x7fff_f000;
+pub const LONGEST_CALL: u32 = 0x7fff_f000;
 
 /// The list of a call, and how far the call has come in it. It reads each piece once, when it gets there, and keeps it.
 #[derive(Clone, Copy)]

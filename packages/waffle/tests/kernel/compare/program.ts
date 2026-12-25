@@ -5,6 +5,7 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { type ChildStart, P, type RustCore, Task } from "../core.ts"
+import { jumpOut, StillWaits } from "../still-waits.ts"
 import { OTHER, type World } from "../world.ts"
 
 /** How a call ended that did not return. */
@@ -46,16 +47,16 @@ const THREADS = { module: "wasi", name: "thread-spawn" }
 const FOR_EVER = -1n
 const encoder = new TextEncoder()
 
-class MustWait extends Error {}
-
 const isPointer = (given: Given): given is At =>
   typeof given === "object" && given !== null && !(given instanceof Uint8Array) && "at" in given
 function importOf(name: string): { readonly module: string; readonly parts: readonly Part[] } {
-  const module = SPACES.find((space) => SHAPES.has(`${space}.${name}`))
-  if (!module) throw new Error(`lane/shapes.ts knows no call ${name}`)
-  // A shape has them in the order of a lane's window, and a case gives them in that of the arguments.
-  const { parts } = SHAPES.get(`${module}.${name}`)!
-  return { module, parts: parts.toSorted((one, other) => one.at - other.at) }
+  for (const module of SPACES) {
+    const full = `${module}.${name}`
+    // A shape has them in the order of a lane's window, and a case gives them in that of the arguments.
+    const parts = SHAPES.get(full)?.parts.toSorted((one, other) => one.at - other.at)
+    if (parts) return { module, parts }
+  }
+  throw new Error(`lane/shapes.ts knows no call ${name}`)
 }
 
 export class Program {
@@ -66,6 +67,8 @@ export class Program {
   out = 0
   private next = START
   private readonly places = new Map<string, Place>()
+  /** Who still waits, and in which call. */
+  private readonly asleep = new Map<Task, Place>()
   constructor(
     readonly world: World,
     readonly isShared: boolean,
@@ -110,6 +113,7 @@ export class Program {
     return this.make(module, name, args)
   }
   private make(module: string, name: string, args: readonly (number | bigint)[]): Answer {
+    this.goOn()
     const place = this.enter(module, name)
     const call = place.imports[module]![name] as unknown as (
       ...args: readonly (number | bigint)[]
@@ -117,10 +121,22 @@ export class Program {
     try {
       return this.withCause(place, () => call(...args))
     } catch (error) {
+      if (error instanceof StillWaits) {
+        error.over()
+        this.asleep.set(this.task, place)
+        return Ended.WAITS
+      }
       if (error === LEAVE) return Ended.LEFT
-      if (error instanceof MustWait) return Ended.WAITS
       throw error
     }
+  }
+  /** Whoever makes another call sleeps no more, so a handler has jumped out of the one in which they waited. */
+  goOn(): void {
+    const place = this.asleep.get(this.task)
+    if (!place) return
+    this.asleep.delete(this.task)
+    place.seat.proc = this.task
+    jumpOut(place.seat)
   }
   /** What breaks off a call in Rust reaches its caller as a trap. */
   private withCause(place: Place, call: () => number): number {
@@ -128,7 +144,7 @@ export class Program {
       return call()
     } catch (thrown) {
       const error = causeOf(place.seat, thrown)
-      this.cutOff(place)
+      if (!(error instanceof StillWaits)) this.cutOff(place)
       throw error
     }
   }
@@ -158,6 +174,11 @@ export class Program {
   write(fd: number, ...lengths: readonly number[]): Answer {
     this.fill()
     return this.move("fd_write", fd, lengths)
+  }
+  writeText(fd: number, text: string): Answer {
+    const bytes = encoder.encode(text)
+    this.bytes.set(bytes, BUFFER)
+    return this.move("fd_write", fd, [bytes.length])
   }
   /** From a place in the file on. Its position stays. */
   readAt(fd: number, position: number, ...lengths: readonly number[]): Answer {
@@ -247,15 +268,15 @@ export class Program {
     return hasLength ? [at, count] : [at]
   }
   private placeOf(module: string, name: string): Place {
-    const { threaded } = this.task
-    const key = threaded ? `${name} in a thread` : name
+    const { pid, slot, threaded } = this.task
+    const key = [pid, slot, name, threaded].join()
     const known = this.places.get(key)
     if (known) return known
     const { calls, kernel } = this.world
     const placement = parkPlacement(calls as Calls<Task>, () => {
-      throw new MustWait()
+      throw new StillWaits(place.seat)
     })
-    const place = makePlace(
+    const place: Place = makePlace(
       // Only a program that has this one has threads, and its calls hold the files that they use.
       { wanted: [{ module, name }].concat(this.isShared || threaded ? THREADS : []) },
       calls,

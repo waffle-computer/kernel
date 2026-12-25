@@ -87,9 +87,8 @@ row! {
         wanted: Wanted = WANTED;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
-        wakes_system: Own<bool> = WAKES_SYSTEM;
-        wakes_listeners: Own<bool> = WAKES_LISTENERS;
-        wakes_page: Own<bool> = WAKES_PAGE;
+        /// Who else has to be, in the bits of `lock::beside`, and which watchers of the page.
+        wakes_beside: Own<u32> = WAKES_BESIDE;
         wakes_watchers: [Own<u32>; InotifyId::WORDS] = WAKES_WATCHERS;
         has_wakes: Own<bool> = ANY_WAKES;
         /// Hints: under which name a directory was found the last time.

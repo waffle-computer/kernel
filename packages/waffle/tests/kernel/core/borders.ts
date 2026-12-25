@@ -750,7 +750,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a limit of descriptors holds for every call that opens something"(f) {
     const h = new Hand(false)
     const { slot } = h.task
-    const epolls = eventsOf(h.world).epolls
+    const { epolls } = eventsOf(h.world)
     f.equal("the limit", setLimits(h, Resource.DESCRIPTORS, [2n, 4n]), 0)
     f.equal("the first one", epolls.create(slot, false), 0)
     f.equal("the last one", epolls.create(slot, false), 1)

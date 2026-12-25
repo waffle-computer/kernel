@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 2110295248;
+pub const VERSION: i32 = -1960760181;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -112,6 +112,8 @@ pub mod proc {
     pub const ALARM_BY: u32 = 276;
     pub const ALARM_AT: u32 = 280;
     pub const ALARM_EVERY: u32 = 288;
+    pub const TTY_UNTIL: u32 = 296;
+    pub const TTY_CALL: u32 = 304;
     pub const CLOSING: u32 = 308;
     pub const ASLEEP: u32 = 312;
     pub const TAKEN: u32 = 320;
@@ -345,6 +347,7 @@ pub mod ready {
 pub mod signal {
     pub const HUP: i32 = 1;
     pub const INT: i32 = 2;
+    pub const QUIT: i32 = 3;
     pub const ILL: i32 = 4;
     pub const TRAP: i32 = 5;
     pub const BUS: i32 = 7;
@@ -773,7 +776,8 @@ pub mod terminal {
     pub const OWNER: u32 = 644;
     pub const WRITER: u32 = 648;
     pub const INPUT_OVER: u32 = 652;
-    pub const END: u32 = 656;
+    pub const READER: u32 = 656;
+    pub const END: u32 = 660;
 }
 pub mod terminal_line {
     pub const RAW_TAIL: u32 = 0;
@@ -824,6 +828,100 @@ pub mod control_character {
     pub const DISCARD: i32 = 13;
     pub const WERASE: i32 = 14;
     pub const LNEXT: i32 = 15;
+}
+pub mod input_flag {
+    pub const ISTRIP: i32 = 32;
+    pub const INLCR: i32 = 64;
+    pub const IGNCR: i32 = 128;
+    pub const ICRNL: i32 = 256;
+    pub const IXON: i32 = 1024;
+    pub const IXANY: i32 = 2048;
+    pub const IMAXBEL: i32 = 8192;
+    pub const IUTF8: i32 = 16384;
+}
+pub mod output_flag {
+    pub const OPOST: i32 = 1;
+    pub const ONLCR: i32 = 4;
+    pub const OCRNL: i32 = 8;
+    pub const ONOCR: i32 = 16;
+    pub const ONLRET: i32 = 32;
+}
+pub mod local_flag {
+    pub const ISIG: i32 = 1;
+    pub const ICANON: i32 = 2;
+    pub const ECHO: i32 = 8;
+    pub const ECHOE: i32 = 16;
+    pub const ECHOK: i32 = 32;
+    pub const ECHONL: i32 = 64;
+    pub const NOFLSH: i32 = 128;
+    pub const TOSTOP: i32 = 256;
+    pub const ECHOCTL: i32 = 512;
+    pub const ECHOKE: i32 = 2048;
+    pub const IEXTEN: i32 = 32768;
+}
+pub mod new_termios {
+    pub const WORD_0: i32 = 24832;
+    pub const WORD_1: i32 = 5;
+    pub const WORD_2: i32 = 191;
+    pub const WORD_3: i32 = 35387;
+    pub const WORD_4: i32 = 2132542208;
+    pub const WORD_5: i32 = 16778261;
+    pub const WORD_6: i32 = 437457152;
+    pub const WORD_7: i32 = 386863616;
+    pub const WORD_8: i32 = 22;
+    pub const WORD_9: i32 = 0;
+    pub const WORD_10: i32 = 0;
+    pub const WORD_11: i32 = 0;
+    pub const WORD_12: i32 = 0;
+    pub const WORD_13: i32 = 38400;
+    pub const WORD_14: i32 = 38400;
+}
+pub mod terminal_call {
+    pub const NO_CALL: u32 = 0;
+    pub const WRITES: u32 = 1;
+    pub const READS: u32 = 2;
+    pub const KIND: u32 = 3;
+    pub const LEAST_SHIFT: u32 = 2;
+    pub const TENTHS_SHIFT: u32 = 10;
+}
+crate::numbered! { Flush
+    Input = 0,
+    Output = 1,
+    Both = 2,
+}
+crate::numbered! { FlowCall
+    Stop = 0,
+    Start = 1,
+    SendStop = 2,
+    SendStart = 3,
+}
+crate::numbered! { Flow
+    Running = 0,
+    Stopped = 1,
+    Muted = 2,
+    Held = 3,
+    HeldMuted = 4,
+}
+pub mod ring {
+    pub const RAW: u32 = 8192;
+    pub const READ: u32 = 16384;
+    pub const OUT: u32 = 32768;
+    pub const LINES: u32 = 1024;
+    pub const READABLE: u32 = 12288;
+    pub const LINE: u32 = 4096;
+}
+pub mod pty_flag {
+    pub const CLOEXEC: i32 = 1;
+    pub const NONBLOCK: i32 = 2;
+    pub const NOCTTY: i32 = 4;
+    pub const RDONLY: i32 = 8;
+    pub const WRONLY: i32 = 16;
+}
+pub mod pty {
+    pub const PTMX: i32 = 1282;
+    pub const PTY_MAJOR: i32 = 34816;
+    pub const CC_BYTE: i32 = 17;
+    pub const DISABLED: i32 = 0;
 }
 pub mod ioctl {
     pub const TCGETS: u32 = 21505;
@@ -936,8 +1034,8 @@ pub mod socket {
     pub const PEER: u32 = 72;
     pub const RECEIVE_LIMIT: u32 = 76;
     pub const SEND_LIMIT: u32 = 80;
-    pub const LINGER: u32 = 84;
-    pub const PEER_IMAGE: u32 = 88;
+    pub const PEER_IMAGE: u32 = 84;
+    pub const LINGER: u32 = 88;
     pub const WAIT: u32 = 92;
     pub const NAME: u32 = 224;
     pub const WORDS: u32 = 332;
@@ -1183,6 +1281,9 @@ crate::numbered! { Device
 pub mod terminal_device {
     pub const PTY_MAJOR: i32 = 34816;
     pub const CONSOLE: i32 = 1281;
+}
+pub mod terminal_number {
+    pub const CONSOLE: u32 = 0;
 }
 pub mod file_system {
     pub const PIPES: i32 = 1;
@@ -1486,6 +1587,10 @@ pub mod step {
     pub const PEEK: u32 = 64;
     pub const ALL: u32 = 128;
     pub const SPLIT: u32 = 256;
+    pub const IN_PLACE: u32 = 512;
+}
+pub mod moved {
+    pub const NEEDS_MORE: u32 = 1073741824;
 }
 pub mod open_how {
     pub const ACCESS: i32 = 3;
@@ -1522,6 +1627,25 @@ pub mod wait_how {
 pub mod taken_over {
     pub const NOT_THEIRS: i32 = -2147483648;
 }
+pub mod shown {
+    pub const TAIL: u32 = 0;
+    pub const FIRST: u32 = 4;
+    pub const FIRST_BYTES: u32 = 8;
+    pub const REST: u32 = 12;
+}
+pub mod socket_facts {
+    pub const NUMBER: u32 = 0;
+    pub const SHUT: u32 = 4;
+    pub const IS_GONE: u32 = 8;
+    pub const PID: u32 = 12;
+    pub const UID: u32 = 16;
+    pub const GID: u32 = 20;
+    pub const GATEWAY: u32 = 24;
+    pub const IMAGE: u32 = 28;
+    pub const PORT: u32 = 32;
+    pub const HOST_BYTES: u32 = 36;
+    pub const HOST: u32 = 40;
+}
 crate::numbered! { ActsAs
     Itself = 0,
     User = 1,
@@ -1544,46 +1668,44 @@ pub mod area {
     pub const STAGE: u32 = 64;
     pub const STAGE_BYTES: u32 = 8192;
     pub const WAKES: u32 = 90304;
-    pub const WAKES_SYSTEM: u32 = 90432;
-    pub const WAKES_LISTENERS: u32 = 90436;
-    pub const WAKES_PAGE: u32 = 90440;
-    pub const WAKES_WATCHERS: u32 = 90444;
-    pub const ANY_WAKES: u32 = 90476;
-    pub const POSITION: u32 = 90480;
-    pub const TEXT_END: u32 = 90488;
-    pub const HAS_WAITED: u32 = 90492;
-    pub const LINKED: u32 = 90496;
-    pub const LINKS: u32 = 90500;
-    pub const TRAIL: u32 = 90504;
+    pub const WAKES_BESIDE: u32 = 90432;
+    pub const WAKES_WATCHERS: u32 = 90436;
+    pub const ANY_WAKES: u32 = 90468;
+    pub const POSITION: u32 = 90472;
+    pub const TEXT_END: u32 = 90480;
+    pub const HAS_WAITED: u32 = 90484;
+    pub const LINKED: u32 = 90488;
+    pub const LINKS: u32 = 90492;
+    pub const TRAIL: u32 = 90496;
     pub const TRAIL_ROOM: u32 = 64;
     pub const TRAIL_BYTES: u32 = 8;
-    pub const OPENED: u32 = 91016;
+    pub const OPENED: u32 = 91008;
     pub const OPENED_ROOM: u32 = 8;
-    pub const OPENED_COUNT: u32 = 91048;
-    pub const AT_END: u32 = 91052;
-    pub const TAKEN: u32 = 91056;
-    pub const TAKEN_SINCE: u32 = 91060;
-    pub const REST: u32 = 91064;
-    pub const HELD_FROM: u32 = 91068;
-    pub const COPIED: u32 = 91072;
-    pub const COPY_TO: u32 = 91076;
-    pub const NEED_OF: u32 = 91080;
-    pub const NEED_FIRST: u32 = 91084;
-    pub const NEED_COUNT: u32 = 91088;
-    pub const ASKED_BEFORE: u32 = 91092;
-    pub const ASKED_SAVE: u32 = 91096;
-    pub const ACTS_AS: u32 = 91100;
-    pub const ASKED: u32 = 91104;
+    pub const OPENED_COUNT: u32 = 91040;
+    pub const AT_END: u32 = 91044;
+    pub const TAKEN: u32 = 91048;
+    pub const TAKEN_SINCE: u32 = 91052;
+    pub const REST: u32 = 91056;
+    pub const HELD_FROM: u32 = 91060;
+    pub const COPIED: u32 = 91064;
+    pub const COPY_TO: u32 = 91068;
+    pub const NEED_OF: u32 = 91072;
+    pub const NEED_FIRST: u32 = 91076;
+    pub const NEED_COUNT: u32 = 91080;
+    pub const ASKED_BEFORE: u32 = 91084;
+    pub const ASKED_SAVE: u32 = 91088;
+    pub const ACTS_AS: u32 = 91092;
+    pub const ASKED: u32 = 91096;
     pub const ASKED_BYTES: u32 = 56;
     pub const ASKED_ROOM: u32 = 2;
-    pub const HAS_MADE: u32 = 91216;
-    pub const FIRST_WOKEN: u32 = 91220;
-    pub const LOOK_AT: u32 = 91224;
-    pub const LIMIT: u32 = 91232;
-    pub const EPOLLS_ASKED: u32 = 91240;
-    pub const EPOLLS_WITH_NEWS: u32 = 91248;
-    pub const ASKER: u32 = 91256;
-    pub const WANTED: u32 = 91260;
+    pub const HAS_MADE: u32 = 91208;
+    pub const FIRST_WOKEN: u32 = 91212;
+    pub const LOOK_AT: u32 = 91216;
+    pub const LIMIT: u32 = 91224;
+    pub const EPOLLS_ASKED: u32 = 91232;
+    pub const EPOLLS_WITH_NEWS: u32 = 91240;
+    pub const ASKER: u32 = 91248;
+    pub const WANTED: u32 = 91252;
     pub const ASIDE: u32 = 91328;
     pub const NAMED: u32 = 95488;
     pub const NAMES_KEPT: u32 = 256;

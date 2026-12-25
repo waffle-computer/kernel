@@ -172,10 +172,8 @@ pub enum Purpose {
     Talk,
     /// To have it alone.
     Have,
-    /// To have it beside connections whose sockets have `SO_REUSEADDR` too.
+    /// To have it, or to listen there, beside others that have `SO_REUSEADDR` too and don't listen.
     Share,
-    /// To listen there beside others that have `SO_REUSEADDR` too, and don't listen.
-    Listen,
 }
 impl Purpose {
     /// This one for a socket with `SO_REUSEADDR`. Any other one shares with nobody.
@@ -197,16 +195,12 @@ impl Purpose {
         }
         let listens = state == Some(SocketState::Listening);
         let shares = marks.has(Marks::REUSEADDR);
-        let is_side = kind == SocketType::Stream
-            && matches!(
-                state,
-                Some(SocketState::Connected | SocketState::Connecting)
-            );
+        // Datagrams come to whoever has the port.
+        let hears = listens || kind == SocketType::Dgram;
         match self {
             Purpose::Have => true,
-            Purpose::Talk => listens || kind == SocketType::Dgram,
-            Purpose::Share => !(is_side && shares),
-            Purpose::Listen => listens || !shares,
+            Purpose::Talk => hears,
+            Purpose::Share => hears || !shares,
         }
     }
 }
@@ -298,7 +292,7 @@ pub fn free_port(me: Locked, kind: SocketType) -> u32 {
     0
 }
 /// A socket for connections may listen at the port that it has, or gets one that is free. Since its `bind` somebody else can have
-/// begun to listen there: `SO_REUSEADDR` lets others in beside a connection, and a connection to another computer can fail.
+/// begun to listen there, when both have `SO_REUSEADDR`.
 #[inline(always)]
 pub fn have_port_to_listen(me: Locked, socket: SocketId) -> Result<(), Errno> {
     let row = socket.row();
@@ -308,7 +302,7 @@ pub fn have_port_to_listen(me: Locked, socket: SocketId) -> Result<(), Errno> {
         return Ok(());
     }
     let heard = row.marks().get().only(Marks::HEARS_IP);
-    let purpose = Purpose::Listen.or_alone(row);
+    let purpose = Purpose::Share.or_alone(row);
     match at_port(port, heard, SocketType::Stream, purpose, Some(socket)) {
         Some(_) => Err(Errno::EADDRINUSE),
         None => Ok(()),

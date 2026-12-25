@@ -4,11 +4,13 @@
 use crate::calls::{AT_CWD, Caller, begin};
 use crate::ends::{can_drop, drop_use};
 use crate::locks;
+use crate::terminals;
 use abi::layout::step;
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
 use ground::lock::{self, Locked};
 use ground::tables::files::Descriptor;
+use ground::tables::terminals::AtTerminal;
 
 /// Which try or step of a call this is, in the bits of `layout::step`.
 #[derive(Clone, Copy)]
@@ -24,7 +26,7 @@ impl Step {
         self.0 & (step::LATER | step::AGAIN) != 0
     }
     #[inline(always)]
-    fn has_more(self) -> bool {
+    pub fn has_more(self) -> bool {
         self.0 & step::MORE != 0
     }
     /// The time of the call is over. When it cannot be done now, it says so and does not wait.
@@ -51,6 +53,11 @@ impl Step {
     #[inline(always)]
     pub fn wants_all(self) -> bool {
         self.0 & step::ALL != 0
+    }
+    /// The caller copies a long read by itself, see `pipes::show`.
+    #[inline(always)]
+    pub fn is_in_place(self) -> bool {
+        self.0 & step::IN_PLACE != 0
     }
     /// Its bytes have to go out together.
     #[inline(always)]
@@ -125,22 +132,24 @@ pub fn make_way(locked: Locked, me: Caller) {
     }
 }
 
-/// The call is over. It keeps up to two files. `NOT_HERE` when nobody else has
-/// one of them any more and its end is for TypeScript.
+/// The call is over, or a handler runs in the middle of it. It keeps up to two files. `NOT_HERE` when nobody else has one of them any
+/// more and its end is for TypeScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     let kept = [me.thread.uses(), me.thread.uses_too()];
+    let is_used = kept.iter().any(|word| !word.is(None));
     let has_note = !me.slot.lock_wait().waiter().is(None);
-    if !has_note && kept.iter().all(|word| word.is(None)) {
+    if !is_used && !has_note && me.thread.at_terminal().is(AtTerminal::Nothing) {
         return Answer::DONE;
     }
     lock::with_hot(&mut outside, me.worker, |locked| {
+        terminals::end_call(locked, me.slot);
         if has_note {
             locks::stop_waiting(locked, me.slot);
-            // This stays, whoever has to do the rest.
-            locked.savepoint();
         }
+        // This stays, whoever has to do the rest.
+        locked.savepoint();
         if !kept.iter().all(|word| can_drop(locked.quiet(), word.get())) {
             return Err(Refusal::NotHere);
         }

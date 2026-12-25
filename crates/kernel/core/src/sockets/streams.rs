@@ -51,7 +51,7 @@ fn read_within(
         }
         if there > 0 {
             keep(locked, me, file, step);
-            return Ok(take_out(locked, pipe, there, bytes));
+            return Ok(take_out(locked, pipe, there, bytes, step));
         }
     }
     // The call ends with what it has, and the next one hears of an error.
@@ -110,7 +110,8 @@ pub extern "C" fn peek(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) ->
         .into()
 }
 
-/// The first `bytes` of the stage go to the other side, or as many as there is room for.
+/// What the stage has of the `bytes` that a call has left goes to the other side, or as much as there is room for. When nobody can
+/// read it any more, all of them are lost at once.
 #[inline(never)]
 pub fn write(
     outside: &mut Outside,
@@ -139,14 +140,9 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
     if let Some(error) = socket.error().get()
         && (!is_unix || step.goes_on())
     {
-        let is_part = step.is_later() && !is_unix;
-        // The first bytes of this call had nobody to read them, and the rest goes the same way.
-        if is_part && is_alone && error == Errno::EPIPE {
-            return Ok(bytes);
-        }
         // The call ends with what went, and the next one hears of the error.
-        if is_part {
-            return Err(error.into());
+        if step.is_later() && !is_unix {
+            return Err(broken(step).into());
         }
         return Err(told(locked, socket, error).into());
     }
@@ -155,19 +151,19 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
         let errno = if was_never {
             Errno::ENOTCONN
         } else {
-            Errno::EPIPE
+            broken(step)
         };
         return Err(errno.into());
     };
     if socket.shut().get().has(Shut::WRITE) {
-        return Err(Errno::EPIPE.into());
+        return Err(broken(step).into());
     }
     if is_alone {
         keep(locked, me, file, step);
         lose(locked, socket, bytes);
         return Ok(bytes);
     }
-    if let Some(count) = put_in(locked, pipe, bytes, step.is_whole()) {
+    if let Some(count) = put_in(locked, pipe, bytes.min(STAGE_BYTES), step.is_whole()) {
         keep(locked, me, file, step);
         return Ok(count);
     }
@@ -178,6 +174,16 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
         ask_for_room(locked, row, bytes.min(PIPE_BUF));
     }
     Err(stop)
+}
+/// Why no more goes out. A call that has sent a part ends with that, so nobody is told the number of a later step. But `EPIPE` would
+/// bring its signal all the same, and Linux sends one beside a part only for a pipe.
+#[inline(always)]
+fn broken(step: Step) -> Errno {
+    if step.is_later() {
+        Errno::ECONNRESET
+    } else {
+        Errno::EPIPE
+    }
 }
 /// The other side is closed. As with TCP anywhere, the first bytes are lost, and only the answer to them says so.
 #[inline(always)]

@@ -332,7 +332,9 @@ const cases: Record<string, Case> = {
     f.equal("waits", page.waits, 3)
     page.hasAsked(f, NAME)
   },
-  "a call sleeps until the page answers, also beside a signal that the program leaves for later"(f) {
+  "a call sleeps until the page answers, also beside a signal that the program leaves for later"(
+    f,
+  ) {
     const page = new Page()
     const { kernel } = page.h.world
     const { slot, pid } = page.h.task

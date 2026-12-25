@@ -111,10 +111,10 @@ export enum Socket {
   /** How many milliseconds a call waits at most, or 0 for as long as it takes. */
   ReceiveLimit = 19,
   SendLimit = 20,
+  /** Which of its programs that process ran then, as its `P.Executed`. It stays, whatever the process does later. */
+  PeerImage = 21,
   /** The seconds of `SO_LINGER` plus one, or 0 when it is off. No close waits here, so it is only told. The core in TypeScript never sets it. */
-  Linger = 21,
-  /** Which of its programs the process of `PeerPid` ran then, as its `P.Executed`. It stays, whatever the process does later. */
-  PeerImage = 22,
+  Linger = 22,
   /** Who waits for a connection, or for room among those that wait. */
   Wait = 23,
   Name = Wait + LIST_WORDS,

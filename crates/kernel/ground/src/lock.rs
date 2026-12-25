@@ -354,24 +354,30 @@ impl<'held> Locked<'held> {
     /// The same for whoever waits until the system is over, or somebody leaves.
     #[inline(always)]
     pub fn wake_system(self) {
-        let area = self.worker.area();
-        area.wakes_system().put(true);
-        area.has_wakes().put(true);
+        self.wake_beside(beside::SYSTEM);
+    }
+    /// The same for whoever draws the terminals.
+    #[inline(always)]
+    pub fn wake_screen(self) {
+        self.wake_beside(beside::SCREEN);
     }
     /// The same for the page when it watches files.
     #[inline(always)]
     pub fn wake_watcher(self, inotify: InotifyId) {
-        let area = self.worker.area();
-        let word = area.wakes_watchers().at(inotify.index() / u32::BITS);
+        let word = (self.worker.area().wakes_watchers()).at(inotify.index() / u32::BITS);
         word.put(word.get() | 1u32.wrapping_shl(inotify.index()));
-        area.wakes_page().put(true);
-        area.has_wakes().put(true);
+        self.wake_beside(beside::WATCHERS);
     }
     /// The same for whoever watches which servers there are.
     #[inline(always)]
     pub fn wake_listeners(self) {
+        self.wake_beside(beside::SERVERS);
+    }
+    #[inline(always)]
+    fn wake_beside(self, who: u32) {
         let area = self.worker.area();
-        area.wakes_listeners().put(true);
+        let word = area.wakes_beside();
+        word.put(word.get() | who);
         area.has_wakes().put(true);
     }
 }
@@ -395,6 +401,15 @@ pub fn bit_of(slot: Slot) -> u32 {
 
 // Waking
 
+/// Who waits for something else than its own wake word, a bit each.
+mod beside {
+    pub const SYSTEM: u32 = 1;
+    pub const SCREEN: u32 = 2;
+    /// Whoever watches which servers there are.
+    pub const SERVERS: u32 = 4;
+    /// The page, when it watches files. The words beside this one say which of its watchers.
+    pub const WATCHERS: u32 = 8;
+}
 /// The lock is free, and whoever a change was going to wake is woken.
 #[inline(always)]
 fn wake_marked(worker: Owner) {
@@ -436,16 +451,8 @@ fn wake_all(worker: Owner) {
     {
         area.first_woken().put(slot.index());
     }
-    if area.wakes_system().get() {
-        global::over_wake().wake();
-        area.wakes_system().put(false);
-    }
-    if area.wakes_listeners().get() {
-        Network::listeners().wake();
-        area.wakes_listeners().put(false);
-    }
-    if area.wakes_page().get() {
-        wake_page(worker);
+    if !area.wakes_beside().is(0) {
+        wake_beside(worker);
     }
     if area.has_waited().get() {
         count_turn();
@@ -453,12 +460,29 @@ fn wake_all(worker: Owner) {
     }
     area.has_wakes().put(false);
 }
+#[inline(never)]
+fn wake_beside(worker: Owner) {
+    let area = worker.area();
+    let waiting = area.wakes_beside();
+    if waiting.get() & beside::SYSTEM != 0 {
+        global::over_wake().wake();
+    }
+    if waiting.get() & beside::SCREEN != 0 {
+        global::screen_wake().wake();
+    }
+    if waiting.get() & beside::SERVERS != 0 {
+        Network::listeners().wake();
+    }
+    if waiting.get() & beside::WATCHERS != 0 {
+        wake_watchers(worker);
+    }
+    waiting.put(0);
+}
 /// The page watches files, and some of its watchers have something to read.
 #[inline(never)]
-fn wake_page(worker: Owner) {
-    let area = worker.area();
+fn wake_watchers(worker: Owner) {
     for part in 0..InotifyId::WORDS as u32 {
-        let word = area.wakes_watchers().at(part);
+        let word = worker.area().wakes_watchers().at(part);
         while !word.is(0) {
             let bit = word.get().trailing_zeros();
             let watcher = InotifyId::at(part * u32::BITS + bit);
@@ -466,7 +490,6 @@ fn wake_page(worker: Owner) {
             word.put(word.get() & !1u32.wrapping_shl(bit));
         }
     }
-    area.wakes_page().put(false);
 }
 /// A process sees that its wake word moved, and the Worker where it lives sleeps on one word for all its processes.
 #[inline(always)]
@@ -613,7 +636,7 @@ fn unlock() {
     if lock.swap(0) & store::LOCK_WAITERS != 0 {
         lock.notify(1);
     }
-    if global::notes().load() {
+    if global::notes().load() != 0 {
         host::notes();
     }
 }

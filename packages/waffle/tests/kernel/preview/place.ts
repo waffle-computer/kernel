@@ -1,14 +1,15 @@
 /** A page and a Worker on the same tables, without programs. The test says what a server there does, one call at a time. */
 import { addedTo } from "../../../kernel/core-install.ts"
+import type { PageCore } from "../../../kernel/core/page.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside, type Server as Listener } from "../../../kernel/sockets/outside.ts"
+import { memoryFor, pageCore } from "../page/api/memory.ts"
 import {
   Domain,
   Errno,
   Kernel,
   kernelLayout,
   newAddress,
-  newMemory,
   P,
   PAGE_OWNER,
   SharedStore,
@@ -37,12 +38,18 @@ export class Place {
     readonly page: Kernel,
     readonly worker: Kernel,
     readonly outside: Outside,
+    /** The way to the core in Rust. Without it the page asks the one in TypeScript. */
+    readonly core: PageCore | undefined,
   ) {}
   static async open(): Promise<Place> {
-    const memory = newMemory(at)
+    const { memory, core: modules } = memoryFor(at)
     SharedStore.format(memory, at, false)
     const page = new Kernel(memory, at, PAGE_OWNER)
-    return new Place(page, new Kernel(memory, at, 0), await Outside.start(page))
+    // As `System` has it.
+    page.mutex.mayPark = false
+    const core = pageCore(page, modules)
+    const outside = await Outside.start(page, { core })
+    return new Place(page, new Kernel(memory, at, 0), outside, core)
   }
   /** A process that counts as a program's. */
   process(parent?: Process): Process {

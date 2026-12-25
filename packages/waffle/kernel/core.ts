@@ -187,6 +187,7 @@ export { LONGEST_PATH } from "./core/area.ts"
 export { PipesInRust } from "./core/pipes-in-rust.ts"
 export type { PipePair } from "./core/host-calls.ts"
 export { LocksInRust, type RangeRequest } from "./core/locks-in-rust.ts"
+export { TerminalsInRust } from "./core/terminals-in-rust.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
 export { Waiter } from "./core-ts/late/askings.ts"
@@ -218,7 +219,6 @@ export {
   newAddress,
   newReceived,
 } from "./core-ts/terminals/kernel/sockets.ts"
-export { Lflag, Oflag, TermiosWord } from "./core-ts/terminals/kernel/termios.ts"
 export {
   Master,
   PTY_MAJOR,

@@ -10,8 +10,8 @@ use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, host, once_free, once_free_long};
-use abi::layout::{Errno, area, kernel as limits, step, wire};
-use abi::{Reply, TO_SAVE};
+use abi::layout::{Errno, area, kernel as limits, moved, step, wire};
+use abi::{Answer, Reply, TO_SAVE};
 
 mod kernel {
     use abi::{Answer, LongAnswer, Reply};
@@ -67,7 +67,7 @@ pub struct Moved {
     pub has_to_save: bool,
 }
 impl Moved {
-    /// If not, any other way to make the call can still begin anew.
+    /// Otherwise nothing came of it here, so any other way to make the call can begin anew.
     #[inline(always)]
     fn has_begun(&self) -> bool {
         self.bytes > 0 || self.end.is_some()
@@ -134,13 +134,29 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         None => return read_nothing(fd, pieces, count, out),
     };
     let mut tries = tries_for(total > READ_AT_ONCE);
-    let mut file = AtPosition { fd, taken: None };
-    let mut moved = read_pieces(&mut tries, list, total, EndsWith::Less, &mut file);
-    if !moved.has_begun() {
+    let mut taken: Option<Taken> = None;
+    let mut moved = read_pieces(
+        &mut tries,
+        list,
+        total,
+        EndsWith::Less,
+        |done, wanted, how| {
+            if let Some(taken) = taken {
+                return taken.read(fd, done, how);
+            }
+            let reply = kernel::read(caller(), fd, wanted, how);
+            if done == 0 && wanted > area::STAGE_BYTES {
+                taken = Taken::by(reply);
+            }
+            reply
+        },
+    );
+    // A socket for datagrams says at the first try that it is one.
+    if !moved.has_begun() && !tries.has_begun() {
         tries.let_go();
         moved = messages::moved(messages::read_one(fd, pieces, count));
     }
-    let Some(taken) = file.taken else {
+    let Some(taken) = taken else {
         return settle(Call::Read, fd, out_there, tries, moved, make);
     };
     settle_taken(Call::Read, fd, out_there, tries, moved, taken, |at| {
@@ -199,6 +215,24 @@ struct Taken {
     bytes: u32,
 }
 impl Taken {
+    /// What the first step has taken that was answered like this. Nothing when it was no file that it read.
+    #[inline(always)]
+    fn by(first: Reply) -> Option<Taken> {
+        let came = first.result().ok()?;
+        if came == area::STAGE_BYTES {
+            taken_with(came)
+        } else {
+            None
+        }
+    }
+    /// The next step, when so many bytes are done.
+    #[inline(always)]
+    fn read(self, fd: i32, done: u32, how: u32) -> Reply {
+        match self.bytes - done {
+            0 => Reply::with(Answer::DONE, 0),
+            left => kernel::read_at(caller(), fd, self.at + done as f64, left, how),
+        }
+    }
     /// The call is over, after so many bytes.
     #[inline(always)]
     fn end(self, fd: i32, bytes: u32, how: u32) {
@@ -221,13 +255,12 @@ pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out:
     };
     let mut tries = tries_at_place(total);
     let from = position as f64;
-    let ends_with = EndsWith::Less;
     let moved = read_pieces(
         &mut tries,
         list,
         total,
-        ends_with,
-        &mut |done, wanted, how| kernel::read_at(caller(), fd, from + done as f64, wanted, how),
+        EndsWith::Less,
+        |done, wanted, how| kernel::read_at(caller(), fd, from + done as f64, wanted, how),
     );
     settle(Call::ReadAt, fd, out_there, tries, moved, make)
 }
@@ -249,70 +282,36 @@ pub enum EndsWith {
     /// A step has brought nothing.
     Nothing,
 }
-/// Where the bytes of a read come from.
-pub trait Source {
-    /// Makes a step of the call: it hears how much is done, how much is still wanted, and what the try says about itself.
-    fn read(&mut self, done: u32, wanted: u32, how: u32) -> Reply;
-    /// A first step has brought `came` bytes, and more are wanted. Answers how many it has settled that the whole call moves.
-    #[inline(always)]
-    fn settled(&mut self, _came: u32) -> Option<u32> {
-        None
-    }
-}
-impl<F: FnMut(u32, u32, u32) -> Reply> Source for F {
-    #[inline(always)]
-    fn read(&mut self, done: u32, wanted: u32, how: u32) -> Reply {
-        self(done, wanted, how)
-    }
-}
-/// What is open as `fd`, from its position on.
-struct AtPosition {
-    fd: i32,
-    taken: Option<Taken>,
-}
-impl Source for AtPosition {
-    #[inline(always)]
-    fn read(&mut self, done: u32, wanted: u32, how: u32) -> Reply {
-        match self.taken {
-            Some(taken) => kernel::read_at(caller(), self.fd, taken.at + done as f64, wanted, how),
-            None => kernel::read(caller(), self.fd, wanted, how),
-        }
-    }
-    #[inline(always)]
-    fn settled(&mut self, came: u32) -> Option<u32> {
-        self.taken = taken_with(came);
-        self.taken.map(|taken| taken.bytes)
-    }
-}
+/// `read` makes a step of the call: it hears how much is done, how much is still wanted, and what the try says about itself.
 #[inline(always)]
 pub fn read_pieces(
     tries: &mut Tries,
     mut pieces: Pieces,
-    mut total: u32,
+    total: u32,
     ends_with: EndsWith,
-    source: &mut impl Source,
+    mut read: impl FnMut(u32, u32, u32) -> Reply,
 ) -> Moved {
     let mut done = 0;
     let end = loop {
         let wanted = total - done;
-        let came = match tries.after(source.read(done, wanted, tries.how())) {
+        let came = match tries.after(read(done, wanted, tries.how())) {
             Tried::Done(came) => came,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),
             Tried::NotHere => break None,
         };
-        if done == 0
-            && came == area::STAGE_BYTES
-            && total > came
-            && let Some(all) = source.settled(came)
-        {
-            total = all;
-        }
+        let needs_more = came & moved::NEEDS_MORE != 0;
+        let came = came & !moved::NEEDS_MORE;
         let placed = pieces.scatter(came);
         done += placed;
         if placed < came {
             // Another thread has changed the list. What had no place is lost, and the call says so if nothing had one.
             break Some(Err(Errno::EFAULT.into()));
+        }
+        if needs_more {
+            // It waits next, and that gives others their turn.
+            tries.has_done_a_part(done);
+            continue;
         }
         let is_less = came < wanted.min(area::STAGE_BYTES);
         let is_end = came == 0 || is_less && ends_with == EndsWith::Less;
@@ -357,8 +356,9 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
             return settle(Call::Write, fd, out_there, tries, moved, make);
         }
     }
-    let mut moved = write_pieces(&mut tries, list, total, at_position(fd));
-    if !moved.has_begun() {
+    let mut moved = write_at_position(&mut tries, fd, list, total);
+    // A socket for datagrams says at the first try that it is one.
+    if !moved.has_begun() && !tries.has_begun() {
         tries.let_go();
         moved = messages::moved(messages::write_one(fd, pieces, count));
     }
@@ -392,10 +392,12 @@ pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out
 }
 /// Says to the kernel that the bytes go where the position of the open file is.
 const AT_POSITION: f64 = -1.0;
-/// The steps of a write into what is open as `fd`, from its position on.
+/// Writes them there.
 #[inline(always)]
-pub fn at_position(fd: i32) -> impl Fn(u32, u32, u32) -> Reply {
-    move |_, wanted, how| kernel::write(caller(), fd, AT_POSITION, wanted, how)
+pub fn write_at_position(tries: &mut Tries, fd: i32, pieces: Pieces, total: u32) -> Moved {
+    write_pieces(tries, pieces, total, |_, wanted, how| {
+        kernel::write(caller(), fd, AT_POSITION, wanted, how)
+    })
 }
 
 /// More bytes than the stage holds, into a file. The kernel takes pages, JavaScript copies the bytes into them while nobody has the
@@ -479,7 +481,7 @@ fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32) -> Tried {
 }
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 #[inline(always)]
-pub fn write_pieces(
+fn write_pieces(
     tries: &mut Tries,
     mut pieces: Pieces,
     total: u32,

@@ -1,6 +1,6 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { causeOf, parkPlacement, type Placement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement, type Placement, type Seat } from "../../../kernel/abi/placement.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
@@ -25,6 +25,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FOLLOW, P, type Signal, STAT_BYTES, type Task } from "../core.ts"
+import { StillWaits } from "../still-waits.ts"
 import { AT_CWD, type World } from "../world.ts"
 import type { Command } from "./added.ts"
 import { type Asked, putQuestions } from "./polling.ts"
@@ -92,6 +93,9 @@ const WANTED = [
   [PROC, "waitid"],
   [WASI, "poll_oneoff"],
   [WASI, "fd_close"],
+  [PROC, "tty_openpt"],
+  [PROC, "tty_open_peer"],
+  [PROC, "tty_ioctl"],
   [PROC, "kill"],
   [PROC, "kill_group"],
   [PROC, "setpgid"],
@@ -117,14 +121,12 @@ export function joinApp(
   kernel.setProc(task.slot, P.App, 1)
 }
 
-/** What comes out of a call that would wait. */
-class Waits extends Error {}
-/** What happens where a program would sleep. Its call goes on afterwards. Without it, no call may wait. */
+/** What happens where a program would sleep. Its call goes on afterwards. Without it, the call is over for the test. */
 export const parking: { park?: (() => void) | undefined } = {}
 
-const placementOf = ({ calls }: World): Placement<Task> =>
+const placementOf = ({ calls }: World, seat: () => Seat<Task>): Placement<Task> =>
   parkPlacement(calls as Calls<Task>, () => {
-    if (!parking.park) throw new Waits("nothing has to wait here")
+    if (!parking.park) throw new StillWaits(seat())
     parking.park()
   })
 const places = new WeakMap<World, Place>()
@@ -140,10 +142,10 @@ function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
   const memory = memoryFor(world)
-  const place = makePlace(
+  const place: Place = makePlace(
     { wanted: WANTED.map(([module, name]) => ({ module, name })) },
     world.calls,
-    placementOf(world),
+    placementOf(world, () => place.seat),
     world.kernel.core as RustCore | undefined,
     memory,
   )
@@ -157,10 +159,10 @@ const threadsPlaces = new WeakMap<World, Place>()
 function threadsPlaceOf(world: World): Place {
   const known = threadsPlaces.get(world)
   if (known) return known
-  const place = makePlace(
+  const place: Place = makePlace(
     { wanted: [{ module: PROC, name: WAIT }] },
     world.calls,
-    placementOf(world),
+    placementOf(world, () => place.seat),
     world.kernel.core as RustCore | undefined,
     threadsMemory,
   )
@@ -213,6 +215,17 @@ function put(h: Hand, lengths: readonly number[]): void {
 function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: number[]): number {
   put(h, lengths)
   return made(h, WASI, name, fd, IOVS, lengths.length, OUT)
+}
+/** The word at an address of the program. With `value` it becomes that first. */
+export function wordAt(h: Hand, address: number, value?: number): number {
+  const { view } = placeOf(h.world).guest
+  if (value !== undefined) view.setInt32(address, value, true)
+  return view.getInt32(address, true)
+}
+/** Where the next `write` takes its first piece from. Answers its length. */
+export function fillText(h: Hand, text: string): number {
+  const { bytes } = placeOf(h.world).guest
+  return new TextEncoder().encodeInto(text, bytes.subarray(BUFFER)).written
 }
 function movesAt(
   h: Hand,
@@ -542,8 +555,9 @@ export function waits(call: () => number): void {
   try {
     call()
   } catch (error) {
-    if (error instanceof Waits) return
-    throw error
+    if (!(error instanceof StillWaits)) throw error
+    error.over()
+    return
   }
   throw new Error("it didn't have to wait")
 }

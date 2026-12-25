@@ -9,7 +9,7 @@ import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Disposition, Errno, P, Signal, type Task, THREAD_OVER } from "../core.ts"
+import { Disposition, Errno, P, Signal, THREAD_OVER } from "../core.ts"
 import { keepProgram, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -17,7 +17,7 @@ import { type Case, type Findings, runCases } from "./findings.ts"
 import { BUFFER, isLeft, JUMP, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
-import { kept, Talker } from "./talker.ts"
+import { kept, keptToo, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
 /** More than one step of the module. */
@@ -30,7 +30,7 @@ const PARTED = 6000
 const LITTLE = 3000
 /** No program has as much memory. */
 const NOWHERE = 0xffff_fff0
-const [OWN, FOREIGN, THIRD] = [0x41, 0x53, 0x7a]
+const [OWN, THIRD] = [0x41, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
 const { set } = Uint8Array.prototype
@@ -214,20 +214,23 @@ const BROKEN: Readonly<Record<string, Broken>> = {
     },
   },
 }
-/** What the host does with the call of a program that broke down. */
-function leave(f: Findings, { world: { kernel } }: Hand): void {
+/** The host ends these threads of a process that broke down. */
+function bury(f: Findings, h: Hand, ...threads: readonly number[]): void {
+  const { kernel } = h.world
   ;(kernel.core as RustCore | undefined)?.abandon()
   kernel.abandon()
   f.equal("the lock", kernel.mutex.holder, 0)
+  for (const slot of threads.slice(1)) kernel.end(slot, THREAD_OVER)
+  kernel.end(threads[0]!, 0)
+  f.isWhole(h)
 }
 /** A process with two threads breaks down in `call`. The host ends it, and another one of this Worker makes its calls. */
 function breakDown(f: Findings, call: Broken["call"]): void {
   const h = new Hand(false)
-  const { kernel } = h.world
   const [doomed, next] = [new Program(h), new Program(h)]
   next.pipe()
   const file = fileOf(h, next, OWN)
-  const victim: Task = childOf(h, h.task, WORKER)
+  const victim = childOf(h, h.task, WORKER)
   const other = thread(h, victim, true)
   victim.threaded = true
   doomed.by = victim
@@ -238,10 +241,7 @@ function breakDown(f: Findings, call: Broken["call"]): void {
     "it broke down",
     isThrown(() => call(h, doomed, file)),
   )
-  leave(f, h)
-  kernel.end(other, THREAD_OVER)
-  kernel.end(victim.slot, 0)
-  f.isWhole(h)
+  bury(f, h, victim.slot, other)
   next.fill(0)
   next.list([BUFFER, LONG])
   f.equal("a read of the file", next.read(file), 0)
@@ -252,8 +252,7 @@ function breakDown(f: Findings, call: Broken["call"]): void {
 
 /** Its call keeps the file when it begins, and has no other thread any more when it waits. */
 const ALONE = "the other thread ends in the middle of a long write"
-/** TypeScript puts the whole of it down in one copy. */
-const DATAGRAM = "a send of a long datagram"
+const SEND = "a send of a long datagram broke down, and another program sends one"
 
 const cases: Readonly<Record<string, Case>> = {
   ...Object.fromEntries(
@@ -262,28 +261,26 @@ const cases: Readonly<Record<string, Case>> = {
       (f) => breakDown(f, call),
     ]),
   ),
-  [`${DATAGRAM} broke down, and one of another program follows`](f) {
+  [SEND](f) {
     const h = new Hand(false)
+    const talker = new Talker(f, h)
     const HERE = inet(5000)
-    const next = new Talker(f, h)
-    const datagrams = (talker: Talker): number => talker.socket(Domain.INET4, SocketType.DGRAM)
-    const to = datagrams(next)
-    next.bind(to, HERE)
+    const to = talker.socket(Domain.INET4, SocketType.DGRAM)
+    const from = talker.socket(Domain.INET4, SocketType.DGRAM)
+    talker.bind(to, HERE)
     const victim = childOf(h, h.task, WORKER)
     const doomed = new Talker(f, h, victim)
-    const from = datagrams(doomed)
     cutCopy()
     f.isTrue(
       "it broke down",
-      isThrown(() => void doomed.sendTo(from, HERE, FOREIGN, LONG)),
+      isThrown(() => void doomed.sendTo(from, HERE, OWN, LONG)),
     )
-    leave(f, h)
-    h.world.kernel.end(victim.slot, 0)
-    f.isWhole(h)
-    f.equal("the next send", next.sendTo(datagrams(next), HERE, OWN, LONG), 0)
-    f.equal("how much of it went", next.told, LONG)
-    next.receives(to, OWN, LONG)
-    f.equal("a second one", next.receive(to, LONG, Message.DONTWAIT), Errno.AGAIN)
+    bury(f, h, victim.slot)
+    f.equal("the next send", talker.sendTo(from, HERE, THIRD, LONG), 0)
+    f.equal("how much of it went", talker.told, LONG)
+    talker.receives(to, THIRD, LONG)
+    f.equal("a second one", talker.receive(to, LONG, Message.DONTWAIT), Errno.AGAIN)
+    f.equal("files that the thread still keeps", kept(h) + keptToo(h), 0)
     f.isWhole(h)
   },
   [`${ALONE}: it is left, and a reader hears of the end of its pipe`](f) {
@@ -463,8 +460,8 @@ const NEEDS_RUST: ReadonlySet<string> = new Set(
   Object.keys(cases).filter(
     (name) =>
       name === ROW_IS_TAKEN ||
+      name === SEND ||
       name.startsWith(ALONE) ||
-      name.startsWith(DATAGRAM) ||
       Object.entries(BROKEN).some(([call, { needsRust }]) => needsRust && name.startsWith(call)),
   ),
 )

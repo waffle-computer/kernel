@@ -14,11 +14,18 @@ import { CheckedCore } from "./checked.ts"
 import { Asleep, type Program } from "./program.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
+const MOST_SHOWN = 60
+/** A value in one line, and no more of a long text than its start. */
+function shown(value: unknown): string {
+  if (typeof value !== "string") return String(value)
+  const start = JSON.stringify(value.slice(0, MOST_SHOWN))
+  return value.length > MOST_SHOWN ? `${start}, ${value.length} letters in all,` : start
+}
 /** What a case found. */
 export class Findings {
   readonly wrong: string[] = []
   equal(what: string, got: unknown, want: unknown): void {
-    if (got !== want) this.wrong.push(`${what}: ${String(got)} instead of ${String(want)}`)
+    if (got !== want) this.wrong.push(`${what}: ${shown(got)} instead of ${shown(want)}`)
   }
   isTrue(what: string, holds: boolean): void {
     if (!holds) this.wrong.push(what)

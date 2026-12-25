@@ -14,7 +14,7 @@ use crate::pages::{
 };
 use crate::rights::expect_open;
 use crate::stat::Head64;
-use crate::{events, pipes, proc, sockets};
+use crate::{events, pipes, proc, sockets, terminals};
 use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
 use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use core::arch::wasm32::v128;
@@ -34,7 +34,7 @@ use ground::tables::store::{Handle, PAGE_BYTES, Place};
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    let step = Step(how);
+    let (step, spot) = (Step(how), Spot(place));
     let file = match opened(me, fd, step) {
         Ok(file) => file,
         Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
@@ -43,13 +43,17 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     let kind = file.row().kind().get();
     let is_whole = !step.is_later() && bytes <= STAGE_BYTES;
     if kind == Some(FileKind::Regular) && is_whole {
-        return write_file(&mut outside, me, fd, Spot(place), bytes, step).into();
+        return write_file(&mut outside, me, fd, spot, bytes, step).into();
     }
     // Its place counts for nothing: a program can only write the name of a process, and that is always the whole name.
     if kind == Some(FileKind::Computed) {
         return proc::write(caller, fd, bytes.min(STAGE_BYTES), step);
     }
-    write_elsewhere(&mut outside, me, file, fd, Spot(place), bytes, step).into()
+    let is_terminal = kind == Some(FileKind::Tty) || kind == Some(FileKind::Master);
+    if is_terminal && spot.is_position() {
+        return terminals::write(caller, fd, bytes, step);
+    }
+    write_elsewhere(&mut outside, me, file, fd, spot, bytes, step).into()
 }
 /// Where a write goes. It stays one number until somebody needs to know: with an `Option` from the start, the compiler makes two
 /// copies of all that follows, and what the change under the lock needs goes over a stack.

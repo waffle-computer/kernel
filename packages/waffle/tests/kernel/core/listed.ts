@@ -63,6 +63,14 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "connect a socket that two epolls watch",
     "hear that nobody took a connection, with a watch",
   ],
+  dial: ["connect to one server, where somebody waits"],
+  open_gateway: ["open a gateway"],
+  settle: [
+    "say that a connection is made, for somebody who waits",
+    "say that a connection can't be made, for somebody who waits",
+  ],
+  finish_read: ["a long read of the page, for somebody who waits for room"],
+  bind_to_file: ["name a socket after a file of the page"],
   accept: ["accept a connection, for somebody who waits for room", "accept when nobody comes"],
   shutdown: ["shut down a connection for somebody who waits"],
   option: ["take the error of a socket"],
@@ -118,6 +126,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read its last piece",
     "read a piece of it from the start again",
     "read how long the machine runs",
+    "read a line",
+    "look at output, and let somebody print",
   ],
   read_nothing: ["read no bytes in a thread that has to wait"],
   write: [
@@ -128,6 +138,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write that an epoll of an epoll hears of",
     "write an eventfd that others wait to read",
     "write an eventfd that is full",
+    "type an interrupt after half a line",
+    "print a line",
     "write to a socket",
     "write to a socket that is full, in a thread",
     "give a process a name",
@@ -166,6 +178,16 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "epoll tells of changes",
     "epoll tells once",
     "epoll that has to wait",
+  ],
+  open_master: ["make a terminal"],
+  open_peer: ["open the other side of a terminal"],
+  set_terminal: ["set a terminal, and throw its input away", "give the terminal of a session up"],
+  look_after: ["do what the page asks of a terminal"],
+  make_terminal: ["the page makes a terminal that nobody sees"],
+  open_side: ["the page opens the side of programs"],
+  take_rest: [
+    "the page takes the last output, and hangs up",
+    "the page takes a part of the last output",
   ],
   lock: [
     "flock",
@@ -332,7 +354,11 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   keep_program: ["keep the open file of a program"],
   forget_program: ["close the open file of a program"],
   signal_group: ["the page signals a group"],
-  start_for: ["start a program of the page", "start process number 1 for the page"],
+  start_for: [
+    "start a program of the page",
+    "start a program of the page with a terminal",
+    "start process number 1 for the page",
+  ],
   end_app: ["signal an app"],
   has_begun: ["a program of the page has begun"],
   be_first: ["be the first process"],
@@ -365,6 +391,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   address: "it only reads the stage",
   own_address: "bytes for the stage",
   name_of: "bytes for the stage",
+  look_at_socket: "bytes for the stage",
   socket_type: "a hint, which it reads without the lock",
   rest: "a number of the Worker's own",
   rest_at: "another one",
@@ -380,6 +407,11 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   closes_with_exec: "it only reads",
   fdstat: "it only reads",
   thread_id: "it only reads",
+  has_left: "it only reads",
+  type_keys: "one word that only the page changes, when the bytes are there",
+  look_at_terminal: "one word, which moves behind the bytes that the page has by then",
+  ask_size: "one word, for whoever has the lock next",
+  ask_end: "the same",
   dismiss_all: "it only tells all Workers to stop, and nobody uses the tables after that",
   count_memory: "one word of the Worker's own, which is cleared when somebody buries it",
   reserve_memory: "the same word",
@@ -401,7 +433,10 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
-const NOT_REACHED: Readonly<Record<string, string>> = {}
+const NOT_REACHED: Readonly<Record<string, string>> = {
+  "terminals::slave::wait_to_print":
+    "the page makes room between the look of a poll and its wish for room",
+}
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()

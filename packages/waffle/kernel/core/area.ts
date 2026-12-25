@@ -36,13 +36,11 @@ export const KEPT = {
   WORDS: 40,
 } as const
 const KEPT_BYTES = KEPT.WORDS * 4
-/** Processes to wake once the lock is given back, a bit each, and a word each for whoever waits for the end of the system and who watches the servers. */
+/** Processes to wake once the lock is given back, a bit each, and a word for whoever else waits, see `beside` in `ground/src/lock.rs`. */
 const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGNED
-const WAKES_SYSTEM = WAKES + MASK_WORDS * 4
-const WAKES_LISTENERS = WAKES_SYSTEM + 4
-/** The page, when it watches files, with a bit for each `Inotify`, and before that whether there is any. */
-const WAKES_PAGE = WAKES_LISTENERS + 4
-const WAKES_WATCHERS = WAKES_PAGE + 4
+const WAKES_BESIDE = WAKES + MASK_WORDS * 4
+/** Which watchers of the page, a bit for each `Inotify`. */
+const WAKES_WATCHERS = WAKES_BESIDE + 4
 /** Whether any of these is there. */
 const ANY_WAKES = WAKES_WATCHERS + (MAX_INOTIFY / 32) * 4
 /** Where the last step of a read left the position of its file, eight bytes. */
@@ -160,9 +158,7 @@ export const AREA = {
   STAGE: PATHS,
   STAGE_BYTES,
   WAKES,
-  WAKES_SYSTEM,
-  WAKES_LISTENERS,
-  WAKES_PAGE,
+  WAKES_BESIDE,
   WAKES_WATCHERS,
   ANY_WAKES,
   POSITION,

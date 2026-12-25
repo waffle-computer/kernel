@@ -11,10 +11,17 @@ import { MaskChange, WaitFor } from "../../../kernel/core-ts/combined/kernel/ker
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
+import {
+  defaultTermios,
+  Ioctl,
+  Lflag,
+  PtyFlag,
+  TermiosWord,
+} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
-import { Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
-import { LONG, stopClock } from "../world.ts"
+import { Disposition, Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
+import { LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
@@ -38,10 +45,11 @@ import {
   threadKill,
   unlink,
 } from "./programs.ts"
-import { BUFFER, OUT, Program } from "./program.ts"
-import { childOf, NEXT, START, thread } from "./relatives.ts"
+import { Asleep, BUFFER, OUT, Program } from "./program.ts"
+import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
+import "./with-terminals.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
 
@@ -56,7 +64,7 @@ const NS_PER_UNIT = 10_000n
 const HOUR = 360_000_000
 const ENDED = WaitOption.EXITED | WaitOption.WUSAGE
 /** Signals that the list for programs doesn't have. */
-const Rare = { TSTP: 20, XCPU: 24, SYS: 31 } as const
+const Rare = { TSTP: 20, TTIN: 21, XCPU: 24, SYS: 31 } as const
 /** Limits that are only remembered: how large a core dump may be, and all memory of a program. */
 const [CORE, MEMORY] = [4, 9]
 /** Signals in a mask of the tables. */
@@ -101,6 +109,22 @@ function isAt(
 const waitsFor = (h: Hand, { slot }: Task): number => {
   const { kernel } = h.world
   return kernel.proc(slot, P.Pending) | kernel.proc(slot, P.Shared)
+}
+
+/** What nobody may do from the background of a terminal with `TOSTOP`, and the signal for it. */
+const FROM_BACKGROUND = {
+  read: [Rare.TTIN, (program: Program, fd: number) => program.readText(fd)],
+  write: [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "x")],
+  change: [
+    Signal.TTOU,
+    (program: Program, fd: number) => program.ioctl(fd, Ioctl.TCSETS, toStop()),
+  ],
+} as const
+/** What a new terminal has, and that nobody in the background may print. */
+function toStop(): Uint8Array {
+  const words = defaultTermios()
+  words[TermiosWord.LFLAG]! |= Lflag.TOSTOP
+  return new Uint8Array(words.buffer)
 }
 
 const cases: Cases = {
@@ -551,6 +575,53 @@ const cases: Cases = {
     h.as(STRANGER)
     f.equal("of another user", limitsOf(h, CORE, owner.pid), -Errno.PERM)
     f.equal("a limit for another user", setLimits(h, CORE, [1n, 1n], owner.pid), -Errno.PERM)
+    f.isWhole(h)
+  },
+  "a thread's call from the background looks again when another thread has taken the signal for it"(
+    f,
+  ) {
+    for (const [name, [signal, call]] of Object.entries(FROM_BACKGROUND)) {
+      const h = new Hand(false)
+      const { calls, kernel } = h.world
+      const [shell, program] = [new Program(h), new Program(h)]
+      kernel.setsid(h.task.slot)
+      const [, slave] = shell.terminal()
+      f.equal("TOSTOP", shell.ioctl(slave, Ioctl.TCSETS, toStop()), 0)
+      const job = childOf(h, h.task, WORKER)
+      kernel.setpgid(h.task.slot, job.slot, job.pid)
+      kernel.dispose(job.slot, signal, Disposition.Handle, false)
+      const caller = (program.by = secondThread(h, job))
+      const seen = { signal: 0, sleeps: true }
+      // The first thread is there before the caller has looked whether a signal waits for it.
+      const gone = calls.gone.bind(calls)
+      calls.gone = (proc) => {
+        seen.signal ||= kernel.claimSignal(job.slot)
+        return gone(proc)
+      }
+      program.onPark = () => {
+        seen.sleeps = kernel.proc(caller.slot, P.Wake) === kernel.parkedAt
+        throw new Asleep("nobody has more for it")
+      }
+      call(program, slave)
+      f.equal(`${name}: what the first thread takes`, seen.signal, signal)
+      f.equal(`${name}: whether the other one sleeps for ever`, seen.sleeps, false)
+      f.isWhole(h)
+    }
+  },
+  "a terminal that is only written to doesn't become the one of a session"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    const terminal = (): number => kernel.proc(h.task.slot, P.Terminal)
+    kernel.setsid(h.task.slot)
+    const [, slave] = program.terminal(PtyFlag.WRONLY)
+    f.equal("after it was opened", terminal(), 0)
+    kernel.setProc(h.task.slot, P.Uid, USERS[OWNER]!.uid)
+    f.equal("TIOCSCTTY", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), -Errno.PERM)
+    f.equal("after that", terminal(), 0)
+    kernel.setProc(h.task.slot, P.Uid, USERS[0]!.uid)
+    f.equal("TIOCSCTTY of root", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
+    f.equal("the terminal of root's session", terminal(), 1)
     f.isWhole(h)
   },
   "a signal to everybody is no error, unless there is nobody else"(f) {

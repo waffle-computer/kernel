@@ -19,6 +19,7 @@ use crate::signals::{
     pass_on, release, rows_in_use, send, stands_still, status_of, threads_of, wake_threads,
 };
 use crate::sockets;
+use crate::terminals;
 use crate::waits::wait_alone;
 use crate::watches::drop_all_of;
 use abi::layout::{
@@ -28,7 +29,7 @@ use abi::layout::{
 use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{BlockId, FileId, HandleId, Node, Slot, TerminalId};
+use ground::ids::{BlockId, FileId, HandleId, Node, Slot};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
 use ground::tables::files::{BlockOwner, Descriptor, KeptText};
@@ -55,89 +56,118 @@ pub extern "C" fn end(caller: u32, status: i32, now: Moment) -> Answer {
 
 // What may end with it. All of that is asked before the first change, because nothing may fail after it.
 
-/// What this module does not do yet: the end of a terminal's session, a write to a terminal that was cut off, and open files of
-/// kinds that JavaScript looks after.
+/// What this module does not do yet: open files that JavaScript still looks after.
 pub fn can_leave(quiet: Quiet, slot: Slot) -> bool {
     let thread = slot.row();
     let home = thread.home().get();
-    can_anybody_end()
-        && can_drop(quiet, thread.uses().get())
+    let files = closing_of(home.row());
+    can_drop(quiet, thread.uses().get())
         && can_drop(quiet, thread.uses_too().get())
-        && can_end(quiet, home.row())
-        && can_others_end(quiet, home)
+        && files != Closing::NotHere
+        && (!may_signal(home, files) || can_all_end(quiet))
 }
 /// Whether these processes can be sent a signal here. Most only hear of it, but see `can_all_end`.
 #[inline(always)]
 pub fn can_signal(quiet: Quiet, mut homes: impl Iterator<Item = Slot>) -> bool {
-    !homes.any(|home| home.row().first_left().get()) || can_anybody_end() && can_all_end(quiet)
+    !homes.any(|home| home.row().first_left().get()) || can_all_end(quiet)
 }
-pub fn can_anybody_end() -> bool {
-    !is_anybody_writing()
-}
-fn can_end(quiet: Quiet, process: &Process) -> bool {
-    let leads =
-        process.session().get() == process.pid().get() && !process.terminal().is(Controls::Nothing);
-    !leads && can_close_all(quiet, process)
-}
-/// A terminal goes on with others when its writer stops or leaves.
+/// Whether the end of a process sends a signal to anybody but its parent: SIGHUP to stopped groups that nobody looks after any
+/// more, and to those of its terminal, and the end of number 1 sends SIGKILL to everybody. That is seldom.
 #[inline(always)]
-fn is_anybody_writing() -> bool {
-    TerminalId::first(TerminalId::MOST).any(|terminal| !terminal.row().writer().is(0))
+fn may_signal(home: Slot, files: Closing) -> bool {
+    let process = home.row();
+    files == Closing::HangsUp
+        || !global::stopped().is(0)
+        || global::first().is(Some(home))
+        || terminals::leads(process) && !process.terminal().is(Controls::Nothing)
 }
-fn can_close_all(quiet: Quiet, process: &Process) -> bool {
-    let fds = 0..process.fd_high().get();
-    can_close(quiet, process, process.cwd().get())
-        && can_drop(quiet, process.program().get())
-        && fds
-            .map(|fd| process.fds().at(fd).get())
-            .all(|descriptor| can_drop(quiet, descriptor.map(Descriptor::file)))
-}
-/// The end of a process sends SIGHUP to stopped groups that nobody looks after any more, and the end of number 1 sends SIGKILL
-/// to everybody.
-#[inline(always)]
-fn can_others_end(quiet: Quiet, home: Slot) -> bool {
-    let sends = !global::stopped().is(0) || global::first().is(Some(home));
-    !sends || can_all_end(quiet)
-}
-/// A process whose first thread has left, and whose others have not begun, ends right where somebody sends it a deadly signal.
-/// And that end can send others one.
-fn can_all_end(quiet: Quiet) -> bool {
-    rows_in_use(quiet).all(|slot| {
+/// Whether anybody can be sent a signal here. A process whose first thread has left, and whose others have not begun, ends right
+/// where somebody sends it a deadly one. And that end can send others one.
+#[inline(never)]
+pub fn can_all_end(quiet: Quiet) -> bool {
+    for slot in rows_in_use(quiet) {
         let row = slot.row();
         let may_end_here = !row.state().is(ProcessState::Free) && row.first_left().get();
-        !may_end_here || can_end(quiet, row)
-    })
+        if may_end_here && closing_of(row) == Closing::NotHere {
+            return false;
+        }
+    }
+    true
 }
-/// Whether an open file can close here, whoever else has it. There is nothing against closing none.
+/// What it means that somebody lets go of open files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    /// One of them is for TypeScript.
+    NotHere,
+    Quiet,
+    /// A terminal may be hung up, and that sends signals.
+    HangsUp,
+}
+/// The same for all files of a process.
+fn closing_of(process: &Process) -> Closing {
+    if closing(process.cwd().get()) == Closing::NotHere
+        || closing(process.program().get()) == Closing::NotHere
+    {
+        return Closing::NotHere;
+    }
+    let mut all = closing(process.closing().get());
+    if all == Closing::NotHere {
+        return all;
+    }
+    for fd in 0..process.fd_high().get() {
+        match closing(process.fds().at(fd).get().map(Descriptor::file)) {
+            Closing::NotHere => return Closing::NotHere,
+            Closing::Quiet => {}
+            Closing::HangsUp => all = Closing::HangsUp,
+        }
+    }
+    all
+}
+/// The same for one, whoever else has it. There is nothing against closing none.
 #[inline(always)]
-pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
+fn closing(file: Option<FileId>) -> Closing {
     let Some(file) = file else {
-        return true;
+        return Closing::Quiet;
     };
     let row = file.row();
     let handle = match Behind::of(row.kind().get()) {
         Behind::Pipe(_)
         | Behind::Terminal
+        | Behind::Tty
         | Behind::Socket
         | Behind::Event
         | Behind::Timer
         | Behind::Signals
         | Behind::Watching
         | Behind::Process
-        | Behind::Epoll => return true,
+        | Behind::Epoll => return Closing::Quiet,
+        Behind::Master => return Closing::HangsUp,
         Behind::Store => row.handle().get(),
         Behind::Fifo => row.name().get(),
-        Behind::Elsewhere => return false,
+        Behind::Elsewhere => return Closing::NotHere,
     };
     let Some(handle) = handle else {
-        return false;
+        return Closing::NotHere;
     };
     let stays = match handle.row().node().get() {
         Some(Node::Stored(inode)) => !is_leaving(inode.row()),
         Some(Node::Computed(_)) => true,
         None => false,
     };
-    stays && handle.row().flock().is(0)
+    if stays && handle.row().flock().is(0) {
+        Closing::Quiet
+    } else {
+        Closing::NotHere
+    }
+}
+/// Whether an open file can close here.
+#[inline(always)]
+pub fn can_drop(quiet: Quiet, file: Option<FileId>) -> bool {
+    match closing(file) {
+        Closing::NotHere => false,
+        Closing::Quiet => true,
+        Closing::HangsUp => can_all_end(quiet),
+    }
 }
 /// The same when no other closes in the same change, so that a file which goes with its last holder stays as long as there is
 /// another. Whoever lets go of it cannot have locks on it.
@@ -182,9 +212,14 @@ pub fn close_orphan(me: Locked, file: FileId) {
         Behind::Store => drop_stored(me, file),
         behind => {
             empty(me, file, &behind);
-            close_file(me, file, behind);
+            close_apart(me, file, behind);
         }
     }
+}
+// Not inlined, because the compiler would make one store of the last ones of both arms, and that one would have no line of its own.
+#[inline(never)]
+fn close_apart(me: Locked, file: FileId, behind: Behind) {
+    close_file(me, file, behind);
 }
 #[inline(always)]
 fn close_file(me: Locked, file: FileId, behind: Behind) {
@@ -196,12 +231,16 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
         Behind::Epoll => epoll::close(me, row.epoll().get()),
         Behind::Watching => notices::close(me, row.inotify().get()),
         Behind::Process => process_files::close(me, row.process().get()),
-        Behind::Pipe(_) | Behind::Terminal | Behind::Socket | Behind::Fifo => {}
+        Behind::Pipe(_)
+        | Behind::Terminal
+        | Behind::Tty
+        | Behind::Master
+        | Behind::Socket
+        | Behind::Fifo => {}
         // The first has gone above, and `can_drop` lets no other come here.
         Behind::Store | Behind::Elsewhere => ground::trap(),
     }
     me.set_hot(row.kind(), FileKind::Free);
-    me.fill(global::file_hint(), file);
     match behind {
         Behind::Pipe(end) => close_end(me, row.pipe().get(), end),
         Behind::Socket => sockets::close(me, row.socket().get()),
@@ -209,8 +248,11 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
             fifos::closed(me, file);
             release_handle(me, row.name().get());
         }
+        Behind::Tty => terminals::close_slave(me, row.terminal().get()),
+        Behind::Master => terminals::close_master(me, row.terminal().get()),
         _ => {}
     }
+    me.fill(global::file_hint(), file);
 }
 /// Whether `file` can close here, and what somebody has left who was cut short.
 #[inline(always)]
@@ -305,6 +347,7 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     let row = slot.row();
     let home = row.home().get();
     let process = home.row();
+    terminals::end_call(me, slot);
     drop_use(me, row, row.uses());
     drop_use(me, row, row.uses_too());
     // Its process may go on with another program, and that waits for nobody.
@@ -472,6 +515,7 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
     me.set(row.status(), status);
     leave_groups(me, slot);
     release(me, row);
+    terminals::leader_ends(me, slot);
     me.savepoint();
     let heir = heir_of(slot);
     for other in rows_in_use(me.quiet()) {
