@@ -175,6 +175,7 @@ export {
   newStat,
 } from "./core-ts/files/src/store.ts"
 export type { Around, Beside, CoreModules, RustCore } from "./core/core.ts"
+export { coreFrom } from "./core/core-from.ts"
 export { type BytesOf, type CoreSource, wordsOf } from "./core/source.ts"
 export type { PageInRust } from "./core/page-in-rust.ts"
 export type { FileFacts, FilesInRust } from "./core/files-in-rust.ts"

@@ -72,7 +72,7 @@ page compiles the modules once and sends them to its Workers. Nothing in the pac
 
 The JavaScript that calls the modules is about 10 KB for the page and 6 KB for each Worker, compressed. A page that doesn't ask for this
 core gets none of it, because its first prompt would come later. So a caller brings that along too, in `SystemOptions.core` for the
-page, and its Workers are built with another `kernel/worker/core-from.ts`.
+page, and its Workers are built with another `kernel/core/core-from.ts`.
 
 ### What a consumer's install never has
 

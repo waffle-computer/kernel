@@ -11,7 +11,7 @@ export const CORE_FILE = "kernel.wasm"
 /** Gets `CORE_FILE`. A page and a process have different ways. */
 export type BytesOf = (file: string) => Promise<BufferSource>
 
-/** Whoever asks for the core brings its JavaScript along. `worker/core-from.ts` is what the Workers need for it. */
+/** Whoever asks for the core brings its JavaScript along. `core-from.ts` is what the Workers need for it. */
 export interface CoreSource {
   readonly bytesOf: BytesOf
   readonly loadModules: typeof loadModules

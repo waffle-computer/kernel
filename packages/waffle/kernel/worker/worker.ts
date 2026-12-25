@@ -2,6 +2,7 @@
 /** A Worker that runs programs. */
 import { admission } from "./admission/office.ts"
 import {
+  coreFrom,
   auditFiles,
   type Files,
   Condemned,
@@ -13,7 +14,6 @@ import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
-import { coreFrom } from "./core-from.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
 import { compile } from "./compile.ts"
