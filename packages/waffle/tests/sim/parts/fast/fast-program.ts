@@ -45,6 +45,13 @@ import { check, type Process } from "./rules.ts"
 /** As in `System`. */
 const LAST_LOCK_MS = 1_000
 
+function tidied(kernel: Kernel, context: Context<FastPlan>): boolean {
+  const { plan, note } = context
+  if (plan.asks) note(N.ASKS)
+  const isTidy = tidy(kernel, context)
+  if (isTidy) note(N.TIDIED)
+  return isTidy
+}
 /** The calls of one round, which break down somewhere. Then the program closes the copy, if there is one, and makes them again. */
 function cutRound(
   kernel: Kernel,
@@ -60,7 +67,7 @@ function cutRound(
   } catch (error) {
     if (!wasCutOff(error) || wasEnded(error)) throw error
     if (again !== undefined) cutOff(again)
-    const isTidy = tidy(kernel, context)
+    const isTidy = tidied(kernel, context)
     cutOff(Infinity)
     if (plan.asks) kernel.heed()
     // The host ends the process then. That finds the lock still taken by this very Worker, and repairs what is left.
@@ -95,7 +102,7 @@ function work(context: Context<FastPlan>): void {
     if (!isTold && !wasEnded(error)) throw error
     if (isTold) note(N.STOPPED)
     // This comes after every error, also after the one that tells this Worker to stop.
-    tidy(kernel, context)
+    tidied(kernel, context)
   }
 }
 /** As `System.stop` does it. The change takes the lock by itself. The Workers may still be there when the page takes it once more. */

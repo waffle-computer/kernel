@@ -36,6 +36,7 @@ export const Scene = {
   TIDIES_NOTHING: "tidies nothing",
   ENDS_IN_A_TIMER: "ends in a timer",
   ENDS_IN_A_PROMISE: "ends in a promise",
+  SLEEPS_AT_ITS_END: "sleeps at its end",
 } as const
 /** Tasks of one kind come in the order in which they were asked for, or in that of their times. */
 export const Queue = { SAME_DELAY: 0, LATE: 1, CHANNEL: 2, WORD: 3 } as const
@@ -331,6 +332,7 @@ const first: Readonly<Record<Scene, Play>> = {
   [Scene.SETUP]({ note }, words) {
     note(Atomics.load(words, 0))
   },
+  [Scene.SLEEPS_AT_ITS_END]: ({ gone, note }) => gone(1).then(() => note(2, performance.now())),
   [Scene.TIDIES_UP]: endsSecond,
   [Scene.TIDIES_NOTHING]: endsSecond,
   [Scene.ENDS_IN_A_TIMER]: endsSecond,
@@ -362,7 +364,18 @@ function tidiesUp({ note, wasEnded, wasCutOff }: Context<ScenePlan>, words: Int3
     for (;;) Atomics.add(words, TIDIED, 1)
   }
 }
+/** Nobody wakes it, whether its end finds it at work or asleep. */
+function sleepsAtItsEnd({ note }: Context<ScenePlan>, words: Int32Array): void {
+  try {
+    for (;;) work(words)
+  } catch {
+    note(0)
+    Atomics.wait(words, NEVER_CHANGES, 0)
+    note(1)
+  }
+}
 const second: Partial<Record<Scene, Play>> = {
+  [Scene.SLEEPS_AT_ITS_END]: sleepsAtItsEnd,
   [Scene.TIDIES_UP]: tidiesUp,
   [Scene.TIDIES_NOTHING](_context, words) {
     for (;;) work(words)

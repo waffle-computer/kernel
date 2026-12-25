@@ -11,10 +11,11 @@ const [FEWEST_NUMBERS, MOST_NUMBERS] = [2, 4] as const
 const MOST_LIVES = 9
 const RESTS_MS = [0, 0, 0.2, 2] as const
 
-/** A change takes about so many accesses at the most. */
-const CHANGE_STEPS = 40
-function cutOf(dice: Dice, times: number): Cut {
-  const cut = { change: dice.below(times), steps: dice.below(CHANGE_STEPS) }
+/** A change takes about so many accesses at the most, and one that closes files with all that comes before it. */
+const [CHANGE_STEPS, FREEING_STEPS] = [40, 800] as const
+function cutOf(dice: Dice, { times, frees }: Life): Cut {
+  const steps = dice.below(frees ? FREEING_STEPS : CHANGE_STEPS)
+  const cut = { change: dice.below(times), steps }
   return dice.chance(0.3) ? { ...cut, again: dice.below(12) } : cut
 }
 /** Accesses for what tidies up in a Worker that was ended. It may be gone in the middle of that. */
@@ -23,7 +24,7 @@ const goesOnOf = (dice: Dice): number | undefined =>
 /** Some of their calls break down. */
 function withCuts(dice: Dice, lives: LivesPlan["lives"]): LivesPlan["lives"] {
   return lives.map((own) =>
-    own.map((life) => (dice.chance(0.4) ? { ...life, cut: cutOf(dice, life.times) } : life)),
+    own.map((life) => (dice.chance(0.4) ? { ...life, cut: cutOf(dice, life) } : life)),
   )
 }
 /** Each change that lets go of files makes hundreds of accesses. */

@@ -8,7 +8,7 @@ import { ByItself, COPY, type FastPlan, N, pageOf, PIPE, rowOfWorker, Saw, VICTI
 export const FastProperty = {
   /** Every call does what it says, unless the page has ended the one that makes it. */
   ANSWERS: "fast.answers",
-  /** Only Workers that were told to stop hear that they have to. */
+  /** Only Workers that were told to stop hear that they have to. One that asks does nothing more then. */
   STOPPED: "fast.stopped",
   /** Everybody has what they had at the beginning, and the one that was ended has nothing. */
   LEFT: "fast.left",
@@ -38,6 +38,8 @@ class Story {
   readonly parts: PartRules
   /** Who was told to stop. From then on its process is over, and nobody needs an answer. */
   private readonly told = new Set<number>()
+  /** Who has asked, and had to stop. */
+  private readonly askedInVain = new Set<number>()
   isGivenUp = false
   /** What the copy of each Worker names, by the row of its process. */
   private readonly copies = new Map<number, number>()
@@ -61,6 +63,8 @@ class Story {
     if (kind === Saw.NAMES) this.copies.set(a, b)
     if (kind === N.COPIED || kind === N.CLOSED) this.answers(note)
     if (kind === N.STOPPED) this.stops(note)
+    if (kind === N.ASKS && this.isOver(note.actor)) this.askedInVain.add(note.actor)
+    if (kind === N.TIDIED) this.tidiesUp(note)
   }
   private isOver(actor: number): boolean {
     return this.told.has(actor)
@@ -80,6 +84,14 @@ class Story {
       names === (isCopy ? this.file : NONE),
       isCopy ? "the copy names another file" : "the copy is closed and still names a file",
       `that of Worker ${actor} names ${names} at step ${step}, and it is about ${this.file}`,
+    )
+  }
+  private tidiesUp({ actor, step }: Note): void {
+    this.rules.always(
+      FastProperty.STOPPED,
+      !this.askedInVain.has(actor),
+      "somebody asked whether it has to stop, and tidied up although it has to",
+      `actor ${actor} at step ${step}`,
     )
   }
   private stops({ actor, step }: Note): void {

@@ -36,9 +36,12 @@ export interface Life {
    */
   readonly goesOn?: number | undefined
   readonly cut?: Cut | undefined
-  /** Each of its changes closes two files that have no name any more. They are freed one after the other, each in a change. */
+  /**
+   * Each of its changes closes two files that have no name any more. They are freed one after the other, each in a change. Before that it
+   * has written to them and emptied them in steps.
+   */
   readonly frees?: boolean | undefined
-  /** Meanwhile it brings a program from a file, in so many steps that take no lock. */
+  /** Meanwhile it brings a program from a file, so many times. */
   readonly loads?: number | undefined
 }
 export interface DiskPlan {
@@ -100,4 +103,6 @@ export enum N {
   LOADED = 14,
   /** It has closed files, and frees them after this change. */
   FREES = 15,
+  /** Before it tidies up it asks whether whoever has the number `a` in the lock was told to stop. */
+  ASKS = 16,
 }

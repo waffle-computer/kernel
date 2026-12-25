@@ -53,11 +53,12 @@ afterAll(async () => {
 })
 
 const HEARD: ReadonlySet<number> = new Set(Object.values(Heard))
-type Detail = Omit<ScenePlan, "scene"> & Partial<Pick<Case<ScenePlan>, "asides" | "pauses">>
+type Detail = Omit<ScenePlan, "scene"> &
+  Partial<Pick<Case<ScenePlan>, "asides" | "pauses" | "deaths">>
 /** One scene with no pauses, if nothing else is said, so that only the order of the two actors is left to the seed. */
-function play(scene: Scene, seed = 1n, { asides, pauses = [], ...rest }: Detail = {}) {
+function play(scene: Scene, seed = 1n, { asides, pauses = [], deaths = [], ...rest }: Detail = {}) {
   const plan = { scene, ...rest }
-  const one: Case<ScenePlan> = { ...caseOf(scenes, seed), plan, pauses, asides }
+  const one: Case<ScenePlan> = { ...caseOf(scenes, seed), plan, pauses, asides, deaths }
   const { end, message, notes: all, hash } = lab.run(one, true)
   const said = all.filter(({ kind }) => kind >= 0)
   const heard = all
@@ -371,6 +372,16 @@ test("what an ended actor's code catches lets it tidy up with so many accesses, 
   for (const seed of seeds)
     for (const scene of [Scene.TIDIES_NOTHING, Scene.ENDS_IN_A_TIMER, Scene.ENDS_IN_A_PROMISE])
       expect(play(scene, seed)).toMatchObject({ end: End.FINISHED, notes: [[1, 0]] })
+})
+
+test("an actor that sleeps for good while it tidies up is gone after a while", () => {
+  // In its work, and at the word that nobody changes.
+  for (const step of [3, TIMES + 2]) {
+    const { end, notes } = play(Scene.SLEEPS_AT_ITS_END, 1n, { deaths: [[1, step, TIMES]] })
+    expect(end).toBe(End.FINISHED)
+    expect(notes.map(([kind]) => kind)).toEqual([0, 2])
+    expect(notes[1]![1]).toBeGreaterThan(1)
+  }
 })
 
 test("nobody ends in a smaller plan that lets nobody end", async () => {

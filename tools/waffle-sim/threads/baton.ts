@@ -568,8 +568,17 @@ export class Baton {
     c[row + A.GOES_ON] = 0
     c[row + A.DIES_AT] = step + more + 1
     this.isEnded = true
+    this.endLater()
     this.note(this.me, Happened.CUT_OFF, 1)
     throw new Ended("ended by the browser")
+  }
+  /** If it sleeps while it tidies up, it is gone after a while. After `terminate` that is settled already. */
+  private endLater(): void {
+    const { c, t, row, me } = this
+    if (c[row + A.DYING]) return
+    t[T.DIES_BY + me] = this.clock + LAST_SLEEP_MS[1]
+    c[row + A.DYING] = 1
+    c[C.DYING]!++
   }
   die(): never {
     this.settle()

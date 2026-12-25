@@ -113,7 +113,6 @@ const REFUSED = [
   "forEach",
   "includes",
   "indexOf",
-  "join",
   "keys",
   "lastIndexOf",
   "map",
@@ -208,6 +207,11 @@ function marked(Base: Constructor): Constructor {
       const all = told(this, first, part)
       copyMany(Op.WRITE_MANY, this.$id, placesOf(this, first), last - first, all)
       return this
+    }
+    /** Messages of the code under test use it. It is no copy: each element is a step, as with `a[i]`. */
+    override join(separator?: string): string {
+      const elements = this as unknown as Elements
+      return Array.from({ length: this.length }, (_, i) => get(elements, i)).join(separator)
     }
     override slice(from = 0, to = this.length): Int32Array<ArrayBuffer> {
       const [first, last] = spanOf(from, to, this.length)
