@@ -7,6 +7,7 @@ import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
 import { catalogCases } from "./catalog/cases.ts"
+import { partsCases } from "./catalog/parts-cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
 import { imagesCases } from "./images/cases.ts"
@@ -29,7 +30,7 @@ import "./tabs/in-page.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   boot: bootCases.concat(bootEndCases),
-  catalog: catalogCases,
+  catalog: catalogCases.concat(partsCases),
   commands: commandCases,
   files: filesCases,
   images: imagesCases,

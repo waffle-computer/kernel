@@ -13,16 +13,23 @@ import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
-/** The page brings these itself, as it would programs from somewhere else. All but the first are prepared, and have a receipt. */
+/** The page brings these itself, as it would programs from somewhere else. All but the first and the last are prepared, and have a receipt. */
 const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
   guestOf(join(API, "catalog/counting-threads.c")),
+  // The page gets its two files, `/parts.raw` and `/parts.side`, and joins them itself.
+  {
+    ...guestOf(join(API, "catalog/parts.c")),
+    libraries: [join(API, "catalog/parts.library.c")],
+    isUnprepared: true,
+  },
 ].map((guest) => ({ ...guest, isApart: true }))
 /** What the groups' cases run beside the system's programs, in a page as in Node and Bun. */
 export const OF_CASES: readonly Guest[] = [
   "../../../fixtures/pid1-boot-guest.c",
+  "../../guests/memory/many-files.c",
   "boot/first.c",
   "commands/tree.c",
   "life/ticking-threads.c",
