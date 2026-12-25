@@ -295,6 +295,7 @@ export function makeRuntime(
     bring,
     async compileAhead(path) {
       compiled.push(path)
+      await Bun.sleep(1)
     },
     knowForkFiles: (program, urls) => void forkFiles.set(program, urls),
     stop: () => {

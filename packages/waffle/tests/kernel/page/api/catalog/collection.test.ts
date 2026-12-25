@@ -385,6 +385,15 @@ test("a first start tries a preload again that failed, and nobody waits for one"
   expect(kinds).toEqual(["preparing", "error", "preparing", "loaded"])
   arrives.resolve(WASM)
 })
+test("preloads at the same time share the compiling too, and a later one looks again", async () => {
+  const world = new World()
+  const { programs } = world.runtime
+  await programs.onDemand(new Tool().pkg)
+  await Promise.all([programs.preload("tool"), programs.get("tool")!.preload()])
+  expect(world.compiled).toEqual(["/usr/bin/tool"])
+  await programs.preload("tool")
+  expect(world.compiled).toEqual(["/usr/bin/tool", "/usr/bin/tool"])
+})
 test("a program that is released while it is loaded ahead is not compiled", async () => {
   const world = new World()
   const arrives = Promise.withResolvers<Uint8Array>()
