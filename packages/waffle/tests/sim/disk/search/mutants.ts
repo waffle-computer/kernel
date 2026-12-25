@@ -31,8 +31,8 @@ const LAST_WORD_LOST: SuiteMutant = {
 const ONE_FLUSH_LESS: SuiteMutant = {
   name: "freed-block-waits-for-one-flush-less",
   file: HELD,
-  find: "from: isThereFrom(this.flushes + 1) })",
-  replace: "from: isThereFrom(this.flushes) })",
+  find: "from: isThereFrom(this.flushes + 1, this.apart) })",
+  replace: "from: isThereFrom(this.flushes, this.apart) })",
   caughtBy: LateCheck.STATE,
 }
 /** Faults that the volume really had. Each of these but the last takes a repair away again. */
@@ -161,8 +161,8 @@ export const fixedMutants: readonly FixedMutant[] = [
     // The first save, and the blocks that the commit before it gave up: neither alone does any harm.
     name: "everything-waits-for-one-flush-less",
     file: FLUSHES,
-    find: "flush + APART\n",
-    replace: "flush + APART - 1\n",
+    find: "flush + apart\n",
+    replace: "flush + apart - 1\n",
     caughtBy: FixedCheck.SAVED,
     foundIn: FixedSearch.UNFLUSHED_COMMIT,
   },

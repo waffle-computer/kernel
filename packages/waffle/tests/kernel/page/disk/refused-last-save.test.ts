@@ -1,10 +1,11 @@
 /** A page or a tab ends after it gave its file up, and the disk did not take the last save. No sync has waited for that one. */
 import { expect, test } from "bun:test"
 import { fileState, letGo } from "../../../../store/disk/disk-hold.ts"
+import type { StoreWords } from "../../../../store/disk/unsaved.ts"
 import { Losses } from "../../../../kernel/tabs/unsaved.ts"
 import { LoopFile, liveDay, put, SIZES, synced, valueOf } from "../../../store/disk-day.ts"
 import { mounted } from "../../../store/mounted.ts"
-import { FileState, Head, ROOT_INO, StoreErrno } from "../../core.ts"
+import { FileState, Head, layoutOf, ROOT_INO, StoreErrno } from "../../core.ts"
 import { mountedDisk } from "./quiet-worker.ts"
 
 const VALUE = 2
@@ -29,7 +30,7 @@ interface LastSave {
 /** The words that the page shares with its disk Worker once the file is closed, and whether a new page finds the last file. */
 async function lastSave({ hasSavedBefore, refuses }: LastSave) {
   const file = new RefusingFile()
-  let words: Int32Array | undefined
+  let words: StoreWords | undefined
   await liveDay(file, function* (day) {
     const { store, w } = day
     if (hasSavedBefore) {
@@ -41,10 +42,10 @@ async function lastSave({ hasSavedBefore, refuses }: LastSave) {
     letGo(w)
     for (let ms = 0; ms < MOST_MS && fileState(w) !== FileState.CLOSED; ms++) yield 1
     // When the day is over, the disk Worker puts an error of its own there.
-    words = new Int32Array(new SharedArrayBuffer(w.byteLength))
-    words.set(w)
+    words = { w: new Int32Array(new SharedArrayBuffer(w.byteLength)), at: layoutOf(SIZES) }
+    words.w.set(w)
   })
-  expect(fileState(words!)).toBe(FileState.CLOSED)
+  expect(fileState(words!.w)).toBe(FileState.CLOSED)
   return { words: words!, isThere: valueOf(mounted(file, SIZES).store, "/last") === VALUE }
 }
 function noted() {
@@ -100,7 +101,7 @@ test("a full disk that has taken every save is not to blame for what nobody has 
   // It has room for nothing more, so nothing can be added. It has refused no save.
   Atomics.store(store.w, Head.FULL, StoreErrno.NOSPC)
   const tab = noted()
-  tab.losses.begin(store.w)
+  tab.losses.begin(store)
   expect(tab.losses.left()).toBe(true)
   expect(store.unlink(ROOT_INO, "/saved")).toBe(0)
   expect(tab.losses.left()).toBe(false)

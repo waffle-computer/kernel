@@ -3,6 +3,10 @@ import { expect, test } from "bun:test"
 import { EBUSY } from "../../../../../core/control/errno.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import type {
+  RunningCommand,
+  SpawnCommandOptions,
+} from "../../../../../kernel/page/types/commands.ts"
 import {
   Errno,
   G,
@@ -18,6 +22,13 @@ import { type Rivalry, Turn } from "../lock-rival.ts"
 import { ENDS_OF_A_START, endOf, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
 
 const LINES = 50
+/** The standard descriptors, which come first. */
+const STANDARD = 3
+/** Long enough for two programs to start. */
+const DEADLINE_MS = 1000
+/** What a program outside a command prints. No letter is that. */
+const FOREIGN = "#"
+const PIECE = 1000
 const CLOSED = "closed"
 /** More than a terminal takes to open when the system runs and the lock is free. */
 const OPENING_STEPS = 60
@@ -426,6 +437,90 @@ test("output of terminal: true comes as it was written", async () => {
     const { exit, stdout } = await runtime.run("/bin/says", [], { terminal: true })
     expect(decoder.decode(stdout.bytes)).toBe("a\nb\r\n\t\x04")
     expect(exit).toMatchObject({ kind: "exited", code: 0 })
+  })
+})
+/** `program` has the terminal of the one in slot `other` open too, as after it has opened that by its name. */
+function opensToo(made: Made, program: FakeProgram, other: number): Side {
+  const { worker } = made
+  const file = worker.file(other, 0)
+  const fd = worker.update(() => worker.bind(program.slot, STANDARD, file, 0))
+  return new Side(made, program, fd)
+}
+test.each<[what: string, options: SpawnCommandOptions]>([
+  ["a kill", {}],
+  ["its deadline", { deadlineMs: DEADLINE_MS }],
+  ["the end of its first program, which stops it", { onLeaderExit: "stop" }],
+])(
+  "a command with terminal: true has all that it wrote after %s, and waits for nobody outside it",
+  async (_, options) => {
+    const [printed, taken] = [Promise.withResolvers<number>(), Promise.withResolvers<void>()]
+    const letters = lettersOf(100_000)
+    let written = 0
+    let made: Made
+    const says: Play = async (side, { slot, sleep }) => {
+      printed.resolve(slot)
+      await taken.promise
+      for (; written < letters.length; written += PIECE)
+        await side.write(letters.subarray(written, written + PIECE))
+      if (!options.deadlineMs && !options.onLeaderExit) void command.kill()
+      return options.onLeaderExit ? 0 : sleep()
+    }
+    const floods: Play = async (_side, program) => {
+      const outside = opensToo(made, program, await printed.promise)
+      await outside.write(encoder.encode(FOREIGN))
+      taken.resolve()
+      // It fails once the page has closed the terminal.
+      const flood = async (): Promise<never> => {
+        for (; ; await Bun.sleep(0)) await outside.write(encoder.encode(FOREIGN))
+      }
+      return flood().catch(() => program.sleep())
+    }
+    let command: RunningCommand
+    await withPrograms({ says, floods }, async (all) => {
+      made = all
+      const { runtime, worker } = all
+      const limits = { stdout: { limitBytes: 10 * letters.length } }
+      command = runtime.spawn("/bin/says", [], { terminal: true, ...limits, ...options })
+      const other = runtime.spawn("/bin/floods")
+      const { stdout } = await command.result
+      const text = decoder.decode(stdout.bytes)
+      expect(text).toContain(FOREIGN)
+      const own = text.replaceAll(FOREIGN, "")
+      expect(own).toBe(decoder.decode(letters.subarray(0, own.length)))
+      // The deadline can come in the middle of a piece.
+      expect(own.length).toBeGreaterThanOrEqual(written)
+      // The other one still has it open.
+      await other.kill()
+      expect(openIn(worker)).toBe(0)
+    })
+  },
+)
+test("a command with terminal: true that nobody stops has the output of all who have its terminal", async () => {
+  const [printed, taken] = [Promise.withResolvers<number>(), Promise.withResolvers<void>()]
+  let made: Made
+  const says: Play = async (side, { slot }) => {
+    await side.write(encoder.encode("first "))
+    printed.resolve(slot)
+    await taken.promise
+    return 0
+  }
+  const { promise: isOver, resolve: goOn } = Promise.withResolvers<void>()
+  const holds: Play = async (_side, program) => {
+    const outside = opensToo(made, program, await printed.promise)
+    taken.resolve()
+    await isOver
+    await outside.write(encoder.encode("last"))
+    return 0
+  }
+  await withPrograms({ says, holds }, async (all) => {
+    made = all
+    const command = all.runtime.spawn("/bin/says", [], { terminal: true })
+    const other = all.runtime.spawn("/bin/holds")
+    const ended = command.result.then(() => "over")
+    expect(await Promise.race([ended, Bun.sleep(100)])).toBeUndefined()
+    goOn()
+    expect(decoder.decode((await command.result).stdout.bytes)).toBe("first last")
+    await other.result
   })
 })
 

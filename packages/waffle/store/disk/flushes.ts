@@ -6,9 +6,10 @@ export const APART = 4
 
 /**
  * From how many flushes on something may be written that needs what flush number `flush` brings: its own and as many as
- * can be missing. The new write can arrive before the flush that it goes with, so that one does not count.
+ * can be missing. The new write can arrive before the flush that it goes with, so that one does not count. For files in
+ * memory `apart` is 0, because nothing of them is left after a power cut.
  */
-export const isThereFrom = (flush: number): number => flush + APART
+export const isThereFrom = (flush: number, apart = APART): number => flush + apart
 
 /**
  * The same for a root record that went over an older whole one, and only for writing the other record. That one flush less
