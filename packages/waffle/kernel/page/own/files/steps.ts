@@ -6,6 +6,7 @@
 import { type ErrnoCode, Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { BLOCK } from "../../../abi/calls.ts"
 import {
+  type FileFacts,
   FileType,
   newStat,
   OpenFlag,
@@ -66,7 +67,7 @@ export async function orMissing<T>(work: Promise<T>): Promise<T | undefined> {
 
 /** A file or directory, and where it leads when it is a link. */
 export interface Found {
-  readonly stat: StoreStat
+  readonly stat: FileFacts
   readonly target?: string
 }
 
@@ -150,7 +151,7 @@ export class Steps {
     return must(await this.inOneHold(() => this.rights.asOwner(name), work), name)
   }
   /** What root has made for the page belongs to the programs' user from now on, if it still has this name. */
-  async giveAway(name: string, made: StoreStat): Promise<void> {
+  async giveAway(name: string, made: FileFacts): Promise<void> {
     const chown = (): number => this.files.chown(ROOT_INO, name, USER, USER)
     must(await this.inOneHold(() => this.rights.toTake(name, made), chown), name)
   }
@@ -161,7 +162,7 @@ export class Steps {
     return stat
   }
   /** Nothing when there is no such file. */
-  async look(name: string, follow: boolean): Promise<StoreStat | undefined> {
+  async look(name: string, follow: boolean): Promise<FileFacts | undefined> {
     return (await this.find(ROOT_INO, name, follow))?.stat
   }
   async find(from: number, name: string, follow: boolean): Promise<Found | undefined> {
@@ -169,7 +170,8 @@ export class Steps {
     const stat = newStat()
     let target = ""
     const errno = await this.attempt(() => {
-      const missing = files.stat(from, name, follow, stat)
+      const there = from === ROOT_INO ? files.inRust?.stat(name, follow, stat) : undefined
+      const missing = there ?? files.stat(from, name, follow, stat)
       if (missing < 0 || stat.type !== FileType.LINK) return missing
       const text = files.readlink(from, name)
       if (typeof text === "number") return text

@@ -1,5 +1,6 @@
 /** Directories and names: making, listing, removing and moving them. */
 import { Errno } from "../../../../vfs/errno.ts"
+import { BLOCK } from "../../../abi/calls.ts"
 import {
   type Files,
   FileType,
@@ -9,7 +10,6 @@ import {
   OpenFlag,
   ROOT_INO,
   StoreErrno,
-  type StoreStat,
   USER,
   volumesOf,
 } from "../../../core.ts"
@@ -229,7 +229,7 @@ export class Tree {
       const there = await steps.look(own, false)
       if (!there) return false
       if (there.type === FileType.DIR) {
-        await this.removeDirectory(own, there)
+        await this.removeDirectory(own)
         return true
       }
       if (own !== name) throw failure(StoreErrno.NOTDIR, name)
@@ -238,23 +238,26 @@ export class Tree {
       return errno === 0
     })
   }
-  private async removeDirectory(name: string, { row }: StoreStat): Promise<void> {
+  private async removeDirectory(name: string): Promise<void> {
     const { files, steps } = this
     const act: Act = (work) => steps.changeNames([name], work)
     // It fails with these names. That has to be known before the first file in it goes away.
     if (lastOf(name) === "." || lastOf(name) === "..")
       must(await act(() => files.rmdir(ROOT_INO, name)), name)
-    const isInUse = await steps.attempt(() => Number(this.hasMounts(row)))
+    const isInUse = await steps.attempt(() => this.hasMounts(name))
     if (name === TOP || isInUse !== 0) throw failure(StoreErrno.BUSY, name)
     await this.removeAll(ROOT_INO, name, act)
   }
-  /** Whether another volume begins in a directory or below it. */
-  private hasMounts(directory: number): boolean {
+  /** 1 when another volume begins in a directory or below it. Of one that is gone meanwhile the removal says so. */
+  private hasMounts(name: string): number {
     const { files } = this
-    const path = files.pathOf(directory)
-    if (typeof path === "number") return false
+    const own = newStat()
+    const errno = files.stat(ROOT_INO, name, false, own)
+    if (errno === BLOCK) return BLOCK
+    const path = errno < 0 ? errno : files.pathOf(own.row)
+    if (typeof path === "number") return 0
     const roots = volumesOf(files.w).map((volume) => files.w[mountRow(volume) + MountField.ROOT]!)
-    return roots.some((root) => `${files.pathOf(root)}/`.startsWith(`${path}/`))
+    return Number(roots.some((root) => `${files.pathOf(root)}/`.startsWith(`${path}/`)))
   }
   /** `act` says for whom the names in `from` are changed. All that is in the directory goes for the same one. */
   private async removeAll(from: number, name: string, act: Act): Promise<void> {

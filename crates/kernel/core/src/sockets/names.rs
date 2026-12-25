@@ -7,7 +7,7 @@ use abi::layout::{Domain, Errno, SocketState, SocketType, feature, socket_wire};
 use abi::{Answer, Numbered, Refusal, Small};
 use core::num::NonZeroU32;
 use ground::bytes::Bytes;
-use ground::ids::{SocketId, WorkerId};
+use ground::ids::{Owner, SocketId};
 use ground::lock::Locked;
 use ground::packed::Packed;
 use ground::tables::sockets::{Marks, Network, Socket};
@@ -111,11 +111,11 @@ impl Small for Address {
 }
 /// Reads the address on the stage, which has `bytes` bytes.
 #[inline(never)]
-pub fn parse(worker: WorkerId, bytes: u32) -> Packed<Result<Address, Errno>> {
+pub fn parse(worker: Owner, bytes: u32) -> Packed<Result<Address, Errno>> {
     Packed::new(read(worker, bytes))
 }
 #[inline(always)]
-fn read(worker: WorkerId, bytes: u32) -> Result<Address, Errno> {
+fn read(worker: Owner, bytes: u32) -> Result<Address, Errno> {
     /// The length of one that is not in the program's memory.
     const NOWHERE: u32 = u32::MAX;
     if bytes == NOWHERE {
@@ -211,7 +211,7 @@ impl Purpose {
 }
 /// The socket that somebody talks to with this address. A name is on the stage.
 #[inline(always)]
-pub fn find(worker: WorkerId, address: Address, bytes: u32, kind: SocketType) -> Option<SocketId> {
+pub fn find(worker: Owner, address: Address, bytes: u32, kind: SocketType) -> Option<SocketId> {
     if address.is_unix() {
         with_name(worker, bytes - NAME, kind, Purpose::Talk)
     } else {
@@ -247,7 +247,7 @@ pub fn at_port(
     None
 }
 #[inline(never)]
-fn with_name(worker: WorkerId, bytes: u32, kind: SocketType, purpose: Purpose) -> Option<SocketId> {
+fn with_name(worker: Owner, bytes: u32, kind: SocketType, purpose: Purpose) -> Option<SocketId> {
     if bytes == 0 {
         return None;
     }
@@ -264,7 +264,7 @@ fn with_name(worker: WorkerId, bytes: u32, kind: SocketType, purpose: Purpose) -
     None
 }
 #[inline(always)]
-fn has_name(worker: WorkerId, row: &Socket, bytes: u32) -> bool {
+fn has_name(worker: Owner, row: &Socket, bytes: u32) -> bool {
     let name = worker.area().stage().part(NAME, bytes);
     let own = row.name().part(0, bytes);
     for at in 0..bytes {
@@ -329,7 +329,7 @@ pub fn set_name(me: Locked, row: &Socket, name: &Bytes) {
 }
 /// Bytes of the address on the stage.
 #[inline(always)]
-pub fn staged(worker: WorkerId, from: u32, bytes: u32) -> &'static Bytes {
+pub fn staged(worker: Owner, from: u32, bytes: u32) -> &'static Bytes {
     worker.area().stage().part(from, bytes)
 }
 /// The address on the stage becomes the one of the socket.
@@ -399,7 +399,7 @@ pub fn kind_of(row: &Socket) -> SocketType {
 }
 /// Whether the address on the stage names a file. Any other name begins with a zero.
 #[inline(always)]
-pub fn is_path(worker: WorkerId, bytes: u32) -> bool {
+pub fn is_path(worker: Owner, bytes: u32) -> bool {
     let wire = worker.area().staged(0);
     (NAME + 1..=socket_wire::LONGEST_ADDRESS as u32).contains(&bytes)
         && wire.byte(0) == Domain::Unix as u8
@@ -420,7 +420,7 @@ pub extern "C" fn name_of(caller: u32, fd: i32, of_peer: bool) -> Answer {
 }
 /// Nothing when it talks to nobody.
 #[inline(never)]
-pub fn put_name(worker: WorkerId, socket: SocketId, of_peer: bool) -> Option<NonZeroU32> {
+pub fn put_name(worker: Owner, socket: SocketId, of_peer: bool) -> Option<NonZeroU32> {
     let row = socket.row();
     let state = row.state().get();
     let is_connected = state == Some(SocketState::Connected);
@@ -482,7 +482,7 @@ impl Form {
 }
 /// Puts an address of this computer onto the stage, or the one that stands for all of its addresses, and answers how long it is.
 #[inline(never)]
-fn put_host(worker: WorkerId, form: Form, port: u32, is_any: bool) -> u32 {
+fn put_host(worker: Owner, form: Form, port: u32, is_any: bool) -> u32 {
     const HERE4: u32 = 1 << 24 | LOOPBACK4;
     let (domain, bytes) = match form {
         Form::Inet4 => (Domain::Inet4, INET4_BYTES),

@@ -14,13 +14,13 @@ import {
   Kernel,
   type KernelLayout,
   kernelLayout,
-  newMemory,
   PAGE_OWNER,
   SharedStore,
   StoreErrno,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
+import { filesInRust, memoryFor } from "../memory.ts"
 import { startLater } from "../start-later.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
@@ -71,12 +71,12 @@ export async function fileRuntime({
   tool,
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
-  const memory = newMemory(at)
+  const { memory, core } = memoryFor(at)
   if (disk === Disk.NONE) SharedStore.format(memory, at, false)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, resolve } = startLater(options)
-  const files = new PageFiles(memory, at, lastCalls)
+  const files = new PageFiles(memory, at, lastCalls, filesInRust(kernel, core))
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
   await installImage(files, image)

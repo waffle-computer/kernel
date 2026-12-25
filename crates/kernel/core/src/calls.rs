@@ -8,7 +8,7 @@ use abi::layout::{Errno, FileKind, Job, VERSION, caller};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
-use ground::ids::{Fd, FileId, InodeId, Slot, WorkerId};
+use ground::ids::{Fd, FileId, InodeId, Owner, Slot, WorkerId};
 use ground::lock::Outside;
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::Descriptor;
@@ -38,7 +38,8 @@ pub struct Caller {
     pub process: &'static Process,
     /// Its own row, with its signal mask. For the first thread of a process both are the same.
     pub thread: &'static Process,
-    pub worker: WorkerId,
+    /// The Worker that runs its program, or the page, which calls for processes of its own.
+    pub worker: Owner,
 }
 impl Caller {
     #[inline(always)]
@@ -49,7 +50,7 @@ impl Caller {
             slot,
             process: thread.home().get().row(),
             thread,
-            worker: worker_of(caller),
+            worker: owner_of(caller),
         }
     }
     /// The number that `of` makes one of. For a function that is not inlined, because all of this would need a stack there.
@@ -120,8 +121,13 @@ fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
     }
 }
 #[inline(always)]
+fn owner_of(caller: u32) -> Owner {
+    Owner::at(caller >> caller::SLOT_BITS)
+}
+/// For what only Workers do. The page has no business there.
+#[inline(always)]
 pub fn worker_of(caller: u32) -> WorkerId {
-    WorkerId::at(caller >> caller::SLOT_BITS)
+    owner_of(caller).as_worker()
 }
 /// What is behind an open file, and so what its end does.
 pub enum Behind {
@@ -183,21 +189,21 @@ pub fn is_stored(kind: Option<FileKind>) -> bool {
 /// 64 bytes of a program onto the stage: a piece of a path, or of what it writes.
 #[unsafe(no_mangle)]
 pub extern "C" fn put(caller: u32, offset: u32, a: v128, b: v128, c: v128, d: v128) {
-    Head64(a, b, c, d).put(worker_of(caller).area().staged(offset));
+    Head64(a, b, c, d).put(owner_of(caller).area().staged(offset));
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn put_long(caller: u32, offset: u32, value: u64) {
-    worker_of(caller).area().staged(offset).put_long(0, value);
+    owner_of(caller).area().staged(offset).put_long(0, value);
 }
 /// Where 64 bytes are that `take` in `lib.rs` loads.
 #[unsafe(no_mangle)]
 pub extern "C" fn staged(caller: u32, offset: u32) -> Loaded {
-    worker_of(caller).area().staged(offset).into()
+    owner_of(caller).area().staged(offset).into()
 }
 /// 8 bytes from the stage.
 #[unsafe(no_mangle)]
 pub extern "C" fn take_long(caller: u32, offset: u32) -> u64 {
-    worker_of(caller).area().staged(offset).long(0)
+    owner_of(caller).area().staged(offset).long(0)
 }
 
 // Paths

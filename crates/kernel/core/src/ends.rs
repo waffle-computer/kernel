@@ -279,7 +279,7 @@ pub fn finish_when_left(me: Locked, home: Slot) {
 fn finish(me: Locked, home: Slot, status: Status) {
     let row = home.row();
     let told = row.exit().get();
-    me.set(row.worker(), Lives::In(me.worker()));
+    me.set(row.worker(), me.worker().into());
     // Closing its files can send it a signal, and that must not end it once more in the middle of this.
     me.set(row.first_left(), false);
     end_process(me, home, told.unwrap_or(status));

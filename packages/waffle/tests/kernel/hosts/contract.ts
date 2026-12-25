@@ -40,7 +40,7 @@ const TRIED: Readonly<Record<Core, readonly string[]>> = {
     spread(Kind.Together),
     spread(Kind.Files),
   ),
-  [Core.LOADS]: [Kind.Between, Kind.Elsewhere],
+  [Core.LOADS]: spread(Kind.Elsewhere).concat(Kind.Between),
 }
 export const ALL_PARTS: readonly Part[] = Object.values(Core).flatMap((core) =>
   TRIED[core].map((part) => ({ name: `${core}, ${part}`, core, part })),
@@ -61,6 +61,6 @@ export async function tryPart({ core, part }: Part, bytesOf: BytesOf): Promise<P
   await chooseCore(core, bytesOf)
   if (kind === Kind.Noted) return noted()
   if (kind === Kind.Between) return between()
-  if (kind === Kind.Elsewhere) return elsewhere()
+  if (kind === Kind.Elsewhere) return elsewhere(share, SHARES)
   return kind === Kind.Stopped ? stopped(share, SHARES) : runPart(part)
 }
