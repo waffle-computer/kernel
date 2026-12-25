@@ -134,8 +134,8 @@ test("one wrong comparison and lookups that fail for a while are no clear", asyn
   expect(await file.reopen()).toBe(true)
 })
 
-/** A volume with a sign, and how often the browser was asked for the site's folder since it was opened. */
-async function openWithSign(storage: FakeStorage, isNew = false) {
+/** The site's sign, and what can happen to it. */
+function playedSign(isNew = false) {
   let text = "first"
   let isEnded = false
   const book = (): SignBook => ({
@@ -150,13 +150,8 @@ async function openWithSign(storage: FakeStorage, isNew = false) {
     isEnded = false
     return book()
   }
-  const sign = new SiteSign(openBook, book(), text)
-  const root = await VolumeFile.root(storage)
-  const file = await VolumeFile.open("main", root, storage, sign)
-  const folders = spyOn(storage, "getDirectory")
   return {
-    file,
-    asked: () => folders.mock.calls.length,
+    sign: new SiteSign(openBook, book(), text),
     restarts: () => void (isEnded = true),
     clears: () => {
       isEnded = true
@@ -164,6 +159,32 @@ async function openWithSign(storage: FakeStorage, isNew = false) {
     },
   }
 }
+/** A volume with a sign, and how often the browser was asked for the site's folder since it was opened. */
+async function openWithSign(storage: FakeStorage, isNew = false) {
+  const played = playedSign(isNew)
+  const root = await VolumeFile.root(storage)
+  const file = await VolumeFile.open("main", root, storage, played.sign)
+  const folders = spyOn(storage, "getDirectory")
+  return { ...played, file, asked: () => folders.mock.calls.length }
+}
+const HAPPENS = [
+  { what: "a clear", isCleared: true, says: "loaded again" },
+  { what: "a restart of the browser's storage", isCleared: false, says: "no such file" },
+]
+test.each(HAPPENS)(
+  "when $what comes while the volume is being opened, the error says so",
+  async ({ isCleared, says }) => {
+    const { sign, clears, restarts } = playedSign()
+    const storage = new FakeStorage()
+    const root = await VolumeFile.root(storage)
+    spyOn(root, "getFileHandle").mockImplementation(async () => {
+      if (isCleared) clears()
+      else restarts()
+      throw new DOMException("no such file", "NotFoundError")
+    })
+    await expect(VolumeFile.open("main", root, storage, sign)).rejects.toThrow(says)
+  },
+)
 test("while the site's sign is there, nobody asks for its folder", async () => {
   const { file, asked } = await openWithSign(new FakeStorage())
   expect([await file.isSiteKept(), await file.isCurrent(), asked()]).toEqual([true, true, 0])

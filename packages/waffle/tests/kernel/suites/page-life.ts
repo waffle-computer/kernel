@@ -74,6 +74,11 @@ const beginAcrossClear = ([options, path]: readonly [
   string,
 ]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginAcrossClear(options, path)
+const beginIntoClear = ([options, path]: readonly [
+  Parameters<LifeOfPage["begin"]>[0],
+  string,
+]): Promise<string | undefined> =>
+  (globalThis as unknown as InPage).life.beginIntoClear(options, path)
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
 const say = (script: string): Promise<string> => (globalThis as unknown as InPage).life.sh(script)
 const end = (): Promise<string | undefined> => (globalThis as unknown as InPage).life.end()
@@ -271,8 +276,19 @@ async function startAgain(tab: TestPage): Promise<string | undefined> {
   return failure
 }
 /** Chromium before 161 can lose the storage of a site when somebody uses an old folder after a clear. */
-async function clearWithOldFolder({ run, tab }: Bench): Promise<string | undefined> {
-  await tab.evaluate(clearWithLateFile, `/${CLEAR}`)
+async function clearWithOldFolder(bench: Bench): Promise<string | undefined> {
+  await bench.tab.evaluate(clearWithLateFile, `/${CLEAR}`)
+  return startAfterOldFolder(bench)
+}
+/** The start says what has happened. A disk Worker can't help to use the old folder then. */
+async function clearWhileOpening(bench: Bench): Promise<string | undefined> {
+  const { tab } = bench
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(end, undefined)
+  const why = await tab.evaluate(beginIntoClear, [SAVED, `/${CLEAR}`] as const)
+  return unlike(why, "OWNER_LOST") ?? (await startAfterOldFolder(bench))
+}
+async function startAfterOldFolder({ run, tab }: Bench): Promise<string | undefined> {
   const first = await startAgain(tab)
   const isBroken = first !== undefined && (await tab.evaluate(trouble, undefined)) !== undefined
   if (!isBroken) return unlike(first, undefined)
@@ -371,6 +387,7 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       work: clearBeforeLook,
     },
     { name: "a volume without the site's sign", work: startWithoutSign },
+    { name: "a clear while the volume is being opened", work: clearWhileOpening },
     {
       name: "a start after a clear while the page was busy and a program saved",
       work: clearWhileBusy,

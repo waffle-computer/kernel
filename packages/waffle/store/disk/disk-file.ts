@@ -124,6 +124,20 @@ export class VolumeFile implements DiskFile {
     storage = siteStorage(),
     sign?: SiteSign,
   ): Promise<VolumeFile> {
+    try {
+      return await VolumeFile.openOrMake(volume, root, storage, sign)
+    } catch (error) {
+      // A clear can come between any two steps, and each browser has other errors for that.
+      if (sign && !(await sign.isKept())) throw new SiteCleared()
+      throw error
+    }
+  }
+  private static async openOrMake(
+    volume: string,
+    root: Directory,
+    storage: SiteStorage,
+    sign: SiteSign | undefined,
+  ): Promise<VolumeFile> {
     const known = await pathIn(volume, root, storage)
     const path = known ?? `${volume}.${crypto.randomUUID()}`
     const entry = await root.getFileHandle(path, { create: true })

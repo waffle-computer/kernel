@@ -88,6 +88,21 @@ const inPage = {
     }
     return inPage.begin({ ...options, workers: { disk } })
   },
+  /** The same, and the site is cleared while the disk Worker opens the volume: it has found the folder, and not the file yet. */
+  beginIntoClear(options: RuntimeOptions, path: string): Promise<string | undefined> {
+    const script = `
+      import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
+      const { prototype } = FileSystemDirectoryHandle
+      const { getFileHandle } = prototype
+      prototype.getFileHandle = async function (...given) {
+        prototype.getFileHandle = getFileHandle
+        await fetch(${JSON.stringify(new URL(path, location.href).href)})
+        return getFileHandle.apply(this, given)
+      }`
+    const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+    const disk = (): Worker => new Worker(url, { type: "module" })
+    return inPage.begin({ ...options, workers: { disk } })
+  },
   /** The browser has taken its volume away. */
   isLost: (): boolean => live().filesystem.ownershipLost,
   sh: (script: string): Promise<string> => sh(live(), script),
