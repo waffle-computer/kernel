@@ -71,6 +71,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read of a socket",
     "read of a socket in a thread that has to wait",
   ],
+  read_nothing: ["read no bytes in a thread that has to wait"],
   write: [
     "write a little",
     "write much",
@@ -83,6 +84,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write to a socket that is full, in a thread",
     "write over several pages of a file",
     "write a file that is watched",
+    "write a file that has no name any more",
   ],
   poll: [
     "poll that has to wait for each kind of file",
@@ -99,6 +101,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   ],
   watch_file: ["watch a file", "watch a first file", "watch a file for something else"],
   stop_watching_file: ["watch a file no more"],
+  watch_for_page: ["let the page have a watcher"],
   set_timer: ["set a timer that somebody waits for"],
   look_at_timer: ["look at a timer that is due"],
   read_signals: ["let a signalfd read other signals"],

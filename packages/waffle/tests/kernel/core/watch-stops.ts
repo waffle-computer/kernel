@@ -1,5 +1,6 @@
 /** The calls of `inotify` for `stopped.ts`, which ends the Worker at each of their steps. */
 import { Open } from "../../../kernel/abi/wire.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
@@ -16,7 +17,7 @@ import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { eventsOf, telling } from "./eventful.ts"
 import { sleeps, works } from "./event-stops.ts"
 import { BUFFER } from "./program.ts"
-import { link, mkdir, rename, rmdir, unlink, write } from "./programs.ts"
+import { fill, link, mkdir, rename, rmdir, unlink } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { WatchProgram } from "./watching-program.ts"
 
@@ -55,6 +56,14 @@ function readsBoth(program: WatchProgram, times: number): void {
   }
   for (const fd of [SECOND, THIRD]) works(program.seekTo(fd, 0))
 }
+/** Its process has a second thread, and nothing has changed yet. */
+function watchInThread(h: Hand): void {
+  const program = programOf(h)
+  works(program.inotify(), program.observe(FIRST, "/open", Change.READ))
+  thread(h, h.task, true)
+  h.task.threaded = true
+}
+const coreOf = (h: Hand): RustCore | undefined => h.world.kernel.core as RustCore | undefined
 function twoFiles(h: Hand): void {
   works(h.open("/open/a"), h.open("/open/b"))
 }
@@ -131,17 +140,29 @@ export const watchStops: Readonly<Record<string, Stop>> = {
     },
   },
   "read what has changed in a thread that has to wait": {
-    prepare: (h) => {
-      const program = programOf(h)
-      works(program.inotify(), program.observe(FIRST, "/open", Change.READ))
-      thread(h, h.task, true)
-      h.task.threaded = true
-    },
+    prepare: watchInThread,
     call: (h) => {
       const program = programOf(h)
       program.list([BUFFER, LONGEST_PATH])
       sleeps(program.read(FIRST))
     },
+  },
+  // TypeScript doesn't wait for that, and changes nothing.
+  "read no bytes in a thread that has to wait": {
+    prepare: watchInThread,
+    call: (h) => {
+      const program = programOf(h)
+      program.list([BUFFER, 0])
+      const answer = program.read(FIRST)
+      if (coreOf(h)) sleeps(answer)
+    },
+    quiet: true,
+  },
+  // TypeScript has one change for the descriptor and this.
+  "let the page have a watcher": {
+    prepare: (h) => void watching(h, ALL_CHANGES, "/open"),
+    call: (h) => coreOf(h)?.watchForPage(h.task.slot, FIRST),
+    quiet: true,
   },
   "close an inotify with watches and news": {
     prepare: (h) => {
@@ -174,7 +195,8 @@ export const watchStops: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       works(watching(h, ALL_CHANGES, "/open", "/open/a") && h.open("/open/a", { write: true }))
     },
-    call: (h) => works(-write(telling(h), SECOND, 20)),
+    call: (h) => works(-fill(telling(h), SECOND, 20)),
+    inPlace: true,
   },
   "unlink a file that is open where somebody watches": {
     prepare: (h) => works(watching(h, ALL_CHANGES, "/open") && h.open("/open/a")),
@@ -185,7 +207,8 @@ export const watchStops: Readonly<Record<string, Stop>> = {
       works(watching(h, ALL_CHANGES, "/open") && h.open("/open/a", { write: true }))
       works(-unlink(telling(h), "/open/a"))
     },
-    call: (h) => works(-write(telling(h), SECOND, 20)),
+    call: (h) => works(-fill(telling(h), SECOND, 20)),
+    inPlace: true,
   },
   "close a file that is watched": {
     prepare: (h) => works(watching(h, ALL_CHANGES, "/open", "/open/a") && h.open("/open/a")),
