@@ -77,6 +77,9 @@ const beginAcrossClear = ([options, path]: readonly [
 const beginIntoClear = (
   given: Readonly<Parameters<LifeOfPage["beginIntoClear"]>>,
 ): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginIntoClear(...given)
+const beginBeforeSign = (
+  given: Readonly<Parameters<LifeOfPage["beginBeforeSign"]>>,
+): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginBeforeSign(...given)
 const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginBeside(options)
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
@@ -373,6 +376,19 @@ async function clearBeforeLook({ tab }: Bench): Promise<string | undefined> {
   await untilObserved(() => tab.evaluate(isLost, undefined), "a page that knows of the clear")
   return unlike(await startAgain(tab), undefined)
 }
+/** A start doesn't wait for databases that answer late. The disk Worker has to hear their answer all the same. Firefox waits for that one. */
+const clearAfterLateSign =
+  (isLeft: boolean) =>
+  async ({ tab }: Bench): Promise<string | undefined> => {
+    const why = await tab.evaluate(beginBeforeSign, [SAVED, isLeft] as const)
+    if (why !== undefined) return `the start says ${why}`
+    const clearing = tab.evaluate(clear, `/${CLEAR}`)
+    // The page may be gone before that comes.
+    clearing.catch(() => {})
+    await untilObserved(() => tab.evaluate(isLost, undefined), "a page that knows of the clear")
+    await clearing
+    return unlike(await startAgain(tab), undefined)
+  }
 /** Versions up to 0.0.212 never made that database, and a browser can throw away a site's databases alone. */
 async function startWithoutSign({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
@@ -455,6 +471,14 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a clear before the page has looked for the first time",
       work: clearBeforeLook,
+    },
+    {
+      name: "a clear after a start that the site's databases answered too late",
+      work: clearAfterLateSign(false),
+    },
+    {
+      name: "a hidden page and a clear after a start that the databases answered too late",
+      work: clearAfterLateSign(true),
     },
     { name: "a volume without the site's sign", work: startWithoutSign },
     {

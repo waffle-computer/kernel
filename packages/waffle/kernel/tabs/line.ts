@@ -72,7 +72,7 @@ export class Line<F = VolumeFile> {
       close: () => records.close(),
     })
     const open = async (): Promise<SignBook> => bookOf(await this.browser.openRecords())
-    return new SiteSign(open, bookOf(known), { text: file, madeAt })
+    return new SiteSign(open, { book: bookOf(known), sign: { text: file, madeAt } })
   }
   /**
    * Wait behind the leading tab. The record comes before the file: after a clear, a look for the old file would make some

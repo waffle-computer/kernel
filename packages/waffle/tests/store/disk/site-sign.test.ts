@@ -95,21 +95,78 @@ test("two who look at once open the database once", async () => {
   expect([databases.opens, databases.connected]).toEqual([2, 1])
 })
 
-const TROUBLES: Record<string, (databases: PlayedDatabases) => void> = {
-  "always fail": (databases) => void (databases.failures = Infinity),
-  "never answer": (databases) => void (databases.ready = NEVER),
+/** What databases do while a page starts, and how that ends. */
+const TROUBLES: Record<string, (databases: PlayedDatabases) => () => void> = {
+  fail: (databases) => {
+    databases.failures = Infinity
+    return () => void (databases.failures = 0)
+  },
+  "don't answer": (databases) => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    databases.ready = promise
+    return resolve
+  },
 }
 test.each(Object.entries(TROUBLES))(
-  "databases that %s hold up a start only for a moment, and then there is no sign",
+  "databases that %s hold up a start only for a moment, and the sign counts as soon as it comes",
   async (_, trouble) => {
     const databases = new PlayedDatabases()
-    trouble(databases)
-    expect(await SiteSign.find(databases)).toBeUndefined()
+    const isOver = trouble(databases)
+    const sign = await found(databases)
+    expect(sign.isOld).toBe(false)
+    const { looking } = sign
+    expect(looking).toBeDefined()
+    isOver()
+    await looking
+    expect([await says(sign), sign.isOld, sign.looking]).toEqual([[true, true], true, undefined])
+    databases.clears()
+    expect(await says(sign)).toEqual([false, false])
   },
 )
+test("whoever asks about the file right after the start waits for the first answer", async () => {
+  const databases = new PlayedDatabases()
+  const isOver = TROUBLES["don't answer"]!(databases)
+  const sign = await found(databases)
+  const asking = sign.isKept()
+  isOver()
+  expect([await asking, sign.isOld]).toEqual([true, true])
+})
 
 /** So long a sign is looked for in these tests. */
 const MOST_MS = 30
+test.each(Object.entries(TROUBLES))(
+  "databases that %s for good are given up, and then nothing speaks for a clear",
+  async (_, trouble) => {
+    const databases = new PlayedDatabases()
+    trouble(databases)
+    const sign = (await SiteSign.find(databases, MOST_MS))!
+    expect([await says(sign), sign.isOld, sign.looking]).toEqual([[false, true], false, undefined])
+  },
+)
+test("an answer that comes when nobody expects one any more still counts", async () => {
+  const databases = new PlayedDatabases()
+  const isOver = TROUBLES["don't answer"]!(databases)
+  const sign = (await SiteSign.find(databases, MOST_MS))!
+  expect([await sign.isKept(), sign.looking, sign.isOld]).toEqual([true, undefined, false])
+  isOver()
+  while (!sign.isOld) await Bun.sleep(1)
+  expect(await says(sign)).toEqual([true, true])
+  databases.clears()
+  expect(await sign.isKept()).toBe(false)
+})
+test("nobody waits long for databases that stay silent, and only the first time", async () => {
+  const databases = new PlayedDatabases()
+  databases.ready = NEVER
+  const sign = await found(databases)
+  expect(await sign.isKept()).toBe(true)
+  let turns = 0
+  const counting = setInterval(() => turns++, 50)
+  expect(await sign.isKept()).toBe(true)
+  clearInterval(counting)
+  expect(turns).toBeLessThanOrEqual(1)
+  expect(sign.looking).toBeDefined()
+})
+
 const gone = (): Promise<never> => Promise.reject(new Error("ended"))
 test.each([
   { what: "always fail", open: gone, read: gone },
@@ -124,7 +181,7 @@ test.each([
       return work()
     }
     const book: SignBook = { read: () => counted(read), close: () => {} }
-    const sign = new SiteSign(() => counted(open), book, oldSign("one"), MOST_MS)
+    const sign = new SiteSign(() => counted(open), { book, sign: oldSign("one") }, MOST_MS)
     expect(await sign.isKept()).toBe(true)
     const before = calls
     expect(await says(sign)).toEqual([false, true])
@@ -139,7 +196,7 @@ test("when a connection stays silent, nobody waits for another one as well", asy
     opens++
     return book
   }
-  expect(await new SiteSign(open, book, oldSign("one"), MOST_MS).isKept()).toBe(true)
+  expect(await new SiteSign(open, { book, sign: oldSign("one") }, MOST_MS).isKept()).toBe(true)
   expect(opens).toBe(0)
 })
 

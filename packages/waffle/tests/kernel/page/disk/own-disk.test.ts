@@ -2,13 +2,13 @@
 import { expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { errorOf, SavesLost } from "../../../../kernel/page/disk-errors.ts"
-import { progressTeller } from "../../../../kernel/page/disk-progress.ts"
+import { progressTeller, ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { lossOf, OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
-import { MountOver } from "../../../../store/disk/disk-loop.ts"
+import { MountOver, type OpenFile } from "../../../../store/disk/disk-loop.ts"
 import { Errno as PageErrno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
   StorageUnavailableError,
@@ -323,6 +323,10 @@ test("a Worker tells that the disk moves only while the page waits for it, and n
   const before = told
   moved()
   expect(told).toBe(before)
+})
+test("as long as the browser owes an answer about the site's data, the file that tells the page says so too", () => {
+  const looking = new Promise<void>(() => {})
+  expect(new ToldFile({ looking } as OpenFile, () => {}).looking).toBe(looking)
 })
 test("a lost volume says how it was lost", () => {
   const lossAt = (state: FileState): string => {

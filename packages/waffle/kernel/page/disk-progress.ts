@@ -28,6 +28,9 @@ export class ToldFile implements OpenFile {
   get isLost(): boolean {
     return this.file.isLost
   }
+  get looking(): Promise<void> | undefined {
+    return this.file.looking
+  }
   read(into: Uint8Array, options: { at: number }): number {
     const count = this.readNow(into, options)
     this.onMoved()

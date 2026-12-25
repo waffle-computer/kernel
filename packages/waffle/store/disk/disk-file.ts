@@ -139,17 +139,16 @@ async function isKnownRoot(
 export class VolumeFile implements DiskFile {
   /** Its handle has ended, and `reopen` has to come before the next call. */
   isLost = false
-  /** The sign goes with this file: it was old when the file was opened, or the folder was compared once it was. */
-  private isSure: boolean
+  private readonly openedAt = Date.now()
+  /** The folder was the same once the sign was old. Then the sign goes with this file, as one does that was old when it was opened. */
+  private isCompared = false
   private constructor(
     private readonly storage: SiteStorage,
     private root: Directory,
     private readonly path: string,
     private handle: DiskFile,
     private readonly sign?: SiteSign,
-  ) {
-    this.isSure = sign?.isOld ?? false
-  }
+  ) {}
 
   /** The root of the site's storage. Look it up before asking for the volume's lock, and hand it to `open` after that. */
   static root(storage = siteStorage()): Promise<Directory> {
@@ -223,6 +222,10 @@ export class VolumeFile implements DiskFile {
     this.handle.close()
   }
 
+  /** See `OpenFile.looking`. */
+  get looking(): Promise<void> | undefined {
+    return this.sign?.looking
+  }
   /** False when the site's sign says that its data was cleared, as of some moment after the call. Asks for no file and no folder. */
   async isSiteKept(): Promise<boolean> {
     return this.sign?.isKept() ?? true
@@ -240,7 +243,8 @@ export class VolumeFile implements DiskFile {
    */
   async isCurrent(): Promise<boolean> {
     const { handle, sign } = this
-    if (this.isSure && (await sign?.isUnbroken())) return true
+    const isSure = this.isCompared || sign?.wasOldAt(this.openedAt)
+    if (isSure && (await sign?.isUnbroken())) return true
     const isOld = sign?.isOld ?? false
     if (!(await this.isSiteKept())) return false
     let isSame: boolean
@@ -258,7 +262,7 @@ export class VolumeFile implements DiskFile {
       if (!(error instanceof HandleLost)) throw error
       return false
     }
-    if (isSame) this.isSure = isOld
+    if (isSame) this.isCompared = isOld
     return isSame
   }
 

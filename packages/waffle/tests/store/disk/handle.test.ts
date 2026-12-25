@@ -63,6 +63,7 @@ class EndingFile implements OpenFile {
   forgets = false
   /** Until it ends, everything is as in an earlier run that has looked at it already. */
   isRepeat = false
+  looking: Promise<void> | undefined
   constructor(
     readonly memory: MemoryFile,
     private readonly endsAt: (call: number) => boolean = () => false,
@@ -1540,6 +1541,33 @@ test.each(["before", "after"])(
     expect(how).toBe(FINISHED)
   },
 )
+
+/** The browser answers this Worker while it is awake. Tells whether it has. */
+function owesAnswer(file: EndingFile): () => boolean {
+  file.looking = Bun.sleep(LATER_MS).then(() => void (file.looking = undefined))
+  return () => file.looking === undefined
+}
+test("while the browser owes an answer about the site's data, the disk Worker doesn't sleep where none reaches it", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const isAnswered = owesAnswer(file)
+  const told: (number | undefined)[] = []
+  const program: Program = function* ({ store, w }) {
+    expect(isAnswered()).toBe(true)
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    const isAnsweredAgain = owesAnswer(file)
+    // The next turn is one of those in which it doesn't sleep.
+    put(store, "/while", 1)
+    yield
+    expect(isAnsweredAgain()).toBe(true)
+  }
+  const onUnsaved = (refusal: number | undefined): void => {
+    expect(file.looking).toBeDefined()
+    told.push(refusal)
+  }
+  expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
+  expect(told).toEqual([0])
+})
 
 test("a clear while the file is given up ends the mount at once, and nobody asks for the lock or the file again", async () => {
   const file = new CountingFile(new MemoryFile())

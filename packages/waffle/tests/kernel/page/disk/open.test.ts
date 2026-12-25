@@ -259,7 +259,10 @@ const ended = async (): Promise<never> => Promise.reject(new Named(LOST))
 /** The site's sign after the browser has ended the connection to it, with this text in the database now. */
 const signWith = (text: string): Promise<SiteSign> =>
   Promise.resolve(
-    new SiteSign(async () => book(async () => signOf(text)), book(ended), signOf("first")),
+    new SiteSign(async () => book(async () => signOf(text)), {
+      book: book(ended),
+      sign: signOf("first"),
+    }),
   )
 test.each([
   { step: "the site's folder", site: noRoot(new Named("NotFoundError")) },

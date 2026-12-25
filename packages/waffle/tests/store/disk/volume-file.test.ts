@@ -9,6 +9,7 @@ import {
 import { type SignBook, SiteSign } from "../../../store/disk/site-sign.ts"
 import { FakeStorage } from "../fake-storage.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { PlayedDatabases } from "./played-databases.ts"
 
 const open = async (storage: FakeStorage): Promise<VolumeFile> =>
   VolumeFile.open("main", await VolumeFile.root(storage), storage)
@@ -165,7 +166,7 @@ function playedSign(madeAt = 0) {
     return book()
   }
   return {
-    sign: new SiteSign(openBook, book(), { text, madeAt }),
+    sign: new SiteSign(openBook, { book: book(), sign: { text, madeAt } }),
     restarts: () => void (isEnded = true),
     clears: () => {
       isEnded = true
@@ -277,6 +278,53 @@ test("a clear that had left only the file when the sign was made is noticed", as
   expect([await file.isCurrent(), await file.isCurrent()]).toEqual([false, false])
   expect(file.isLost).toBe(false)
   setSystemTime()
+})
+/** The databases answer only once the volume is open. */
+async function openBeforeSign(storage: FakeStorage) {
+  const databases = new PlayedDatabases()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  databases.ready = promise
+  const root = await VolumeFile.root(storage)
+  const file = await VolumeFile.open("main", root, storage, await SiteSign.find(databases))
+  const folders = spyOn(storage, "getDirectory")
+  const answers = async (madeAt: number): Promise<void> => {
+    databases.sign = { text: "first", madeAt }
+    const { looking } = file
+    expect(looking).toBeDefined()
+    resolve()
+    await looking
+  }
+  return { file, databases, answers, asked: () => folders.mock.calls.length }
+}
+test("a sign that comes once the file is open is enough when it was old by then", async () => {
+  const { file, databases, answers, asked } = await openBeforeSign(new FakeStorage())
+  await answers(Date.now() - 60_000)
+  expect([await file.isCurrent(), file.looking, asked()]).toEqual([true, undefined, 0])
+  databases.clears()
+  expect([await file.isCurrent(), await file.isSiteKept(), asked()]).toEqual([false, false, 0])
+})
+test.each([
+  { when: "before the file was opened, but not long", madeAt: -10_000 },
+  { when: "after the file was opened", madeAt: 1000 },
+])(
+  "a sign that comes late and was made $when doesn't tell of an earlier clear, so the site's folder has to",
+  async ({ madeAt }) => {
+    const storage = new FakeStorage()
+    const { file, answers, asked } = await openBeforeSign(storage)
+    await answers(Date.now() + madeAt)
+    setSystemTime(Date.now() + 60_000)
+    storage.site++
+    expect(await file.isCurrent()).toBe(false)
+    expect(asked()).toBeGreaterThan(0)
+    setSystemTime()
+  },
+)
+test("until the sign comes, the site's folder tells of a clear", async () => {
+  const storage = new FakeStorage()
+  const { file, asked } = await openBeforeSign(storage)
+  expect([await file.isCurrent(), asked()]).toEqual([true, 1])
+  storage.site++
+  expect(await file.isCurrent()).toBe(false)
 })
 test("after a clear nobody asks for the site's folder any more, not even to open the file again", async () => {
   const storage = new FakeStorage()

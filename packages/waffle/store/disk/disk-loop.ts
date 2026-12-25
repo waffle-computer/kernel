@@ -46,6 +46,8 @@ export type DiskSleep = (wake: number, limitMs: number) => void
 /** What the loop needs of a volume's file beyond its bytes. */
 export interface OpenFile extends DiskFile {
   readonly isLost: boolean
+  /** The browser has not answered yet how to tell a clear of the site's data. Settled once it has, or never will, and gone then. */
+  readonly looking?: Promise<void> | undefined
   /** Whether the site's data is still there. May be asked at any time, also while the file is closed. */
   isSiteKept(): Promise<boolean>
   isCurrent(): Promise<boolean>
@@ -200,9 +202,14 @@ class DiskLoop {
     const calmMs = disk.isShortOfFree ? this.syncedAt + QUIET_MS - now : Infinity
     if (calmMs <= 0) return disk.freeSome()
     const limitMs = Math.min(leftMs, calmMs)
-    if (!this.asking) return this.rest(wake, limitMs)
+    return this.restInReach(wake, limitMs)
+  }
+  /** Sleeps. As long as the browser owes an answer, it does so in a way that lets this Worker hear it. */
+  private async restInReach(wake: number, limitMs: number): Promise<void> {
+    const answer = this.asking ?? this.job.file.looking
+    if (!answer) return this.rest(wake, limitMs)
     this.tellUnsaved()
-    await Promise.race([this.asking, this.wokenOrLate(wake, limitMs)])
+    await Promise.race([answer, this.wokenOrLate(wake, limitMs)])
   }
 
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
@@ -367,7 +374,7 @@ class DiskLoop {
       this.listenForChange()
       // Firefox finishes a clear only when each Worker that has used the site's folder has answered it, with or without an open file.
       if (isInDoubt(w)) await this.askSign()
-      else this.rest(wake, Infinity)
+      else await this.restInReach(wake, Infinity)
     }
   }
   /** The first change from here on wakes this Worker, because somebody has to hear of it. No later one does. */

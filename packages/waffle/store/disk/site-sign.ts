@@ -10,8 +10,10 @@
 import { answerOf, readKey } from "../database.ts"
 import { patiently } from "../patience.ts"
 
-/** A clear can end the look at a start, and then the next one works at once. A page whose databases always fail starts this much later. */
+/** A start waits this long for the first answer. A page whose databases fail or stay silent starts this much later. */
 const FIRST_LOOK_MS = 500
+/** Whoever asks about the file waits so much longer for it, and then the site's folder has to tell. */
+const LATE_MS = 1000
 /** A clear can take seconds. If nothing is known by then, databases are what fails. */
 const CLEAR_MOST_MS = 20_000
 
@@ -23,11 +25,12 @@ export interface Sign {
   readonly madeAt: number
 }
 /**
- * For how long this sign is not enough, or 0. A clear can delete the databases before the files. Whoever starts in between makes a new
- * sign beside the old file, and hears nothing when that goes too. So until such a clear must be over, the site's folder has to tell.
+ * For how long from `now` on this sign is not enough, or 0. A clear can delete the databases before the files. Whoever starts in
+ * between makes a new sign beside the old file, and hears nothing when that goes too. So until such a clear must be over, the site's
+ * folder has to tell.
  */
-export const youthLeft = ({ madeAt }: Pick<Sign, "madeAt">): number =>
-  Math.min(Math.max(0, madeAt + CLEAR_MOST_MS - Date.now()), CLEAR_MOST_MS)
+export const youthLeft = ({ madeAt }: Pick<Sign, "madeAt">, now = Date.now()): number =>
+  Math.min(Math.max(0, madeAt + CLEAR_MOST_MS - now), CLEAR_MOST_MS)
 
 /** A connection to a database that goes with the site's files. */
 export interface SignBook {
@@ -58,33 +61,67 @@ const bookIn =
     return { read: () => readSign(database), close: () => database.close() }
   }
 
+/** What a book said before the volume's file was opened, so that no clear can come between. Or later, see `wasOldAt`. */
+export interface KnownSign {
+  readonly book: SignBook
+  readonly sign: Sign
+}
+
 export class SiteSign {
   /** Nothing can be found out here any more, so the folder has to tell. */
   private isBlind = false
-  private looking: Promise<boolean> | undefined
-  /** `sign` is what `book` said before the volume's file was opened, so that no clear can come between. */
+  private lookingAgain: Promise<boolean> | undefined
+  /** Settled when the first look is over, and gone then. The browser's answer reaches only a Worker that does not sleep. */
+  looking: Promise<void> | undefined
+  private waitsUntil = 0
   constructor(
     private readonly open: OpenBook,
-    private book: SignBook,
-    private readonly sign: Sign,
+    private known?: KnownSign,
     private readonly mostMs = CLEAR_MOST_MS,
   ) {}
-  /** Nothing where there are no databases, or where they always fail. */
-  static async find(databases: Databases = globalThis.indexedDB): Promise<SiteSign | undefined> {
-    const open = bookIn(databases)
-    const found = await readWithin(FIRST_LOOK_MS, open)
-    return found?.sign && new SiteSign(open, found.book, found.sign)
+  /**
+   * Nothing where there are no databases. A start doesn't wait for ones that need long. The look goes on then, and until it has found
+   * the sign nothing speaks for a clear here.
+   */
+  static async find(
+    databases: Databases | undefined = globalThis.indexedDB,
+    mostMs?: number,
+  ): Promise<SiteSign | undefined> {
+    if (!databases) return undefined
+    const sign = new SiteSign(bookIn(databases), undefined, mostMs)
+    sign.looking = sign.lookFirst()
+    await within(FIRST_LOOK_MS, sign.looking)
+    return sign
+  }
+  private async lookFirst(): Promise<void> {
+    this.waitsUntil = performance.now() + FIRST_LOOK_MS + LATE_MS
+    const finding = readPatiently(this.mostMs, this.open).then(({ book, sign }) => {
+      if (sign) this.known = { book, sign }
+    })
+    // An answer that comes even later still counts.
+    await within(this.mostMs, finding)
+    this.looking = undefined
   }
 
   /** Whatever a clear had left when the sign was made is gone by now. */
   get isOld(): boolean {
-    return youthLeft(this.sign) === 0
+    return this.wasOldAt(Date.now())
+  }
+  /** Then nothing was cleared between that time and the moment when the sign was found, however late that came. */
+  wasOldAt(ms: number): boolean {
+    return this.known !== undefined && youthLeft(this.known.sign, ms) === 0
+  }
+  /** Whether there is a sign. The first answer may be about to come. */
+  private async isKnown(): Promise<boolean> {
+    if (this.looking) await within(Math.max(0, this.waitsUntil - performance.now()), this.looking)
+    return this.known !== undefined
   }
   /** Nothing was cleared and nothing has started again, as of some moment after the call. False if that can't be said. */
   async isUnbroken(): Promise<boolean> {
-    if (this.isBlind) return false
-    const reading = this.book.read().then(
-      (sign) => sign?.text === this.sign.text,
+    if (!this.known || this.isBlind) return false
+    const { book, sign } = this.known
+    const reading = book.read().then(
+      (now) => now?.text === sign.text,
       () => false,
     )
     const isSame = await within(this.mostMs, reading)
@@ -93,17 +130,17 @@ export class SiteSign {
   }
   /** False once the site's data was cleared, as of some moment after the call. */
   async isKept(): Promise<boolean> {
-    if ((await this.isUnbroken()) || this.isBlind) return true
-    return (this.looking ??= this.lookAgain())
+    if (!(await this.isKnown()) || (await this.isUnbroken()) || this.isBlind) return true
+    return (this.lookingAgain ??= this.lookAgain(this.known!))
   }
-  private async lookAgain(): Promise<boolean> {
+  private async lookAgain({ book, sign }: KnownSign): Promise<boolean> {
     const found = await readWithin(this.mostMs, this.open)
-    this.looking = undefined
+    this.lookingAgain = undefined
     this.isBlind = found === undefined
     if (!found) return true
-    this.book.close()
-    this.book = found.book
-    return found.sign?.text === this.sign.text
+    book.close()
+    this.known = { book: found.book, sign }
+    return found.sign?.text === sign.text
   }
 }
 interface Found {
@@ -119,11 +156,10 @@ async function readBook(open: OpenBook): Promise<Found> {
     throw error
   }
 }
+const readPatiently = (limitMs: number, open: OpenBook): Promise<Found> =>
+  patiently(() => readBook(open), { limitMs })
 const readWithin = (limitMs: number, open: OpenBook): Promise<Found | undefined> =>
-  within(
-    limitMs,
-    patiently(() => readBook(open), { limitMs }),
-  )
+  within(limitMs, readPatiently(limitMs, open))
 /** Nothing if it fails, or if the browser gives no answer at all. */
 async function within<T>(limitMs: number, work: Promise<T>): Promise<T | undefined> {
   const late = Promise.withResolvers<undefined>()

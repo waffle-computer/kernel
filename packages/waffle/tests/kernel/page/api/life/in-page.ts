@@ -1,9 +1,10 @@
 /** What a page does for a test that stands outside of it, see `../../../suites/page-life.ts`, or in another page. */
-import { pageView } from "../../../../../kernel/page/api/life/parking.ts"
+import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
+import { holdSign } from "./held-sign.ts"
 
 /** By then a program has its process, also when no Worker has room for it. */
 export const STARTED_MS = 300
@@ -32,6 +33,7 @@ export async function heldLocks(): Promise<string[]> {
     .filter((name) => /^(page|start|disk|volume)[-:]/.test(name))
 }
 
+const LOOK_MS = 10
 /** All browsers but Firefox have cleared a site by then. */
 const CLEAR_MS = 1000
 
@@ -131,6 +133,32 @@ const inPage = {
     const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
     const disk = (): Worker => new Worker(url, { type: "module" })
     return inPage.begin({ ...options, workers: { disk } })
+  },
+  /**
+   * The same on a site whose databases answer only once that is ready. When this is over, the page and its disk Worker know the
+   * site's sign, and nobody looks at the page any more if it `isLeft`.
+   */
+  async beginBeforeSign(options: RuntimeOptions, isLeft: boolean): Promise<string | undefined> {
+    const letGo = await holdSign()
+    let tell = (_: Sight): void => {}
+    const listen: PageView["listen"] = (listener) => {
+      tell = listener
+      return () => {}
+    }
+    runtime = createRuntime(options, undefined, {
+      ...pageView()!,
+      isStoppedWhenHidden: () => true,
+      listen,
+    })
+    const failure = await codeOf(runtime.filesystem.ready())
+    await letGo()
+    if (failure !== undefined) return failure
+    // The page has told its disk Worker by now, and that one answers no sync before it has looked itself.
+    await sh(runtime, "echo old >/work/file; sync")
+    if (isLeft) tell(Sight.Hidden)
+    while (isLeft && (await heldLocks()).some((name) => name.startsWith(volumeLock(""))))
+      await sleep(LOOK_MS)
+    return undefined
   },
   /** Another page starts with the same volume and ends again. Tells how it started. */
   async beginBeside(options: RuntimeOptions): Promise<string | undefined> {
