@@ -3,9 +3,9 @@
  * it. Each Worker counts its own in the tables, so the count is right when a Worker lives longer than its programs, and
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
-import { ENOMEM } from "../abi/wire.ts"
-import { ForRoom, type Kernel, type Rounds, type Task } from "../core.ts"
-import { dropLarge, type Image, PAGE, type Program, sizeOf } from "./program.ts"
+import { ENOMEM } from "../../abi/wire.ts"
+import { ForRoom, type Kernel, type Rounds, type Task } from "../../core.ts"
+import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
 
 /** In pages of 64 KiB. */
 export interface MemoryLimits {

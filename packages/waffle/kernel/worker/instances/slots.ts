@@ -4,8 +4,8 @@
  * is, when its Worker has nothing else to do or at the latest when it is taken. Another program may get its memory, see
  * `takeMemory`.
  */
-import { GLOBAL_PREFIX } from "./first-memory.ts"
-import { dropLarge, type Image, PAGE, type Program, sizeOf, weightOf } from "./program.ts"
+import { GLOBAL_PREFIX } from "../first-memory.ts"
+import { dropLarge, type Image, PAGE, type Program, sizeOf, weightOf } from "../program.ts"
 
 export interface SlotLimits {
   /** How many instances a Worker keeps, and how many pages they have together. */

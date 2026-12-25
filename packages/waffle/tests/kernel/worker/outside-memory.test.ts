@@ -6,7 +6,11 @@ import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { type Admission, compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
-import { type Held, MemoryBudget, type MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
+import {
+  type Held,
+  MemoryBudget,
+  type MemoryLimits,
+} from "../../../kernel/worker/instances/memory-budget.ts"
 import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"

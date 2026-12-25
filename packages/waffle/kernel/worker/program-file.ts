@@ -21,7 +21,7 @@ import {
 } from "../core.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import type { KnownPrograms } from "./known-programs.ts"
-import type { Held, MemoryBudget } from "./memory-budget.ts"
+import type { Held, MemoryBudget } from "./instances/memory-budget.ts"
 import { type CompiledFile, compiledOf, type Program } from "./program.ts"
 
 /** Of a program's file at a time. Its pages have to be in memory together. */

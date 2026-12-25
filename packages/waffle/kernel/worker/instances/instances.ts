@@ -2,12 +2,12 @@
  * The instances in which programs run: makes them, keeps those of programs that have ended, and finds room for new ones. Who
  * runs in one, and who gets it back, is the business of `host.ts`.
  */
-import { BLOCK } from "../abi/calls.ts"
-import { ENOEXEC, ENOMEM } from "../abi/wire.ts"
-import { Errno, type Kernel, type Task } from "../core.ts"
-import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
+import { BLOCK } from "../../abi/calls.ts"
+import { ENOEXEC, ENOMEM } from "../../abi/wire.ts"
+import { Errno, type Kernel, type Task } from "../../core.ts"
+import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
 import { MemoryBudget, NoRoom, ROOM_TRIES, ROOM_WAIT_MS } from "./memory-budget.ts"
-import type { Counters, HostOptions } from "./options.ts"
+import type { Counters, HostOptions } from "../options.ts"
 import {
   fillMemory,
   type Grow,
@@ -15,8 +15,8 @@ import {
   PAGE,
   type Program,
   type SharedMemory,
-} from "./program.ts"
-import { MOST_PAGES, SharedImages } from "./shared-images.ts"
+} from "../program.ts"
+import { MOST_PAGES, SharedImages } from "../shared-images.ts"
 import { Slots } from "./slots.ts"
 
 /** Makes an instance, in `memory` when there is one already. `given` is as for `instantiate`. */

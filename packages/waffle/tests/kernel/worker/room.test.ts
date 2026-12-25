@@ -2,9 +2,9 @@
 import { expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
-import { MemoryBudget, NoRoom, ROOM_TRIES } from "../../../kernel/worker/memory-budget.ts"
+import { MemoryBudget, NoRoom, ROOM_TRIES } from "../../../kernel/worker/instances/memory-budget.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
-import { Slots } from "../../../kernel/worker/slots.ts"
+import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { ForRoom, Kernel, kernelLayout, newMemory, Task } from "../core.ts"
 
 /** There is room for two that are large, but not beside what somebody keeps or for a third one. */

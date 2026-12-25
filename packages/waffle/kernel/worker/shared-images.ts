@@ -6,7 +6,7 @@
  * time that the same program, or another thread of it, runs there.
  */
 import { type Kernel, NONE } from "../core.ts"
-import type { MemoryBudget } from "./memory-budget.ts"
+import type { MemoryBudget } from "./instances/memory-budget.ts"
 import { type Image, PAGE, type Program, type SharedMemory } from "./program.ts"
 import { onSharedMemory, reservedFor } from "./settled.ts"
 
