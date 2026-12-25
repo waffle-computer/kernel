@@ -42,8 +42,10 @@ export class ServerList {
     if (this.isOver) return NOBODY
     const owners = ownersOf(this.kernel)
     const now = listeningIn(this.outside.sockets).flatMap((one) => {
-      const owner = owners.get(one.number)
-      return owner && owner.kind !== PAGE ? [this.listed(one, owner)] : []
+      const known = this.last.find(({ route }) => route.generation === one.number)
+      // Its owner can end during the look, after a child has got it that the look had passed by then. The next look finds that.
+      const owner = owners.get(one.number) ?? known?.owner
+      return owner && owner.kind !== PAGE ? [this.listed(one, owner, known)] : []
     })
     const { last } = this
     const isSame = now.length === last.length && now.every((one, at) => one === last[at])
@@ -53,8 +55,8 @@ export class ServerList {
   private listed(
     { port, number: generation, family, address }: Listening,
     owner: RuntimeNetworkListenerOwner,
+    known: RuntimeNetworkListener | undefined,
   ): RuntimeNetworkListener {
-    const known = this.last.find(({ route }) => route.generation === generation)
     if (known && isSameOwner(known.owner, owner)) return known
     const route = known?.route ?? Object.freeze({ runtimeId: this.runtimeId, port, generation })
     return Object.freeze({ route, owner, address, family })
