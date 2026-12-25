@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import {
   HandoffStorage,
+  lookFirst,
   openOwn,
   takeVolume,
   type VolumeLock,
@@ -145,7 +146,7 @@ const patient = (handoffTimeoutMs: number) =>
   ({ onBusy: "error", reloadGraceMs: 0, handoffTimeoutMs }) as const
 const NO_SIGN = Promise.resolve(undefined)
 const openIn = (site: SiteStorage, handoffMs: number, tell: (stage: string) => void) =>
-  openOwn(NO_SIGN)("one", patient(handoffMs), tell, lockThatIsTaken(false), site)
+  openOwn({ sign: NO_SIGN })("one", patient(handoffMs), tell, lockThatIsTaken(false), site)
 
 /** The volume was there before. */
 function siteWithFile(refusals: string[]): Site {
@@ -165,13 +166,36 @@ test("a file that its last owner has for a moment longer is waited for, and that
 test("the file is opened only once the browser has answered about the site's sign", async () => {
   const site = new Site()
   const finding = Promise.withResolvers<undefined>()
-  const own = openOwn(finding.promise)
+  const own = openOwn({ sign: finding.promise })
   const opening = own("one", patient(0), () => {}, lockThatIsTaken(false), site)
   await Bun.sleep(1)
   expect(site.opened).toBe(0)
   finding.resolve(undefined)
   await opening
   expect(site.opened).toBe(1)
+})
+test("a volume is opened only in the site's folder from before the first lock", async () => {
+  const site = siteWithFile([])
+  const own = openOwn({ root: Promise.resolve(new Site()), sign: NO_SIGN })
+  const opening = own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  await expect(opening).rejects.toBeInstanceOf(SiteCleared)
+  expect(site.opened).toBe(0)
+})
+test("the first look is over when the site's folder is there, or when it failed", async () => {
+  const site = new Site()
+  const folder = Promise.withResolvers<Directory>()
+  site.getDirectory = () => folder.promise
+  let isOver = false
+  const looking = lookFirst(site).then((look) => {
+    isOver = true
+    return look.root
+  })
+  await Bun.sleep(1)
+  expect(isOver).toBe(false)
+  folder.resolve(site)
+  expect(await looking).toBe(site)
+  const { root } = await lookFirst(noRoot(new Named("SecurityError")))
+  await expect(root).rejects.toBeInstanceOf(DiskRefusal)
 })
 const signOf = (text: string): Sign => ({ text, madeAt: 0 })
 const book = (read: () => Promise<Sign>): SignBook => ({ read, close: () => {} })
@@ -186,7 +210,7 @@ test.each([
   { step: "the file", site: new Site([LOST, LOST]) },
 ])("when $step fails, the site's sign says whether everything was cleared", async ({ site }) => {
   const opening = async (text: string): Promise<unknown> => {
-    const own = openOwn(signWith(text))
+    const own = openOwn({ sign: signWith(text) })
     return own("one", patient(0), () => {}, lockThatIsTaken(false), site)
   }
   await expect(opening("second")).rejects.toBeInstanceOf(SiteCleared)

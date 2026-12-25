@@ -8,7 +8,7 @@ import {
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
 import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
-import type { SiteSign } from "../../store/disk/site-sign.ts"
+import { SiteSign } from "../../store/disk/site-sign.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
 import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
@@ -119,7 +119,11 @@ export class HandoffStorage implements SiteStorage {
     this.refused.catch(() => {})
   }
   async getDirectory(): Promise<HandoffDirectory> {
-    return new HandoffDirectory(await this.storage.getDirectory(), this)
+    return this.within(await this.storage.getDirectory())
+  }
+  /** The same folder, but its files are waited for. */
+  within(root: Directory): HandoffDirectory {
+    return new HandoffDirectory(root, this)
   }
   estimate(): ReturnType<SiteStorage["estimate"]> {
     return this.storage.estimate()
@@ -204,23 +208,42 @@ type OpenVolume<File> = (
   lock?: VolumeLock,
   site?: SiteStorage,
 ) => Promise<OwnVolume<File>>
+/** What a disk Worker looks for before anything else. */
+export interface FirstLook {
+  /** Can fail. */
+  readonly root: Promise<Directory>
+  readonly sign: Promise<SiteSign | undefined>
+}
+/**
+ * Resolves when the root is there, or has failed. That has to be before this Worker asks for its first Web Lock. After a clear Chromium gives new pages other locks under the
+ * same names, and whoever has used the old ones keeps them. A volume is opened only in the root from before the locks, so nobody
+ * opens a new one with old locks, which would keep nobody else out.
+ */
+export async function lookFirst(site = siteStorage()): Promise<FirstLook> {
+  const look = { root: rootOf(site), sign: SiteSign.find() }
+  // Whoever opens the volume hears why it failed.
+  await look.root.catch(() => {})
+  return look
+}
 /**
  * The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way, or with `SiteCleared`.
  * The file is opened only once the sign was found, or a clear in between would never be noticed.
  */
 export const openOwn =
-  (finding?: Promise<SiteSign | undefined>): OpenVolume<VolumeFile> =>
+  ({ root, sign }: Partial<FirstLook> = {}): OpenVolume<VolumeFile> =>
   (...given) => {
-    const open = async (name: string, root: Directory, storage: SiteStorage): Promise<VolumeFile> =>
-      VolumeFile.open(name, root, storage, await finding)
-    return openUnlessCleared(() => openWith(open, ...given), finding)
+    const open: OpenFile<VolumeFile> = async (name, inside, storage) =>
+      VolumeFile.open(name, inside, storage, await sign)
+    return openUnlessCleared(() => openWith(open, root, ...given), sign)
   }
 /** The same without a sign, and it never makes a file. */
 export const openThere: OpenVolume<VolumeFile | undefined> = (...given) =>
-  openWith(VolumeFile.find, ...given)
+  openWith(VolumeFile.find, undefined, ...given)
 
+type OpenFile<File> = (name: string, root: Directory, storage: SiteStorage) => Promise<File>
 async function openWith<File>(
-  open: (name: string, root: Directory, storage: SiteStorage) => Promise<File>,
+  open: OpenFile<File>,
+  looked: Promise<Directory> | undefined,
   name: string,
   patience: Patience,
   tellStage: TellStage,
@@ -229,7 +252,7 @@ async function openWith<File>(
 ): Promise<OwnVolume<File>> {
   const storage = new HandoffStorage(site, patience.handoffTimeoutMs, tellStage)
   // The root from before the wait for the lock: a clear meanwhile has made it another one.
-  const root = await rootOf(storage)
+  const root = storage.within(await (looked ?? rootOf(site)))
   const giveBack = await takeVolume(lock, patience, tellStage)
   tellStage(Stage.LockAcquired)
   const opening = open(name, root, storage)
@@ -244,9 +267,9 @@ const BROKEN_OFF = "AbortError"
 /** A private window of WebKit has another word for it, and a browser without this storage lacks the function. */
 const NO_ROOT: readonly string[] = ["UnknownError", "TypeError"]
 const isDenied = (error: unknown): boolean => DENIED.includes(nameOf(error))
-async function rootOf(storage: HandoffStorage): Promise<Directory> {
+async function rootOf(site: SiteStorage): Promise<Directory> {
   try {
-    return await patiently(() => VolumeFile.root(storage), {
+    return await patiently(() => VolumeFile.root(site), {
       isAnswer: (error) => nameOf(error) !== BROKEN_OFF,
     })
   } catch (error) {
