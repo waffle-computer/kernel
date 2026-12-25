@@ -65,7 +65,7 @@ export function clearSeat<P>(seat: Seat<P>): void {
   seat.request = undefined
 }
 /** The one end of all calls that had to wait. Of a program that has left, nothing is used again. */
-function endCall<P>(seat: Seat<P>): void {
+export function endCall<P>(seat: Seat<P>): void {
   clearSeat(seat)
   for (const note of seat.notes) note.forget()
 }

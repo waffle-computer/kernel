@@ -10,6 +10,7 @@ import {
   type BlockingImport,
   ENDLESS,
   clearSeat,
+  endCall,
   type Placement,
   promisedWaits,
   type Seat,
@@ -37,6 +38,7 @@ import type { HostOptions } from "../worker/options.ts"
 import { makePlace, type Program } from "../worker/program.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { Turns } from "../worker/turns.ts"
+import { WorkerStarts } from "../page/worker-starts.ts"
 import {
   Bell,
   Flag,
@@ -66,6 +68,8 @@ const LONGEST_NAP_MS = 1000
 const MOST_HANDLERS = 2000
 const SPINS = 2000
 const CANNOT_START = 126
+/** How a call ends whose signal handler has jumped out. Nobody waits for its result any more. */
+const JUMPED = new Error("the program has jumped out of a signal handler")
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
 
 /** To the Worker of a program, once. */
@@ -99,6 +103,11 @@ interface Served {
   readonly shape: Shape
 }
 
+interface Handling {
+  returned(flags: number): void
+  jumped(): void
+}
+
 class Runner {
   readonly words: Int32Array
   readonly wide: BigInt64Array
@@ -108,8 +117,8 @@ class Runner {
   began = false
   /** Its wait is over, and its call has neither been answered nor begun to wait again. */
   moving = false
-  /** Who waits for the program's signal handlers, the innermost last. */
-  readonly handling: ((flags: number) => void)[] = []
+  /** The calls that wait for the program's signal handlers, the innermost last. */
+  readonly handling: Handling[] = []
   task: Task | undefined
   seat: Seat<Task> | undefined
   /** The wake word of its process, as the program last heard of it. */
@@ -136,6 +145,10 @@ class Runner {
   start(start: RunnerStart): void {
     this.port.postMessage(start)
   }
+  /** The program has jumped out of the innermost handler. It says itself how many there are, so that can be any number. */
+  get hasJumped(): boolean {
+    return this.handling.length > Math.max(0, this.words[L.Depth]!)
+  }
   get asks(): boolean {
     return !this.busy && this.task !== undefined && Atomics.load(this.words, L.Turn) === Turn.Kernel
   }
@@ -150,6 +163,9 @@ export class LaneHost extends Host {
   protected readonly entrance = undefined
   private readonly bell: Int32Array
   private readonly runners: Runner[] = []
+  private readonly starts = new WorkerStarts()
+  /** There are fewer spare Workers than there should be, until a pause is over. */
+  private isShort = false
   private nextRunner = 0
   /** Processes that wait for a runner or for their program. */
   private readonly starting: Task[] = []
@@ -227,6 +243,8 @@ export class LaneHost extends Host {
    * messages of a port that came from elsewhere, when the object it had there is cleaned up.
    */
   private keepSpare(): void {
+    this.isShort = !this.starts.isPossible
+    if (this.isShort) return
     const { spins, spare, onWanted } = this.own
     for (
       let missing = spare - this.runners.filter(({ task }) => !task).length;
@@ -238,19 +256,24 @@ export class LaneHost extends Host {
       const number = this.nextRunner++
       this.runners.push(new Runner(number, lane, port1))
       onWanted(number, { lane, port: port2, spins })
+      this.starts.succeeded()
     }
   }
 
   /**
-   * One that has lived takes its program with it, or there will be another one. When the page could not make it and there is no
-   * other, whoever waits for one ends, and the next program makes the page try again.
+   * One that has lived takes its program with it. If it had none, another one comes after a pause, because that could end the
+   * same way. When the page could not make it and there is no other, whoever waits for one ends, and the next program makes the
+   * page try again.
    */
   lose({ lost: number, hasLived }: RunnerLost): void {
     const lost = this.runners.find((runner) => runner.number === number)
     if (!lost) return
     if (hasLived && lost.task) return void this.kernel.kill(lost.task.pid, Signal.KILL)
     this.runners.splice(this.runners.indexOf(lost), 1)
-    if (hasLived) return this.keepSpare()
+    if (hasLived) {
+      this.starts.lost(undefined)
+      return this.keepSpare()
+    }
     const hasOther = this.runners.some(({ task }) => !task)
     for (const p of (lost.task ? [lost.task] : []).concat(
       hasOther ? [] : this.starting.splice(0),
@@ -296,6 +319,7 @@ export class LaneHost extends Host {
     }
     const now = performance.now()
     this.workedAt = now
+    if (this.isShort) this.keepSpare()
     for (const { p } of Array.from(this.waiting.values())) if (p.until <= now) this.woken(p.slot)
     // One that computes makes no call in which it would hear its alarm.
     for (const runner of this.runners) if (runner.due <= now) this.hear(runner, now)
@@ -335,6 +359,7 @@ export class LaneHost extends Host {
     const now = performance.now()
     for (const { p } of this.waiting.values()) limit = Math.min(limit, p.until - now)
     for (const { due } of this.runners) limit = Math.min(limit, due - now)
+    if (this.isShort) limit = Math.min(limit, this.starts.possibleAt - now)
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
     if (limit > 0 && !this.isNeeded) sleep(bell, Bell.Rings, rings, limit)
@@ -412,6 +437,7 @@ export class LaneHost extends Host {
   }
   private perform(runner: Runner): void {
     const { words, wide } = runner
+    if (runner.hasJumped) return this.dropCall(runner)
     const index = words[L.Import]!
     try {
       if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
@@ -422,6 +448,17 @@ export class LaneHost extends Host {
     } catch (error) {
       this.leave(runner, error)
     }
+  }
+  /** The call that waits for the innermost handler is over. It says so in a microtask, and then the program's new call is made. */
+  private dropCall(runner: Runner): void {
+    runner.moving = true
+    runner.handling.pop()!.jumped()
+  }
+  private failed(runner: Runner, error: unknown): void {
+    if (error !== JUMPED) return this.leave(runner, error)
+    if (!runner.task) return
+    endCall(runner.seat!)
+    this.perform(runner)
   }
   /**
    * Makes a call, with whatever is in front of it. One that seldom waits is made again as a whole after its wait, because
@@ -438,7 +475,7 @@ export class LaneHost extends Host {
       .then((result) =>
         result === BLOCK ? this.serve(runner, served, args) : this.done(runner, result),
       )
-      .catch((error: unknown) => this.leave(runner, error))
+      .catch((error: unknown) => this.failed(runner, error))
   }
   /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
   private done(runner: Runner, result: number): void {
@@ -482,10 +519,10 @@ export class LaneHost extends Host {
     if (runner.task) this.standStill(runner.task)
   }
   private handled(runner: Runner, flags: number): void {
-    const done = runner.handling.pop()
-    if (!done) return this.leave(runner, new Error("no handler ran"))
+    const call = runner.handling.pop()
+    if (!call) return this.leave(runner, new Error("no handler ran"))
     runner.moving = true
-    done(flags)
+    call.returned(flags)
   }
   private ended(runner: Runner): void {
     const signal = runner.words[L.Args]!
@@ -553,8 +590,8 @@ export class LaneHost extends Host {
     }
     this.kernel.critical(p.slot, 1)
     try {
-      return await new Promise<number>((resolve) => {
-        runner.handling.push(resolve)
+      return await new Promise<number>((resolve, reject) => {
+        runner.handling.push({ returned: resolve, jumped: () => reject(JUMPED) })
         this.reply(runner, Reply.Handle, 0)
       })
     } finally {

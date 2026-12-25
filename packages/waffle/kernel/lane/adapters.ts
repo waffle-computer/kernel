@@ -114,6 +114,15 @@ function scriptAdapter(guest: GuestMemory, lane: LaneCalls): Adapter {
     },
   }
 }
+/** Of anything that JavaScript of others has thrown. An object without a prototype has no text, and would throw again. */
+export function textOf(error: unknown): string {
+  try {
+    return String(error)
+  } catch {
+    return "something without a text was thrown"
+  }
+}
+
 const ADAPTERS: Readonly<Record<string, MakeAdapter>> = { jsguest: scriptAdapter }
 
 /** The adapter of a program, if it has one: the default export of the module at `url`, which only that program's Worker loads. */

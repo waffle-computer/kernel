@@ -103,5 +103,8 @@ export const HARM_CASES: Cases = [
   [`${js(`os.write("up\\n"); close(); os.write("on\\n"); return new Promise(() => {})`)}; echo $?`, "up\non\n137\n"],
   // An error that nobody catches ends nothing, also before the first call.
   [`${js(`setTimeout(() => { throw new Error("late") }, 10); return new Promise((done) => setTimeout(done, 100))`)}; echo $?`, "0\n"],
+  // What it throws has no text, or throws again when somebody looks at it.
+  [`${js("throw Object.create(null)")}; echo $?`, "1\n"],
+  [`${js(`throw new Proxy({}, { get() { throw 1 }, getPrototypeOf() { throw 2 } })`)}; echo $?`, "1\n"],
   [USUAL, "still here\n"],
 ]

@@ -192,7 +192,7 @@ export class System {
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
   private readonly memories: KnownMemory[] = []
-  /** The Web Locks of all Workers that may still be there. */
+  /** The Web Locks of all Workers with the tables that may still be there. */
   private readonly lockNames = new Set<string>()
   readonly runners: Runners | undefined
   private readonly forkTool: ForkTool
@@ -245,7 +245,9 @@ export class System {
         spare: options.runners ?? 1,
         spins: options.laneSpins,
         locks: this.locks,
-        name: `${pageLock.name}-lane`,
+        pageLock,
+        startLimit: options.startLimit,
+        onNeedsReload: (error) => this.tellFailure(error),
         ended: this.ended.signal,
       })
   }

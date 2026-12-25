@@ -102,6 +102,8 @@ export class Caller implements LaneCalls, Cut {
   private readonly results: Result[] = []
   private readonly spins: number
   isCut = false
+  /** Signal handlers that run now, inside each other. */
+  private depth = 0
   /** The program's signal dispatcher, once there is an instance. Until then a signal stays where it is. */
   dispatch = (): number => 0
 
@@ -144,6 +146,7 @@ export class Caller implements LaneCalls, Cut {
   private ask(index: number): number {
     const { words } = this
     words[L.Import] = index
+    words[L.Depth] = this.depth
     for (;;) {
       Atomics.store(words, L.Turn, Turn.Kernel)
       ring(this.bell)
@@ -154,6 +157,7 @@ export class Caller implements LaneCalls, Cut {
       const flags = this.handle()
       words[L.Import] = Special.Handled
       words[L.Args] = flags
+      words[L.Depth] = this.depth + 1
     }
   }
   private await(): void {
@@ -171,12 +175,21 @@ export class Caller implements LaneCalls, Cut {
     const { top, isCut } = this
     const kept = this.window.slice(0, top)
     const results = this.results.splice(0)
-    const flags = this.dispatch()
+    const flags = this.run()
     this.window.set(kept)
     this.top = top
     this.results.push(...results)
     this.isCut = isCut || endsWaits(flags)
     return flags
+  }
+  /** A handler can jump out, and then this call never returns to the program. */
+  private run(): number {
+    this.depth++
+    try {
+      return this.dispatch()
+    } finally {
+      this.depth--
+    }
   }
   /** The program returned or threw. The answer is that it is gone, which this throws. */
   end(signal: number, code: number): never {
