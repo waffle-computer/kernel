@@ -95,15 +95,17 @@ function refuseGrowth(): void {
     truncate.call(this, size)
   }
 }
-const READ_MS = 15
+/** The programs of a case, which also wait for reads, are done long before a deletion that needs dozens of them. */
+const READ_MS = 150
 function slowReads(): void {
   const { read } = FileSystemSyncAccessHandle.prototype
   const never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-  let reads: Int32Array | undefined
-  void gate.then((given) => ({ reads } = given))
+  let given: Gate | undefined
+  void gate.then((all) => (given = all))
   FileSystemSyncAccessHandle.prototype.read = function (into, options) {
-    Atomics.wait(never, 0, 0, READ_MS)
-    if (reads) Atomics.add(reads, 0, 1)
+    // Not at all once `room` is 1.
+    Atomics.wait(given?.room ?? never, 0, 0, READ_MS)
+    if (given) Atomics.add(given.reads, 0, 1)
     return read.call(this, into, options)
   }
 }

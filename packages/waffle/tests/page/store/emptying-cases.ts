@@ -48,6 +48,7 @@ export const EMPTYING_CASES: readonly PageCase[] = [
       await slowStart(t, page, volume)
       const [before, after] = await call("readsLater")
       t.check("the old files are still being deleted by then", after! > before!, [before, after])
+      await call("go")
       await expectRoom(t, page)
       const seen = await call("run", PROGRAM, "look")
       t.check("the program's files are there in the end", seen === MADE, seen)

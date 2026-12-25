@@ -17,7 +17,7 @@ export const Trouble = {
   FULL: "full from some moment on",
   /** The volume's file cannot get longer. */
   NO_GROWTH: "no more room",
-  /** Every read takes some milliseconds. */
+  /** Every read takes long, until the page says `go`. */
   SLOW: "slow reads",
   /** The disk Worker stops before a step of the start until the page says `go`. */
   PAUSE_ROOT: "pause at the root",

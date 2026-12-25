@@ -47,7 +47,7 @@ globalThis.Worker = TestWorker
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 /** A few reads of a slow disk. */
-const READS_MS = 100
+const READS_MS = 500
 /** Together they take less than a case may. */
 const COMMITS_MOST = 300
 const COMMIT_EVERY_MS = 100
