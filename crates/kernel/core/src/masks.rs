@@ -81,7 +81,9 @@ fn put_mask(me: Locked, caller: Caller, next: SignalSet) {
     let old = row.blocked().get();
     me.set(row.blocked(), next);
     settle(me, row);
-    pass_on(me, row.home().get(), next.without(old));
+    if caller.has_threads() {
+        pass_on(me, row.home().get(), next.without(old));
+    }
 }
 /// The signals that wait because this thread holds them back, for itself or for its process. A program hears nothing of the one
 /// that `pthread_cancel` sends.
