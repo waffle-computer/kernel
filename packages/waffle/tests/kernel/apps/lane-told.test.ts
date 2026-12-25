@@ -14,7 +14,9 @@ test(
   "its loop ends, and doesn't wait for that program",
   async () => {
     lanes = await openPrograms()
-    const { kernel, broken } = lanes
+    const { host, broken } = lanes
+    // The one that has the files, which the end of a program closes.
+    const { kernel } = host
     const program = await lanes.begin(0)
     program.ask(SUSPEND, 0)
     expect(await program.reply(REST_MS)).toBeUndefined()
