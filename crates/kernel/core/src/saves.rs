@@ -36,7 +36,12 @@ fn has_a_place(me: Caller, fd: i32) -> Result<(), Refusal> {
     match Behind::of(file.kind().get()) {
         Behind::Store => Ok(()),
         Behind::Pipe(_) | Behind::Terminal => Err(Errno::EINVAL.into()),
-        Behind::Elsewhere => Err(Refusal::NotHere),
+        Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Socket
+        | Behind::Elsewhere => Err(Refusal::NotHere),
     }
 }
 #[inline(always)]

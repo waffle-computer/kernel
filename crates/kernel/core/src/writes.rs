@@ -339,7 +339,13 @@ fn can_resize(row: &File) -> Result<(), Refusal> {
         Behind::Store if kind.is(FileKind::Regular) && row.flags().get().may_write() => Ok(()),
         Behind::Store if !kind.is(FileKind::Computed) => Err(Errno::EINVAL.into()),
         Behind::Pipe(_) | Behind::Terminal => Err(Errno::EINVAL.into()),
-        Behind::Store | Behind::Elsewhere => Err(Refusal::NotHere),
+        Behind::Store
+        | Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Socket
+        | Behind::Elsewhere => Err(Refusal::NotHere),
     }
 }
 /// `truncate`, when one change is enough for it.

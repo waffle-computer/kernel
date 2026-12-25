@@ -279,7 +279,12 @@ fn link_at(me: Caller, fd: i32) -> Result<InodeId, Refusal> {
     match Behind::of(file.kind().get()) {
         Behind::Store => {}
         Behind::Pipe(_) | Behind::Terminal => return Err(Errno::ENOENT.into()),
-        Behind::Elsewhere => return Err(Refusal::NotHere),
+        Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Socket
+        | Behind::Elsewhere => return Err(Refusal::NotHere),
     }
     let inode = inode_behind(file)?;
     if !inode.row().mode().get().is(FileType::Link) {
