@@ -58,6 +58,16 @@ test("whoever has stopped looking waits for no change any more", async () => {
   expect([waitersOf(stopped.words), waitersOf(other.words)]).toEqual([0, 1])
   other.lookout.stop()
 })
+test("whoever stops in the middle of a look doesn't begin to wait after it", async () => {
+  const words = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  let looks = 0
+  const lookout = new Lookout(words, 0, () => {
+    looks++
+    lookout.stop()
+  })
+  await Promise.resolve()
+  expect([looks, waitersOf(words), jest.getTimerCount()]).toEqual([1, 0, 0])
+})
 
 /** No timer goes off meanwhile. */
 async function until(isDone: () => boolean): Promise<void> {
