@@ -221,6 +221,9 @@ bash "$WAFFLE_PACKAGE/scripts/build-wasi-libc.sh" --cpp "$CPP_SYSROOT"
   "$PATCHED_SYSROOT/lib/wasm32-wasip1/waffle-process.o" -o command.wasm
 ```
 
+A program with signal handlers needs [one more flag](guides/run-a-wasi-program.md#compile-a-guest),
+`-Xclang -disable-red-zone`.
+
 To build with a local library, put each built sysroot under its target name in one directory and
 set `WAFFLE_DEV_SYSROOT` to it. Both `wasm32-wasip1` and `wasm32-wasip1-threads` are required.
 Local receipts identify each tree.
