@@ -1787,7 +1787,8 @@ test("wafflify checks both targets and compares the shared module with the nativ
 
 test("the kernel's tests have the programs that they start, with both cores", () => {
   const get = 'bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"'
-  const tests = "Run the tests with real programs on both builds of the core"
+  const tests =
+    "Run the tests with real programs on both builds of the core, and those of the page's API"
   for (const [steps, name] of [
     [coreSteps, packageTestsStepName],
     [kernelCoreSteps, tests],
