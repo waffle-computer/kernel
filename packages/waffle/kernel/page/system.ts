@@ -318,7 +318,7 @@ export class System {
   private async open(): Promise<void> {
     const { volume, warm = 1, tellStage, startLimit } = this.options
     if (volume) {
-      this.diskGone = whenReleased(this.locks, lifeLock(this.pageLock.name))
+      this.diskGone = this.whenGone(this.own)
       this.diskLost = this.diskGone.then(() => this.tellDiskLost())
       if (!this.options.startDisk)
         void watchSite(this.files.w, this.ended.signal).catch((error: unknown) =>
@@ -362,6 +362,11 @@ export class System {
   private get count(): number {
     return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
   }
+  /** Resolves when the disk Worker has ended, or has said that it does nothing any more. */
+  private whenGone(own: OwnDisk | undefined): Promise<void> {
+    const isReleased = whenReleased(this.locks, lifeLock(this.pageLock.name))
+    return own ? Promise.race([isReleased, own.whenLost]) : isReleased
+  }
   /** Starts the disk Worker of a page without a volume, once one is needed. Settled when that one has ended. */
   private async keepInMemory(): Promise<void> {
     const { undertaker, keeperStarts } = this
@@ -376,7 +381,7 @@ export class System {
       this.own = own
       // The end came in the same moment, and found none to end.
       if (signal.aborted) return await own.end()
-      await whenReleased(this.locks, lifeLock(this.pageLock.name))
+      await this.whenGone(own)
       failure = errorOf(own.trouble ?? FILES_LOST)
     } catch (error) {
       failure = error

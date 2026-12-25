@@ -6,9 +6,12 @@ import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
 import { type Files, newStat, type StoreStat as Stat, Time } from "../core.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { nsAt } from "../../store/time.ts"
+import type { Held, MemoryBudget } from "./memory-budget.ts"
 
 /** Of a program's file at a time. Its pages have to be in memory together. */
 const READ_BYTES = 1 << 18
+/** No engine compiles a module that is longer: https://webassembly.github.io/spec/js-api/#limits */
+const MOST_BYTES = 1 << 30
 
 /**
  * Which file, and which contents of it. No two have the same, also when the contents were replaced under the same number and
@@ -16,6 +19,11 @@ const READ_BYTES = 1 << 18
  */
 export const keyOf = ({ volume, ino, times }: Stat): string =>
   `${volume}:${ino}:${nsAt(times, Time.CONTENTS)}`
+
+/** The bytes of a program for whoever compiles it. Nobody else has them, and they count until they are given back. */
+export interface Lent extends Held {
+  readonly bytes: Uint8Array<ArrayBuffer>
+}
 
 export class ProgramFile {
   /** Which contents it had when it was opened, or when they came. */
@@ -26,6 +34,7 @@ export class ProgramFile {
   readonly row: number
   private readonly size: number
   private bytes = new Uint8Array(0)
+  private held: Held | undefined
   /** So many of them are there. */
   private at = 0
 
@@ -34,6 +43,7 @@ export class ProgramFile {
     private readonly files: Files,
     readonly handle: number,
     stat: Stat,
+    private readonly budget: MemoryBudget,
   ) {
     this.key = keyOf(stat)
     this.isPending = stat.aux !== 0
@@ -68,22 +78,39 @@ export class ProgramFile {
   }
   private hasRoom(length: number): boolean {
     if (this.bytes.length >= length) return true
-    const bytes = roomFor(length)
-    if (!bytes) return false
+    // A file can be as long as this and take no room anywhere, because nobody has written into it.
+    const held = length > MOST_BYTES ? undefined : this.budget.hold(length)
+    const bytes = held && roomFor(length)
+    if (!bytes) {
+      held?.back()
+      return false
+    }
     bytes.set(this.bytes.subarray(0, this.at))
+    this.held?.back()
     this.bytes = bytes
+    this.held = held
     return true
   }
-  /** Whoever compiles it has a copy. If they are needed again, they are read again. */
+  /** All that `readAll` has read, without a copy. If somebody needs the bytes again, they are read again. */
+  lend(): Lent {
+    const { bytes, held } = this
+    this.held = undefined
+    this.forget()
+    return { bytes, back: () => held?.back() }
+  }
+  /** Nobody needs them now. */
   forget(): void {
+    this.held?.back()
+    this.held = undefined
     this.bytes = new Uint8Array(0)
     this.at = 0
   }
   close(): void {
+    this.forget()
     this.files.close(this.handle)
   }
 }
-/** `undefined` when no array can be so long. A file can, as it needs no place where nobody has written. */
+/** `undefined` when the engine has no array that is so long. */
 function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
   try {
     return new Uint8Array(length)
