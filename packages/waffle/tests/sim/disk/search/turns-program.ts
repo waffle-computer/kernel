@@ -9,9 +9,8 @@ import {
   StoreErrno as Errno,
   type StoreSizes,
 } from "../../../kernel/core.ts"
-import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
+import { VolumeError } from "../../../../store/disk/damage.ts"
 import { type DiskFile, HandleLost } from "../../../../store/disk/disk-file.ts"
-import { Known } from "../known.ts"
 import { TurnCheck, TurnWitness } from "./checks.ts"
 import { mounted, type Mounted } from "./mounted.ts"
 import { type Finding, findingOf, type Referee, Wrong } from "./referee.ts"
@@ -54,8 +53,6 @@ interface Tab extends Mounted {
 const fails = (check: string, cause: string, detail = ""): never => {
   throw new Wrong({ check, cause, detail })
 }
-/** The new volume cannot be opened, and the disk had kept neither a file nor a root record. That is known, and nothing can come after it. */
-class NewVolumeLost extends Error {}
 
 function valueOf(store: SharedStore, path: string): number {
   const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
@@ -81,7 +78,6 @@ class Turns {
   private readonly tabs: (Tab | undefined)[] = Array.from({ length: TABS }, () => undefined)
   private saved: ReadonlyMap<string, number> = new Map(PATHS.map((path) => [path, NOT_THERE]))
   /** A sync has been answered in this volume, or a page that was left has heard that all is saved. */
-  private hasSaved = false
   /** What tabs that are gone had written and never saved. It may be there. */
   private readonly loose = new Map<string, number[]>()
   /** Tabs that only looked and have written a root record all the same. */
@@ -126,8 +122,6 @@ class Turns {
       return mounted(file, SIZES)
     } catch (error) {
       if (error instanceof HandleLost || !(error instanceof VolumeError)) throw error
-      const hadNothing = !this.hasSaved && !this.file.mustHaveRoot(file)
-      if (error.trouble === Trouble.FOREIGN && hadNothing) throw new NewVolumeLost()
       return fails(TurnCheck.OPENS, "a volume does not open", error.message)
     }
   }
@@ -249,7 +243,6 @@ class Turns {
   /** Whatever this tab sees now has to stay. But first it has to be what was saved before, or was written since. */
   private keep(tab: Tab): void {
     this.look(tab)
-    this.hasSaved = true
     this.file.disarm()
     const saved = valuesOf(tab.store)
     // What this tab wrote can have been on the disk for long, so that others have opened the volume with it.
@@ -304,12 +297,5 @@ class Turns {
 }
 
 export function play(input: TurnsInput, referee: Referee): Promise<Finding | undefined> {
-  return findingOf(() => {
-    try {
-      new Turns(input, referee).play()
-    } catch (error) {
-      if (!(error instanceof NewVolumeLost)) throw error
-      referee.sometimes(Known.FIRST_RECORD_CUT)
-    }
-  })
+  return findingOf(() => new Turns(input, referee).play())
 }
