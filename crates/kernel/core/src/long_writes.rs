@@ -12,8 +12,8 @@ use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::stop_of;
 use crate::pages::{
-    Halt, Spared, after_a_save, count_pages, has_own_room, is_memory_spent, kept_pages, lose_place,
-    made_run, page_index, page_offset, pages_left,
+    Halt, Spared, after_a_save, count_pages, is_memory_spent, kept_pages, lose_place, made_run,
+    may_have_more, page_index, page_offset, pages_left,
 };
 use crate::reads::NO_FILE;
 use crate::writes::{Spot, Target, clear_past_end, fitting, target_of};
@@ -518,7 +518,7 @@ impl Hanging {
     #[inline(always)]
     fn no_page_more(&self, edit: Edit, part: Part, index: u32) -> Stopped {
         let pages = self.counted(part.volume);
-        if is_memory_spent(pages) && has_own_room(part.volume, pages) {
+        if is_memory_spent(part.volume, pages) && may_have_more(part.volume, pages) {
             let refusal = after_a_save(edit, part.volume);
             if refusal == Refusal::Needs {
                 return refusal.into();

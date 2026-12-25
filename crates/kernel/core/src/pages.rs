@@ -284,7 +284,7 @@ fn take_page(
         if is_in_memory && is_volume_full(volume, is_map) {
             return Err(Errno::ENOSPC.into());
         }
-        if is_memory_spent(0) {
+        if is_memory_spent(volume, 0) {
             return Err(after_a_save(edit, volume));
         }
     }
@@ -324,6 +324,12 @@ fn take_page(
 fn first_mount_maps() -> &'static Word<i32> {
     mount(store::FIRST_VOLUME).maps()
 }
+/// Whether the pages of a volume count only in its own row. It has the system's own files, which take nothing from what all others
+/// may have together.
+#[inline(always)]
+fn has_own_room(volume: i32) -> bool {
+    !mount(volume).own_room().is(0)
+}
 /// Whether a volume in memory has as many pages as it may, or all of them together have. No disk can help then.
 #[inline(always)]
 fn is_volume_full(volume: i32, is_map: bool) -> bool {
@@ -332,12 +338,15 @@ fn is_volume_full(volume: i32, is_map: bool) -> bool {
         row.pages().get() >= row.limit().get()
     };
     is_over(volume)
-        || is_over(store::FIRST_VOLUME)
+        || !has_own_room(volume) && is_over(store::FIRST_VOLUME)
         || is_map && first_mount_maps().get() >= page_count() as i32 / store::MEMORY_PARTS
 }
 /// How many pages more the files of a volume may have. On the disk nobody knows before.
 #[inline(always)]
 pub fn pages_left(volume: i32) -> i32 {
+    if has_own_room(volume) {
+        return left_of(volume);
+    }
     if volume != store::FIRST_VOLUME {
         return left_of(volume).min(left_in_memory());
     }
@@ -349,7 +358,7 @@ pub fn pages_left(volume: i32) -> i32 {
 }
 /// Whether a volume may have more than `pages` new ones, whatever all others have.
 #[inline(always)]
-pub fn has_own_room(volume: i32, pages: i32) -> bool {
+pub fn may_have_more(volume: i32, pages: i32) -> bool {
     left_of(volume) > pages
 }
 #[inline(always)]
@@ -369,10 +378,10 @@ fn left_in_memory() -> i32 {
     let kept = head.disk_pages().load() - head.disk_free().load();
     left - kept - head.dirty_page_count().get() as i32
 }
-/// Whether that is nothing any more once `pages` are taken, and the first volume has a part in it.
+/// Whether that is nothing any more once `pages` are taken, and both this volume and the first one have a part in it.
 #[inline(always)]
-pub fn is_memory_spent(pages: i32) -> bool {
-    head().durable().is(Durable::Worker) && left_in_memory() <= pages
+pub fn is_memory_spent(volume: i32, pages: i32) -> bool {
+    head().durable().is(Durable::Worker) && !has_own_room(volume) && left_in_memory() <= pages
 }
 /// What was changed in the first volume may have made room, which only the disk Worker can tell once it has everything. So until
 /// then the call waits for that, and afterwards there is none.
@@ -384,10 +393,13 @@ pub fn after_a_save(edit: Edit, volume: i32) -> Refusal {
         Errno::ENOSPC.into()
     }
 }
+/// A volume in memory has so many pages more, and with it all of them together.
 #[inline(always)]
 pub fn count_pages(edit: Edit, volume: i32, more: i32) {
     edit.add_hot(mount(volume).pages(), more);
-    edit.add_hot(mount(store::FIRST_VOLUME).pages(), more);
+    if !has_own_room(volume) {
+        edit.add_hot(mount(store::FIRST_VOLUME).pages(), more);
+    }
 }
 /// An unsaved page that was replaced or cut off. It is still on the list for the disk and stays there. Without this, a program
 /// that writes the same pages over and over would fill the cache with pages that nobody has any more.
