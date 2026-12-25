@@ -188,10 +188,15 @@ const LOST = { name: "VfsError", code: VfsErrorCode.OwnerLost }
 test("a call that waits for the disk hears that the volume is lost", async () => {
   const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
   await filesystem.writeFile("/work/file", "x")
-  // Nobody is there who could answer this one.
   const ask = files.askSync.bind(files)
-  files.askSync = () => ask() + UNREACHED
+  const asked = Promise.withResolvers<void>()
+  files.askSync = () => {
+    asked.resolve()
+    // Nobody is there who could answer this one.
+    return ask() + UNREACHED
+  }
   const saved = errnoOf(filesystem.sync())
+  await asked.promise
   loseDisk(files.w, files.at, DISK_OWNER + 1)
   expect(await saved).toMatchObject(LOST)
   files.askSync = ask
@@ -231,8 +236,8 @@ test("once the volume is lost every call says so, also one that needs no disk, a
     status: "failed",
     error: { ...LOST, message: "it is not there" },
   })
-  // Its file says something new, and that means nothing any more.
-  setFileState(files.w, FileState.OPEN)
+  // A file that is let go of makes the state change otherwise, and means nothing any more.
+  setFileState(files.w, FileState.CLOSED)
   await Bun.sleep(LOOK_MS)
   await runtime.dispose().catch(() => {})
   expect(seen).toEqual(["failed", "told when failed", "disposed"])
