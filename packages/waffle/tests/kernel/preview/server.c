@@ -1,6 +1,7 @@
 /*
  * The server of a small site: a page with a script, a text from a file, and a WebSocket that says when the text has
- * changed and repeats what it hears. Each connection has a process of its own.
+ * changed and repeats what it hears. A third kind of connection counts bytes, and begins only when the text says so. Each
+ * connection has a process of its own.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -144,8 +145,23 @@ static void tell_changes(int peer, const char *key, const char *path) {
     say(peer, "changed", strlen("changed"));
   }
 }
+/* `early` of them have come with the head. */
+static void count_bytes(int peer, const char *path, size_t early, size_t wanted) {
+  static const char HEAD[] = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\n";
+  char text[TEXT_MAX], some[1 << 16];
+  size_t seen = early;
+  put(peer, HEAD, strlen(HEAD));
+  while (text_of(path, text), strcmp(text, "go")) usleep(LOOK_MS * 1000);
+  while (seen < wanted) {
+    ssize_t count = read(peer, some, sizeof some);
+    if (count <= 0) exit(1);
+    seen += (size_t)count;
+  }
+  int size = snprintf(text, sizeof text, "%zu", seen);
+  put(peer, text, (size_t)size);
+}
 static void serve(int peer, const char *path) {
-  static const char KEY[] = "\r\nSec-WebSocket-Key: ";
+  static const char COUNT[] = "GET /count/", KEY[] = "\r\nSec-WebSocket-Key: ";
   char asked[8192], text[TEXT_MAX];
   size_t length = 0;
   do {
@@ -154,6 +170,10 @@ static void serve(int peer, const char *path) {
     length += (size_t)count;
     asked[length] = 0;
   } while (!strstr(asked, "\r\n\r\n"));
+  if (strncmp(asked, COUNT, strlen(COUNT)) == 0) {
+    size_t head = (size_t)(strstr(asked, "\r\n\r\n") + 4 - asked);
+    return count_bytes(peer, path, length - head, strtoul(asked + strlen(COUNT), NULL, 10));
+  }
   char *key = strcasestr(asked, KEY);
   if (key) return tell_changes(peer, key + strlen(KEY), path);
   if (strncmp(asked, "GET /text ", 10) == 0)
