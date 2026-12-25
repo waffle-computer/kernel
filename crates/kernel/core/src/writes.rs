@@ -71,11 +71,10 @@ fn write_from_stage(
         if !spot.is_position() {
             return Err(has_no_places(row).into());
         }
-        let bytes = bytes.min(STAGE_BYTES);
         return if kind == Some(FileKind::Socket) {
             sockets::write(outside, caller, fd, bytes, step).unpack()
         } else {
-            pipes::write(outside, me, fd, bytes, step)
+            pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step)
         };
     }
     if step.is_later() || bytes > STAGE_BYTES {

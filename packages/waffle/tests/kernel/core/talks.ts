@@ -486,6 +486,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the next one", client.send(fd, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
     f.isWhole(h)
   },
+  "a long send to a connection that the other side has closed gets lost as a whole"(f) {
+    const [h, client, server] = two(f)
+    const listener = server.listener(inet(PORT))
+    const fd = client.socket()
+    f.equal("connect", client.connect(fd, inet(PORT)), 0)
+    f.equal("accept", server.accept(listener), 0)
+    f.equal("close", server.program.close(server.told), 0)
+    f.equal("send", client.send(fd, ONE, 100_000, Message.NOSIGNAL), 0)
+    f.equal("how much went", client.told, 100_000)
+    f.equal("the next one", client.send(fd, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
+    f.isWhole(h)
+  },
   "a local connection that was reset is broken for a new send, which leaves the error"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)

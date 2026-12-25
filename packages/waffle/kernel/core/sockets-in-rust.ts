@@ -91,7 +91,8 @@ export class SocketsInRust {
     return this.make((net) => net.setsockopt(fd, SOCKET, SocketOption.LINGER, at, LINGER_BYTES))
   }
 
-  // Bytes. The kernel hears which steps belong to one call, so what is wrong after the first one is there for the next call.
+  // Bytes. The kernel hears which steps belong to one call, so what is wrong after the first one is there for the next call. Only a
+  // Unix socket that is reset in the middle of a write says no more than that it is broken, as on Linux.
 
   /** Fills `into` with what has come, and answers how many bytes that were. Or 0 after the last ones. */
   read(fd: number, into: Uint8Array): number | undefined {

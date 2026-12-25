@@ -110,7 +110,8 @@ pub extern "C" fn peek(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) ->
         .into()
 }
 
-/// The first `bytes` of the stage go to the other side, or as many as there is room for.
+/// What the stage has of the `bytes` that a call has left goes to the other side, or as much as there is room for. When nobody can
+/// read it any more, all of them are lost at once.
 #[inline(never)]
 pub fn write(
     outside: &mut Outside,
@@ -139,13 +140,8 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
     if let Some(error) = socket.error().get()
         && (!is_unix || step.goes_on())
     {
-        let is_part = step.is_later() && !is_unix;
-        // The first bytes of this call had nobody to read them, and the rest goes the same way.
-        if is_part && is_alone && error == Errno::EPIPE {
-            return Ok(bytes);
-        }
         // The call ends with what went, and the next one hears of the error.
-        if is_part {
+        if step.is_later() && !is_unix {
             return Err(error.into());
         }
         return Err(told(locked, socket, error).into());
@@ -167,7 +163,7 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
         lose(locked, socket, bytes);
         return Ok(bytes);
     }
-    if let Some(count) = put_in(locked, pipe, bytes, step.is_whole()) {
+    if let Some(count) = put_in(locked, pipe, bytes.min(STAGE_BYTES), step.is_whole()) {
         keep(locked, me, file, step);
         return Ok(count);
     }

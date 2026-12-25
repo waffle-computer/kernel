@@ -3,7 +3,7 @@ import { unlessTaken } from "../core-ts/files/src/shared/lock.ts"
 import { BYTES_AT_ONCE } from "./page.ts"
 
 /**
- * Moves so many bytes, as long as each step moves all that it was asked for. What the first ones have moved counts, whatever the
+ * Moves so many bytes, as long as each step moves all that it was asked for. One that says more has moved all that was left. What the first ones have moved counts, whatever the
  * next one says, also when somebody else has the lock by then.
  */
 export function inPieces(

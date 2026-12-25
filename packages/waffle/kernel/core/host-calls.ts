@@ -550,7 +550,7 @@ export abstract class HostCalls {
   }
   /**
    * Writes what `from` has from `at` on, as much as there is room for. `BLOCK` when there is none. Then the process is woken once
-   * there is some. When nobody can read it any more, all of the call is lost with one step.
+   * there is some. When the other side of a connection is closed, all that is left goes with one step, to nobody.
    */
   writeStep(slot: number, fd: number, from: Uint8Array, at: number): number | undefined {
     const { stage } = this

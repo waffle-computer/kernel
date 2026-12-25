@@ -410,6 +410,34 @@ test.each([1, BYTES_AT_ONCE, BYTES_AT_ONCE + 1, 60_000])(
     await outside.stop()
   },
 )
+test("so is a long one when somebody else takes the lock in the middle of it", async () => {
+  const { one, core, outside, listener, program, dial } = await serving()
+  const closed = dial()
+  const connection = await outside.accept(listener)
+  one.close(program, closed)
+  afterOneStep(core, "writeStep", () => {
+    one.lock()
+    setTimeout(() => one.commit(), 20)
+  })
+  await connection.write(new Uint8Array(3 * BYTES_AT_ONCE))
+  await expect(connection.write(byte)).rejects.toThrow(`errno ${Errno.PIPE}`)
+  await outside.stop()
+})
+test("a write whose other side closes in the middle of it is over, and only the next one says so", async () => {
+  const { one, core, outside, listener, program, dial, read } = await serving()
+  const other = dial()
+  const connection = await outside.accept(listener)
+  afterOneStep(core, "writeStep", () => {
+    expect(read(other)).toBe(BYTES_AT_ONCE)
+    one.close(program, other)
+  })
+  await connection.write(new Uint8Array(3 * BYTES_AT_ONCE))
+  // The core in TypeScript has written all of it by now, so it is there unread, and that is a reset.
+  if (!core) one.close(program, other)
+  const errno = core ? Errno.PIPE : NetErrno.CONNRESET
+  await expect(connection.write(byte)).rejects.toThrow(`errno ${errno}`)
+  await outside.stop()
+})
 test("a reset in the middle of a write leaves what had come before it, and is told after that", async () => {
   const { one, core, outside, listener, program, dial } = await serving()
   const { sockets } = addedTo(one)
