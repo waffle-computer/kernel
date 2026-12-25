@@ -4,7 +4,9 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <pty.h>
+#include <signal.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +16,7 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#include "../../../programs/handler-forks/break-stack.h"
 
 extern char **environ;
 
@@ -243,6 +246,68 @@ static int openat_swapped(const char *first, const char *second) {
   return 0;
 }
 
+// ---- A fork while another thread goes on ----
+
+static atomic_int steps;
+static void *counts(void *none) {
+  for (;; steps++) nap(1);
+}
+static void until_it_counts(void) {
+  for (int before = steps; steps == before;) nap(1);
+}
+static int fork_beside(void) {
+  pthread_t thread;
+  pthread_create(&thread, NULL, counts, NULL);
+  until_it_counts();
+  int child = fork();
+  if (child == 0) _exit(0);
+  const char *result = said(child);
+  until_it_counts();
+  printf("fork %s, and the other thread goes on\n", result);
+  return 0;
+}
+
+// ---- A fork that nobody can go on with, beside others ----
+
+enum { LINES = 20, LINE_MS = 100 };
+
+static void says_lines(int to) {
+  for (int i = 0; i < LINES; i++) {
+    nap(LINE_MS);
+    write(to, "\n", 1);
+  }
+}
+static int hears_lines(int from) {
+  int lines = 0;
+  for (char byte; read(from, &byte, 1) == 1;) lines++;
+  printf("heard %d lines\n", lines);
+  return 0;
+}
+// With two Workers. What is forked while `busy` computes in the first goes on in the second. So the last child comes there
+// beside the one that listens, and nobody can go on with it.
+static int fork_broken(void) {
+  int lines[2];
+  pipe(lines);
+  pid_t busy = fork();
+  if (busy == 0) {
+    nap(LINE_MS);
+    spin();
+  }
+  if (fork() == 0) {
+    close(lines[0]);
+    says_lines(lines[1]);
+    kill(busy, SIGKILL);
+    _exit(0);
+  }
+  close(lines[1]);
+  nap(3 * LINE_MS);
+  if (fork() == 0) return hears_lines(lines[0]);
+  nap(3 * LINE_MS);
+  break_saved_stack();
+  fork();
+  return 0;
+}
+
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";
   // These two are followed by another case.
@@ -258,6 +323,8 @@ int main(int argc, char **argv) {
   if (!strcmp(name, "errors")) return errors_of(argv[2]);
   if (!strcmp(name, "openat")) return openat_swapped(argv[2], argv[3]);
   if (!strcmp(name, "search")) return search(argv + 2);
+  if (!strcmp(name, "fork-beside")) return fork_beside();
+  if (!strcmp(name, "fork-broken")) return fork_broken();
   if (!strcmp(name, "from-thread")) return from_thread(argv + 2);
   if (!strcmp(name, "spawn")) return spawns(argv + 2);
   if (!strcmp(name, "link")) return printf("link %s\n", said(symlink(argv[2], argv[3]))), 0;

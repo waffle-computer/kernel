@@ -75,7 +75,6 @@ import {
   type SharedMemory,
   type Snapshot,
   spareMemory,
-  takesCopies,
   whole,
   wholeFrom,
 } from "./program.ts"
@@ -739,7 +738,9 @@ export abstract class Host implements Lifecycle {
     p.callers = undefined
     if (!isCovered) return -failure
     if (!p.borrowed && !this.room.toFork(p, image)) return -ENOMEM
-    return takesCopies(image) ? 0 : -ENOMEM
+    if (this.getsCopies(image)) return 0
+    this.room.drop(p)
+    return -ENOMEM
   }
   /** That takes about as long as a fork itself. So a program that forks often gets all copies, and nobody waits for them. */
   private lookAtStack(image: Image): { readonly functions: Callers } {
@@ -756,11 +757,21 @@ export abstract class Host implements Lifecycle {
   /** The same for the stack that `image` has saved. It gets the copies that have come since it asked to fork. */
   protected lacksCopies(image: Image): boolean {
     const { program, place } = image
-    makeForkable(image)
+    if (!this.getsCopies(image)) return true
     return (
       !program.isWhole &&
       !mapOf(program).coversSaved(place.guest.bytes, arenaOf(image), program.copies)
     )
+  }
+  /** Gives `image` the copies that are here. False when the engine has no room for them. */
+  protected getsCopies(image: Image): boolean {
+    try {
+      makeForkable(image)
+      return true
+    } catch (error) {
+      this.options.diagnostic?.(`no copies for ${image.program.name}: ${String(error)}\n`)
+      return false
+    }
   }
   /** Why the copies that `p` has waited for did not come, or 0. Its next fork tries again. */
   protected takeForkFailure({ forkFailures }: Program, p: Task): number {
@@ -876,13 +887,12 @@ export abstract class Host implements Lifecycle {
   ): Image | undefined {
     this.counters.forks++
     const slot = this.kernel.fork(parent.slot)
-    parent.forkResult = -EAGAIN
+    parent.forkResult = slot < 0 ? slot : -ENOMEM
     if (slot < 0) return undefined
     const child = this.child(parent, slot)
     const pages = pagesOf(image)
     const copy = this.second(image.program, child, pages)
     if (!copy) {
-      parent.forkResult = -ENOMEM
       child.over = signaled(Signal.KILL)
       this.kernel.forgetChild(slot)
       this.finish(child)
@@ -914,7 +924,7 @@ export abstract class Host implements Lifecycle {
     this.kernel.setLoad(this.tasks.size)
     return task
   }
-  /** An instance for a program that forked, which had `pages`. */
+  /** An instance for a program that forked, which had `pages`. Undefined when the engine has no room for all of it. */
   protected second(
     program: Program,
     p: Task,
@@ -922,7 +932,10 @@ export abstract class Host implements Lifecycle {
     mostTries?: number,
   ): Image | undefined {
     const image = this.room.instance(program, p, pages, mostTries)
-    if (!image || takesCopies(image)) return image
+    return image && this.withCopies(image)
+  }
+  private withCopies(image: Image): Image | undefined {
+    if (this.getsCopies(image)) return image
     image.spoiled = true
     this.putAway(image)
     this.room.why = ENOMEM
@@ -931,9 +944,7 @@ export abstract class Host implements Lifecycle {
   /** An instance on a memory that already has what the process needs. */
   private onMemory(program: Program, memory: number): Image | undefined {
     try {
-      const image = this.threadImage(program, this.shared.get(memory))
-      makeForkable(image)
-      return image
+      return this.withCopies(this.threadImage(program, this.shared.get(memory)))
     } catch (error) {
       this.options.diagnostic?.(`no instance of ${program.name}: ${String(error)}\n`)
       return undefined
@@ -1358,7 +1369,7 @@ export abstract class Host implements Lifecycle {
       slot !== NONE;
       slot = this.kernel.nextJob(mayQueue && !this.hasRunning)
     ) {
-      const image = this.start(slot, this.kernel.takeJob(slot))
+      const image = this.startJob(slot)
       if (image) return image
       // It could not start. The job had made this Worker busy.
       if (!this.hasRunning) this.kernel.setIdle(true)
@@ -1367,8 +1378,10 @@ export abstract class Host implements Lifecycle {
   }
   /** Whether a program runs here right now. */
   protected abstract get hasRunning(): boolean
-  private start(slot: number, job: JobRequest): Image | undefined {
+  /** What fails in here ends only this process. Its job would else be found again each time, before those of all others. */
+  private startJob(slot: number): Image | undefined {
     const { kernel } = this
+    const job = kernel.takeJob(slot)
     if (job.kind === Job.None)
       throw new Error(
         `process ${slot} has no job, so another Worker acts under number ${kernel.worker}`,
@@ -1379,6 +1392,26 @@ export abstract class Host implements Lifecycle {
     counters.takenMs += waited
     counters.takenMostMs = Math.max(counters.takenMostMs, waited)
     const task = this.adoptTask(slot)
+    try {
+      return this.start(task, job)
+    } catch (error) {
+      if (error instanceof Condemned) throw error
+      return this.failed(task, error)
+    }
+  }
+  /** Something went wrong before `p` ran here. */
+  private failed(p: Task, error: unknown): undefined {
+    p.next = undefined
+    this.files.waiter = -1
+    this.conclude(p, error)
+    const { image } = p
+    if (!image) return void this.finish(p)
+    image.spoiled = true
+    this.vacate(image)
+  }
+  private start(task: Task, job: JobRequest): Image | undefined {
+    const { kernel } = this
+    const { slot } = task
     if (job.kind === Job.Begin) {
       const given = unpackStart(kernel.data(job.block, job.bytes))
       kernel.finishJob(slot)
@@ -1405,7 +1438,8 @@ export abstract class Host implements Lifecycle {
     const pages = memory === NONE ? end / PAGE : kernel.memoryPages(memory)
     const image =
       memory === NONE ? this.second(program, task, pages) : this.onMemory(program, memory)
-    if (!image) return this.cannotStart(task)
+    // It has run before, so it did not fail to start, and an exit would be one that it never made.
+    if (!image) return this.cannotStart(task, signaled(Signal.KILL))
     task.forkResult = job.value
     this.occupy(image, task)
     restore(image, {
@@ -1443,8 +1477,8 @@ export abstract class Host implements Lifecycle {
     this.options.diagnostic?.(`cannot begin a command: ${String(error)}\n`)
     return -startErrno(error)
   }
-  private cannotStart(p: Task): undefined {
-    p.over = exited(CANNOT_START)
+  private cannotStart(p: Task, over = exited(CANNOT_START)): undefined {
+    p.over = over
     this.finish(p)
   }
 

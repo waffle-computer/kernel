@@ -301,16 +301,6 @@ function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): 
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
 export const fillMemory = ({ exports }: Image): void => direct(() => exports.__waffle_start?.())
 
-/** Gives `image` all that its program needs to fork. False when the engine has no room for that. */
-export function takesCopies(image: Image): boolean {
-  try {
-    makeForkable(image)
-    return true
-  } catch (error) {
-    if (error instanceof RangeError) return false
-    throw error
-  }
-}
 /** Fork copies of a program's functions live in modules of their own. This adds those that `image` does not have yet. */
 export function makeForkable(image: Image): void {
   const {
