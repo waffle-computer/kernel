@@ -54,6 +54,9 @@ pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     if kind == Some(FileKind::Tty) || kind == Some(FileKind::Master) {
         return terminals::read(caller, fd, bytes, step);
     }
+    if kind == Some(FileKind::Directory) {
+        return read_at_no_place(me, file, bytes).into();
+    }
     read_elsewhere(&mut outside, me, kind, fd, bytes, step).into()
 }
 /// What is no file with a name, but for a FIFO.
@@ -140,7 +143,7 @@ pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: 
     }
     read_at_no_place(&mut outside, me, file, fd, bytes, step).into()
 }
-/// What has no places in it.
+/// What has no places in it, and a directory.
 #[inline(always)]
 fn read_at_no_place(
     outside: &mut Outside,

@@ -88,8 +88,9 @@ fn write_elsewhere(
 ) -> Result<u32, Stop> {
     let row = file.row();
     let kind = row.kind().get();
+    // All that the call has left goes at once. After a step of its own, the rest could go to what another thread puts here.
     if kind == Some(FileKind::Device) {
-        return Ok(write_device(row, bytes.min(STAGE_BYTES))?);
+        return Ok(write_device(row, bytes)?);
     }
     if kind == Some(FileKind::Regular) {
         return Err(Refusal::NotHere.into());
