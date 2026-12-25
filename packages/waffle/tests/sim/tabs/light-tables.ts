@@ -1,6 +1,5 @@
 /** As much of the file tables as the disk Worker's loop and its page look at. */
-import { Head } from "../../../kernel/core.ts"
-import { END, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { END, Head, InodeField } from "../../../kernel/core.ts"
 import { Flag } from "../../../store/disk/head-values.ts"
 import { AT } from "./protocol.ts"
 

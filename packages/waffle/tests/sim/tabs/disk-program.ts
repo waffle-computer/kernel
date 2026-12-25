@@ -99,7 +99,8 @@ async function work(setup: OwnDiskSetup, { post, going, ...device }: Around): Pr
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     await holdLife(life)
     post({ here: true })
-    let { file, giveBack } = await openOwn(name, patience, tellStage)
+    const { file, giveBack: giveFirst } = await openOwn(name, patience, tellStage)
+    let giveBack = giveFirst
     await going
     await pause(device.workMs())
     const disk = await mount(file, () => new OneRecord(w, file, device))

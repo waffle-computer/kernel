@@ -1,7 +1,6 @@
 /** What a simulated page and its disk Worker have in common, and what they tell the suite. */
 import type { WorkspacePresence } from "../../../kernel/page/types/tabs.ts"
-import type { KernelLayout } from "../../../kernel/core.ts"
-import { Head, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Head, InodeField, type KernelLayout } from "../../../kernel/core.ts"
 
 export const WORKSPACE = "shared"
 
@@ -25,7 +24,7 @@ export const AT = {
 type State = WorkspacePresence["state"]
 
 /** What the suite hears of a page. It runs in the page's own turn. */
-export interface PageHears {
+interface PageHears {
   /** `lease`: whether the page has one now. */
   changed(state: State, hasLease: boolean): void
   /** The app's start is called. */
