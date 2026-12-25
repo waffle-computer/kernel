@@ -533,7 +533,7 @@ const FAULTS: Readonly<Record<string, number>> = {
   "each side of a local connection knows the name of the other": 3,
   "SO_LINGER is told as it was set": 4,
   "an option is cut to the room that there is": 6,
-  "a socket has neither the addresses nor the options of another family": 6,
+  "a socket has neither the addresses nor the options of another family": 10,
   "a listener for IPv6 alone leaves IPv4 and its port to others": 6,
   "a client that an epoll watches finds the listener for its kind of address too": 3,
   "a datagram finds the socket for its kind of address, also when TypeScript sends it": 4,

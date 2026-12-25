@@ -339,6 +339,27 @@ test("a write whose bytes the page sends away while it waits for room is over", 
   await writing
   await outside.stop()
 })
+test("whoever found no room asks again when it came before the wait began", async () => {
+  const { page, outside, listener, dial, read } = await serving()
+  const program = dial()
+  const connection = await outside.accept(listener)
+  await connection.write(new Uint8Array(CHUNK))
+  // Rust makes the call in one of these, and TypeScript in the other.
+  const looks = (["whenFree", "whenTaken"] as const).map((name) => {
+    const plain = page[name].bind(page)
+    return spyOn(page, name).mockImplementationOnce(async (change) => {
+      const answer = await plain(change)
+      expect(read(program)).toBe(CHUNK)
+      // Whoever is told that the process was woken has heard of it by then.
+      await Bun.sleep(10)
+      return answer
+    })
+  })
+  await connection.write(byte)
+  for (const look of looks) look.mockRestore()
+  expect(read(program)).toBe(1)
+  await outside.stop()
+})
 test("the next connection says nothing of the reset of the one before it", async () => {
   const { one, outside, listener, program, dial } = await serving()
   const { sockets } = addedTo(one)
