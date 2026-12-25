@@ -47,7 +47,8 @@ table that all Workers share (`kernel/late/vouched.ts`), and writes it there bef
 command for the option, and before it puts the bytes into a file for a package. A Worker hashes what
 it is about to compile and looks it up. A saved workspace can have a copy of such a program that
 somebody starts earlier. The Worker refuses that copy, and looks again once the table has grown. It
-never goes by the path, because programs can write to the file.
+never goes by the path, because programs can write to the file. What the build has written into a program, such as its
+version and what its preparation has replaced, counts only for bytes that somebody vouches for.
 
 Any other program is checked first and gets its checks in the page. It can't fork or have threads.
 
