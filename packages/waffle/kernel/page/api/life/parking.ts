@@ -9,6 +9,7 @@ import {
   doubtFile,
   fileState,
   isComingBack,
+  isDiskGone,
   letGo,
   takeBack,
 } from "../../../../store/disk/disk-hold.ts"
@@ -46,8 +47,6 @@ type OpenVolume = Pick<Machine, "lostChanges"> & { readonly files: Pick<Machine[
 const HIDDEN_START = "The page was hidden while its persistent filesystem was opening"
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
-/** In `Head.DISK_GONE`: the disk Worker lives. */
-const HERE = 0
 
 export class Parking {
   private readonly start = new AbortController()
@@ -127,7 +126,7 @@ export class Parking {
   }
   /** If somebody else has the volume, or has written to it, the runtime hears of a loss instead. */
   private async tellBack(w: Int32Array): Promise<void> {
-    const isGone = (): boolean => this.isOver || Atomics.load(w, Head.DISK_GONE) !== HERE
+    const isGone = (): boolean => this.isOver || isDiskGone(w)
     while (isComingBack(w) && !isGone())
       await changeOrLook(w, Head.FILE_STATE, fileState(w), LOOK_MS)
     if (this.isAway || this.isEnding || fileState(w) !== FileState.OPEN) return

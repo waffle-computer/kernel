@@ -5,6 +5,8 @@
  */
 const HIGH = 2 ** 32
 const NS_PER_MS = 1e6
+/** Where the high half is, seen from the low one. */
+const HIGH_WORD = 1
 
 /** For `utimes`: the time that it is. No program can mean this one. */
 export const TIME_NOW = -(2n ** 63n)
@@ -25,9 +27,9 @@ export const nsAt = (words: Int32Array, at: number): bigint =>
 /** The same while others may change it. Half of one time and half of the next could be seconds too late. */
 export function settledNsAt(words: Int32Array, at: number): bigint {
   for (;;) {
-    const high = Atomics.load(words, at + 1)
+    const high = Atomics.load(words, at + HIGH_WORD)
     const time = nsAt(words, at)
-    if (Atomics.load(words, at + 1) === high) return time
+    if (Atomics.load(words, at + HIGH_WORD) === high) return time
   }
 }
 export function putNs(words: Int32Array, at: number, ns: bigint): void {

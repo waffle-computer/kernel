@@ -8,7 +8,7 @@
  * A note stays as it was written. Its writer or its reader takes it away, and no key is used twice. So two pages can't undo what the
  * other one has written, although nothing keeps them from writing at the same time.
  */
-import { fileState } from "../../../store/disk/disk-hold.ts"
+import { fileState, isDiskGone } from "../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { type LastChange, lastChange, type StoreWords } from "../../../store/disk/unsaved.ts"
 import { insist } from "../../../store/disk/web-locks.ts"
@@ -181,9 +181,7 @@ export class LostChanges {
 const missingKey = (key: string): string => Prefix.MISSING + key.slice(Prefix.NOTE.length)
 /** Its page was told of that, by the runtime itself. */
 const hasFailed = (w: Int32Array): boolean =>
-  Atomics.load(w, Head.DISK_GONE) !== 0 ||
-  fileState(w) === FileState.CHANGED ||
-  fileState(w) === FileState.CLEARED
+  isDiskGone(w) || fileState(w) === FileState.CHANGED || fileState(w) === FileState.CLEARED
 
 /** Throws when it isn't one. */
 function noteIn(text: string): Note {

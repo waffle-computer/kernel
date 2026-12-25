@@ -3,6 +3,9 @@ import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/c
 import { settledNsAt } from "../time.ts"
 import { Flag, NO_ERROR } from "./head-values.ts"
 
+/** In `InodeField.DIRTY`: the list of changed inodes doesn't have this one. */
+const NOT_LISTED = 0
+
 /** The memory of a store, and where its tables are. */
 export interface StoreWords {
   readonly w: Int32Array
@@ -56,7 +59,7 @@ export function lastChange({ w, at }: StoreWords): LastChange {
     const changed = settledNsAt(w, inode + InodeField.CTIME)
     if (changed <= time) continue
     time = changed
-    isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== 0
+    isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== NOT_LISTED
   }
   return { time, isUnsaved: isDirty || Atomics.load(w, Head.COMMITTING) !== Flag.DOWN }
 }
