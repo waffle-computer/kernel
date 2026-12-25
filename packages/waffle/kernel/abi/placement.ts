@@ -49,8 +49,8 @@ export const newSeat = <P>(proc: P): Seat<P> => ({
 /** In place of a call's first answer: it has not been made, and handlers run before it. */
 const NOT_MADE = -0x10003
 /**
- * How often such a call looks for handlers. After a stop it looks again, because the next one may come before they run.
- * Not for ever, since a program can leave a signal where it is.
+ * How often a call looks for handlers without one that runs. After a stop it looks again, because the next one may come before
+ * they run. Not for ever, since a program can leave a signal where it is. The C library does while it has a lock of its own.
  */
 const LOOKS = 3
 /** So many calls before a placement that does not count them has to count anew. */
@@ -121,6 +121,8 @@ export interface BlockingImport {
   readonly arity: number
   /** Its arguments when they are not all i32, see `gate.ts`. */
   readonly signature?: string
+  /** The import has no result. */
+  readonly isVoid?: boolean
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
   /** All its arguments, one letter each as in `gate.ts`, and who gets them before the call is made, when `call` takes too few. */
@@ -283,18 +285,18 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     if (calls.gone(p)) throw LEAVE
   }
   /**
-   * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can say that it
-   * ran one and leave the signal where it is, so it is asked after each whether its turn is over.
+   * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can leave the
+   * signal where it is, whatever it says, so it is asked each time whether its turn is over.
    */
   async function handlers(seat: Seat<P>): Promise<number> {
     const { progress, deadline, request } = seat
     const restores = seat.notes.map((note) => note.putAside())
     let first = 0
-    while (seat.dispatch && calls.deliverable(seat.proc)) {
+    for (let left = LOOKS; left > 0 && seat.dispatch && calls.deliverable(seat.proc);) {
       clearSeat(seat)
       const flags = await seat.dispatch()
-      if (!(flags & RAN)) break
-      first = join(first, flags)
+      if (flags & RAN) first = join(first, flags)
+      else left--
       const turn = calls.tick(seat.proc)
       if (turn === GONE) throw LEAVE
       if (turn === BLOCK) await rest(seat.proc)
@@ -512,7 +514,7 @@ export function jspiPlacement<P>(
         const result = first
         waiter.handOver(() => finish(seat, spec, result, a, b, c, d, e))
       }
-      return gate(signature, once, keep, waiter.wait)
+      return gate(signature, once, keep, waiter.wait, spec.isVoid)
     },
   }
 }
@@ -536,11 +538,11 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const { progress, deadline, request } = seat
     const restores = seat.notes.map((note) => note.putAside())
     let first = 0
-    while (seat.dispatch && calls.deliverable(seat.proc)) {
+    for (let left = LOOKS; left > 0 && seat.dispatch && calls.deliverable(seat.proc);) {
       clearSeat(seat)
       const flags = seat.dispatch() as number
-      if (!(flags & RAN)) break
-      first = join(first, flags)
+      if (flags & RAN) first = join(first, flags)
+      else left--
       const turn = calls.tick(seat.proc)
       if (turn === GONE) throw LEAVE
       if (turn === BLOCK) park(seat.proc)

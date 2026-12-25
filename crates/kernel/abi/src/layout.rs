@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 630471644;
+pub const VERSION: i32 = 642123994;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -104,6 +104,9 @@ pub mod proc {
     pub const PAGES: u32 = 264;
     pub const APP: u32 = 268;
     pub const AFTER_MASK: u32 = 272;
+    pub const ALARM_BY: u32 = 276;
+    pub const ALARM_AT: u32 = 280;
+    pub const ALARM_EVERY: u32 = 288;
     pub const CLOSING: u32 = 308;
     pub const TAKEN: u32 = 320;
     pub const LIMITS: u32 = 324;
@@ -295,6 +298,7 @@ pub mod signal {
     pub const KILL: i32 = 9;
     pub const SEGV: i32 = 11;
     pub const PIPE: i32 = 13;
+    pub const ALRM: i32 = 14;
     pub const CHLD: i32 = 17;
     pub const CONT: i32 = 18;
     pub const STOP: i32 = 19;
@@ -333,6 +337,7 @@ pub mod kernel {
     pub const KEPT_BLOCKS: i32 = 24;
     pub const KNOWN_BASE: i32 = 119593;
     pub const KNOWN_WORDS: i32 = 96;
+    pub const LANES: i32 = 63;
     pub const LAST_PID: i32 = 4194303;
     pub const LEAVING: i32 = 256;
     pub const LIMITS: i32 = 16;
@@ -355,6 +360,7 @@ pub mod kernel {
     pub const MOST_PIPES: i32 = 1024;
     pub const MOST_PROCS: i32 = 1024;
     pub const NONE: i32 = -1;
+    pub const NO_BIRTH: i32 = 0;
     pub const OWNER_WORDS: i32 = 3;
     pub const PAGE_OWNER: i32 = 64;
     pub const PIPE_BASE: i32 = 32873;
@@ -375,7 +381,6 @@ pub mod kernel {
     pub const WOULD_BLOCK: i32 = -65536;
     pub const EVERYBODY: i32 = -1;
     pub const INIT_PID: i32 = 1;
-    pub const LANES: i32 = 63;
     pub const MODULE_TAG: i32 = 2113;
 }
 pub mod head {
@@ -1216,6 +1221,12 @@ pub mod step {
     pub const LATE: u32 = 16;
     pub const HANDLES: u32 = 32;
 }
+pub mod open_how {
+    pub const ACCESS: i32 = 3;
+    pub const FOLLOW: i32 = 4;
+    pub const FOR_CALL: i32 = 8;
+    pub const FD_FLAGS_SHIFT: i32 = 8;
+}
 pub mod spawn_how {
     pub const BEGINS_SESSION: u32 = 1;
     pub const HAS_GROUP: u32 = 2;
@@ -1228,6 +1239,10 @@ pub mod job_for {
 pub mod claimed {
     pub const SIGNAL: u32 = 63;
     pub const FROM_THREAD: u32 = 64;
+}
+pub mod pipe_ends {
+    pub const READS: u32 = 65535;
+    pub const WRITES_SHIFT: u32 = 16;
 }
 pub mod wait_how {
     pub const RETURNS: i32 = 1;
@@ -1287,6 +1302,7 @@ pub mod area {
     pub const ASKED_BYTES: u32 = 56;
     pub const ASKED_ROOM: u32 = 2;
     pub const HAS_MADE: u32 = 91168;
+    pub const FIRST_WOKEN: u32 = 91172;
     pub const LOOK_AT: u32 = 91176;
     pub const LIMIT: u32 = 91184;
     pub const ASIDE: u32 = 91200;

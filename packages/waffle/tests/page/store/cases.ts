@@ -24,8 +24,6 @@ const WRITTEN = "/tmp/written"
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
 
-const NO_ERASE = "eraseCorrupt is not built yet"
-
 /** What a volume can suffer, and how it is put right again if that is possible. */
 interface Ill {
   readonly about: string
@@ -170,7 +168,6 @@ const denials = DENIALS.flatMap((trouble): PageCase[] => [
 
 const refusals = CURABLE.concat(NEWER).map((ill): PageCase => ({
   name: `eraseCorrupt keeps a volume ${ill.about}, and says ${ill.code}`,
-  known: NO_ERASE,
   async work(t, volume) {
     const page = await withVolume(t, volume)
     const { call } = page
@@ -189,7 +186,6 @@ const refusals = CURABLE.concat(NEWER).map((ill): PageCase => ({
 const erasures: readonly PageCase[] = [
   {
     name: "eraseCorrupt makes room for a new volume where one was damaged",
-    known: NO_ERASE,
     async work(t, volume) {
       const page = await withVolume(t, volume)
       const { call } = page
@@ -211,7 +207,6 @@ const erasures: readonly PageCase[] = [
   },
   {
     name: "eraseCorrupt does nothing about a volume that was never there",
-    known: NO_ERASE,
     async work(t, volume) {
       const { call } = await openPage(t)
       const failed = await call("erase", volume)
@@ -221,7 +216,6 @@ const erasures: readonly PageCase[] = [
   },
   {
     name: "eraseCorrupt refuses a healthy volume with EINVAL",
-    known: NO_ERASE,
     async work(t, volume) {
       const page = await withVolume(t, volume)
       const { call } = page
@@ -237,7 +231,6 @@ const erasures: readonly PageCase[] = [
   },
   {
     name: "eraseCorrupt refuses a volume that another tab has with EBUSY, and does not wait for it",
-    known: NO_ERASE,
     async work(t, volume) {
       const [one, two] = [await withVolume(t, volume), await openPage(t)]
       const started = await one.call("start", volume)

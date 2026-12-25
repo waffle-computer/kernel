@@ -108,8 +108,10 @@ const ASKED_ROOM = 2
 const ASKED_AT = Math.ceil((ACTS_AS + 4) / 8) * 8
 /** What the core says beside its answer: whether the last `open` of this Worker has made the file. */
 const HAS_MADE = ASKED_AT + ASKED_ROOM * ASKED_BYTES
+/** The process that was woken first when this Worker last woke several at once. */
+const FIRST_WOKEN = HAS_MADE + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
-const LOOK_AT = HAS_MADE + 8
+const LOOK_AT = Math.ceil((FIRST_WOKEN + 4) / 8) * 8
 const LIMIT = LOOK_AT + 8
 /** The second text of a call that has two, while the first path is followed. */
 const ASIDE = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
@@ -147,6 +149,7 @@ export const AREA = {
   ASKED_BYTES,
   ASKED_ROOM,
   HAS_MADE,
+  FIRST_WOKEN,
   LOOK_AT,
   LIMIT,
   ASIDE,

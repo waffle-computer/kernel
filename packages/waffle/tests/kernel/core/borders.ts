@@ -4,7 +4,7 @@
  */
 import { Worker } from "node:worker_threads"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { FdFlag, Open, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, Resource, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type ChildStart, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -23,9 +23,11 @@ import {
   MAX_WATCHES,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
-import { LANES } from "../../../kernel/lane/runners.ts"
+import { LANES } from "../../../kernel/core.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
+  alarmOf,
+  type AlarmSetting,
   Disposition,
   Errno,
   Futex,
@@ -40,6 +42,8 @@ import {
   PIPE_BASE,
   PROC_BASE,
   ProcState,
+  readAlarm,
+  setAlarm,
   Signal,
   Task,
   THREAD_OVER,
@@ -52,9 +56,20 @@ import { coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Asleep, BUFFER, type Piece, Program, threadsMemory } from "./program.ts"
-import { fill, joinApp, truncate } from "./programs.ts"
+import {
+  bytesOf,
+  fill,
+  fstat,
+  identityOf,
+  joinApp,
+  list,
+  pipe,
+  setLimits,
+  stat,
+  truncate,
+} from "./programs.ts"
 import { chooseCore } from "./version.ts"
-import { Watching } from "./watching.ts"
+import { epollsOf, Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
 const PIPE_BUF = 4096
@@ -102,6 +117,71 @@ function blockAtOnce({ world: { five, guest } }: Hand, signal: number): number {
   // A program's masks begin with signal 1.
   guest.view.setBigUint64(BUFFER, 1n << BigInt(signal - 1), true)
   return five.quickMask(MaskChange.Block, BUFFER, 0)
+}
+/** Long after the test. */
+const LATER: AlarmSetting = { left: 60_000, every: 0 }
+const alarm = ({ world: { kernel } }: Hand, slot: number): AlarmSetting => {
+  const now = { left: 0, every: 0 }
+  readAlarm(kernel, slot, now)
+  return now
+}
+/** The process has one thread that sees to its alarm and leaves, and then two others. One of them waits for a Worker again. */
+function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
+  const h = new Hand(false)
+  const { kernel } = h.world
+  const process = childOf(h, h.task)
+  const setter = thread(h, process, true)
+  const [older, newer] = [thread(h, process, true), thread(h, process, true)]
+  const [waiting, running] = isOlderWaiting ? [older, newer] : [newer, older]
+  const job = { kind: Job.Thread, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+  kernel.dispatchJob(waiting, job, true)
+  const keepers = (): string =>
+    [older, newer].filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
+  const what = isOlderWaiting ? "the older one waits" : "the newer one waits"
+  setLater(h, setter)
+  kernel.end(process.slot, THREAD_OVER)
+  kernel.end(setter, THREAD_OVER)
+  f.equal(`${what}: who sees to it`, keepers(), String(running))
+  kernel.end(running, THREAD_OVER)
+  f.equal(`${what}: who sees to it when no other runs`, keepers(), String(waiting))
+  f.isWhole(h)
+}
+const setLater = ({ world: { kernel } }: Hand, slot: number): void =>
+  setAlarm(kernel, slot, LATER, { left: 0, every: 0 })
+/** All orders in which a process loses its first thread and two others. */
+const ORDERS = [
+  [0, 1, 2],
+  [0, 2, 1],
+  [1, 0, 2],
+  [1, 2, 0],
+  [2, 0, 1],
+  [2, 1, 0],
+] as const
+/** `setter` has set the alarm. When whoever sees to it leaves, the first thread does if it is there, or else the next in the list. */
+function leaveWithAlarm(f: Findings, order: readonly number[], setter: number): void {
+  const h = new Hand(false)
+  const { kernel } = h.world
+  const process = childOf(h, h.task)
+  const { slot: first } = process
+  const threads = [first, thread(h, process, true), thread(h, process, true)]
+  setLater(h, threads[setter]!)
+  let keeper = threads[setter]!
+  const going = new Set(threads)
+  for (const slot of order.slice(0, -1).map((at) => threads[at]!)) {
+    const wakes = new Map(threads.map((one) => [one, kernel.proc(one, P.Wake)]))
+    going.delete(slot)
+    kernel.end(slot, THREAD_OVER)
+    const isPassedOn = slot === keeper
+    if (isPassedOn) keeper = going.has(first) ? first : kernel.nextThread(first)
+    const course = `${order.join(" ")}, set by ${setter}, after ${threads.indexOf(slot)}`
+    const seen = Array.from(going).filter((one) => alarmOf(kernel, one) !== Infinity)
+    f.equal(`${course}: who sees to it`, seen.join(), String(keeper))
+    if (isPassedOn)
+      f.isTrue(`${course}: it was not woken`, kernel.proc(keeper, P.Wake) !== wakes.get(keeper))
+  }
+  kernel.end(threads[order.at(-1)!]!, 0)
+  f.equal("how it ends", kernel.proc(first, P.State), ProcState.Zombie)
+  f.isWhole(h)
 }
 const processes = ({ world: { at, kernel } }: Hand): number =>
   Array.from({ length: at.processes }, (_, slot) => kernel.proc(slot, P.State)).filter(
@@ -366,6 +446,15 @@ const cases: Readonly<Record<string, Case>> = {
       f.isTrue("another Worker forks", h.other.kernel.fork(h.world.tasks[1]!.slot) >= 0)
     }
   },
+  "the page gives everything up: every Worker is told to stop, and whoever sleeps is woken"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { slot } = childOf(h, h.task)
+    const before = kernel.proc(slot, P.Wake)
+    kernel.dismissAll()
+    f.isTrue("a process that sleeps is woken", kernel.proc(slot, P.Wake) !== before)
+    f.isTrue("another Worker doesn't get the lock", !h.other.kernel.mutex.tryTake())
+  },
   "the list of pieces changes while a write waits"(f) {
     const others: readonly Piece[] = [
       [BUFFER, 1],
@@ -590,6 +679,67 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.end(last, 0)
     f.equal("how it ends", kernel.proc(process.slot, P.State), ProcState.Zombie)
     f.equal("at its end", kernel.proc(process.slot, P.FirstLeft), 0)
+    f.isWhole(h)
+  },
+  // Only TypeScript knows what is in `/proc`. In the tables the folder is empty.
+  "a folder has the names that are computed for it"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    h.open("/proc")
+    f.equal("the list", list(h, 0), 0)
+    const names = new TextDecoder("latin1").decode(bytesOf(h))
+    for (const name of ["uptime", "self", String(h.task.pid)])
+      f.isTrue(`${name} is missing`, names.includes(name))
+    f.isWhole(h)
+  },
+  // `fstat` is in Rust, and TypeScript follows a name in `/proc`.
+  "the name of a descriptor leads to the same pipe as the descriptor"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    // So that the number of the pipe is not that of either end.
+    h.open("/open/a")
+    pipe(h)
+    for (const fd of [1, 2]) {
+      f.equal(`fstat of ${fd}`, fstat(h, fd), 0)
+      const opened = identityOf(h)
+      f.equal(`stat by the name of ${fd}`, stat(h, `/proc/self/fd/${fd}`), 0)
+      f.equal(`what the name of ${fd} leads to`, identityOf(h), opened)
+    }
+    f.isWhole(h)
+  },
+  // An `epoll` is still made in TypeScript, and the limit may have been set in Rust.
+  "a limit of descriptors holds for every call that opens something"(f) {
+    const h = new Hand(false)
+    const { slot } = h.task
+    const epolls = epollsOf(h.world.kernel)
+    f.equal("the limit", setLimits(h, Resource.DESCRIPTORS, [2n, 4n]), 0)
+    f.equal("the first one", epolls.create(slot, false), 0)
+    f.equal("the last one", epolls.create(slot, false), 1)
+    f.equal("one too many", epolls.create(slot, false), -Errno.MFILE)
+    f.equal("a higher limit", setLimits(h, Resource.DESCRIPTORS, [3n, 4n]), 0)
+    f.equal("one more", epolls.create(slot, false), 2)
+    f.isWhole(h)
+  },
+  "the thread that sees to the alarm leaves"(f) {
+    for (const order of ORDERS) for (const setter of order) leaveWithAlarm(f, order, setter)
+  },
+  "the alarm goes to a thread that runs, and not to one that still waits for a Worker"(f) {
+    for (const isOlderWaiting of [false, true]) leaveOneRunning(f, isOlderWaiting)
+  },
+  "a child begins without an alarm"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { slot } = h.task
+    setLater(h, slot)
+    const child = childOf(h, h.task)
+    f.equal("in a new row", alarm(h, child.slot).left, 0)
+    setLater(h, child.slot)
+    kernel.end(child.slot, 0)
+    f.equal("wait", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    const next = childOf(h, h.task)
+    f.equal("the row", next.slot, child.slot)
+    f.equal("in a row that had one", alarm(h, next.slot).left, 0)
+    f.isTrue("the parent has none any more", alarm(h, slot).left > 0)
     f.isWhole(h)
   },
   "a spawned child that may not have its group is not there"(f) {

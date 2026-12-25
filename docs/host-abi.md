@@ -316,6 +316,14 @@ thread destructors, stream flushing and join notifications. This also applies in
 cleanup handler or destructor that forked. Explicit `_exit` preserves the requested status.
 The parent keeps its threads and their ordinary cleanup and join behavior.
 
+A signal handler can fork too. The parent finishes the handler and goes on with whatever the signal
+interrupted. The child goes on in the handler, and can call `exec`, `_exit` and all else that a handler can.
+If it returns or jumps out of its handler, the kernel ends it with `SIGKILL` and the page's console says
+why. On Linux it would go on with the interrupted code, but that part of the stack is only in the parent: no
+engine lets the kernel copy the stack of a running program. After `vfork` in a handler the child has a copy
+of the memory, so nothing that it writes reaches the parent, and the parent doesn't wait. In a program linked
+with `-pthread`, libc refuses a `fork` in a handler with `ENOSYS`.
+
 On an ineligible launch both imports return `-ENOSYS` without reserving a child PID. Importing
 the two functions alone does not qualify a command. A module registered with `cooperative: true`
 has no receipt. A malformed receipt or an unprocessed `wafflify.suspend` fails earlier at load
@@ -1091,8 +1099,10 @@ regular file and leaves a terminal, pipe, devfs device such as `/dev/zero` or `/
 stream alone, so a shell's `echo x > /dev/stderr` works and `O_WRONLY | O_TRUNC` opens
 `/dev/full`, whose write then fails with `ENOSPC` (51). As on Linux, `O_TRUNC` asks for write
 permission on the file (`EACCES`, 2, otherwise) and empties it even in a read-only open, in
-`path_open` and spawn open actions alike. `fd_pread` of a devfs device reads what `fd_read` reads:
-zeros from `/dev/zero` and `/dev/full`.
+`path_open` and spawn open actions alike. A file of more than 1 MiB is emptied in several steps, and
+others can use the files between two of them. The call stays with the file that its path led to
+first, also when that file is renamed, removed or replaced meanwhile. `fd_pread` of a devfs device
+reads what `fd_read` reads: zeros from `/dev/zero` and `/dev/full`.
 
 Devfs installs Linux's symbolic links for these names: `/dev/fd` to `/proc/self/fd`, and
 `/dev/stdin`, `/dev/stdout` and `/dev/stderr` to `/proc/self/fd/0`, `1` and `2`. `path_readlink`

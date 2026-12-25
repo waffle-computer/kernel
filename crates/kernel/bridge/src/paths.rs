@@ -3,8 +3,8 @@ use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, positions};
-use abi::layout::{Errno, FileType, access, open, stat_has, wire};
-use abi::{Opened, makes_directory, open_how};
+use abi::layout::{Errno, FileType, access, open, open_how, stat_has, wire};
+use abi::{Opened, makes_directory};
 
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
@@ -144,7 +144,7 @@ struct Wanted {
     out: u32,
 }
 impl Wanted {
-    /// Whether to follow links, the access and the flags of the descriptor, as the kernel's `open` has them.
+    /// The bits of `layout::open_how`.
     #[inline(always)]
     fn how(&self) -> i32 {
         let reads = self.rights & wire::RIGHT_READ as u64 != 0;
@@ -152,11 +152,8 @@ impl Wanted {
             self.rights & wire::RIGHT_WRITE as u64 != 0 || self.flags & open::WRITE_INTENT != 0;
         let read = if reads { access::READ } else { 0 };
         let write = if writes { access::WRITE } else { 0 };
-        let follow = if self.follow & wire::FOLLOW != 0 {
-            open_how::FOLLOW
-        } else {
-            0
-        };
+        let follows = self.follow & wire::FOLLOW != 0;
+        let follow = if follows { open_how::FOLLOW } else { 0 };
         read | write | follow | self.fd_flags << open_how::FD_FLAGS_SHIFT
     }
     #[inline(always)]

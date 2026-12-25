@@ -7,7 +7,11 @@ import { PROMPT, type Talk } from "./talk.ts"
 
 export interface Place {
   /** Opens a shell or another program on a new terminal. `gateway` takes its connections to other computers. */
-  open(argv: readonly string[], env?: Readonly<Record<string, string>>, gateway?: number): Promise<{ readonly talk: Talk; readonly ended: Promise<ExitStatus>; close(): void }>
+  open(
+    argv: readonly string[],
+    env?: Readonly<Record<string, string>>,
+    gateway?: number,
+  ): Promise<{ readonly talk: Talk; readonly ended: Promise<ExitStatus>; close(): void }>
   /** Runs a script without a terminal, and answers what it printed. */
   sh(script: string): Promise<string>
   /** Has the page watch files. */
@@ -15,7 +19,10 @@ export interface Place {
   /** Has the page hold the other ends of connections. */
   outside(): Promise<Outside>
   /** What the page itself learns about a file: from TypeScript, and from the core in Rust if the kernel has it. */
-  facts(path: string, follow: boolean): Promise<{ readonly typescript: string; readonly rust?: string }>
+  facts(
+    path: string,
+    follow: boolean,
+  ): Promise<{ readonly typescript: string; readonly rust?: string }>
 }
 export type Case = (place: Place) => Promise<void>
 
@@ -27,12 +34,15 @@ const BASH = ["/usr/bin/bash", "--norc", "--noprofile", "-i"]
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 function same(got: unknown, wanted: unknown): void {
-  if (JSON.stringify(got) !== JSON.stringify(wanted)) throw new Error(`got ${JSON.stringify(got)}, wanted ${JSON.stringify(wanted)}`)
+  if (JSON.stringify(got) !== JSON.stringify(wanted))
+    throw new Error(`got ${JSON.stringify(got)}, wanted ${JSON.stringify(wanted)}`)
 }
 /** The lines that are only a number. */
-const numbers = (text: string): string[] => text.split("\n").filter((line) => /^(?:\x1b\[\w+|\r)*\d+\r?$/.test(line))
+const numbers = (text: string): string[] =>
+  text.split("\n").filter((line) => /^(?:\x1b\[\w+|\r)*\d+\r?$/.test(line))
 function has(text: string, wanted: string | RegExp): void {
-  if (typeof wanted === "string" ? !text.includes(wanted) : !wanted.test(text)) throw new Error(`${JSON.stringify(text)} lacks ${String(wanted)}`)
+  if (typeof wanted === "string" ? !text.includes(wanted) : !wanted.test(text))
+    throw new Error(`${JSON.stringify(text)} lacks ${String(wanted)}`)
 }
 /** Starts a program and waits until the shell has set the terminal back. Keys before that belong to the shell, on Linux as well. */
 async function start(talk: Talk, command: string): Promise<void> {
@@ -67,14 +77,24 @@ const WRITERS = {
 }
 const ENDS_WITHIN_MS = 1000
 /** A case for both shells. */
-const inShells = (name: string, run: (talk: Talk, place: Place) => Promise<void>, shells = { dash: DASH, bash: BASH }): Record<string, Case> =>
-  Object.fromEntries(Object.entries(shells).map(([shell, argv]) => [`${name} in ${shell}`, async (place: Place) => {
-    const { talk, ended } = await place.open(argv)
-    await talk.see(PROMPT)
-    await run(talk, place)
-    talk.type("exit\n")
-    if ((await Promise.race([ended.then(() => true), sleep(5000)])) !== true) throw new Error(`the shell did not end: ${JSON.stringify(talk.text.slice(-300))}`)
-  }]))
+const inShells = (
+  name: string,
+  run: (talk: Talk, place: Place) => Promise<void>,
+  shells = { dash: DASH, bash: BASH },
+): Record<string, Case> =>
+  Object.fromEntries(
+    Object.entries(shells).map(([shell, argv]) => [
+      `${name} in ${shell}`,
+      async (place: Place) => {
+        const { talk, ended } = await place.open(argv)
+        await talk.see(PROMPT)
+        await run(talk, place)
+        talk.type("exit\n")
+        if ((await Promise.race([ended.then(() => true), sleep(5000)])) !== true)
+          throw new Error(`the shell did not end: ${JSON.stringify(talk.text.slice(-300))}`)
+      },
+    ]),
+  )
 
 export const CASES: Record<string, Case> = {
   ...inShells("a command", async (talk) => {
@@ -156,7 +176,10 @@ export const CASES: Record<string, Case> = {
     await talk.see(PROMPT)
   }),
   ...inShells("the group and session of a job", async (talk) => {
-    has(await talk.command("term groups"), "pid leads its group, session of its parent, foreground yes")
+    has(
+      await talk.command("term groups"),
+      "pid leads its group, session of its parent, foreground yes",
+    )
     has(await talk.command("term groups | cat"), "foreground yes")
   }),
   ...inShells("keys in raw mode", async (talk) => {
@@ -236,14 +259,18 @@ export const CASES: Record<string, Case> = {
     await talk.see(PROMPT)
     await start(talk, "cat")
     close()
-    if ((await Promise.race([ended.then(() => true), sleep(5000)])) !== true) throw new Error("the shell did not end")
+    if ((await Promise.race([ended.then(() => true), sleep(5000)])) !== true)
+      throw new Error("the shell did not end")
   },
   "a long listing comes whole": async (place) => {
     const { talk } = await place.open(DASH)
     await talk.see(PROMPT)
     const text = await talk.command("term lines 20000")
     const lines = text.trimEnd().split("\r\n")
-    same([lines.length, lines[0]!.slice(0, 11), lines[19999]!.slice(0, 11)], [20000, "line 000000", "line 019999"])
+    same(
+      [lines.length, lines[0]!.slice(0, 11), lines[19999]!.slice(0, 11)],
+      [20000, "line 000000", "line 019999"],
+    )
   },
   "a shell owns what it makes": async (place) => {
     const { talk, close } = await place.open(BASH)
@@ -300,11 +327,17 @@ export const CASES: Record<string, Case> = {
     same(await place.sh("/usr/bin/wait"), "wait: right\n")
   },
   "a circle of sleepers": async (place) => {
-    for (const how of ["read", "poll", "epoll"]) has(await place.sh(`/usr/bin/wait circle 12 300 ${how}`), `12 processes, ${how}:`)
+    for (const how of ["read", "poll", "epoll"])
+      has(await place.sh(`/usr/bin/wait circle 12 300 ${how}`), `12 processes, ${how}:`)
   },
   "sockets on one computer": async (place) => {
     // The next files get numbers that are not their rows.
-    same(await place.sh("for i in 1 2 3; do echo $i >/tmp/gone; rm /tmp/gone || echo no rm; done; net"), "net: right\n")
+    same(
+      await place.sh(
+        "for i in 1 2 3; do echo $i >/tmp/gone; rm /tmp/gone || echo no rm; done; net",
+      ),
+      "net: right\n",
+    )
   },
   "Ctrl-C and Ctrl-Z at a server that waits": async (place) => {
     const { talk } = await place.open(BASH)
@@ -328,26 +361,63 @@ export const CASES: Record<string, Case> = {
   "the page watches files": async (place) => {
     await place.sh("mkdir -p /tmp/seen/old; echo x >/tmp/seen/file")
     const heard: Record<string, WatchBatch[]> = { all: [], top: [], file: [] }
-    const listen = (name: string, path: string, recursive: boolean): Promise<() => Promise<void>> => place.watch(path, { recursive, onBatch: (batch) => void heard[name]!.push(batch) })
-    const ends = [await listen("all", "/tmp/seen", true), await listen("top", "/tmp/seen", false), await listen("file", "/tmp/seen/file", false)]
-    await place.sh("cd /tmp/seen; mkdir a; echo x >a/b; watch move a c; echo y >>file; rm -r c; cd /; rm -r /tmp/seen")
-    const text = (name: string): string => heard[name]!.map(({ kind, events }) => (kind === "events" ? events.map(({ type, name: of }) => `${type} ${of}`).join(",") : kind)).join(",")
-    for (let tries = 0; tries < 200 && !(text("all").endsWith("closed") && text("file").endsWith("closed")); tries++) await sleep(10)
-    same(text("all"), "rename a,rename a/b,change a/b,rename a,rename c,change file,rename c/b,rename c,rename old,rename file,rename null,closed")
-    same(text("top"), "rename a,rename a,rename c,change file,rename c,rename old,rename file,rename null,closed")
+    const listen = (name: string, path: string, recursive: boolean): Promise<() => Promise<void>> =>
+      place.watch(path, { recursive, onBatch: (batch) => void heard[name]!.push(batch) })
+    const ends = [
+      await listen("all", "/tmp/seen", true),
+      await listen("top", "/tmp/seen", false),
+      await listen("file", "/tmp/seen/file", false),
+    ]
+    await place.sh(
+      "cd /tmp/seen; mkdir a; echo x >a/b; watch move a c; echo y >>file; rm -r c; cd /; rm -r /tmp/seen",
+    )
+    const text = (name: string): string =>
+      heard[name]!.map(({ kind, events }) =>
+        kind === "events" ? events.map(({ type, name: of }) => `${type} ${of}`).join(",") : kind,
+      ).join(",")
+    for (
+      let tries = 0;
+      tries < 200 && !(text("all").endsWith("closed") && text("file").endsWith("closed"));
+      tries++
+    )
+      await sleep(10)
+    same(
+      text("all"),
+      "rename a,rename a/b,change a/b,rename a,rename c,change file,rename c/b,rename c,rename old,rename file,rename null,closed",
+    )
+    same(
+      text("top"),
+      "rename a,rename a,rename c,change file,rename c,rename old,rename file,rename null,closed",
+    )
     // Its times are not told, but that one of its names has gone is.
     same(text("file"), "change null,change null,rename null,closed")
     for (const end of ends) await end()
   },
   "the page asks about files while programs make some": async (place) => {
-    const paths = ["/", "/tmp", "/etc/passwd", "/etc/passwd/", "/etc/none", "/usr/bin/dash", "/dev/null", "/dev/tty", "/tmp/asked/link", "/tmp/asked/none"]
-    await place.sh("mkdir -p /tmp/asked/busy; ln -s /etc/passwd /tmp/asked/link; ln -s none /tmp/asked/none")
-    const busy = place.sh("i=0; while [ $i -lt 400 ]; do mkdir /tmp/asked/busy/$i; rmdir /tmp/asked/busy/$i; i=$((i + 1)); done; echo made")
+    const paths = [
+      "/",
+      "/tmp",
+      "/etc/passwd",
+      "/etc/passwd/",
+      "/etc/none",
+      "/usr/bin/dash",
+      "/dev/null",
+      "/dev/tty",
+      "/tmp/asked/link",
+      "/tmp/asked/none",
+    ]
+    await place.sh(
+      "mkdir -p /tmp/asked/busy; ln -s /etc/passwd /tmp/asked/link; ln -s none /tmp/asked/none",
+    )
+    const busy = place.sh(
+      "i=0; while [ $i -lt 400 ]; do mkdir /tmp/asked/busy/$i; rmdir /tmp/asked/busy/$i; i=$((i + 1)); done; echo made",
+    )
     for (let round = 0; round < 20; round++) {
-      for (const path of paths) for (const follow of [true, false]) {
-        const { typescript, rust = typescript } = await place.facts(path, follow)
-        same(`${path} ${rust}`, `${path} ${typescript}`)
-      }
+      for (const path of paths)
+        for (const follow of [true, false]) {
+          const { typescript, rust = typescript } = await place.facts(path, follow)
+          same(`${path} ${rust}`, `${path} ${typescript}`)
+        }
       await sleep(5)
     }
     same(await busy, "made\n")
@@ -356,8 +426,15 @@ export const CASES: Record<string, Case> = {
   "locks on files, and FIFOs": async (place) => {
     same(await place.sh("file"), "file: right\n")
   },
-  ...Object.fromEntries(Object.entries(WRITERS).map(([name, wanted]): [string, Case] => [`two who write: ${name}`, async (place) => same(await place.sh(`writers ${name}; writers-threaded ${name}`), wanted + wanted)])),
-  "two who write: threads": async (place) => same(await place.sh("writers-threaded threads"), WRITERS.short),
+  ...Object.fromEntries(
+    Object.entries(WRITERS).map(([name, wanted]): [string, Case] => [
+      `two who write: ${name}`,
+      async (place) =>
+        same(await place.sh(`writers ${name}; writers-threaded ${name}`), wanted + wanted),
+    ]),
+  ),
+  "two who write: threads": async (place) =>
+    same(await place.sh("writers-threaded threads"), WRITERS.short),
   ...NETWORK_CASES,
   "a long paste comes whole": async (place) => {
     const { talk } = await place.open(DASH)
@@ -378,23 +455,36 @@ export interface Verdict {
   readonly error?: string
 }
 /** `wanted`: parts of names, or `1/4` for every fourth case from the second on, or `20x` first to run them that often. */
-export async function runCases(place: Place, wanted: readonly string[] = [], onVerdict: (verdict: Verdict) => void = () => {}): Promise<Verdict[]> {
+export async function runCases(
+  place: Place,
+  wanted: readonly string[] = [],
+  onVerdict: (verdict: Verdict) => void = () => {},
+): Promise<Verdict[]> {
   const verdicts: Verdict[] = []
   const times = Number(/^(\d+)x$/.exec(wanted[0] ?? "")?.[1] ?? 0)
   if (times > 0) {
-    for (let i = 0; i < times; i++) verdicts.push(...await runCases(place, wanted.slice(1), onVerdict))
+    for (let i = 0; i < times; i++)
+      verdicts.push(...(await runCases(place, wanted.slice(1), onVerdict)))
     return verdicts
   }
   const [, first, every] = /^(\d+)\/(\d+)$/.exec(wanted[0] ?? "") ?? []
   for (const [index, [name, run]] of Object.entries(CASES).entries()) {
-    if (every ? index % Number(every) !== Number(first) : wanted.length > 0 && !wanted.some((each) => name.includes(each))) continue
+    if (
+      every
+        ? index % Number(every) !== Number(first)
+        : wanted.length > 0 && !wanted.some((each) => name.includes(each))
+    )
+      continue
     const started = performance.now()
     const opened: Awaited<ReturnType<Place["open"]>>[] = []
     const open: Place["open"] = async (...plan) => {
       opened.push(await place.open(...plan))
       return opened.at(-1)!
     }
-    const error = await run({ ...place, open }).then(() => undefined, (reason: unknown) => String(reason))
+    const error = await run({ ...place, open }).then(
+      () => undefined,
+      (reason: unknown) => String(reason),
+    )
     const ms = Math.round(performance.now() - started)
     // A window that is closed ends what still runs in it. Where every program has a Worker, the next case needs those.
     for (const { close } of opened) close()

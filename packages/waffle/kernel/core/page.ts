@@ -108,6 +108,10 @@ export interface PageCalls {
       otherBytes: number,
     ): number
   }
+  readonly wasi_snapshot_preview1: {
+    fd_read(fd: number, pieces: number, count: number, out: number): number
+    fd_write(fd: number, pieces: number, count: number, out: number): number
+  }
 }
 /**
  * Calls of the module about the bytes of a file. The part beside a program copies these between its memory and the stage, or into
@@ -305,7 +309,7 @@ export class PageCore {
   }
   /** The process that calls, once the instance is there and knows what the page says beside the call. */
   private ready(slot: number, beside: Beside): number | undefined {
-    if (this.kernel.mutex.held() || !(this.instance ?? this.start())) return undefined
+    if (!this.current()) return undefined
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
     if (process !== undefined) this.say(beside)
     return process
@@ -346,6 +350,22 @@ export class PageCore {
   }
   private processOf(slot: number): number {
     return slot === PAGE_ITSELF ? this.itself! : slot
+  }
+  /**
+   * The same for what the module offers to whoever is around it, and to no program: `call` says itself for whom. It may wait for
+   * nothing but the lock.
+   */
+  ask<T>(call: (core: RustCore) => T | undefined): T | undefined {
+    const { ready } = this
+    return ready && call(ready)
+  }
+  /** For the page's `Kernel`, whose calls ask for it each time. */
+  get ready(): RustCore | undefined {
+    return this.current()?.core
+  }
+  private current(): Instance | undefined {
+    if (this.kernel.mutex.held()) return undefined
+    return this.instance ?? this.start()
   }
   private run(
     { core, calls, enter }: Instance,

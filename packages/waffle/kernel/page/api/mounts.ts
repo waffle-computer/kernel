@@ -19,6 +19,14 @@ export function mountsOf(_page: Page): MountsApi {
     },
   }
 }
-export function foldersOf(_page: Page): FoldersApi {
-  return { directoryHandle: notBuiltLater("filesystem.directoryHandle") }
+export function foldersOf({ directories }: Page): FoldersApi {
+  return {
+    directoryHandle: async (path) => {
+      const all = await directories()
+      const handle = await all.hold(path)
+      // It fails only when the runtime ends, which closes all of them.
+      const release = (): void => void all.release(handle).catch(() => {})
+      return Object.freeze({ handle, release })
+    },
+  }
 }

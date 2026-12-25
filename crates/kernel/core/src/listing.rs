@@ -3,7 +3,7 @@ use crate::attributes::inode_behind;
 use crate::calls::{AT_CWD, Behind, Caller, Given, begin, with_paths};
 use crate::files::find;
 use crate::needs::Need;
-use crate::path::{Miss, above, lay_out_link, size_of_link};
+use crate::path::{Miss, above, lay_out_link, names_are_elsewhere, size_of_link};
 use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, FileType, dentry_flag, store};
 use abi::{Answer, LongAnswer, Refusal, Small};
@@ -53,6 +53,9 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
     let row = directory.row();
     if row.is_absent().get() {
         return Err(Need::Names(directory).note(me.area()));
+    }
+    if names_are_elsewhere(row.mode().get()) {
+        return Err(Refusal::NotHere);
     }
     // It has no name any more, so not even `.` and `..` are in it, as on Linux.
     if row.links().is(0) {

@@ -17,8 +17,10 @@ import {
   Caller,
   Claimed,
   JobFor,
+  OpenHow,
   PageErrno,
   PathHow,
+  PipeEnds,
   SpawnHow,
   Step,
   TakenOver,
@@ -80,7 +82,6 @@ import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termi
 import { Master, PTY_MAJOR, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import * as wire from "../kernel/abi/wire.ts"
-import { LANES } from "../kernel/lane/runners.ts"
 
 /** The type that the constants have in Rust. */
 export enum RustType {
@@ -198,7 +199,7 @@ const processes: readonly Numbers[] = [
   values("ready", Ready),
   values("signal", kernel.Signal),
   values("kept_rows", kernel.Kept),
-  values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, LANES, MODULE_TAG }),
+  values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, MODULE_TAG }),
 ]
 const files: readonly Numbers[] = [
   fields("head", store.Head),
@@ -307,9 +308,11 @@ const core: readonly Numbers[] = [
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
+  values("open_how", OpenHow),
   unsigned("spawn_how", SpawnHow),
   values("job_for", JobFor),
   unsigned("claimed", Claimed),
+  unsigned("pipe_ends", PipeEnds),
   values("wait_how", WaitHow),
   values("taken_over", TakenOver),
   states("ActsAs", ActsAs),

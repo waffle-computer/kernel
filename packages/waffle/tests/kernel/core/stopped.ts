@@ -6,7 +6,6 @@ import { FdFlag, Open, Resource, SignalMode, WaitOption, Whence } from "../../..
 import { AREA } from "../../../kernel/core/area.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import {
   FILE_ACCESS,
   LAST_PID,
@@ -117,7 +116,7 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
-import { HOST_STOPS } from "./stopped-hosts.ts"
+import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { addFifos } from "./fifos.ts"
 import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
@@ -1382,6 +1381,21 @@ const ends: Readonly<Record<string, End>> = {
     status: THREAD_OVER,
   },
   "end of the first thread": { prepare: (h) => void thread(h, true), status: THREAD_OVER },
+  "end of a thread that sees to the alarm": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+      setAlarmOf(h, LAST.at)
+    },
+    slot: () => LAST.at,
+    status: THREAD_OVER,
+  },
+  "end of the first thread, which sees to the alarm": {
+    prepare: (h) => {
+      thread(h, true)
+      setAlarmOf(h, h.task.slot)
+    },
+    status: THREAD_OVER,
+  },
   "leave with a signal whose handler has not begun": {
     prepare: (h) => {
       const { kernel } = h.world
@@ -1480,7 +1494,7 @@ async function tryEnd(
     if (gone !== undefined) await judge.kernel.revive(gone)
     // Once the first process has ended, the page ends whoever hasn't been told, again and again. From the second time on nothing changes.
     const times = live.kernel[G.Over] === 0 ? 0 : 2
-    for (let time = 0; time < times; time++) judge.kernel.update(() => endEverybody(judge.kernel))
+    for (let time = 0; time < times; time++) judge.kernel.endEverybody()
     return comparable(live)
   }
   restore(live, before)
@@ -1539,7 +1553,9 @@ const SPAWNS_FIRST = [
 ]
 /** TypeScript opens a file for a call that names it, in a change of its own. */
 const OPENS_FIRST = ["utimensat", "truncate"]
-const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST))
+const IN_TWO_CHANGES = new Set(
+  KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST),
+)
 /** TypeScript stores where a list goes on in no step. */
 const IN_NO_STEP = new Set(["list"])
 

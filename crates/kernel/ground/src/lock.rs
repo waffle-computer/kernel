@@ -352,16 +352,36 @@ pub fn bit_of(slot: Slot) -> u32 {
 /// The lock is free. Each mark goes after its wake, and the one that says that there are any goes last. JavaScript hears of
 /// some, and a full stack may cut that short: then the marks are still there, and the next call that gives the lock back makes up
 /// for it. To wake somebody twice does no harm. If this Worker ends before it is through, whoever buries it wakes everybody.
+///
+/// Whoever is woken first here also runs first, and may take all that the others were woken for too, such as the bytes of a pipe.
+/// So it begins behind the process that was first the last time, and those that wait for the same thing take turns.
 #[inline(never)]
 fn wake_all(worker: Owner) {
     let area = worker.area();
-    for part in 0..mask_words() {
+    let before = Slot::at(area.first_woken().get());
+    let mut part = before.index() / u32::BITS;
+    let mut open = !(bit_of(before) | (bit_of(before) - 1));
+    let mut first = None;
+    let mut woken = 0;
+    // The part where it begins comes once more at the end, with its other processes.
+    for _ in 0..=mask_words() {
         let word = area.wakes().at(part);
-        while !word.is(0) {
-            let bit = word.get().trailing_zeros();
-            wake_now(worker, Slot::at(part * u32::BITS + bit));
-            word.put(word.get() & !1u32.wrapping_shl(bit));
+        while word.get() & open != 0 {
+            let bit = (word.get() & open).trailing_zeros();
+            let slot = Slot::at(part * u32::BITS + bit);
+            wake_now(worker, slot);
+            word.put(word.get() & !bit_of(slot));
+            first = first.or(Some(slot));
+            woken += 1;
         }
+        open = u32::MAX;
+        part = if part + 1 < mask_words() { part + 1 } else { 0 };
+    }
+    // One alone takes nobody's turn.
+    if let Some(slot) = first
+        && woken > 1
+    {
+        area.first_woken().put(slot.index());
     }
     if area.wakes_system().get() {
         global::over_wake().wake();

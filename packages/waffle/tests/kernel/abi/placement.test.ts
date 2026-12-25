@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { BLOCK, type Calls } from "../../../kernel/abi/calls.ts"
+import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import {
   type BlockingImport,
   Jspi,
@@ -7,6 +7,7 @@ import {
   newSeat,
   Restart,
 } from "../../../kernel/abi/placement.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
 
 interface Proc {
   readonly name: string
@@ -66,6 +67,25 @@ test("a call with a 64-bit argument waits like any other", async () => {
   const result = run(placement.blocking(newSeat(proc), once(5, { signature: "nf" })))(3n, 4n)
   proc.wake!()
   expect(await result).toBe(39)
+})
+
+test("a program with a signal that is due runs its handler before it leaves", async () => {
+  const { signal, seat, calls } = oneSignal({ name: "a" })
+  let handled = -1
+  const exit: BlockingImport = {
+    arity: 1,
+    restart: Restart.NOINTR,
+    interrupted: never,
+    holdsBack: () => signal.isDue,
+    isVoid: true,
+    call: () => {
+      handled = signal.handled
+      return GONE
+    },
+  }
+  const leaves = run(jspiPlacement<Proc>(calls, atOnce).blocking(seat, exit))(0)
+  await expect(leaves).rejects.toBe(LEAVE)
+  expect(handled).toBe(1)
 })
 
 test("a call that seldom waits is made again after its wait", async () => {
@@ -168,6 +188,26 @@ test("a call that was woken gets its result, and the handler of a signal that ca
   expect(await result).toBe(112)
   expect(signal.handled).toBe(1)
 })
+
+for (const isSeldom of [false, true])
+  test(`others get a turn when a call that ${isSeldom ? "seldom " : ""}waits can't run its handler yet`, async () => {
+    const { seat, calls } = oneSignal({ name: "a" })
+    let [asked, isOver] = [0, false]
+    seat.dispatch = async () => {
+      if (++asked > 9) throw new Error("the others get no turn")
+      return 0
+    }
+    const wait = async (): Promise<void> => void (isOver = true)
+    // Its turn is over.
+    const tick = (): number => (isOver ? 0 : BLOCK)
+    const placement = jspiPlacement<Proc>({ ...calls, tick }, wait, 256)
+    const call = (): number => (isOver ? 5 : BLOCK)
+    const waits = { restart: Restart.NOINTR, interrupted: never }
+    const made = isSeldom
+      ? placement.plain(seat, call as never, "ii", waits)
+      : placement.blocking(seat, { arity: 2, call, ...waits })
+    expect(await run(made)(0, 0)).toBe(5)
+  })
 
 for (const isSpent of [false, true])
   test(`a quiet call leaves the signal for later, ${isSpent ? "after a turn of others" : "at once"}`, async () => {

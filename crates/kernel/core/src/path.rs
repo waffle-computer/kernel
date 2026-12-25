@@ -188,13 +188,18 @@ fn same(a: &Bytes, b: &Bytes) -> bool {
     a.long(last) == b.long(last)
 }
 
-/// Why a name is missing. The names of the directory may be on disk. Or they still come or are computed, and TypeScript knows those.
+/// Whether the names of a directory still come or are computed. TypeScript knows them.
+#[inline(always)]
+pub fn names_are_elsewhere(mode: Mode) -> bool {
+    mode.has(mode_flag::NAMES_COME | mode_flag::NAMES_COMPUTED)
+}
+/// Why a name is missing. The names of the directory may be on disk.
 #[inline(always)]
 pub fn missing(area: &Area, directory: InodeId, mode: Mode) -> Refusal {
     if directory.row().is_absent().get() {
         return Need::Names(directory).note(area);
     }
-    if mode.has(mode_flag::NAMES_COME | mode_flag::NAMES_COMPUTED) {
+    if names_are_elsewhere(mode) {
         Refusal::NotHere
     } else {
         Errno::ENOENT.into()

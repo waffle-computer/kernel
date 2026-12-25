@@ -26,6 +26,8 @@ export const Site = {
   Package: "package",
   /** Each call of the page, with the same Workers. */
   Calls: "calls",
+  /** It shows a page of a server inside, with the Workers that the package ships. */
+  Preview: "preview",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -52,6 +54,10 @@ const SHIPPED: Entries = {
   "worker.js": join(PACKAGE, "kernel/worker/worker.ts"),
   "disk-worker.js": join(PACKAGE, "kernel/page/disk-worker.ts"),
   "admission-worker.js": join(PACKAGE, "kernel/worker/admission-worker.ts"),
+  "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
+  "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
+  // What a program brings along that runs JavaScript.
+  "adapter.js": join(HOSTS, "adapter.ts"),
   // Only for a case that asks for it.
   "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }
@@ -70,9 +76,8 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
   [Site.Calls]: () => ({
     ...SHIPPED,
     "page.js": join(HOSTS, "../page/api/browser.ts"),
-    "start/worker.js": join(PACKAGE, "kernel/worker/start-worker.ts"),
-    "start/disk.js": join(PACKAGE, "kernel/page/start-disk.ts"),
   }),
+  [Site.Preview]: () => ({ ...SHIPPED, "page.js": join(HOSTS, "../preview/page.ts") }),
   [Site.Package]: () => SHIPPED,
 }
 

@@ -399,14 +399,6 @@ pub mod follow {
 }
 /// What the kernel answers to one step of a call when there is more to do.
 pub const MORE: u32 = true as u32;
-/// How the kernel's `open` is asked, in one number: the access, these bits, and the flags of the descriptor above them.
-pub mod open_how {
-    pub const ACCESS: i32 = 3;
-    pub const FOLLOW: i32 = 1 << 2;
-    /// The thread keeps the file for the time of a call, and the program gets no descriptor.
-    pub const FOR_CALL: i32 = 1 << 3;
-    pub const FD_FLAGS_SHIFT: i32 = 8;
-}
 
 /// Bytes cross between two modules in registers, so many at a time.
 pub const REGISTERS: u32 = 64;

@@ -80,7 +80,7 @@ fn optimized_initializer_and_both_roots() {
     assert_eq!(shape.template_copies, [5]);
     assert!(shape.main.reaches_leaf);
     assert_eq!(shape.main.sites.len(), 1);
-    let thread = &shape.thread;
+    let thread = shape.thread.as_ref().expect("a thread root");
     assert!(thread.root.reaches_leaf);
     assert_eq!((thread.stack_pointer, thread.tls_base), (0, 1));
     let [site] = thread.root.sites.as_slice() else {
@@ -115,7 +115,30 @@ fn roots_without_a_leaf() {
     );
     let shape = shape(&plain);
     assert!(!shape.main.reaches_leaf && shape.main.sites.is_empty());
-    assert!(!shape.thread.root.reaches_leaf && shape.thread.root.sites.is_empty());
+    let thread = shape.thread.expect("a thread root").root;
+    assert!(!thread.reaches_leaf && thread.sites.is_empty());
+}
+
+/// What `-pthread` links for a program that forks and never calls `pthread_create`: a shared memory,
+/// and neither the import that starts a thread nor the function in which one begins.
+#[test]
+fn a_program_that_never_starts_a_thread_has_one_root() {
+    let spawn = r#"(import "wasi" "thread-spawn" (func (param i32) (result i32)))"#;
+    let entry = r#"(export "wasi_thread_start" (func $wasi_thread_start))"#;
+    let single = edit(spawn, "").replace(entry, "");
+    let shape = shape(&single);
+    assert!(shape.thread.is_none());
+    assert!(shape.main.reaches_leaf);
+
+    let mut options = crate::ProcessOptions::default();
+    options.interrupt.profile = crate::interrupt::Profile::Supervised;
+    let processed = crate::process(&module(&single), &options).expect("process");
+    let map = crate::rewind_map::RewindMap::extract(&processed.bytes).expect("rewind map");
+    assert_eq!(map.thread_roots, None);
+    assert!(
+        map.start_fidx.is_some(),
+        "its start function still fills the memory"
+    );
 }
 
 /// The ordinary profile still rejects the threaded image.
@@ -239,6 +262,7 @@ fn rejects_roots() {
 #[test]
 fn requires_supervision_and_one_typed_spawn() {
     let spawn = r#"(import "wasi" "thread-spawn" (func (param i32) (result i32)))"#;
+    // Without the import, the entry for threads is left over.
     assert_eq!(rejected(&edit(spawn, "")), Reason::Spawn);
     assert_eq!(rejected(&edit(spawn, &spawn.repeat(2))), Reason::Spawn);
     assert_eq!(
@@ -314,13 +338,14 @@ fn real_shape(name: &str) -> Shape {
         !shape.template_copies.is_empty(),
         "pthread_create copies the template"
     );
-    assert_eq!(shape.thread.tls_base, template.base);
+    let threads = shape.thread.as_ref().expect("a thread root");
+    assert_eq!(threads.tls_base, template.base);
     // `_start` reaches fork only through `__main_void`. The thread root reaches it only through
     // the start routine: `__wasi_thread_start_C` when linked, its `call_indirect` once inlined.
     assert!(shape.main.reaches_leaf && shape.main.sites.len() == 1);
-    let thread = &shape.thread.root;
+    let thread = &threads.root;
     assert!(thread.reaches_leaf && thread.sites.len() == 1);
-    assert!(thread.sites[0] > shape.thread.prefix_end);
+    assert!(thread.sites[0] > threads.prefix_end);
     shape
 }
 

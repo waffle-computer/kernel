@@ -17,6 +17,7 @@ import {
   hasBegun,
   Kernel,
   type KernelLayout,
+  FilesInRust,
   kernelLayout,
   newStat,
   NONE,
@@ -30,7 +31,7 @@ import {
   USER,
   WOULD_BLOCK,
 } from "../../core.ts"
-import { filesInRust, memoryFor } from "./memory.ts"
+import { memoryFor, pageCore } from "./memory.ts"
 import { startLater } from "./start-later.ts"
 
 const WORKER = 1
@@ -259,11 +260,12 @@ export function makeRuntime(
   later: Readonly<Record<string, Behaviour>> = {},
 ): Made {
   const at = kernelLayout(SIZES)
-  const { memory, core } = memoryFor(at)
+  const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
-  const files = new PageFiles(memory, at, lastCalls, filesInRust(kernel, core))
+  const core = pageCore(kernel, modules)
+  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
   for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
@@ -282,6 +284,7 @@ export function makeRuntime(
   const machine: Machine = {
     kernel,
     files,
+    core,
     image,
     watches: () => addedTo(kernel).watches,
     bring,

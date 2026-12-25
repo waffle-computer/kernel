@@ -5,8 +5,8 @@ use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
-use abi::layout::{Errno, FileKind, Job, VERSION, area, caller};
-use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, open_how};
+use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
+use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Owner, Slot, WorkerId};
@@ -332,7 +332,7 @@ pub extern "C" fn stat_into(
     stat(&mut outside, me, given).into()
 }
 
-/// `how` is as [`open_how`] says.
+/// `how` is made of the bits of `layout::open_how`.
 #[unsafe(no_mangle)]
 pub extern "C" fn open(
     caller: u32,
@@ -361,6 +361,12 @@ pub extern "C" fn open(
         Head64(a, b, c, d),
     );
     files::open(&mut outside, me, given, wanted).into()
+}
+/// The same for a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+#[unsafe(no_mangle)]
+pub extern "C" fn open_staged(caller: u32, flags: i32, how: i32, mode: i32, bytes: u32) -> Answer {
+    let Head64(a, b, c, d) = Head64::at(owner_of(caller).area().staged(0));
+    open(caller, AT_CWD, flags, how, mode, bytes, a, b, c, d)
 }
 
 #[unsafe(no_mangle)]
