@@ -28,10 +28,16 @@ import {
 } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EINTR, MOST_PIECES } from "../abi/wire.ts"
-import { type CombinedCalls, PIPE_BUF, type RustCore, type Task } from "../core.ts"
-import { type Imports, offeredBy } from "../core/core.ts"
-import { Answer } from "../core/shared-numbers.ts"
-import { laneRoomOf } from "../core/tables.ts"
+import {
+  Answer,
+  type CombinedCalls,
+  type Imports,
+  laneRoomOf,
+  offeredBy,
+  PIPE_BUF,
+  type RustCore,
+  type Task,
+} from "../core.ts"
 import { WINDOW_BYTES } from "./layout.ts"
 import {
   type Args,

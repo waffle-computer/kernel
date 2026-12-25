@@ -339,7 +339,7 @@ async function readWithHandler(
   first.handle(Signal.HUP, handler, flags)
   const reading = first.read(reads, 50)
   f.isTrue("the read waits", typeof reading !== "number")
-  second.kill(first.pid, Signal.HUP)
+  void second.kill(first.pid, Signal.HUP)
   await lanes.settle()
   // The handler sleeps, so this may come before its end or after it.
   await lanes.through(second.write(writes, counted(20)))
@@ -421,7 +421,7 @@ const cases: Cases = {
         const program = lanes.program()
         lanes.h.open("/open/a")
         lanes.room.fill(secret)
-        program.call(module, name, ...args)
+        void program.call(module, name, ...args)
         return program.bytes
       })
       const at = windows[0]!.findIndex((_, at) =>
@@ -538,7 +538,7 @@ const cases: Cases = {
       told = ends()
       first.pipe()
     })
-    second.kill(first.pid, Signal.HUP)
+    void second.kill(first.pid, Signal.HUP)
     const piping = first.call(PROC, "pipe2", OUT, 0)
     f.isTrue("the handler runs before the call returns", typeof piping !== "number")
     f.equal("the answer of the call", await lanes.through(piping), 0)
@@ -558,7 +558,7 @@ const cases: Cases = {
     first.view.setUint32(OUT + 8, 0, true)
     const sleeping = first.sleep(900)
     await lanes.settle()
-    second.kill(first.pid, Signal.HUP)
+    void second.kill(first.pid, Signal.HUP)
     f.equal("a sleep that is cut off", await lanes.through(sleeping), -EINTR)
     const left = first.view.getUint32(OUT + 8, true) / 1e6
     f.isTrue(`${left} ms of 900 are left`, left > 0 && left < 900)
@@ -578,7 +578,7 @@ const cases: Cases = {
     first.bytes.fill(OWN, INFO, INFO + 24)
     const taking = take(900)
     disturb()
-    second.kill(first.pid, Signal.INT)
+    void second.kill(first.pid, Signal.INT)
     f.equal("with one", await lanes.through(taking), 0)
     f.equal("the signal", first.out, Signal.INT)
     // Nobody knows more of a signal that `kill` has sent.
@@ -596,7 +596,7 @@ const cases: Cases = {
     first.view.setBigUint64(MASK, 0n, true)
     const waiting = first.call(PROC, "sigsuspend", MASK, 8)
     await lanes.settle()
-    second.kill(first.pid, Signal.HUP)
+    void second.kill(first.pid, Signal.HUP)
     f.equal("sigsuspend", await lanes.through(waiting), -EINTR)
     f.equal("how often the handler ran", ran, 1)
     await first.mask(MaskChange.Block, 0n, OUT)
@@ -800,7 +800,7 @@ const cases: Cases = {
     const locking = lock(first, b, Command.SET_WAIT)
     f.isTrue("the first one waits for b", typeof locking !== "number")
     await lanes.settle()
-    second.kill(first.pid, Signal.HUP)
+    void second.kill(first.pid, Signal.HUP)
     f.equal("the handler ends that", await lanes.through(locking), EINTR)
     f.isTrue(`the second one waits for a, and got ${String(other)}`, typeof other !== "number")
     f.equal("unlock a", lock(first, a, Command.SET, LockMode.NONE), 0)
