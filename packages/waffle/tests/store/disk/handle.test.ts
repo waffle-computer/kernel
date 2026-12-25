@@ -1268,17 +1268,19 @@ test("room for deletions is set aside a second after the last sync, and the file
     put(store, "/a", 1)
     yield* sync(system)
     const from = performance.now()
-    const works = spyOn(disk, "setAside")
+    const works = [spyOn(disk, "setAside"), spyOn(disk, "growForAside")]
     // Whoever syncs again and again never meets it.
     for (let next = from; next < from + 1500; next += 50) {
       while (performance.now() < next) yield
       put(store, "/a", 2)
       yield* sync(system)
     }
-    expect(works).not.toHaveBeenCalled()
+    for (const work of works) expect(work).not.toHaveBeenCalled()
     const last = performance.now()
     file.isBusy = true
-    while (works.mock.calls.length === 0) yield
+    let isAsked = false
+    file.onAsked = () => (isAsked = true)
+    while (!isAsked) yield
     waited = performance.now() - last
     const size = file.memory.getSize()
     for (let i = 0; i < 100; i++) yield
