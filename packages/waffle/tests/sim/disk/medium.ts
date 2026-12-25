@@ -273,6 +273,12 @@ export class Medium {
     else this.settle(kept)
   }
 
+  /** Is the one write there that is to be lost, or that is to be the only one? If not, another one takes its place. */
+  has({ kind, at }: Survivors): boolean {
+    const isOne = kind === Survival.ONLY || kind === Survival.EXCEPT
+    return !isOne || at < this.writes().length
+  }
+
   /** The machine stops. What a program finds afterwards is what the disk has. */
   cutPower(survivors: Survivors, pick: Pick): void {
     const resizes = this.unsaved.filter(({ kind }) => kind === EventKind.RESIZE).length
