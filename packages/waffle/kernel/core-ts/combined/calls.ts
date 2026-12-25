@@ -440,6 +440,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const file = this.kernel.proc(p.slot, P.Uses) - 1
     if (file >= 0) p.uses.push({ fd, file })
   }
+  /** The same for a call with paths, which keeps the directories where they start. */
+  goOnFrom(p: Task, from: number, to: number): void {
+    this.goOnWith(p, from)
+    const file = this.kernel.proc(p.slot, P.UsesToo) - 1
+    if (file >= 0) p.uses.push({ fd: to, file })
+  }
   /** What an import answers. Unless it has to wait, its open files are not used any more. */
   letGo<Result>(p: Task, result: Result): Result {
     if (p.uses.length === 0 || result === BLOCK) return result

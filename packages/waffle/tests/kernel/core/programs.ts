@@ -358,6 +358,8 @@ export const umask = (h: Hand, mask: number): number => made(h, "runtime_fs", "u
 export const threadExit = (h: Hand): number => made(h, PROC, "thread_exit")
 // ---- Names ----
 
+/** Where the paths of a call start: with descriptors, as those of `openat` and `renameat`. */
+export const startsAt = { from: AT_CWD, to: AT_CWD }
 /** Which text of a call ends where the memory of the program ends, as long as it says one. */
 export const atTheEnd: { text?: 0 | 1 | undefined } = {}
 /** Puts a text into the memory of the program, and answers what a call says of it. */
@@ -370,19 +372,28 @@ function text(h: Hand, place: 0 | 1, value: string): [at: number, bytes: number]
 const withPath =
   (name: "path_create_directory" | "path_remove_directory" | "path_unlink_file") =>
   (h: Hand, path: string): number =>
-    made(h, WASI, name, AT_CWD, ...text(h, 0, path))
+    made(h, WASI, name, startsAt.from, ...text(h, 0, path))
 export const mkdir = withPath("path_create_directory")
 export const rmdir = withPath("path_remove_directory")
 /** The mode has more bits than a FIFO keeps. */
 export const mkfifo = (h: Hand, path: string): number =>
-  made(h, FS, "path_mkfifo", AT_CWD, ...text(h, 0, path), 0o7666)
+  made(h, FS, "path_mkfifo", startsAt.from, ...text(h, 0, path), 0o7666)
 export const unlink = withPath("path_unlink_file")
 export const symlink = (h: Hand, target: string, path: string): number =>
-  made(h, WASI, "path_symlink", ...text(h, 1, target), AT_CWD, ...text(h, 0, path))
+  made(h, WASI, "path_symlink", ...text(h, 1, target), startsAt.from, ...text(h, 0, path))
 export const link = (h: Hand, from: string, to: string, flags = 0): number =>
-  made(h, WASI, "path_link", AT_CWD, flags, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
+  made(
+    h,
+    WASI,
+    "path_link",
+    startsAt.from,
+    flags,
+    ...text(h, 0, from),
+    startsAt.to,
+    ...text(h, 1, to),
+  )
 export const rename = (h: Hand, from: string, to: string): number =>
-  made(h, WASI, "path_rename", AT_CWD, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
+  made(h, WASI, "path_rename", startsAt.from, ...text(h, 0, from), startsAt.to, ...text(h, 1, to))
 
 // ---- With places that are not in the memory ----
 
@@ -409,7 +420,7 @@ export const placeless: Readonly<Record<string, (h: Hand, fd: number) => number>
 // ---- What a file is ----
 
 export const stat = (h: Hand, path: string): number =>
-  made(h, FS, "path_filestat_ext", AT_CWD, FOLLOW, ...text(h, 0, path), OUT, STAT_BYTES)
+  made(h, FS, "path_filestat_ext", startsAt.from, FOLLOW, ...text(h, 0, path), OUT, STAT_BYTES)
 export const fstat = (h: Hand, fd: number): number =>
   made(h, FS, "fd_filestat_ext", fd, OUT, STAT_BYTES)
 /** What a program may do with a file that it opens to read, or for both. */
@@ -418,21 +429,30 @@ const [READS, READS_AND_WRITES] = [0x2n, 0x42n] as const
 export function open(h: Hand, path: string, flags = 0): number {
   const rights = flags === 0 ? READS : READS_AND_WRITES
   const how = [...text(h, 0, path), flags, rights, 0n, 0, 0o666, OUT] as const
-  const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, ...how)
+  const errno = made(h, FS, "path_open_mode", startsAt.from, FOLLOW, ...how)
   return errno === 0 ? placeOf(h.world).guest.view.getUint32(OUT, true) : -errno
 }
 export const chdir = (h: Hand, path: string): number => made(h, FS, "chdir", ...text(h, 0, path))
 export const fchdir = (h: Hand, fd: number): number => made(h, FS, "fchdir", fd)
 export const chmod = (h: Hand, path: string, mode: number, flags: number = FOLLOW): number =>
-  made(h, FS, "path_filestat_set_mode", AT_CWD, ...text(h, 0, path), flags, mode)
+  made(h, FS, "path_filestat_set_mode", startsAt.from, ...text(h, 0, path), flags, mode)
 export const fchmod = (h: Hand, fd: number, mode: number): number =>
   made(h, FS, "fd_filestat_set_mode", fd, mode)
 export const access = (h: Hand, path: string, mode: number): number =>
-  made(h, FS, "path_access", AT_CWD, ...text(h, 0, path), mode, FOLLOW)
+  made(h, FS, "path_access", startsAt.from, ...text(h, 0, path), mode, FOLLOW)
 const TIMES = [1_234_567_890_123n, 9_876_543_210_987n] as const
 const BOTH_TIMES = SetTime.ATIME | SetTime.MTIME
 export const setTimes = (h: Hand, path: string, which: number = BOTH_TIMES): number =>
-  made(h, WASI, "path_filestat_set_times", AT_CWD, FOLLOW, ...text(h, 0, path), ...TIMES, which)
+  made(
+    h,
+    WASI,
+    "path_filestat_set_times",
+    startsAt.from,
+    FOLLOW,
+    ...text(h, 0, path),
+    ...TIMES,
+    which,
+  )
 export const setTimesOpen = (h: Hand, fd: number, which: number = BOTH_TIMES): number =>
   made(h, WASI, "fd_filestat_set_times", fd, ...TIMES, which)
 export const seek = (h: Hand, fd: number, offset: number, whence: number = Whence.SET): number =>
@@ -440,8 +460,8 @@ export const seek = (h: Hand, fd: number, offset: number, whence: number = Whenc
 export const resize = (h: Hand, fd: number, size: number): number =>
   made(h, WASI, "fd_filestat_set_size", fd, BigInt(size))
 export const truncate = (h: Hand, path: string, size: number): number =>
-  made(h, FS, "path_truncate", AT_CWD, ...text(h, 0, path), BigInt(size))
-export const readlink = (h: Hand, path: string, from: number = AT_CWD): number =>
+  made(h, FS, "path_truncate", startsAt.from, ...text(h, 0, path), BigInt(size))
+export const readlink = (h: Hand, path: string, from: number = startsAt.from): number =>
   made(h, WASI, "path_readlink", from, ...text(h, 0, path), BUFFER, BUFFER_BYTES, OUT)
 export const save = (h: Hand, fd: number): number => made(h, WASI, "fd_sync", fd)
 export const saveAll = (h: Hand): number => made(h, FS, "sync")

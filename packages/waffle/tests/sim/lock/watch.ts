@@ -58,6 +58,10 @@ export class LockWatch implements Watch {
   staysAwake(address: number): void {
     if (address === TURNS) this.looks = 0
   }
+  /** The core in TypeScript says atomically who is at work. The one in Rust takes it back with a plain store. */
+  stored(address: number, old: number, now: number): void {
+    if (address === AT_WORK) this.watching.note(Seen.WORKS, old, now)
+  }
   changed(address: number, old: number, now: number): void {
     const { watching } = this
     if (address === LOCK) {
@@ -65,9 +69,9 @@ export class LockWatch implements Watch {
       watching.note(Seen.LOCK, old, now)
     }
     if (address === TURNS) watching.note(Seen.TURNS, old, now)
-    if (address === AT_WORK) watching.note(Seen.WORKS, old, now)
     if (isMark(address) && ((old ^ now) & IS_RETIRED) !== 0)
       watching.note(Seen.MARK, address - MARKS, now & IS_RETIRED)
+    this.stored(address, old, now)
   }
   sleeps(address: number, limitMs: number): void {
     const what = wordOf(address)

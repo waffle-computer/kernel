@@ -20,7 +20,7 @@ const READABLE: FileFlags = FileFlags::new(0, access::READ, false);
 #[unsafe(no_mangle)]
 pub extern "C" fn chdir(
     caller: u32,
-    _: i32,
+    directory: i32,
     _: i32,
     bytes: u32,
     a: v128,
@@ -28,7 +28,7 @@ pub extern "C" fn chdir(
     c: v128,
     d: v128,
 ) -> Answer {
-    let given = Given::new(AT_CWD, true, bytes, Head64(a, b, c, d));
+    let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
@@ -42,7 +42,7 @@ pub extern "C" fn chdir(
 pub extern "C" fn chdir_staged(caller: u32, bytes: u32) -> Answer {
     const UNUSED: i32 = 0;
     let Head64(a, b, c, d) = staged_path(caller);
-    chdir(caller, UNUSED, UNUSED, bytes, a, b, c, d)
+    chdir(caller, AT_CWD, UNUSED, bytes, a, b, c, d)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn fchdir(caller: u32, fd: i32) -> Answer {

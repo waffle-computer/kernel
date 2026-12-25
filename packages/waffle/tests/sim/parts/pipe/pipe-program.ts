@@ -97,7 +97,8 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [ROW + K.I.Block, Saw.BLOCK],
 ])
 class PipeWatch extends CallWatch {
-  stored(address: number, old: number, now: number): void {
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
     const what = FIELDS.get(address)
     if (what !== undefined) this.watching.note(what, old, now)
   }

@@ -6,7 +6,7 @@ use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
-use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small};
+use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Owner, Slot, WorkerId};
@@ -16,7 +16,7 @@ use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 
-pub const AT_CWD: i32 = -2;
+pub use abi::start::AT_CWD;
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]
@@ -98,12 +98,15 @@ impl Caller {
     pub fn is_alone(self) -> bool {
         !self.has_threads() && self.thread.home().is(self.slot)
     }
+    /// The open file at one of the numbers that say where a path starts.
     #[inline(always)]
     pub fn directory(self, directory: i32) -> Option<FileId> {
-        if directory == AT_CWD {
-            return self.process.cwd().get();
+        match directory {
+            AT_CWD => self.process.cwd().get(),
+            start::KEPT => self.thread.uses().get(),
+            start::KEPT_TOO => self.thread.uses_too().get(),
+            fd => self.descriptor(fd).map(Descriptor::file),
         }
-        self.descriptor(directory).map(Descriptor::file)
     }
 }
 /// The directory of the store that is open there.
