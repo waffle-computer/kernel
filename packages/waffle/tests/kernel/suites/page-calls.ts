@@ -9,19 +9,27 @@ import { TestPage } from "../runner/page.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
-/** The page brings these itself, as it would programs from somewhere else. All but the first are prepared, and have a receipt. */
+/** The page brings these itself, as it would programs from somewhere else. All but the first and the last are prepared, and have a receipt. */
 const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
   guestOf(join(API, "catalog/counting-threads.c")),
+  // The page gets its two files, `/parts.raw` and `/parts.side`, and joins them itself.
+  {
+    ...guestOf(join(API, "catalog/parts.c")),
+    libraries: [join(API, "catalog/parts.library.c")],
+    isUnprepared: true,
+  },
 ].map((guest) => ({ ...guest, isApart: true }))
 /** What the groups' cases run beside the system's programs, in a page as in Node and Bun. */
 export const OF_CASES: readonly Guest[] = [
   "../../../fixtures/pid1-boot-guest.c",
+  "../../guests/memory/many-files.c",
   "boot/first.c",
   "commands/tree.c",
   "life/ticking-threads.c",
@@ -74,12 +82,21 @@ async function pageCalls(run: TestRun): Promise<void> {
     name: `run: ${program.name}`,
     work: () => check(tab, program),
   }))
-  for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs))))
+  for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs)))) {
     await run.test(name, work, {
       limitMs: HANG_MS,
       describe: () => tab.evaluate(describeInPage, undefined),
-      recover: () => tab.reload(),
+      recover: () => startAnew(tab),
     })
+    // One that failed can leave a runtime behind, and then no other case could have one. A page that has crashed answers nothing.
+    const isFree = await tab.evaluate(isFreeInPage, undefined).catch(() => false)
+    if (!isFree) await startAnew(tab)
+  }
+  await noteDiskUse(run, tab)
+}
+async function startAnew(tab: TestPage): Promise<void> {
+  await tab.reload()
+  await emptyDisk(tab)
 }
 const check = (tab: TestPage, program: MainProgram): Promise<string | undefined> =>
   checkOutput(program, (path) => tab.evaluate(startInPage, path))
@@ -97,6 +114,7 @@ const startInPage = (path: string): Promise<string> =>
   (globalThis as unknown as InPage).pageCases.start(path)
 const runInPage = (name: string): Promise<string | undefined> =>
   (globalThis as unknown as InPage).pageCases.run(name)
+const isFreeInPage = (): boolean => (globalThis as unknown as InPage).pageCases.isFree()
 const describeInPage = (): string => (globalThis as unknown as InPage).pageCases.describe()
 
 const suite: Suite = {

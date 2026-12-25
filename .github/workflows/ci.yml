@@ -184,7 +184,7 @@ jobs:
               - "packages/waffle/browser/net/net-constants.ts"
               - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
               - "lab/files/src/shared/**"
-              - "lab/isolation/**"
+              - "lab/{abi,combined/core,isolation}/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
               - "package.json"
               - "bun.lock"
@@ -504,7 +504,7 @@ jobs:
               - "crates/Cargo.{toml,lock}"
               - ".github/actions/wafflify-wasm/**"
               # The core in TypeScript, which has to do the same, and what the tests of both need.
-              - "packages/waffle/{core,interrupt,kernel,memory,proc,store,vfs}/**"
+              - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/kernel/**"
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"

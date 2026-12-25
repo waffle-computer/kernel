@@ -317,8 +317,14 @@ test("contents change only when they are as expected", async () => {
     ["/work/link", "two"],
     ["/work/missing", ""],
     ["/work", ""],
+    // A slash at the end asks for a directory.
+    ["/work/file/", "two"],
+    ["/work/link/", "two"],
+    ["/work/missing/", ""],
   ] as const)
     expect([path, await change(path, from, "three")]).toEqual([path, Errno.EAGAIN])
+  for (const path of ["/work/file/below", "/work/file/below/"])
+    expect([path, await change(path, "two", "three")]).toEqual([path, Errno.ENOTDIR])
   expect(await filesystem.readText("/work/file")).toBe("two")
   expect(await change("/work/file", "two", "")).toEqual({ answer: undefined })
   expect(await change("/work/file", "", "")).toEqual({ answer: undefined })
@@ -386,6 +392,8 @@ test("a file goes away only when it has the expected contents", async () => {
   expect(await remove("/work/link", "one")).toBe(false)
   expect(await remove("/work/missing", "")).toBe(false)
   expect(await remove("/work", "")).toBe(false)
+  expect(await remove("/work/file/", "one")).toBe(false)
+  expect(await remove("/work/link/", "one")).toBe(false)
   expect(await remove("/work/file", "one")).toBe(true)
   expect(await filesystem.lookup("/work/file")).toBeUndefined()
   const wrong = { ifContent: "one" } as unknown as { ifContent: Uint8Array }

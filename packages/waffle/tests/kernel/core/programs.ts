@@ -1,6 +1,6 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement, type Placement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement, type Placement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   RIGHT_READ,
@@ -166,7 +166,11 @@ function madeIn(
   place.seat.proc = h.task
   place.beside?.enter(h.task.slot)
   const call = place.imports[module]![name] as unknown as (...args: readonly Arg[]) => number
-  return call(...args)
+  try {
+    return call(...args)
+  } catch (error) {
+    throw causeOf(place.seat, error)
+  }
 }
 /** Waits while the word at `address` is 0, for so many nanoseconds or for ever. */
 export const waitAt = (h: Hand, address: number, timeout = FOR_EVER): number =>

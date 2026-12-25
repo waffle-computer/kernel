@@ -65,6 +65,8 @@ fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
             let bytes = held(pipe.row());
             // Both ends are the same file.
             tell_nameless(out, pipe.index(), file_system::PIPES, FileType::Fifo);
+            out.uid().put(row.uid().get());
+            out.gid().put(row.gid().get());
             out.size().put(bytes as i64);
         }
         Behind::Terminal => {

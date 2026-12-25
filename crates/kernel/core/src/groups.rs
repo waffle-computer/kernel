@@ -12,6 +12,7 @@ use ground::word::Word;
 
 /// How a program calls its own process, or its own group.
 pub const OWN: Pid = Pid(0);
+pub const INIT: Pid = Pid(kernel::INIT_PID);
 
 /// The rows of all processes, without those of their other threads. One that has ended counts until its parent has asked.
 #[inline(always)]
@@ -28,6 +29,16 @@ pub fn find(me: Locked, home: Slot, pid: Pid) -> Option<Slot> {
     }
     processes(me.quiet()).find(|slot| slot.row().pid().is(pid))
 }
+/// What a program hears that wants something of a process that `find` doesn't find. A page that only runs programs has no process
+/// number 1, but to a program it seems to be there and to belong to root.
+#[inline(always)]
+pub fn missing(pid: Pid) -> Errno {
+    if pid == INIT {
+        Errno::EPERM
+    } else {
+        Errno::ESRCH
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn getpid(caller: u32) -> Answer {
@@ -37,7 +48,6 @@ pub extern "C" fn getpid(caller: u32) -> Answer {
 #[unsafe(no_mangle)]
 pub extern "C" fn getppid(caller: u32) -> Answer {
     const NOBODY: Pid = Pid(0);
-    const INIT: Pid = Pid(kernel::INIT_PID);
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |_| {
         if global::first().is(Some(me.thread.home().get())) {

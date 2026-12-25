@@ -5,7 +5,7 @@
  */
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
-import { Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
+import { causeOf, Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   Clock,
@@ -351,6 +351,7 @@ export class Side {
             wrapped(
               IMPORTS[name][2],
               place.imports[IMPORTS[name][0]]![IMPORTS[name][1]] as WebAssembly.ImportValue,
+              place.seat.broken,
             ),
           ),
         ]),
@@ -415,7 +416,7 @@ export class Side {
     whole.then(
       (result) => over(String(result)),
       (error) => {
-        over(error === LEAVE ? LEFT : (error as Error).name)
+        over(error === LEAVE ? LEFT : (causeOf(runner.place.seat, error) as Error).name)
         runner.hasFailed = error !== LEAVE && slot !== 0
       },
     )

@@ -1,6 +1,6 @@
 /**
  * One of the long parts of the suite `contract` in a process, with other sizes than there. `LAB_CORE_MODULES` names the modules.
- * `LAB_CORE=rust-checked bun tests/kernel/core/hard-tests.ts noted | stopped [SHARE OF [NAME]] | together [FIRST_SEED COUNT STEPS]`,
+ * `LAB_CORE=rust-checked bun tests/kernel/core/hard-tests.ts noted | stopped [SHARE OF [NAME]] | cut-off [SHARE OF [NAME]] | together [FIRST_SEED COUNT STEPS]`,
  * `shared`, `files` and `disk` with the same as `together`, and with `rust-loads` `between`, `elsewhere [SHARE OF]` and `walks [SPREADS [NAME]]`. All others also look at each store of `rust-checked`, see `store-check.ts`.
  */
 import { stopClock } from "../world.ts"
@@ -9,7 +9,7 @@ import { between } from "./between.ts"
 import { elsewhere } from "./elsewhere.ts"
 import { coreFile } from "./files.ts"
 import { noted } from "./noted.ts"
-import { stopped } from "./stopped.ts"
+import { cutOff, stopped } from "./stopped.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { SHARED } from "./together-shared.ts"
 import { FILES } from "./together-files.ts"
@@ -31,6 +31,7 @@ const run = {
   walks: () => walks(a, rest[1]),
   noted,
   stopped: () => stopped(a ?? 0, b ?? 1, rest[2]),
+  "cut-off": () => cutOff(a ?? 0, b ?? 1, rest[2]),
   together: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true),
   shared: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true, SHARED),
   files: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true, FILES),
@@ -41,7 +42,7 @@ const run = {
     return { text: `beside a disk (${JSON.stringify(done)}) ${text}`, bad: bad.concat(missing) }
   },
 }[kind]
-const KINDS = "between, elsewhere, walks, noted, stopped, together, shared, files or disk"
+const KINDS = "between, elsewhere, walks, noted, stopped, cut-off, together, shared, files or disk"
 if (!run) throw new Error(`${KINDS}?`)
 const { text, bad: found } = await run()
 await saveReached()

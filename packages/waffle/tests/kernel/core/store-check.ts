@@ -78,6 +78,7 @@ const WITHOUT_LOCK: Reasons = {
 const NOT_WRITTEN_DOWN: Reasons = {
   "undo::undo": "puts back what the list says",
   "undo::undo_with_readers": "the same",
+  "lock::abandon": "the word that says who is at work under the lock",
   "lock::take_over": "nobody is at work any more, whether or not the rest is put back",
   "lock::retire": "a Worker that was told to stop is never told to go on",
   "lock::admit": "a number that is counted once too often does no harm",

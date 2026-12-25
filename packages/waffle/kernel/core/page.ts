@@ -13,7 +13,8 @@
  */
 import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
-import { ENDLESS } from "../abi/placement.ts"
+import { type Broken, newBroken } from "../abi/gate.ts"
+import { causeOf, ENDLESS } from "../abi/placement.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
@@ -184,6 +185,7 @@ const never = ((): never => {
 interface Instance {
   readonly core: RustCore
   readonly calls: PageCalls
+  readonly broken: Broken
   enter(slot: number): void
 }
 /** After a start that failed there is no other one for so long, and after each more that fails for twice as long, up to a minute. */
@@ -240,12 +242,13 @@ export class PageCore {
     for (const { module, name } of offeredBy(modules.bridge))
       (imports[module] ??= {})[name] = notHere
     const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
-    const beside = core.beside(modules.tables, imports, budget, this.waits(core))
+    const broken = newBroken()
+    const beside = core.beside(modules.tables, imports, budget, this.waits(core), broken)
     const enter = (slot: number): void => {
       budget.value = ENDLESS
       beside.enter(slot)
     }
-    return { core, calls: imports as unknown as PageCalls, enter }
+    return { core, calls: imports as unknown as PageCalls, broken, enter }
   }
   private start(): Instance | undefined {
     if (this.now() < this.notBefore) return undefined
@@ -378,21 +381,25 @@ export class PageCore {
     return this.instance ?? this.start()
   }
   private run(
-    { core, calls, enter }: Instance,
+    instance: Instance,
     slot: number,
     call: (calls: PageCalls) => number,
   ): number | undefined {
+    const { core, calls } = instance
     this.slot = slot
     this.moved = 0
-    enter(slot)
+    instance.enter(slot)
     try {
       const result = call(calls)
       // What the disk has answered to this call is not for the next one.
       if (this.waiting.delete(slot)) core.fileOver(slot)
       return result === Answer.NOT_HERE ? this.elsewhere() : result
     } catch (error) {
-      if (error instanceof WouldWait) return BLOCK
-      throw error
+      // The part beside a program lets no exception out, but notes it and traps.
+      const cause = causeOf(instance, error)
+      if (cause instanceof WouldWait) return BLOCK
+      core.abandon()
+      throw cause
     }
   }
   /**
@@ -444,7 +451,7 @@ export class PageCore {
     const { core } = this.instance!
     const caller = core.caller(process)
     for (;;) {
-      const reply = call(core.kernel as unknown as ByteCalls, caller)
+      const reply = core.whole(() => call(core.kernel as unknown as ByteCalls, caller))
       const answer = answerOf(reply)
       if (answer === Answer.BUSY) {
         this.waiting.add(process)

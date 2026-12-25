@@ -1,6 +1,6 @@
 /** A program without code: a test makes its calls and looks into its memory. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -77,8 +77,20 @@ export const threadsMemory = (pages = 1): WebAssembly.Memory =>
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 
-/** What a test throws where a program would sleep. Nothing else may come out of a call. */
+/** What a test throws where a program would sleep. */
 export class Asleep extends Error {}
+/** What `siglongjmp` throws. Of all that comes out of a call only this is the program's own, and it goes on after that. */
+export const JUMP = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
+/** Whether a handler jumped out of `call`. */
+export function isLeft(call: () => unknown): boolean {
+  try {
+    call()
+    return false
+  } catch (error) {
+    if (error !== JUMP) throw error
+    return true
+  }
+}
 
 export class Program {
   readonly place: Place
@@ -141,7 +153,8 @@ export class Program {
     ) => number
     try {
       return call(...args)
-    } catch (error) {
+    } catch (thrown) {
+      const error = causeOf(this.place.seat, thrown)
       if (error instanceof Asleep) return undefined
       throw error
     }

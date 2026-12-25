@@ -601,5 +601,16 @@ const cases: readonly Case[] = first.concat(ofEachKind, [
       "it has the lock: y",
     ),
   },
+  {
+    name: "a program that another thread starts waits for no record any more",
+    script: "lock-threads left-by-exec",
+    out: lines(
+      "B write 20+10: ok",
+      "another thread starts a program: h",
+      "B write 0+10: waits",
+      "B then: ok",
+      "exited with 0",
+    ),
+  },
 ])
 export default cases

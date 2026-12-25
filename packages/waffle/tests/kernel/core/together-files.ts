@@ -329,7 +329,7 @@ const putTexts =
     ] as const)
       for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i)
   }
-/** Only a directory has a name with a slash at its end. Rust knows that, and TypeScript looks past the slash. */
+/** Only a directory has a name with a slash at its end. For a new link both know that, otherwise TypeScript looks past the slash. */
 const withoutSlash = (path: string): string => path.replace(/([^/])\/+$/, "$1")
 const withPath =
   (name: "unlink" | "rmdir"): Make =>
@@ -344,7 +344,7 @@ const mkdir: Make = (now) => {
   return call(now, "mkdir", args, path, putText(path))
 }
 const symlink: Make = (now) => {
-  const path = withoutSlash(now.path)
+  const { path } = now
   const text = now.dice.of(LINKS)
   const args = [OTHER, text.length, directoryFor(now, path, text), PATH, path.length]
   return call(now, "symlink", args, `${text.slice(0, 40)}, ${path}`, putTexts(path, text))
@@ -352,15 +352,16 @@ const symlink: Make = (now) => {
 const withTwoPaths =
   (name: "link" | "rename"): Make =>
   (now) => {
-    const [path, from] = [now.path, pathFrom(now.dice)].map(withoutSlash) as [string, string]
-    const flags = name === "link" ? [0] : []
+    const [isLink, from] = [name === "link", withoutSlash(pathFrom(now.dice))]
+    const path = isLink ? now.path : withoutSlash(now.path)
+    const flags = isLink ? [0] : []
     const directory = directoryFor(now, path, from)
     // Rust looks the first path up before it asks for the second directory, as Linux. So both have the same, or none is asked for.
     const to = [from.startsWith("/") ? AT_CWD : directory, PATH, path.length]
     const args = [[directory], flags, [OTHER, from.length], to].flat()
     const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
     const other = stat(now)
-    if (name === "link")
+    if (isLink)
       return { ...step, run: (at) => (mayName(at, now, directory, from) ? step : other).run(at) }
     const move = withAnyErrno(step, now.slot)
     return { ...move, run: (at) => (mayMove(at, now, directory, from) ? move : other).run(at) }

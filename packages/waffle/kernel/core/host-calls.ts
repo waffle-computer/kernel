@@ -151,6 +151,7 @@ export interface KernelExports {
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
+  abandon(caller: number): undefined
   count_memory(caller: number, pages: number): number
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
@@ -243,11 +244,13 @@ export abstract class HostCalls {
     return answer
   }
   private replied(call: () => bigint): bigint {
-    for (;;) {
-      const reply = call()
-      if (answerOf(reply) !== Answer.BUSY) return reply
-      this.around.awaitLock()
-    }
+    return this.whole(() => {
+      for (;;) {
+        const reply = call()
+        if (answerOf(reply) !== Answer.BUSY) return reply
+        this.around.awaitLock()
+      }
+    })
   }
   /** Makes a call again until it has got the lock. */
   protected locked<Name extends keyof KernelExports>(
@@ -255,11 +258,30 @@ export abstract class HostCalls {
     ...given: Parameters<KernelExports[Name]>
   ): number {
     const call: (...given: number[]) => number = this.calls[name]
-    for (;;) {
-      const answer = call(...given)
-      if (answer !== Answer.BUSY) return answer
-      this.around.awaitLock()
+    return this.whole(() => {
+      for (;;) {
+        const answer = call(...given)
+        if (answer !== Answer.BUSY) return answer
+        this.around.awaitLock()
+      }
+    })
+  }
+  /** Whoever catches what goes wrong in `work` finds the tables as they were before, and the lock free. */
+  whole<T>(work: () => T): T {
+    try {
+      return work()
+    } catch (error) {
+      this.abandon()
+      throw error
     }
+  }
+  /**
+   * Comes after each call that was cut off, as by a full stack: takes back what it left half done, and gives the lock back, for
+   * which others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
+   */
+  abandon(): void {
+    // Whose call it was makes no difference.
+    this.withoutLock("abandon", this.caller(0))
   }
   /** Makes a call that takes no lock. */
   protected withoutLock<Name extends keyof WithoutLock>(
@@ -287,7 +309,7 @@ export abstract class HostCalls {
   }
   /** Only for a Worker that has stopped for good. How many words it left half done, or `undefined` when it didn't have the lock. */
   takeOver(gone: number): number | undefined {
-    const settled = this.calls.take_over(this.caller(0), gone)
+    const settled = this.whole(() => this.calls.take_over(this.caller(0), gone))
     return settled === TakenOver.NOT_THEIRS ? undefined : settled
   }
   /** The same once nobody has the lock because of it: others get what it had. `undefined` when TypeScript has to do it. */
@@ -540,14 +562,16 @@ export abstract class HostCalls {
   }
   /** Collects a child, see `Kernel.wait`. `undefined` when TypeScript has to do it. */
   wait(slot: number, which: number, id: number, how: number): Waited | undefined {
-    for (;;) {
-      const at = this.calls.wait_into(this.caller(slot), which, id, how) / WORD_BYTES
-      const [answer, value, status] = [this.words[at]!, this.words[at + 1]!, this.words[at + 2]!]
-      if (answer === Answer.NOT_HERE) return undefined
-      if (answer === Answer.NEEDS) throw needsDisk("wait_into")
-      if (answer !== Answer.BUSY) return { answer, value, status }
-      this.around.awaitLock()
-    }
+    return this.whole(() => {
+      for (;;) {
+        const at = this.calls.wait_into(this.caller(slot), which, id, how) / WORD_BYTES
+        const [answer, value, status] = [this.words[at]!, this.words[at + 1]!, this.words[at + 2]!]
+        if (answer === Answer.NOT_HERE) return undefined
+        if (answer === Answer.NEEDS) throw needsDisk("wait_into")
+        if (answer !== Answer.BUSY) return { answer, value, status }
+        this.around.awaitLock()
+      }
+    })
   }
 
   // Signals
