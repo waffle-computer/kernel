@@ -46,6 +46,7 @@ export {
   DIRECT_PAGES,
   COMPUTED,
   DentryField,
+  DentryFlag,
   END,
   HAS_SOURCE,
   HandleField,

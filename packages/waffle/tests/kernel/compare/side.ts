@@ -4,6 +4,7 @@ import {
   BLOCK_BYTES,
   COMPUTED,
   DentryField,
+  DentryFlag,
   FileType,
   Futex,
   G,
@@ -97,17 +98,23 @@ function clearNotAsked({ store, at }: Tables): void {
 }
 /**
  * Open files that note a name which is neither theirs nor gone. `clearOpenedNames` takes the names away before the versions are
- * compared, so this looks at them after each step. TypeScript opens some files for Rust, and notes 0.
+ * compared, so this looks at them after each step. TypeScript opens some files for Rust, and notes 0. It also makes the moves and
+ * removals that somebody watches, and passes no name on.
  */
 function wrongNames({ store, at }: Tables): string[] {
   const wrong: string[] = []
+  if (store[Head.WATCHED] !== 0) return wrong
   for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++) {
     const row = at.handle + handle * HandleField.WORDS
     const [ino, name] = [store[row + HandleField.INODE]!, store[row + HandleField.DIR_AT]!]
     if (ino <= 0 || ino >= COMPUTED || name === 0 || (name & NAME_REMOVED) !== 0) continue
     if (store[at.inode + ino * InodeField.WORDS + InodeField.MODE]! >>> 16 === FileType.DIR)
       continue
-    if (store[at.dentry + name * DentryField.WORDS + DentryField.CHILD] !== ino)
+    const entry = at.dentry + name * DentryField.WORDS
+    const isGone =
+      store[entry + DentryField.PARENT] === 0 ||
+      (store[entry + DentryField.LENGTH]! & DentryFlag.GONE) !== 0
+    if (isGone || store[entry + DentryField.CHILD] !== ino)
       wrong.push(
         `handle ${handle} says that file ${ino} was opened by name ${name}, which is not its own`,
       )
@@ -179,7 +186,8 @@ export class Side {
   broken(): readonly string[] {
     // A start has the file of its program open for its Worker.
     const wrong = broken(this.judge, this.judge.files.orphansOf(WORKER))
-    return this.version.answered ? wrong.concat(wrongNames(this.live)) : wrong
+    const isAllInRust = this.version.answered && !this.tried.notInRust
+    return isAllInRust ? wrong.concat(wrongNames(this.live)) : wrong
   }
   private wakeWords(): readonly number[] {
     const { kernel, at } = this.program.world

@@ -39,7 +39,7 @@ static void make_long(const char *name) {
   close(fd);
 }
 
-/* One file in two folders. The first name is the older one. */
+/* One file in two folders. The first name is the older one. A scene shows both, so that a kernel which always says the same one is wrong. */
 static void two_names(void) {
   must(mkdir("a", 0755), "a");
   must(mkdir("b", 0755), "b");
@@ -68,6 +68,7 @@ static void ways(void) {
   must(symlink("b", "folder"), "folder");
   int folder = need(open("b", O_RDONLY | O_DIRECTORY), "b");
   must(stat("folder/../folder/two", &found), "stat");
+  show("the first name", by("a/one"));
   show("through a link", by("a/link"));
   show("through the link of a folder", by("folder/two"));
   show("after stat", by("folder/../folder/two"));
@@ -173,6 +174,7 @@ static void passed(void) {
   char number[16];
   two_names();
   int two = by("b/two");
+  show("the first name", by("a/one"));
   show("dup", dup(two));
   pid_t child = checked(fork());
   if (child == 0) {

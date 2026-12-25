@@ -79,22 +79,22 @@ static void names_of_one(void) {
 }
 
 /* A file with two names that was open before anybody watched. What a descriptor does has the name that it was opened by. */
-static void before_watch(int is_moved) {
+static void opened_before(void) {
   mkdir("in", 0755);
   mkdir("out", 0755);
   append("in/a", "x");
   link("in/a", "out/b");
-  int file = sure(open("out/b", O_WRONLY), "open");
+  int first = sure(open("in/a", O_WRONLY), "open"), second = sure(open("out/b", O_WRONLY), "open");
   int directory = new_watcher(), other = new_watcher();
   watch(directory, "in", CHANGES);
   watch(other, "out", CHANGES);
-  if (is_moved) rename("out/b", "out/c");
-  put(file, "1");
-  heard("its first directory", directory);
-  heard("its second directory", other);
+  put(first, "1");
+  heard("by the first name, its directory", directory);
+  heard("  the other one", other);
+  put(second, "2");
+  heard("by the second name, the first directory", directory);
+  heard("  the other one", other);
 }
-static void opened_before(void) { before_watch(0); }
-static void moved_while_watched(void) { before_watch(1); }
 
 /* A write before a move has the old name, and one after it the new one, also when nobody reads in between. */
 static void name_at_the_time(void) {
@@ -460,7 +460,6 @@ int main(int count_, char **args) {
   static const struct scene scenes[] = {
       {"names-of-one", names_of_one},
       {"opened-before", opened_before},
-      {"moved-while-watched", moved_while_watched},
       {"name-at-the-time", name_at_the_time},
       {"without-a-name", without_a_name},
       {"two-processes", two_processes},

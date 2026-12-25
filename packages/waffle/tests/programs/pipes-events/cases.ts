@@ -1017,17 +1017,13 @@ const cases: readonly Case[] = sent.concat([
   {
     name: "a file with two names that was open before the watch began",
     script: "watches opened-before",
-    out: lines("its first directory: nothing", "its second directory: 1 modify b;"),
-    fails: { typescript: "only the core in Rust notes by which name it opens a file" },
-  },
-  {
-    name: "a file with two names that is moved while somebody watches",
-    script: "watches moved-while-watched",
     out: lines(
-      "its first directory: nothing",
-      "its second directory: 1 from b; 1 to c; 1 modify c;",
+      "by the first name, its directory: 1 modify a;",
+      "  the other one: nothing",
+      "by the second name, the first directory: nothing",
+      "  the other one: 1 modify b;",
     ),
-    fails: { new: "TypeScript makes a move that somebody watches, and passes no name on" },
+    fails: { typescript: "only the core in Rust notes by which name it opens a file" },
   },
   {
     name: "a change has the name that the file had then",

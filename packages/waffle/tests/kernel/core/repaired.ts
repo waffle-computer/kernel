@@ -8,7 +8,18 @@ import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../..
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, WaitFor } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Errno, F, MAX_THREADS, NONE, P, StoreErrno, Task, THREAD_OVER } from "../core.ts"
+import {
+  Errno,
+  F,
+  MAX_THREADS,
+  NONE,
+  P,
+  ProgramFiles,
+  StoreErrno,
+  Task,
+  THREAD_OVER,
+  Unfinished,
+} from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -104,8 +115,10 @@ class Named {
     return fd
   }
   has(what: string, fd: number, name: string): void {
+    this.isOf(what, this.h.row(fd, F.Target), name)
+  }
+  isOf(what: string, handle: number, name: string): void {
     const { files } = this.h.world
-    const handle = this.h.row(fd, F.Target)
     const said = files.pathOfOpen(files.inoOf(handle), handle)
     this.f.equal(what, said === -StoreErrno.NOENT ? REMOVED : said, name)
   }
@@ -484,6 +497,24 @@ const cases: Cases = {
     n.has("emptied", n.open(SECOND_NAME, { flags: Open.TRUNC, write: true }), SECOND_NAME)
     n.has("a new file", n.open("/open/fresh", create), "/open/fresh")
     n.has("a copy", dupTo(h, two, 20, 0), SECOND_NAME)
+    f.isWhole(h)
+  },
+  "the program that a start keeps has the name that it was found by, also after a move"(f) {
+    const n = new Named(f, false)
+    const { h } = n
+    const { calls, kernel } = h.world
+    const programs = new ProgramFiles(calls)
+    h.chmod(FIRST_NAME, 0o755)
+    const found = programs.open(h.task, SECOND_NAME, new Unfinished(h.task.slot))
+    if (typeof found === "number") throw new Error(`no program: ${found}`)
+    n.isOf("the open one", found.handle, SECOND_NAME)
+    n.does("keep", programs.keep(h.task.slot, found.handle))
+    const kept = kernel.fileWord(kernel.proc(h.task.slot, P.Uses) - 1, F.Target)
+    n.isOf("the one that is kept", kept, SECOND_NAME)
+    programs.close(h.task.slot, found.handle)
+    n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
+    n.isOf("after a rename", kept, "/open/moved")
+    kernel.releaseFiles(h.task.slot)
     f.isWhole(h)
   },
   "a move passes the name of an open file on, and a removal or another file takes it away"(f) {

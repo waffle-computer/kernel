@@ -525,6 +525,7 @@ const cases: readonly Case[] = first.concat(
       name: "it has that name however the file was opened",
       script: "opened-names ways",
       out: lines(
+        "the first name: /work/a/one",
         "through a link: /work/b/two",
         "through the link of a folder: /work/b/two",
         "after stat: /work/b/two",
@@ -601,6 +602,7 @@ const cases: readonly Case[] = first.concat(
       name: "whoever gets a descriptor sees the name that it was opened by",
       script: "opened-names passed",
       out: lines(
+        "the first name: /work/a/one",
         "dup: /work/b/two",
         "fork: /work/b/two",
         "a move by the child: /work/b/new",
