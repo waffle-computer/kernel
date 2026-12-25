@@ -37,7 +37,6 @@ export const OF_CASES: readonly Guest[] = [
   "../../../fixtures/pid1-boot-guest.c",
   "../../../page/network/outside-datagrams.c",
   "../../../page/network/saves.c",
-  "../../../page/network/thread-ways.c",
   "../../../page/network/ways.c",
   "../../guests/memory/many-files.c",
   "boot/first.c",

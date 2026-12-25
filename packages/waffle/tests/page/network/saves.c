@@ -1,5 +1,6 @@
 /* saves DIR NAME LAST: somebody else saves numbers in the file DIR/NAME, each larger than the one before. This program is
- * woken for each, and reads what is there. It ends when that is LAST, and says whether an older one ever came back. */
+ * woken when the file changes, and reads what is there. Several saves may come as one. It ends when that is LAST, and says whether
+ * an older one ever came back. */
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>

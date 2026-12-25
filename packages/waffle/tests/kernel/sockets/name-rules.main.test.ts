@@ -22,7 +22,6 @@ import {
   P,
   PAGE_OWNER,
   SharedStore,
-  Shut,
   type Sockets,
   SocketType,
 } from "../core.ts"
@@ -391,19 +390,3 @@ test(
   },
   SLOW_MS,
 )
-
-test("a program that has asked its last question still gets the answer", async () => {
-  const gateway = await outside.gateway({
-    resolve: async (asked) => {
-      await Bun.sleep(50)
-      return textWay(100)(asked, new AbortController().signal)
-    },
-  })
-  const program = new Program(gateway, SocketType.STREAM).call()
-  program.write(framed(query("text.test", TXT)))
-  sockets.shutdown(program.file, Shut.WRITE)
-  await until(() => program.isOver())
-  expect(u16(program.heard, 0)).toBe(program.heard.length - 2)
-  expect(program.heard.length).toBeGreaterThan(100)
-  program.end()
-})

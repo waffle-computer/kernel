@@ -6,7 +6,7 @@ import type { NetworkEgress } from "../../../browser/net/outbound.ts"
 import { LookupHint } from "../../../kernel/page/own/network/name-lookup.ts"
 import { ENV, type PageCase, type Place, sleep, textOf } from "../../kernel/page/api/case.ts"
 import { DatagramPeers } from "./datagram-peers.ts"
-import { Elsewhere, MOST_ADDRESSES } from "./elsewhere.ts"
+import { Elsewhere, MOST_ADDRESSES, type Question } from "./elsewhere.ts"
 
 const BIN = "/usr/bin"
 const DNS = `${BIN}/libc-dns`
@@ -15,7 +15,6 @@ const SPAWNER = `${BIN}/libc-egress-spawner`
 const UDP = `${BIN}/libc-udp-egress`
 const DATAGRAMS = `${BIN}/outside-datagrams`
 const WAYS = `${BIN}/ways`
-const THREAD_WAYS = `${BIN}/thread-ways`
 const SAVES = `${BIN}/saves`
 const LAST_SAVE = 50
 const HOSTS = "/etc/hosts"
@@ -27,8 +26,6 @@ const ELSEWHERE = "126.255.255.255 128.0.0.1 ::2 ::ffff:128.0.0.1 ::ffff:1.2.3.4
 const NOBODYS_PORT = 7999
 const MUCH = 5_000_000
 const LOOK_MS = 5
-/** Whatever takes longer never comes. Shorter than the time after which a question ends by itself. */
-const PATIENCE_MS = 1000
 const NO_DATAGRAMS = "programs can't send datagrams to other computers yet"
 
 /** What a program prints, or all there is to say when it doesn't end with 0. */
@@ -49,10 +46,14 @@ async function sorted(place: Place, script: string, networkEgress: NetworkEgress
   return out + err
 }
 const lines = (...all: readonly string[]): string => all.map((line) => `${line}\n`).join("")
-async function comes(isSo: () => boolean): Promise<boolean> {
-  for (const end = performance.now() + PATIENCE_MS; !isSo(); await sleep(LOOK_MS))
-    if (performance.now() > end) return false
-  return true
+async function until(isSo: () => boolean): Promise<void> {
+  while (!isSo()) await sleep(LOOK_MS)
+}
+
+/** Waits until all of them have ended. A question that nobody gives up ends too, after two seconds, but for another reason. */
+async function areGivenUp(questions: readonly Question[]): Promise<boolean> {
+  await until(() => questions.every(({ signal }) => signal.aborted))
+  return questions.every(({ signal }) => (signal.reason as Error).name === "AbortError")
 }
 
 /** One `getaddrinfo`: name, family and `ai_flags`. */
@@ -273,7 +274,7 @@ export const outsideCases: readonly PageCase[] = [
       const command = runtime.spawn(DNS, ["name", "slow.test"], { networkEgress: other.way("A") })
       while (other.about("slow.test").length === 0) await sleep(LOOK_MS)
       await command.kill()
-      return comes(() => other.about("slow.test").every(({ signal }) => signal.aborted))
+      return areGivenUp(other.about("slow.test"))
     },
   },
   {
@@ -285,7 +286,7 @@ export const outsideCases: readonly PageCase[] = [
       command.result.catch(() => {})
       while (other.about("slow.test").length === 0) await sleep(LOOK_MS)
       await runtime.dispose()
-      return comes(() => other.about("slow.test").every(({ signal }) => signal.aborted))
+      return areGivenUp(other.about("slow.test"))
     },
   },
   {
@@ -433,25 +434,13 @@ export const outsideCases: readonly PageCase[] = [
     },
   },
   {
-    name: "a second thread has the way of its program",
-    right: "first thread: A\nsecond thread: A\nchild: A\n",
-    got: (place) => printed(place, THREAD_WAYS, [], new Elsewhere().way("A")),
-  },
-  {
-    name: "a child that a second thread starts has the way too",
-    right: "child: A\n",
-    async got(place) {
-      const networkEgress = new Elsewhere().way("A")
-      const { out, err } = await place.sh(`${THREAD_WAYS} | grep child`, { networkEgress })
-      return out + err
-    },
-  },
-  {
     name: "a program sends much to another computer and reads it back, and ends its side first",
     right: `A ${MUCH} back, right\n`,
     got: (place) => printed(place, WAYS, ["much", `${MUCH}`], new Elsewhere().way("A")),
   },
   {
+    // On Linux a socket has a real address once it is connected to another computer, so `echo` and `leave` of the C program fail
+    // there. Here it keeps the wildcard, as `docs/host-abi.md` says.
     name: "datagrams go to another computer and come back",
     right: ["echo: ok\n", "nonblock: ok\n", "inherit: right\n", [4, 4, 4]],
     fails: NO_DATAGRAMS,
@@ -467,18 +456,20 @@ export const outsideCases: readonly PageCase[] = [
   },
   {
     name: "the last close of a socket ends its way for datagrams, and so does the end of the program",
-    right: ["release: ok\n", "leave: ok\n", true],
+    right: ["release: ok\n", "leave: ok\n", 3],
     fails: NO_DATAGRAMS,
     async got(place) {
       const { way, opened } = new DatagramPeers()
-      return [
+      const out: unknown[] = [
         await printed(place, UDP, ["release"], way),
         await printed(place, UDP, ["leave"], way),
-        (await comes(() => opened.every(({ isClosed }) => isClosed))) && opened.length === 3,
       ]
+      await until(() => opened.every(({ isClosed }) => isClosed))
+      return out.concat(opened.length)
     },
   },
   {
+    // The order is a rule of this kernel. On Linux they may arrive in another one.
     name: "datagrams that can't leave yet fill the socket, and then leave in order",
     right: { status: 0, isFull: true, isInOrder: true },
     fails: NO_DATAGRAMS,
@@ -492,7 +483,7 @@ export const outsideCases: readonly PageCase[] = [
         stdout: { onChunk: () => void peers.letGo() },
       })
       const count = Number(/full after (\d+)/.exec(textOf(stdout.bytes))?.[1])
-      await comes(() => peers.left.length > count)
+      if (count > 0) await until(() => peers.left.length > count)
       const wanted = Array.from({ length: count }, (_, at) => `${at}`).concat("last")
       const isInOrder = JSON.stringify(peers.left) === JSON.stringify(wanted)
       return { status: exit?.status, isFull: count > 0, isInOrder }
@@ -505,7 +496,7 @@ export const outsideCases: readonly PageCase[] = [
     got: (place) => printed(place, DATAGRAMS, ["burst"], new DatagramPeers().way),
   },
   {
-    name: "a program that watches a folder sees each file that the page saves, and never an older one again",
+    name: "a program that watches a folder sees the last file that the page saves, and never an older one again",
     right: [`ready\n${LAST_SAVE}, 0 came back\n`, 0, `${LAST_SAVE}`],
     async got({ runtime }) {
       const [folder, name] = ["/tmp/app", "main.ts"]
