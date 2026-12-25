@@ -167,12 +167,15 @@ impl Wanted {
             return makes_directory(self.flags).then_some(Err(Errno::EINVAL.into()));
         };
         let how = self.how();
-        let opened = fifos::whole(|| {
-            once_there(|| {
+        let opened = loop {
+            let opened = once_there(|| {
                 path.send();
                 registers::open(self.directory, self.flags, how, self.mode, path)
-            })
-        })?;
+            })?;
+            if let Some(whole) = fifos::whole(opened) {
+                break whole;
+            }
+        };
         Some(opened.map(|opened| {
             let NewFd { fd, is_too_long } = NewFd::from_small(opened);
             if is_too_long {
