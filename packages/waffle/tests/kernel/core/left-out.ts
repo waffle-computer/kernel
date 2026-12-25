@@ -7,6 +7,7 @@ import { Kind } from "../../../kernel/core-ts/terminals/kernel/kinds.ts"
 import {
   Domain,
   NetErrno,
+  Option,
   Shut,
   type Sockets,
   SocketState,
@@ -49,8 +50,11 @@ function isOfOtherFamily(call: Call, at: number): boolean {
   const [own, theirs] = [domainOf(call), new Uint8Array(call.memory.buffer)[call.args[at]!]]
   return own + theirs! === Domain.INET4 + Domain.INET6 && own !== (theirs as Domain)
 }
-/** A connection has the port or the name that somebody wants. */
-function isHeldByConnection(call: Call): boolean {
+/**
+ * Somebody has the port or the name that this socket wants, and TypeScript says something else about that. It lets others in beside
+ * every connection and beside nobody else, whatever `SO_REUSEADDR` says.
+ */
+function isHeldOtherwise(call: Call): boolean {
   const { sockets, args, memory } = call
   const [, at, length] = args as readonly [number, number, number]
   if (length < 3 || length > LONGEST_ADDRESS) return false
@@ -58,9 +62,13 @@ function isHeldByConnection(call: Call): boolean {
   const name = address.subarray(1).join()
   const port = address[1]! * 256 + address[2]!
   const isLocal = domainOf(call) === Domain.UNIX
+  const shares = (socket: number): boolean =>
+    (sockets.get(socket, Socket.Options) & Option.REUSEADDR) !== 0
   return Array.from({ length: MAX_SOCKETS }, (_, other) => other).some((other) => {
     const state: SocketState = sockets.get(other, Socket.State)
-    if (state !== SocketState.CONNECTED && state !== SocketState.CONNECTING) return false
+    if (state === SocketState.FREE || state === SocketState.LISTENING) return false
+    const isConnection = state === SocketState.CONNECTED || state === SocketState.CONNECTING
+    if (!isConnection && !(shares(call.socket) && shares(other))) return false
     if ((sockets.get(other, Socket.Domain) === Domain.UNIX) !== isLocal) return false
     return isLocal
       ? sockets.nameOf(other).join() === name
@@ -135,7 +143,7 @@ const DIFFERS: Readonly<Record<string, Differs>> = {
   bind: (call) =>
     isOfOtherFamily(call, 1) ||
     isPathForInternet(call) ||
-    (isStream(call) && isHeldByConnection(call)),
+    (isStream(call) && isHeldOtherwise(call)),
   listen(call) {
     if (stateOf(call) === SocketState.LISTENING) return mayWakeSomebody(call)
     return domainOf(call) === Domain.UNIX && call.sockets.nameOf(call.socket).length === 0
