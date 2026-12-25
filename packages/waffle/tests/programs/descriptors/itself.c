@@ -148,6 +148,15 @@ static void random_bytes(void) {
   }
 }
 
+static void modes(void) {
+  int master, slave;
+  struct stat file;
+  need(openpty(&master, &slave, NULL, NULL, NULL), "openpty");
+  say("a program's side", chmod(name_of(slave), 0600));
+  need(fstat(slave, &file), "fstat");
+  printf("its mode: %o\n", file.st_mode & 07777);
+  say("the other side", chmod(name_of(master), 0600));
+}
 /* What else looks for a file by its name, and finds one that has only a name in /proc. */
 static const char *connected(const char *path) {
   struct sockaddr_un address = {.sun_family = AF_UNIX};
@@ -185,7 +194,7 @@ static void watches(void) {
 static const struct scene SCENES[] = {
     {"ways", ways},     {"both-ways", both_ways}, {"pipes", pipes},
     {"others", others}, {"terminals", terminals}, {"random", random_bytes},
-    {"connects", connects}, {"watches", watches},
+    {"connects", connects}, {"watches", watches}, {"modes", modes},
 };
 int main(int argc, char **argv) {
   (void)argc;

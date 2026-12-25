@@ -9,6 +9,7 @@ import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { Errno, F, P } from "../core.ts"
 import { clock, stopClock } from "../world.ts"
@@ -197,6 +198,27 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("its open file", kernel.file(h.task.slot, same), kernel.file(h.task.slot, reads))
     f.equal("how many have it", all.word(reads, F.Refs), 2)
     isInRust(f, h, OPEN)
+    f.isWhole(h)
+  },
+  "the mode of a terminal changes by the link of its descriptor, and no other one"(f) {
+    const all = new Itself(f)
+    const { h, program, reads } = all
+    const [master, side] = program.terminal(PtyFlag.NOCTTY)
+    const modeOf = (fd: number): string => {
+      f.equal("fstat", program.fstat(fd), 0)
+      return program.facts.mode.toString(8)
+    }
+    f.equal("by its owner", program.chmod(nameOf(side), 0o600), 0)
+    f.equal("the mode", modeOf(side), "600")
+    for (const fd of [master, reads]) {
+      const before = modeOf(fd)
+      f.equal("of the other side, or of a pipe", program.chmod(nameOf(fd), 0o640), Errno.PERM)
+      f.equal("which stays", modeOf(fd), before)
+    }
+    all.become(OTHERS, GROUP)
+    f.equal("by somebody else", program.chmod(nameOf(side), 0o666), Errno.PERM)
+    f.equal("the mode afterwards", modeOf(side), "600")
+    isInRust(f, h, "path_filestat_set_mode")
     f.isWhole(h)
   },
   "a watch on what has no row in the store says nothing, and goes again"(f) {

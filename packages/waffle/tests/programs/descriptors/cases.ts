@@ -502,6 +502,12 @@ const without: readonly Case[] = [
     out: lines("EACCES", "ECONNREFUSED", "ECONNREFUSED", "ECONNREFUSED"),
   },
   {
+    name: "a terminal gets another mode by the name of its descriptor, and its other side doesn't",
+    script: "itself modes",
+    out: lines("a program's side: ok", "its mode: 600", "the other side: EPERM"),
+    fails: { typescript: "only a descriptor changes the mode of a terminal" },
+  },
+  {
     name: "a program watches names in /proc like others",
     script: "itself watches",
     out: lines(

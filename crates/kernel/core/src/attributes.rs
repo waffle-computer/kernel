@@ -14,7 +14,7 @@ use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, ProcId};
-use ground::lock::{self, Outside, Quiet};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Found, Loaded};
 use ground::tables::files::{Descriptor, File};
@@ -179,7 +179,13 @@ pub extern "C" fn chmod(
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
-            let inode = changeable(find_node(edit.quiet(), question)?)?;
+            let node = find_node(edit.quiet(), question)?;
+            if let Node::Computed(link) = node
+                && follows
+            {
+                return set_linked_mode(*edit, question.who, link, mode);
+            }
+            let inode = changeable(node)?;
             if inode.row().mode().get().is(FileType::Link) {
                 return Err(Errno::ENOTSUP.into());
             }
@@ -192,6 +198,17 @@ pub extern "C" fn chmod(
             Ok(())
         })
     })
+}
+/// For what is open and has no file, by its link in `/proc`. Of these only a terminal has a mode that somebody can change.
+#[inline(always)]
+fn set_linked_mode(locked: Locked, who: Who, link: ProcId, mode: u32) -> Result<(), Refusal> {
+    let file = proc::open_file(locked.quiet(), link).map(FileId::row);
+    if let Some(file) = file
+        && let Behind::Tty | Behind::Master = Behind::of(file.kind().get())
+    {
+        return terminals::set_open_mode(locked, who, file, mode).unpack();
+    }
+    Err(Errno::EPERM.into())
 }
 /// `fchmod`
 #[unsafe(no_mangle)]
