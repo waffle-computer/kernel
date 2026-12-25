@@ -4,7 +4,15 @@
  */
 import { Worker } from "node:worker_threads"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { FdFlag, Open, Resource, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import {
+  ENXIO,
+  FdFlag,
+  Open,
+  Resource,
+  WaitId,
+  WaitOption,
+  Whence,
+} from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type ChildStart, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -58,7 +66,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
-import { Asleep, BUFFER, type Piece, Program, threadsMemory } from "./program.ts"
+import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
 import {
   bytesOf,
   fill,
@@ -67,7 +75,7 @@ import {
   joinApp,
   list,
   modeOf,
-  open,
+  openAs,
   pipe,
   resize,
   Rights,
@@ -356,25 +364,6 @@ function swappedAfterOneStep(
   f.equal("the descriptor changed", locks, 2)
   return answer
 }
-/** Whether a long write ends as it does when the stack is full, after its first piece. */
-function throwsInTheMiddle(write: () => void): boolean {
-  const { set } = Uint8Array.prototype
-  let sets = 0
-  Uint8Array.prototype.set = function (this: Uint8Array, ...args: Parameters<typeof set>) {
-    const isSecond = args[0].length >= PIPE_BUF && ++sets === 2
-    if (isSecond) throw new RangeError("Maximum call stack size exceeded.")
-    return set.apply(this, args)
-  }
-  try {
-    write()
-  } catch (error) {
-    return error instanceof RangeError
-  } finally {
-    Uint8Array.prototype.set = set
-  }
-  return false
-}
-
 /** A new file with so many holes that one step doesn't get to its start. Its descriptor. */
 function longFile(f: Findings, h: Hand, path: string): number {
   const fd = h.open(path, { flags: Open.CREAT, write: true })
@@ -740,7 +729,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     makeFifo(h.world)
     pipe(h)
-    const fd = open(h, FIFO, Rights.BOTH)
+    const fd = openAs(h, FIFO, Rights.BOTH)
     f.isTrue("open", fd > 0)
     write(h, fd, 1)
     f.equal("stat", stat(h, FIFO), 0)
@@ -871,11 +860,14 @@ const cases: Readonly<Record<string, Case>> = {
       threw = true
     }
     f.isTrue("its end throws, and nobody looks for it for ever", threw)
-    // What the core in Rust had changed is taken back before the next change of this Worker, which is this one.
-    kernel.setProc(child.slot, P.NextThread, second + 1)
+    f.isTrue(
+      "another Worker gets the lock at once",
+      h.other.kernel.tryUpdate(() => {}),
+    )
     f.equal("whether the thread still runs", kernel.proc(second, P.Active), 1)
     f.equal("CPU time of threads that are over", kernel.proc(child.slot, P.CpuPast), 0)
     f.equal("threads that are left", kernel.proc(child.slot, P.Threads), 1)
+    kernel.setProc(child.slot, P.NextThread, second + 1)
     kernel.end(second, THREAD_OVER)
     f.equal("CPU time after its end", kernel.proc(child.slot, P.CpuPast), CPU)
     f.equal("threads after its end", kernel.proc(child.slot, P.Threads), 0)
@@ -1052,25 +1044,6 @@ const cases: Readonly<Record<string, Case>> = {
     for (const bytes of [PIPE_BUF + 1, PARTED, AREA.STAGE_BYTES])
       changeBeforeEachLock(f, bytes, 3000)
   },
-  "a long write that threw leaves a file, and the next one goes to another pipe"(f) {
-    const h = new Hand(false)
-    const [writer, reader] = [new Program(h), new Program(h)]
-    writer.pipe()
-    writer.pipe()
-    thread(h, h.task, true)
-    h.task.threaded = true
-    writer.list([BUFFER, LONG])
-    f.isTrue(
-      "it threw",
-      throwsInTheMiddle(() => writer.write(1)),
-    )
-    f.equal("the next write, to the other pipe", writer.write(3), 0)
-    f.equal("its count", writer.moved, LONG)
-    reader.list([BUFFER, PIPE_BYTES])
-    f.equal("bytes in the other pipe", reader.read(2) === 0 ? reader.moved : 0, LONG)
-    f.equal("a file that the thread still keeps", h.world.kernel.proc(h.task.slot, P.Uses), 0)
-    f.isWhole(h)
-  },
   "a SIGPIPE handler of a process with threads writes much to another pipe"(f) {
     for (const jumps of [false, true]) {
       const h = new Hand(false)
@@ -1100,15 +1073,15 @@ const cases: Readonly<Record<string, Case>> = {
         kernel.setProc(slot, P.Pending, 0)
         kernel.setProc(slot, P.Shared, 0)
         f.equal("a file that the thread keeps in the handler", kernel.proc(slot, P.Uses), 0)
-        if (jumps) throw new Error("siglongjmp")
+        if (jumps) throw JUMP
         writeMuch()
         return 1
       }
-      try {
-        writer.write(1)
-      } catch (error) {
-        f.equal("it jumps", (error as Error).message, "siglongjmp")
-      }
+      f.equal(
+        "it jumps",
+        isLeft(() => writer.write(1)),
+        jumps,
+      )
       files.meanwhile = undefined
       if (jumps) writeMuch()
       f.equal("handlers that ran", handled, 1)
@@ -1137,6 +1110,37 @@ const cases: Readonly<Record<string, Case>> = {
     reader.list([BUFFER, PIPE_BYTES])
     f.equal("the pipe behind 0", reader.read(0) === 0 ? reader.moved : 0, 10_000)
     f.equal("the pipe behind 2", reader.read(2), undefined)
+    f.isWhole(h)
+  },
+  "another thread takes the last descriptor before an open of a FIFO gets it"(f) {
+    const h = new Hand(false)
+    const { files, kernel } = h.world
+    makeFifo(h.world)
+    const [program, other] = [new Program(h), new Program(h)]
+    const { slot } = (other.by = childOf(h, h.task, WORKER))
+    thread(h, h.task, true)
+    f.equal("a file", program.open("/open/a", Rights.READ), 0)
+    kernel.setProc(h.task.slot, P.FileLimit, 2)
+    let locks = 0
+    const take = (): void => {
+      files.meanwhile = ++locks < 2 ? take : undefined
+      if (locks === 2) f.equal("the last one", h.other.dup(h.task, 0, 1, true, false), 1)
+    }
+    let waits = 0
+    other.onPark = () => {
+      if (++waits > 1) throw new Asleep("it waits again")
+      const wakes = kernel.proc(slot, P.Wake)
+      files.meanwhile = take
+      f.equal("open", program.open(FIFO, Rights.READ), Errno.MFILE)
+      files.meanwhile = undefined
+      f.isTrue("that wakes the other end", kernel.proc(slot, P.Wake) !== wakes)
+    }
+    // There was a reader for a moment. Linux looks for a descriptor first, so there this open doesn't fail.
+    f.equal("the other end opens", other.open(FIFO, Rights.WRITE), 0)
+    f.equal("a first step, and one that has no room", locks, 2)
+    f.equal("a file that the thread still keeps", kernel.proc(h.task.slot, P.Uses), 0)
+    const written = other.open(FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+    f.equal("nobody reads", written, ENXIO)
     f.isWhole(h)
   },
   "another thread puts a file in the place of the one that a read of several steps is at"(f) {
@@ -1232,28 +1236,6 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("the contents are those of the page", files.w[source], 1)
       files.w[source] = 0
       f.isTrue("and nothing has cut them", h.look("/open/own").size > 0)
-      f.isWhole(h)
-    }
-  },
-  "a call that threw leaves a file, and the next one cuts a long one"(f) {
-    for (const [cut, size] of [
-      [truncateTo(1), 1],
-      [emptied, 0],
-    ] as const) {
-      const h = new Hand(false)
-      h.world.five.close(longFile(f, h, "/open/own"))
-      const writer = new Program(h)
-      writer.pipe()
-      thread(h, h.task, true)
-      h.task.threaded = true
-      writer.list([BUFFER, LONG])
-      f.isTrue(
-        "it threw",
-        throwsInTheMiddle(() => writer.write(1)),
-      )
-      f.isTrue("the thread keeps its file", h.world.kernel.proc(h.task.slot, P.Uses) !== 0)
-      f.isTrue("the next call works", cut(h, "/open/own") >= 0)
-      f.equal("the size of the file", h.look("/open/own").size, size)
       f.isWhole(h)
     }
   },
@@ -1579,6 +1561,7 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "somebody has the lock when a long read goes on",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "another thread changes the descriptor between two steps",
+  "another thread takes the last descriptor before an open of a FIFO gets it",
   "another thread puts a file in the place of the one that a read of several steps is at",
   "another thread puts a file in the place of the one that is cut in several steps",
   "another thread puts a file in the place of the one that open empties in several steps",
@@ -1595,6 +1578,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "somebody has the lock when a read comes",
   "a call that had to wait for the lock has its turn before that counts",
   "another thread changes the descriptor between two steps",
+  "another thread takes the last descriptor before an open of a FIFO gets it",
   "another thread puts a file in the place of the one that a read of several steps is at",
   "another thread puts a file in the place of the one that is cut in several steps",
   "another thread puts a file in the place of the one that open empties in several steps",

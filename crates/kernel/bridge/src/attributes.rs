@@ -1,12 +1,12 @@
 //! What a file is, and what a program changes of it besides its names and bytes: `fstat`, `chmod`, `utimensat` and `access`.
-use crate::asks::once_there;
+use crate::asks::{Starts, once_there};
 use crate::paths::tell;
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, with_path};
-use abi::Answer;
-use abi::layout::{Errno, store, wire};
+use abi::layout::{Errno, may, store, wire};
+use abi::{Answer, follow};
 
 mod kernel {
     use abi::Answer;
@@ -80,9 +80,13 @@ mod slow {
 const SHORT_STAT_BYTES: u32 = 64;
 /// Asks, and tells the program with the first `BYTES` of the fields.
 #[inline(always)]
-fn told<const BYTES: u32>(out: u32, ask: impl Fn() -> (Answer, Found)) -> Here<u32> {
+fn told<const BYTES: u32>(
+    starts: Starts,
+    out: u32,
+    ask: impl Fn() -> (Answer, Found),
+) -> Here<u32> {
     let out = Span::of(out, BYTES)?;
-    once_there(|| {
+    once_there(starts, || {
         let (answer, found) = ask();
         if answer.result().is_ok() {
             tell::<BYTES>(out, &found);
@@ -101,7 +105,7 @@ pub extern "C" fn path_filestat_get(
     const CALL: Call = Call::StatShort;
     turns(bytes);
     let answer = Path::of(path, bytes).and_then(|path| {
-        told::<SHORT_STAT_BYTES>(out, || {
+        told::<SHORT_STAT_BYTES>(Starts::at(directory), out, || {
             path.send();
             registers::stat(directory, flags & wire::FOLLOW, path)
         })
@@ -117,7 +121,7 @@ pub extern "C" fn path_filestat_get(
 pub extern "C" fn fd_filestat_get(fd: i32, out: u32) -> Done {
     const CALL: Call = Call::StatOpenShort;
     turns(0);
-    let answer = told::<SHORT_STAT_BYTES>(out, || registers::fstat(fd));
+    let answer = told::<SHORT_STAT_BYTES>(Starts::NOWHERE, out, || registers::fstat(fd));
     match answer {
         Some(answer) => finish(CALL, 0, errno_of(answer)),
         None => elsewhere(CALL, 0, 0, || slow::fd_filestat_get(fd, out)),
@@ -131,7 +135,7 @@ pub extern "C" fn fd_filestat_ext(fd: i32, out: u32, size: u32) -> Done {
     if size != BYTES {
         return finish(CALL, 0, Errno::EINVAL as i32);
     }
-    let answer = told::<BYTES>(out, || registers::fstat(fd));
+    let answer = told::<BYTES>(Starts::NOWHERE, out, || registers::fstat(fd));
     match answer {
         Some(answer) => finish(CALL, 0, errno_of(answer)),
         None => elsewhere(CALL, 0, 0, || slow::fd_filestat_ext(fd, out, size)),
@@ -140,6 +144,11 @@ pub extern "C" fn fd_filestat_ext(fd: i32, out: u32, size: u32) -> Done {
 
 // Modes
 
+/// `bit` when the flags of a program say to follow a link at the end of the path.
+#[inline(always)]
+fn follow_bit(flags: i32, bit: i32) -> i32 {
+    if flags & wire::FOLLOW != 0 { bit } else { 0 }
+}
 #[unsafe(export_name = "runtime_fs.path_filestat_set_mode")]
 pub extern "C" fn path_filestat_set_mode(
     directory: i32,
@@ -149,11 +158,10 @@ pub extern "C" fn path_filestat_set_mode(
     mode: i32,
 ) -> Done {
     const CALL: Call = Call::SetMode;
-    /// It goes above the permissions.
-    const FOLLOW_SHIFT: i32 = 12;
-    const _: () = assert!(store::PERMISSIONS >> FOLLOW_SHIFT == 0);
-    let asked = mode & store::PERMISSIONS | (flags & wire::FOLLOW) << FOLLOW_SHIFT;
-    match with_path(path, bytes, |path| registers::chmod(directory, asked, path)) {
+    let asked = mode & store::PERMISSIONS | follow_bit(flags, follow::WITH_MODE);
+    match with_path(directory, path, bytes, |path| {
+        registers::chmod(directory, asked, path)
+    }) {
         Some(set) => finish(CALL, bytes, errno_of(set)),
         None => elsewhere(CALL, path, bytes, || {
             slow::path_filestat_set_mode(directory, path, bytes, flags, mode)
@@ -196,7 +204,7 @@ pub extern "C" fn path_filestat_set_times(
 ) -> Done {
     const CALL: Call = Call::SetTimes;
     let follow = flags & wire::FOLLOW;
-    let set = with_path(path, bytes, |path| {
+    let set = with_path(directory, path, bytes, |path| {
         registers::set_times_at(directory, follow, path, which, accessed, modified)
     });
     match set {
@@ -218,11 +226,9 @@ pub extern "C" fn path_access(
     flags: i32,
 ) -> Done {
     const CALL: Call = Call::Access;
-    /// To read, to write and to run it. `FOLLOW` goes above them.
-    const ANY: i32 = 7;
-    const FOLLOW_SHIFT: i32 = 3;
-    let asked = wanted & ANY | (flags & wire::FOLLOW) << FOLLOW_SHIFT;
-    match with_path(path, bytes, |path| {
+    const ANY: i32 = may::READ | may::WRITE | may::SEARCH;
+    let asked = wanted & ANY | follow_bit(flags, follow::WITH_RIGHTS);
+    match with_path(directory, path, bytes, |path| {
         registers::access(directory, asked, path)
     }) {
         Some(may) => finish(CALL, bytes, errno_of(may)),

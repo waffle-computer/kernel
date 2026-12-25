@@ -119,7 +119,7 @@ const cases: readonly ScriptCase[] = [
       "lstat of-target: file",
       "a second name of the file: 1",
     ),
-    fails: { new: "linkat follows no link when it is asked to" },
+    fails: { typescript: "linkat follows no link when it is asked to" },
   },
   {
     name: "only the real /dev and /proc have devices and descriptors",
@@ -361,7 +361,7 @@ const cases: readonly ScriptCase[] = [
       "open dir/. O_WRONLY | O_CREAT | O_EXCL: EEXIST",
       "open dir/../ O_WRONLY | O_CREAT | O_EXCL: EEXIST",
     ),
-    fails: { new: "it is EISDIR for a new file with dots at the end" },
+    fails: { typescript: "it is EISDIR for a new file with dots at the end" },
   },
   {
     name: "a folder is removed with slashes and not with dots at the end",
@@ -395,7 +395,7 @@ const cases: readonly ScriptCase[] = [
       "lstat file: file",
       "lstat file-link: link",
     ),
-    fails: { new: "unlink and rmdir don't see the slash at the end" },
+    fails: { typescript: "unlink and rmdir don't see the slash at the end" },
   },
   {
     name: "a folder is moved with slashes and not with dots at the end",
@@ -429,7 +429,7 @@ const cases: readonly ScriptCase[] = [
       "lstat link: link",
       "lstat moved: ENOENT",
     ),
-    fails: { new: "rename doesn't see the slash at the end" },
+    fails: { typescript: "rename doesn't see the slash at the end" },
   },
   {
     name: "no second name where one is, and none for a folder",
@@ -456,7 +456,6 @@ const cases: readonly ScriptCase[] = [
       'link("dir/", "new/"): ENOENT',
       "lstat new: ENOENT",
     ),
-    fails: { new: "link and symlink don't see the slash at the end" },
   },
   {
     name: "the root can't be removed, moved, replaced or written",

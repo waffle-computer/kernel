@@ -2,12 +2,23 @@
  * What calls with files do in Rust as Linux does it, and not in TypeScript, so that the comparison of both leaves it out. In a
  * process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/file-rules.ts [CASE...]`.
  */
-import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, ModeBit, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Change, Errno, FOLLOW, Head, ROOT_INO } from "../core.ts"
+import {
+  Change,
+  Errno,
+  F,
+  FOLLOW,
+  HandleField,
+  Head,
+  P,
+  PROC_BASE,
+  ROOT_INO,
+  StoreErrno,
+} from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -17,6 +28,7 @@ import { BUFFER, Program } from "./program.ts"
 import {
   access,
   atTheEnd,
+  blocksOf,
   bytesOf,
   chdir,
   chmod,
@@ -30,6 +42,8 @@ import {
   mkfifo,
   modeOf,
   moved,
+  open,
+  openAs,
   pipe,
   placeless,
   read,
@@ -37,6 +51,7 @@ import {
   readlink,
   rename,
   resize,
+  Rights,
   rmdir,
   save,
   seek,
@@ -45,6 +60,7 @@ import {
   stat,
   symlink,
   truncate,
+  umask,
   unlink,
   write,
   writeAt,
@@ -52,7 +68,9 @@ import {
 import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
-const [ROOT, OWNER, STRANGER] = [0, 1, 3] as const
+/** The third has the group of the second. */
+const [ROOT, OWNER, MEMBER, STRANGER] = [0, 1, 2, 3] as const
+const five = ({ world }: Hand): Hand["world"]["five"] => world.five
 /** What `access` can ask for. */
 const [READS, WRITES, RUNS] = [4, 2, 1] as const
 const NOTHING_OPEN = 40
@@ -241,6 +259,7 @@ const cases: Cases = {
         call("its new mode", modeOf(h) & 0o777, 0o500)
         call("utimensat", setTimes(h, one))
         call("chdir", chdir(h, one))
+        call("chdir away", chdir(h, "/"))
         call("rmdir", rmdir(h, one))
         call("symlink", symlink(h, one, one))
         call("readlink", readlink(h, one))
@@ -256,6 +275,13 @@ const cases: Cases = {
         call("stat of what is gone", stat(h, one), NOENT)
         call("rename to a new name", rename(h, "/open/second", other))
         call("stat of the new name", stat(h, other))
+        // One of the two begins at the root, and the other one where the program works.
+        call("chdir below", chdir(h, "/open/d"))
+        call("link to a name there", link(h, other, name))
+        call("stat of that", stat(h, `/open/d/${name}`))
+        call("link from there", link(h, name, "/open/fourth"))
+        call("stat of the fourth", stat(h, "/open/fourth"))
+        call("chdir back", chdir(h, "/"))
         atTheEnd.text = undefined
         staysInRust(f, h)
         f.isWhole(h)
@@ -288,6 +314,194 @@ const cases: Cases = {
     h.as(STRANGER)
     f.equal("the directory is asked last", link(h, "/etc/passwd", "/etc/other"), PERM)
     f.equal("and it says no", link(h, "/open/a", "/etc/other"), ACCES)
+    f.isWhole(h)
+  },
+  "in a directory with the sticky bit, only who owns a file or the directory takes its name away"(
+    f,
+  ) {
+    const { PERM } = Errno
+    const calls = {
+      unlink: (h: Hand, name: string) => unlink(h, `/open/tmp/${name}`),
+      "rename away": (h: Hand, name: string) => rename(h, `/open/tmp/${name}`, "/open/away"),
+      "rename within": (h: Hand, name: string) => rename(h, `/open/tmp/${name}`, "/open/tmp/else"),
+      "rename onto it": (h: Hand, name: string) => {
+        symlink(h, "text", "/open/own")
+        return rename(h, "/open/own", `/open/tmp/${name}`)
+      },
+    } as const
+    for (const [what, call] of Object.entries(calls))
+      for (const [user, directoryOf, want] of [
+        [MEMBER, ROOT, PERM],
+        [STRANGER, ROOT, PERM],
+        [OWNER, ROOT, 0],
+        [ROOT, STRANGER, 0],
+        [STRANGER, STRANGER, 0],
+      ] as const) {
+        const h = new Hand(false)
+        h.as(directoryOf)
+        f.equal("mkdir", mkdir(h, "/open/tmp"), 0)
+        h.chmod("/open/tmp", 0o1777)
+        h.as(OWNER)
+        f.equal("symlink", symlink(h, "text", "/open/tmp/theirs"), 0)
+        f.equal("mkdir", mkdir(h, "/open/tmp/folder"), 0)
+        const said = `${what} by ${user} in the directory of ${directoryOf}`
+        f.equal(said, call(h.as(user), "theirs"), want)
+        if (what === "unlink")
+          f.equal(`rmdir by ${user}`, rmdir(h.as(user), "/open/tmp/folder"), want)
+        f.isWhole(h)
+      }
+    const h = new Hand(false)
+    h.chmod("/open/d", 0o1755)
+    h.as(STRANGER)
+    f.equal("no right to the directory", unlink(h, "/open/d/none"), Errno.NOENT)
+    symlink(h.as(ROOT), "text", "/open/d/there")
+    f.equal("that is told first", unlink(h.as(STRANGER), "/open/d/there"), Errno.ACCES)
+  },
+  "a directory with the set-group bit gives its group to what is made in it"(f) {
+    const h = new Hand(false)
+    const TEAM = 100
+    const [ALL, SET_GROUP] = [0o777, 0o2000]
+    f.equal("mkdir", mkdir(h.as(OWNER), "/open/team"), 0)
+    h.chmod("/open/team", SET_GROUP | ALL)
+    h.as(STRANGER)
+    f.equal("mask", umask(h, 0), 0)
+    f.equal("mkdir", mkdir(h, "/open/team/folder"), 0)
+    f.equal("symlink", symlink(h, "text", "/open/team/link"), 0)
+    five(h).close(h.open("/open/team/folder/file", { flags: Open.CREAT, write: true }))
+    const runs = { flags: Open.CREAT, write: true, mode: SET_GROUP | ALL }
+    five(h).close(h.open("/open/team/tool", runs))
+    five(h).close(h.open("/open/team/lock", { ...runs, mode: SET_GROUP | 0o666 }))
+    five(h).close(h.open("/open/tool", runs))
+    const theirs = { gid: 200, uid: 1002 }
+    for (const [path, gid, mode] of [
+      // This call makes a directory for its owner alone.
+      ["/open/team/folder", TEAM, SET_GROUP | 0o700],
+      ["/open/team/link", TEAM, ALL],
+      ["/open/team/folder/file", TEAM, 0o666],
+      // Who isn't in the group makes no program that runs as it.
+      ["/open/team/tool", TEAM, ALL],
+      ["/open/team/lock", TEAM, SET_GROUP | 0o666],
+      ["/open/tool", theirs.gid, SET_GROUP | ALL],
+    ] as const) {
+      const seen = h.look(path, { nofollow: true })
+      f.equal(`the group of ${path}`, seen.gid, gid)
+      f.equal(`the owner of ${path}`, seen.uid, theirs.uid)
+      f.equal(`the mode of ${path}`, seen.mode & 0o7777, mode)
+    }
+    f.equal("chmod by who isn't in it", chmod(h, "/open/team/folder", SET_GROUP | ALL), 0)
+    f.equal("takes the bit away", h.look("/open/team/folder").mode & 0o7777, ALL)
+    f.equal("chmod by who is", chmod(h, "/open/tool", SET_GROUP | 0o755), 0)
+    f.equal("keeps it", h.look("/open/tool").mode & 0o7777, SET_GROUP | 0o755)
+    h.as(MEMBER)
+    five(h).close(h.open("/open/team/ours", runs))
+    f.equal("who is in it makes one", h.look("/open/team/ours").mode & 0o7777, SET_GROUP | 0o755)
+    f.isWhole(h)
+  },
+  "whoever changes a file and isn't root takes the bits away that make it run as somebody else"(f) {
+    const [PATH, SIZE] = ["/open/tool", 100]
+    const { SET_USER, SET_GROUP, STICKY } = ModeBit
+    const calls = {
+      write: (h: Hand, fd: number) => fill(h, fd, 10),
+      "a long write": (h: Hand, fd: number) => fill(h, fd, 2 * AREA.STAGE_BYTES),
+      pwrite: (h: Hand, fd: number) => writeAt(h, fd, 50, 10),
+      "ftruncate to the same size": (h: Hand, fd: number) => resize(h, fd, SIZE),
+      truncate: (h: Hand) => truncate(h, PATH, 5),
+      O_TRUNC: (h: Hand) => five(h).close(h.open(PATH, { flags: Open.TRUNC, write: true })),
+    } as const
+    const tries = [
+      [OWNER, SET_USER | 0o666, 0o666],
+      [OWNER, SET_USER | SET_GROUP | 0o777, 0o777],
+      [OWNER, SET_GROUP | 0o777, 0o777],
+      // Nobody can run it as the group, so for who is in that this bit means something else.
+      [OWNER, SET_GROUP | 0o666, SET_GROUP | 0o666],
+      [STRANGER, SET_USER | SET_GROUP | 0o666, 0o666],
+      [OWNER, STICKY | 0o666, STICKY | 0o666],
+      [ROOT, SET_USER | SET_GROUP | 0o777, SET_USER | SET_GROUP | 0o777],
+    ] as const
+    for (const [what, call] of Object.entries(calls))
+      for (const [user, mode, left] of tries) {
+        const h = new Hand(false)
+        const made = h.as(OWNER).open(PATH, { flags: Open.CREAT, write: true })
+        f.equal("a file", fill(h, made, SIZE), 0)
+        h.as(ROOT).chmod(PATH, mode)
+        const fd = h.as(user).open(PATH, { write: true })
+        const said = `${what} by ${user}, ${mode.toString(8)}`
+        const seen = (): string => (h.look(PATH).mode & 0o7777).toString(8)
+        f.equal(`${said}: a write of nothing`, write(h, fd, 0), 0)
+        f.equal(`${said}: leaves all`, seen(), mode.toString(8))
+        f.equal(said, call(h, fd), 0)
+        f.equal(`${said}: the mode`, seen(), left.toString(8))
+        f.isWhole(h)
+      }
+  },
+  "a call that sets no time doesn't ask for the file"(f) {
+    const h = new Hand(false)
+    h.as(STRANGER)
+    for (const path of ["/open/none", "/etc/passwd", "/etc/passwd/none", "/home/u/ro"])
+      f.equal(path, setTimes(h, path, 0), 0)
+    f.equal("what isn't open", setTimesOpen(h, NOTHING_OPEN, 0), 0)
+    f.isWhole(h)
+  },
+  "a directory gets another one above it only from who may write to it"(f) {
+    const h = new Hand(false)
+    h.as(OWNER)
+    f.equal("mkdir", mkdir(h, "/open/theirs"), 0)
+    h.as(STRANGER)
+    f.equal("another name", rename(h, "/open/theirs", "/open/still"), 0)
+    f.equal("another directory", rename(h, "/open/still", "/open/d/still"), Errno.ACCES)
+    h.chmod("/open/still", 0o777)
+    f.equal("one that all can write to", rename(h, "/open/still", "/open/d/still"), 0)
+    h.chmod("/open/d/still", 0o500)
+    f.equal("root", rename(h.as(ROOT), "/open/d/still", "/open/still"), 0)
+    f.equal(
+      "its own, without the right",
+      rename(h.as(OWNER), "/open/still", "/open/d/s"),
+      Errno.ACCES,
+    )
+    f.isWhole(h)
+  },
+  "of several things that are wrong, rename tells what Linux tells"(f) {
+    const h = new Hand(false)
+    const { ACCES, INVAL, ISDIR, NAMETOOLONG, NOENT, NOTDIR, NOTEMPTY, BUSY } = StoreErrno
+    const LONG = "n".repeat(256)
+    h.chmod("/open/d", 0o755)
+    for (const path of [
+      "/open/d/in",
+      "/open/d/in/deep",
+      "/open/full",
+      "/open/full/in",
+      "/open/none",
+    ])
+      f.equal(`mkdir ${path}`, mkdir(h, path), 0)
+    h.chmod("/open/d/in", 0o755)
+    symlink(h, "text", "/open/d/link")
+    h.as(STRANGER)
+    for (const [from, to, want] of [
+      // The directory says no before anybody asks what the files are.
+      ["/open/a", "/open/d/in", ACCES],
+      ["/open/full", "/open/d/link", ACCES],
+      ["/open/full", "/open/d/in", ACCES],
+      ["/open/d/in", "/open/a", ACCES],
+      ["/open/a", "/open/full", ISDIR],
+      ["/open/full", "/open/a", NOTDIR],
+      ["/open/a", "/open/a/", NOTDIR],
+      // Each is somewhere in the other one.
+      ["/open/d", "/open/d/in/new", INVAL],
+      ["/open/d/in", "/open/d", NOTEMPTY],
+      ["/open/d/link", "/open/d", NOTEMPTY],
+      ["/open/d/link/", "/open/d", NOTEMPTY],
+      ["/open/nothing", `/open/${LONG}`, NOENT],
+      ["/open/a", `/open/${LONG}`, NAMETOOLONG],
+      [`/open/${LONG}`, "/open/a/x", NOTDIR],
+      ["/open/.", `/open/${LONG}`, BUSY],
+    ] as const)
+      f.equal(`rename ${from.slice(0, 20)} to ${to.slice(0, 20)}`, rename(h, from, to), want)
+    h.as(ROOT)
+    f.equal("a full one", rename(h, "/open/none", "/open/full"), NOTEMPTY)
+    f.equal("an empty one", rename(h, "/open/full", "/open/none"), 0)
+    f.equal("mkdir", mkdir(h, `/open/${LONG}`), NAMETOOLONG)
+    f.equal("a size below 0", truncate(h, "/open/nothing", -1), INVAL)
+    f.equal("of nothing that is open", resize(h, NOTHING_OPEN, -1), INVAL)
     f.isWhole(h)
   },
   "a second name is one of the link, or with a flag one of the file"(f) {
@@ -330,6 +544,32 @@ const cases: Cases = {
     f.equal("the same for a second name", link(h, `${thirty}/new`, `${thirty}/end0`), 0)
     f.equal("41 to the second", rename(h, "/open/new", `${tooMany}/other`), LOOP)
     f.equal("41 to the first", rename(h, `${tooMany}/new`, "/open/other"), LOOP)
+    f.isWhole(h)
+  },
+  // Tools add up what files take. It was counted in pieces of 512 bytes.
+  "a file takes whole pages, whether its path or its descriptor is asked"(f) {
+    const h = new Hand(false)
+    const PATH = "/open/measured"
+    const fd = open(h, PATH, Open.CREAT)
+    const sizes = [
+      [0, 0],
+      [1, 8],
+      [4096, 8],
+      [4097, 16],
+      [5000, 16],
+      [100_000, 200],
+    ] as const
+    for (const [size, want] of sizes) {
+      f.equal(`resize to ${size}`, resize(h, fd, size), 0)
+      f.equal(`fstat of ${size}`, fstat(h, fd), 0)
+      f.equal(`its descriptor, ${size} bytes`, blocksOf(h), want)
+      f.equal(`stat of ${size}`, stat(h, PATH), 0)
+      f.equal(`its path, ${size} bytes`, blocksOf(h), want)
+    }
+    for (const path of ["/open", "/dev/null"]) {
+      f.equal(`stat of ${path}`, stat(h, path), 0)
+      f.equal(path, blocksOf(h), 0)
+    }
     f.isWhole(h)
   },
   // It changed the file that the link leads to.
@@ -381,7 +621,7 @@ const cases: Cases = {
     f.isTrue("a name is only opened", h.open("/open/d", { flags: flags | Open.PATH }) >= 0)
     f.isWhole(h)
   },
-  // It said 0 for any number.
+  // It said 0 for any number. As on Linux, only `read` asks what the file is, and `readv` of nothing doesn't.
   "a read or a write of nothing asks what the descriptor is"(f) {
     const h = new Hand(false)
     const { BADF, ISDIR } = Errno
@@ -401,7 +641,8 @@ const cases: Cases = {
       ["its start", start, BADF, 0],
     ] as const)
       for (const pieces of [[], [0], [0, 0]]) {
-        f.equal(`read of ${what}, ${pieces.length} pieces`, read(h, fd, ...pieces), ofRead)
+        const errno = ofRead === ISDIR && pieces.length !== 1 ? 0 : ofRead
+        f.equal(`read of ${what}, ${pieces.length} pieces`, read(h, fd, ...pieces), errno)
         f.equal(`write to ${what}, ${pieces.length} pieces`, write(h, fd, ...pieces), ofWrite)
       }
     f.isWhole(h)
@@ -497,6 +738,34 @@ const cases: Cases = {
       f.equal(path, truncate(h.as(STRANGER), path, 0), want)
     f.isWhole(h)
   },
+  "only who has opened a directory to read it gets its names"(f) {
+    const h = new Hand(false)
+    const PATH = "/open/closed"
+    const { ACCES, BADF, NOTDIR } = Errno
+    f.equal("mkdir", mkdir(h, PATH), 0)
+    f.equal("mkdir in it", mkdir(h, `${PATH}/secret`), 0)
+    const names = (fd: number): string => {
+      const errno = list(h, fd)
+      if (errno !== 0) return `errno ${errno}`
+      return new TextDecoder().decode(bytesOf(h)).includes("secret") ? "all names" : "some names"
+    }
+    // Who may search it can use it as a place, but is not told what is in it.
+    h.chmod(PATH, 0o711)
+    h.as(STRANGER)
+    const place = openAs(h, PATH, Rights.NONE)
+    f.isTrue(`without a right it opens: ${place}`, place >= 0)
+    f.equal("the names", names(place), `errno ${BADF}`)
+    f.equal("fstat", fstat(h, place), 0)
+    f.equal("to list it", openAs(h, PATH, Rights.LIST), -ACCES)
+    f.equal("to read it", openAs(h, PATH, Rights.READ), -ACCES)
+    h.as(ROOT).chmod(PATH, 0o755)
+    h.as(STRANGER)
+    f.equal("the names, when they may read it since", names(place), `errno ${BADF}`)
+    f.equal("the names, opened to list it", names(openAs(h, PATH, Rights.LIST)), "all names")
+    f.equal("the names, opened to read it", names(openAs(h, PATH, Rights.READ)), "all names")
+    f.equal("those of a file", names(openAs(h, "/open/a", Rights.NONE)), `errno ${NOTDIR}`)
+    f.isWhole(h)
+  },
   "a directory that is gone has nothing in it, not even itself"(f) {
     const h = new Hand(false)
     mkdir(h, "/open/gone")
@@ -549,6 +818,28 @@ const cases: Cases = {
     }
     f.isWhole(h)
   },
+  "nothing is left of the open directory whose rows the next one gets"(f) {
+    const h = new Hand(false)
+    const { files, kernel } = h.world
+    const rowsOf = (file: number) => {
+      const target = kernel.fileWord(file, F.Target)
+      const place = files.at.handle + target * HandleField.WORDS + HandleField.DIR_AT
+      return { file, target, place: files.w[place], mark: kernel.fileWord(file, F.Mark) }
+    }
+    const fd = h.open("/open", { flags: Open.DIRECTORY })
+    f.equal("a list of it", list(h, fd), 0)
+    const file = kernel.file(h.task.slot, fd)
+    kernel.markFile(file)
+    const old = rowsOf(file)
+    f.isTrue("it has a place and a mark", old.place !== 0 && old.mark !== 0)
+    h.world.five.close(fd)
+    f.equal("chdir", chdir(h, "/open/d"), 0)
+    const next = rowsOf(kernel.words[PROC_BASE + h.task.slot * P.WORDS + P.Cwd]! - 1)
+    f.equal("rows of the next one", `${next.file} ${next.target}`, `${old.file} ${old.target}`)
+    f.equal("its place", next.place, 0)
+    f.equal("its mark", next.mark, 0)
+    f.isWhole(h)
+  },
   "a link that is open can be read by its descriptor"(f) {
     const h = new Hand(false)
     symlink(h, "/open/none", "/open/way")
@@ -559,6 +850,10 @@ const cases: Cases = {
     unlink(h, "/open/way")
     f.equal("without a name", readlink(h, "", fd), 0)
     f.equal("its text then", text(), "/open/none")
+    atTheEnd.text = 0
+    f.equal("without a name, where the memory ends", readlink(h, "", fd), 0)
+    f.equal("its text once more", text(), "/open/none")
+    atTheEnd.text = undefined
     const { BADF, INVAL, NOENT } = Errno
     f.equal("a file", readlink(h, "", h.open("/open/a")), NOENT)
     f.equal("where the program is", readlink(h, ""), NOENT)
@@ -649,6 +944,43 @@ const cases: Cases = {
     child.list([BUFFER, 3 * STEP])
     f.equal("the next read", child.read(fd), 0)
     f.equal("begins where the child wanted", child.moved, STEP - THEIRS)
+    f.isWhole(h)
+  },
+  // Rust can't tell it, so each of these calls has to ask whether somebody wants to hear.
+  "whoever watches files hears of every call that changes one"(f) {
+    const h = new Hand(false)
+    const { five } = h.world
+    const told = new Set<Change>()
+    const ALL = -1
+    hearOf(h, ALL, (change) => void told.add(change))
+    const fd = open(h, "/open/seen", Open.CREAT)
+    f.isTrue("a new file", told.has(Change.CREATED))
+    const calls: readonly (readonly [what: string, call: () => number, wanted: Change])[] = [
+      ["write", () => fill(h, fd, 100), Change.WRITTEN],
+      ["pread", () => readAt(h, fd, 0, 10), Change.READ],
+      ["pwrite", () => writeAt(h, fd, 50, 100), Change.WRITTEN],
+      ["ftruncate", () => resize(h, fd, 80), Change.WRITTEN],
+      ["truncate", () => truncate(h, "/open/seen", 60), Change.WRITTEN],
+      ["truncate to more", () => truncate(h, "/open/seen", 70), Change.WRITTEN],
+      ["O_TRUNC", () => five.close(open(h, "/open/seen", Open.TRUNC)), Change.WRITTEN],
+      ["chmod", () => chmod(h, "/open/seen", 0o600), Change.ATTRIBUTES],
+      ["fchmod", () => fchmod(h, fd, 0o644), Change.ATTRIBUTES],
+      ["utimensat", () => setTimes(h, "/open/seen"), Change.ATTRIBUTES],
+      ["futimens", () => setTimesOpen(h, fd), Change.ATTRIBUTES],
+      ["link", () => link(h, "/open/seen", "/open/other"), Change.CREATED],
+      ["symlink", () => symlink(h, "seen", "/open/way"), Change.CREATED],
+      ["mkdir", () => mkdir(h, "/open/fresh"), Change.CREATED],
+      ["rename", () => rename(h, "/open/other", "/open/fresh/other"), Change.MOVED_TO],
+      ["unlink", () => unlink(h, "/open/fresh/other"), Change.DELETED],
+      ["rmdir", () => rmdir(h, "/open/fresh"), Change.DELETED],
+      ["unlink of the last name", () => unlink(h, "/open/seen"), Change.DELETED],
+      ["close", () => five.close(fd), Change.GONE],
+    ]
+    for (const [what, call, wanted] of calls) {
+      told.clear()
+      f.equal(what, call(), 0)
+      f.isTrue(`${what}: nobody is told of ${Change[wanted]}`, told.has(wanted))
+    }
     f.isWhole(h)
   },
   // `access` said yes to everything but running a file.

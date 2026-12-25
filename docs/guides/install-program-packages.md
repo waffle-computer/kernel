@@ -49,6 +49,8 @@ const pkg = defineProgramPackage({
 });
 ```
 
+For a program whose libraries are files of their own, [`linkedSource`](link-libraries.md) makes the `source`.
+
 ## Install into a runtime
 
 The simplest way is passing packages directly to `createRuntime()` or `runtime.programs.onDemand()`:
@@ -89,9 +91,11 @@ with `createRuntime({ preparedReceipts: [receipt] })`. A registered program's
 
 - Two programs in one call claiming the same path throw `ProgramConflictError` before changing any files.
 - An already-registered path or a colliding non-marker file fails the call, rolls back every registration and marker created by that call, and runs package `dispose` hooks. Matching markers left on persistent storage by an earlier page load are reused cleanly.
-- A fetch, `source()`, or compile failure fails only that execution (`EIO` for failed fetch, `ENOEXEC` for invalid Wasm). Later runs retry cleanly.
+- A failed fetch or `source()`, and bytes that are cut off, aren't a program or don't match their receipt, end only that start, with `EIO`. `onLoad` gets the reason, and the next start loads the program again. Wasm that arrives whole and still can't run gives `ENOEXEC`.
 - The built-in `preview1` launcher accepts [threaded programs](../host-abi.md#threaded-program-imports). Invalid thread imports or an incompatible shared memory declaration fail admission with `ENOEXEC`. A program that uses [exec](../host-abi.md#process-image-replacement) needs enough memory for both the running and reserved images.
 
 ## Uninstall
 
 `installation.dispose()` (or `handle.remove()` on a `runtime.programs` entry) stops new launches immediately, removes unchanged owned markers atomically, waits for running processes of those programs to stop physically, runs each package's `dispose` hook once, and releases the paths.
+
+`runtime.dispose()` runs the `dispose` hooks of the packages in `runtime.programs` too, and waits for them however long they take. Give a hook that waits for something outside a time limit of its own. See [cleanup functions](../storage.md#cleanup-functions).

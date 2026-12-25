@@ -3,7 +3,9 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { FileActionKind } from "../../../kernel/abi/calls.ts"
+import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
+import { newBroken } from "../../../kernel/abi/gate.ts"
+import { causeOf } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   Access,
@@ -17,6 +19,7 @@ import {
   Signal,
   SignalMode,
   Whence,
+  TIMER_ABSTIME,
 } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
@@ -45,6 +48,7 @@ import {
   W,
   WaitResult,
   WORKER_BASE,
+  Unfinished,
 } from "../core.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { AT_CWD, OTHER, stopClock, WORKER, type World } from "../world.ts"
@@ -55,7 +59,7 @@ import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { kill, Rights, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
-import { Asleep, BUFFER, OUT, Program, threadsMemory } from "./program.ts"
+import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
@@ -74,24 +78,22 @@ const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
 /**
  * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
- * ends a call that waits for the disk. It takes any time for a sleep. And a thread whose wait an exception ended waits at the old
- * place for ever. That core is a copy that goes when the last call is in Rust, so it stays as it is.
+ * ends a call that waits for the disk. It takes any time for a sleep, and saves a file for `O_SYNC` that is only in memory. That
+ * core is a copy that goes when the last call is in Rust, so it stays as it is.
  */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "programs that read one pipe are woken in turns, so that each gets something",
   "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
-  "a sleep for a time that is none",
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
   "a call that waits for a lock puts that aside for a handler",
   // What Linux does, and the TypeScript core never did.
   "a write with O_SYNC to a file in memory does not wait",
-  "an exception ends a read that waits, and an open of a FIFO follows",
   "a FIFO that a handler finds isn't open",
   "other threads don't see a FIFO that is being opened",
+  "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits",
   "another thread takes the last descriptor while an open of a FIFO waits",
   "another thread starts a program while an open of a FIFO waits",
-  "a thread leaves while its lock on bytes waits, and its process goes on",
   "a range counted from the position or the end stays while its lock waits",
   "pipes, FIFOs and whatever else is open can be locked",
   "a descriptor that is only a name can't be locked",
@@ -99,11 +101,11 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a circle of processes in which a second thread waits",
   "a circle with the lock of an open file in it",
   "flock looks at the operation before the descriptor",
-  "an exception ends a wait, and the next one is for another word",
   "every call looks at the clock when its turn is over, and goes on",
   "a program that calls for more than one turn stays in Rust",
   "a program that was told to end doesn't hear that it can't start a thread",
   "a stop that comes between two calls holds before the next one comes back",
+  "a write with O_SYNC of nothing, or to a file in memory, does not wait",
 ])
 /** With calls left before the next look at the clock, and with none. */
 const BUDGETS = [1000, 0] as const
@@ -158,6 +160,15 @@ function onFirstWait(program: Program, act: () => void): () => number {
 /** A signal in a mask of the program. */
 const bitOf = (signal: number): bigint => 1n << BigInt(signal - 1)
 const send = ({ task, world: { kernel } }: Hand): void => void kernel.kill(task.pid, Signal.INT)
+/** A signal comes while `call` waits, and its handler jumps out of the call. No other one runs after that. */
+function jumpsOut(f: Findings, h: Hand, program: Program, call: () => void): void {
+  handles(h, program, RAN, () => {
+    throw JUMP
+  })
+  onFirstWait(program, () => send(h))
+  f.isTrue("it jumps", isLeft(call))
+  program.place.seat.dispatch = undefined
+}
 /**
  * A signal is due when the next call begins to wait, so its handler runs before that call sleeps. It may nap itself, and then does
  * `act`. Any other sleep throws.
@@ -325,7 +336,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
   const memory = threadsMemory()
   const core = h.world.kernel.core as RustCore
-  core.beside(memory, imports, budget, waits as unknown as Waits).enter(h.task.slot)
+  const broken = newBroken()
+  core.beside(memory, imports, budget, waits as unknown as Waits, broken).enter(h.task.slot)
   const bare = (whole: string): Bare => {
     const [from, name] = whole.split(".") as [string, string]
     const call = imports[from]![name] as unknown as (...args: readonly unknown[]) => number
@@ -340,7 +352,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
       )
       try {
         call(...given)
-      } catch (error) {
+      } catch (thrown) {
+        const error = causeOf({ broken }, thrown)
         if (!(error instanceof Asleep)) throw error
       }
       return said
@@ -401,6 +414,13 @@ function outlivesTheLost(f: Findings, leaves: (world: World, lost: Task) => void
   f.isWhole(h)
   isInRust(f, h, "fd_flock")
   isInRust(f, h, "fd_close")
+}
+/** Somebody may watch files, as an editor does. Then an end is made in TypeScript, and later calls are in Rust again. */
+function endsWatched({ at, words }: World, isWatched: boolean, end: () => void): void {
+  const watched = at.base + Head.WATCHED
+  words[watched] = Number(isWatched)
+  end()
+  words[watched] = 0
 }
 /**
  * Two files that a program with threads has open. The first page of one is only on disk. When a call of its first thread waits
@@ -593,23 +613,16 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_read")
   },
-  "an exception ends a read that waits, and one of another pipe follows"(f) {
+  "a handler jumps out of a read that waits, and one of another pipe follows"(f) {
     const h = new Hand(false)
     const [reader, writer] = [new Program(h), new Program(h)]
     reader.pipe()
     reader.pipe()
     writer.by = secondThread(h)
-    reader.onPark = () => {
-      throw new RangeError("Maximum call stack size exceeded.")
-    }
-    reader.list([BUFFER, LITTLE])
-    let error: unknown
-    try {
+    jumpsOut(f, h, reader, () => {
+      reader.list([BUFFER, LITTLE])
       reader.read(0)
-    } catch (thrown) {
-      error = thrown
-    }
-    f.isTrue("it threw", error instanceof RangeError)
+    })
     writes(f, writer, 1, OLD)
     writes(f, writer, 3, NEW)
     reads(f, reader, 2, NEW)
@@ -763,7 +776,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a write to a file with O_SYNC waits once for the disk, however long it is"(f) {
     const [PIECES_OF_THE_STAGE, STEPS] = [20_000, 150_000]
-    // With the core in TypeScript, a program has `fd_pwrite` only when it asks for it.
+    // Only Rust offers `fd_pwrite` to a program that didn't ask for it.
     const places = chosen === Core.TYPESCRIPT ? [undefined] : [undefined, 0]
     for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC])
       for (const bytes of [LITTLE, PIECES_OF_THE_STAGE, STEPS])
@@ -808,6 +821,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a write with O_SYNC of nothing does not wait"(f) {
     const h = new Hand(true)
+    // A write that waits has no answer here.
     const program = new Program(h)
     const [fd, plain] = [opensSaving(h, FdFlag.SYNC), h.open("/open/a", { write: true })]
     program.list([BUFFER, LITTLE])
@@ -1078,11 +1092,15 @@ const cases: Readonly<Record<string, Case>> = {
     for (const signal of [Signal.INT, LIBC_CANCEL]) threadKill(h, 1, signal)
     const own = [FROM_THREAD, task.pid, 0]
     takes("the thread's own cancel", [LIBC_CANCEL, ...own])
+    const isAsked = world.calls.handling(task)
     takes("the thread's own signal", [Signal.INT, ...own])
+    f.equal("whether that one asks the program to end", isAsked(), true)
     f.equal("what it has taken for its process", kernel.proc(task.slot, P.Taken), 0)
     takes("the one of the process", [Signal.INT, 0, 0, 0])
     f.equal("what it has taken for its process then", kernel.proc(task.slot, P.Taken), Signal.INT)
+    const isAskedAgain = world.calls.handling(task)
     takes("the end of a child", [Signal.CHLD, ChildCode.EXITED, child.pid, 3])
+    f.equal("whether that one asks the program to end", isAskedAgain(), false)
     takes("nothing any more", nothing)
     f.equal("what it has taken at last", kernel.proc(task.slot, P.Taken), 0)
     f.isWhole(h)
@@ -1335,19 +1353,10 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, WAIT)
   },
-  "an exception ends a wait, and the next one is for another word"(f) {
+  "a handler jumps out of a wait, and the next one is for another word"(f) {
     const h = new Hand(false)
     const { first, second } = twoThreads(h)
-    first.onPark = () => {
-      throw new RangeError("Maximum call stack size exceeded.")
-    }
-    let error: unknown
-    try {
-      first.waitAt(OUTER)
-    } catch (thrown) {
-      error = thrown
-    }
-    f.isTrue("it threw", error instanceof RangeError)
+    jumpsOut(f, h, first, () => void first.waitAt(OUTER))
     onFirstWait(first, () => {
       f.equal("threads that wait for the old word", second.wakeAt(OUTER, ALL), 0)
       f.equal("threads that wait for the new one", second.wakeAt(INNER, ALL), 1)
@@ -1411,7 +1420,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "clock_nanosleep")
   },
-  "a sleep for a time that is none"(f) {
+  "a sleep for a time that is none, or with an unknown flag"(f) {
     const h = new Hand(false)
     const program = new Program(h)
     const times: readonly (readonly [seconds: number, nanoseconds: number])[] = [
@@ -1420,15 +1429,21 @@ const cases: Readonly<Record<string, Case>> = {
       [-1, 0],
       [-1, NS_PER_SECOND - 1],
     ]
-    for (const isLong of [true, false])
+    for (const flags of [0, TIMER_ABSTIME])
       for (const [seconds, rest] of times)
         f.equal(
           `${seconds} s and ${rest} ns`,
-          program.sleepFor(Clock.MONOTONIC, seconds, rest, isLong),
+          program.sleepFor(Clock.MONOTONIC, seconds, rest, flags),
           -Errno.INVAL,
         )
-    const last = program.sleepFor(Clock.MONOTONIC, 0, NS_PER_SECOND - 1, false)
+    const last = program.sleepFor(Clock.MONOTONIC, 0, NS_PER_SECOND - 1, TIMER_ABSTIME)
     f.equal("the last one of a second, long ago", last, 0)
+    for (const flags of [2, TIMER_ABSTIME | 2, -1])
+      f.equal(
+        `the unknown flags ${flags}`,
+        program.sleepFor(Clock.MONOTONIC, 0, 0, flags),
+        -Errno.INVAL,
+      )
     f.isWhole(h)
     isInRust(f, h, "clock_nanosleep")
   },
@@ -1641,8 +1656,9 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "path_open_mode")
     f.isWhole(h)
   },
-  // Nobody is there who could wait in its place, or take the second step of an open.
-  "a child of posix_spawn gets its end of a FIFO without waiting for the other"(f) {
+  "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits"(
+    f,
+  ) {
     for (const [oflags, others] of [
       [LibcOpen.READ, Rights.WRITE],
       [LibcOpen.WRITE, Rights.READ],
@@ -1650,12 +1666,23 @@ const cases: Readonly<Record<string, Case>> = {
       const h = new Hand(false)
       makeFifo(h.world)
       const [child, other] = [new Program(h), new Program(h)]
-      child.by = childOf(h, h.task)
+      const by = childOf(h, h.task)
+      child.by = by
       other.by = childOf(h, h.task, WORKER)
-      const opens = { kind: FileActionKind.OPEN, fd: 3, path: FIFO, oflags, mode: 0 } as const
-      f.equal("its descriptor", h.world.calls.act(child.by, opens), 3)
-      f.equal("a file that the child still keeps", h.world.kernel.proc(child.by.slot, P.Uses), 0)
+      const { calls, kernel } = h.world
+      const unfinished = new Unfinished(h.task.slot)
+      const action = { kind: FileActionKind.OPEN, fd: 3, path: FIFO, oflags, mode: 0 } as const
+      const opens = (): number => calls.act(by, action, unfinished)
+      const wakes = (): number => kernel.proc(h.task.slot, P.Wake)
+      for (const time of ["first", "second"]) {
+        f.equal(`the ${time} try`, opens(), BLOCK)
+        f.equal("the wake word that the parent has to see", kernel.parkedAt, wakes())
+        f.equal("a descriptor of the child", kernel.fdHigh(by.slot) > 3, false)
+      }
       f.equal("the other end", other.open(FIFO, others), 0)
+      f.isTrue("nobody has woken the parent", kernel.parkedAt !== wakes())
+      f.equal("its descriptor", opens(), 3)
+      f.equal("a file that the child still keeps", kernel.proc(by.slot, P.Uses), 0)
       const [reader, writer] = others === Rights.WRITE ? [child, other] : [other, child]
       writes(f, writer, writer === child ? 3 : 0, NEW)
       reads(f, reader, reader === child ? 3 : 0, NEW)
@@ -1858,19 +1885,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "path_open_mode")
   },
-  "an exception ends a read that waits, and an open of a FIFO follows"(f) {
+  "a handler jumps out of a read that waits, and an open of a FIFO follows"(f) {
     const h = new Hand(false)
     makeFifo(h.world)
     const program = new Program(h)
     program.pipe()
     secondThread(h)
     program.list([BUFFER, LITTLE])
-    f.equal("read", program.read(0), undefined)
-    f.isTrue("the thread keeps the file of that", kept(h) !== 0)
+    jumpsOut(f, h, program, () => void program.read(0))
+    f.equal("a file that the thread still keeps", kept(h), 0)
     f.equal("open", program.open(FIFO, Rights.BOTH), 0)
     f.equal("its descriptor", program.opened, 2)
     f.equal("close", program.close(2), 0)
-    f.equal("another read", program.read(0), undefined)
     f.isWhole(h)
   },
   "there are only so many FIFOs"(f) {
@@ -2120,19 +2146,72 @@ const cases: Readonly<Record<string, Case>> = {
   "a thread leaves while its lock on bytes waits, and its process goes on"(f) {
     // Of its two threads the first one leaves, or the second one.
     for (const isFirst of [true, false]) {
+      for (const isWatched of [false, true]) {
+        const h = new Hand(false)
+        const [program, other] = lockers(h, 2) as [Program, Program]
+        const second = secondThread(h)
+        f.equal("a byte of the first", program.lock(0, Command.SET, WRITE, 0, 1), 0)
+        f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
+        const { slot } = (program.by = isFirst ? h.task : second)
+        f.equal("a wait", program.lock(0, Command.SET_WAIT, WRITE, 1, 1), undefined)
+        endsWatched(h.world, isWatched, () => h.world.kernel.end(slot, THREAD_OVER))
+        // Nobody of the process waits any more, so this is no circle.
+        const last = other.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+        f.equal(`a wait for its byte, ${isFirst}, watched ${isWatched}`, last, undefined)
+        f.isWhole(h)
+      }
+    }
+  },
+  "an open file waits for a lock and is closed, and another one gets its row"(f) {
+    for (const isWatched of [false, true]) {
       const h = new Hand(false)
-      const [program, other] = lockers(h, 2) as [Program, Program]
-      const second = secondThread(h)
-      f.equal("a byte of the first", program.lock(0, Command.SET, WRITE, 0, 1), 0)
-      f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
-      program.by = isFirst ? h.task : second
-      f.equal("a wait", program.lock(0, Command.SET_WAIT, WRITE, 1, 1), undefined)
-      h.world.kernel.end(program.by.slot, THREAD_OVER)
-      // Nobody of the process waits any more, so this is no circle.
-      const last = other.lock(0, Command.SET_WAIT, WRITE, 0, 1)
-      f.equal(`a wait for its byte, ${isFirst}`, last, undefined)
+      const { kernel } = h.world
+      const [program, waiter, next] = Array.from({ length: 3 }, () => new Program(h)) as [
+        Program,
+        Program,
+        Program,
+      ]
+      const { slot } = (waiter.by = childOf(h, h.task, WORKER))
+      next.by = childOf(h, h.task, WORKER)
+      for (const each of [program, waiter]) f.equal("open", each.open(LOCKED, Rights.BOTH), 0)
+      const file = kernel.file(slot, 0)
+      f.equal("a byte", program.lock(0, Command.SET, WRITE, 0, 1), 0)
+      const waits = waiter.lock(0, Command.SET_WAIT_FILE, WRITE, 0, 1)
+      f.equal("the file waits for it", waits, undefined)
+      endsWatched(h.world, isWatched, () => kernel.end(slot, 0))
+      f.equal("open again", next.open(LOCKED, Rights.BOTH), 0)
+      f.equal("in the same row", kernel.file(next.by.slot, 0), file)
+      f.equal("another byte", next.lock(0, Command.SET_FILE, WRITE, 1, 1), 0)
+      const last = program.lock(0, Command.SET_WAIT, WRITE, 1, 1)
+      f.equal(`a wait for that, watched ${isWatched}`, last, undefined)
       f.isWhole(h)
     }
+  },
+  "another process waits for one whose handler runs during its own wait"(f) {
+    const h = new Hand(false)
+    const [program, other] = lockers(h, 2) as [Program, Program]
+    f.equal("a byte of the first", program.lock(0, Command.SET, WRITE, 0, 1), 0)
+    f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
+    // The handler could give the byte up, so this is no circle.
+    const waits = (): void =>
+      f.equal("a wait for its byte", other.lock(0, Command.SET_WAIT, WRITE, 0, 1), undefined)
+    const handled = handles(h, program, RAN, waits)
+    onFirstWait(program, () => send(h))
+    const answer = program.lock(0, Command.SET_WAIT, WRITE, 1, 1)
+    f.equal("the handler ends its wait", answer, Errno.INTR)
+    f.equal("handlers that ran", handled(), 1)
+    f.isWhole(h)
+  },
+  "a handler jumps out of a wait for a lock"(f) {
+    const h = new Hand(false)
+    const [program, other] = lockers(h, 2) as [Program, Program]
+    f.equal("a byte of the first", program.lock(0, Command.SET, WRITE, 0, 1), 0)
+    f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
+    jumpsOut(f, h, program, () => void program.lock(0, Command.SET_WAIT, WRITE, 1, 1))
+    f.equal("it does something else", program.seekTo(0, 5), 0)
+    const last = other.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+    f.equal("a wait for its byte", last, undefined)
+    f.isWhole(h)
   },
   "a range counted from the position or the end stays while its lock waits"(f) {
     const h = new Hand(false)
@@ -2307,6 +2386,42 @@ const cases: Readonly<Record<string, Case>> = {
       words[row + P.Uses] = words[row + P.Fds]! & FD_FILE
       words[row + P.Fds] = 0
     }),
+  "a lock stays while a thread of its process runs, though the Worker of the first one is lost"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [program, other] = lockers(h, 2) as [Program, Program]
+    f.equal("lock", program.flock(0, Flock.EXCLUSIVE), 0)
+    const { slot } = secondThread(h)
+    const child = new Program(h)
+    child.by = childOf(h, h.task, WORKER)
+    kernel.setProc(h.task.slot, P.Worker, OTHER)
+    kernel.condemn(OTHER)
+    f.equal("a child closes its copy", child.close(0), 0)
+    const tries = (): number | undefined => other.flock(0, Flock.EXCLUSIVE | Flock.NONBLOCK)
+    f.equal("the lock is there", tries(), LockErrno.AGAIN)
+    kernel.end(slot, kernel.exitOf(slot))
+    f.equal("and goes with the last thread", tries(), 0)
+    f.isWhole(h)
+  },
+  "a lock goes with the last one who runs, though two of a lost Worker have its file twice"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    f.equal("open", program.open(LOCKED, Rights.BOTH), 0)
+    f.equal("a copy", program.dup(0, 5), 5)
+    f.equal("lock", program.flock(0, Flock.EXCLUSIVE), 0)
+    for (const worker of [OTHER, OTHER]) childOf(h, h.task, worker)
+    const other = new Program(h)
+    other.by = childOf(h, h.task, WORKER)
+    f.equal("a file of its own", other.open(LOCKED, Rights.BOTH), 0)
+    for (const fd of [0, 5]) f.equal("close what it shares", other.close(fd), 0)
+    f.equal("close one", program.close(0), 0)
+    h.world.kernel.condemn(OTHER)
+    const tries = (): number | undefined => other.flock(1, Flock.EXCLUSIVE | Flock.NONBLOCK)
+    f.equal("the lock is there", tries(), LockErrno.AGAIN)
+    f.equal("close the last one", program.close(5), 0)
+    f.equal("and it goes", tries(), 0)
+    f.isWhole(h)
+  },
   "the locks of a program go when its Worker is told to stop, and its file later"(f) {
     const h = new Hand(false)
     const { kernel, words } = h.world

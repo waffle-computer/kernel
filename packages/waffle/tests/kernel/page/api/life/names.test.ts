@@ -22,6 +22,7 @@ const MOST_BYTES = 10_000
 const WAITS_MS = 20
 const TOO_LATE_MS = 5000
 const HERE: readonly string[] = [".", ".."]
+const NO_HANDLE = 0
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
 
@@ -117,7 +118,7 @@ test("the page's zone is a link, and nothing is loaded before somebody reads a z
   const wanted = (await readZoneTzif(TOKYO))!
   expect(stat.size).toBe(wanted.length)
   const source = stat.source.slice()
-  const bytes = await supplies.contents(source, new AbortController().signal)
+  const bytes = await supplies.bringOf(source)!(source, new AbortController().signal)
   expect(files.fillContents(stat.row, source, bytes)).toBe(0)
   expect(await contentsOf(files, LOCALTIME)).toEqual(new Uint8Array(wanted))
   expect(read).toEqual([TOKYO])
@@ -132,10 +133,12 @@ test("a name that is no zone stays without a file, and so does one elsewhere", a
 })
 test("contents that nobody has named are refused", async () => {
   const { supplies } = await zonesIn(machineOf().files)
-  const failing = supplies.contents(new Int32Array(8), new AbortController().signal).then(
-    () => "brought",
-    () => "refused",
-  )
+  const failing = supplies
+    .contents(new Int32Array(8), new AbortController().signal, NO_HANDLE)
+    .then(
+      () => "brought",
+      () => "refused",
+    )
   expect(await failing).toBe("refused")
 })
 test("zones and a link that somebody has put into the volume are kept", async () => {

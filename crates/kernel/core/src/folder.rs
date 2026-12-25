@@ -1,20 +1,23 @@
 //! Where a process works: `chdir` and `fchdir`. It has that directory open, so nobody gets the row while it works there.
-use crate::calls::{AT_CWD, Caller, Given, begin, node_of, with_paths};
+use crate::calls::{AT_CWD, Caller, Given, begin, node_of, staged_path, with_paths};
 use crate::ends::{can_drop_alone, drop_file};
-use crate::files::{find_node, free_file};
+use crate::files::{fill, find_node, free_file};
 use crate::path::Who;
 use crate::proc;
 use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, FileType, access, may, open_flag};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
+use ground::Cut;
 use ground::edit::{Edit, edit};
 use ground::free::Free;
-use ground::ids::{HandleId, Node};
+use ground::ids::{FileId, HandleId, Node};
 use ground::lock::Quiet;
-use ground::tables::files::{File, FileFlags};
+use ground::tables::files::{Descriptor, FileFlags};
 use ground::tables::global;
-use ground::tables::store::Handle;
+
+/// What a directory is open for where a process works.
+const READABLE: FileFlags = FileFlags::new(0, access::READ, false);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn chdir(
@@ -36,6 +39,13 @@ pub extern "C" fn chdir(
         })
     })
 }
+/// The same for a call that JavaScript makes, with the path on the stage.
+#[unsafe(no_mangle)]
+pub extern "C" fn chdir_staged(caller: u32, bytes: u32) -> Answer {
+    const UNUSED: i32 = 0;
+    let Head64(a, b, c, d) = staged_path(caller);
+    chdir(caller, UNUSED, UNUSED, bytes, a, b, c, d)
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn fchdir(caller: u32, fd: i32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -45,50 +55,42 @@ pub extern "C" fn fchdir(caller: u32, fd: i32) -> Answer {
     })
     .into()
 }
+/// The page's process begins. It works in the root directory, and has that open at the first descriptor after the usual three. The
+/// programs that it starts get both.
+#[unsafe(no_mangle)]
+pub extern "C" fn settle_in(caller: u32) -> Answer {
+    const AFTER_THE_USUAL: u32 = 3;
+    let (me, mut outside) = begin(caller);
+    edit(&mut outside, me.worker, |edit| {
+        work_in(edit, me, Node::ROOT)?;
+        let root = open_again(
+            edit,
+            me,
+            Node::ROOT,
+            open_flag::READ,
+            FileKind::Directory,
+            READABLE,
+        )?;
+        let place = me.process.fds().at(AFTER_THE_USUAL);
+        edit.set(place, Some(Descriptor::new(root, false).of_host()));
+        edit.set(me.process.fd_high(), AFTER_THE_USUAL + 1);
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
 /// That takes the right to search the directory, not to list it.
 #[inline(always)]
 fn work_in(edit: Edit, me: Caller, node: Node) -> Result<(), Refusal> {
-    const AS_DIRECTORY: i32 = open_flag::DIRECTORY | open_flag::PATH;
     let quiet = edit.quiet();
     can_work_in(quiet, me, node)?;
-    let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
-    let handle: Free<HandleId> = Free::find(quiet).ok_or(Errno::ENFILE)?;
     let cwd = me.process.cwd();
     let old = cwd.get();
     if !old.is_none_or(|old| can_drop_alone(quiet, old)) {
         return Err(Refusal::NotHere);
     }
-
-    let (to, behind) = (file.id(), handle.id.row());
-    let mut notes = edit.notes();
-    let taking = handle.note(&mut notes);
-    let opened = notes.note(behind.node());
-    let kind = notes.note(to.row().kind());
-    let place = notes.note(cwd);
-    let marked = notes.mark();
-    taking.take(marked);
-    let new = handle.fresh();
-    marked.fill(new.field(Handle::flags), AS_DIRECTORY);
-    marked.fill(new.field(Handle::owner), Some(to));
-    marked.fill(new.field(Handle::flock), 0);
-    marked.fill(new.field(Handle::dir_at), 0);
-    marked.fill(new.field(Handle::position), 0.0);
-    marked.put(opened, Some(node));
-    marked.fill(file.field(File::refs), 1);
-    marked.fill(
-        file.field(File::flags),
-        FileFlags::new(0, access::READ, false),
-    );
-    marked.fill(file.field(File::handle), Some(handle.id));
-    marked.fill(file.field(File::aux), 0);
-    marked.fill(file.field(File::mark), 0);
-    marked.put(kind, FileKind::Directory);
-    marked.put(place, Some(to));
-    marked.fill(global::file_hint(), to.next());
-    // One of `/proc` has no row that counts.
-    if let Node::Stored(inode) = node {
-        edit.add(inode.row().opens(), 1);
-    }
+    let flags = open_flag::DIRECTORY | open_flag::PATH;
+    let file = open_again(edit, me, node, flags, FileKind::Directory, READABLE)?;
+    edit.set(cwd, Some(file));
     if let Some(old) = old {
         drop_file(*edit, old);
     }
@@ -110,4 +112,36 @@ fn can_work_in(quiet: Quiet, me: Caller, node: Node) -> Result<(), Errno> {
         return Err(Errno::EACCES);
     }
     Ok(())
+}
+/// Another open file on what somebody has found or open. It is for one place, which the caller fills. `flags` are the store's, and
+/// `own` those of the open file.
+#[inline(always)]
+pub fn open_again(
+    edit: Edit,
+    me: Caller,
+    node: Node,
+    flags: i32,
+    kind: FileKind,
+    own: FileFlags,
+) -> Result<FileId, Errno> {
+    const NO_DEVICE: i32 = 0;
+    let quiet = edit.quiet();
+    let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
+    let handle: Free<HandleId> = Free::find(quiet).ok_or(Errno::ENFILE)?;
+    let to = file.id();
+    let mut notes = edit.notes();
+    let taking = handle.note(&mut notes);
+    let opened = notes.note(handle.id.row().node());
+    let file_kind = notes.note(to.row().kind());
+    let marked = notes.mark();
+    taking.take(marked);
+    fill(marked, file, handle, own, flags, NO_DEVICE);
+    marked.put(opened, Some(node));
+    marked.put(file_kind, kind);
+    marked.fill(global::file_hint(), to.next());
+    // One of `/proc` has no row that counts.
+    if let Node::Stored(inode) = node {
+        edit.add(inode.row().opens(), 1);
+    }
+    Ok(to)
 }

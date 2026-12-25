@@ -2,10 +2,11 @@
 //!
 //! A change never writes into a page that a reader could still need as it was: it puts a new one in its place. Only a change
 //! within one page is made where it is.
-use crate::inodes::{is_kept, no_room};
+use crate::inodes::{has_disk_worker, is_kept, no_room};
 use crate::reads::mark_used;
+use crate::saves::had_changes;
 use abi::Refusal;
-use abi::layout::{Errno, map_page, page_state, store};
+use abi::layout::{Durable, Errno, map_page, page_state, store};
 use ground::Cut;
 use ground::edit::Edit;
 use ground::free::Free;
@@ -235,7 +236,7 @@ impl Spared {
     /// than that since the disk Worker has saved everything leaves it to them.
     #[inline(always)]
     pub fn by(edit: Edit, count: u32) -> Spared {
-        if !head().is_durable().get() {
+        if !has_disk_worker() {
             return Spared::NONE;
         }
         let area = edit.worker().area();
@@ -279,8 +280,13 @@ fn take_page(
     let volume = inode.row().volume().get();
     let is_in_memory = volume != store::FIRST_VOLUME;
     let is_map = name < 0;
-    if is_in_memory && !replaces && is_volume_full(volume, is_map) {
-        return Err(Errno::ENOSPC.into());
+    if !replaces {
+        if is_in_memory && is_volume_full(volume, is_map) {
+            return Err(Errno::ENOSPC.into());
+        }
+        if is_memory_spent(0) {
+            return Err(after_a_save(edit, volume));
+        }
     }
     // One to take again is on the list for the disk.
     let again = if is_map || is_in_memory {
@@ -332,14 +338,51 @@ fn is_volume_full(volume: i32, is_map: bool) -> bool {
 /// How many pages more the files of a volume may have. On the disk nobody knows before.
 #[inline(always)]
 pub fn pages_left(volume: i32) -> i32 {
-    if volume == store::FIRST_VOLUME {
-        return i32::MAX;
+    if volume != store::FIRST_VOLUME {
+        return left_of(volume).min(left_in_memory());
     }
-    let left = |volume: i32| {
-        let row = mount(volume);
-        row.limit().get() - row.pages().get()
-    };
-    left(volume).min(left(store::FIRST_VOLUME))
+    if head().durable().is(Durable::Worker) {
+        left_in_memory()
+    } else {
+        i32::MAX
+    }
+}
+/// Whether a volume may have more than `pages` new ones, whatever all others have.
+#[inline(always)]
+pub fn has_own_room(volume: i32, pages: i32) -> bool {
+    left_of(volume) > pages
+}
+#[inline(always)]
+fn left_of(volume: i32) -> i32 {
+    let row = mount(volume);
+    row.limit().get() - row.pages().get()
+}
+/// How many pages all files in memory may still get together. Where nothing is saved, those of the first volume are among them:
+/// what the disk Worker had after the last time, and what has changed since.
+#[inline(always)]
+fn left_in_memory() -> i32 {
+    let left = left_of(store::FIRST_VOLUME);
+    let head = head();
+    if !head.durable().is(Durable::Worker) {
+        return left;
+    }
+    let kept = head.disk_pages().load() - head.disk_free().load();
+    left - kept - head.dirty_page_count().get() as i32
+}
+/// Whether that is nothing any more once `pages` are taken, and the first volume has a part in it.
+#[inline(always)]
+pub fn is_memory_spent(pages: i32) -> bool {
+    head().durable().is(Durable::Worker) && left_in_memory() <= pages
+}
+/// What was changed in the first volume may have made room, which only the disk Worker can tell once it has everything. So until
+/// then the call waits for that, and afterwards there is none.
+#[inline(always)]
+pub fn after_a_save(edit: Edit, volume: i32) -> Refusal {
+    if had_changes(edit) {
+        no_room(edit, volume, 0)
+    } else {
+        Errno::ENOSPC.into()
+    }
 }
 #[inline(always)]
 pub fn count_pages(edit: Edit, volume: i32, more: i32) {
@@ -357,8 +400,7 @@ fn page_again(edit: Edit) -> Option<PageId> {
 }
 #[inline(always)]
 fn fresh_page(edit: Edit, volume: i32, spared: Spared) -> Result<PageId, Refusal> {
-    let is_durable = head().is_durable().get();
-    if is_durable && head().pages_left().get() <= kept_pages(volume, spared) as i32 {
+    if has_disk_worker() && head().pages_left().get() <= kept_pages(volume, spared) as i32 {
         return Err(no_room(edit, volume, pages_of_step(volume)));
     }
     let page = Free::<PageId>::find(edit.quiet()).ok_or_else(|| no_room(edit, volume, 0))?;

@@ -4,11 +4,14 @@
 use crate::calls::{Caller, begin};
 use crate::ends::{can_drop, drop_use};
 use crate::locks;
+use abi::layout::kernel::NONE;
 use abi::layout::step;
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
-use ground::lock::{self, Locked};
+use ground::lock::{self, Locked, Outside};
 use ground::tables::files::Descriptor;
+use ground::tables::processes::Process;
+use ground::word::{OrZero, Word};
 
 /// Which try or step of a call this is, in the bits of `layout::step`.
 #[derive(Clone, Copy)]
@@ -47,15 +50,15 @@ impl Step {
 /// What `fd` stands for, or for a call that goes on what it stood for when that began. A handler that ran meanwhile has let go of
 /// the file, and then the descriptor counts again.
 ///
-/// An exception or a handler that jumped away may have ended an earlier call of the thread, and then its file is still kept. A
-/// call that begins must not take that for its own. So this answers `NotHere` to it, and the file is let go of. It is for every
-/// kind of file, because a call that goes on looks at what is kept before it knows the kind.
+/// A call that begins has none yet. Each lets go of its file before it comes back, also when a handler jumps out of it, and a
+/// program whose call broke down in any other way ends.
 #[inline(always)]
 pub fn opened(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
-    let kept = me.thread.uses().get();
-    if kept.is_some() && !step.goes_on() {
-        return Err(Refusal::NotHere);
-    }
+    let kept = if step.goes_on() {
+        me.thread.uses().get()
+    } else {
+        None
+    };
     kept.or_else(|| me.descriptor(fd).map(Descriptor::file))
         .ok_or(Refusal::NotHere)
 }
@@ -66,14 +69,82 @@ pub fn keep(locked: Locked, me: Caller, file: FileId, step: Step) {
         hold(locked, me, file);
     }
 }
-/// The thread keeps the open file of its call until `let_go`, if there is anybody who could close it. `opened` has looked that it
-/// keeps none of another call.
+/// The thread keeps the open file of its call until `let_go`, if there is anybody who could close it.
 #[inline(always)]
 pub fn hold(locked: Locked, me: Caller, file: FileId) {
     if me.has_threads() && me.thread.uses().is(None) {
         locked.set_hot(me.thread.uses(), Some(file));
         locked.add_hot(file.row().refs(), 1);
     }
+}
+
+/// Where the thread keeps the directory in which a path begins, or the second path of the call. An `open` has one path and keeps in
+/// the other word what it opens.
+#[inline(always)]
+fn start_of(thread: &Process, is_second: bool) -> &Word<OrZero<FileId>> {
+    if is_second {
+        thread.uses()
+    } else {
+        thread.uses_too()
+    }
+}
+/// The directory in which a path of this call has begun, when it has waited since then. The thread that has left it meanwhile may
+/// have ended too, so this doesn't ask whether there is another one.
+#[inline(always)]
+pub fn start(me: Caller, is_second: bool) -> Option<FileId> {
+    start_of(me.thread, is_second).get()
+}
+/// The call is going to wait and begins once more after that, in the same directories. Until now it has changed nothing, so it is
+/// as if it began here. Without another thread nobody leaves them meanwhile.
+#[inline(always)]
+pub fn keep_starts(
+    outside: &mut Outside,
+    me: Caller,
+    first: i32,
+    second: i32,
+) -> Result<(), Refusal> {
+    if !me.has_threads() {
+        return Ok(());
+    }
+    lock::with(outside, me.worker, |locked| {
+        keep_start(locked, me, start_of(me.thread, false), first);
+        keep_start(locked, me, start_of(me.thread, true), second);
+        Ok(())
+    })
+}
+#[inline(always)]
+fn keep_start(locked: Locked, me: Caller, kept: &Word<OrZero<FileId>>, directory: i32) {
+    if kept.is(None)
+        && let Some(file) = me.directory(directory)
+    {
+        locked.set(kept, Some(file));
+        locked.add(file.row().refs(), 1);
+    }
+}
+/// The call needs them no longer. `second` is where its second path begins, or `NONE`. `NOT_HERE` as in [`let_go`].
+#[unsafe(no_mangle)]
+pub extern "C" fn leave_starts(caller: u32, second: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let first = start_of(me.thread, false);
+    let other = (second != NONE).then_some(start_of(me.thread, true));
+    if first.is(None) && other.is_none_or(|other| other.is(None)) {
+        return Answer::DONE;
+    }
+    lock::with(&mut outside, me.worker, |locked| {
+        let kept = [Some(first), other];
+        let is_possible = kept
+            .iter()
+            .flatten()
+            .all(|word| can_drop(locked.quiet(), word.get()));
+        if !is_possible {
+            return Err(Refusal::NotHere);
+        }
+        for word in kept.into_iter().flatten() {
+            drop_use(locked, me.thread, word);
+        }
+        Ok(())
+    })
+    .into()
 }
 
 /// The call is over. Rust keeps one file for a call, and one that TypeScript makes may have a second. `NOT_HERE` when nobody else has

@@ -4,6 +4,7 @@ import { type SuiteMutant } from "../engine.ts"
 import { coreFile, diskFile, tableFile } from "./sources.ts"
 
 const DISK = diskFile("disk.ts")
+const TREES = diskFile("trees.ts")
 const FILES = coreFile("combined", "files.ts")
 const VOLUME = diskFile("volume.ts")
 const ROOT = diskFile("root.ts")
@@ -15,17 +16,73 @@ export const youngVolumeRefused = {
   replace:
     "  if (words[R.GENERATION] === 1 || words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
 }
-/**
- * A new volume whose first tab ended before its first flush does not open then, after a power cut takes the last four. The
- * first flush of the next mount can be the first one that has the only record. About one of 1,900 seeds shows that.
- */
-export const onlyRecordTooYoung: SuiteMutant = {
-  name: "only-record-counts-as-old-one-flush-early",
+/** The browser stopped after two bytes of the very first record. */
+export const cutNameRefused: SuiteMutant = {
+  name: "piece-of-the-name-is-refused",
   file: ROOT,
-  find: "    const isThere = older ? APART : APART + 1\n",
-  replace: "    const isThere = APART\n",
-  caughtBy: OrderCheck.OPENS,
+  find: "  return isCut && record.subarray(1).every((word) => word === 0)\n",
+  replace: "  return isCut && false\n",
+  caughtBy: DiskCheck.OPENS,
 }
+const LAST_IS_WHOLE =
+  "    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)\n"
+/**
+ * As repairs of `Known.PAGES_TO_COME` and `Known.PAGES_WITHOUT_NAME` that go too far, so that a real loss is not told. Random
+ * runs hardly ever get there: about one of 4,000 seeds has a file there at all whose contents are still being brought.
+ */
+export const LastCommitFault = {
+  /** As soon as the contents of any file are still being brought, nobody misses a page of the last commit. */
+  ANY_TO_COME: "no-page-is-missed-beside-a-file-to-come",
+  /** Whether they are is asked before the last commit is there, which can have the last of them. */
+  ASKED_TOO_EARLY: "last-pages-of-a-file-are-not-missed",
+  /** As soon as there is any file without a name, nobody misses a page of the last commit. */
+  ANY_WITHOUT_NAME: "no-page-is-missed-beside-a-file-without-a-name",
+} as const
+export const lastCommitMutants: readonly SuiteMutant[] = [
+  {
+    name: LastCommitFault.ANY_TO_COME,
+    file: VOLUME,
+    find: LAST_IS_WHOLE,
+    replace: `    hasSource() || contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+  const hasSource = (): boolean => {
+    let isThere = false
+    index.tree.scan(0, 0, 0, (_file, kind) => {
+      isThere ||= kind === Item.TEXT
+      return true
+    })
+    return isThere
+  }
+`,
+    caughtBy: OrderCheck.TELLS,
+  },
+  {
+    name: LastCommitFault.ASKED_TOO_EARLY,
+    file: VOLUME,
+    find: LAST_IS_WHOLE,
+    replace: `    pagesOf(group).every(
+      ([number, run]) =>
+        index.tree.find(number, Item.TEXT, 0) || contentsAt(file, run) !== undefined,
+    )
+  const pagesOf = (group: Int32Array): [number, Run][] => {
+    const last = new Index(Tree.inMemory())
+    last.apply(group, { placed: () => {}, freed: () => {} })
+    const pages: [number, Run][] = []
+    last.eachBlock((number, _page, block, sum) => void pages.push([number, { block, sums: [sum] }]))
+    return pages
+  }
+`,
+    caughtBy: OrderCheck.TELLS,
+  },
+  {
+    name: LastCommitFault.ANY_WITHOUT_NAME,
+    file: VOLUME,
+    find: LAST_IS_WHOLE,
+    replace: `    index.orphans().length > 0 ||
+    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+`,
+    caughtBy: OrderCheck.TELLS,
+  },
+]
 const RECORD_WRITTEN =
   "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
 /** What an owner writes again before its first commit. */
@@ -43,11 +100,11 @@ export const OWN_RECORD_STRANGE: SuiteMutant = {
 export const FREED_BLOCK_USED: SuiteMutant = {
   name: "freed-block-used-at-once",
   file: diskFile("held.ts"),
-  find: "from: this.flushes + 1 + APART })",
+  find: "from: isThereFrom(this.flushes + 1, this.apart) })",
   replace: "from: this.flushes + 1 })",
   caughtBy: OrderCheck.STATE,
 }
-export const GAP_NOT_TOLD: SuiteMutant = {
+const GAP_NOT_TOLD: SuiteMutant = {
   name: "gap-not-told",
   file: diskFile("segment-log.ts"),
   find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
@@ -73,22 +130,22 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "block-reused-too-early",
     file: DISK,
-    find: "freed: (block: number) => void this.freed.push(block) }",
-    replace: "freed: (block: number) => this.space.release(block) }",
+    find: "        this.freed.push(block)\n",
+    replace: "        space.release(block)\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "refused-commit-frees-nothing",
   },
   {
     // The log goes on from where it is when the tree is done, not from where it was when the tree was begun.
     name: "commit-missing-from-new-tree",
-    file: DISK,
+    file: TREES,
     find: `          [place.segment * SEGMENT_BLOCKS + place.at / PAGE, place.group, place.sum],
           R.LOG_BLOCK,
 `,
     replace: `          [
-            this.log.place.segment * SEGMENT_BLOCKS + this.log.place.at / PAGE,
-            this.log.place.group,
-            this.log.place.sum,
+            this.volume.log.place.segment * SEGMENT_BLOCKS + this.volume.log.place.at / PAGE,
+            this.volume.log.place.group,
+            this.volume.log.place.sum,
           ],
           R.LOG_BLOCK,
 `,
@@ -119,8 +176,8 @@ export const mutants: readonly DiskDefect[] = [
     file: DISK,
     find: "  private isProven = false\n",
     replace: "  private isProven = true\n",
-    caughtBy: DiskCheck.STATE,
-    foundIn: "contents-behind-the-last-commit-are-lost",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "sync-after-failed-second-flush",
   },
   {
     name: "last-commit-not-written-again",
@@ -153,7 +210,7 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "tree-kept-after-opening",
     file: DISK,
-    find: "    this.dropTree()\n    return this.root.isStill()\n",
+    find: "    this.trees.drop()\n    return this.root.isStill()\n",
     replace: "    return this.root.isStill()\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "ends-while-a-tree-is-written",
@@ -169,24 +226,10 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "contents-before-the-mark",
     file: DISK,
-    find: `      this.claim()
-      while (done < copies.length) {
-        const run = this.space.take(copies.length - done)
-        for (let i = 0; i < run.count; i++) blocks[done + i] = run.block + i
-        this.writeRun(copies, done, run.count, run.block, list)
-        done += run.count
-        // Whoever needs a page from disk should not have to wait for all of a large commit.
-        this.serveLoads(false)
-      }
-`,
-    replace: `      while (done < copies.length) {
-        const run = this.space.take(copies.length - done)
-        for (let i = 0; i < run.count; i++) blocks[done + i] = run.block + i
-        this.writeRun(copies, done, run.count, run.block, list)
-        done += run.count
-        this.serveLoads(false)
-      }
-      this.claim()
+    find: "    if (!this.prove() || (hasChanges && !this.takeOver())) return\n",
+    replace: `    if (!this.prove()) return
+    if (hasChanges && !this.isOurs) this.saveChanges(this.takeChanges(), false)
+    if (hasChanges && !this.takeOver()) return
 `,
     caughtBy: DiskCheck.OPENS,
     foundIn: "ends-before-its-mark-over-a-tree",
@@ -194,8 +237,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "tree-before-the-mark",
     file: DISK,
-    find: "if (!isDue || !this.isOurs || ",
-    replace: "if (!isDue || ",
+    find: "    if (!this.isOurs || !this.hasTakenOver || this.unlogged.length > 0) return false\n",
+    replace: "    if (this.unlogged.length > 0) return false\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "visitor-writes-over-a-new-tree",
   },
@@ -211,8 +254,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     // The number that comes after all files so far is not saved with a new tree.
     name: "file-numbers-come-back",
-    file: DISK,
-    find: "      words[R.NEXT_FILE] = nextFile\n",
+    file: TREES,
+    find: "        words[R.NEXT_FILE] = nextFile\n",
     replace: "",
     caughtBy: DiskCheck.GIVES,
     foundIn: "number-of-a-deleted-file",
@@ -348,8 +391,8 @@ export const mutants: readonly DiskDefect[] = [
     // Everything is written, but no commit names it yet.
     name: "sync-does-not-wait-for-the-commit",
     file: DISK,
-    find: "    const isClean = this.isProven && this.unlogged.length === 0\n",
-    replace: "    const isClean = this.isProven\n",
+    find: "    return this.isProven && this.unlogged.length === 0\n",
+    replace: "    return this.isProven\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "sync-comes-after-room-was-made",
   },
@@ -378,6 +421,17 @@ export const mutants: readonly DiskDefect[] = [
     replace: "this.isElsewhere(ino)",
     caughtBy: DiskCheck.STATE,
     foundIn: "programs-take-no-names-from-others",
+  },
+  {
+    // An old piece in one of the two places is nobody's sign.
+    name: "old-piece-counts-as-a-strange-record",
+    file: ROOT,
+    find: "    if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
+    replace: `    if (now.some((words) => judge(words) === Slot.TORN)) return false
+    if (!now.every((words, place) => isSame(words, known[place]!))) return false
+`,
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "old-piece-of-a-root-record",
   },
   {
     name: "mark-goes-with-a-new-mode",
@@ -420,9 +474,8 @@ export const mutants: readonly DiskDefect[] = [
     // Until the tab ends, although the disk takes everything again.
     name: "refused-write-ends-all-saving",
     file: DISK,
-    find: "        Atomics.store(this.w, Head.SYNC_ERRNO, error.errno)\n",
-    replace:
-      "        Atomics.store(this.w, Head.SYNC_ERRNO, error.errno)\n        failForGood(this.w)\n",
+    find: "        this.answers.refused(error.errno)\n",
+    replace: "        this.answers.refused(error.errno)\n        failForGood(this.w)\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "refused-commit-leaves-one-file",
   },
@@ -435,7 +488,7 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     // The old tree is given up while the new one can still be missing.
     name: "second-record-at-once",
-    file: ROOT,
+    file: diskFile("flushes.ts"),
     find: "export const APART = 4\n",
     replace: "export const APART = 1\n",
     caughtBy: OrderCheck.OPENS,
@@ -443,7 +496,7 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     // While the older root record on the disk still leads to it.
     name: "old-tree-freed-too-early",
-    file: DISK,
+    file: TREES,
     find: "      () => this.forgetOutdated(),\n    )\n",
     replace: "    )\n    this.forgetOutdated()\n",
     caughtBy: OrderCheck.OPENS,
@@ -459,8 +512,8 @@ export const orderMutants: readonly SuiteMutant[] = [
     // New commits are written over the later ones.
     name: "log-goes-on-in-the-gap",
     file: DISK,
-    find: "    this.mustStartOver = volume.hasGap\n",
-    replace: "    this.mustStartOver = false\n",
+    find: "    this.hasTakenOver = !this.volume.hasGap || this.startOver()\n",
+    replace: "    this.hasTakenOver = true\n",
     caughtBy: OrderCheck.LATER,
   },
   {
@@ -530,14 +583,7 @@ export const orderMutants: readonly SuiteMutant[] = [
     replace: "  }\n  markLost(",
     caughtBy: OrderCheck.LATER,
   },
-  {
-    // After a second gap, `lost+found` is written over a name from before it, and that file is not shown.
-    name: "lost-and-found-takes-the-place-of-a-name",
-    file: diskFile("rescue.ts"),
-    find: "    inode[Saved.COOKIE] = Math.max(inode[Saved.COOKIE]!, cookie)\n",
-    replace: "",
-    caughtBy: OrderCheck.LATER,
-  },
+  // A rescue that writes `lost+found` over a name is not here: no power cut leads there since the first save waits, so `order.test.ts` has it.
   {
     // A rescue could then take two files for one.
     name: "file-numbers-come-back-after-a-gap",

@@ -1,21 +1,22 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
 use crate::files::{self, Wanted};
+use crate::held;
 use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
+use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
+pub use abi::AT_CWD;
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
 use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, Node, Owner, Slot, WorkerId};
-use ground::lock::{Outside, Quiet};
+use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
-
-pub const AT_CWD: i32 = -2;
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]
@@ -28,6 +29,13 @@ pub extern "C" fn version() -> i32 {
 #[expect(clippy::disallowed_methods, reason = "this is the start of the call")]
 pub fn begin(caller: u32) -> (Caller, Outside) {
     (Caller::of(caller), Outside::at_the_start())
+}
+
+/// A call of this Worker was cut off, whoever made it. See [`lock::abandon`].
+#[unsafe(no_mangle)]
+pub extern "C" fn abandon(caller: u32) {
+    let (me, mut outside) = begin(caller);
+    lock::abandon(&mut outside, me.worker);
 }
 
 /// Who makes a call.
@@ -251,8 +259,8 @@ impl Given {
     }
     /// What it asks. Under the lock nobody changes the directory where it starts.
     #[inline(always)]
-    pub fn by(self, _: Quiet, me: Caller) -> Result<Question, Refusal> {
-        self.loaded(me).asked(me)
+    pub fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
+        settled(quiet, me, self.loaded(me).asked(me)?, self.is_aside)
     }
     /// The same without the lock. Nothing when another thread could go to another directory meanwhile, or put another file at the
     /// descriptor: then somebody else gets the rows that lead to the old one. To read them again wouldn't show that for certain,
@@ -288,7 +296,14 @@ impl Given {
         if self.is_absolute() {
             return Ok(Node::ROOT);
         }
-        node_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
+        if me.worker == Owner::PAGE
+            && let Some(directory) = me.area().asked().at(self.is_aside as u32).from().get()
+        {
+            return Ok(directory);
+        }
+        let kept = held::start(me, self.is_aside);
+        let start = kept.or_else(|| me.directory(self.directory));
+        node_of(start.ok_or(Errno::EBADF)?)
     }
 }
 
@@ -351,7 +366,6 @@ pub extern "C" fn open(
         fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
         is_for_call: how & open_how::FOR_CALL != 0,
-        is_whole: how & open_how::WHOLE != 0,
     };
     let given = Given::new(
         directory,
@@ -361,10 +375,15 @@ pub extern "C" fn open(
     );
     files::open(&mut outside, me, given, wanted).into()
 }
-/// The same for a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+/// The path of a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+#[inline(always)]
+pub fn staged_path(caller: u32) -> Head64 {
+    Head64::at(owner_of(caller).area().staged(0))
+}
+/// The same for a call that JavaScript makes.
 #[unsafe(no_mangle)]
 pub extern "C" fn open_staged(caller: u32, flags: i32, how: i32, mode: i32, bytes: u32) -> Answer {
-    let Head64(a, b, c, d) = Head64::at(owner_of(caller).area().staged(0));
+    let Head64(a, b, c, d) = staged_path(caller);
     open(caller, AT_CWD, flags, how, mode, bytes, a, b, c, d)
 }
 

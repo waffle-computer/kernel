@@ -1,6 +1,6 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
 use crate::calls::{Caller, Given};
-use crate::path::{Miss, Walk, Who, charge_links, count_links_anew, walk_all};
+use crate::path::{Everywhere, Miss, Walk, Who, charge_links, count_links_anew, walk_all};
 use crate::proc;
 use abi::Refusal;
 use abi::layout::{FileType, area, file_system, store, terminal_device};
@@ -308,7 +308,7 @@ fn stat_by_name(
     let has_asked = area.asker().get().is_some();
     let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0 && !has_asked;
     let path = Head64::at(area.path(Side::First));
-    let mut walk = Walk::new(area, Who { uid, gid });
+    let mut walk = Walk::new(area, Who { uid, gid }, Everywhere);
     let walked = walk.follow_stored(start, bytes, follow);
     if can_keep {
         // What was here is written over.

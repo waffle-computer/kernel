@@ -10,10 +10,12 @@ import {
   Errno,
   F,
   FILE_BASE,
+  FOLLOW,
   G,
   Kind,
   P,
   Signal,
+  StoreErrno,
   Task,
   THREAD_OVER,
   W,
@@ -34,6 +36,7 @@ import {
   fchdir,
   fstat,
   identityOf,
+  link,
   mkdir,
   mkfifo,
   Rights,
@@ -377,6 +380,26 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("read from the other", look.read(again), "round")
     f.equal("unlink", unlink(h, path), 0)
     f.equal("what it says then", program.readlink(link), "/ (deleted)")
+    f.isWhole(h)
+  },
+  "only a stored file gets another name, also by its descriptor"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    f.equal("pipe", program.pipe(), 0)
+    const pipe = `/proc/self/fd/${program.view.getUint32(OUT, true)}`
+    const file = `/proc/self/fd/${look.open("/open/a")}`
+    const name = "/open/again"
+    // A pipe, the link to it, and what is computed are on other file systems.
+    for (const [from, flags] of [
+      [pipe, FOLLOW],
+      [pipe, 0],
+      [file, 0],
+      ["/proc/uptime", 0],
+    ] as const)
+      f.equal(`link of ${from} with ${flags}`, link(h, from, name, flags), StoreErrno.XDEV)
+    f.equal("link of a file that is open", link(h, file, name, FOLLOW), 0)
+    f.equal("the file", h.look(name).ino, h.look("/open/a").ino)
+    f.equal("a name that is there", link(h, pipe, name, FOLLOW), Errno.EXIST)
     f.isWhole(h)
   },
   "truncate needs a file, and first a size that a file can have"(f) {

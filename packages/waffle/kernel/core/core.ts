@@ -1,8 +1,9 @@
 /** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
 import { sharedNow } from "../../store/clock.ts"
+import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import type { Question } from "../core-ts/late/questions.ts"
+import { Questions } from "../core-ts/late/questions.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
@@ -23,6 +24,9 @@ export interface CoreModules {
   readonly sharedBridge: WebAssembly.Module
   readonly tables: WebAssembly.Memory
 }
+/** What the module beside a program has for a call that broke down, and the import that says what an exception is. */
+export const CUT_OFF = "cut_off"
+export const THROWN = ["turns", "thrown"] as const
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">
@@ -78,6 +82,8 @@ export interface Around {
   readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
   readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
+  /** The wake word of a thread that has to wait, as it was before anybody could wake it. */
+  parkedAt: number
   /**
    * Waits until the lock is free, undoes what an earlier call of this Worker left half done, and throws in a Worker that was told
    * to stop. Whoever calls it takes the lock by itself then.
@@ -99,9 +105,10 @@ export class RustCore extends HostCalls {
   readonly worker: number
   private readonly offered: readonly Offered[]
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
-  protected readonly stage: Uint8Array
+  readonly stage: Uint8Array
   protected readonly words: Int32Array
-  private readonly held: HeldPages
+  /** Where the bytes of a long write go. */
+  readonly held: HeldPages
   /** How many more calls the programs of this Worker may make before one looks at the clock. */
   private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
@@ -114,6 +121,7 @@ export class RustCore extends HostCalls {
     const { at, worker } = around
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
+    this.questions = new Questions(this.words)
     this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)
@@ -126,14 +134,9 @@ export class RustCore extends HostCalls {
       ring: () => this.ring(),
       notes: () => this.notes(),
       measure: (slot: number) => this.measure(slot),
-      ask: (
-        slot: number,
-        number: number,
-        ino: number,
-        what: number,
-        text: number,
-        length: number,
-      ) => this.askPage({ slot, number, ino, what, name: this.textAt(text, length) }),
+      ask: (slot: number, ino: number, what: number, hash: number, text: number, length: number) =>
+        this.request(slot, ino, what, hash, this.textAt(text, length)),
+      asked_over: (slot: number) => this.questions.withdraw(slot),
       spend: (calls: number) => this.spend(calls),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
@@ -168,12 +171,11 @@ export class RustCore extends HostCalls {
   protected measure(slot: number): void {
     this.onMeasure?.(slot)
   }
-  /** Tells the page that a process wants a name. Without this, nobody brings any. */
-  onAsk: ((question: Question) => void) | undefined
-  /** 1 when somebody has heard the question. */
-  protected askPage(question: Question): number {
-    this.onAsk?.(question)
-    return this.onAsk ? 1 : 0
+  /** What the processes of this Worker want from the page. The host has one that tells the page, which this uses then. */
+  questions: Questions
+  /** 1 when the process has to wait for the answer. */
+  protected request(slot: number, ino: number, what: number, hash: number, name: string): number {
+    return this.questions.request(slot, ino, what, hash, name) ? 1 : 0
   }
   /** A name as a string with a character per byte. */
   private textAt(from: number, length: number): string {
@@ -221,13 +223,15 @@ export class RustCore extends HostCalls {
   }
   /**
    * Put the fast calls into the imports of a program with this memory. The ones that were there take over when a call cannot be
-   * fast, and when `budget` says that it is time to look at the clock. `waits` is how the program waits.
+   * fast, and when `budget` says that it is time to look at the clock. `waits` is how the program waits, and `broken` gets what
+   * went wrong in a call.
    */
   beside(
     memory: WebAssembly.Memory,
     imports: WebAssembly.Imports,
     budget: WebAssembly.Global,
     waits: Waits,
+    broken: Broken,
   ): Beside {
     this.budget = budget
     const own = imports as Imports
@@ -248,7 +252,7 @@ export class RustCore extends HostCalls {
         stage: this.copies(memory),
         host: waits,
         slow,
-        turns: { budget },
+        turns: { budget, broken, [THROWN[1]]: JS_TAG },
         ...this.test(memory),
       },
     )

@@ -1,8 +1,8 @@
 //! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
 //! a number which is cut to them stays inside the memory.
 use crate::abi::layout::{
-    DiskState, FileType, LoadState, ask, dentry, handle, head, inode, load, mount, name_hash,
-    overflow, page, store,
+    DiskState, Durable, FileType, LoadState, SiteState, ask, dentry, handle, head, inode, load,
+    mount, name_hash, overflow, page, store,
 };
 use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
@@ -188,7 +188,7 @@ row! {
         /// The same word, for what may be a file of `/proc`.
         node: Word<OrZero<Node>> = INODE;
         flags: Word<i32> = FLAGS;
-        owner: Word<OrZero<FileId>> = OWNER;
+        owner: Word<HandleOwner> = OWNER;
         /// Whether it has a lock on the file.
         flock: Word<i32> = FLOCK;
         dir_at: Word<i32> = DIR_AT;
@@ -196,6 +196,33 @@ row! {
         text_at: Word<u32> = DIR_AT;
         next: Word<OrZero<HandleId>> = NEXT;
         position: Word<f64> = POSITION;
+    }
+}
+/// Whose a handle is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HandleOwner {
+    File(FileId),
+    /// A Worker has it for itself, so whoever buries that closes it.
+    Worker(Owner),
+}
+impl Stored for HandleOwner {
+    type Bits = i32;
+    type Read = Option<HandleOwner>;
+    type Written = HandleOwner;
+    /// Workers have the numbers that no row has.
+    #[inline(always)]
+    fn read(bits: i32) -> Option<HandleOwner> {
+        match (bits as u32).checked_sub(FileId::MOST + 1) {
+            Some(number) => Some(HandleOwner::Worker(Owner::at(number))),
+            None => FileId::from_word(bits).map(HandleOwner::File),
+        }
+    }
+    #[inline(always)]
+    fn bits(owner: HandleOwner) -> i32 {
+        match owner {
+            HandleOwner::File(file) => file.word(),
+            HandleOwner::Worker(worker) => FileId::MOST as i32 + worker.word(),
+        }
     }
 }
 impl HandleId {
@@ -306,8 +333,8 @@ row! {
         dirty_page_count: Word<u32> = DIRTY_PAGE_COUNT;
         /// The first file that nothing names or holds any more. Its pages are freed step by step.
         dying: Word<OrZero<InodeId>> = DYING;
-        /// There is a disk.
-        is_durable: Word<bool> = DURABLE;
+        /// What becomes of changes in the first volume.
+        durable: Word<Durable> = DURABLE;
         disk_state: Word<DiskState> = DISK_IDLE;
         disk_wake: Word<i32> = DISK_WAKE;
         is_disk_gone: Word<bool> = DISK_GONE;
@@ -319,6 +346,11 @@ row! {
         is_committing: Word<bool> = COMMITTING;
         /// No other tab can take back what this one has found on the disk.
         is_marked: Word<bool> = MARKED;
+        /// How many pages the disk Worker has room for, and how many of them it had free after it saved last.
+        disk_pages: Word<i32> = DISK_BLOCKS;
+        disk_free: Word<i32> = DISK_FREE;
+        /// Whether the site's data was cleared.
+        site: Word<SiteState> = SITE;
         /// Why the disk takes no more than what is unsaved now, as an errno, or 0. And what `changes` said when it was tried last.
         full: Word<i32> = FULL;
         full_at: Word<i32> = FULL_AT;
@@ -334,6 +366,9 @@ row! {
         /// The number of the last question to the page.
         questions: Word<i32> = QUESTIONS;
         next_memory_file: Word<u32> = NEXT_MEMORY_FILE;
+        /// How many rows all files in memory have together, of the table of inodes and of that of names.
+        memory_inodes: Word<i32> = MEMORY_INODES;
+        memory_entries: Word<i32> = MEMORY_SLOTS;
         /// What somebody wants to hear of, as bits of `layout::told`.
         watched: Word<i32> = WATCHED;
         /// The time of the last change. Each one is later than all before it.

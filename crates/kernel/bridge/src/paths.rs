@@ -1,12 +1,12 @@
 //! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
-use crate::asks::once_there;
+use crate::asks::{Starts, once_there};
 use crate::fifos;
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
-use crate::{Here, errno_of, positions};
-use abi::layout::{Errno, FileType, access, open, open_how, stat_has, wire};
-use abi::{NewFd, makes_directory};
+use crate::{Here, errno_of};
+use abi::layout::{Errno, FileType, access, open, open_how, stat_has, store, wire};
+use abi::makes_directory;
 
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
@@ -77,7 +77,7 @@ pub extern "C" fn path_filestat_ext(
 fn stat(directory: i32, flags: i32, path: u32, bytes: u32, out: u32) -> Here<u32> {
     let out = Span::of(out, STAT_BYTES)?;
     let path = Path::of(path, bytes)?;
-    once_there(|| {
+    once_there(Starts::at(directory), || {
         path.send();
         let (answer, found) = registers::stat(directory, flags & wire::FOLLOW, path);
         if answer.result().is_ok() {
@@ -92,6 +92,7 @@ pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     /// Those that are valid for every file.
     const HAS: i32 = stat_has::MODE | stat_has::OWNER | stat_has::BLOCKS;
     const BLOCK_BYTES: u64 = 512;
+    const PAGE: u64 = store::PAGE_BYTES as u64;
     const LOW: u64 = u32::MAX as u64;
     // The file system, the type and the permissions, from the top.
     let mode = (found.ids >> u32::BITS) as u32;
@@ -117,11 +118,11 @@ pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     if BYTES < STAT_BYTES {
         return;
     }
-    // Neither a FIFO nor a pipe has any.
+    // A file takes whole pages. Neither a FIFO nor a pipe takes any.
     let blocks = if is_fifo {
         0
     } else {
-        found.size.div_ceil(BLOCK_BYTES)
+        found.size.div_ceil(PAGE) * (PAGE / BLOCK_BYTES)
     };
     out.put_word::<64>((HAS | of_fifo | of_device) as u32);
     out.put_word::<68>(mode & 0xffff);
@@ -149,7 +150,9 @@ impl Wanted {
     /// The bits of `layout::open_how`.
     #[inline(always)]
     fn how(&self) -> i32 {
-        let reads = self.rights & wire::RIGHT_READ as u64 != 0;
+        // Go and Zig ask only for the second one when they want to list a directory.
+        const TO_READ: i32 = wire::RIGHT_READ | wire::RIGHT_READDIR;
+        let reads = self.rights & TO_READ as u64 != 0;
         let writes =
             self.rights & wire::RIGHT_WRITE as u64 != 0 || self.flags & open::WRITE_INTENT != 0;
         let read = if reads { access::READ } else { 0 };
@@ -167,22 +170,13 @@ impl Wanted {
             return makes_directory(self.flags).then_some(Err(Errno::EINVAL.into()));
         };
         let how = self.how();
-        let opened = loop {
-            let opened = once_there(|| {
+        let opened = fifos::whole(|| {
+            once_there(Starts::at(self.directory), || {
                 path.send();
                 registers::open(self.directory, self.flags, how, self.mode, path)
-            })?;
-            if let Some(whole) = fifos::whole(opened) {
-                break whole;
-            }
-        };
-        Some(opened.map(|opened| {
-            let NewFd { fd, is_too_long } = NewFd::from_small(opened);
-            if is_too_long {
-                positions::empty(fd as i32);
-            }
-            out.put_word::<0>(fd);
-        }))
+            })
+        })?;
+        Some(opened.map(|fd| out.put_word::<0>(fd)))
     }
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_open")]

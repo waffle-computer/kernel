@@ -9,7 +9,9 @@
 //! For a page that is only on disk a read waits.
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
+use crate::inodes::has_disk_worker;
 use crate::loads::ask_for;
+use crate::needs::Need;
 use crate::pages::{Halt, page_index, page_offset, place_of};
 use crate::pipes;
 use crate::proc;
@@ -17,7 +19,7 @@ use crate::timers;
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
-use ground::ids::{FileId, InodeId, Node, PageId};
+use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place, head};
@@ -127,7 +129,7 @@ fn read_at_place(
         let copied = if me.is_alone() {
             Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)
         } else {
-            lock::with(outside, me.worker, |locked| {
+            lock::with_hot(outside, me.worker, |locked| {
                 let file = opened(me, fd, step)?;
                 if !file.row().kind().is(FileKind::Regular) {
                     return Err(Halt::Refused(Refusal::NotHere));
@@ -147,6 +149,29 @@ fn read_at_place(
         }
     }
     Err(Refusal::NotHere.into())
+}
+/// The same for a file that this Worker has open without a descriptor, so nobody else closes it. For pages that are only on disk
+/// this says [`Refusal::Needs`].
+#[inline(always)]
+pub fn read_behind(
+    me: Caller,
+    handle: HandleId,
+    position: f64,
+    bytes: u32,
+) -> Result<u32, Refusal> {
+    let reader = Reader::behind(handle)?;
+    for _ in 0..TRIES {
+        match reader.look_at(me, position, bytes) {
+            Ok(count) => return Ok(count),
+            Err(Halt::Refused(refusal)) => return Err(refusal),
+            Err(Halt::Torn) => {}
+            Err(Halt::Cold(page)) => {
+                let count = pages_from(page, position, bytes);
+                return Err(Need::Pages(reader.inode, page, count).note(me.area()));
+            }
+        }
+    }
+    Err(Refusal::NotHere)
 }
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]
@@ -211,7 +236,11 @@ pub struct Reader {
 impl Reader {
     #[inline(always)]
     pub fn of(file: FileId) -> Result<Reader, Refusal> {
-        let handle = file.row().handle().get().ok_or(Refusal::NotHere)?.row();
+        Reader::behind(file.row().handle().get().ok_or(Refusal::NotHere)?)
+    }
+    #[inline(always)]
+    fn behind(handle: HandleId) -> Result<Reader, Refusal> {
+        let handle = handle.row();
         let Some(Node::Stored(inode)) = handle.node().get() else {
             return Err(Refusal::NotHere);
         };
@@ -283,7 +312,7 @@ impl Reader {
         } else {
             most
         };
-        let is_durable = head().is_durable().get();
+        let can_leave = has_disk_worker();
         let mut index = page_index(from);
         let mut offset = page_offset(from, index);
         let mut done = 0;
@@ -295,7 +324,7 @@ impl Reader {
                 Place::Hole => to.clear(),
                 Place::In(page) => {
                     to.take(page.bytes().part(offset, part));
-                    if is_durable {
+                    if can_leave {
                         mark_used(page);
                     }
                 }

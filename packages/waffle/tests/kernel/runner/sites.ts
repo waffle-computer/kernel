@@ -53,7 +53,7 @@ const SHIPPED: Entries = {
   "page.js": join(HOSTS, "package-page.ts"),
   "worker.js": join(PACKAGE, "kernel/worker/worker.ts"),
   "disk-worker.js": join(PACKAGE, "kernel/page/disk-worker.ts"),
-  "admission-worker.js": join(PACKAGE, "kernel/worker/admission-worker.ts"),
+  "admission-worker.js": join(PACKAGE, "kernel/worker/admission/worker.ts"),
   "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
   "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
   // What a program brings along that runs JavaScript.

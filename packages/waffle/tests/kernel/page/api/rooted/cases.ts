@@ -2,7 +2,7 @@
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { errnoOf, inOwn, saved, settled } from "../files/cases.ts"
 import { count } from "../files/leftovers.ts"
 
@@ -127,6 +127,7 @@ export const rootedCases: readonly PageCase[] = [
       const contents = ["a", "b", "c"].map((letter) => encoder.encode(letter.repeat(200_000)))
       await root.replaceFile("data", contents[0]!, visible("first"))
       const over = rival(place, "look")
+      await until(place.runtime, "/work/looks")
       let turns = 0
       for (; turns < 60; turns++)
         await root.replaceFile("data", contents[turns % 3]!, visible(`${turns}`))
@@ -192,24 +193,25 @@ export const rootedCases: readonly PageCase[] = [
       await runtime.dispose()
       const counting = count()
       try {
-        const own = new Place(saved())
-        const { filesystem } = own.runtime
-        await filesystem.ready()
-        const before = own.counts().files
-        const root = await filesystem.root("/work")
-        const open = () => root.open("file", { access: "readwrite", create: true })
-        const [file, other] = [await open(), await open()]
-        await file.duplicate()
-        await file.lock(WHOLE)
-        const waiting = errnoOf(other.lock({ ...WHOLE, wait: true }))
-        await root.openRevision("file")
-        await (await root.stageFile()).write(encoder.encode("never wanted"))
-        await root.readdir(".")[Symbol.asyncIterator]().next()
-        const running = root.replaceFile("last", new Uint8Array(700 * 1024), durable("last"))
-        await own.runtime.dispose()
-        await running
-        const files = Math.max(0, own.counts().files - before)
-        return { ...(await settled(counting)), files, waited: await waiting }
+        return await inOwn(saved(), async (own) => {
+          const { filesystem } = own.runtime
+          await filesystem.ready()
+          const before = own.counts().files
+          const root = await filesystem.root("/work")
+          const open = () => root.open("file", { access: "readwrite", create: true })
+          const [file, other] = [await open(), await open()]
+          await file.duplicate()
+          await file.lock(WHOLE)
+          const waiting = errnoOf(other.lock({ ...WHOLE, wait: true }))
+          await root.openRevision("file")
+          await (await root.stageFile()).write(encoder.encode("never wanted"))
+          await root.readdir(".")[Symbol.asyncIterator]().next()
+          const running = root.replaceFile("last", new Uint8Array(700 * 1024), durable("last"))
+          await own.runtime.dispose()
+          await running
+          const files = Math.max(0, own.counts().files - before)
+          return { ...(await settled(counting)), files, waited: await waiting }
+        })
       } finally {
         counting.stop()
       }

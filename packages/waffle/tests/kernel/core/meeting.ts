@@ -106,7 +106,7 @@ class Side {
     return file >= 0 && fifos.hasMet(file)
   }
 }
-type Who = "one" | "two" | "three"
+type Who = "one" | "two" | "three" | "four"
 type Sides = Readonly<Record<Who, Side>>
 type Act = (sides: Sides) => unknown
 interface Meeting {
@@ -295,7 +295,7 @@ const meetings: Readonly<Record<string, Meeting>> = {
     fifo: true,
     before: open("one", Rights.READ),
     outer: open("two", Rights.WRITE),
-    inner: [open("three", Rights.READ), open("three", Rights.WRITE)],
+    inner: [open("three", Rights.READ), open("four", Rights.WRITE)],
   },
   "a FIFO to write without waiting while one waits to read": {
     fifo: true,
@@ -340,8 +340,7 @@ function sidesOf(isFifo: boolean): { base: World; sides: Sides } {
     side.world.kernel.dispose(side.task.slot, Signal.INT, Disposition.Handle, false)
     return side
   }
-  const [one, two, three] = [place(1), place(2), place(3)]
-  return { base, sides: { one, two, three } }
+  return { base, sides: { one: place(1), two: place(2), three: place(3), four: place(4) } }
 }
 
 /** The note of a side that sleeps, as long as nobody stopped its process. */

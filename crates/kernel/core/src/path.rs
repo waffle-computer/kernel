@@ -54,6 +54,15 @@ pub struct Who {
     pub gid: Gid,
 }
 impl Who {
+    pub const ROOT: Who = Who {
+        uid: Uid::ROOT,
+        gid: Gid::ROOT,
+    };
+    /// The user of all programs that don't choose another one.
+    pub const PROGRAMS: Who = Who {
+        uid: Uid::PROGRAMS,
+        gid: Gid::PROGRAMS,
+    };
     #[inline(always)]
     pub fn of(process: &Process) -> Who {
         Who {
@@ -198,6 +207,39 @@ pub fn missing(area: &Area, directory: InodeId, name: Name) -> Refusal {
     }
 }
 
+/// How a walk differs from that of a program. Everything that this asks for is a constant in a program's walk, so it costs nothing.
+pub trait Rule: Copy {
+    /// Where the path begins, or a link in it, when there is a slash in front.
+    fn top(self, is_link: bool) -> Result<InodeId, Errno>;
+    /// What `..` means in this directory.
+    fn above(self, at: InodeId) -> Result<InodeId, Miss>;
+    /// Whether the walk may come to this file.
+    fn enter(self, child: InodeId) -> Result<(), Errno>;
+    /// Who goes on behind a link in the directory `from`.
+    fn behind(self, who: Who, from: InodeId, link: InodeId) -> Result<Who, Errno>;
+}
+/// That of programs.
+#[derive(Clone, Copy)]
+pub struct Everywhere;
+impl Rule for Everywhere {
+    #[inline(always)]
+    fn top(self, _: bool) -> Result<InodeId, Errno> {
+        Ok(InodeId::ROOT)
+    }
+    #[inline(always)]
+    fn above(self, at: InodeId) -> Result<InodeId, Miss> {
+        above(at, at.row())
+    }
+    #[inline(always)]
+    fn enter(self, _: InodeId) -> Result<(), Errno> {
+        Ok(())
+    }
+    #[inline(always)]
+    fn behind(self, who: Who, _: InodeId, _: InodeId) -> Result<Who, Errno> {
+        Ok(who)
+    }
+}
+
 /// Where one text has led.
 #[derive(Clone, Copy)]
 enum Reached {
@@ -218,9 +260,11 @@ struct Looks<'held> {
 }
 /// Follows a path that is in the first of the two places of the Worker's area. It stays as it is there. What a link on the way
 /// says goes to the second one, and what is left behind that link waits on the trail until the text is read to its end.
-pub struct Walk<'held> {
+pub struct Walk<'held, R> {
     area: &'static Area,
-    who: Who,
+    /// Who asks by now.
+    pub who: Who,
+    rule: R,
     looks: Option<Looks<'held>>,
     /// The link whose text is being read, or nothing for the path itself.
     text: Option<Node>,
@@ -229,13 +273,14 @@ pub struct Walk<'held> {
     /// Whether the last name is a link, so that following links matters.
     pub ends_in_link: bool,
 }
-impl<'held> Walk<'held> {
+impl<'held, R: Rule> Walk<'held, R> {
     /// One that doesn't go into `/proc`.
     #[inline(always)]
-    pub fn new(area: &'static Area, who: Who) -> Walk<'held> {
+    pub fn new(area: &'static Area, who: Who, rule: R) -> Walk<'held, R> {
         Walk {
             area,
             who,
+            rule,
             looks: None,
             text: None,
             waiting: 0,
@@ -269,7 +314,7 @@ impl<'held> Walk<'held> {
                 return Err(Miss::Torn);
             }
             if place == 0 && path.byte(0) == SLASH {
-                at = Node::Stored(InodeId::ROOT);
+                at = Node::Stored(self.rule.top(self.text.is_some())?);
             }
             let reached = match at {
                 Node::Stored(inode) => self.go(path, end, place, inode)?,
@@ -283,6 +328,9 @@ impl<'held> Walk<'held> {
                         if !follow {
                             return Ok(link);
                         }
+                    }
+                    if let (Node::Stored(from), Node::Stored(link)) = (from, link) {
+                        self.who = self.rule.behind(self.who, from, link)?;
                     }
                     self.go_through(from, link, rest)?
                 }
@@ -325,7 +373,7 @@ impl<'held> Walk<'held> {
             match Dots::of(name) {
                 Dots::Here => continue,
                 Dots::Above => {
-                    at = above(at, row)?;
+                    at = self.rule.above(at)?;
                     continue;
                 }
                 Dots::Neither => {}
@@ -344,6 +392,7 @@ impl<'held> Walk<'held> {
                 });
             };
             let child = entry.row().child().get().ok_or(Miss::Torn)?;
+            self.rule.enter(child)?;
             if child.row().mode().get().is(FileType::Link) {
                 return Ok(Reached::Link {
                     from: Node::Stored(at),
@@ -464,7 +513,7 @@ pub fn walk_all(
     bytes: u32,
     follow: bool,
 ) -> Packed<Result<Node, Refusal>> {
-    let mut walk = Walk::new(area, Who { uid, gid });
+    let mut walk = Walk::new(area, Who { uid, gid }, Everywhere);
     walk.looks = Some(Looks {
         quiet,
         process: looks,

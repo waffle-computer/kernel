@@ -184,13 +184,35 @@ const isEmpty = ({ runners }: Side, { slot, directory, path }: Now, follows: boo
   const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, follows, found))
   return errno === 0 && found.size === 0
 }
+/** Rust gives a directory another one above it only for somebody who may write to it, as Linux does. TypeScript doesn't ask. */
+const mayMove = ({ runners }: Side, { slot }: Now, directory: number, path: string): boolean => {
+  const { worker, task } = runners.get(slot)!
+  const uid = worker.kernel.proc(task.home, P.Uid)
+  const found = new Stat()
+  const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, false, found))
+  const needed = found.uid === uid ? 0o200 : 0o022
+  return errno !== 0 || uid === 0 || found.type !== FileType.DIR || (found.mode & needed) === needed
+}
+/** Of several things that are wrong, Rust tells the one that Linux tells, so this only says that there is one. */
+const withAnyErrno = (step: Step, slot: number): Step => ({
+  ...step,
+  async run(at) {
+    const answer = await step.run(at)
+    const runner = at.runners.get(slot)!
+    if (Number(runner.said) > 0) runner.said = "an errno"
+    return answer
+  },
+})
+const LONG_WITH_SLASH = /[^/]{256}\/+$/
 /**
  * With these flags Rust answers as Linux does, and TypeScript with another error, or later: a directory cannot be new, a link that
- * is not followed is no directory, and nobody makes a directory in this way, whatever the path says.
+ * is not followed is no directory, and nobody makes a directory in this way, whatever the path says and however long it is.
  */
 function otherwiseIn(path: string, follows: boolean, flags: number): number {
   const isNoFile = !follows || (flags & Open.CREAT) !== 0
-  return (/(^|\/)\.{0,2}$/.test(path) ? Open.EXCL : 0) | (isNoFile ? Open.DIRECTORY : 0)
+  const isNoNew = /(^|\/)\.{0,2}$/.test(path)
+  const isLong = LONG_WITH_SLASH.test(path)
+  return (isNoNew ? Open.EXCL : 0) | (isLong ? Open.CREAT : 0) | (isNoFile ? Open.DIRECTORY : 0)
 }
 const open: Make = (now) => {
   const { dice, directory, path } = now
@@ -280,13 +302,13 @@ const access: Make = (now) => {
   return call(now, "access", args, path, putText(path))
 }
 const TIMES = [1_234_567_890_123, 9_876_543_210_987] as const
+/** With none of them Rust answers as Linux does, and TypeScript looks for the file first. `file-rules.ts` has that. */
 const timesFrom = (dice: Dice): number =>
   dice.of([
     SetTime.ATIME | SetTime.MTIME,
     SetTime.ATIME_NOW | SetTime.MTIME_NOW,
     SetTime.ATIME | SetTime.MTIME_NOW,
     SetTime.MTIME,
-    0,
   ])
 const futimens: Make = (now) => call(now, "futimens", [now.fd, ...TIMES, timesFrom(now.dice)])
 const utimensat: Make = (now) => {
@@ -307,7 +329,7 @@ const putTexts =
     ] as const)
       for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i)
   }
-/** Only a directory has a name with a slash at its end. Rust knows that, and TypeScript looks past the slash. */
+/** Only a directory has a name with a slash at its end. For a new link both know that, otherwise TypeScript looks past the slash. */
 const withoutSlash = (path: string): string => path.replace(/([^/])\/+$/, "$1")
 const withPath =
   (name: "unlink" | "rmdir"): Make =>
@@ -317,12 +339,12 @@ const withPath =
   }
 const mkdir: Make = (now) => {
   const { path } = now
-  const mode = now.dice.of([0o777, 0o755, 0o700, 0o1777])
+  const mode = now.dice.of([0o777, 0o755, 0o700, 0o770])
   const args = [directoryFor(now, path), PATH, path.length, mode]
   return call(now, "mkdir", args, path, putText(path))
 }
 const symlink: Make = (now) => {
-  const path = withoutSlash(now.path)
+  const { path } = now
   const text = now.dice.of(LINKS)
   const args = [OTHER, text.length, directoryFor(now, path, text), PATH, path.length]
   return call(now, "symlink", args, `${text.slice(0, 40)}, ${path}`, putTexts(path, text))
@@ -330,21 +352,25 @@ const symlink: Make = (now) => {
 const withTwoPaths =
   (name: "link" | "rename"): Make =>
   (now) => {
-    const [path, from] = [now.path, pathFrom(now.dice)].map(withoutSlash) as [string, string]
-    const flags = name === "link" ? [0] : []
+    const [isLink, from] = [name === "link", withoutSlash(pathFrom(now.dice))]
+    const path = isLink ? now.path : withoutSlash(now.path)
+    const flags = isLink ? [0] : []
     const directory = directoryFor(now, path, from)
     // Rust looks the first path up before it asks for the second directory, as Linux. So both have the same, or none is asked for.
     const to = [from.startsWith("/") ? AT_CWD : directory, PATH, path.length]
     const args = [[directory], flags, [OTHER, from.length], to].flat()
     const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
-    if (name === "rename") return step
     const other = stat(now)
-    return { ...step, run: (at) => (mayName(at, now, directory, from) ? step : other).run(at) }
+    if (isLink)
+      return { ...step, run: (at) => (mayName(at, now, directory, from) ? step : other).run(at) }
+    const move = withAnyErrno(step, now.slot)
+    return { ...move, run: (at) => (mayMove(at, now, directory, from) ? move : other).run(at) }
   }
 const chdir: Make = (now) =>
   call(now, "chdir", [PATH, now.path.length], now.path, putText(now.path))
 const fchdir: Make = (now) => call(now, "fchdir", [now.fd])
-const MODES = [0o777, 0o666, 0o644, 0o600, 0o400, 0o1777, 0] as const
+/** Without the sticky and the set-group bit, which only do something in Rust. `file-rules.ts` has cases for them. */
+const MODES = [0o777, 0o666, 0o644, 0o600, 0o400, 0o770, 0] as const
 const chmod: Make = (now) => {
   const { dice, path } = now
   const args = [directoryFor(now, path), PATH, path.length, FOLLOW, dice.of(MODES)]

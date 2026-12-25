@@ -15,6 +15,7 @@ import { FOLDER_CASES } from "./folder-cases.ts"
 import { JOB_CASES } from "./job-cases.ts"
 import { NAME_CASES } from "./name-cases.ts"
 import { PROCESS_CASES } from "./process-cases.ts"
+import { SEARCH_CASES } from "./search-cases.ts"
 import { SIGNAL_CASES } from "./signal-cases.ts"
 import { START_CASES } from "./start-cases.ts"
 import { SYSTEM_CASES } from "./system-cases.ts"
@@ -29,6 +30,7 @@ export const CASES: ReadonlyMap<string, Case> = new Map(
     JOB_CASES,
     NAME_CASES,
     PROCESS_CASES,
+    SEARCH_CASES,
     SIGNAL_CASES,
     START_CASES,
     SYSTEM_CASES,

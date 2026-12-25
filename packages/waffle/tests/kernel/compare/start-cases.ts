@@ -1,7 +1,7 @@
 /** What `posix_spawn` does for a child before its program begins. JavaScript makes these calls, and no program does. */
-import { FileActionKind } from "../../../kernel/abi/calls.ts"
+import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { LibcOpen, MAX_FDS } from "../core.ts"
+import { LibcOpen, MAX_FDS, Unfinished } from "../core.ts"
 import { LONG } from "../world.ts"
 import { type Cases, CREATE, fillFarApart, open, pipe, STRANGER } from "./case.ts"
 import type { Program } from "./program.ts"
@@ -16,10 +16,14 @@ interface Wanted {
   readonly oflags?: number
   readonly mode?: number
 }
-const opens =
-  (path: string, { fd = 0, oflags = LibcOpen.READ, mode = 0o666 }: Wanted = {}) =>
-  (p: Program): unknown =>
-    p.world.calls.act(p.task, { kind: FileActionKind.OPEN, fd, path, oflags, mode })
+const acts =
+  (action: FileAction) =>
+  ({ world: { calls }, task }: Program): unknown =>
+    calls.act(task, action, new Unfinished(task.slot))
+const opens = (path: string, { fd = 0, oflags = LibcOpen.READ, mode = 0o666 }: Wanted = {}) =>
+  acts({ kind: FileActionKind.OPEN, fd, path, oflags, mode })
+const goes = (path: string) => acts({ kind: FileActionKind.CHDIR, path })
+const goesToOpen = (fd: number) => acts({ kind: FileActionKind.FCHDIR, fd })
 /** The same file by a path of so many bytes. */
 const pathOf = (bytes: number): string => {
   const [start, end] = ["/open/", "a"] as const
@@ -94,4 +98,23 @@ export const START_CASES: Cases = {
     call: opens("/open/a", { fd: MAX_FDS }),
   },
   "open a file for a child as a wrong number": { call: opens("/open/a", { fd: -1 }) },
+  "the directory of a child": { call: goes("/home/u/pub") },
+  "the directory of a child by a link and a path from its directory": { call: goes("../homel") },
+  "the directory of a child by a path of 65 bytes": { call: goes(`${"/".repeat(61)}home`) },
+  "the directory of a child by a path that is too long": { call: goes(pathOf(LONGEST + 1)) },
+  "the directory of a child that isn't there": { call: goes("/nowhere") },
+  "the directory of a child that is a file": { call: goes("/open/a") },
+  "the directory of a child that it may not search": {
+    prepare: (p) => void p.as(STRANGER),
+    call: goes("/home/u"),
+  },
+  "the directory of a child that it has open": {
+    prepare: (p) => void open(p, "/open"),
+    call: goesToOpen(0),
+  },
+  "the directory of a child as an open file": {
+    prepare: (p) => void open(p, "/open/a"),
+    call: goesToOpen(0),
+  },
+  "the directory of a child as a number that isn't open": { call: goesToOpen(AWAY) },
 }

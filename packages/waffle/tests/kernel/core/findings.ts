@@ -7,7 +7,7 @@ import {
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head } from "../core.ts"
+import { Change, Head } from "../core.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
@@ -31,10 +31,14 @@ export class Findings {
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
 
-/** Somebody wants to hear of `change` from now on. Only TypeScript tells such things, so calls go on there. */
-export function hearOf({ world: { files } }: Hand, change: number): void {
-  files.witness = { tell() {}, tellOpen() {}, tellGone() {}, spread() {} }
-  files.w[Head.WATCHED] = change
+/** Somebody wants to hear of `changes` from now on. Only TypeScript tells such things, so calls go on there. */
+export function hearOf(
+  { world: { files } }: Hand,
+  changes: number,
+  tell: (change: Change) => void = () => {},
+): void {
+  files.witness = { tell, tellOpen: tell, tellGone: () => tell(Change.GONE), spread() {} }
+  files.w[Head.WATCHED] = changes
 }
 
 /** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
@@ -70,12 +74,12 @@ export class ColdFile {
   }
 }
 
-/** Tells everybody who has asked the disk for something that it is there. */
-export function answerAll({ world }: Hand): void {
+/** Tells everybody who has asked the disk for something that it is there, or why it isn't: a negative errno. */
+export function answerAll({ world }: Hand, errno = 0): void {
   const { w, at } = world.files
   for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS) {
     if (w[row + LoadField.STATE] !== LoadState.ASKED) continue
-    w[row + LoadField.ERRNO] = 0
+    w[row + LoadField.ERRNO] = errno
     w[row + LoadField.STATE] = LoadState.DONE
   }
   world.kernel.wakeDiskWaiters()

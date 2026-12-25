@@ -10,7 +10,7 @@ pub mod layout;
 pub mod locks;
 pub mod stored;
 pub mod times;
-use layout::{Errno, answer, open};
+use layout::{Errno, answer, open, open_has};
 
 /// One of several states or kinds, which has a number between the modules and in the tables.
 pub trait Numbered: Copy + 'static {
@@ -225,6 +225,9 @@ impl<T: Small> From<Result<T, Refusal>> for Answer {
         result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
     }
 }
+/// What a call has in the place of a descriptor when a path begins where the process works.
+pub const AT_CWD: i32 = -2;
+
 /// `mknod` finds this in the mode when it is to make a FIFO and not a directory. No permission has this bit.
 pub const MAKE_FIFO: u32 = 1 << 16;
 
@@ -372,54 +375,47 @@ pub const TO_SAVE: u32 = 1 << 31;
 /// What the kernel's `open` has made.
 #[derive(Clone, Copy)]
 pub enum Opened {
-    At(NewFd),
-    /// A FIFO, which the thread keeps. There is no descriptor before `finish_open` has made it, and it closes with `exec` or not.
-    Half {
-        closes_with_exec: bool,
-    },
-}
-#[derive(Clone, Copy)]
-pub struct NewFd {
     /// The new descriptor. With `open_how::FOR_CALL` there is none, and this is 0.
-    pub fd: u32,
-    /// `O_TRUNC` has taken only a part of a long file away. The kernel's `truncate` goes on with it.
-    pub is_too_long: bool,
+    At(u32),
+    /// The same, but `O_TRUNC` has taken only a part of a long file away. The kernel's `truncate` goes on with it.
+    TooLong(u32),
+    /// It is on a FIFO, and the thread keeps it. The kernel's `finish_open` gives it a descriptor, which closes with `exec` or not.
+    Half { closes_with_exec: bool },
 }
+const _: () = assert!(open_has::HALF >= layout::kernel::MAX_FDS as u32);
 impl Opened {
-    /// This one for a FIFO, and one more when the descriptor is to close with `exec`. No descriptor is as large.
-    const HALF: u32 = 1 << 16;
-    const TOO_LONG: u32 = 1 << 30;
-    /// Of the small number of one that is `Half`: whether its descriptor closes with `exec`.
-    ///
-    /// The part beside the program looks at the number in two steps. With all of `Opened` it would need a stack.
     #[inline(always)]
-    pub fn half(small: u32) -> Option<bool> {
-        const { assert!(Opened::HALF >= layout::kernel::MAX_FDS as u32) };
-        let is_half = small & Opened::TOO_LONG == 0 && small >= Opened::HALF;
-        is_half.then_some(small != Opened::HALF)
-    }
-}
-impl NewFd {
-    /// From the small number of an [`Opened`] that isn't `Half`.
-    #[inline(always)]
-    pub fn from_small(small: u32) -> NewFd {
-        NewFd {
-            fd: small & !Opened::TOO_LONG,
-            is_too_long: small & Opened::TOO_LONG != 0,
+    pub fn from_small(small: u32) -> Opened {
+        if small >= open_has::TOO_LONG {
+            return Opened::TooLong(small - open_has::TOO_LONG);
         }
+        if small >= open_has::HALF {
+            let closes_with_exec = small != open_has::HALF;
+            return Opened::Half { closes_with_exec };
+        }
+        Opened::At(small)
     }
 }
 impl Small for Opened {
     #[inline(always)]
     fn small(self) -> u32 {
         match self {
-            Opened::At(NewFd { fd, is_too_long }) => {
-                fd | if is_too_long { Opened::TOO_LONG } else { 0 }
-            }
-            Opened::Half { closes_with_exec } => Opened::HALF + closes_with_exec as u32,
+            Opened::At(fd) => fd,
+            Opened::TooLong(fd) => open_has::TOO_LONG + fd,
+            Opened::Half { closes_with_exec } => open_has::HALF + closes_with_exec as u32,
         }
     }
 }
+/// The bit of a call's number that says to follow a link at the end of the path. It is above whatever else the number says.
+pub mod follow {
+    use crate::layout::{may, store};
+    /// Of `chmod`, above the permissions.
+    pub const WITH_MODE: i32 = store::PERMISSIONS + 1;
+    /// Of `access`, above what somebody wants to do with the file.
+    pub const WITH_RIGHTS: i32 = (may::READ | may::WRITE | may::SEARCH) + 1;
+}
+/// What the kernel answers to one step of a call when there is more to do.
+pub const MORE: u32 = true as u32;
 
 /// Bytes cross between two modules in registers, so many at a time.
 pub const REGISTERS: u32 = 64;

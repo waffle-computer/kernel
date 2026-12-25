@@ -205,10 +205,7 @@ pub extern "C" fn unlock_ranges(caller: u32, node: i32) -> Answer {
 /// As `opened`, but this has nothing that TypeScript must do for a descriptor that is not open. A mere name can't be locked.
 #[inline(always)]
 fn file_of(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
-    if me.thread.uses().is(None) && me.descriptor(fd).is_none() {
-        return Err(Errno::EBADF.into());
-    }
-    let file = opened(me, fd, step)?;
+    let file = opened(me, fd, step).or(Err(Errno::EBADF))?;
     if file.row().flags().get().is_path_only() {
         return Err(Errno::EBADF.into());
     }

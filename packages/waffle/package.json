@@ -56,9 +56,10 @@
     "./kernel/core-ts/terminals/install.ts",
     "./kernel/lane/runner.ts",
     "./kernel/lane/worker.ts",
+    "./kernel/node/entry.ts",
     "./kernel/page/disk-worker.ts",
     "./kernel/tabs/disk-worker.ts",
-    "./kernel/worker/admission-worker.ts",
+    "./kernel/worker/admission/worker.ts",
     "./kernel/worker/worker.ts",
     "./testing/page-runner/framework-bootstrap-main.ts",
     "./tests/**",
@@ -80,24 +81,33 @@
     "./dist/tooling/program/wasi-libc-install.js"
   ],
   "imports": {
-    "#prepared-receipt": "./interrupt/prepared.ts"
+    "#prepared-receipt": "./interrupt/prepared.ts",
+    "#host": {
+      "types": "./kernel/node/none.ts",
+      "bun": "./kernel/node/machine.ts",
+      "node": "./dist/kernel/node/machine.js",
+      "default": "./kernel/node/none.ts"
+    }
   },
   "exports": {
     ".": {
       "types": "./index.ts",
       "bun": "./index.ts",
+      "node": "./dist/index.js",
       "browser": "./index.ts",
       "default": "./index.ts"
     },
     "./workspaces": {
       "types": "./workspaces.ts",
       "bun": "./workspaces.ts",
+      "node": "./dist/workspaces.js",
       "browser": "./workspaces.ts",
       "default": "./workspaces.ts"
     },
     "./programs": {
       "types": "./programs/index.ts",
       "bun": "./programs/index.ts",
+      "node": "./dist/programs/index.js",
       "browser": "./programs/index.ts",
       "default": "./programs/index.ts"
     },

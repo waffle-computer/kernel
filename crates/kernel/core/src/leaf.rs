@@ -46,18 +46,25 @@ impl Leaf {
             bytes,
             ..
         } = question;
-        let looks = thread.home().get();
+        Leaf::at(quiet, area, thread.home().get(), who, start, bytes)
+    }
+    /// The same for whoever looks for `who`. `looks` is the process that asks.
+    #[inline(always)]
+    pub fn at(
+        quiet: Quiet,
+        area: &'static Area,
+        looks: Slot,
+        who: Who,
+        start: Node,
+        bytes: u32,
+    ) -> Result<Leaf, Refusal> {
         let path = area.path(Side::First);
         let end = without_slashes(path, bytes);
         let from = last_name(path, end);
         let parent = parent_of(quiet, area, looks, who.uid, who.gid, start, from).unpack()?;
-        let name = path.part(from, end - from);
-        if name.len() > LONGEST_NAME {
-            return Err(Errno::ENAMETOOLONG.into());
-        }
         Ok(Leaf {
             parent,
-            last: Last::of(name),
+            last: Last::of(path.part(from, end - from)),
             end,
             has_slash: end < bytes,
         })
@@ -94,7 +101,7 @@ impl Leaf {
 }
 impl Last {
     #[inline(always)]
-    fn of(name: &'static Bytes) -> Last {
+    pub fn of(name: &'static Bytes) -> Last {
         if name.is_empty() {
             return Last::Nothing;
         }
@@ -109,12 +116,27 @@ impl Last {
 /// come.
 #[inline(always)]
 pub fn entry_of(edit: Edit, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
+    entry_with(edit.worker().area(), parent, name)
+}
+/// What this name leads to there.
+#[inline(always)]
+pub fn child_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<InodeId>, Refusal> {
+    match entry_with(area, parent, name)? {
+        Some(entry) => entry.row().child().get().ok_or(Refusal::NotHere).map(Some),
+        None => Ok(None),
+    }
+}
+#[inline(always)]
+fn entry_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
+    if name.text.len() > LONGEST_NAME {
+        return Err(Errno::ENAMETOOLONG.into());
+    }
     // Nobody changes anything now, so a chain without an end means that the tables are wrong. TypeScript says what it finds.
     let entry = name.find(parent).map_err(|_| Refusal::NotHere)?;
     if entry.is_some() {
         return Ok(entry);
     }
-    match missing(edit.worker().area(), parent, name) {
+    match missing(area, parent, name) {
         Refusal::Errno(Errno::ENOENT) => Ok(None),
         elsewhere => Err(elsewhere),
     }
@@ -145,9 +167,9 @@ fn parent_of(
         }
     }))
 }
-/// The root of `/proc` is the only directory there that is in the store.
+/// The directory, when it is one that `who` may search. The root of `/proc` is the only one there that is in the store.
 #[inline(always)]
-fn searched(directory: InodeId, who: Who) -> Result<Node, Refusal> {
+pub fn searched(directory: InodeId, who: Who) -> Result<Node, Refusal> {
     let row = directory.row();
     let mode = row.mode().get();
     if !mode.is(FileType::Dir) {
@@ -163,7 +185,7 @@ fn searched(directory: InodeId, who: Who) -> Result<Node, Refusal> {
     })
 }
 #[inline(always)]
-fn without_slashes(path: &Bytes, mut end: u32) -> u32 {
+pub fn without_slashes(path: &Bytes, mut end: u32) -> u32 {
     while end > 1 && path.byte(end - 1) == SLASH {
         end -= 1;
     }
@@ -171,7 +193,7 @@ fn without_slashes(path: &Bytes, mut end: u32) -> u32 {
 }
 /// Where the last name before `end` begins.
 #[inline(always)]
-fn last_name(path: &Bytes, end: u32) -> u32 {
+pub fn last_name(path: &Bytes, end: u32) -> u32 {
     let mut from = end;
     while from > 0 && path.byte(from - 1) != SLASH {
         from -= 1;

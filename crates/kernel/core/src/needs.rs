@@ -5,12 +5,12 @@
 //! The note is in the Worker's area, so it is only good until another program of this Worker runs. By then the question is in the
 //! row that the thread has for it, or the disk Worker has been told to save everything.
 use crate::calls::{Caller, begin};
-use crate::loads::{is_disk_gone, put_question};
+use crate::loads::{is_disk_gone, put_question, refused};
 use crate::saves::{ask_for_save, is_done, outcome};
 use crate::waits::wait_on;
 use abi::layout::{Errno, LoadState, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
-use ground::ids::InodeId;
+use ground::ids::{InodeId, Owner};
 use ground::lock::{self, Outside};
 use ground::tables::area::Area;
 use ground::tables::global;
@@ -23,6 +23,8 @@ pub enum Need {
     Names(InodeId),
     /// This page of a file.
     Page(InodeId, u32),
+    /// So many pages from this one on.
+    Pages(InodeId, u32, u32),
     /// So many free pages, or with 0 whatever rows it can get.
     Room(u32),
     /// The disk is full, so it has to be tried again.
@@ -37,6 +39,7 @@ impl Need {
         let (of, first, count) = match self {
             Need::Names(directory) => (Some(directory), store::LOAD_NAMES, 0),
             Need::Page(inode, page) => (Some(inode), page as i32, 1),
+            Need::Pages(inode, first, count) => (Some(inode), first as i32, count),
             Need::Room(pages) => (None, store::LOAD_ROOM, pages),
             Need::Save => (None, SAVE, 0),
         };
@@ -49,7 +52,8 @@ impl Need {
 
 /// For what a call waits, as a number that the part beside the program keeps: one of these, or [`SAVED`] and a ticket.
 const OWN: u64 = 0;
-/// An earlier call of this row has ended before its question was answered. What the answer says is not for this one.
+/// The question in this row has no answer yet. It is one of an earlier call that has ended, or the page looks once more. What the answer
+/// says is not for whoever waits with this.
 const LEFT_OVER: u64 = 1;
 const SAVED: u64 = 1 << u32::BITS;
 
@@ -62,11 +66,24 @@ pub extern "C" fn ask_disk(caller: u32, asked: u32) -> LongAnswer {
 fn ask(me: Caller, asked: u32) -> Result<u64, Refusal> {
     /// Each directory of a path may have to be brought. More means that they push each other out of memory.
     const MOST_NAMES: u32 = 4096;
+    let area = me.area();
+    // It may wait now, and what the page has told it is not for others.
+    area.asker().put(None);
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
-    let area = me.area();
     let first = area.need_first().get();
+    if let Some(what) = unanswered(me, area, first)? {
+        return Ok(what);
+    }
+    let asked = if me.worker == Owner::PAGE {
+        // It can't count, because it makes the call from its start again.
+        let before = area.asked_before();
+        before.put(before.get() + 1);
+        before.get() - 1
+    } else {
+        asked
+    };
     let (most, errno) = if first == store::LOAD_NAMES {
         (MOST_NAMES, Errno::ENOMEM)
     } else {
@@ -76,14 +93,15 @@ fn ask(me: Caller, asked: u32) -> Result<u64, Refusal> {
         return Err(errno.into());
     }
     if first == SAVE {
-        return ask_full_disk();
+        let ticket = ask_full_disk()?;
+        area.asked_save().put(ticket);
+        return Ok(saved(ticket));
     }
     let row = me.slot.load();
-    if row.state().load() == Some(LoadState::Asked) {
-        return Ok(LEFT_OVER);
-    }
-    let count = area.need_count().get();
-    put_question(row, area.need_of().get(), first as u32, count);
+    let (of, first, count) = (area.need_of().get(), first as u32, area.need_count().get());
+    // The page doesn't wait here for the answer. It goes away, and makes its call from the start again.
+    refused(row, of, first)?;
+    put_question(row, of, first, count);
     // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
     if is_disk_gone() {
         return Err(Errno::EIO.into());
@@ -91,9 +109,32 @@ fn ask(me: Caller, asked: u32) -> Result<u64, Refusal> {
     head().disk_wake().without_lock().wake();
     Ok(OWN)
 }
-/// Nothing has changed since the disk Worker has found it full, so it need not look again. It does so by itself now and then.
 #[inline(always)]
-fn ask_full_disk() -> Result<u64, Refusal> {
+fn saved(ticket: i32) -> u64 {
+    SAVED | ticket as u32 as u64
+}
+/// What has been asked before, and has no answer yet. The page looks again and again until there is one, and none of that is a new
+/// question. When a save that it asked for could not be made, the call says why.
+#[inline(always)]
+fn unanswered(me: Caller, area: &Area, first: i32) -> Result<Option<u64>, Refusal> {
+    if first != SAVE {
+        let is_asked = me.slot.load().state().load() == Some(LoadState::Asked);
+        return Ok(is_asked.then_some(LEFT_OVER));
+    }
+    let ticket = area.asked_save().get();
+    if me.worker != Owner::PAGE || ticket == 0 {
+        return Ok(None);
+    }
+    if !is_done(ticket) {
+        return Ok(Some(saved(ticket)));
+    }
+    outcome()?;
+    Ok(None)
+}
+/// The ticket of a new save. When nothing has changed since the disk Worker has found it full, it need not look again. It does so by
+/// itself now and then.
+#[inline(always)]
+fn ask_full_disk() -> Result<i32, Refusal> {
     let head = head();
     let errno = head.full().load();
     let is_still_full =
@@ -101,7 +142,7 @@ fn ask_full_disk() -> Result<u64, Refusal> {
     if is_still_full {
         return Err(Errno::from_number(errno).unwrap_or(Errno::ENOSPC).into());
     }
-    Ok(SAVED | ask_for_save() as u32 as u64)
+    Ok(ask_for_save())
 }
 
 /// Waits until that is there, or the disk Worker has said why it cannot be.

@@ -1,6 +1,7 @@
 /**
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
- * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
+ * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
+ * of a Worker that goes on after such a call, as when a stack is full.
  */
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
@@ -41,7 +42,14 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
+import {
+  abandonCall,
+  Fate,
+  type Stop,
+  stopEverywhere,
+  STOPS,
+  tryAll,
+} from "../../../../../lab/combined/core/stops.ts"
 import {
   BLOCK_BYTES,
   Device,
@@ -70,11 +78,11 @@ import {
   copyOf,
   differences,
   GONE,
-  keepProgram,
   LONG,
   newWorker,
   OTHER,
   restore,
+  runsFile,
   type Tables,
   tablesOf,
   WORKER,
@@ -102,7 +110,7 @@ import {
   lock,
   mkdir,
   mkfifo,
-  open,
+  openAs,
   pipe,
   read,
   readAt,
@@ -151,6 +159,7 @@ const LONG_MS = 1e9
 const CORE = 4
 /** Where a thread waits. */
 const WORD = 64
+const NAMES_COME = "/open/names"
 
 // ---- Processes ----
 
@@ -220,16 +229,16 @@ const LOCKED = "/open/a"
 /** The caller and another process each have the same file open, as the first descriptor. */
 function opened(h: Hand): Task {
   const other = child(h)
-  open(h, LOCKED, Rights.BOTH)
-  going(h, () => open(h, LOCKED, Rights.BOTH), other)
+  openAs(h, LOCKED, Rights.BOTH)
+  going(h, () => openAs(h, LOCKED, Rights.BOTH), other)
   return other
 }
 /** The caller writes into a FIFO and another process reads from it, each with its first descriptor. */
 function openEnds(h: Hand): Task {
   const reader = child(h)
   // No program here goes on after a wait, so this `open` must not wait.
-  going(h, () => open(h, FIFO, Rights.READ, FdFlag.NONBLOCK), reader)
-  open(h, FIFO, Rights.WRITE)
+  going(h, () => openAs(h, FIFO, Rights.READ, FdFlag.NONBLOCK), reader)
+  openAs(h, FIFO, Rights.WRITE)
   h.world.calls.setFlags(reader, 0, 0)
   return reader
 }
@@ -284,6 +293,13 @@ function askDisk(h: Hand): void {
   files.w[row + InodeField.DIRECT] = COLD_MAP
   waits(() => read(h, 0, 100))
   kernel.wakeDiskWaiters()
+}
+/** One of its two threads makes the next call, in a directory whose names the page brings. */
+function worksWhereNamesCome(h: Hand): void {
+  mkdir(h, NAMES_COME)
+  h.world.files.awaitNames(NAMES_COME)
+  chdir(h, NAMES_COME)
+  thread(h, true)
 }
 const volumes = ({ world: { files, kernel } }: Hand): Volumes =>
   new Volumes(files, kernel.core as RustCore | undefined)
@@ -486,21 +502,21 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "open a FIFO that nobody has, and wait": {
     prepare: (h) => makeFifo(h.world),
-    call: (h) => waits(() => open(h, FIFO, Rights.READ)),
+    call: (h) => waits(() => openAs(h, FIFO, Rights.READ)),
     several: true,
   },
   "open the other end of a FIFO": {
     prepare: (h) => {
       makeFifo(h.world)
-      going(h, () => waits(() => open(h, FIFO, Rights.READ)), child(h))
+      going(h, () => waits(() => openAs(h, FIFO, Rights.READ)), child(h))
     },
-    call: (h) => open(h, FIFO, Rights.WRITE),
+    call: (h) => openAs(h, FIFO, Rights.WRITE),
     several: true,
     wakes: true,
   },
   "open both ends of a FIFO": {
     prepare: (h) => makeFifo(h.world),
-    call: (h) => open(h, FIFO, Rights.BOTH),
+    call: (h) => openAs(h, FIFO, Rights.BOTH),
     // In Rust the descriptor comes in a second change.
     several: true,
   },
@@ -511,7 +527,7 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => {
       handles(h, Signal.INT)
-      const fd = open(h, FIFO, Rights.READ)
+      const fd = openAs(h, FIFO, Rights.READ)
       if (fd !== -EINTR) throw new Error(`the open ended with ${fd}`)
     },
     several: true,
@@ -529,7 +545,7 @@ const single: Readonly<Record<string, Stop>> = {
   "close the last of a FIFO": {
     prepare: (h) => {
       makeFifo(h.world)
-      open(h, FIFO, Rights.BOTH)
+      openAs(h, FIFO, Rights.BOTH)
       write(h, 0, 5000)
     },
     call: (h) => h.world.five.close(0),
@@ -548,14 +564,14 @@ const single: Readonly<Record<string, Stop>> = {
   "write into a FIFO": {
     prepare: (h) => {
       makeFifo(h.world)
-      open(h, FIFO, Rights.BOTH)
+      openAs(h, FIFO, Rights.BOTH)
     },
     call: (h) => write(h, 0, 100),
   },
   "read from a FIFO": {
     prepare: (h) => {
       makeFifo(h.world)
-      open(h, FIFO, Rights.BOTH)
+      openAs(h, FIFO, Rights.BOTH)
       write(h, 0, 3000)
     },
     call: (h) => read(h, 0, 100),
@@ -657,7 +673,7 @@ const single: Readonly<Record<string, Stop>> = {
   "dup over the last descriptor of a file with locks": {
     prepare: (h) => {
       const other = opened(h)
-      open(h, LOCKED, Rights.READ)
+      openAs(h, LOCKED, Rights.READ)
       flock(h, 0, Flock.EXCLUSIVE)
       lock(h, 1, Command.SET, LockMode.READ, [0, 10])
       going(h, () => waits(() => flock(h, 0, Flock.EXCLUSIVE)), other)
@@ -1129,6 +1145,21 @@ const single: Readonly<Record<string, Stop>> = {
     several: true,
     quiet: true,
   },
+  // It keeps the directory where it began.
+  "stat that waits for a name of the page, in a thread": {
+    prepare: worksWhereNamesCome,
+    call: (h) => {
+      h.world.files.questions.tell = () => {}
+      waits(() => stat(h, "coming"))
+    },
+    several: true,
+  },
+  // It keeps both directories, and lets go of them when it has the answer.
+  "rename of a name that the page doesn't have, in a thread": {
+    prepare: worksWhereNamesCome,
+    call: (h) => rename(h, "coming", "gone"),
+    several: true,
+  },
   readlink: { call: (h) => readlink(h, "/l1"), quiet: true },
   "wait for one that has ended": {
     prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),
@@ -1227,13 +1258,7 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.kernel.releaseFiles(h.task.slot),
   },
   "close the program that was read": {
-    prepare: (h) => {
-      const { kernel } = h.world
-      const { slot } = h.task
-      if (keepProgram(h.world, slot) !== 0) throw new Error("no program")
-      kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
-      kernel.setProc(slot, P.Uses, 0)
-    },
+    prepare: (h) => runsFile(h.world, h.task.slot),
     call: (h) => h.world.kernel.closeProgram(h.task.slot),
   },
   "close a file at exec": { prepare: (h) => void h.open("/etc"), call: (h) => closeAtExec(h, 0) },
@@ -1336,6 +1361,14 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "give a process to another Worker": {
     prepare: aChild,
+    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    wakes: true,
+  },
+  "give a process whose program was a file to another Worker": {
+    prepare: (h) => {
+      aChild(h)
+      runsFile(h.world, LAST.at)
+    },
     call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
@@ -1585,14 +1618,14 @@ const ends: Readonly<Record<string, End>> = {
       makeFifo(h.world, "/open/other")
       const reader = openEnds(h)
       going(h, () => waits(() => read(h, 0, 100)), reader)
-      open(h, "/open/other", Rights.BOTH)
+      openAs(h, "/open/other", Rights.BOTH)
       write(h, 1, 5000)
     },
   },
   "exit while an open of a FIFO waits": {
     prepare: (h) => {
       makeFifo(h.world)
-      waits(() => open(h, FIFO, Rights.WRITE))
+      waits(() => openAs(h, FIFO, Rights.WRITE))
     },
   },
   "exit with locks": {
@@ -1600,14 +1633,14 @@ const ends: Readonly<Record<string, End>> = {
       const other = opened(h)
       flock(h, 0, Flock.EXCLUSIVE)
       for (const start of [0, 20]) lock(h, 0, Command.SET, LockMode.READ, [start, 10])
-      open(h, "/open/b", Rights.BOTH)
+      openAs(h, "/open/b", Rights.BOTH)
       lock(h, 1, Command.SET_FILE, LockMode.WRITE, [0, 0])
       waitsForAll(h, other)
     },
   },
   "exit with a lock that a child has too": {
     prepare: (h) => {
-      open(h, LOCKED, Rights.BOTH)
+      openAs(h, LOCKED, Rights.BOTH)
       flock(h, 0, Flock.EXCLUSIVE)
       lock(h, 0, Command.SET, LockMode.READ, [0, 10])
       child(h)
@@ -1810,6 +1843,7 @@ function comparable(live: Tables): Tables {
 async function tryEnd(
   name: string,
   { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS }: End,
+  fate: Fate,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
   const hand = new Hand(false)
@@ -1855,7 +1889,10 @@ async function tryEnd(
       return false
     } catch (error) {
       if (!(error instanceof Stopped) || !isLeft) throw error
-      copyInto(live, relic)
+      if (fate === Fate.GOES_ON) {
+        left = Infinity
+        abandonCall(doomed)
+      } else copyInto(live, relic)
       return true
     }
   }
@@ -1876,8 +1913,9 @@ async function tryEnd(
   const count = { old: 0, done: 0 }
   let steps = 0
   for (; bad.length === 0 && (await run(steps)); steps++) {
-    const now = await lost()
     const say = (text: string): void => void bad.push(`${name}, stopped at step ${steps}: ${text}`)
+    if (fate === Fate.GOES_ON && kernel.mutex.holder !== 0) say("nobody else gets the lock")
+    const now = await lost()
     for (const text of broken(judge).concat(auditAdded(judge.kernel))) say(text)
     const [notOld, notDone] = [differences(now, old, true), differences(now, done, true)]
     if (notOld.length === 0) count.old++
@@ -1939,21 +1977,29 @@ const READS_PROC = [
   "read it for the page",
 ]
 const IN_NO_STEP = new Set(READS_PROC.concat("list"))
+/** In TypeScript the page makes several calls for it. */
+const ONLY_IN_RUST = new Set(["the page's process begins in the root directory"])
 
 /** Every `of`-th case, or the one that is named. */
-export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
+export async function stopped(
+  share: number,
+  of: number,
+  only = "",
+  fate: Fate = Fate.ENDS,
+): Promise<PartResult> {
   let total = 0
   const said: string[] = []
   const bad: string[] = []
   if (only && !STOPPED.includes(only)) throw new Error(`no case is called "${only}"`)
   const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
   const isInRust = new Hand(false).world.kernel.core !== undefined
-  for (const name of Object.keys(single).filter(isMine)) {
+  const isCalled = (name: string): boolean => isInRust || !ONLY_IN_RUST.has(name)
+  for (const name of Object.keys(single).filter(isMine).filter(isCalled)) {
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
     const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, { ...stop, several, quiet }, durable, ({ kernel }) =>
+      const tried = tryAll(name, { ...stop, several, quiet }, durable, fate, ({ kernel }) =>
         epollsOf(kernel).audit().concat(auditAdded(kernel)),
       )
       said.push(
@@ -1964,10 +2010,23 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
     }
   }
   for (const name of Object.keys(ends).filter(isMine)) {
-    const tried = await tryEnd(name, ends[name]!)
+    const tried = await tryEnd(name, ends[name]!, fate)
     said.push(`${name}: ${tried.each}`)
     total += tried.steps
     bad.push(...tried.bad)
   }
   return { text: `stopped ${total} times\n${said.join("\n")}`, bad }
+}
+
+/**
+ * The same calls and those on files, in a Worker that goes on. Another Worker gets the lock at once, and whoever a finished change
+ * was going to wake is woken.
+ */
+export async function cutOff(share: number, of: number, only = ""): Promise<PartResult> {
+  const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
+  const files = stopEverywhere(STOPS.filter(isMine), Fate.GOES_ON)
+  const text = `cut off ${files.steps} times in calls on files`
+  if (STOPS.includes(only)) return { text, bad: files.bad }
+  const others = await stopped(share, of, only, Fate.GOES_ON)
+  return { text: `${text}\n${others.text}`, bad: files.bad.concat(others.bad) }
 }

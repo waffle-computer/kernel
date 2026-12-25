@@ -30,11 +30,15 @@ unsafe extern "C" {
     pub safe fn pause(bytes: u32) -> i32;
     /// The kernel's module cannot let go of the open file that this call kept.
     pub safe fn let_go();
+    /// The program has taken this signal, and runs its handler next.
+    pub safe fn handles(signal: i32);
     #[link_name = "broken_pipe"]
     safe fn tell_broken_pipe() -> i32;
     /// The `read` or `write` with `fd` that is made next has moved so many bytes already. It goes on in the open file that this
     /// call kept.
     pub safe fn progress(bytes: u32, fd: i32);
+    /// The call with these directories that is made next begins in those that this one has kept, see `Starts`.
+    pub safe fn goes_on_from(first: i32, second: i32);
 }
 /// Wait until the caller's wake word is no longer `seen` or the clock says `until`, and run the signal handlers that are due. Then
 /// the call is made again, or it ends with an errno. This does not return to a program that has ended.

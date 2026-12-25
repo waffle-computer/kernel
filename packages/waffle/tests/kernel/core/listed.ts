@@ -28,6 +28,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "open both ends of a FIFO",
   ],
   open_staged: ["open a file for a child"],
+  finish_open_for: ["open a FIFO for a child, whose other end is open"],
+  chdir_staged: ["the directory of a child"],
   close: [
     "close one of two",
     "close the last",
@@ -139,6 +141,11 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   readlink: ["readlink"],
   save: ["fsync that has to wait"],
   save_all: ["sync that has to wait"],
+  ask: [
+    "stat that waits for a name of the page, in a thread",
+    "rename of a name that the page doesn't have, in a thread",
+  ],
+  leave_starts: ["rename of a name that the page doesn't have, in a thread"],
   ask_disk: ["stat that has to wait for names"],
   is_brought: ["stat that has to wait for names"],
   saved: ["fsync that has to wait"],
@@ -214,6 +221,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   wake_again: ["say again that a thread was woken"],
   stood_still: ["the last thread of a stopped program stands still"],
   create_host: ["a process of the page"],
+  settle_in: ["the page's process begins in the root directory"],
+  open_program: ["open the file of a program"],
+  keep_program: ["keep the open file of a program"],
+  forget_program: ["close the open file of a program"],
   signal_group: ["the page signals a group"],
   start_for: ["start a program of the page", "start process number 1 for the page"],
   end_app: ["signal an app"],
@@ -222,6 +233,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   reboot: ["turn a system off"],
   force_stop: ["stop a system"],
   end_everybody: ["end all programs"],
+}
+/** Another script stops in the middle of these. */
+const STOPPED_BY: Readonly<Record<string, string>> = {
+  abandon: "second-module.ts, because a call that was cut off comes before it",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
@@ -232,9 +247,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   put_long: "bytes for the stage",
   take: "bytes from the stage",
   take_long: "bytes from the stage",
-  ask: "the thread's own question to the page",
-  asked_over: "the same",
-  still_asks: "it only looks at that question",
+  asked_over: "the question of the thread, which only its own Worker writes",
   answer: "one word, and then a wake, and nobody waits any more when the page is gone",
   file_over: "the row for questions to the disk, which is the process's own",
   is_called: "it only looks at the signals of the thread",
@@ -245,6 +258,9 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   limit: "a number that the Worker left for itself",
   rest: "a number of the Worker's own",
   rest_at: "another one",
+  find_program: "it only reads",
+  opened_program: "it only reads",
+  read_program: "it only reads",
   getpid: "it only reads",
   getppid: "it only reads",
   getpgid: "it only reads",
@@ -305,7 +321,7 @@ const offered = WebAssembly.Module.exports(module)
   .filter(({ kind }) => kind === "function")
   .map(({ name }) => name)
 for (const name of offered)
-  if (!(name in STOPPED_IN) && !(name in CHANGE_NOTHING))
+  if (!(name in STOPPED_IN) && !(name in STOPPED_BY) && !(name in CHANGE_NOTHING))
     wrong.push(`${name}: no stop test. Add one to stopped.ts, and its name here`)
 for (const name of Object.keys({ ...STOPPED_IN, ...CHANGE_NOTHING }))
   if (!offered.includes(name)) wrong.push(`${name}: the module doesn't offer it any more`)

@@ -22,7 +22,9 @@ unsafe extern "C" {
     #[link_name = "measure"]
     safe fn host_measure(slot: u32);
     #[link_name = "ask"]
-    safe fn host_ask(slot: u32, number: i32, row: i32, file: i32, text: u32, length: u32) -> bool;
+    safe fn host_ask(slot: u32, row: i32, file: i32, hash: u32, text: u32, length: u32) -> bool;
+    #[link_name = "asked_over"]
+    safe fn host_asked_over(slot: u32);
     #[link_name = "spend"]
     safe fn host_spend(calls: u32);
 }
@@ -42,12 +44,18 @@ pub fn moment(_: &Outside) -> Moment {
 pub fn measure(_: &Outside, slot: Slot) {
     host_measure(slot.index());
 }
-/// Sends the page a question with this number, for the name that `wanted` says. False when nobody there brings names.
+/// Asks the page for the name that `wanted` says, unless it has been asked already. Whether the thread has to wait for the answer.
 #[inline(always)]
-pub fn ask(_: &Outside, slot: Slot, number: i32, wanted: &Wanted) -> bool {
+pub fn ask(_: &Outside, slot: Slot, wanted: &Wanted) -> bool {
     let row = wanted.directory().get().map_or(0, InodeId::word);
+    let (file, hash) = (wanted.file().get(), wanted.hash().get());
     let (text, length) = (wanted.text().get(), wanted.length().get());
-    host_ask(slot.index(), number, row, wanted.file().get(), text, length)
+    host_ask(slot.index(), row, file, hash, text, length)
+}
+/// The thread has its answer, or no longer wants one.
+#[inline(always)]
+pub fn asked_over(_: &Outside, slot: Slot) {
+    host_asked_over(slot.index());
 }
 /// A process of this Worker may go on. Its stack is a promise of this Worker.
 pub(crate) fn woken(slot: Slot) {

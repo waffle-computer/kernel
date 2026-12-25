@@ -14,6 +14,7 @@ use crate::pages::{
 };
 use crate::pipes;
 use crate::proc;
+use crate::rights::expect_open;
 use crate::stat::Head64;
 use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
 use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
@@ -25,6 +26,7 @@ use ground::ids::{FileId, InodeId, Node, PageId};
 use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
+use ground::tables::processes::Process;
 use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
@@ -118,7 +120,7 @@ fn write_file(
     let written = edit_hot(outside, me.worker, |edit| {
         let target = target_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
-        let count = write_from(edit, target.handle, target.inode, spot, from, ms)?;
+        let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
         Ok(count | target.to_save())
     });
     written.map_err(|halt| stop_of(halt, outside, me, fd, step))
@@ -148,19 +150,24 @@ pub fn target_of(me: Caller, fd: i32, step: Step) -> Result<Target, Refusal> {
         return Err(Refusal::NotHere);
     }
     let handle = row.handle().get().ok_or(Refusal::NotHere)?.row();
-    match handle.node().get() {
-        Some(Node::Stored(inode)) if inode.row().mode().get().is(FileType::File) => Ok(Target {
-            file: row,
-            handle,
-            inode,
-        }),
-        _ => Err(Refusal::NotHere),
+    let Some(Node::Stored(inode)) = handle.node().get() else {
+        return Err(Refusal::NotHere);
+    };
+    if !inode.row().mode().get().is(FileType::File) {
+        return Err(Refusal::NotHere);
     }
+    expect_open(me, inode)?;
+    Ok(Target {
+        file: row,
+        handle,
+        inode,
+    })
 }
 /// With `O_APPEND` at the end. The position moves in the same change.
 #[inline(always)]
 fn write_from(
     edit: Edit,
+    me: Caller,
     handle: &Handle,
     inode: InodeId,
     spot: Spot,
@@ -196,7 +203,8 @@ fn write_from(
         edit.set_hot(handle.position(), end);
     }
     let size = if end > size { end } else { size };
-    touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
+    let times = Times::take(edit.quiet(), ms);
+    touch_file(edit, inode, size, times, Some(me.process));
     Ok(count)
 }
 /// How many of `bytes` bytes a file has place for from `start` on.
@@ -335,8 +343,9 @@ fn resize_open(
 ) -> Result<u32, Stop> {
     let ms = host::now(outside);
     let resized = edit(outside, me.worker, |edit| {
+        is_size(size)?;
         if step.is_later() {
-            return cut_on(edit, opened(me, fd, step)?, size_of_file(size)?, ms);
+            return cut_on(edit, me, opened(me, fd, step)?, size_of_file(size)?, ms);
         }
         // A step that goes on has its file already.
         if me.thread.uses().is(None) {
@@ -350,7 +359,7 @@ fn resize_open(
             return Ok(false);
         }
         let inode = target_of(me, fd, step)?.inode;
-        let left = resize(edit, inode, size, ms)?;
+        let left = resize(edit, me.process, inode, size, ms)?;
         keep(*edit, me, file, step);
         Ok(left)
     });
@@ -362,7 +371,7 @@ fn resize_open(
 /// The next step of a call that was allowed to cut the file. Others may have changed it since. All of this call comes before that, so
 /// it only takes more away, and it is over when there is nothing to take.
 #[inline(always)]
-fn cut_on(edit: Edit, file: FileId, size: f64, ms: f64) -> Result<bool, Halt> {
+fn cut_on(edit: Edit, me: Caller, file: FileId, size: f64, ms: f64) -> Result<bool, Halt> {
     let handle = file.row().handle().get().ok_or(Refusal::NotHere)?;
     let Some(Node::Stored(inode)) = handle.row().node().get() else {
         return Err(Refusal::NotHere.into());
@@ -371,7 +380,7 @@ fn cut_on(edit: Edit, file: FileId, size: f64, ms: f64) -> Result<bool, Halt> {
     if !row.aux().is(0) || row.size().get() <= size {
         return Ok(false);
     }
-    resize(edit, inode, size, ms)
+    resize(edit, me.process, inode, size, ms)
 }
 /// Whether a program may change the size of what it has open.
 #[inline(always)]
@@ -407,6 +416,7 @@ pub extern "C" fn truncate_at(
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
+            is_size(size)?;
             unwatched()?;
             let question = given.by(edit.quiet(), me)?;
             let inode = match find_node(edit.quiet(), question)? {
@@ -435,7 +445,7 @@ pub extern "C" fn truncate_at(
             if is_long(row.size().get() - size) {
                 return Ok(true);
             }
-            resize(edit, inode, size, ms).map_err(|halt| match halt {
+            resize(edit, me.process, inode, size, ms).map_err(|halt| match halt {
                 Halt::Refused(refusal) => refusal,
                 Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
                 // Nobody changes a file while this has the lock.
@@ -444,12 +454,14 @@ pub extern "C" fn truncate_at(
         })
     })
 }
-/// The size that a program asks for, if a file can have it.
+/// No file has such a size, whatever a call says of the file. Linux tells that first.
+#[inline(always)]
+fn is_size(size: i64) -> Result<(), Errno> {
+    if size < 0 { Err(Errno::EINVAL) } else { Ok(()) }
+}
+/// The size that a program asks for, if a file can be so long.
 #[inline(always)]
 fn size_of_file(size: i64) -> Result<f64, Errno> {
-    if size < 0 {
-        return Err(Errno::EINVAL);
-    }
     let size = size as f64;
     if size > LARGEST {
         return Err(Errno::EFBIG);
@@ -458,7 +470,7 @@ fn size_of_file(size: i64) -> Result<f64, Errno> {
 }
 /// Gives a file another size. Of a long one it only cuts off a part, which leaves it whole, and answers that there is more.
 #[inline(always)]
-fn resize(edit: Edit, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
+fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
     let row = inode.row();
     // Its bytes are elsewhere, so somebody has to bring what stays.
     if !row.aux().is(0) {
@@ -484,7 +496,7 @@ fn resize(edit: Edit, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> 
     } else {
         size
     };
-    touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
+    touch_file(edit, inode, size, Times::take(edit.quiet(), ms), Some(by));
     Ok(is_more_left)
 }
 /// Whether one change could not free all pages of a file with so many bytes.
@@ -494,10 +506,10 @@ pub fn is_long(size: f64) -> bool {
 }
 /// Takes a file's bytes away, or of a long one as many as one change can. Answers how many pages are left.
 #[inline(always)]
-pub fn empty(edit: Edit, inode: InodeId, ms: f64) -> u32 {
+pub fn empty(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
     edit.open(inode);
     let left = cut_pages(edit, inode, pages_of(inode.row().size().get()), 0);
     let size = left as f64 * PAGE_BYTES as f64;
-    touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
+    touch_file(edit, inode, size, Times::take(edit.quiet(), ms), by);
     left
 }

@@ -3,9 +3,11 @@
  * which answers where a program would sleep. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
+import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import type { Task } from "../../../kernel/core-ts/combined/task.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { DiskState, FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
@@ -16,11 +18,18 @@ import {
   Disposition,
   Errno,
   Head,
+  leftInMemory,
+  LibcOpen,
   LoadField,
   LoadState,
   loseDisk,
+  P,
+  PROC_BASE,
   Signal,
   type Sizes,
+  type ProgramFacts,
+  ProgramFiles,
+  Unfinished,
 } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { newWorker, stopClock, WORKER, worldOn } from "../world.ts"
@@ -55,13 +64,15 @@ import {
   unlink,
 } from "./programs.ts"
 import { Program } from "./program.ts"
-import { thread } from "./relatives.ts"
+import { childOf, thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
 const PAGE_BYTES = 4096
 /** A call never asks so often. */
 const MOST_PARKS = 5000
+/** For all files of a system that saves nothing. */
+const FEW_PAGES = 100
 /** What a program's dispatcher answers after a handler. */
 const RAN = 1
 
@@ -80,13 +91,15 @@ class Cold {
   readonly near: NearDisk
   /** How often the last call slept. */
   parks = 0
+  private isLost = false
   constructor(
     private readonly f: Findings,
     sizes?: Sizes,
+    most?: number,
   ) {
     const disks: NearDisk[] = []
     const world = worldOn((memory, at) => {
-      disks.push(new NearDisk(memory, at, false, this.file))
+      disks.push(new NearDisk(memory, at, false, this.file, most))
     }, sizes)
     this.near = disks[0]!
     this.h = new Hand(false).with(world)
@@ -113,6 +126,7 @@ class Cold {
   /** The disk Worker is gone, as the page finds out. */
   lose(): void {
     const { at, kernel } = this.h.world
+    this.isLost = true
     loseDisk(this.words, at, DISK_OWNER + 1)
     kernel.wakeDiskWaiters()
   }
@@ -149,6 +163,7 @@ class Cold {
     parking.park = () => {
       if (++this.parks > MOST_PARKS) throw new Error("it asks for ever")
       this.f.isTrue("it waits for nothing", this.isAsked || this.isToSave)
+      this.f.isTrue("nobody will answer it", !this.isLost)
       this.f.isTrue("nobody has woken the disk Worker", isTold || words[Head.DISK_WAKE] !== woken)
       isTold = false
       park()
@@ -160,7 +175,10 @@ class Cold {
     }
   }
   gives(what: string, call: (h: Hand) => number, want: number, park?: () => void): void {
-    this.f.equal(what, this.try(call, park), want)
+    const { f, h } = this
+    f.equal(what, this.try(call, park), want)
+    const kept = h.world.kernel.words[PROC_BASE + h.task.slot * P.WORDS + P.Uses]
+    f.equal(`${what}: the open file that it still keeps`, kept, 0)
   }
   /** The same with nothing in memory that can leave it. The call has to wait for that, and has to be made in Rust all the same. */
   cold(what: string, call: (h: Hand) => number, want: number, park?: () => void): void {
@@ -233,12 +251,12 @@ function seenAt(h: Hand, path: string): string {
   const { type, mode, nlink, size, uid, gid } = h.look(path)
   return [type, mode, nlink, size, uid, gid].join()
 }
-const make = (h: Hand, path: string): number => open(h, path, Rights.BOTH, 0, Open.CREAT)
+const make = (h: Hand, path: string): number => open(h, path, Open.CREAT)
 /** Opens a file and closes it, because the names around an open file stay in memory. The answer is an errno. */
 const opens =
   (path: string, flags = 0) =>
   (h: Hand): number => {
-    const fd = open(h, path, flags === 0 ? Rights.READ : Rights.BOTH, 0, flags)
+    const fd = open(h, path, flags)
     return fd < 0 ? -fd : h.world.calls.close(h.task, fd)
   }
 
@@ -285,11 +303,57 @@ function callWith(
 
 /** The calls of a host, with a core that needs the disk for each of them. */
 class Needy extends HostCalls {
-  readonly kernel = { create_host: () => Answer.NEEDS, wait_into: () => 0 }
+  readonly kernel = {
+    create_host: () => Answer.NEEDS,
+    wait_into: () => 0,
+    abandon: () => undefined,
+  }
   readonly worker = WORKER
   protected readonly words = Int32Array.of(Answer.NEEDS, 0, 0)
-  protected readonly stage = new Uint8Array(0)
-  protected readonly around = { awaitLock() {} }
+  readonly stage = new Uint8Array(0)
+  protected readonly around = { awaitLock() {}, parkedAt: 0 }
+}
+/**
+ * One step of a `posix_spawn`, which the Worker takes for `child` while its parent waits where a program would sleep. The answer is
+ * a descriptor or a negative errno. All steps of one start have the same `by`.
+ */
+const forChild =
+  (f: Findings, child: Task, action: FileAction, by?: Unfinished) =>
+  ({ task, world: { calls, kernel } }: Hand): number => {
+    const unfinished = by ?? new Unfinished(task.slot)
+    const wakes = (): number => kernel.proc(task.slot, P.Wake)
+    calls.caller = task
+    try {
+      for (;;) {
+        const answer = calls.act(child, action, unfinished)
+        if (answer !== BLOCK) return answer
+        f.equal("the wake word that the parent has to see", kernel.parkedAt, wakes())
+        parking.park!()
+        f.isTrue("nobody has woken the parent", kernel.parkedAt !== wakes())
+      }
+    } finally {
+      calls.caller = undefined
+    }
+  }
+/** Makes a call of the host for the first process until it doesn't have to wait any more. */
+function untilDone<T>(f: Findings, { task, world: { kernel } }: Hand, call: () => T): T {
+  const wakes = (): number => kernel.proc(task.slot, P.Wake)
+  for (;;) {
+    const answer = call()
+    if (answer !== BLOCK) return answer
+    f.equal("the wake word that the caller has to see", kernel.parkedAt, wakes())
+    parking.park!()
+    f.isTrue("nobody has woken the caller", kernel.parkedAt !== wakes())
+  }
+}
+/** With a core in Rust, the files of a child are not for TypeScript. */
+function inRustAlone({ world: { calls } }: Hand): void {
+  if (chosen === Core.TYPESCRIPT) return
+  const never = (): never => {
+    throw new Error("this goes on in TypeScript")
+  }
+  calls.open = never
+  calls.chdir = never
 }
 function thrownBy(act: () => unknown): string {
   try {
@@ -455,9 +519,12 @@ const cases: Cases = {
     f.equal("all bytes", moved(h), PAGES * PAGE_BYTES)
     cold.near.forget()
     cold.lose()
+    // A question that nobody answers would keep the next call waiting.
     for (const [what, call] of Object.entries({
       "a read": readsAll,
+      "another read": readsAll,
       "a write into one": () => fillAt(h, fd, 100, 50),
+      "another write into one": () => fillAt(h, fd, 100, 50),
     })) {
       cold.gives(`${what}, when the disk is gone`, call, Errno.IO)
       f.equal(`${what}, waits when the disk is gone`, cold.parks, 0)
@@ -475,7 +542,7 @@ const cases: Cases = {
       () => cold.lose(),
     )
     f.equal("waits", cold.parks, 1)
-    for (const path of ["/home/u/new", "/new"]) {
+    for (const path of ["/home/u/new", "/home/u/newer", "/new"]) {
       cold.gives(`mkdir ${path}`, (h) => mkdir(h, path), Errno.IO)
       f.equal(`waits for ${path}`, cold.parks, 0)
     }
@@ -535,6 +602,12 @@ const cases: Cases = {
       makes(`file ${i}`, (h) => symlink(h, `text ${i}`, `/many/${i >> 5}/${i}`), 0)
     }
     f.isTrue("it waited for rows", waits > 0)
+    // A second name needs a row for itself and none for a file.
+    makes("a file with many names", (h) => symlink(h, "text", "/first"), 0)
+    for (let i = 0; i < 2 * ROWS; i++)
+      makes(`name ${i}`, (h) => link(h, "/first", `/many/${i >> 5}/name${i}`), 0)
+    cold.gives("its text", (h) => readlink(h, "/first"), 0)
+    f.equal("its names", h.look("/first", { nofollow: true }).nlink, 2 * ROWS + 1)
     waits = 0
     const fd = cold.try((h) => make(h, "/open/long"))
     for (let i = 0; i < 64; i++) {
@@ -544,6 +617,25 @@ const cases: Cases = {
     f.isTrue("it waited for pages", waits > 0)
     f.equal("the size", cold.look("/open/long").size, 64 * 5 * PAGE_BYTES)
     cold.cold("a text that has left", (h) => readlink(h, "/many/3/100"), 0)
+    f.isWhole(h)
+  },
+  // Nobody saves that before the write is over.
+  "a write that finds no room does not wait for what it has changed itself"(f) {
+    const cold = new Cold(f, {}, FEW_PAGES)
+    const { h, words } = cold
+    const fd = cold.try((h) => open(h, "/open/long", Open.CREAT))
+    const [one, two] = [1, 2].map((pages) => (h: Hand) => fill(h, fd, pages * PAGE_BYTES)) as [
+      (h: Hand) => number,
+      (h: Hand) => number,
+    ]
+    while (leftInMemory(words) > 1) cold.gives("a page", one, 0)
+    f.equal("so many pages have room", leftInMemory(words), 1)
+    cold.gives("two pages", two, Errno.NOSPC)
+    cold.gives("two pages again", two, Errno.NOSPC)
+    // The core in TypeScript waits until it has asked too often.
+    if (chosen !== Core.TYPESCRIPT) f.equal("it waits again", cold.parks, 0)
+    cold.gives("the last page", one, 0)
+    cold.gives("one page too much", one, Errno.NOSPC)
     f.isWhole(h)
   },
   "a full disk is asked again only when something has changed"(f) {
@@ -700,6 +792,104 @@ const cases: Cases = {
       thrownBy(() => host.wait(0, 0, 0, 0)),
       `Error: wait_into ${why}`,
     )
+  },
+  "a start waits for the names on the way to its program, and for all that is in it"(f) {
+    const cold = new Cold(f)
+    const { h, near } = cold
+    const { task, world } = h
+    const programs = new ProgramFiles(world.calls)
+    const by = new Unfinished(task.slot)
+    const path = "/home/u/pub/program"
+    const content = Uint8Array.from({ length: 40 * PAGE_BYTES - 5 }, (_, i) => i % 251)
+    world.files.putNow(path, content, 0o755)
+    let handle = 0
+    const finds = (look: () => ProgramFacts | number) => (): number => {
+      const facts = untilDone(f, h, look)
+      if (typeof facts === "number") return facts
+      handle = facts.handle
+      return facts.size
+    }
+    cold.cold(
+      "find it",
+      finds(() => programs.find(task, path, by)),
+      content.length,
+    )
+    cold.cold(
+      "open it",
+      finds(() => programs.open(task, path, by)),
+      content.length,
+    )
+    const into = new Uint8Array(content.length + 1)
+    const reads = (): number => {
+      into.fill(0)
+      let at = 0
+      for (let n = 1; n > 0; at += n) {
+        n = untilDone(f, h, () => programs.read(task.slot, handle, into.subarray(at), at, by))
+        if (n < 0) return n
+      }
+      return at
+    }
+    cold.cold("read it", reads, content.length)
+    f.equal("what it reads", into.join(), `${content.join()},0`)
+    f.isTrue(`the disk brings few pages at once: ${cold.parks}`, cold.parks <= 4)
+    near.forget()
+    cold.gives("one that the disk can't bring", reads, -Errno.IO, () => cold.answer(-Errno.IO))
+    programs.close(task.slot, handle)
+    f.isWhole(h)
+  },
+  "a parent waits for what the disk has to bring before its child has its files and its directory"(
+    f,
+  ) {
+    const cold = new Cold(f)
+    const { h } = cold
+    const child = childOf(h, h.task)
+    inRustAlone(h)
+    const does = (what: string, action: FileAction, want = 0, park?: () => void): void => {
+      cold.near.forget()
+      cold.gives(what, forChild(f, child, action), want, park)
+      f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
+      const left = cold.words[cold.question + LoadField.STATE]
+      if (chosen !== Core.TYPESCRIPT) f.equal(`${what}: the question that is left`, left, 0)
+    }
+    const opens = (path: string, fd: number, oflags: number = LibcOpen.READ): FileAction => {
+      return { kind: FileActionKind.OPEN, fd, path, oflags, mode: 0o600 }
+    }
+    const MAKES = LibcOpen.WRITE | (Open.CREAT << LibcOpen.OFLAGS_SHIFT)
+    const goesTo = (path: string): FileAction => ({ kind: FileActionKind.CHDIR, path })
+    // The names of a directory stay in memory while something in it is in use, so each of these is of another directory.
+    does("a file", opens("/home/u/file", 5), 5)
+    does("a file in the place of that", opens("/home/v/secret", 5), 5)
+    does("a new file", opens("/home/u/pub/made", 6, MAKES), 6)
+    does("a file that isn't there", opens("/open/nothing", 7), -Errno.NOENT)
+    does("a directory", goesTo("/open/d"))
+    does("a directory from there that isn't there", goesTo("../../etc/no"), -Errno.NOENT)
+    does("a file from there", opens("../../etc/passwd", 7), 7)
+    const gone = goesTo("/home/u/pub/deep/er")
+    does("a directory that the disk can't bring", gone, -Errno.IO, () => cold.answer(-Errno.IO))
+    does("the same once it can", gone)
+    f.isWhole(h)
+  },
+  "a start that has waited for a save goes on, also when a later save fails"(f) {
+    const cold = new Cold(f)
+    const { h, words } = cold
+    const child = childOf(h, h.task)
+    const by = new Unfinished(h.task.slot)
+    inRustAlone(h)
+    const makes: FileAction = {
+      kind: FileActionKind.OPEN,
+      fd: 5,
+      path: "/open/made",
+      oflags: LibcOpen.WRITE | (Open.CREAT << LibcOpen.OFLAGS_SHIFT),
+      mode: 0o600,
+    }
+    cold.fillUp(true)
+    cold.gives("a new file on a full disk", forChild(f, child, makes, by), 5)
+    f.isTrue("it waited for nothing", cold.parks > 0)
+    words[Head.SYNC_ERRNO] = Errno.NOSPC
+    const goes: FileAction = { kind: FileActionKind.CHDIR, path: "/open/d" }
+    cold.gives("its directory", forChild(f, child, goes, by), 0)
+    f.equal("it waited for that", cold.parks, 0)
+    f.isWhole(h)
   },
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */

@@ -2,11 +2,10 @@
 import type { ExecRequest } from "../abi/calls.ts"
 import { interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
+import type { Unfinished } from "../core.ts"
 import type { Program } from "./program.ts"
 import type { ProgramFile } from "./program-file.ts"
 
-/** Of a file, enough to tell what is in it, and the longest line that names an interpreter. */
-export const SCRIPT_LINE = 256
 /** How often one script may name another as its interpreter, as on Linux. */
 const MAX_SCRIPTS = 5
 
@@ -27,6 +26,8 @@ export class Starting {
   constructor(
     readonly asked: ExecRequest,
     private readonly names: readonly string[],
+    /** For what it waits. */
+    readonly by: Unfinished,
   ) {
     this.request = this.named()
   }
@@ -38,9 +39,10 @@ export class Starting {
     const { argv, environ } = this.asked
     return { executable: this.name, argv, environ }
   }
-  /** From here on only this file counts, and not what the name leads to. */
-  opens(file: ProgramFile): void {
+  /** From here on only this file counts, and not what the name leads to. Always answers 0. */
+  opens(file: ProgramFile): number {
     this.file = file
+    return 0
   }
   /** It is certain what is in the file. Always answers 0. */
   finds(program: Program): number {

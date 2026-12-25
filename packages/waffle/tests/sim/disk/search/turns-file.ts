@@ -103,10 +103,6 @@ export class SharedFile {
   get isNew(): boolean {
     return this.certainRoots.size < ROOT_PLACES.length
   }
-  /** `file` is this one or what a power cut would leave. It has a whole root record, or the disk has had one for certain. */
-  mustHaveRoot(file: DiskFile): boolean {
-    return this.certainRoots.size > 0 || this.rootsIn(file).length > 0
-  }
   private rootsIn(file: DiskFile): readonly number[] {
     return ROOT_PLACES.filter((at) => {
       const record = new Uint8Array(ROOT_BYTES)

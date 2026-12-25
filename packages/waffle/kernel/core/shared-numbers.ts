@@ -52,11 +52,17 @@ export const Step = {
 export const OpenHow = {
   ACCESS: 3,
   FOLLOW: 4,
-  /** No second step comes, neither `finish_open` nor the rest of a cut. So nothing changes where one would have to. */
-  WHOLE: 8,
   /** The thread keeps the file for the time of a call, and the program gets no descriptor. */
-  FOR_CALL: 16,
+  FOR_CALL: 8,
   FD_FLAGS_SHIFT: 8,
+} as const
+
+/** What `open` answers beside a descriptor. */
+export const OpenHas = {
+  /** Instead of one: it is on a FIFO, and `finish_open` makes it. One more when that is to close with `exec`. */
+  HALF: 1 << 29,
+  /** `O_TRUNC` has taken only a part of a long file away, and `truncate` goes on with it. */
+  TOO_LONG: 1 << 30,
 } as const
 
 /** To whom a job goes, when it is not a certain Worker, which has its number there. */
@@ -87,3 +93,52 @@ export const SpawnHow = { BEGINS_SESSION: 1, HAS_GROUP: 2, HAS_MASK: 4 } as cons
 
 /** What `take_over` answers besides a count: the Worker that is gone didn't have the lock, or somebody else has it by now. */
 export const TakenOver = { NOT_THEIRS: -(2 ** 31) } as const
+
+/**
+ * For whom the page acts at the end of a path. It is root, and a program can put a link there that leads to what belongs to the
+ * system. So it is root only where the path itself leads, see `rights.rs` of the core.
+ */
+export const ActsAs = {
+  /** Root, wherever the path leads. */
+  Itself: 0,
+  /** The programs' user. */
+  User: 1,
+  /** Root, to change what has the last name. */
+  Name: 2,
+  /** Root, to change the file that has the name. */
+  File: 3,
+  /** The same, but only for what belongs to the system. */
+  Owned: 4,
+  /** Root, but only where the programs' user could change the names too. */
+  ForUser: 5,
+} as const
+export type ActsAs = (typeof ActsAs)[keyof typeof ActsAs]
+
+/**
+ * How the page wants one path of a call to be followed. Without a bit it goes from the root, as the paths of programs do, and the
+ * page is only root where that leads word for word.
+ */
+export const PathHow = {
+  /**
+   * The path does not leave the directory where it begins, which is the root of the path and of every link in it. The page is still
+   * root behind a link that nobody but root can have put there.
+   */
+  IS_ROOTED: 1,
+  /** It does not leave the volume of that directory either. */
+  ONE_VOLUME: 2,
+  /** Links that begin with a slash are refused. */
+  LINKS_RELATIVE: 4,
+  /** All links are. */
+  LINKS_NONE: 8,
+  /** A link that has the last name leads on. */
+  FOLLOWED: 16,
+  /** The page was the programs' user before the path began. */
+  AS_USER: 32,
+  /** The directory still has to be where the page has seen it. */
+  KEEPS_NAME: 64,
+  /** Nothing may have the last name. */
+  IS_NEW: 128,
+} as const
+
+/** What it hears when it isn't root there. Nothing has changed, and it can do the same as the programs' user. */
+export const PageErrno = { NOTCAPABLE: 76 } as const

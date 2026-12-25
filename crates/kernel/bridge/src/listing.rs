@@ -1,5 +1,5 @@
 //! `fd_readdir` and `path_readlink`.
-use crate::asks::once_there;
+use crate::asks::{Starts, once_there};
 use crate::program::{Path, Span};
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
@@ -92,7 +92,7 @@ pub extern "C" fn path_readlink(
 fn read_link(directory: i32, path: u32, bytes: u32, to: u32, room: u32, out: u32) -> Here<()> {
     turns(bytes);
     let path = Path::of(path, bytes)?;
-    let read = once_there(|| {
+    let read = once_there(Starts::at(directory), || {
         path.send();
         registers::readlink(directory, 0, path)
     })?;

@@ -9,12 +9,24 @@ import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { AskField, fileAt, LoadField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { Disposition, Errno, Head, P, type Question, Signal } from "../core.ts"
-import { newWorker, OTHER, stopClock, type World } from "../world.ts"
+import {
+  Disposition,
+  Errno,
+  Head,
+  newStat,
+  NONE,
+  P,
+  type Question,
+  ROOT_INO,
+  Signal,
+  THREAD_OVER,
+} from "../core.ts"
+import { AT_CWD, newWorker, OTHER, stopClock, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Findings, runCases } from "./findings.ts"
+import { type Case, Findings, runCases } from "./findings.ts"
 import { Asleep, Program, SECOND_PATH } from "./program.ts"
 import { Rights } from "./programs.ts"
+import { thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const FOLDER = "/open/net"
@@ -23,8 +35,29 @@ const PATH = `${FOLDER}/${NAME}`
 const { NOENT, IO } = Errno
 /** Another directory whose names the page brings, in a volume of its own. */
 const VOLUME = "/open/volume"
+/** Where a program goes while its call waits. Its names are all here. */
+const ELSEWHERE = "/open/elsewhere"
+const CONTENTS = new Uint8Array(3).fill(7)
 /** What a program's dispatcher answers after a handler. */
 const RAN = 1
+
+/** How another thread leaves the directory in which a path of the first one begins. */
+enum Way {
+  LEAVES = "goes elsewhere",
+  ENDS = "goes elsewhere and ends",
+  REUSES = "gives its number to another one",
+}
+/** Every call here needs `NAME`, and those with two paths need another one that nobody has. */
+const FROM_THERE: Readonly<Record<string, (program: Program) => number | undefined>> = {
+  open: (program) => program.open(NAME),
+  "open to write": (program) => program.open(NAME, Rights.BOTH),
+  stat: (program) => program.stat(NAME),
+  access: (program) => program.access(NAME),
+  truncate: (program) => program.truncate(NAME, 1),
+  link: (program) => program.link(NAME, "second"),
+  rename: (program) => program.rename(program.from, NAME, program.from, "second"),
+}
+const HAS_TWO: ReadonlySet<string> = new Set(["link", "rename"])
 
 /** A page that brings names into one folder, and the program that wants them. */
 class Page {
@@ -49,10 +82,7 @@ class Page {
     }
   }
   hears(tell: ((question: Question) => void) | undefined): void {
-    const { files, kernel } = this.h.world
-    files.questions.tell = tell
-    const core = kernel.core as RustCore | undefined
-    if (core) core.onAsk = tell
+    this.h.world.files.questions.tell = tell
   }
   /** The file is there from now on. */
   put(name = NAME): void {
@@ -62,10 +92,91 @@ class Page {
   take(name = NAME): void {
     this.own.files.rmdir(1, `${FOLDER}/${name}`)
   }
+  /** The same as a file. */
+  putFile(folder = FOLDER): void {
+    this.own.files.putNow(`${folder}/${NAME}`, CONTENTS, 0o666)
+  }
+  /** Only what the file is like is there, and its contents come when somebody wants them. */
+  promise(): void {
+    const { source } = newStat()
+    const errno = this.own.files.pend(PATH, source.fill(7), CONTENTS.length, 0o666)
+    if (errno < 0) throw new Error(`it cannot be promised: ${errno}`)
+  }
+  fill({ ino, source }: Question): void {
+    const errno = this.own.files.fillContents(ino, source!, CONTENTS)
+    if (errno !== 0) throw new Error(`it cannot be filled: ${errno}`)
+  }
+  /** The process works there from now on, as another thread of it has said. */
+  goTo(path: string): void {
+    const errno = this.own.calls.enter(this.h.task.home, ROOT_INO, path)
+    if (errno !== 0) throw new Error(`nobody can work in ${path}: ${errno}`)
+  }
+  /** The process has another thread, which leaves the directory where the paths of the first one begin. Answers how. */
+  leftBy(way: Way): () => void {
+    const { program, h } = this
+    const { kernel } = h.world
+    this.own.files.makeDirs(ELSEWHERE)
+    this.goTo(FOLDER)
+    if (way === Way.REUSES) program.from = h.open(FOLDER)
+    const other = thread(h, h.task, true)
+    h.task.threaded = true
+    return () => {
+      if (way === Way.REUSES) {
+        const { calls } = this.own
+        calls.close(h.task, program.from)
+        const again = calls.open(h.task, AT_CWD, ELSEWHERE, true, 0, 1, 0, 0)
+        if (again !== program.from) throw new Error(`it has another number: ${again}`)
+        return
+      }
+      this.goTo(ELSEWHERE)
+      if (way === Way.ENDS) kernel.end(other, THREAD_OVER)
+    }
+  }
+  /** That a call keeps no directory once it is over. */
+  keepsNothing(f: Findings): void {
+    const { kernel } = this.h.world
+    const { slot } = this.h.task
+    f.equal(
+      "directories kept",
+      [P.Uses, P.UsesToo].map((use) => kernel.proc(slot, use)).join(),
+      "0,0",
+    )
+  }
   answer(question: Question, errno = 0): boolean {
-    const isWanted = this.own.files.questions.answer(question, -errno)
+    const isWanted = this.tell(question, errno)
     if (isWanted) this.wake()
     return isWanted
+  }
+  /** The same without a wake. */
+  tell(question: Question, errno: number): boolean {
+    return this.own.files.questions.answer(question, -errno)
+  }
+  /** The core's functions behind a call. */
+  get calls(): Readonly<Record<string, (...given: number[]) => bigint>> {
+    return (this.h.world.kernel.core as RustCore).kernel as never
+  }
+  get caller(): number {
+    return (this.h.world.kernel.core as RustCore).caller(this.h.task.slot)
+  }
+  /** A call has waited for the name, and is going to be made again with this answer. */
+  isTold(f: Findings, errno: number): void {
+    const again = (): number => Number(this.calls.ask!(this.caller, NONE, NONE) >> 32n)
+    this.act = () => {}
+    f.equal("stat", this.program.stat(PATH), undefined)
+    f.equal("without an answer", again(), Answer.NOT_YET)
+    this.tell(this.questions[0]!, errno)
+    f.equal("with an answer", again(), Answer.DONE)
+  }
+  /** Another process of the same Worker looks for the name, and gets it from the page. */
+  isAskedByAnother(f: Findings): void {
+    this.h.as(1)
+    this.act = (question) => {
+      this.put()
+      this.answer(question)
+    }
+    f.equal("stat of another process", this.program.stat(PATH), 0)
+    this.h.as(0)
+    this.state = 0
   }
   wake(): void {
     this.own.kernel.wakeProcess(this.h.task.slot)
@@ -258,19 +369,115 @@ const cases: Record<string, Case> = {
     page.state = 0
     page.hasAsked(f, NAME, NAME)
   },
+  "a call finds the name in the directory where it began, which another thread has left"(f) {
+    for (const way of Object.values(Way))
+      for (const [what, call] of Object.entries(FROM_THERE)) {
+        const page = new Page()
+        const leaves = page.leftBy(way)
+        page.act = (question) => {
+          if (question.name !== NAME) return void page.answer(question, NOENT)
+          leaves()
+          page.putFile()
+          page.answer(question)
+        }
+        const own = new Findings()
+        own.equal("the call", call(page.program), 0)
+        page.keepsNothing(own)
+        page.hasAsked(own, ...(HAS_TWO.has(what) ? [NAME, "second"] : [NAME]))
+        const { files } = page.h.world
+        const found = files.stat(ROOT_INO, `${FOLDER}/second`, true, newStat())
+        own.equal("a second name", found, HAS_TWO.has(what) ? 0 : -NOENT)
+        f.wrong.push(...own.wrong.map((text) => `${what} when it ${way}: ${text}`))
+      }
+  },
+  "a call whose directory was left has it no longer after that"(f) {
+    const page = new Page()
+    const leaves = page.leftBy(Way.REUSES)
+    page.act = (question) => {
+      leaves()
+      page.answer(question, NOENT)
+    }
+    f.equal("stat", page.program.stat(NAME), NOENT)
+    page.keepsNothing(f)
+    page.putFile(ELSEWHERE)
+    f.equal("stat of the other one", page.program.stat(NAME), 0)
+    page.hasAsked(f, NAME)
+  },
+  "after a handler a call begins where the process is by then"(f) {
+    const page = new Page()
+    page.leftBy(Way.LEAVES)
+    page.putFile(ELSEWHERE)
+    const handler = (): void => {
+      page.keepsNothing(f)
+      page.goTo(ELSEWHERE)
+      f.equal("stat of the handler", page.program.stat(NAME, SECOND_PATH), 0)
+    }
+    page.interrupt(handler, () => f.wrong.push("it asks for the name in the directory of before"))
+    f.equal("stat", page.program.stat(NAME), 0)
+    page.keepsNothing(f)
+    page.hasAsked(f, NAME)
+  },
+  "a call that TypeScript goes on with has the directory where it began"(f) {
+    for (const way of Object.values(Way)) {
+      const page = new Page()
+      const leaves = page.leftBy(way)
+      page.act = (question) => {
+        if (question.source) page.fill(question)
+        else {
+          leaves()
+          page.promise()
+        }
+        page.answer(question)
+      }
+      f.equal(`open when it ${way}`, page.program.open(NAME), 0)
+      page.keepsNothing(f)
+      page.hasAsked(f, NAME, "")
+    }
+  },
+  "a process with one thread keeps no directory"(f) {
+    const page = new Page()
+    page.goTo(FOLDER)
+    page.act = (question) => {
+      page.keepsNothing(f)
+      page.putFile()
+      page.answer(question)
+    }
+    f.equal("stat", page.program.stat(NAME), 0)
+    page.hasAsked(f, NAME)
+  },
+  "a program doesn't believe what one beside it was told that still waits for the page"(f) {
+    const page = new Page()
+    // Nobody wakes it yet.
+    page.act = (question) => void page.tell(question, NOENT)
+    f.equal("stat", page.program.stat(PATH), undefined)
+    page.isAskedByAnother(f)
+    page.hasAsked(f, NAME, NAME)
+  },
+  "nor what one was told that waits for the disk after that"(f) {
+    const page = new Page()
+    page.isTold(f, NOENT)
+    page.calls.ask_disk!(page.caller, 0)
+    page.isAskedByAnother(f)
+    page.hasAsked(f, NAME, NAME)
+  },
+  "an answer holds for one name in one directory"(f) {
+    for (const [path, name] of [
+      [`${FOLDER}/other`, "other"],
+      [`${VOLUME}/${NAME}`, NAME],
+    ] as const) {
+      const page = new Page()
+      page.mount()
+      page.isTold(f, NOENT)
+      // By now the way of the call leads to another name.
+      page.act = (question) => void page.answer(question, IO)
+      f.equal(`stat of ${path}`, page.program.stat(path), IO)
+      page.hasAsked(f, NAME, name)
+    }
+  },
   "the page answers when a call that was woken is about to wait again"(f) {
     const page = new Page()
-    const { program, h } = page
-    const core = h.world.kernel.core as RustCore
-    const { ask, asked_over } = core.kernel as Record<string, (caller: number) => bigint>
-    const caller = core.caller(h.task.slot)
-    const again = (): number => Number(ask!(caller) >> 32n)
-    page.act = () => {}
-    f.equal("stat", program.stat(PATH), undefined)
-    f.equal("without an answer", again(), Answer.NOT_YET)
-    page.answer(page.questions[0]!, NOENT)
-    f.equal("with an answer", again(), Answer.DONE)
-    asked_over!(caller)
+    page.isTold(f, NOENT)
+    page.calls.asked_over!(page.caller)
     page.hasAsked(f, NAME)
   },
 }

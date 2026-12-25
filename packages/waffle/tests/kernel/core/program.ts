@@ -1,6 +1,6 @@
 /** A program without code: a test makes its calls and looks into its memory. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, RIGHT_READ, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -30,6 +30,8 @@ const WANTED = [
   [FS, "sync"],
   [FS, "path_filestat_ext"],
   [FS, "path_open_mode"],
+  [FS, "path_access"],
+  [WASI, "path_link"],
   [FS, "fd_flock"],
   [FS, "fd_lock"],
   [PROC, "fd_dup"],
@@ -86,8 +88,20 @@ export const threadsMemory = (pages = 1): WebAssembly.Memory =>
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 
-/** What a test throws where a program would sleep. Nothing else may come out of a call. */
+/** What a test throws where a program would sleep. */
 export class Asleep extends Error {}
+/** What `siglongjmp` throws. Of all that comes out of a call only this is the program's own, and it goes on after that. */
+export const JUMP = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
+/** Whether a handler jumped out of `call`. */
+export function isLeft(call: () => unknown): boolean {
+  try {
+    call()
+    return false
+  } catch (error) {
+    if (error !== JUMP) throw error
+    return true
+  }
+}
 
 export class Program {
   readonly place: Place
@@ -111,6 +125,8 @@ export class Program {
     this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
     this.place.guest.bind(this.place.memory!)
   }
+  /** Where its paths begin: a descriptor, or the working directory. */
+  from: number = AT_CWD
   /** Who calls, when it isn't the first process. */
   by: Task | undefined
   private get task(): Task {
@@ -150,7 +166,8 @@ export class Program {
     ) => number
     try {
       return call(...args)
-    } catch (error) {
+    } catch (thrown) {
+      const error = causeOf(this.place.seat, thrown)
       if (error instanceof Asleep) return undefined
       throw error
     }
@@ -176,7 +193,7 @@ export class Program {
     follow = FOLLOW,
   ): number | undefined {
     const how = [flags, BigInt(rights), 0n, fdFlags, FILE_MODE, OUT] as const
-    return this.call(FS, "path_open_mode", AT_CWD, follow, ...this.path(path), ...how)
+    return this.call(FS, "path_open_mode", this.from, follow, ...this.path(path), ...how)
   }
   /** `undefined` when the last `open` did not say. */
   get opened(): number | undefined {
@@ -207,7 +224,15 @@ export class Program {
   stat(path: string, where = PATH): number | undefined {
     this.view.setBigInt64(STAT_SIZE, -1n, true)
     const [at, bytes] = this.path(path, where)
-    return this.call(FS, "path_filestat_ext", AT_CWD, FOLLOW, at, bytes, STAT, STAT_BYTES)
+    return this.call(FS, "path_filestat_ext", this.from, FOLLOW, at, bytes, STAT, STAT_BYTES)
+  }
+  access(path: string): number | undefined {
+    return this.call(FS, "path_access", this.from, ...this.path(path), 0, FOLLOW)
+  }
+  /** Another name for a file. Both begin at the same place. */
+  link(path: string, name: string): number | undefined {
+    const from = [this.from, 0, ...this.path(path)] as const
+    return this.call(WASI, "path_link", ...from, this.from, ...this.path(name, SECOND_PATH))
   }
   /** Goes to a place that is so far from the start, the position or the end. */
   seek(fd: number, offset: number, whence: Whence): number | undefined {
@@ -216,16 +241,16 @@ export class Program {
   /** What a link says, or the errno. */
   readlink(path: string): string | number | undefined {
     const room = PAGE - BUFFER
-    const args = [AT_CWD, ...this.path(path), BUFFER, room, OUT] as const
+    const args = [this.from, ...this.path(path), BUFFER, room, OUT] as const
     const errno = this.call(WASI, "path_readlink", ...args)
     if (errno !== 0) return errno
     return String.fromCharCode(...this.bytes.subarray(BUFFER, BUFFER + (this.moved ?? 0)))
   }
   truncate(path: string, size: number): number | undefined {
-    return this.call(FS, "path_truncate", AT_CWD, ...this.path(path), BigInt(size))
+    return this.call(FS, "path_truncate", this.from, ...this.path(path), BigInt(size))
   }
   mkdir(path: string): number | undefined {
-    return this.call(WASI, "path_create_directory", AT_CWD, ...this.path(path))
+    return this.call(WASI, "path_create_directory", this.from, ...this.path(path))
   }
   /** What the last `stat` said about the file. No two have the same `file`. */
   get told(): {
@@ -330,14 +355,14 @@ export class Program {
   /** Until a time of the clock, or with `isLong` for so many milliseconds. */
   sleep(clock: Clock, milliseconds: number, isLong: boolean): number | undefined {
     const seconds = Math.floor(milliseconds / MS_PER_SECOND)
-    return this.sleepFor(clock, seconds, (milliseconds % MS_PER_SECOND) * NS_PER_MS, isLong)
+    const rest = (milliseconds % MS_PER_SECOND) * NS_PER_MS
+    return this.sleepFor(clock, seconds, rest, isLong ? 0 : TIMER_ABSTIME)
   }
-  /** The same with seconds and nanoseconds, as a program says it. */
-  sleepFor(clock: Clock, seconds: number, rest: number, isLong: boolean): number | undefined {
+  /** The same with seconds, nanoseconds and flags, as a program says it. */
+  sleepFor(clock: Clock, seconds: number, rest: number, flags: number): number | undefined {
     this.view.setBigInt64(TIME, BigInt(seconds), true)
     this.view.setInt32(TIME + 8, rest, true)
     this.view.setBigInt64(TIME_LEFT, -1n, true)
-    const flags = isLong ? 0 : TIMER_ABSTIME
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
   }
   /** The last call of a thread. */

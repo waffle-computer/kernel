@@ -79,12 +79,12 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         }
     }
 }
-/// A call with one path.
+/// A call with one path, which begins in `directory`.
 #[inline(always)]
-fn with_path(path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
+fn with_path(directory: i32, path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
     turns::turns(bytes);
     let path = Path::of(path, bytes)?;
-    asks::once_there(|| {
+    asks::once_there(asks::Starts::at(directory), || {
         path.send();
         call(path)
     })

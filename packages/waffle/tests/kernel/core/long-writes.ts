@@ -10,17 +10,20 @@ import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import { Changes, type Copy } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import {
+  END,
   FIRST_VOLUME,
   fileAt,
+  InodeField,
   LONG_WRITE_PAGES,
   PAGE,
   PageField,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { Change, DIRECT_PAGES as DIRECT, Errno, Head } from "../core.ts"
+import { Change, DIRECT_PAGES as DIRECT, Errno, Head, newStat, ROOT_INO } from "../core.ts"
 import {
   AT_CWD,
   copyOf,
+  keepInMemory,
   makeWorld,
   newWorker,
   OTHER,
@@ -89,7 +92,13 @@ class Model {
 }
 const isSame = (one: Uint8Array, other: Uint8Array): boolean => Buffer.compare(one, other) === 0
 /** Where a write goes. */
-const Way = { POSITION: "at the position", END: "at the end", PLACE: "at a place" } as const
+const Way = {
+  POSITION: "at the position",
+  END: "at the end",
+  /** Through an open file that only the first program has. */
+  ALONE: "at the end, alone",
+  PLACE: "at a place",
+} as const
 type Way = (typeof Way)[keyof typeof Way]
 interface Write {
   readonly way: Way
@@ -108,6 +117,7 @@ class Team {
   readonly two: Program
   readonly position: number
   readonly end: number
+  readonly alone: number
   readonly look: number
   constructor(
     private readonly f: Findings,
@@ -123,6 +133,7 @@ class Team {
     this.end = h.open(PATH, { write: true, appends: true })
     this.look = h.open(PATH)
     this.two.by = childOf(h, h.task, OTHER)
+    this.alone = h.open(PATH, { write: true, appends: true })
   }
   /** The program makes this call, and it has to write everything. */
   write(program: Program, { way, place, bytes, pieces }: Write): void {
@@ -134,11 +145,13 @@ class Team {
     })
     program.list(...list)
     const errno =
-      way === Way.PLACE
-        ? program.writeAt(this.position, place)
-        : program.write(way === Way.END ? this.end : this.position)
+      way === Way.PLACE ? program.writeAt(this.position, place) : program.write(this.fdOf(way))
     this.f.equal(`${bytes.length} bytes ${way}`, errno, 0)
     this.f.equal(`${bytes.length} bytes ${way}, the count`, program.moved, bytes.length)
+  }
+  private fdOf(way: Way): number {
+    if (way === Way.ALONE) return this.alone
+    return way === Way.END ? this.end : this.position
   }
   /** What that is in one piece. */
   expect({ way, place, bytes, pieces }: Write): void {
@@ -146,7 +159,7 @@ class Team {
     const where = way === Way.PLACE ? place : "the start"
     done.push(`${bytes.length} bytes ${way}, ${where} of ${model.position}, in ${pieces}`)
     if (way === Way.PLACE) return model.put(place, bytes)
-    if (way === Way.END) return model.put(model.bytes.length, bytes)
+    if (way !== Way.POSITION) return model.put(model.bytes.length, bytes)
     model.put(model.position, bytes)
     model.position += bytes.length
   }
@@ -168,6 +181,10 @@ class Team {
     this.f.equal("the new size", this.two.resize(this.position, size), 0)
     this.model.resize(size)
   }
+  positionOf(fd: number): number {
+    const { task, world } = this.h
+    return world.calls.seek(task, fd, 0, Whence.CUR)
+  }
   contents(): Uint8Array {
     const { one, look } = this
     one.seekTo(look, 0)
@@ -185,8 +202,7 @@ class Team {
       f.equal(`${what}, after ${last}: the first wrong byte`, wrong, -1)
       f.equal("that byte", got[wrong], model.bytes[wrong])
     }
-    const at = h.world.calls.seek(h.task, position, 0, Whence.CUR)
-    f.equal(`${what}: the position`, at, model.position)
+    f.equal(`${what}: the position`, this.positionOf(position), model.position)
     f.isWhole(h)
   }
 }
@@ -219,6 +235,10 @@ class Disk {
     this.copies = this.changes.take().copies
     const places = new Set(this.copies.map(({ file, index }) => `${file}/${index}`))
     this.f.equal("places in files that are saved", places.size, this.copies.length)
+    const { w, at } = this.h.world.files
+    const isLost = ({ page }: Copy): boolean =>
+      w[at.pageTable + page * PageField.WORDS + PageField.INODE] === 0
+    this.f.equal("pages of no file that are saved", this.copies.filter(isLost).length, 0)
   }
   finish(): void {
     const { copies } = this
@@ -298,6 +318,11 @@ function mix(f: Findings, home: Home, seed: number): number {
   const dice = new Dice(seed)
   let came = 0
   for (let step = 0; step < STEPS && f.wrong.length === 0; step++) {
+    // What the file loses here is still on the list for the disk, and the write gets those pages first.
+    if (dice.below(2) === 0) {
+      team.byOne(writeFrom(dice, LENGTHS))
+      team.resize(dice.of(SHORT))
+    }
     const write = writeFrom(dice, LENGTHS)
     const others = dice.below(3)
     const isInTheMiddle = inTheMiddleOf(
@@ -331,7 +356,7 @@ function isLost(work: () => void): boolean {
 }
 const heldBy = ({ world }: Hand, worker: number): number => world.files.w[Head.HELD + worker]!
 /** So many bytes were in a file that is gone. Their pages are free, or still on the list for the disk. */
-function soil({ h, one }: Team, bytes = 2 * STEP): void {
+function soil({ h, one }: Pick<Team, "h" | "one">, bytes = 2 * STEP): void {
   const fd = h.open("/open/gone", { flags: Open.CREAT, write: true })
   one.fill(GONE, bytes)
   one.list([BUFFER, bytes])
@@ -382,6 +407,86 @@ const cases: Cases = {
       team.compare(`room for ${room} pages`)
     }
   },
+  // All files have a limit together there, and what isn't saved yet counts with what is.
+  "on a page without storage a file gets the part that fits, once everything is saved"(f) {
+    const LENGTH = 5
+    interface Try {
+      readonly room: number
+      /** So many pages of the file are there and saved. */
+      readonly before?: number
+      /** Something else is not saved yet, and so many pages come free when it is. */
+      readonly leaves?: number
+      /** How long the file is each time it waits. */
+      readonly waits: readonly number[]
+      readonly fits: number
+      /** The file is in a volume that is only in memory, and may have so many pages itself. */
+      readonly own?: number
+    }
+    const tries: Readonly<Record<string, Try>> = {
+      "everything is saved": { room: 3, waits: [3], fits: 3 },
+      "something isn't saved, and makes room": { room: 3, leaves: 2, waits: [0], fits: 5 },
+      "something isn't saved, and makes none": { room: 3, leaves: 0, waits: [0, 3], fits: 3 },
+      "over pages that are saved": { room: 3, before: 2, waits: [3], fits: 5 },
+      "in a volume in memory": { room: 3, own: 9, waits: [], fits: 3 },
+      "beside something that isn't saved": { room: 3, own: 9, leaves: 2, waits: [0], fits: 5 },
+      "in a volume that is full itself": { room: 3, own: 3, leaves: 2, waits: [], fits: 3 },
+    }
+    for (const [what, { room, before = 0, leaves, waits, fits, own }] of Object.entries(tries)) {
+      const h = new Hand(true)
+      const disk = new Disk(f, h)
+      const elsewhere = h.open("/tmp-file", { flags: Open.CREAT, write: true })
+      f.isTrue(`${what}: another file: ${elsewhere}`, elsewhere >= 0)
+      if (own !== undefined) mountHere(f, h, own)
+      const team = new Team(f, h)
+      const { one, position, model } = team
+      if (before > 0) team.byOne(long(Way.POSITION, before * PAGE, 0, OLD))
+      team.seek(0)
+      disk.take()
+      disk.finish()
+      if (leaves !== undefined) f.equal("a change elsewhere", one.resize(elsewhere, 1), 0)
+      const { w } = h.world.files
+      keepInMemory(h.world, room)
+      const sizes: number[] = []
+      one.onPark = () => {
+        const found = newStat()
+        h.other.files.stat(ROOT_INO, PATH, true, found)
+        sizes.push(found.size / PAGE)
+        disk.take()
+        disk.finish()
+        // A save also finds out what others have left, and what was replaced.
+        if (sizes.length === 1) w[Head.DISK_FREE]! += before + (leaves ?? 0)
+      }
+      one.fill(NEW, LENGTH * PAGE)
+      one.list([BUFFER, LENGTH * PAGE])
+      f.equal(`${what}: the answer`, one.write(position), 0)
+      f.equal(`${what}: pages that were written`, (one.moved ?? 0) / PAGE, fits)
+      f.equal(`${what}: how long the file was at each wait`, String(sizes), String(waits))
+      model.put(0, bytesOf(NEW, fits * PAGE))
+      model.position = fits * PAGE
+      team.compare(what)
+    }
+  },
+  "a file in a volume in memory gets no page that the disk still looks at"(f) {
+    const h = new Hand(true)
+    soil({ h, one: new Program(h, MEMORY) })
+    const { w, at } = h.world.files
+    f.isTrue("pages of the file that is gone are on the list", w[Head.PAGE_AGAIN] !== 0)
+    mountHere(f, h)
+    const team = new Team(f, h)
+    team.byOne(long(Way.POSITION, STEP))
+    // Not the number that programs see: each volume counts for itself.
+    const found = newStat()
+    f.equal("a look at the file", h.world.files.stat(ROOT_INO, PATH, true, found), 0)
+    const rowOf = (page: number): number => at.pageTable + page * PageField.WORDS
+    const isIts = (page: number): boolean => w[rowOf(page) + PageField.INODE] === found.row
+    const its = Array.from({ length: at.pages }, (_, page) => page).filter(isIts)
+    f.isTrue("the file has pages", its.length >= STEP / PAGE)
+    let onList = 0
+    for (let page = w[Head.DIRTY_PAGES]!; page !== END; page = w[rowOf(page) + PageField.NEXT]!)
+      if (isIts(page)) onList++
+    f.equal("those that the disk would save", onList, 0)
+    team.compare("a volume beside a disk")
+  },
   // The places of all steps are taken with the first one, but at the end of a file each looks for it.
   "what others do between two steps of a longer write"(f) {
     const [FROM, LENGTH, THEIR_LENGTH] = [100, 2 * STEP + 3000, 500]
@@ -411,6 +516,13 @@ const cases: Cases = {
           2,
         )
         f.isTrue(`${way}, ${what}: it has two steps`, isInTheMiddle)
+        // It is behind the last step, as on Linux, wherever that has found the end.
+        if (way === Way.END)
+          f.equal(
+            `${what}: the position with O_APPEND`,
+            team.positionOf(team.end),
+            model.bytes.length,
+          )
         team.compare(`${way}, ${what}`)
       }
   },
@@ -560,6 +672,29 @@ const cases: Cases = {
       )
     }
   },
+  // The pages that it had taken go back, and were never among those that the volume counts.
+  "a Worker that is lost at any step leaves the pages of a volume in memory counted rightly"(f) {
+    const h = new Hand(false)
+    mountHere(f, h)
+    const team = new Team(f, h)
+    team.byOne(long(Way.POSITION, 30_000, 0, OLD))
+    loseAt(f, team, long(Way.PLACE, 20_000, 50_000), (steps) =>
+      Array.from({ length: steps }, (_, at) => at),
+    )
+  },
+  // The file ends within a page that the disk Worker is at. So the write takes a page from the list of those to take again, clears the
+  // rest of it, and puts it back there when its own pages take the place. An undo needs to know what followed it.
+  "a Worker that is lost at any step leaves each page once among those to take again"(f) {
+    const team = new Team(f, new Hand(true))
+    const disk = new Disk(f, team.h)
+    team.byOne(long(Way.POSITION, 5000, 0, OLD))
+    disk.take()
+    soil(team)
+    team.seek(5100)
+    loseAt(f, team, long(Way.POSITION, 20_000), (steps) =>
+      Array.from({ length: steps }, (_, at) => at),
+    )
+  },
   // Up to here, the list of what an undo puts back has to have room for all of it.
   "the longest step can be taken back everywhere, with all of its pages"(f) {
     const PAGES = 16_384
@@ -590,7 +725,8 @@ const cases: Cases = {
   ) {
     const PAGES = 300
     const LENGTH = PAGES * PAGE + 1234
-    for (const way of [Way.POSITION, Way.END]) {
+    for (const way of [Way.POSITION, Way.END, Way.ALONE]) {
+      const theirs = way === Way.ALONE ? Way.END : way
       const [alone, once, twice] = [0, 1, 2].map((others) => {
         const h = new Hand(false).with(makeWorld(true, 16_384))
         const team = new Team(f, h, Math.ceil((2 * LENGTH) / 65536) + 1)
@@ -602,7 +738,7 @@ const cases: Cases = {
         const program = new Program(h.with(mover), team.memory)
         h.with(world)
         const write = long(way, LENGTH)
-        const come = (): void => team.byTwo(long(way, 100 + others, 0, THEIRS))
+        const come = (): void => team.byTwo(long(theirs, 100 + others, 0, THEIRS))
         const isInTheMiddle = inTheMiddleOf(
           () => team.write(program, write),
           () => {
@@ -626,40 +762,106 @@ const cases: Cases = {
   },
   "two Workers that take pages at the same moment leave as many as one"(f) {
     const team = new Team(f, new Hand(true), 2 * MEMORY)
-    const { h, one, two } = team
+    const { h, two } = team
+    const { world } = h
+    const { kernel, at, tasks } = world
     const disk = new Disk(f, h)
     const left = (): number => h.head(Head.PAGES_LEFT)
     // What a program leaves to others here, which has taken much since the disk had everything.
     const LEFT = 39
     const PAGES = STEP / PAGE
-    while (left() > LEFT + PAGES + PAGES / 2) team.byOne(long(Way.END, PAGE, 0, OLD))
-    const before = left()
-    f.isTrue(`there is room for one of them: ${before}`, before >= LEFT + PAGES)
-    two.onPark = () => f.isTrue("the first one waits for nothing", false)
-    one.onPark = () => {
-      disk.take()
-      disk.finish()
+    const filler = h.open("/open/filler", { flags: Open.CREAT, write: true })
+    team.one.list([BUFFER, PAGE])
+    while (left() > LEFT + PAGES + PAGES / 2) team.one.write(filler)
+    f.isTrue(`there is room for one of them: ${left()}`, left() >= LEFT + PAGES)
+    const others = newWorker(kernel.memory, at, OTHER, tasks)
+    const [mine, theirs] = [long(Way.PLACE, STEP), long(Way.PLACE, STEP, 300_000, THEIRS)]
+    team.expect(mine)
+    team.expect(theirs)
+    const live = tablesOf(world)
+    const before = copyOf(live)
+    /** The other one comes at the free moment with this number. Whether there was one, and how many pages there were at least. */
+    const run = (moment: number): readonly [came: boolean, least: number] => {
+      restore(live, before)
+      let [least, free] = [Infinity, 0]
+      let [isReady, came] = [false, false]
+      const mover = newWorker(kernel.memory, at, WORKER, tasks, () => {
+        if (!isReady || came || h.head(Head.LOCK) !== 0 || free++ !== moment) return
+        came = true
+        team.write(two, theirs)
+      })
+      const program = new Program(h.with(mover), team.memory)
+      h.with(world)
+      let isFull = true
+      two.onPark = program.onPark = () => {
+        if (!isFull) throw new Error("it waits although there is room")
+        isFull = false
+        others.files.truncate(kernel.handleOf(kernel.file(h.task.slot, filler)), 0)
+        disk.take()
+        disk.finish()
+      }
+      isReady = true
+      whileCopying(
+        () => team.write(program, mine),
+        () => void (least = Math.min(least, left())),
+      )
+      isReady = false
+      return [came, least]
     }
-    let least = before
-    whileCopying(
-      () => {
-        h.world.files.meanwhile = () => team.byTwo(long(Way.PLACE, STEP, 300_000, THEIRS))
-        team.byOne(long(Way.PLACE, STEP, 0))
-      },
-      () => {
-        least = Math.min(least, left())
-      },
-    )
-    f.isTrue("the other one came in between", h.world.files.meanwhile === undefined)
-    f.isTrue(`pages that were left: ${least}`, least >= LEFT && least < before)
+    let moment = 0
+    for (let isOver = false; !isOver && f.wrong.length === 0; moment++) {
+      const [came, least] = run(moment)
+      isOver = !came
+      f.isTrue(`moment ${moment}: ${least} pages were left`, least >= LEFT)
+      if (came) team.compare(`moment ${moment}`)
+    }
+    f.isTrue(`the other one came at ${moment} moments`, moment > 2)
+  },
+  "whoever reads the file during a write gets all of it or nothing"(f) {
+    const LENGTH = STEP - PAGE
+    const team = new Team(f, new Hand(false))
+    const { h, two, model } = team
+    const { world } = h
+    const { kernel, at, tasks, files } = world
+    team.byOne(long(Way.PLACE, STEP, 0, OLD))
+    const write = long(Way.PLACE, LENGTH, 300)
+    const old = model.bytes
+    team.expect(write)
+    const found = newStat()
+    f.equal("a look at the file", files.stat(ROOT_INO, PATH, true, found), 0)
+    const version = at.inode + found.row * InodeField.WORDS + InodeField.SEQ
+    const seen = { old: 0, new: 0, torn: 0 }
+    const look = (): void => {
+      two.list([BUFFER, STEP])
+      f.equal("a read during the write", two.readAt(team.look, 0), 0)
+      const got = two.bytes.slice(BUFFER, BUFFER + STEP)
+      if (isSame(got, old)) seen.old++
+      else if (isSame(got, model.bytes)) seen.new++
+      else seen.torn++
+    }
+    let isReady = false
+    // While the file is changing, a reader waits.
+    const mover = newWorker(kernel.memory, at, WORKER, tasks, () => {
+      if (isReady && (files.w[version]! & 1) === 0) look()
+    })
+    const program = new Program(h.with(mover), team.memory)
+    h.with(world)
+    isReady = true
+    team.write(program, write)
+    isReady = false
+    f.equal("reads that saw a part of it", seen.torn, 0)
+    f.isTrue(`reads before and after it: ${seen.old}, ${seen.new}`, seen.old > 0 && seen.new > 0)
     team.compare("afterwards")
   },
 }
 /** Only the build for tests can be stopped at each store, or let others come before it takes the lock. */
 const NEEDS_CHECKS: ReadonlySet<string> = new Set([
   "a Worker that is lost at any step has put in all of its bytes, or none",
+  "a Worker that is lost at any step leaves the pages of a volume in memory counted rightly",
+  "a Worker that is lost at any step leaves each page once among those to take again",
   "the longest step can be taken back everywhere, with all of its pages",
   "two Workers that take pages at the same moment leave as many as one",
+  "whoever reads the file during a write gets all of it or nothing",
   "many bytes move without the lock when others were at their place, and with it when that happens again",
 ])
 /**

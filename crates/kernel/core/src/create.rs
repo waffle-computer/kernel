@@ -1,13 +1,16 @@
 //! A new file, directory or link under a name.
-use crate::entries::{NewEntry, may_add, put_pieces};
+use crate::entries::{NewEntry, may_add, pieces, put_pieces};
 use crate::inodes::{Times, dirty_inode, lacks_room, no_room, touch_directory};
 use crate::path::{Name, Who};
+use crate::rights::owner_of_new;
+use crate::shares::{count_rows, may_have};
 use abi::Refusal;
-use abi::layout::{Errno, FileType, store};
+use abi::layout::{Errno, FileType, mode_bit, store};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names};
 use ground::free::{Free, Fresh};
-use ground::ids::InodeId;
+use ground::ids::{EntryId, InodeId};
+use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::{Inode, Mode, head};
 use ground::word::Word;
 
@@ -61,6 +64,10 @@ impl NewInode {
     pub fn plan(edit: Edit, volume: i32) -> Result<NewInode, Refusal> {
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
+        }
+        // Waiting for the disk wouldn't help.
+        if !may_have::<InodeId>(volume, 1, 0) {
+            return Err(Errno::ENOSPC.into());
         }
         Ok(NewInode {
             inode: Free::find(edit.quiet()).ok_or_else(|| no_room(edit, volume, 0))?,
@@ -123,6 +130,7 @@ impl NewInode {
         } else {
             marked.fill(new.field(Inode::contents), times.latest);
         }
+        count_rows::<InodeId>(edit, volume, 1);
         dirty_inode(edit, inode.id);
         new
     }
@@ -148,7 +156,7 @@ impl NewFile {
         let inode = NewInode::plan(edit, parent.row().volume().get())?;
         Ok(NewFile {
             parent,
-            entry: NewEntry::plan(edit, parent, name, text)?,
+            entry: NewEntry::plan(edit, parent, name, text, 0)?,
             inode,
         })
     }
@@ -160,6 +168,13 @@ impl NewFile {
             inode,
         } = self;
         let times = Times::take(edit.quiet(), maker.ms);
+        let owner = owner_of_new(edit.worker(), maker.who);
+        let (gid, permissions) = handed_down(parent.row(), owner, maker);
+        let maker = Maker {
+            who: Who { gid, ..owner },
+            permissions,
+            ..maker
+        };
         edit.open_names(Names::Come, inode.id(), parent);
         let new = inode.make(edit, maker, parent, times);
         entry.give(edit, inode.id());
@@ -171,6 +186,36 @@ impl NewFile {
         new
     }
 }
+/// The group of a new file, and its permissions. A directory with the set-group bit gives its group to everything in it, and the bit to
+/// the directories.
+#[inline(always)]
+fn handed_down(directory: &Inode, owner: Who, maker: Maker) -> (Gid, u32) {
+    let Maker {
+        kind,
+        who,
+        permissions,
+        ..
+    } = maker;
+    if directory.mode().get().bits() & mode_bit::SET_GROUP == 0 {
+        return (owner.gid, permissions);
+    }
+    let gid = directory.gid().get();
+    if kind == FileType::Dir {
+        return (gid, permissions | mode_bit::SET_GROUP);
+    }
+    // Nobody makes a program that runs as a group that they aren't in.
+    let is_member = who.uid == Uid::ROOT || gid == who.gid;
+    if runs_as_group(permissions) && !is_member {
+        return (gid, permissions & !mode_bit::SET_GROUP);
+    }
+    (gid, permissions)
+}
+/// Whether these permissions make whoever runs the file one of its group.
+#[inline(always)]
+pub fn runs_as_group(permissions: u32) -> bool {
+    const SET_AND_RUN: u32 = mode_bit::SET_GROUP | 0o010;
+    permissions & SET_AND_RUN == SET_AND_RUN
+}
 /// Gives a new link its text.
 #[inline(always)]
 pub fn put_link_text(edit: Edit, new: Fresh<InodeId>, text: &Bytes) {
@@ -180,4 +225,6 @@ pub fn put_link_text(edit: Edit, new: Fresh<InodeId>, text: &Bytes) {
     let marked = notes.mark();
     marked.fill(new.field(Inode::size), text.len() as f64);
     put_pieces(edit, new.field(Inode::text), text);
+    let volume = new.id().row().volume().get();
+    count_rows::<EntryId>(edit, volume, pieces(text.len()) as i32);
 }

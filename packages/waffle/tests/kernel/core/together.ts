@@ -5,7 +5,7 @@
  */
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
-import { Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
+import { causeOf, Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   Clock,
@@ -32,6 +32,7 @@ import {
   G,
   Head,
   Job,
+  type KernelLayout,
   kernelLayout,
   type Lifecycle,
   MaskChange,
@@ -227,6 +228,13 @@ function takeHalfOpen(words: Int32Array, { task, place, busy, doing, said }: Run
   words[row + P.Fds + fd] = 0
 }
 
+/** Something beside the programs of a system that works on the same tables, such as a disk. */
+export interface Neighbour {
+  /** Does what programs wait for. */
+  readonly serve: () => void
+  /** Leaves out of a copy of the tables what means nothing and may differ. */
+  readonly clear: (tables: Tables) => void
+}
 /** One system. */
 export class Side {
   readonly workers: readonly World[]
@@ -238,13 +246,16 @@ export class Side {
   readonly tables: Tables
   /** The memories that its programs have now. */
   private readonly lent = new Set<WebAssembly.Memory>()
+  private readonly neighbour: Neighbour | undefined
   constructor(
     readonly name: string,
     readonly habits: Habits,
+    move?: Subject["move"],
   ) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
     const memory = tablesFor(at)
-    SharedStore.format(memory, at, habits.isDurable)
+    if (!move) SharedStore.format(memory, at, habits.isDurable)
+    this.neighbour = move?.(this, memory, at)
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
     furnish(first.files)
@@ -330,6 +341,7 @@ export class Side {
             wrapped(
               IMPORTS[name][2],
               place.imports[IMPORTS[name][0]]![IMPORTS[name][1]] as WebAssembly.ImportValue,
+              place.seat.broken,
             ),
           ),
         ]),
@@ -394,7 +406,7 @@ export class Side {
     whole.then(
       (result) => over(String(result)),
       (error) => {
-        over(error === LEAVE ? LEFT : (error as Error).name)
+        over(error === LEAVE ? LEFT : (causeOf(runner.place.seat, error) as Error).name)
         runner.hasFailed = error !== LEAVE && slot !== 0
       },
     )
@@ -410,6 +422,7 @@ export class Side {
   /** Everybody who was woken goes on, one after the other, until nobody can. */
   async goOn(): Promise<void> {
     for (let turn = 0; turn < MOST_TURNS; turn++) {
+      this.neighbour?.serve()
       for (const { kernel } of this.workers) kernel.takeWoken((slot) => void this.woken.add(slot))
       const slot = Array.from(this.waiting.keys())
         .filter((slot) => this.woken.has(slot))
@@ -597,6 +610,7 @@ export class Side {
     const changes = tables.store[Head.CHANGES]!
     tables.store[Head.CHANGES] = Number(changes !== this.changes)
     this.changes = changes
+    this.neighbour?.clear(tables)
     return tables
   }
 }
@@ -693,6 +707,15 @@ export interface Subject {
   readonly choose: Choose
   /** Some calls change a row in TypeScript before they fail, and leave words in it that nobody looks at. */
   readonly failsLate?: boolean
+  /** Moves in beside the programs of a system, and makes the volume for their files. */
+  readonly move?: (side: Side, memory: SharedArrayBuffer, at: KernelLayout) => Neighbour
+  /** What the neighbour does now and then, while no program calls. The programs in `free` could call in the middle of it. */
+  readonly between?: (
+    dice: Dice,
+    side: Side,
+    free: readonly number[],
+    index: number,
+  ) => Step | undefined
 }
 export const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 2 === 1,
@@ -1109,7 +1132,7 @@ interface Result {
   readonly inRust: string
 }
 async function run(
-  { habitsOf, choose: stepOf, failsLate = false }: Subject,
+  { habitsOf, choose: stepOf, failsLate = false, move, between }: Subject,
   seed: number,
   steps: number,
   every: number,
@@ -1120,9 +1143,9 @@ async function run(
   const dice = new Dice(seed)
   const usual = { ...answering }
   const habits = habitsOf(seed)
-  const typescript = new Side("TypeScript", habits)
+  const typescript = new Side("TypeScript", habits, move)
   await choose()
-  const rust = new Side("Rust", habits)
+  const rust = new Side("Rust", habits, move)
   Object.assign(answering, usual)
   const sides = [typescript, rust] as const
   const said: string[] = []
@@ -1164,7 +1187,9 @@ async function run(
     } else {
       const stops = stopping.length > 0 && (free.length === 0 || dice.rarely(4))
       const slot = dice.of(stops ? stopping : free)
-      const step = stops ? stopAt(slot) : running(slot, stepOf(dice, typescript, slot, i))
+      const step =
+        between?.(dice, typescript, free, i) ??
+        (stops ? stopAt(slot) : running(slot, stepOf(dice, typescript, slot, i)))
       const answers: Answer[] = []
       for (const side of sides) answers.push(await step.run(side))
       said.push(

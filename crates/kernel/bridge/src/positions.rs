@@ -1,9 +1,10 @@
 //! Where a file is read and written next, and how long it is: `fd_seek`, `fd_tell`, `fd_filestat_set_size` and `path_truncate`.
-use crate::asks::once_there;
+use crate::asks::{Starts, once_there};
 use crate::program::{Path, Span};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, once_free_long, registers, with_path};
+use abi::MORE;
 use abi::layout::kernel::NONE;
 use abi::layout::{Whence, access, open_how, step};
 
@@ -54,8 +55,6 @@ pub extern "C" fn fd_tell(fd: i32, out: u32) -> Done {
     }
 }
 
-/// What a step answers that has cut only a part.
-const MORE: u32 = 1;
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_filestat_set_size")]
 pub extern "C" fn fd_filestat_set_size(fd: i32, size: i64) -> Done {
     const CALL: Call = Call::SetSizeOpen;
@@ -102,7 +101,7 @@ pub extern "C" fn path_truncate(directory: i32, path: u32, bytes: u32, size: i64
 }
 #[inline(always)]
 fn resize(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
-    let resized = with_path(path, bytes, |path| {
+    let resized = with_path(directory, path, bytes, |path| {
         registers::truncate_at(directory, size, path)
     })?;
     match resized {
@@ -116,7 +115,7 @@ fn resize_long(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
     const HOW: i32 = access::WRITE | open_how::FOLLOW | open_how::FOR_CALL;
     let path = Path::of(path, bytes)?;
     let tries = Tries::new(Handled::GoesOn).saying(step::MORE | step::AGAIN);
-    let opened = once_there(|| {
+    let opened = once_there(Starts::at(directory), || {
         path.send();
         registers::open(directory, 0, HOW, 0, path)
     })?;
