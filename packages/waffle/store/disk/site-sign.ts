@@ -23,8 +23,8 @@ export interface Sign {
   readonly madeAt: number
 }
 /**
- * How long this sign is not to be trusted yet, or 0. A clear deletes the databases first. Whoever starts before it is over makes a new
- * sign beside the old file, and in Chromium the end of the clear takes both away without ending a connection.
+ * For how long this sign is not enough, or 0. A clear can delete the databases before the files. Whoever starts in between makes a new
+ * sign beside the old file, and hears nothing when that goes too. So until such a clear must be over, the site's folder has to tell.
  */
 export const youthLeft = ({ madeAt }: Pick<Sign, "madeAt">): number =>
   Math.min(Math.max(0, madeAt + CLEAR_MOST_MS - Date.now()), CLEAR_MOST_MS)
@@ -61,8 +61,6 @@ const bookIn =
 export class SiteSign {
   /** Nothing can be found out here any more, so the folder has to tell. */
   private isBlind = false
-  /** The sign was old enough when this connection was opened. */
-  private isOld: boolean
   private looking: Promise<boolean> | undefined
   /** `sign` is what `book` said before the volume's file was opened, so that no clear can come between. */
   constructor(
@@ -70,9 +68,7 @@ export class SiteSign {
     private book: SignBook,
     private readonly sign: Sign,
     private readonly mostMs = CLEAR_MOST_MS,
-  ) {
-    this.isOld = youthLeft(sign) === 0
-  }
+  ) {}
   /** Nothing where there are no databases, or where they always fail. */
   static async find(databases: Databases = globalThis.indexedDB): Promise<SiteSign | undefined> {
     const open = bookIn(databases)
@@ -80,9 +76,13 @@ export class SiteSign {
     return found?.sign && new SiteSign(open, found.book, found.sign)
   }
 
+  /** Whatever a clear had left when the sign was made is gone by now. */
+  get isOld(): boolean {
+    return youthLeft(this.sign) === 0
+  }
   /** Nothing was cleared and nothing has started again, as of some moment after the call. False if that can't be said. */
   async isUnbroken(): Promise<boolean> {
-    if (this.isBlind || !this.isOld) return false
+    if (this.isBlind) return false
     const reading = this.book.read().then(
       (sign) => sign?.text === this.sign.text,
       () => false,
@@ -97,14 +97,12 @@ export class SiteSign {
     return (this.looking ??= this.lookAgain())
   }
   private async lookAgain(): Promise<boolean> {
-    const isOld = youthLeft(this.sign) === 0
     const found = await readWithin(this.mostMs, this.open)
     this.looking = undefined
     this.isBlind = found === undefined
     if (!found) return true
     this.book.close()
     this.book = found.book
-    this.isOld = isOld
     return found.sign?.text === this.sign.text
   }
 }

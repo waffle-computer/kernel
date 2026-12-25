@@ -118,13 +118,17 @@ export async function openUnlessCleared<T>(
 export class VolumeFile implements DiskFile {
   /** Its handle has ended, and `reopen` has to come before the next call. */
   isLost = false
+  /** The sign goes with this file: it was old when the file was opened, or the folder was compared once it was. */
+  private isSure: boolean
   private constructor(
     private readonly storage: SiteStorage,
     private root: Directory,
     private readonly path: string,
     private handle: DiskFile,
     private readonly sign?: SiteSign,
-  ) {}
+  ) {
+    this.isSure = sign?.isOld ?? false
+  }
 
   /** The root of the site's storage. Look it up before asking for the volume's lock, and hand it to `open` after that. */
   static root(storage = siteStorage()): Promise<Directory> {
@@ -215,10 +219,14 @@ export class VolumeFile implements DiskFile {
    */
   async isCurrent(): Promise<boolean> {
     const { handle, sign } = this
-    if (await sign?.isUnbroken()) return true
+    if (this.isSure && (await sign?.isUnbroken())) return true
+    const isOld = sign?.isOld ?? false
     if (!(await this.isSiteKept())) return false
     try {
-      if (await isSameRoot(this.storage, this.root)) return true
+      if (await isSameRoot(this.storage, this.root)) {
+        this.isSure = isOld
+        return true
+      }
     } catch {
       return this.askClosed(handle)
     }

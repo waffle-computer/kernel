@@ -95,10 +95,15 @@ test("the volume's record is the sign that its file is still the site's", async 
   expect(await sign.isKept()).toBe(false)
 })
 
-test("a record that was made just now is no such sign yet", async () => {
-  const browser = new PlayedLine()
-  await Line.with({ ...AT, madeAt: Date.now() }, browser).open(() => {})
-  expect([await browser.sign!.isUnbroken(), await browser.sign!.isKept()]).toEqual([false, true])
+test("a record that was made just now is not enough as a sign yet", async () => {
+  for (const [madeAt, isOld] of [
+    [Date.now(), false],
+    [0, true],
+  ] as const) {
+    const browser = new PlayedLine()
+    await Line.with({ ...AT, madeAt }, browser).open(() => {})
+    expect(browser.sign!.isOld).toBe(isOld)
+  }
 })
 
 test("after a clear the lock is given back at once, and nobody looks for the file again", async () => {

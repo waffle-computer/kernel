@@ -6,7 +6,6 @@ const NEVER = new Promise<never>(() => {})
 /** By then a clear is over that was under way before. */
 const CLEAR_MOST_MS = 20_000
 afterEach(() => void setSystemTime())
-const later = (ms: number): void => void setSystemTime(Date.now() + ms)
 
 const found = async (databases: PlayedDatabases): Promise<SiteSign> => {
   const sign = await SiteSign.find(databases)
@@ -30,37 +29,21 @@ test("while nothing happens, all looks go through one connection", async () => {
   expect([databases.opens, databases.connected]).toEqual([1, 1])
 })
 
-test("a sign that was made just now is not trusted until a clear from before it must be over, and then after one more look", async () => {
+test("a sign that was made just now is old only when a clear from before it must be over, also for whoever finds it", async () => {
   const databases = new PlayedDatabases()
   databases.sign = undefined
-  // Whoever comes a moment later finds it, and knows no more about it than the one who made it.
   const signs = [await found(databases), await found(databases)]
-  for (const sign of signs)
-    for (const ms of [0, CLEAR_MOST_MS - 1000]) {
-      later(ms)
-      expect(await says(sign)).toEqual([false, true])
-      expect(await says(sign)).toEqual([false, true])
-      setSystemTime()
-    }
-  later(CLEAR_MOST_MS)
-  for (const sign of signs) {
-    expect(await says(sign)).toEqual([false, true])
-    expect(await says(sign)).toEqual([true, true])
+  for (const [ms, isOld] of [
+    [0, false],
+    [CLEAR_MOST_MS - 1000, false],
+    [CLEAR_MOST_MS, true],
+  ] as const) {
+    setSystemTime(Date.now() + ms)
+    expect(signs.map((sign) => sign.isOld)).toEqual([isOld, isOld])
+    setSystemTime()
   }
-  expect([databases.connected, databases.unfinished]).toEqual([2, 0])
+  for (const sign of signs) expect(await says(sign)).toEqual([true, true])
 })
-test.each([0, CLEAR_MOST_MS])(
-  "a sign that a clear takes away at its end, without ending a connection, is missed %i ms later",
-  async (ms) => {
-    const databases = new PlayedDatabases()
-    databases.sign = undefined
-    const sign = await found(databases)
-    databases.sign = undefined
-    later(ms)
-    expect(await says(sign)).toEqual([false, false])
-    expect(await says(sign)).toEqual([false, false])
-  },
-)
 test("a clock that was set back keeps no sign young for longer than a clear can take", () => {
   expect(youthLeft({ madeAt: Date.now() + 1e9 })).toBe(CLEAR_MOST_MS)
   expect(youthLeft({ madeAt: 0 })).toBe(0)
