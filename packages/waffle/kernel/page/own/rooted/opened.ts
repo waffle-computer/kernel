@@ -7,6 +7,7 @@ import { failure, type Steps } from "../files/steps.ts"
 import { type Change, type Folder, isDirectory, type Look, UMASK } from "./folder.ts"
 import type { Entry } from "./versions.ts"
 import { End } from "./walk.ts"
+import { ownBytes } from "../../../own-bytes.ts"
 
 /** So much is read or written in one go, so that others get the lock in between. */
 const STEP = 256 * 1024
@@ -181,7 +182,7 @@ export class OpenedFile {
   /** Writes all of it, or as much as there is room for. An error means that nothing was written. */
   write(bytes: Uint8Array, offset?: bigint): Promise<number> {
     this.mustHave(OpenFlag.WRITE)
-    const own = bytes.slice()
+    const own = ownBytes(bytes)
     if (offset === undefined) return this.inTurn(() => this.writeFrom(own))
     const place = placeOf(offset)
     return this.during(() => this.writeFrom(own, place))
