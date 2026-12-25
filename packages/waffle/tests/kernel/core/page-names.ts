@@ -332,6 +332,26 @@ const cases: Record<string, Case> = {
     f.equal("waits", page.waits, 3)
     page.hasAsked(f, NAME)
   },
+  "a call sleeps until the page answers, also beside a signal that the program leaves for later"(f) {
+    const page = new Page()
+    const { kernel } = page.h.world
+    const { slot, pid } = page.h.task
+    const MOST = 4
+    let offers = 0
+    kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+    page.program.place.seat.dispatch = () => {
+      if (++offers > MOST) throw new Error("it never sleeps")
+      return 0
+    }
+    page.act = (question) => {
+      if (page.waits === 1) return void kernel.kill(pid, Signal.INT)
+      page.put()
+      page.answer(question)
+    }
+    f.equal("stat", page.program.stat(PATH), 0)
+    f.equal("waits", page.waits, 2)
+    page.hasAsked(f, NAME)
+  },
   "what the page has brought is gone again"(f) {
     const page = new Page()
     page.act = (question) => {
