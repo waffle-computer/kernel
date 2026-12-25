@@ -1,5 +1,6 @@
 /** What a Worker asks the kernel for when it hands over a process or a thread, takes one, or begins another program. */
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { FOREIGN } from "../../../kernel/late/vouched.ts"
 import {
   BLOCK_BYTES,
   G,
@@ -19,13 +20,15 @@ import {
   WORKER_BASE,
   WorkerState,
 } from "../core.ts"
-import { keepProgram, newWorker, OTHER, WORKER, type World } from "../world.ts"
+import { keepProgram, newWorker, OTHER, runsFile, WORKER, type World } from "../world.ts"
 import { as, type Cases, childOf, isOwn, mask, neverWaits, open, pipe, thread } from "./case.ts"
 import type { Program } from "./program.ts"
 
 const NEXT = { path: "/bin/next", args: new TextEncoder().encode("next\0now\0"), name: "next" }
 const [PROGRAM, SECOND_PROGRAM] = [0, 77] as const
 const SOME_PAGES = 100
+/** Both halves of the number say something, and the upper one has all of its bits. */
+const VERSION = 0xf234_5678_9abc_def0n
 /** Longer than any computer needs between two calls. */
 const A_MINUTE_MS = 60_000
 const job = (kind: Job, more: Partial<JobRequest> = {}): JobRequest => ({
@@ -112,6 +115,28 @@ const JOBS: Cases = {
       p.kernel.setProc(p.task.slot, P.Fds, 0)
     },
     call: (p) => send(p, job(Job.Exec, { module: NONE })),
+  },
+  "give away a process whose program was a file, for one that is not": {
+    prepare: (p) => {
+      comes(p, Job.Exec)
+      runsFile(p.world, p.task.slot)
+    },
+    call: (p) => send(p, START),
+  },
+  "give away a process whose program was a file, for the next one that is a file too": {
+    prepare: (p) => {
+      runsFile(p.world, p.task.slot)
+      if (keepProgram(p.world, p.task.slot) !== 0) throw new Error("no program")
+    },
+    call: (p) => send(p, job(Job.Exec, { module: NONE })),
+  },
+  "give a copy of a process whose program is a file to somebody else": {
+    prepare: (p) => runsFile(p.world, p.task.slot),
+    call: (p) => send(p, job(Job.Resume)),
+  },
+  "give a process whose program was a file to a certain Worker": {
+    prepare: (p) => runsFile(p.world, p.task.slot),
+    call: (p) => p.kernel.giveJob(p.task.slot, OTHER, START),
   },
   "give a process to a certain Worker": {
     call: (p) => p.kernel.giveJob(p.task.slot, OTHER, START),
@@ -235,6 +260,10 @@ function takeBlocks(p: Program): void {
 const second = (p: Program): Task => new Task(thread(p), p.task.pid, p.task.slot)
 const THREADS: Cases = {
   "another thread": { call: (p) => p.kernel.spawnThread(p.task.slot, SECOND_PROGRAM, 1234) },
+  "another thread of a program that is a file": {
+    prepare: (p) => runsFile(p.world, p.task.slot),
+    call: (p) => p.kernel.spawnThread(p.task.slot, FOREIGN, 1234, VERSION),
+  },
   "another thread for a Worker that has nothing to do": {
     prepare: (p) => {
       const other = comes(p, Job.Thread)
@@ -383,6 +412,22 @@ const EXEC: Cases = {
     prepare: (p) => replaced(p, undefined, OTHER),
     call: goesOn,
   },
+  "the last thread leaves a program that was a file": {
+    isInPieces: true,
+    prepare: (p) => {
+      runsFile(p.world, p.task.slot)
+      replaced(p)
+    },
+    call: goesOn,
+  },
+  "begin a program in one of two threads of a program that was a file": {
+    isInPieces: true,
+    prepare: (p) => {
+      runsFile(p.world, p.task.slot)
+      second(p)
+    },
+    call: (p) => p.kernel.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT),
+  },
   "the last thread leaves for a program that gets signals": {
     isInPieces: true,
     prepare: (p) => {
@@ -413,12 +458,7 @@ const EXEC: Cases = {
     call: (p) => p.kernel.end(p.kernel.nextThread(p.task.slot), 0),
   },
   "close the program that was read": {
-    prepare: (p) => {
-      const { slot } = p.task
-      if (keepProgram(p.world, slot) !== 0) throw new Error("no program")
-      p.kernel.setProc(slot, P.Program, p.kernel.proc(slot, P.Uses))
-      p.kernel.setProc(slot, P.Uses, 0)
-    },
+    prepare: (p) => runsFile(p.world, p.task.slot),
     call: (p) => p.kernel.closeProgram(p.task.slot),
   },
   "one of several threads leaves for the next program": {

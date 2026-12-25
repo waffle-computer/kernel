@@ -289,6 +289,13 @@ export function keepProgram({ calls, files }: World, slot: number): number {
   files.close(opened)
   return errno
 }
+/** The program that `slot` runs is a file, which stays open for it. */
+export function runsFile(world: World, slot: number): void {
+  if (keepProgram(world, slot) !== 0) throw new Error("no program")
+  const { kernel } = world
+  kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
+  kernel.setProc(slot, P.Uses, 0)
+}
 /** The mask as a program gets it: the quick way first. */
 export function maskIn(
   { five, calls, seat, kernel }: World,

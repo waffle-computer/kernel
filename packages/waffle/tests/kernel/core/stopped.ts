@@ -75,11 +75,11 @@ import {
   copyOf,
   differences,
   GONE,
-  keepProgram,
   LONG,
   newWorker,
   OTHER,
   restore,
+  runsFile,
   type Tables,
   tablesOf,
   WORKER,
@@ -1146,13 +1146,7 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.kernel.releaseFiles(h.task.slot),
   },
   "close the program that was read": {
-    prepare: (h) => {
-      const { kernel } = h.world
-      const { slot } = h.task
-      if (keepProgram(h.world, slot) !== 0) throw new Error("no program")
-      kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
-      kernel.setProc(slot, P.Uses, 0)
-    },
+    prepare: (h) => runsFile(h.world, h.task.slot),
     call: (h) => h.world.kernel.closeProgram(h.task.slot),
   },
   "close a file at exec": { prepare: (h) => void h.open("/etc"), call: (h) => closeAtExec(h, 0) },
@@ -1247,6 +1241,14 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "give a process to another Worker": {
     prepare: aChild,
+    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    wakes: true,
+  },
+  "give a process whose program was a file to another Worker": {
+    prepare: (h) => {
+      aChild(h)
+      runsFile(h.world, LAST.at)
+    },
     call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
