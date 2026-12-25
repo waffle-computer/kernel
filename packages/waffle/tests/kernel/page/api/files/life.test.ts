@@ -17,8 +17,6 @@ import {
   type KernelLayout,
   loseDisk,
   PAGE_OWNER,
-  ROOT_INO,
-  Volumes,
 } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
@@ -132,10 +130,9 @@ test("a durable write is on the disk when it is done", async () => {
   await runtime.dispose()
 })
 test("nothing is written when the disk could not keep it", async () => {
-  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
+  const { runtime, filesystem, beside } = await fileRuntime({ disk: Disk.CALM })
   await filesystem.mkdirp("/work/memory")
-  files.actFor(0, 0)
-  await files.patient(() => new Volumes(files).mount("/work/memory"))
+  beside.root.mount("/work/memory")
   for (const path of ["/work/memory/x", "/work/memory/new/x"]) {
     expect(await errnoOf(filesystem.writeFile(path, "x", { durable: true }))).toBe(Errno.ENOTSUP)
     const error = await filesystem.writeFileDurable(path, "x").catch((reason: unknown) => reason)
@@ -151,12 +148,10 @@ test("nothing is written when the disk could not keep it", async () => {
   await runtime.dispose()
 })
 test("a link that leads into memory cannot be written durably", async () => {
-  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
+  const { runtime, filesystem, beside } = await fileRuntime({ disk: Disk.CALM })
   await filesystem.mkdirp("/work/memory")
-  files.actFor(0, 0)
-  await files.patient(() => new Volumes(files).mount("/work/memory"))
-  files.actFor(0, 0)
-  await files.patient(() => files.symlink("/work/memory/new", ROOT_INO, "/work/link"))
+  beside.root.mount("/work/memory")
+  beside.root.symlink("/work/memory/new", "/work/link")
   expect(await errnoOf(filesystem.writeFile("/work/link", "x", { durable: true }))).toBe(
     Errno.ENOTSUP,
   )
@@ -261,18 +256,14 @@ test("files that were only in memory are no volume, so without their Worker the 
 })
 
 test("the end waits for calls that run, and refuses later ones", async () => {
-  const { runtime, filesystem, files, open } = await fileRuntime({ disk: Disk.FORGETFUL })
+  const { runtime, filesystem, open, beside } = await fileRuntime({ disk: Disk.FORGETFUL })
   await filesystem.ready()
   const bytes = new Uint8Array(1_000_000).fill(7)
   const writes = ["a", "b", "c"].map((name) => filesystem.writeFile(`/work/${name}`, bytes))
   runtime.onDispose(() => filesystem.writeFile("/work/last", "in a hook"))
   await Promise.all([runtime.dispose(), ...writes])
   expect(open()).toBe(0)
-  const size = await files.patient(() => {
-    const handle = files.open(1, "/work/last", 1024, 0)
-    return handle < 0 ? handle : files.size(handle)
-  })
-  expect(size).toBe("in a hook".length)
+  expect(beside.root.look("/work/last").size).toBe("in a hook".length)
   for (const call of [
     () => filesystem.readFile("/work/a"),
     () => filesystem.writeFile("/work/a", "x"),

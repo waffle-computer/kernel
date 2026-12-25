@@ -4,6 +4,7 @@ import { System } from "../../../kernel/page/system.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { Head, ROOT_INO } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { chosenCore } from "./systems.ts"
 
 let restore = (): void => {}
 beforeEach(() => {
@@ -18,6 +19,7 @@ const STUCK = 99
 async function booted(): Promise<System> {
   const worker = new PlayedWorker()
   const booting = System.boot({
+    ...chosenCore,
     locks: new PlayedLocks(),
     saveLimitMs: LIMIT_MS,
     sources: { program: () => worker as unknown as Worker },

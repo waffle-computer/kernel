@@ -12,14 +12,12 @@ import {
   LockTaken,
   MountField,
   mountRow,
-  OpenFlag,
-  ROOT_INO,
   StoreErrno,
-  USER,
 } from "../../../core.ts"
+import { patiently } from "../../beside.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { machineOf } from "../life/machine.ts"
-import { asRoot, endAll, read, start, write } from "../rooted/product.ts"
+import { endAll, read, start, write } from "../rooted/product.ts"
 import { startLater } from "../start-later.ts"
 
 afterEach(endAll)
@@ -57,10 +55,9 @@ test("programs find the file systems that every Linux has", async () => {
   expect(new Set(all.map(({ volume }) => volume)).size).toBe(all.length)
 })
 test("programs may write in those that they need", async () => {
-  const { others } = await start()
-  others.actFor(USER, USER)
+  const { beside } = await start()
   for (const path of ["/tmp/a", "/run/a", "/dev/shm/a"])
-    expect(others.mkdir(ROOT_INO, path, 0o700)).toBe(0)
+    expect(beside.user.mkdir(path, 0o700)).toBe(0)
 })
 test("what was saved comes back, and what is beside it does not", async () => {
   const file = new MemoryFile()
@@ -170,13 +167,12 @@ test("a mount is found under the name that it has now", async () => {
   expect(await filesystem.readText("/new/in/file")).toBeUndefined()
 })
 test("only a directory can be covered, and no program says where", async () => {
-  const { runtime, filesystem, files } = await start()
+  const { runtime, filesystem, beside } = await start()
   const { mounts } = runtime
   await filesystem.mkdirp("/work/dir")
   await filesystem.writeFile("/work/file", "x")
-  await asRoot(files, () => files.symlink("/work/dir", ROOT_INO, "/trusted"))
-  files.actFor(USER, USER)
-  expect(files.symlink("/home", ROOT_INO, "/work/planted")).toBe(0)
+  beside.root.symlink("/work/dir", "/trusted")
+  expect(beside.user.symlink("/home", "/work/planted")).toBe(0)
   const at = (place: string): Promise<unknown> =>
     errnoOf(mounts.mount({ at: place, type: "tmpfs" }))
   expect(await at("/work/missing")).toBe(Errno.ENOENT)
@@ -188,10 +184,10 @@ test("only a directory can be covered, and no program says where", async () => {
   expect(placeOf(info)).toBe("/work/dir")
 })
 test("a mount says where it is also when others have the lock just then", async () => {
-  const { runtime, files } = await start()
+  const { runtime, files, beside } = await start()
   const { mounts } = runtime
-  await asRoot(files, () => files.mkdir(ROOT_INO, "/real", 0o755))
-  await asRoot(files, () => files.symlink("/real", ROOT_INO, "/link"))
+  beside.root.mkdir("/real")
+  beside.root.symlink("/real", "/link")
   const pathOf = files.pathOf.bind(files)
   files.pathOf = (row) => {
     if (files.lock.held()) return pathOf(row)
@@ -262,15 +258,11 @@ test.each([
   ["/run", saved()],
   ["/tmp", saved({ mounts: IN_TMP })],
 ])("many files in memory at %s leave the saved ones their room", async (dir, options) => {
-  const { filesystem, others } = await start({ disk: Disk.CALM, options, pages: 4096 })
+  const { filesystem, beside } = await start({ disk: Disk.CALM, options, pages: 4096 })
   for (let at = 0; at < 300; at++) await filesystem.writeFile(`/work/${at}`, `${at}`)
   await filesystem.sync()
   const make = (path: string): Promise<number> =>
-    others.patient(() => {
-      others.actFor(USER, USER)
-      const handle = others.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-      return handle < 0 ? handle : others.close(handle)
-    })
+    patiently(() => beside.user.write(path, new Uint8Array(0)))
   let count = 0
   let errno = 0
   for (; errno === 0; count++) errno = await make(`${dir}/${count}`)

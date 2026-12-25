@@ -25,7 +25,7 @@ import {
   World,
 } from "./world.ts"
 import type { Behaviour } from "../fake-worker.ts"
-import { MAX_PROGRAMS, NONE, ROOT_INO, SOURCE_WORDS } from "../../../core.ts"
+import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../../../core.ts"
 import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
 import { isSameSource, sourceOf } from "../../../../../kernel/late/source.ts"
 import { withSection } from "../../../../../kernel/worker/pack.ts"
@@ -311,11 +311,9 @@ test("a script is in use while its interpreter runs it", async () => {
 test("each path of a program keeps the mode that somebody gives it", async () => {
   const world = new World(toolBehaviours(tell))
   await installPrograms(world.runtime, [new Tool().pkg])
-  const { files } = world
-  const change = (path: string, mode: number): Promise<number> =>
-    files.patient(() => (files.actFor(0, 0), files.chmod(1, path, mode)))
-  await change("/usr/bin/tool", 0o711)
-  await change("/bin/tool", 0o644)
+  const { root } = world.beside
+  expect(root.chmod("/usr/bin/tool", 0o711)).toBe(0)
+  expect(root.chmod("/bin/tool", 0o644)).toBe(0)
   expect(await world.exit("/bin/tool")).toMatchObject({ error: "EACCES" })
   expect(await world.exit("/usr/bin/tool")).toMatchObject({ code: 0 })
   expect(await Promise.all(TOOL_PATHS.map((path) => world.mode(path)))).toEqual([0o711, 0o644])
@@ -656,7 +654,7 @@ test("the page vouches for a program with a receipt before its file has the byte
 })
 
 test("a preload says that a script's interpreter is missing, and works once it is there", async () => {
-  const { runtime, files } = new World()
+  const { runtime, beside } = new World()
   const { programs } = runtime
   const script = { interpreter: "/bin/late", source: async () => "text" }
   const pkg = { name: "script", programs: [{ path: "/bin/script", script }] }
@@ -678,7 +676,7 @@ test("a preload says that a script's interpreter is missing, and works once it i
   expect(await failureOf(programs.preload("script"))).toMatchObject(missing)
   expect(handle.state.kind).toBe("error")
   // An ordinary file will do, also behind a link, but the link alone is not enough.
-  expect(await files.patient(() => files.symlink("/bin/other", ROOT_INO, "/bin/late"))).toBe(0)
+  beside.root.symlink("/bin/other", "/bin/late")
   expect(await failureOf(programs.preload("script"))).toMatchObject(missing)
   await runtime.filesystem.writeFile("/bin/other", WASM, { mode: 0o755 })
   await programs.preload("script")

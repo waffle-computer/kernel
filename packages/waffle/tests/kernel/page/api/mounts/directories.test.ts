@@ -4,20 +4,12 @@ import { sharedDirectories } from "../../../../../kernel/page/api/mounts/directo
 import { Directories } from "../../../../../kernel/page/own/directories.ts"
 import { Ending } from "../../../../../kernel/page/own/ending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
-import { newStat, ROOT_INO, StoreErrno } from "../../../core.ts"
-import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
+import { newStat, StoreErrno } from "../../../core.ts"
+import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { failOnce, offline } from "../later-page.ts"
-import { asRoot, endAll, start } from "../rooted/product.ts"
+import { endAll, start } from "../rooted/product.ts"
 
 afterEach(endAll)
-
-/** The number that a file keeps, or an errno below zero. */
-function inoAt({ files }: FileRuntime, from: number, name: string): bigint | number {
-  const stat = newStat()
-  files.actFor(0, 0)
-  const errno = files.stat(from, name, true, stat)
-  return errno < 0 ? errno : BigInt(stat.ino)
-}
 
 test("a handle keeps the directory in use until it is released, and that counts once", async () => {
   const { filesystem, open } = await start()
@@ -50,10 +42,10 @@ test("code that couldn't be loaded once is asked for again", async () => {
   expect(download).toHaveBeenCalledTimes(3)
 })
 test("only a directory has a handle, also behind a link", async () => {
-  const { filesystem, files, open } = await start()
+  const { filesystem, beside, open } = await start()
   await filesystem.mkdirp("/work/dir")
   await filesystem.writeFile("/work/file", "x")
-  await asRoot(files, () => files.symlink("dir", ROOT_INO, "/work/link"))
+  beside.root.symlink("dir", "/work/link")
   const before = open()
   const lease = await filesystem.directoryHandle("/work/link")
   lease.release()
@@ -81,17 +73,18 @@ test.each([Disk.NONE, Disk.FORGETFUL])(
   "a number leads to the same directory when its name is gone, disk: %s",
   async (disk) => {
     const all = await start({ disk })
-    const { filesystem, files } = all
+    const { filesystem, files, beside } = all
     await filesystem.writeFile("/work/old/file", "x")
     const directories = new Directories(files)
     const number = await directories.hold("/work/old")
-    const own = inoAt(all, ROOT_INO, "/work/old")
+    const own = beside.world.rowOf("/work/old")
     await filesystem.move("/work/old", "/work/new")
     await filesystem.mkdirp("/work/old")
     expect(
       await files.patient(() => files.stat(directories.rowOf(number), "file", true, newStat())),
     ).toBe(0)
-    expect(inoAt(all, directories.rowOf(number), ".")).toBe(own)
+    expect(directories.rowOf(number)).toBe(own)
+    expect(beside.world.rowOf("/work/new")).toBe(own)
     await filesystem.remove("/work/new")
     const make = (): number => files.mkdir(directories.rowOf(number), "late", 0o755)
     expect(await files.patient(make)).toBe(-StoreErrno.NOENT)

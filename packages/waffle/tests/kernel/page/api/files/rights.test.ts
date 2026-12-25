@@ -1,16 +1,8 @@
 /** A program plants links where the page works, or changes the way while the page is at it. What belongs to the system stays as it is. */
 import { afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
-import {
-  ActsAs,
-  type Files,
-  LockTaken,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  StoreErrno,
-  USER,
-} from "../../../core.ts"
+import { ActsAs, LockTaken, OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
+import type { Someone } from "../../beside.ts"
 import { around, onceAfter } from "./around.ts"
 import { errnoOf, fileRuntime, type FileRuntime } from "./file-runtime.ts"
 
@@ -26,29 +18,26 @@ afterEach(async () => {
   await last?.runtime.dispose()
   expect(last?.open() ?? 0).toBe(0)
 })
-/** `others` acts as a program from here on. */
 async function start(): Promise<FileRuntime> {
   made = await fileRuntime()
-  const { filesystem, files, others } = made
+  const { filesystem, beside } = made
   await filesystem.ready()
-  files.putNow(GIT, bytesOf("the real git"), 0o755)
-  files.putNow("/usr/tree/deep/file", bytesOf("the real file"), 0o600)
+  beside.root.mkdir("/usr/bin")
+  beside.root.mkdir("/usr/tree/deep")
+  beside.root.put(GIT, bytesOf("the real git"), 0o755)
+  beside.root.put("/usr/tree/deep/file", bytesOf("the real file"), 0o600)
   await filesystem.writeFile("/work/mine", "the page's")
-  others.actFor(USER, USER)
   return made
 }
 /** By root, for a program may not. */
-function plantSecondName({ others }: FileRuntime): void {
-  others.actFor(0, 0)
-  expect(others.link(ROOT_INO, GIT, ROOT_INO, SECOND)).toBe(0)
-  others.actFor(USER, USER)
+function plantSecondName({ beside }: FileRuntime): void {
+  expect(beside.root.link(GIT, SECOND)).toBe(0)
 }
 /** All that the system has in `/usr`: names, owners, modes and contents. */
-async function system({ filesystem, files }: FileRuntime): Promise<unknown> {
-  const stat = newStat()
+async function system({ filesystem, beside }: FileRuntime): Promise<unknown> {
   const rows = SYSTEM.map((path) => {
-    files.actFor(0, 0)
-    return [path, files.stat(ROOT_INO, path, false, stat), stat.uid, stat.mode, stat.size]
+    const { uid, mode, size } = beside.root.look(path, false)
+    return [path, uid, mode, size]
   })
   const contents = [await filesystem.readText(GIT), await filesystem.readText(SYSTEM.at(-1)!)]
   const directories = await Promise.all(["/usr", "/usr/bin"].map((path) => filesystem.lookup(path)))
@@ -138,9 +127,9 @@ const CASES: Readonly<Record<string, readonly [number, (files: Filesystem) => Pr
 for (const [what, [errno, call]] of Object.entries(CASES))
   test(`${what}, and a program's link leads into the system`, async () => {
     const all = await start()
-    const { filesystem, others } = all
+    const { filesystem, beside } = all
     for (const [name, target] of Object.entries(PLANTED))
-      expect(others.symlink(target, ROOT_INO, name)).toBe(0)
+      expect(beside.user.symlink(target, name)).toBe(0)
     plantSecondName(all)
     const before = await system(all)
     expect(await errnoOf(call(filesystem))).toBe(errno)
@@ -149,9 +138,9 @@ for (const [what, [errno, call]] of Object.entries(CASES))
   })
 
 test("behind a link the page may do what a program may", async () => {
-  const { filesystem, others } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.mkdirp("/work/real/sub")
-  expect(others.symlink("real", ROOT_INO, "/work/link")).toBe(0)
+  expect(beside.user.symlink("real", "/work/link")).toBe(0)
   await filesystem.writeFile("/work/link/new/file", "x")
   await filesystem.chmod("/work/link/new/file", 0o600)
   await filesystem.move("/work/mine", "/work/link/mine")
@@ -167,7 +156,7 @@ test("behind a link the page may do what a program may", async () => {
 })
 test("where a path says it word for word, the page changes the system", async () => {
   const all = await start()
-  const { filesystem, files } = all
+  const { filesystem, beside } = all
   plantSecondName(all)
   await filesystem.writeFile("//usr/./bin/../bin//git", "the page's git")
   expect(await filesystem.readText(GIT)).toBe("the page's git")
@@ -177,30 +166,27 @@ test("where a path says it word for word, the page changes the system", async ()
   expect(await filesystem.remove("/usr/tree/")).toBe(true)
   expect(await filesystem.remove("/usr/lib")).toBe(true)
   expect(await filesystem.listFiles("/usr")).toEqual([GIT, "/usr/bin/new"])
-  const stat = newStat()
-  expect(files.stat(ROOT_INO, GIT, false, stat)).toBe(0)
-  expect([stat.uid, stat.mode]).toEqual([0, 0o700])
+  expect(beside.root.look(GIT, false)).toMatchObject({ uid: 0, mode: 0o700 })
 })
 
 /** What a program does with a directory of its own that the page works in. */
-function swap(others: Files, name: string, target: string): void {
-  expect(others.rename(ROOT_INO, name, ROOT_INO, "/work/old")).toBe(0)
-  expect(others.symlink(target, ROOT_INO, name)).toBe(0)
+function swap(program: Someone, name: string, target: string): void {
+  expect(program.rename(name, "/work/old")).toBe(0)
+  expect(program.symlink(target, name)).toBe(0)
 }
 /** One of the system, in a directory that programs may change. */
-function rooted(files: Files): string {
-  files.actFor(0, 0)
-  expect(files.mkdir(ROOT_INO, "/work/rooted", 0o755)).toBe(0)
+function rooted({ beside }: FileRuntime): string {
+  beside.root.mkdir("/work/rooted", 0o755, { uid: 0, gid: 0 })
   return "/work/rooted"
 }
 test("a new file is given away only as long as it has its name", async () => {
   const all = await start()
-  const { filesystem, files, others } = all
-  const directory = rooted(files)
+  const { filesystem, files, beside } = all
+  const directory = rooted(all)
   const before = await system(all)
   // The first try is a program's, and is refused.
   onceAfter(files, "open", () =>
-    onceAfter(files, "open", () => swap(others, directory, "/usr/bin")),
+    onceAfter(files, "open", () => swap(beside.user, directory, "/usr/bin")),
   )
   // Rust gives it away in the same change that makes it, so there the page goes on with its own file.
   const result = files.inRust ? { answer: undefined } : Errno.ENOENT
@@ -209,28 +195,31 @@ test("a new file is given away only as long as it has its name", async () => {
 })
 test("a new directory is given away only as long as it has its name", async () => {
   const all = await start()
-  const { filesystem, files, others } = all
-  const directory = rooted(files)
+  const { filesystem, files, beside } = all
+  const directory = rooted(all)
   const before = await system(all)
-  onceAfter(files, "mkdir", () => onceAfter(files, "mkdir", () => swap(others, directory, "/usr")))
+  onceAfter(files, "mkdir", () =>
+    onceAfter(files, "mkdir", () => swap(beside.user, directory, "/usr")),
+  )
   expect(await errnoOf(filesystem.mkdirp(`${directory}/bin`))).toBe(Errno.EPERM)
   expect(await system(all)).toEqual(before)
 })
 test("a directory that becomes a link while the page removes it stays", async () => {
   const all = await start()
-  const { filesystem, files, others } = all
+  const { filesystem, files, beside } = all
   await filesystem.writeFile("/work/a/tree/file", "x")
   const before = await system(all)
-  onceAfter(files, "rmdir", () => swap(others, "/work/a", "/usr"))
+  onceAfter(files, "rmdir", () => swap(beside.user, "/work/a", "/usr"))
   expect(await errnoOf(filesystem.remove("/work/a/tree"))).toBe(Errno.EACCES)
   expect(await system(all)).toEqual(before)
 })
 test("what has the name of a new file by now is not taken back", async () => {
-  const { filesystem, files, others } = await start()
+  const { filesystem, files, beside } = await start()
   const end = around(files, "write", () => {
     end()
-    expect(others.rename(ROOT_INO, "/work/new", ROOT_INO, "/work/old")).toBe(0)
-    others.putNow("/work/new", bytesOf("the program's"))
+    expect(beside.user.rename("/work/new", "/work/old")).toBe(0)
+    const bytes = bytesOf("the program's")
+    expect(beside.user.write("/work/new", bytes)).toBe(bytes.length)
     return -StoreErrno.NOSPC
   })
   expect(await errnoOf(filesystem.writeFile("/work/new", "x"))).toBe(Errno.ENOSPC)

@@ -16,6 +16,7 @@ import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { SharedStore } from "../core.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
+import { chosenCore } from "./systems.ts"
 
 const FILES = "/"
 const { program, disk: diskSource } = sourcesOf(FILES)
@@ -106,6 +107,7 @@ function serve(answer: () => Promise<Response>): void {
 const startMachine: StartMachine = async (_options, onError, life) => {
   const { plan, signal, tellStage, memory, lastCalls, makeWorker } = life
   const system = await System.boot({
+    ...chosenCore,
     sources: plan.sources,
     makeWorker,
     volume: plan.volume,

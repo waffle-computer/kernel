@@ -3,7 +3,8 @@ import { afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
-import { type Files, OpenFlag, ROOT_INO, USER } from "../../../core.ts"
+import { USER } from "../../../core.ts"
+import { patiently, type Someone } from "../../beside.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, names, read, start } from "../rooted/product.ts"
 import {
@@ -49,16 +50,15 @@ async function again({ file }: System): Promise<System> {
   return { ...all, root: await all.filesystem.root("/"), file: left }
 }
 /** A program that has a file of its system open. */
-function reader(files: Files): { read(): string; close(): void } {
-  files.actFor(USER, USER)
-  const handle = files.open(ROOT_INO, `/${TOOL}`, OpenFlag.READ, 0)
-  expect(handle).toBeGreaterThan(0)
+async function reader(user: Someone): Promise<{ read(): string; close(): void }> {
+  const fd = await patiently(() => user.open(`/${TOOL}`))
+  expect(fd).toBeGreaterThanOrEqual(0)
   return {
     read() {
       const bytes = new Uint8Array(64)
-      return new TextDecoder().decode(bytes.subarray(0, files.read(handle, bytes, 0)))
+      return new TextDecoder().decode(bytes.subarray(0, user.readFrom(fd, bytes)))
     },
-    close: () => void files.close(handle),
+    close: () => void user.close(fd),
   }
 }
 
@@ -69,9 +69,9 @@ test("nothing is in the way of a system's own folders in a new volume", async ()
 })
 
 test("one step changes the whole system, and one more goes back, while a program goes on with what it has", async () => {
-  const { root, others } = await twoSystems()
+  const { root, beside } = await twoSystems()
   const before = [await census(root, placeOf("one")), await census(root, placeOf("two"))]
-  const program = reader(others)
+  const program = await reader(beside.user)
   await select(root, "two", "forward", (await selected(root)).version)
   expect([await read(root, TOOL), await read(root, "bin/sh")]).toEqual(["tool of two", "sh of two"])
   expect(program.read()).toBe("tool of one")

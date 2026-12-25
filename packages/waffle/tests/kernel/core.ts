@@ -120,3 +120,5 @@ export {
   TermiosWord,
 } from "../../kernel/core-ts/terminals/kernel/termios.ts"
 export { MAX_SOCKETS, SOCKET_BASE } from "../../kernel/core-ts/terminals/kernel/rows.ts"
+/** How `eventfd`, `timerfd_create`, `signalfd` and the like make a descriptor. */
+export { Flag } from "../../kernel/core-ts/terminals/event-calls.ts"

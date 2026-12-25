@@ -10,7 +10,8 @@ import {
   ProgramRollbackError,
 } from "../../../../kernel/page/types/programs.ts"
 import { Errno } from "../../../../vfs/errno.ts"
-import { exited, Kernel, newStat, NONE, ROOT_INO } from "../../core.ts"
+import { exited, NONE } from "../../core.ts"
+import { newWorker } from "../../world.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
 import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled, source } from "./later-page.ts"
 
@@ -47,7 +48,7 @@ test("a program that ends without a word is enough too", async () => {
   await process.start({ ...plan, descriptors }, new AbortController().signal)
   await settled()
   expect(download).toHaveBeenCalledTimes(0)
-  const worker = new Kernel(kernel.memory, kernel.at, WORKER)
+  const { kernel: worker } = newWorker(kernel.memory, kernel.at, WORKER, [])
   worker.begin()
   const slot = worker.nextJob()
   worker.takeJob(slot)
@@ -122,18 +123,15 @@ test("a program whose registration couldn't load it says so, and leaves its path
 })
 test("what the page writes just before the end is written, also when the code for it comes later", async () => {
   const { promise, resolve } = Promise.withResolvers<LaterCode>()
-  const { page, files, end } = begin(() => promise)
-  const { files: kernelFiles } = await page.started
+  const { page, files, end, beside } = begin(() => promise)
+  await page.started
   const writing = Array.from({ length: 8 }, (_, at) => files.writeFile(`/tmp/${at}`, "last"))
   const over = end()
   await settled()
   resolve(code)
   await Promise.all(writing)
   await over
-  const stat = newStat()
-  expect(writing.map((_, at) => kernelFiles.stat(ROOT_INO, `/tmp/${at}`, true, stat))).toEqual(
-    writing.map(() => 0),
-  )
+  expect(writing.map((_, at) => beside.root.isThere(`/tmp/${at}`))).toEqual(writing.map(() => true))
 })
 test("the end doesn't wait for good for code that never comes, and calls that wait for it end", async () => {
   const { page, files, catalog, end } = begin(

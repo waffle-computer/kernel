@@ -40,7 +40,7 @@ const PIECE_BYTES = 8
 /** What nobody has written yet. */
 const UNTOUCHED = 0xee
 const PROC = "runtime_proc"
-const SPACES = ["wasi_snapshot_preview1", "runtime_fs", PROC] as const
+const SPACES = ["wasi_snapshot_preview1", "runtime_fs", "runtime_net", PROC] as const
 const WAIT = "__waffle_wait32"
 const LAST_CALL = "thread_exit"
 /** With this import a program can have threads, and its calls keep the files that they use. */
@@ -272,9 +272,9 @@ export class Program<In extends InWorld = World> {
   private passed({ kind, bytes }: Part, given: Given): readonly (number | bigint)[] {
     if (kind === Kind.I32) return [given as number]
     if (kind === Kind.I64) return [BigInt(given as number | bigint)]
-    if (kind === Kind.Sized) throw new Error("no case has passed a length by its address yet")
     const hasLength = kind !== Kind.Fixed
     if (given === null) return hasLength ? [0, 0] : [0]
+    if (kind === Kind.Sized) throw new Error("no case has passed a length by its address yet")
     if (isPointer(given)) return hasLength ? [given.at, given.length!] : [given.at]
     if (kind === Kind.Input) {
       const text = typeof given === "string" ? encoder.encode(given) : given

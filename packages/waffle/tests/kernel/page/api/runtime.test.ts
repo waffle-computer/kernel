@@ -148,12 +148,12 @@ test("many commands at the same time get their own output", async () => {
 // Starts that fail
 
 test("a start that fails says why", async () => {
-  const { runtime, files } = make()
+  const { runtime, beside } = make()
   await runtime.filesystem.ready()
-  files.putNow("/bin/text", encoder.encode("echo hi\n"), 0o755)
-  files.putNow("/bin/plain", encoder.encode("#!/bin/cat\n"), 0o644)
-  files.putNow("/bin/lost", encoder.encode("#!/bin/none\n"), 0o755)
-  files.putNow("/bin/loop", encoder.encode("#!/bin/loop\n"), 0o755)
+  beside.root.put("/bin/text", encoder.encode("echo hi\n"), 0o755)
+  beside.root.put("/bin/plain", encoder.encode("#!/bin/cat\n"), 0o644)
+  beside.root.put("/bin/lost", encoder.encode("#!/bin/none\n"), 0o755)
+  beside.root.put("/bin/loop", encoder.encode("#!/bin/loop\n"), 0o755)
   const errorOf = async (path: string, cwd = "/"): Promise<unknown> => {
     const { exit } = await runtime.run(path, [], { cwd })
     return exit?.kind === "start-failed" ? exit.error : exit
@@ -168,9 +168,9 @@ test("a start that fails says why", async () => {
   expect(await errorOf("/bin/tell", "/none")).toBe("ENOENT")
 })
 test("a script runs the program that it names", async () => {
-  const { runtime, files } = make()
+  const { runtime, beside } = make()
   await runtime.filesystem.ready()
-  files.putNow("/bin/script", encoder.encode("#!/bin/tell -x\n"), 0o755)
+  beside.root.put("/bin/script", encoder.encode("#!/bin/tell -x\n"), 0o755)
   const { stdout } = await runtime.run("/bin/script", ["a"])
   expect(textOf(stdout.bytes)).toBe("/bin/tell -x /bin/script a|")
 })

@@ -7,13 +7,19 @@ import type {
   RunningCommand,
   SpawnCommandOptions,
 } from "../../../../../kernel/page/types/commands.ts"
+import { FdFlag, Open } from "../../../../../kernel/abi/wire.ts"
 import {
+  Access,
   Errno,
+  F,
   G,
   type KernelLayout,
   Lflag,
+  LineWord,
   MAX_TERMINALS,
+  PTY_MAJOR,
   T,
+  TERMINAL_BASE,
   TerminalRow,
   TermiosWord,
 } from "../../../core.ts"
@@ -22,8 +28,6 @@ import { type Rivalry, Turn } from "../lock-rival.ts"
 import { ENDS_OF_A_START, endOf, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
 
 const LINES = 50
-/** The standard descriptors, which come first. */
-const STANDARD = 3
 /** Long enough for two programs to start. */
 const DEADLINE_MS = 1000
 /** What a program outside a command prints. No letter is that. */
@@ -35,45 +39,32 @@ const OPENING_STEPS = 60
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
 
-/** What a program does with its terminal. */
+/** What a program does with its terminal. It never sleeps in the kernel. */
 class Side {
-  private readonly file: number
-  private readonly terminals
-  private readonly worker: Made["worker"]
   constructor(
-    private readonly made: Made,
     private readonly program: FakeProgram,
-    fd = 0,
+    private readonly fd = 0,
   ) {
-    const { worker } = made
-    this.worker = worker
-    this.terminals = addedTo(worker).terminals
-    this.file = worker.file(program.slot, fd)
+    program.calls.setFlags(fd, FdFlag.NONBLOCK)
   }
   /** Where the program's errors go. */
   errors(): Side {
-    return new Side(this.made, this.program, 2)
+    return new Side(this.program, 2)
   }
   async write(bytes: Uint8Array): Promise<void> {
+    const { calls } = this.program
     for (let at = 0; at < bytes.length;)
-      at += await this.until((slot) =>
-        this.terminals.write(slot, this.file, true, bytes.subarray(at), false),
-      )
+      at += await this.until(() => calls.writeTo(this.fd, bytes.subarray(at)))
   }
   async read(): Promise<Uint8Array> {
+    const { calls } = this.program
     const bytes = new Uint8Array(4096)
-    const state = { until: Infinity, arrived: 0, waits: false }
-    const count = await this.until((slot) =>
-      this.terminals.read(slot, this.file, true, bytes, state),
-    )
+    const count = await this.until(() => calls.readFrom(this.fd, bytes))
     return bytes.subarray(0, count)
   }
-  private async until(work: (slot: number) => number): Promise<number> {
-    const { sleep, slot } = this.program
+  private async until(work: () => number): Promise<number> {
     for (;;) {
-      // Ends the program.
-      if (this.worker.isEnding(slot)) await sleep()
-      const result = work(slot)
+      const result = await this.program.until(work)
       if (result >= 0) return result
       if (result !== -Errno.AGAIN) throw new Error(`errno ${-result}`)
       await Bun.sleep(0)
@@ -89,7 +80,7 @@ async function withPrograms<T>(
 ): Promise<T> {
   const programs = Object.entries(plays).map(([name, play]): [string, Behaviour] => [
     `/bin/${name}`,
-    (program) => play(new Side(made, program), program),
+    (program) => play(new Side(program), program),
   ])
   const made = makeRuntime(Object.fromEntries(programs), {}, beside)
   try {
@@ -222,7 +213,6 @@ test("a key that comes at any step of the opening is in the kernel at once", asy
     type(first, "x")
     await new Looking(first).until("x")
     const late: number[] = []
-    const echo = new Uint8Array(1)
     for (let steps = 0; steps < OPENING_STEPS; steps++) {
       await Bun.sleep(1)
       const terminal = runtime.openTerminal()
@@ -231,7 +221,10 @@ test("a key that comes at any step of the opening is in the kernel at once", asy
       // The page's timer doesn't come in between, because these are all microtasks.
       for (let step = 0; step < OPENING_STEPS; step++) await Promise.resolve()
       // Nobody reads on the page, so its echo is still there.
-      if (terminals.look(1, echo) === 0) late.push(steps)
+      const [end, begin] = [LineWord.Shown, LineWord.OutTail].map((word) =>
+        terminals.get(1, T.Rules + word),
+      )
+      if (end === begin) late.push(steps)
       terminal.close()
     }
     expect(late).toEqual([])
@@ -348,13 +341,12 @@ test.each([
     const screen = new Looking(terminal)
     type(terminal, "x\x7f")
     await screen.until("x\b \b")
-    const { terminals } = addedTo(worker)
+    const row = worker.words.subarray(TERMINAL_BASE)
     const flags = T.Termios + TermiosWord.LFLAG
-    const others = terminals.get(0, flags) & ~Lflag.ICANON
-    worker.update(() => terminals.put(0, flags, others | mode))
+    row[flags] = (row[flags]! & ~Lflag.ICANON) | mode
     type(terminal, "typed\n")
     await screen.until(echo)
-    worker.update(() => terminals.put(0, TerminalRow.InputOver, 1))
+    row[TerminalRow.InputOver] = 1
     const { exit } = await runtime.run("/bin/reads", [], { terminal })
     expect(exit).toMatchObject({ kind: "exited", code: 0 })
   })
@@ -439,12 +431,15 @@ test("output of terminal: true comes as it was written", async () => {
     expect(exit).toMatchObject({ kind: "exited", code: 0 })
   })
 })
-/** `program` has the terminal of the one in slot `other` open too, as after it has opened that by its name. */
-function opensToo(made: Made, program: FakeProgram, other: number): Side {
-  const { worker } = made
-  const file = worker.file(other, 0)
-  const fd = worker.update(() => worker.bind(program.slot, STANDARD, file, 0))
-  return new Side(made, program, fd)
+/** `program` opens the terminal of the one in slot `other` by its name. */
+function opensToo({ worker, beside }: Made, program: FakeProgram, other: number): Side {
+  const number = worker.fileWord(worker.file(other, 0), F.Target)
+  const path = `/dev/pts/${number}`
+  beside.root.mkdir("/dev/pts")
+  beside.root.device(path, PTY_MAJOR + number)
+  const fd = program.calls.open(path, { how: Open.NOCTTY, access: Access.Read | Access.Write })
+  if (fd < 0) throw new Error(`${path} can't be opened: ${fd}`)
+  return new Side(program, fd)
 }
 test.each<[what: string, options: SpawnCommandOptions]>([
   ["a kill", {}],

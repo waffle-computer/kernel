@@ -3,7 +3,8 @@ import { afterEach, expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../../kernel/page/api/catalog.ts"
 import { Places } from "../../../kernel/page/api/catalog/places.ts"
 import { ProgramConflictError, type ProgramPackage } from "../../../kernel/page/types/programs.ts"
-import { type Files, ROOT_INO } from "../../kernel/core.ts"
+import type { Files } from "../../kernel/core.ts"
+import type { Beside } from "../../kernel/page/beside.ts"
 import {
   endWorlds,
   failureOf,
@@ -165,14 +166,14 @@ test.each(["kill", "deadline"])(
   },
 )
 /** The files, where another one is moved to `path` just before the call number `turn` that names this path. */
-function movedBefore(files: Files, path: string, turn: number) {
+function movedBefore(files: Files, beside: Beside, path: string, turn: number) {
   const seen = { calls: 0, isMoved: false }
   const get = (_: Files, key: string | symbol): unknown => {
     const value: unknown = Reflect.get(files, key)
     if (typeof value !== "function") return value
     return (...given: unknown[]): unknown => {
       if (given.includes(path) && seen.calls++ === turn)
-        seen.isMoved = files.rename(ROOT_INO, "/tmp/mine", ROOT_INO, path) === 0
+        seen.isMoved = beside.root.rename("/tmp/mine", path) === 0
       return Reflect.apply(value, files, given)
     }
   }
@@ -180,14 +181,14 @@ function movedBefore(files: Files, path: string, turn: number) {
 }
 /** What is at a program's path after its removal, for each moment of it at which somebody can put a file there. */
 async function leftAfterRemovals(): Promise<unknown[]> {
-  const { files, image, runtime } = new World()
+  const { files, beside, image, runtime } = new World()
   const left: unknown[] = []
   for (;;) {
     const name = `tool${left.length}`
     const path = `/bin/${name}`
     await installPrograms(runtime, [one(name)])
     await runtime.filesystem.writeFile("/tmp/mine", "mine")
-    const moved = movedBefore(files, path, left.length)
+    const moved = movedBefore(files, beside, path, left.length)
     await new Places(moved.files, image).leave(path)
     // The removal was over before that moment came.
     if (!moved.seen.isMoved) return left

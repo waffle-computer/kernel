@@ -9,7 +9,6 @@ import {
   ROOT_INO,
   SharedLock,
 } from "../core.ts"
-import { watchesFor } from "../../../kernel/core-install.ts"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
@@ -20,6 +19,7 @@ const HANG_MS = 20_000
 const [PAGE, WRITER, SLEEPER] = [1, 2, 3] as const
 /** Nobody who is woken needs so long. */
 const NEVER_MS = 1000
+const NOTHING = new Uint8Array()
 const workers: Worker[] = []
 afterEach(() => {
   for (const worker of workers.splice(0)) worker.terminate()
@@ -111,15 +111,15 @@ test("a page's mark that another writer takes back is nobody's turn", async () =
   expect(await Promise.all(asleep)).toEqual(["ok", "ok", "ok", "ok"])
 })
 test("a page whose file call throws doesn't wait for the lock any more", async () => {
-  const { files, words, worker } = pageStore()
-  worker.lock()
+  const { files, words, lock } = pageStore()
+  lock.take()
   const call = files.patient(() => {
     files.lock.take()
     files.lock.drop()
     throw new Error("out of memory")
   })
   while (!pageWaits(words)) await Bun.sleep(1)
-  worker.commit()
+  lock.drop()
   await expect(call).rejects.toThrow("out of memory")
   expect(pageWaits(words)).toBe(false)
 })
@@ -141,18 +141,17 @@ test.each<[what: string, listen: (store: PageStore) => Promise<Stop>]>([
   ],
 ])("a page that looks for news of its %s asks for the lock when it is taken", async (_, listen) => {
   const store = pageStore()
-  const { words, worker } = store
+  const { words, lock } = store
   const stop = await listen(store)
-  worker.lock()
+  lock.take()
   while (!pageWaits(words)) await Bun.sleep(1)
-  worker.commit()
+  lock.drop()
   while (pageWaits(words)) await Bun.sleep(1)
   await stop()
 })
 test("a page that failed to take its file events asks for the lock again when it is taken the next time", async () => {
   const store = pageStore()
-  const { words, worker, theirs, watches } = store
-  watchesFor(worker, theirs)
+  const { words, lock, beside, watches } = store
   const thrown = Promise.withResolvers<unknown>()
   const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
   const heard: (string | null)[] = []
@@ -162,33 +161,32 @@ test("a page that failed to take its file events asks for the lock again when it
   const leave = await watches.watch("/", { onBatch })
   /** The page finds the lock taken when it looks for this change. */
   const change = async (name: string): Promise<void> => {
-    expect(theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
-    worker.lock()
+    expect(beside.system.write(`/${name}`, NOTHING)).toBe(0)
+    lock.take()
     while (!pageWaits(words)) await Bun.sleep(1)
     expect(heard).not.toContain(name)
   }
   await change("one")
   const takeAgain = failToTake(store)
-  worker.commit()
+  lock.drop()
   expect(String(await thrown.promise)).toContain("the tables' own")
   takeAgain()
   report.mockRestore()
   await change("two")
-  worker.commit()
+  lock.drop()
   while (!["one", "two"].every((name) => heard.includes(name))) await Bun.sleep(1)
   await leave()
   watches.stop()
 })
 test("file events that can't be taken while the lock is free are reported, and the next look has them", async () => {
   const store = pageStore()
-  const { worker, theirs, watches } = store
-  watchesFor(worker, theirs)
+  const { beside, watches } = store
   const thrown = Promise.withResolvers<unknown>()
   const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
   const heard = Promise.withResolvers<WatchBatch>()
   const leave = await watches.watch("/", { onBatch: heard.resolve })
   const takeAgain = failToTake(store)
-  expect(theirs.open(ROOT_INO, "/one", OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
+  expect(beside.system.write("/one", NOTHING)).toBe(0)
   expect(String(await thrown.promise)).toContain("the tables' own")
   expect((await heard.promise).events.map(({ name }) => name)).toContain("one")
   takeAgain()
@@ -197,17 +195,16 @@ test("file events that can't be taken while the lock is free are reported, and t
   watches.stop()
 })
 test("a watch that is still being opened when all are stopped looks out for nothing", async () => {
-  const { words, worker, watches } = pageStore()
-  worker.lock()
+  const { words, lock, watches } = pageStore()
+  lock.take()
   const opening = watches.watch("/", { onBatch: () => {} }).catch(errnoIn)
   while (!pageWaits(words)) await Bun.sleep(1)
   watches.stop()
-  worker.commit()
+  lock.drop()
   expect(await opening).toBe(Errno.ECANCELED)
 })
 test("a watcher that throws while the lock is free keeps nothing from the others, nor from itself later", async () => {
-  const { worker, theirs, watches } = pageStore()
-  watchesFor(worker, theirs)
+  const { beside, watches } = pageStore()
   const errors: string[] = []
   const report = spyOn(globalThis, "reportError").mockImplementation((error) => {
     errors.push(String(error))
@@ -226,7 +223,7 @@ test("a watcher that throws while the lock is free keeps nothing from the others
     await watches.watch("/", hears("second", false)),
   ]
   for (const name of ["one", "two", "three"]) {
-    expect(theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
+    expect(beside.system.write(`/${name}`, NOTHING)).toBe(0)
     while (!heard.includes(`later ${name}`)) await Bun.sleep(1)
     // The second one hears of it in the same turn as the first.
     expect(heard.slice(0, heard.indexOf(`later ${name}`))).toContain(`second ${name}`)

@@ -1,12 +1,14 @@
 /** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { Making } from "../../../kernel/core/making.ts"
 import { makeLane } from "../../../kernel/lane/layout.ts"
 import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
-import { HOME, Kernel, LANES, newStat, P, ProcState, ROOT_INO } from "../core.ts"
-import { holderOf } from "../lock-keeper.ts"
+import { HOME, LANES, P, ProcState } from "../core.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { besideOf, chosenCore, workerOf } from "./systems.ts"
 
 const SECOND = 1
 /** So long nothing happens by itself. */
@@ -44,6 +46,7 @@ async function boot({ locks = new PlayedLocks(), ...options }: SystemOptions = {
     return worker as unknown as Worker
   }
   const booting = System.boot({
+    ...chosenCore,
     warm: 2,
     workers: 2,
     locks,
@@ -83,10 +86,10 @@ test("a call to the first Worker fails when the browser ends it, and the next on
 })
 test("a Worker that ends with the kernel's lock in its hand gives it back, and its programs end", async () => {
   await boot()
-  const inside = new Kernel(system.memory, system.at, SECOND)
+  const inside = workerOf(system, SECOND)
   inside.begin()
   const slot = inside.createHost(SECOND)
-  inside.lock()
+  new LockKeeper(system, SECOND).take()
   workers[SECOND]!.vanish()
   await until(() => !system.remotes.has(SECOND) && holderOf(system) === 0)
   expect(system.kernel.proc(slot, P.State)).not.toBe(ProcState.Running)
@@ -330,12 +333,10 @@ const LATE = { bytes: new Uint8Array([1]), source: new Int32Array(8).fill(1) }
 const WITH_LATE: SystemOptions = { supplier: { contents: async () => LATE.bytes } }
 /** Somebody wants a file whose contents have just come. */
 async function bringLate(signal = new AbortController().signal): Promise<number> {
-  const { files, pending } = system
   const { bytes, source } = LATE
-  expect(await files.patient(() => files.imageFile("/late", source, bytes.length))).toBe(0)
-  const stat = newStat()
-  files.stat(ROOT_INO, "/late", true, stat)
-  return pending.bringContents(stat.row, source, signal)
+  const beside = besideOf(system)
+  beside.make([{ kind: Making.LATER, path: "/late", mode: 0o644, size: bytes.length, source }])
+  return system.pending.bringContents(beside.world.rowOf("/late"), source, signal)
 }
 /** The Worker is asked to write them, and has. */
 async function fill(worker: PlayedWorker): Promise<void> {

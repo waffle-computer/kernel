@@ -4,7 +4,7 @@ import { Pending } from "../../../../../kernel/late/pending.ts"
 import { serve } from "../../../../../kernel/page/own/late/serving.ts"
 import type { PendingFile } from "../../../../../kernel/page/types/pending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
-import { newStat, OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
+import { OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
 import { endAll, fill, forever, optionsFor, type Reader, soon, start } from "./reader.ts"
 
 afterEach(async () => {
@@ -171,18 +171,17 @@ test("a file that is emptied or loses its name keeps nobody waiting", async () =
 })
 
 test("whoever holds a file without a name waits for one download, however long it takes", async () => {
-  const { filesystem, files, pending, program, root } = await withTool()
+  const { filesystem, beside, pageFiles, pending, program, root } = await withTool()
   const go = Promise.withResolvers<void>()
   const signals: AbortSignal[] = []
   filesystem.servePending(async (_, signal) => {
     signals.push(signal)
     await go.promise
   })
-  const stat = newStat()
-  files.stat(ROOT_INO, "/tool", false, stat)
+  const row = beside.world.rowOf("/tool")
   const looks = spyOn(pending, "look")
   const reading = program("hold", "/tool")
-  await soon(() => files.handles().some(({ ino }) => ino === stat.row))
+  await soon(() => pageFiles.handles().some(({ ino }) => ino === row))
   await root.unlink("tool")
   await soon(() => signals.length === 1)
   const before = looks.mock.calls.length
@@ -231,17 +230,14 @@ test("there is one handler, and whoever waits for it hears that it is gone", asy
 })
 
 test("contents that the page has wait for no Worker once the runtime has ended", async () => {
-  const { pageFiles, worker } = await withTool()
-  const stat = newStat()
-  pageFiles.actFor(0, 0)
-  pageFiles.stat(ROOT_INO, "/tool", false, stat)
+  const { pageFiles, worker, beside } = await withTool()
+  const row = beside.world.rowOf("/tool")
+  const source = pageFiles.sourceOf(row)!
   const gone = new Error("there is no Worker now")
   const fills = mock(() => Promise.reject(gone))
   const pending = new Pending(worker, pageFiles, {}, fills)
   const bytes = new TextEncoder().encode(TEXT)
-  const filling = pending.bringContents(stat.row, stat.source, new AbortController().signal, {
-    bytes,
-  })
+  const filling = pending.bringContents(row, source, new AbortController().signal, { bytes })
   await soon(() => fills.mock.calls.length > 1)
   pending.stop()
   await expect(filling).rejects.toBe(gone)

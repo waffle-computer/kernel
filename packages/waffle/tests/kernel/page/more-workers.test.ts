@@ -1,8 +1,9 @@
 /** What a system says to its programs about Workers that may still come. Real tables, and Workers that the test speaks for. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
-import { HOME, Kernel } from "../core.ts"
+import { HOME } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { chosenCore, workerOf } from "./systems.ts"
 
 let restore = (): void => {}
 beforeEach(() => {
@@ -23,6 +24,7 @@ test("after a start that failed, programs hear when they can ask for a Worker ag
     return workers[count - 1]!
   }
   const booting = System.boot({
+    ...chosenCore,
     workers: 2,
     locks: new PlayedLocks(),
     sources: { program },
@@ -32,7 +34,7 @@ test("after a start that failed, programs hear when they can ask for a Worker ag
   first.onmessage!({ data: { ready: true } })
   const system = await booting
   // The first Worker wants another one beside it.
-  const asking = new Kernel(system.memory, system.at, HOME)
+  const asking = workerOf(system, HOME)
   asking.needsSpare = true
   asking.demandWorker()
   const second = await arrival(2)

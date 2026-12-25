@@ -5,7 +5,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { type Files, Head, ROOT_INO, USER } from "../../../core.ts"
+import { type Files, Head } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, durable, endAll, read, stageOf, start, visible, waiting } from "./product.ts"
@@ -67,10 +67,9 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   "a file is replaced behind a program's link": {
     after: NEW,
-    prepare: async (root, { filesystem, others }) => {
+    prepare: async (root, { filesystem, beside }) => {
       await filesystem.mkdirp("/work/dir")
-      others.actFor(USER, USER)
-      expect(others.symlink(".", ROOT_INO, "/work/dir/link")).toBe(0)
+      expect(beside.user.symlink(".", "/work/dir/link")).toBe(0)
       await root.replaceFile("dir/a", bytesOf(OLD), visible("first of all"))
     },
     ask: (root) => root.replaceFile("dir/link/a", bytesOf(NEW), visible(operation)),

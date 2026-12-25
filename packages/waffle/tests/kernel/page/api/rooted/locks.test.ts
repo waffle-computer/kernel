@@ -1,20 +1,12 @@
 /** Locks of the page: among its own open files, and between them and those of programs. */
 import { afterEach, expect, test } from "bun:test"
-import { addedTo } from "../../../../../kernel/core-install.ts"
+import { Whence } from "../../../../../kernel/abi/wire.ts"
 import type { LockRequest, OpenFile } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import {
-  Kernel,
-  LockErrno,
-  LockKind,
-  LockMode,
-  newStat,
-  NO_END,
-  PAGE_OWNER,
-  ROOT_INO,
-  WOULD_BLOCK,
-} from "../../../core.ts"
+import { Access, LockErrno, LockMode, NO_END, PAGE_OWNER } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
+import { isWaiting, Someone } from "../../beside.ts"
+import { Command, Flock, ProgramCalls } from "../../program-calls.ts"
 import { errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { abortable, endAll, processes, start, write } from "./product.ts"
 
@@ -25,6 +17,8 @@ const SHARED = { style: "flock", type: "shared" } as const
 const FREE = { style: "flock", type: "unlock" } as const
 const DONE = { answer: undefined }
 
+/** What `fd_lock` tells of a lock. */
+const RECORD_BYTES = 24
 type Range = readonly [start: number, end: number]
 const bytes = (type: LockRequest["type"], from: bigint, length: bigint): LockRequest => ({
   style: "posix",
@@ -40,32 +34,49 @@ const patient = (request: LockRequest, signal?: AbortSignal): LockRequest => ({
 
 /** A process beside the page, with one open file. */
 class Program {
-  /** An open file that nobody else has. */
-  private static readonly FILE = 900
-  private readonly kernel: Kernel
-  private readonly slot: number
-  private readonly inode: number
+  private readonly calls: ProgramCalls
+  private readonly fd: number
 
-  constructor({ memory, at, files }: FileRuntime, path: string) {
-    this.kernel = new Kernel(memory, at, PAGE_OWNER + 3)
-    this.kernel.mutex.mayPark = false
-    this.slot = this.kernel.createHost(PAGE_OWNER + 3)
-    files.actFor(0, 0)
-    const stat = newStat()
-    expect(files.stat(ROOT_INO, path, true, stat)).toBe(0)
-    this.inode = stat.row
+  constructor({ beside }: FileRuntime, path: string) {
+    const { world } = beside
+    const task = beside.newProcess()
+    this.calls = new ProgramCalls(world, task)
+    this.fd = new Someone(world, task).open(path, { access: Access.Read | Access.Write })
+    expect(this.fd).toBeGreaterThanOrEqual(0)
   }
-  lock(kind: LockKind, mode: LockMode, [from, end]: Range = [0, NO_END], mayWait = false): number {
-    const request = { kind, inode: this.inode, mode, start: from, end }
-    return addedTo(this.kernel).locks.change(this.slot, Program.FILE, request, mayWait)
+  /** Of the whole file. */
+  flock(how: Flock): number {
+    return this.calls.call("fd_flock", this.fd, how | Flock.NONBLOCK)
+  }
+  /** Whether it can't have the whole file for itself. */
+  isKeptOut(): boolean {
+    const isKept = this.flock(Flock.EXCLUSIVE) !== 0
+    if (!isKept) expect(this.flock(Flock.UNLOCK)).toBe(0)
+    return isKept
+  }
+  /** 0 or an errno. Nothing when it would sleep until it can have it. */
+  lock(mode: LockMode, range: Range = [0, NO_END], mayWait = false): number | undefined {
+    try {
+      return this.ask(mayWait ? Command.SET_WAIT : Command.SET, mode, range)
+    } catch (error) {
+      if (isWaiting(error)) return undefined
+      throw error
+    }
   }
   /** What it cannot have now, as [start, end] of the first lock in the way. */
-  hinders(kind: LockKind, range: Range = [0, NO_END]): Range | undefined {
-    const [from, end] = range
-    const request = { kind, inode: this.inode, mode: LockMode.WRITE, start: from, end }
-    const held = { mode: LockMode.NONE, pid: 0, start: 0, end: 0 }
-    const { locks } = addedTo(this.kernel)
-    return locks.test(this.slot, Program.FILE, request, held) ? [held.start, held.end] : undefined
+  hinders(range: Range = [0, NO_END]): Range | undefined {
+    expect(this.ask(Command.GET, LockMode.WRITE, range)).toBe(0)
+    const view = new DataView(this.calls.result(RECORD_BYTES).buffer)
+    if (view.getUint32(0, true) === LockMode.NONE) return undefined
+    const [start, length] = [8, 16].map((at) => Number(view.getBigUint64(at, true))) as [
+      number,
+      number,
+    ]
+    return [start, length === 0 ? NO_END : start + length - 1]
+  }
+  private ask(command: Command, mode: LockMode, [from, end]: Range): number {
+    const length = end === NO_END ? 0 : end - from + 1
+    return this.calls.call("fd_lock", this.fd, command, mode, Whence.SET, from, length)
   }
 }
 /** Whether a call still waits after others had their turn. */
@@ -112,15 +123,15 @@ test("programs and the page wait for each other's locks", async () => {
   const all = await start()
   const [file] = (await files(all, 1)) as [OpenFile]
   const program = new Program(all, "/data")
-  expect(program.lock(LockKind.FLOCK, LockMode.WRITE)).toBe(0)
+  expect(program.flock(Flock.EXCLUSIVE)).toBe(0)
   expect(await errnoOf(file.lock(WHOLE))).toBe(Errno.EAGAIN)
   const wait = file.lock(patient(WHOLE))
   expect(await waits(wait)).toBe(true)
-  expect(program.lock(LockKind.FLOCK, LockMode.NONE)).toBe(0)
+  expect(program.flock(Flock.UNLOCK)).toBe(0)
   await wait
-  expect(program.lock(LockKind.FLOCK, LockMode.READ)).toBe(-LockErrno.AGAIN)
+  expect(program.flock(Flock.SHARED)).toBe(-LockErrno.AGAIN)
   await file.close()
-  expect(program.lock(LockKind.FLOCK, LockMode.READ)).toBe(0)
+  expect(program.flock(Flock.SHARED)).toBe(0)
 })
 test("ranges count from the start, the position or the end, and backwards too", async () => {
   const all = await start()
@@ -137,9 +148,9 @@ test("ranges count from the start, the position or the end, and backwards too", 
   await file.seek(4n, "start")
   for (const [request, range] of cases) {
     await file.lock(request)
-    expect(program.hinders(LockKind.PROCESS)).toEqual(range)
+    expect(program.hinders()).toEqual(range)
     await file.lock({ ...request, type: "unlock" })
-    expect(program.hinders(LockKind.PROCESS)).toBeUndefined()
+    expect(program.hinders()).toBeUndefined()
   }
   const wrong: [LockRequest, number][] = [
     [bytes("exclusive", -1n, 1n), Errno.EINVAL],
@@ -159,13 +170,13 @@ test("a range stays the same while the call waits for it, wherever the position 
   ]
   for (const [whence, move] of cases) {
     await file.seek(0n, "end")
-    expect(program.lock(LockKind.PROCESS, LockMode.WRITE)).toBe(0)
+    expect(program.lock(LockMode.WRITE)).toBe(0)
     const wait = file.lock(patient({ ...bytes("exclusive", 0n, 1n), whence }))
     expect(await waits(wait)).toBe(true)
     await move()
-    expect(program.lock(LockKind.PROCESS, LockMode.NONE)).toBe(0)
+    expect(program.lock(LockMode.NONE)).toBe(0)
     await wait
-    expect(program.hinders(LockKind.PROCESS)).toEqual([10, 10])
+    expect(program.hinders()).toEqual([10, 10])
     await file.lock(bytes("unlock", 0n, 0n))
   }
 })
@@ -176,13 +187,13 @@ test("closing any file of the page drops its ranges on that file, and no other l
   await one.lock(bytes("exclusive", 0n, 4n))
   // The page is one process, so its files are not in each other's way.
   await other.lock(bytes("exclusive", 2n, 4n))
-  expect(program.hinders(LockKind.PROCESS)).toEqual([0, 5])
+  expect(program.hinders()).toEqual([0, 5])
   await one.lock(WHOLE)
   await other.lock({ style: "ofd", type: "exclusive", start: 100n, length: 1n })
   await third.close()
-  expect(program.hinders(LockKind.PROCESS, [0, 50])).toBeUndefined()
-  expect(program.hinders(LockKind.FLOCK)).toBeDefined()
-  expect(program.hinders(LockKind.PROCESS)).toEqual([100, 100])
+  expect(program.hinders([0, 50])).toBeUndefined()
+  expect(program.isKeptOut()).toBe(true)
+  expect(program.hinders()).toEqual([100, 100])
 })
 test("the page closes files while somebody watches, and their locks go", async () => {
   const all = await start()
@@ -191,12 +202,12 @@ test("the page closes files while somebody watches, and their locks go", async (
   const watching = all.filesystem.watch("/")
   await file.lock(WHOLE)
   await file.lock(bytes("exclusive", 0n, 4n))
-  expect(program.hinders(LockKind.PROCESS)).toEqual([0, 3])
+  expect(program.hinders()).toEqual([0, 3])
   await twin.close()
-  expect(program.hinders(LockKind.PROCESS)).toBeUndefined()
-  expect(program.hinders(LockKind.FLOCK)).toBeDefined()
+  expect(program.hinders()).toBeUndefined()
+  expect(program.isKeptOut()).toBe(true)
   await file.close()
-  expect(program.hinders(LockKind.FLOCK)).toBeUndefined()
+  expect(program.isKeptOut()).toBe(false)
   await watching.close()
 })
 test("whatever the page does with its locks waits until the tables are free", async () => {
@@ -217,27 +228,27 @@ test("whatever the page does with its locks waits until the tables are free", as
     expect(await waits(done)).toBe(true)
     lock.drop()
     await done
-    expect(program.hinders(LockKind.PROCESS)).toEqual(range)
+    expect(program.hinders()).toEqual(range)
   }
 })
 test("two who wait for each other's ranges hear of it", async () => {
   const all = await start()
   const [file] = (await files(all, 1)) as [OpenFile]
   const program = new Program(all, "/data")
-  expect(program.lock(LockKind.PROCESS, LockMode.WRITE, [0, 9])).toBe(0)
+  expect(program.lock(LockMode.WRITE, [0, 9])).toBe(0)
   await file.lock(bytes("exclusive", 100n, 10n))
-  expect(program.lock(LockKind.PROCESS, LockMode.WRITE, [100, 109], true)).toBe(WOULD_BLOCK)
+  expect(program.lock(LockMode.WRITE, [100, 109], true)).toBeUndefined()
   expect(await errnoOf(file.lock(patient(bytes("exclusive", 0n, 10n))))).toBe(Errno.EDEADLK)
 
   // And the other way round, until the page no longer waits.
   const { signal, abort } = abortable()
-  expect(program.lock(LockKind.PROCESS, LockMode.WRITE, [0, 9])).toBe(0)
+  expect(program.lock(LockMode.WRITE, [0, 9])).toBe(0)
   const wait = file.lock(patient(bytes("exclusive", 0n, 10n), signal))
   expect(await waits(wait)).toBe(true)
-  expect(program.lock(LockKind.PROCESS, LockMode.WRITE, [100, 109], true)).toBe(-LockErrno.DEADLK)
+  expect(program.lock(LockMode.WRITE, [100, 109], true)).toBe(-LockErrno.DEADLK)
   abort()
   expect(await errnoOf(wait)).toBe(Errno.EINTR)
-  expect(program.lock(LockKind.PROCESS, LockMode.WRITE, [100, 109], true)).toBe(WOULD_BLOCK)
+  expect(program.lock(LockMode.WRITE, [100, 109], true)).toBeUndefined()
 })
 test("whoever no longer wants a lock doesn't get it later", async () => {
   const [one, other, third] = (await files(await start(), 3)) as [OpenFile, OpenFile, OpenFile]
@@ -279,8 +290,8 @@ for (const when of ["before the end", "from a hook at the end"])
     expect(await errnoOf(third.lock(WHOLE))).toBe(Errno.EBADF)
     expect(processes(all)).toBe(0)
     const program = new Program(all, "/data")
-    expect(program.lock(LockKind.FLOCK, LockMode.WRITE)).toBe(0)
-    expect(program.lock(LockKind.PROCESS, LockMode.WRITE)).toBe(0)
+    expect(program.flock(Flock.EXCLUSIVE)).toBe(0)
+    expect(program.lock(LockMode.WRITE)).toBe(0)
   })
 test("a file has to be open for what its lock is about", async () => {
   const { filesystem } = await start()

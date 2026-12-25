@@ -3,10 +3,12 @@ import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS, ownerWord } fr
 
 export interface Tables {
   readonly memory: SharedArrayBuffer
-  readonly at: { readonly base: number }
+  readonly at: { readonly base: number; readonly undo: number }
 }
 /** Longer than the longest pause between two looks of somebody who waits. */
 const LOOK_MS = 200
+/** Which word it was, and what it said. */
+const UNDO_WORDS = 2
 
 const wordsOf = ({ memory, at }: Tables): Int32Array =>
   new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
@@ -20,7 +22,7 @@ export class LockKeeper {
   private mine = 0
   /** `worker` is a number that nobody else uses at the time. */
   constructor(
-    tables: Tables,
+    private readonly tables: Tables,
     private readonly worker: number,
   ) {
     this.words = wordsOf(tables)
@@ -45,6 +47,19 @@ export class LockKeeper {
     if (this.mine === 0 || (seen & LOCK_OWNER) !== this.mine)
       throw new Error(`the lock was not with the one who kept it: ${seen} was in its word`)
     this.mine = 0
+  }
+  /**
+   * Changes a word of the memory, as a Worker does under the lock that is cut off before its change is done. It writes down what was
+   * there. Whoever takes the lock from this one puts that back.
+   */
+  cutOff(place: number, value: number): void {
+    const { words, tables } = this
+    const all = new Int32Array(tables.memory)
+    const entry = tables.at.undo + UNDO_WORDS * words[Head.UNDO]!
+    words[entry] = place
+    words[entry + 1] = all[place]!
+    words[Head.UNDO]!++
+    all[place] = value
   }
   /** Whoever asks for the lock leaves a mark in its word. */
   async isAskedFor(): Promise<boolean> {

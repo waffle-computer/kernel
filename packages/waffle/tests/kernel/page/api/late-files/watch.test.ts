@@ -4,10 +4,9 @@ import type {
   FilesystemWatchHandle,
   FilesystemWatchOptions,
 } from "../../../../../kernel/page/types/files.ts"
-import { nextTurn, ROOT_INO, USER } from "../../../core.ts"
+import { nextTurn } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { WatchesInRust } from "../../../../../kernel/core/watches-in-rust.ts"
-import { newWorker } from "../../../world.ts"
 import { Disk, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, start } from "../rooted/product.ts"
 import { fill, optionsFor } from "./reader.ts"
@@ -180,16 +179,14 @@ test("a sync waits for the lock, so that it leaves nothing unheard", async () =>
 })
 
 test("many changes at once come in few batches, whole and in their order", async () => {
-  const { filesystem, memory, at } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.mkdirp("/work")
-  const { files: program } = newWorker(memory, at, PROGRAM_OWNER, [])
   const heard = await listen(filesystem, "/work")
   await filesystem.sync()
   heard.batches.length = 0
-  program.actFor(USER, USER)
+  const { user } = beside
   const wanted = Array.from({ length: BURST }, (_, turn) => `rename ${turn}`)
-  for (let turn = 0; turn < BURST; turn++)
-    expect(program.mkdir(ROOT_INO, `/work/${turn}`, 0o755)).toBe(0)
+  for (let turn = 0; turn < BURST; turn++) expect(user.mkdir(`/work/${turn}`)).toBe(0)
   await filesystem.sync()
   expect(heard.names()).toEqual(wanted)
   expect(heard.batches.length).toBeLessThan(BURST / 20)

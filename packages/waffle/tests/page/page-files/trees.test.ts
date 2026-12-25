@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { errnoOf } from "../../kernel/page/api/files/file-runtime.ts"
-import { endAll, mountAt, names, start } from "../../kernel/page/api/rooted/product.ts"
+import { endAll, names, start } from "../../kernel/page/api/rooted/product.ts"
 
 afterEach(endAll)
 
@@ -17,13 +17,17 @@ const LIMIT_MS = 60_000
 
 /** `/work/tree` has an empty directory on each side of `deep`, and below that more levels than a path can name. The last one may have a volume in it. */
 async function deepTree(hasVolume: boolean): Promise<RootedFilesystem> {
-  const { filesystem, files } = await start({ pages: PAGES })
+  const { filesystem, beside } = await start({ pages: PAGES })
   const work = await filesystem.root("/work")
   await work.mkdir(`tree/${BEFORE}`, { recursive: true })
   await work.mkdir(`tree/deep/${LEVELS}`, { recursive: true })
   await work.mkdir(`tree/${AFTER}`)
   await work.mkdir(`lower/${LEVELS}`, { recursive: true })
-  if (hasVolume) await mountAt(files, `/work/lower/${LEVELS}/disk`)
+  const disk = `/work/lower/${LEVELS}/disk`
+  if (hasVolume) {
+    beside.root.mkdir(disk)
+    beside.root.mount(disk)
+  }
   await work.rename("lower", `tree/deep/${LEVELS}/lower`)
   return work
 }

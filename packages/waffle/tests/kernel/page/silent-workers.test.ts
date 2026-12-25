@@ -17,7 +17,6 @@ import {
   Durable,
   Head,
   HOME,
-  Kernel,
   LOCK_OWNER,
   loseDisk,
   PAGE,
@@ -25,6 +24,7 @@ import {
 } from "../core.ts"
 import { sourceOf } from "../core/source.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
+import { besideOf, chosenCore, workerOf } from "./systems.ts"
 
 /** The first Worker has so long, and the one after it twice. */
 const LIMIT_MS = 40
@@ -86,6 +86,7 @@ afterEach(() => {
 
 const boot = (options: SystemOptions = {}): Promise<System> =>
   System.boot({
+    ...chosenCore,
     locks,
     startLimit: { limitMs: LIMIT_MS },
     // Nobody saves anything here.
@@ -115,9 +116,8 @@ test("a Worker that was ended because it was silent may not begin later", async 
   next.says(READY)
   const system = await booting
   expect(setups.map(({ number }) => number)).toEqual([HOME, HOME])
-  const { memory, at } = system
   const isAllowed = ({ number, birth }: WorkerSetup): boolean =>
-    new Kernel(memory, at, number).isAllowed(birth)
+    workerOf(system, number).isAllowed(birth)
   expect(setups.map(isAllowed)).toEqual([false, true])
   await system.stop()
 })
@@ -169,7 +169,7 @@ test("a later Worker that stays silent is ended, and the next one that programs 
   first.says(READY)
   const system = await booting
   const clocks = spyOn(globalThis, "setInterval")
-  const asking = new Kernel(system.memory, system.at, HOME)
+  const asking = workerOf(system, HOME)
   asking.needsSpare = true
   asking.demandWorker()
   const next = await started(workers, 4)
@@ -261,7 +261,7 @@ async function needingDisk(options: SystemOptions = {}): Promise<System> {
   ;(await started(workers, 1)).says(READY)
   const system = await booting
   expect(disks).toEqual([])
-  system.files.putNow("/large", new Uint8Array((PAGES / 2) * PAGE))
+  besideOf(system).root.put("/large", new Uint8Array((PAGES / 2) * PAGE))
   return system
 }
 test("a silent Worker for files in memory is replaced too, and never hears that it may touch the store", async () => {

@@ -12,7 +12,7 @@ import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   DISK_OWNER,
-  Files,
+  type Files,
   Head,
   isDirty,
   Kernel,
@@ -23,6 +23,7 @@ import {
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
+import { Beside } from "../../beside.ts"
 import { memoryFor, pageCore } from "../memory.ts"
 import { startLater } from "../start-later.ts"
 
@@ -53,8 +54,8 @@ export interface FileRuntime {
   readonly life: Life | undefined
   /** The page's own, to look at. */
   readonly files: PageFiles
-  /** As a program has them. */
-  readonly others: Files
+  /** Other programs, and root. */
+  readonly beside: Beside
   /** What the page asks for changes. */
   readonly watches: FileWatches
   /** Nothing when all of it is in TypeScript. */
@@ -62,7 +63,7 @@ export interface FileRuntime {
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
-  /** How many files are open now. */
+  /** How many files are open now, without what `beside` has. */
   readonly open: () => number
 }
 
@@ -118,8 +119,7 @@ export async function fileRuntime({
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
   await installImage(files, image)
-  const others = new Files(memory, at, PAGE_OWNER + 2)
-  others.lock.mayPark = false
+  const beside = new Beside(memory, at)
   const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
     files.patient(() => files.fillContents(ino, source, bytes)),
   )
@@ -145,13 +145,13 @@ export async function fileRuntime({
     life,
     filesystem: runtime.filesystem,
     files,
-    others,
+    beside,
     core,
     watches,
     image,
     memory,
     at,
-    open: () => files.handles().length,
+    open: () => files.handles().length - beside.openFiles,
   }
 }
 /** As the disk Worker does at the end. */

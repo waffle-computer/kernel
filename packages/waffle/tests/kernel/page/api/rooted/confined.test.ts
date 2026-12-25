@@ -2,20 +2,8 @@
 import { afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { ROOT_INO } from "../../../core.ts"
 import { errnoOf, type FileRuntime } from "../files/file-runtime.ts"
-import {
-  asRoot,
-  bytesOf,
-  endAll,
-  mountAt,
-  names,
-  read,
-  start,
-  textOf,
-  visible,
-  write,
-} from "./product.ts"
+import { bytesOf, endAll, names, read, start, textOf, visible, write } from "./product.ts"
 
 afterEach(endAll)
 
@@ -113,9 +101,9 @@ test("another volume in the folder is not reached, and its place stays", async (
   const files = Array.from({ length: 20 }, (_, number) => `file ${number}`)
   for (const name of files) await write(top, `proj/tree/${name}`, "x")
   // The files come first, so they are the first to go when nobody has looked further.
-  await top.mkdir("proj/tree/deep")
-  await mountAt(all.files, "/proj/tree/deep/disk")
-  await asRoot(all.files, () => all.files.symlink("tree/deep/disk", ROOT_INO, "/proj/way"))
+  await top.mkdir("proj/tree/deep/disk", { recursive: true })
+  all.beside.root.mount("/proj/tree/deep/disk")
+  all.beside.root.symlink("tree/deep/disk", "/proj/way")
   const proj = await all.filesystem.root("/proj")
   const disk = "tree/deep/disk"
   for (const path of [disk, `${disk}/x`, "way", "way/x"])

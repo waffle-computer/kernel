@@ -5,8 +5,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
-import { HOME, Kernel, NONE, PAGE_OWNER, startFor } from "../core.ts"
+import { HOME, type Kernel, NONE, PAGE_OWNER, startFor } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { chosenCore, workerOf } from "./systems.ts"
 
 const WORKERS = 3
 /** The page may just not have come to it. */
@@ -47,6 +48,7 @@ beforeEach(async () => {
   }
   // The Worker for lanes is there too, and takes no programs.
   const booting = System.boot({
+    ...chosenCore,
     workers: WORKERS,
     locks: new PlayedLocks(),
     sources: { program, lanes: program },
@@ -58,7 +60,7 @@ beforeEach(async () => {
     workers[count - 1]!.onmessage!({ data: { ready: true } })
   }
   system = await booting
-  first = new Kernel(system.memory, system.at, HOME)
+  first = workerOf(system, HOME)
   first.begin()
   self = system.kernel.createHost(PAGE_OWNER)
   queue(1)

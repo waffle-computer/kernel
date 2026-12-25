@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { Errno, type ErrnoCode, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../../../../kernel/page/types/files.ts"
-import { newStat, OpenFlag, ROOT_INO, USER } from "../../../core.ts"
+import { USER } from "../../../core.ts"
 import { after, onceAfter, onceBefore } from "./around.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 
@@ -66,10 +66,10 @@ describe.each([Disk.NONE, Disk.FORGETFUL])("with the disk %s", (disk) => {
   })
 })
 test("a read is of one moment, also when a program writes in the middle of it", async () => {
-  const { filesystem, files, others } = await start()
+  const { filesystem, files, beside } = await start()
   const [old, next] = [pattern(MIB, 1), pattern(MIB, 2)]
   await filesystem.writeFile("/work/file", old)
-  onceAfter(files, "read", () => others.putNow("/work/file", next))
+  onceAfter(files, "read", () => beside.root.put("/work/file", next))
   expect(Bun.hash((await filesystem.readFile("/work/file"))!)).toBe(Bun.hash(next))
 })
 test("content belongs to the call from its start on", async () => {
@@ -87,11 +87,10 @@ test("content belongs to the call from its start on", async () => {
 })
 
 test("new files and directories belong to the programs' user", async () => {
-  const { filesystem, files } = await start()
-  const stat = newStat()
+  const { filesystem, beside } = await start()
   const whose = (path: string): readonly number[] => {
-    expect(files.stat(ROOT_INO, path, true, stat)).toBe(0)
-    return [stat.uid, stat.gid, stat.mode]
+    const { uid, gid, mode } = beside.root.look(path)
+    return [uid, gid, mode]
   }
   await filesystem.writeFile("/work/a/file", "x")
   await filesystem.writeFile("/opt/tool/bin", "x", { mode: 0o755 })
@@ -102,18 +101,16 @@ test("new files and directories belong to the programs' user", async () => {
   for (const path of ["/opt", "/opt/tool", "/srv", "/srv/deep", "/srv/deep/er"])
     expect(whose(path)).toEqual([USER, USER, 0o755])
   // Only root can make something in this one.
-  files.actFor(0, 0)
-  expect(files.mkdir(ROOT_INO, "/system", 0o755)).toBe(0)
+  beside.root.mkdir("/system", 0o755)
   await filesystem.writeFile("/system/file", "x")
   await filesystem.mkdirp("/system/directory")
   expect(whose("/system/file")).toEqual([USER, USER, 0o644])
   expect(whose("/system/directory")).toEqual([USER, USER, 0o755])
 })
 test("a file that is there keeps its number, mode, owner and other names", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/file", "first and longer", { mode: 0o600 })
-  files.actFor(0, 0)
-  expect(files.link(ROOT_INO, "/work/file", ROOT_INO, "/work/other")).toBe(0)
+  expect(beside.root.link("/work/file", "/work/other")).toBe(0)
   const before = await filesystem.stat("/work/file")
   await filesystem.writeFile("/work/file", "second", { mode: 0o644 })
   const after = await filesystem.stat("/work/file")
@@ -121,7 +118,7 @@ test("a file that is there keeps its number, mode, owner and other names", async
   expect(await filesystem.readText("/work/other")).toBe("second")
 })
 test("modes count for the page as for a program, but what the system has is the page's too", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/secret", "x", { mode: 0 })
   expect(await errnoOf(filesystem.readFile("/work/secret"))).toBe(Errno.EACCES)
   expect(await errnoOf(filesystem.writeFile("/work/secret", "y"))).toBe(Errno.EACCES)
@@ -136,12 +133,11 @@ test("modes count for the page as for a program, but what the system has is the 
   expect(await errnoOf(filesystem.writeFile("/work/shut/new", "x"))).toBe(Errno.EACCES)
   await filesystem.chmod("/work/shut", 0o600)
   expect(await errnoOf(filesystem.readFile("/work/shut/file"))).toBe(Errno.EACCES)
-  files.putNow("/etc/system", bytesOf("root's"), 0o600)
+  beside.root.mkdir("/etc")
+  beside.root.put("/etc/system", bytesOf("root's"), 0o600)
   expect(await filesystem.readText("/etc/system")).toBe("root's")
   await filesystem.writeFile("/etc/system", "the page's")
-  const stat = newStat()
-  files.stat(ROOT_INO, "/etc/system", true, stat)
-  expect([stat.uid, stat.mode]).toEqual([0, 0o600])
+  expect(beside.root.look("/etc/system")).toMatchObject({ uid: 0, mode: 0o600 })
 })
 
 test("a path that no file can have leaves nothing behind", async () => {
@@ -176,9 +172,9 @@ async function children(
   return found.children
 }
 test("exclusive takes only a name that is free", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/lock", "mine", { exclusive: true })
-  files.symlink("/work/nowhere", ROOT_INO, "/work/dangling")
+  beside.root.symlink("/work/nowhere", "/work/dangling")
   for (const path of ["/work/lock", "/work/dangling", "/work", "/work/", "/work/.", "/"])
     expect([path, await errnoOf(filesystem.writeFile(path, "x", { exclusive: true }))]).toEqual([
       path,
@@ -305,9 +301,9 @@ test("a file keeps what it has when there is no room for more", async () => {
 })
 
 test("contents change only when they are as expected", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/file", "one")
-  files.symlink("/work/file", ROOT_INO, "/work/link")
+  beside.root.symlink("/work/file", "/work/link")
   const change = (path: string, from: string, to: string): Promise<unknown> =>
     errnoOf(filesystem.writeFile(path, to, { ifContent: bytesOf(from) }))
   const { ino } = (await filesystem.stat("/work/file"))!
@@ -348,32 +344,27 @@ test("of many who change the same contents, one wins", async () => {
   expect(await filesystem.readText("/work/count")).toBe("5")
 })
 test("a program that writes between the look and the change is not overwritten", async () => {
-  const { filesystem, files, others } = await start()
+  const { filesystem, files, beside } = await start()
   await filesystem.writeFile("/work/file", "one")
   // The page has compared the old contents by then.
   const end = after(files, "read", () => {
-    const own = others.open(ROOT_INO, "/work/file", OpenFlag.WRITE, 0)
-    others.write(own, bytesOf("own"), 0)
-    others.close(own)
+    expect(beside.user.write("/work/file", bytesOf("own"))).toBe(3)
   })
   const ifContent = bytesOf("one")
   expect(await errnoOf(filesystem.writeFile("/work/file", "two", { ifContent }))).toBe(Errno.EAGAIN)
-  others.actFor(0, 0)
-  others.putNow("/work/file", ifContent)
+  beside.root.put("/work/file", ifContent)
   expect(await filesystem.remove("/work/file", { ifContent })).toBe(false)
   end()
   expect(await filesystem.readText("/work/file")).toBe("own")
 })
 test("what a program appends right after a conditional change stays", async () => {
-  const { filesystem, files, others } = await start()
+  const { filesystem, files, beside } = await start()
   let isAppended = false
   // Right after the first step that changes the file.
   const append = (): void => {
     if (isAppended) return
     isAppended = true
-    const own = others.open(ROOT_INO, "/work/log", OpenFlag.WRITE, 0)
-    others.write(own, bytesOf("own"), -1)
-    others.close(own)
+    expect(beside.user.append("/work/log", bytesOf("own"))).toBe(3)
   }
   for (const text of ["", "12"]) {
     await filesystem.writeFile("/work/log", "12345")
@@ -385,9 +376,9 @@ test("what a program appends right after a conditional change stays", async () =
   }
 })
 test("a file goes away only when it has the expected contents", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/file", "one")
-  files.symlink("/work/file", ROOT_INO, "/work/link")
+  beside.root.symlink("/work/file", "/work/link")
   const remove = (path: string, text: string): Promise<boolean> =>
     filesystem.remove(path, { ifContent: bytesOf(text) })
   expect(await remove("/work/file", "two")).toBe(false)

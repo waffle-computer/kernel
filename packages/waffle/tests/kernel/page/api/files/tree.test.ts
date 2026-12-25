@@ -1,7 +1,7 @@
 /** Listing, looking up, moving and removing files. */
 import { afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { FileSystem, newStat, ROOT_INO, Volumes } from "../../../core.ts"
+import { FileSystem } from "../../../core.ts"
 import { onceAfter, onceBefore } from "./around.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 
@@ -19,9 +19,9 @@ afterEach(async () => {
 })
 
 test("a listing goes level by level and has everything that is no directory", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   for (const path of ["b/deep/1", "a/2", "3"]) await filesystem.writeFile(`/work/${path}`, "x")
-  files.symlink("/work/b", ROOT_INO, "/work/link")
+  beside.root.symlink("/work/b", "/work/link")
   const all = ["/work/3", "/work/link", "/work/a/2", "/work/b/deep/1"]
   expect((await filesystem.listFiles("/work")).toSorted()).toEqual(all.toSorted())
   expect((await filesystem.listFiles("/work")).at(-1)).toBe("/work/b/deep/1")
@@ -33,10 +33,10 @@ test("a listing goes level by level and has everything that is no directory", as
   expect(await errnoOf(filesystem.listFiles("/work/3"))).toBe(Errno.ENOTDIR)
 })
 test("a lookup tells what a directory has, as a lookup of each does", async () => {
-  const { filesystem, files } = await start({ disk: Disk.FORGETFUL })
+  const { filesystem, beside } = await start({ disk: Disk.FORGETFUL })
   await filesystem.writeFile("/work/file", "x")
   await filesystem.mkdirp("/work/dir/inner")
-  files.symlink("file", ROOT_INO, "/work/link")
+  beside.root.symlink("file", "/work/link")
   const found = await filesystem.lookup("/work")
   if (found?.kind !== "dir") throw new Error("not a directory")
   expect(Array.from(found.children.keys())).toEqual(["file", "dir", "link"])
@@ -55,17 +55,17 @@ test("a lookup tells what a directory has, as a lookup of each does", async () =
   expect(devices?.kind === "dir" && devices.children.get("null")).toMatchObject({ kind: "file" })
 })
 test("a lookup is of one directory, whatever happens to its names meanwhile", async () => {
-  const { filesystem, files, others } = await start()
+  const { filesystem, files, beside } = await start()
   await filesystem.writeFile("/work/dir/gone", "x")
   await filesystem.writeFile("/work/dir/kept", "x")
   await filesystem.writeFile("/work/dir/replaced", "x")
-  others.actFor(0, 0)
+  const { root } = beside
   onceAfter(files, "readdir", () => {
-    expect(others.unlink(ROOT_INO, "/work/dir/gone")).toBe(0)
-    expect(others.unlink(ROOT_INO, "/work/dir/replaced")).toBe(0)
-    others.putNow("/work/dir/replaced", new Uint8Array(1))
-    expect(others.rename(ROOT_INO, "/work/dir", ROOT_INO, "/work/moved")).toBe(0)
-    expect(others.symlink("/work", ROOT_INO, "/work/dir")).toBe(0)
+    expect(root.unlink("/work/dir/gone")).toBe(0)
+    expect(root.unlink("/work/dir/replaced")).toBe(0)
+    root.put("/work/dir/replaced", new Uint8Array(1))
+    expect(root.rename("/work/dir", "/work/moved")).toBe(0)
+    root.symlink("/work", "/work/dir")
   })
   const found = await filesystem.lookup("/work/dir")
   if (found?.kind !== "dir") throw new Error("not a directory")
@@ -74,12 +74,12 @@ test("a lookup is of one directory, whatever happens to its names meanwhile", as
   expect(await filesystem.lookup("/work/dir")).toMatchObject({ kind: "symlink", target: "/work" })
 })
 test("a directory that becomes a link between two steps is looked up as that link", async () => {
-  const { filesystem, files, others } = await start()
+  const { filesystem, files, beside } = await start()
   await filesystem.mkdirp("/work/dir")
-  others.actFor(0, 0)
+  const { root } = beside
   onceBefore(files, "open", () => {
-    expect(others.rmdir(ROOT_INO, "/work/dir")).toBe(0)
-    expect(others.symlink("/work", ROOT_INO, "/work/dir")).toBe(0)
+    expect(root.rmdir("/work/dir")).toBe(0)
+    root.symlink("/work", "/work/dir")
   })
   expect(await filesystem.lookup("/work/dir")).toMatchObject({ kind: "symlink", target: "/work" })
 })
@@ -99,10 +99,10 @@ test("long directories and long paths", async () => {
   expect(await errnoOf(filesystem.stat(longest.repeat(2)))).toBe(Errno.ENAMETOOLONG)
 })
 test("stat says what a program sees", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   const before = Date.now()
   await filesystem.writeFile("/work/file", "12345", { mode: 0o640 })
-  files.symlink("file", ROOT_INO, "/work/link")
+  beside.root.symlink("file", "/work/link")
   const stat = (await filesystem.stat("/work/link"))!
   expect(stat).toMatchObject({ kind: "file", size: 5, mode: 0o640, nlink: 1 })
   expect(stat.dev).toBe(FileSystem.FILES)
@@ -118,10 +118,10 @@ test("stat says what a program sees", async () => {
   expect(await errnoOf(filesystem.stat("/work/file/x"))).toBe(Errno.ENOTDIR)
 })
 test("a path resolves to the name that a file really has", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/real/file", "x")
-  files.symlink("/work/real", ROOT_INO, "/work/short")
-  files.symlink("file", ROOT_INO, "/work/real/link")
+  beside.root.symlink("/work/real", "/work/short")
+  beside.root.symlink("file", "/work/real/link")
   const where = async (path: string): Promise<string | undefined> =>
     (await filesystem.resolvePath(path))?.path
   expect(await where("/work/short/../real/./file")).toBe("/work/real/file")
@@ -141,23 +141,21 @@ test("a path resolves to the name that a file really has", async () => {
 })
 
 test("a tree goes away with all that is in it, and links in it lead nowhere", async () => {
-  const { filesystem, files } = await start({ disk: Disk.FORGETFUL })
+  const { filesystem, beside } = await start({ disk: Disk.FORGETFUL })
   await filesystem.writeFile("/work/kept/file", "x")
   for (let turn = 0; turn < 40; turn++)
     await filesystem.writeFile(`/work/tree/${turn % 5}/${turn % 3}/${turn}`, "x")
-  files.actFor(0, 0)
-  await files.patient(() => files.symlink("/work/kept", ROOT_INO, "/work/tree/1/link"))
+  beside.root.symlink("/work/kept", "/work/tree/1/link")
   expect(await filesystem.remove("/work/tree/")).toBe(true)
   expect(await filesystem.remove("/work/tree")).toBe(false)
   expect(await filesystem.listFiles("/work")).toEqual(["/work/kept/file"])
 })
 test("what cannot go away says why, and nothing of it goes", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/tree/file", "x")
   await filesystem.mkdirp("/work/tree/mount")
-  files.actFor(0, 0)
-  expect(new Volumes(files).mount("/work/tree/mount")).toBeGreaterThan(0)
-  files.symlink("tree", ROOT_INO, "/work/link")
+  beside.root.mount("/work/tree/mount")
+  beside.root.symlink("tree", "/work/link")
   const cases: readonly (readonly [string, number])[] = [
     ["/", Errno.EBUSY],
     ["/work", Errno.EBUSY],
@@ -191,9 +189,9 @@ test("a file moves into a directory that is made for it", async () => {
   expect(await filesystem.listFiles("/work")).toEqual(["/work/dir/one"])
 })
 test("modes change through links, and special bits only where they mean something", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/file", "x")
-  files.symlink("file", ROOT_INO, "/work/link")
+  beside.root.symlink("file", "/work/link")
   await filesystem.chmod("/work/link", 0o711)
   expect((await filesystem.stat("/work/file"))?.mode).toBe(0o711)
   await filesystem.chmod("/work", 0o1777)
@@ -207,23 +205,22 @@ test("modes change through links, and special bits only where they mean somethin
   expect(await errnoOf(filesystem.chmod("/work/missing", 0o644))).toBe(Errno.ENOENT)
 })
 test("directories are made with all they are in, and one that is there is fine", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/file", "x")
-  files.symlink("/work/a", ROOT_INO, "/work/link")
+  beside.root.symlink("/work/a", "/work/link")
   await filesystem.mkdirp("/work/a/b/c/")
   await Promise.all(["/work/link/d", "/work/a/d", "/work/a/b", "/"].map(filesystem.mkdirp))
-  const stat = newStat()
-  expect(files.stat(ROOT_INO, "/work/a/d", false, stat)).toBe(0)
+  expect(beside.root.isThere("/work/a/d")).toBe(true)
   expect(await errnoOf(filesystem.mkdirp("/work/file"))).toBe(Errno.EEXIST)
   expect(await errnoOf(filesystem.mkdirp("/work/file/x"))).toBe(Errno.ENOTDIR)
   expect(await errnoOf(filesystem.mkdirp("/work/none/../x"))).toBe(Errno.ENOENT)
   expect(await filesystem.stat("/work/none")).toBeUndefined()
 })
 test("no directory is made where a link leads nowhere or to a file", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/file", "x")
-  files.symlink("nowhere", ROOT_INO, "/work/lost")
-  files.symlink("file", ROOT_INO, "/work/link")
+  beside.root.symlink("nowhere", "/work/lost")
+  beside.root.symlink("file", "/work/link")
   expect(await errnoOf(filesystem.mkdirp("/work/lost"))).toBe(Errno.ENOENT)
   expect(await errnoOf(filesystem.mkdirp("/work/lost/x"))).toBe(Errno.ENOENT)
   expect(await errnoOf(filesystem.mkdirp("/work/link"))).toBe(Errno.ENOTDIR)

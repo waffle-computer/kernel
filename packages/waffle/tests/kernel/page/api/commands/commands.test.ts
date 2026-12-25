@@ -2,8 +2,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import type { SpawnCommandOptions } from "../../../../../kernel/page/types/commands.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import { Kernel, PAGE_OWNER } from "../../../core.ts"
+import { Domain, Errno, Kernel, PAGE_OWNER } from "../../../core.ts"
+import { unix } from "../../../core/socket-steps.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
+import type { Beside } from "../../beside.ts"
+import { Sockets } from "../../sockets.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 
 const encoder = new TextEncoder()
@@ -18,14 +21,14 @@ const TURNS = 60
 const LONG_ARGUMENT = 64 * 1024 * 1024
 /** Descriptors that every program has. */
 const STANDARD = 3
+/** Where two programs meet. No file has this name. */
+const MEETING = unix("\0meeting")
 
 const programs: Record<string, Behaviour> = {
   "/bin/true": () => Promise.resolve(0),
   "/bin/sleep": ({ sleep }) => sleep(),
 }
 interface Counted extends Made {
-  /** Somebody else with the kernel's tables. */
-  onlooker(): Kernel
   /** What is in use in the kernel's tables. */
   counts(): ReturnType<Kernel["counts"]>
 }
@@ -37,11 +40,21 @@ function make(more: Record<string, Behaviour> = {}): Counted {
     return Promise.resolve()
   })
   made.push(all)
-  return { ...all, onlooker: () => onlooker!, counts: () => onlooker!.counts() }
+  return { ...all, counts: () => onlooker!.counts() }
 }
 afterEach(async () => {
   for (const { runtime } of made.splice(0)) await runtime.dispose().catch(() => {})
 })
+const socketsOf = (beside: Beside, { slot }: { readonly slot: number }): Sockets =>
+  new Sockets(beside.world, beside.programIn(slot).task)
+/** Asks until something else comes than `EAGAIN`. */
+async function untilReady(ask: () => number): Promise<number> {
+  for (;;) {
+    const answer = ask()
+    if (answer !== -Errno.AGAIN) return answer
+    await Bun.sleep(1)
+  }
+}
 /** The page gives some things back a few turns after a result. */
 async function untilSame(counts: Counted["counts"], before: unknown): Promise<void> {
   for (let i = 0; i < 200 && !Bun.deepEquals(counts(), before); i++) await Bun.sleep(5)
@@ -158,9 +171,9 @@ test("a kill in any turn of a start ends the command and leaves nothing behind",
 // Starts that fail
 
 test("a start that fails leaves nothing behind", async () => {
-  const { runtime, files, counts } = make()
+  const { runtime, beside, counts } = make()
   await runtime.filesystem.ready()
-  files.putNow("/bin/text", encoder.encode("echo hi\n"), 0o755)
+  beside.root.put("/bin/text", encoder.encode("echo hi\n"), 0o755)
   await runtime.run("/bin/true")
   const before = counts()
   const errorOf = async (path: string, args: string[] = [], cwd = "/"): Promise<unknown> => {
@@ -213,19 +226,27 @@ test.each<[what: string, options: SpawnCommandOptions]>([
   "a command has its result after %s, though a program outside it keeps its output open",
   async (_, options) => {
     const taken = Promise.withResolvers<void>()
-    const said = Promise.withResolvers<number>()
-    const { runtime, onlooker, counts } = make({
+    const listens = Promise.withResolvers<void>()
+    const { runtime, beside, counts } = make({
       "/bin/says": async (program) => {
         await program.write(1, "said")
-        said.resolve(program.slot)
+        await listens.promise
+        const sockets = socketsOf(beside, program)
+        const fd = sockets.open(Domain.UNIX)
+        expect(sockets.connect(fd, MEETING)).toBe(0)
+        expect(sockets.give(fd, 1)).toBe(0)
         await taken.promise
         return options.onLeaderExit ? 0 : program.sleep()
       },
-      // It has the same open file, as from a descriptor that came through a socket.
+      // It has the same open file.
       "/bin/holds": async (program) => {
-        const kernel = onlooker()
-        const file = kernel.file(await said.promise, 1)
-        kernel.update(() => kernel.bind(program.slot, STANDARD, file, 0))
+        const sockets = socketsOf(beside, program)
+        const fd = sockets.open(Domain.UNIX)
+        expect(sockets.bind(fd, MEETING)).toBe(0)
+        expect(sockets.listen(fd, 1)).toBe(0)
+        listens.resolve()
+        const other = await untilReady(() => sockets.accept(fd))
+        expect(await untilReady(() => sockets.take(other))).toBeGreaterThanOrEqual(STANDARD)
         taken.resolve()
         return program.sleep()
       },
