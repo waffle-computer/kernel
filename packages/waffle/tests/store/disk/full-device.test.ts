@@ -186,9 +186,9 @@ test.each(Object.keys(TABS))(
   HANG_MS,
 )
 
-test(
-  "what programs may still write once a device is known to be full is saved",
-  () => {
+test.each([0, 1, 300])(
+  "what programs may still write once a device is known to be full is saved, also when %i more blocks fit by then",
+  (more) => {
     const file = new SparseFile()
     filled(file)
     file.room = 0
@@ -200,11 +200,13 @@ test(
       for (let i = 0; i < 2; i++) {
         const isKnown = disk.space.isDeviceFull
         const isTaken = put(store, "/large", 40, SIZES.pages - 2 * PIECE) === 0
+        file.room = more
         const errno = store.sync()
         if (isKnown && isTaken) expect([count, errno]).toEqual([count, 0])
         if (isKnown && isTaken) checked++
         store.unlink(ROOT_INO, "/large")
         expect(store.sync()).toBe(0)
+        file.room = 0
       }
     }
     expect(checked).toBeGreaterThan(8)

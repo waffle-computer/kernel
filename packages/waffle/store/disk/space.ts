@@ -451,12 +451,21 @@ export class Space {
   ): Run | undefined {
     for (let i = 0; i < this.segments; i++) {
       const segment = (from + i) % this.segments
-      if (this.useOf(segment) !== SegmentUse.CONTENTS || this.used.countIn(segment) > fullest)
-        continue
+      if (!this.hasPieces(segment) || this.used.countIn(segment) > fullest) continue
       const run = this.runIn(segment, 0, wanted, least, isForTree)
       if (run) return run
     }
     return undefined
+  }
+
+  /**
+   * Is there room in single runs, and not only as a whole segment? On a full device also in an empty one of which only a part was
+   * ever written. `free` counts that part.
+   */
+  private hasPieces(segment: number): boolean {
+    const use = this.useOf(segment)
+    const isPart = this.isDeviceFull && !this.written.isWhole(segment)
+    return use === SegmentUse.CONTENTS || (use === SegmentUse.EMPTY && isPart)
   }
 
   /**
