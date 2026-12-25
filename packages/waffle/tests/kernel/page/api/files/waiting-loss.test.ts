@@ -15,9 +15,11 @@ const LOST = { code: VfsErrorCode.OwnerLost }
 /** So long the lock is waited for before the loss. */
 const QUIET_MS = 20
 
-function lose({ files, life }: FileRuntime): void {
-  loseDisk(files.w, files.at, DISK_OWNER + 1)
-  life!.ownership.lose(LOSS)
+/** The disk Worker has marked its end, and the page doesn't know it yet. */
+const mark = ({ files }: FileRuntime): void => loseDisk(files.w, files.at, DISK_OWNER + 1)
+function lose(all: FileRuntime): void {
+  mark(all)
+  all.life!.ownership.lose(LOSS)
 }
 async function saved(): Promise<FileRuntime> {
   const all = await fileRuntime({ disk: Disk.CALM, options: SAVED })
@@ -44,21 +46,27 @@ test("a read of a program whose download never ends says at once that the worksp
   lose(all)
   expect(await Promise.all(reading)).toMatchObject([LOST, LOST, LOST])
 })
-test("a read of a program's second name says so too when the bytes were there already", async () => {
-  const all = await saved()
-  await installPrograms(all.runtime, [new Tool().pkg])
-  await all.filesystem.readFile("/usr/bin/tool")
-  const { subtle } = crypto
-  const digest = subtle.digest.bind(subtle)
-  // The page compares the bytes of both names before it takes them.
-  const comparing = spyOn(subtle, "digest").mockImplementation((...given) => {
-    lose(all)
-    return digest(...given)
-  })
-  onTestFinished(() => comparing.mockRestore())
-  expect(await errnoOf(all.filesystem.readFile("/bin/tool"))).toMatchObject(LOST)
-  expect(comparing).toHaveBeenCalled()
-})
+test.each([
+  ["has been told of the loss", lose],
+  ["has not been told yet", mark],
+])(
+  "a read of a program's second name says so too when the bytes were there already and the page %s",
+  async (_, happens) => {
+    const all = await saved()
+    await installPrograms(all.runtime, [new Tool().pkg])
+    await all.filesystem.readFile("/usr/bin/tool")
+    const { subtle } = crypto
+    const digest = subtle.digest.bind(subtle)
+    // The page compares the bytes of both names before it takes them.
+    const comparing = spyOn(subtle, "digest").mockImplementation((...given) => {
+      happens(all)
+      return digest(...given)
+    })
+    onTestFinished(() => comparing.mockRestore())
+    expect(await errnoOf(all.filesystem.readFile("/bin/tool"))).toMatchObject(LOST)
+    expect(comparing).toHaveBeenCalled()
+  },
+)
 test("a lock that somebody else has is waited for no longer", async () => {
   const all = await saved()
   await all.filesystem.writeFile("/data", "x")
