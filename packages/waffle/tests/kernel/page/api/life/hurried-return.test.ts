@@ -50,7 +50,7 @@ class Tab {
   readonly w: Int32Array
   /** What happens at a moment that a test has chosen. */
   onFlush = (): void => {}
-  onReopen = (): void => {}
+  onReopen = (_signal?: AbortSignal): void | Promise<void> => {}
   onLock = (): void => {}
   /** WebKit tells a Worker that its wait is over only when the page has time. */
   pageHasTime: Promise<void> = Promise.resolve()
@@ -83,8 +83,8 @@ class Tab {
       },
       close: () => void this.story.push("file closed"),
       isCurrent: async () => true,
-      reopen: async () => {
-        this.onReopen()
+      reopen: async (signal) => {
+        await this.onReopen(signal)
         this.story.push("file open")
         return true
       },
@@ -286,6 +286,29 @@ test("a tab that is hidden once more while its file opens closes it again", asyn
   )
   expect(opening).toEqual(["RETURNING"])
   expect(tab.story).toEqual([Fate.Away, "file closed", Fate.Away, "file open", "file closed"])
+})
+test("a tab that is hidden once more while the browser still keeps the file from it gives the lock back", async () => {
+  const tab = new Tab()
+  await tab.live(
+    (function* () {
+      tab.eyes.see(Sight.Hidden)
+      yield
+      // The Worker that had the file has just ended.
+      tab.onReopen = (signal) => {
+        tab.onReopen = () => {}
+        setTimeout(() => tab.eyes.see(Sight.Hidden), 1)
+        return new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason))
+        })
+      }
+      tab.eyes.see(Sight.Visible)
+      yield
+      expect([tab.state, tab.holder]).toEqual(["CLOSED", undefined])
+      tab.eyes.see(Sight.Visible)
+      yield
+      expect([tab.state, tab.holder]).toEqual(["OPEN", MINE])
+    })(),
+  )
 })
 
 /** Calls `then` once, in the middle of the next save. */

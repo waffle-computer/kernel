@@ -63,8 +63,8 @@ export class ToldFile implements OpenFile {
   isCurrent(): Promise<boolean> {
     return this.file.isCurrent()
   }
-  reopen(): Promise<boolean> {
-    return this.file.reopen()
+  reopen(signal?: AbortSignal): Promise<boolean> {
+    return this.file.reopen(signal)
   }
   async bytesLeft(): Promise<number | undefined> {
     return this.file.bytesLeft?.()

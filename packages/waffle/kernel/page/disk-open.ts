@@ -127,21 +127,22 @@ export class HandoffStorage implements SiteStorage {
   estimate(): ReturnType<SiteStorage["estimate"]> {
     return this.storage.estimate()
   }
-  /** From now on a file that stays taken is an error like any other. */
+  /** From now on `VolumeFile` itself goes on trying, as long as the file is wanted. */
   started(): void {
     this.isStarting = false
   }
   /** `isNew`: this Worker has just made the file, so nobody else can have it open. */
   async open(entry: Entry, file: string, isNew: boolean): Promise<DiskFile> {
+    if (!this.isStarting) return entry.createSyncAccessHandle()
     const end = performance.now() + (isNew ? Math.min(RESTART_MS, this.limitMs) : this.limitMs)
     for (;;) {
       try {
         return await entry.createSyncAccessHandle()
       } catch (error) {
-        if (isDenied(error)) return this.giveUp(error, new DiskRefusal(notAllowed(error, file)))
+        if (isDenied(error)) return this.giveUp(new DiskRefusal(notAllowed(error, file)))
         if (!HELD.includes(nameOf(error))) throw error
         if (performance.now() >= end)
-          return this.giveUp(error, isNew ? restartNeeded(error, file) : stillHeld(error, file))
+          return this.giveUp(isNew ? restartNeeded(error, file) : stillHeld(error, file))
         if (!isNew) this.tellOnce(error, file)
       }
       await new Promise((resolve) => setTimeout(resolve, HANDOFF_LOOK_MS))
@@ -152,8 +153,7 @@ export class HandoffStorage implements SiteStorage {
     this.isTold = true
     this.tellStage(Stage.StorageHandoff, detailOf(error, file))
   }
-  private giveUp(error: unknown, refusal: DiskRefusal): Promise<never> {
-    if (!this.isStarting) throw error
+  private giveUp(refusal: DiskRefusal): Promise<never> {
     this.refuse(refusal)
     return new Promise(() => {})
   }

@@ -221,6 +221,22 @@ test("once the volume is open, a file that is taken is an error like any other",
   const entry = await (await storage.getDirectory()).getFileHandle("one")
   expect((await reasonOf(entry.createSyncAccessHandle())) as Error).toMatchObject({ name: HELD })
 })
+test("whoever gives a file up while its last owner still has it is not kept waiting, and doesn't open it later", async () => {
+  const site = siteWithFile([])
+  const opened = await openIn(site, NEVER, () => {})
+  const file = new ToldFile(opened.file, () => {})
+  file.close()
+  site.refusals.push(...Array.from({ length: 1000 }, () => HELD))
+  const over = new AbortController()
+  const opening = reasonOf(file.reopen(over.signal))
+  await Bun.sleep(SOON)
+  over.abort("given up")
+  expect(await opening).toBe("given up")
+  site.refusals.length = 0
+  await Bun.sleep(SOON)
+  expect(site.opened).toBe(1)
+  expect(await file.reopen()).toBe(true)
+})
 test("a browser without this storage, and one that lost track of it, are told apart", async () => {
   expect(await codeOf(openIn(noRoot(new Named("SecurityError")), 0, () => {}))).toBe(
     "STORAGE_UNAVAILABLE",
