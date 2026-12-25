@@ -39,8 +39,14 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
   readonly preparedReceipts?: readonly PreparedReceipt[]
   filesystem?: SharedFilesystemOptions
   /**
-   * Where the runtime's Workers come from, when a page's own bundler or server names them. A function makes a new one each time. A
-   * start asks for the first ones at once, and ends them if it doesn't need them.
+   * The folder with the runtime's own files, as seen from the page: `"./runtime/"`. Leave it out when the app's bundler makes them, as
+   * Vite does with `waffle()`. It has to be on the page's own origin, because a browser starts no Workers from another one. See
+   * docs/guides/bundlers.md.
+   */
+  readonly files?: string | URL
+  /**
+   * Workers that the page makes itself, or whose files don't lie in `files`. A function makes a new one each time. A start asks for
+   * the first ones at once, and ends them if it doesn't need them.
    */
   readonly workers?: {
     readonly program?: WorkerSource

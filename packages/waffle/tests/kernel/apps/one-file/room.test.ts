@@ -2,14 +2,15 @@
 import { expect, test } from "bun:test"
 import { ENOMEM } from "../../../../kernel/abi/wire.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
-import type { MemoryLimits } from "../../../../kernel/worker/memory-budget.ts"
+import type { MemoryLimits } from "../../../../kernel/worker/instances/memory-budget.ts"
+import type { HostOptions } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
 import { endApp, Kernel, Signal, startErrnoOf } from "../../core.ts"
 import { build } from "../../worker/module.ts"
 import { type Page, pageOn } from "../page.ts"
 import { RUNNABLE } from "./changes.ts"
-import { ending, LOOKED_AT, ONE } from "./programs.ts"
+import { ending, execs, LOOKED_AT, ONE } from "./programs.ts"
 import { ApartHost, beside, boot, compileChecked, countIsRight, HANG_MS } from "./world.ts"
 
 const KIB = 1024
@@ -53,6 +54,60 @@ test.each([
     const { memory, at } = kernel
     new Kernel(memory, at, 1).countMemory(LIMITS.pages - KEPT - free)
     page.start("/work/small")
+    expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
+  },
+  HANG_MS,
+)
+
+/** What a program has that becomes another one, and what nobody has. */
+const [OWN, FREE] = [200, 20]
+test.each([
+  ["", false, OWN + FREE, LOOKED_AT],
+  [" in another Worker", true, OWN + FREE, LOOKED_AT],
+  [" unless that is too little", false, OWN + FREE + 1, ENOMEM],
+  [" unless that is too little for one in another Worker", true, OWN + FREE + 1, ENOMEM],
+])(
+  "a program begins in the room of the one that it replaces%s",
+  async (_, isApart, pages, end) => {
+    const compiled: HostOptions["compile"] = (id, source, checked, signal) =>
+      compile(id, source, ADMISSION, checked, signal)
+    const Host = isApart ? ApartHost : SuspendHost
+    const options = { memory: LIMITS, compile: compiled, checked: true }
+    const host = await boot({ Host, ...options })
+    // The first program starts there, and the next one comes back here.
+    if (isApart) beside(host, options, ApartHost)
+    const page = await withPrograms(host, {
+      first: execs("next", { pages: OWN }),
+      next: ending(LOOKED_AT, KIB, { pages }),
+    })
+    const { memory, at } = host.kernel
+    new Kernel(memory, at, 1).countMemory(LIMITS.pages - OWN - FREE)
+    page.start("/work/first", { cwd: "/work" })
+    expect(endOf((await page.ended())[1])).toBe(end)
+  },
+  HANG_MS,
+)
+
+test(
+  "nobody takes the room between a program and the one that replaces it",
+  async () => {
+    const compiled: HostOptions["compile"] = (id, source, checked, signal) =>
+      compile(id, source, ADMISSION, checked, signal)
+    const host = await boot({ memory: LIMITS, compile: compiled, checked: true })
+    const page = await withPrograms(host, {
+      first: execs("next", { pages: OWN }),
+      next: ending(LOOKED_AT, KIB, { pages: OWN + FREE }),
+    })
+    const { kernel } = host
+    const others = new Kernel(kernel.memory, kernel.at, 1)
+    others.countMemory(LIMITS.pages - OWN - FREE)
+    const { starve } = kernel
+    // Somebody else waits for nearly as much, and gets it as soon as it is free while this Worker waits.
+    kernel.starve = (...given) => {
+      starve.apply(kernel, given)
+      others.reserveMemory(OWN + 1, LIMITS.pages)
+    }
+    page.start("/work/first", { cwd: "/work" })
     expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
   },
   HANG_MS,

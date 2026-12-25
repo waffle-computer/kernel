@@ -151,10 +151,12 @@ export const hostCases: readonly PageCase[] = [
     right: [
       'StorageUnavailableError: Only a page can keep files with storage: "opfs"',
       "TypeError: The option workers is for pages. Node and Bun start their own threads",
+      "TypeError: The option files is for pages. Node and Bun take them from the package",
     ],
     got: async (place) => [
       await refusal(place, { filesystem: { storage: "opfs" } }),
       await refusal(place, { workers: { program: "/worker.js" } }),
+      await refusal(place, { files: "./runtime/" }),
     ],
   },
   {

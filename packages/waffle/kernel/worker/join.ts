@@ -19,6 +19,8 @@ export interface WorkerSetup {
   readonly birth: number
   /** A Web Lock that the page has. */
   readonly pageLock: string
+  /** Where the Worker comes from that checks large programs. */
+  readonly admission: string | undefined
   readonly options: SentOptions
   readonly known: readonly Compiled[]
   readonly knownFiles: readonly CompiledFile[]

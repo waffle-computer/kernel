@@ -28,7 +28,7 @@ import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
-import type { Task } from "./task.ts"
+import { ForRoom, type Task } from "./task.ts"
 import type { Unfinished } from "./unfinished.ts"
 
 /** What `kill` calls all processes but the caller and number 1. */
@@ -239,11 +239,14 @@ export class CombinedCalls implements Calls<Task>, Beside {
       proc.ticket = 0
       proc.saves = false
       proc.deadline = Infinity
+      proc.callers = undefined
+      proc.rounds = undefined
+      proc.needsRoom = ForRoom.NO
     }
     return {
       putAside: () => {
         const { proc } = seat
-        const { ticket, saves, slot } = proc
+        const { ticket, saves, slot, callers, rounds } = proc
         const wasWoken = this.kernel.endWaitAt(slot)
         const { questions } = this.files
         questions.putAside(slot)
@@ -256,6 +259,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
           proc.starting = proc.startsAside.pop()
           proc.ticket = ticket
           proc.saves = saves
+          proc.callers = callers
+          proc.rounds = rounds
           if (wasWoken) this.kernel.wakeAgain(slot)
         }
       },
@@ -863,10 +868,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const target = source < 0 ? source : this.base(p, toFd, to)
     return this.files.waited(target < 0 ? target : this.files.rename(source, from, target, to))
   }
-  link(p: Task, fromFd: number, from: string, _follow: boolean, toFd: number, to: string): number {
+  link(p: Task, fromFd: number, from: string, follow: boolean, toFd: number, to: string): number {
     const source = this.base(p, fromFd, from)
     const target = source < 0 ? source : this.base(p, toFd, to)
-    return this.files.waited(target < 0 ? target : this.files.link(source, from, target, to))
+    const result = target < 0 ? target : this.files.link(source, from, target, to, follow)
+    // A pipe or terminal is in no folder, so no folder is on the same volume.
+    return this.files.waited(result === OPEN_FILE ? -Errno.XDEV : result)
   }
   symlink(p: Task, target: string, dirfd: number, path: string): number {
     const dir = this.base(p, dirfd, path)

@@ -1,5 +1,14 @@
-/** Where a page's Workers come from. */
+/** Where the runtime's own files come from: from the app's bundler, or from one folder, under these names. */
 import type { WorkerSource } from "../../browser/worker/source.ts"
+import { BUNDLED } from "./bundled.ts"
+
+const PROGRAM = "worker.js"
+const LANES = "lane-worker.js"
+const RUNNER = "runner.js"
+const DISK = "disk-worker.js"
+const ADMISSION = "admission-worker.js"
+const FORK_TOOL = "wafflify.wasm"
+const MANIFEST = "programs/manifest.json"
 
 export interface WorkerSources {
   readonly program: WorkerSource
@@ -9,10 +18,60 @@ export interface WorkerSources {
   readonly runner: WorkerSource
   readonly disk: WorkerSource
 }
-/** Those that nobody has given are the package's own files, which the app serves beside its page. */
-export const sourcesOf = (given: Partial<WorkerSources> = {}): WorkerSources => ({
-  program: given.program ?? "/worker.js",
-  lanes: given.lanes ?? "/lane-worker.js",
-  runner: given.runner ?? "/runner.js",
-  disk: given.disk ?? "/disk-worker.js",
+/** Every address is absolute, because a Worker would read a relative one in its own way. */
+export interface Sources extends WorkerSources {
+  /** Checks large programs. A Worker starts this one, so nobody can give a function for it. */
+  readonly admission: string | undefined
+  /** Makes what forked processes go on in, for programs that the build has not prepared. */
+  readonly forkTool: () => string
+  /** Says which programs the system has. Their files lie beside it. */
+  readonly manifest: string | undefined
+}
+/**
+ * `workers` has those that the page starts in its own way. Without a folder the others are the bundler's. Throws when the page can't
+ * start Workers from `folder`.
+ */
+export function sourcesOf(
+  folder?: string | URL,
+  workers: Partial<WorkerSources> = {},
+  page: PageAddress = thisPage(),
+): Sources {
+  const others = folder === undefined ? BUNDLED : filesIn(folderAt(folder, page))
+  return {
+    ...others,
+    program: workers.program ?? others.program,
+    lanes: workers.lanes ?? others.lanes,
+    runner: workers.runner ?? others.runner,
+    disk: workers.disk ?? others.disk,
+  }
+}
+function filesIn(folder: URL): Sources {
+  const file = (name: string): string => new URL(name, folder).href
+  return {
+    program: file(PROGRAM),
+    lanes: file(LANES),
+    runner: file(RUNNER),
+    disk: file(DISK),
+    admission: file(ADMISSION),
+    forkTool: () => file(FORK_TOOL),
+    manifest: file(MANIFEST),
+  }
+}
+function folderAt(folder: string | URL, { address, origin }: PageAddress): URL {
+  const base = new URL(folder, address)
+  if (!base.pathname.endsWith("/")) base.pathname += "/"
+  if (origin === undefined || base.origin === origin) return base
+  throw new TypeError(
+    `files is on ${base.origin}, but a browser starts Workers only from the page's own origin, ${origin}`,
+  )
+}
+interface PageAddress {
+  /** Every relative address of the page begins there. */
+  readonly address: string
+  /** Undefined where there is no browser, as in a test. */
+  readonly origin: string | undefined
+}
+const thisPage = (): PageAddress => ({
+  address: globalThis.document?.baseURI ?? globalThis.location?.href ?? "file:///",
+  origin: globalThis.origin,
 })

@@ -299,12 +299,7 @@ impl Node {
 impl Named for Node {
     #[inline(always)]
     fn from_word(word: i32) -> Option<Node> {
-        let inode = InodeId::from_word(word)?;
-        Some(if inode.is_computed() {
-            Node::Computed(ProcId(inode.0))
-        } else {
-            Node::Stored(inode)
-        })
+        InodeId::from_word(word).map(|inode| NodeWord(inode).node())
     }
     #[inline(always)]
     fn word(self) -> i32 {
@@ -312,5 +307,28 @@ impl Named for Node {
             Node::Stored(inode) => inode.word(),
             Node::Computed(file) => file.number() as i32,
         }
+    }
+}
+/// A `Node` in one register, so that a result has room for something beside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct NodeWord(InodeId);
+impl NodeWord {
+    #[inline(always)]
+    pub fn node(self) -> Node {
+        if self.0.is_computed() {
+            Node::Computed(ProcId(self.0.0))
+        } else {
+            Node::Stored(self.0)
+        }
+    }
+}
+impl From<Node> for NodeWord {
+    #[inline(always)]
+    fn from(node: Node) -> NodeWord {
+        NodeWord(match node {
+            Node::Stored(inode) => inode,
+            Node::Computed(file) => InodeId(file.0),
+        })
     }
 }

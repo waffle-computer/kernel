@@ -2,15 +2,22 @@
 import {
   BLOCK_BASE,
   BLOCK_BYTES,
+  COMPUTED,
+  DentryField,
+  DentryFlag,
+  FileType,
   Flow,
   Futex,
   G,
+  HandleField,
   Head,
+  InodeField,
   LineWord,
   MAX_TERMINALS,
   LoadField,
   LoadState,
   MAX_WORKERS,
+  NAME_REMOVED,
   P,
   PROC_BASE,
   QUEUE_BASE,
@@ -28,6 +35,7 @@ import {
   broken,
   clearFreeFiles,
   clearFreeHandles,
+  clearOpenedNames,
   clearOldLinks,
   clock,
   copyInto,
@@ -65,9 +73,10 @@ const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
 
 /**
  * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
- * for a word that doesn't any more, what is left of a step that is over, what free files and handles say, a question for the disk that
- * nobody has asked yet, and how many changes the call was. TypeScript frees a file in a change of its own, after the one that takes
- * its last name. They go to `into`, when somebody has room for them: to make some takes five times as long.
+ * for a word that doesn't any more, what is left of a step that is over, what free files and handles say, by which name a file was
+ * opened, a question for the disk that nobody has asked yet, and how many changes the call was. TypeScript frees a file in a change of
+ * its own, after the one that takes its last name. They go to `into`, when somebody has room for them: to make some takes five times
+ * as long.
  */
 export function comparable(live: Tables, into?: Tables): Tables {
   const tables = into ?? copyOf(live)
@@ -98,6 +107,7 @@ export function comparable(live: Tables, into?: Tables): Tables {
   clearNotAsked(tables)
   clearFreeFiles(tables)
   clearFreeHandles(tables)
+  clearOpenedNames(tables)
   clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0
   joinWaiting(tables)
@@ -130,6 +140,29 @@ function clearNotAsked({ store, at }: Tables): void {
   for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
     if (store[row + LoadField.STATE] === LoadState.NONE)
       store.fill(0, row + LoadField.INODE, row + LoadField.ERRNO)
+}
+/**
+ * Open files that note a name which is neither theirs nor gone. `clearOpenedNames` takes the names away before the versions are
+ * compared, so this looks at them after each step. TypeScript opens some files for Rust, and notes 0.
+ */
+function wrongNames({ store, at }: Tables): string[] {
+  const wrong: string[] = []
+  for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++) {
+    const row = at.handle + handle * HandleField.WORDS
+    const [ino, name] = [store[row + HandleField.INODE]!, store[row + HandleField.DIR_AT]!]
+    if (ino <= 0 || ino >= COMPUTED || name === 0 || (name & NAME_REMOVED) !== 0) continue
+    if (store[at.inode + ino * InodeField.WORDS + InodeField.MODE]! >>> 16 === FileType.DIR)
+      continue
+    const entry = at.dentry + name * DentryField.WORDS
+    const isGone =
+      store[entry + DentryField.PARENT] === 0 ||
+      (store[entry + DentryField.LENGTH]! & DentryFlag.GONE) !== 0
+    if (isGone || store[entry + DentryField.CHILD] !== ino)
+      wrong.push(
+        `handle ${handle} says that file ${ino} was opened by name ${name}, which is not its own`,
+      )
+  }
+  return wrong
 }
 /** A system in which a case has made its preparations. */
 export class Side {
@@ -208,7 +241,8 @@ export class Side {
     // A start has the file of its program open for its Worker.
     const wrong = broken(this.judge, this.judge.files.orphansOf(WORKER))
     words[G.Notes] = notes
-    return wrong
+    const isAllInRust = this.version.answered && !this.tried.notInRust
+    return isAllInRust ? wrong.concat(wrongNames(this.live)) : wrong
   }
   private wakeWords(): readonly number[] {
     const { kernel, at } = this.program.world

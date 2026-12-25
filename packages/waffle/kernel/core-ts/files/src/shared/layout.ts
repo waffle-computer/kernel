@@ -188,6 +188,8 @@ export enum DiskHold {
   LET_GO = 1,
   /** The disk Worker has begun its last save since. */
   HEARD = 2,
+  /** The page ends. The file closes once everything is saved, and a disk that refuses is asked again until then. */
+  ONCE_SAVED = 3,
 }
 export enum FileState {
   OPEN = 0,
@@ -333,8 +335,17 @@ export const INLINE_NAME_WORDS = DentryField.WORDS - DentryField.NAME
 export enum OverflowField { NEXT = 1, NAME = 2 }
 export const OVERFLOW_WORDS = DentryField.WORDS - OverflowField.NAME
 
+/** In `HandleField.DIR_AT`: the name by which the file was opened is gone. */
+export const NAME_REMOVED = 1 << 30
 export enum HandleField {
-  INODE = 0, FLAGS = 1, OWNER = 2, FLOCK = 3, DIR_AT = 4, NEXT = 5,
+  INODE = 0, FLAGS = 1, OWNER = 2, FLOCK = 3,
+  /**
+   * Of a directory: the name that its listing was at last, as a hint. Of any other file: the name that it was opened by, which
+   * only the core in Rust notes, and which a move there passes on. With `NAME_REMOVED` once that is gone, and then the rest is a hint
+   * for those who watch. 0 when nobody has said.
+   */
+  DIR_AT = 4,
+  NEXT = 5,
   /** Where the next read or write is, a double. Only the joined kernel uses it. */
   POSITION = 6, WORDS = 8,
 }

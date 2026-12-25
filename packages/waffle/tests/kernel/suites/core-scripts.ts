@@ -35,6 +35,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["messages", Core.RUST],
   // Random programs beside a Worker that saves what they change.
   ["hard-tests", Core.CHECKED, "disk"],
+  // And the Worker of a real page, in threads of their own.
+  ["full-disk", Core.RUST],
   ["needs", Core.CHECKED],
   ["needs", Core.RUST],
   ["long-writes", Core.CHECKED],
@@ -50,6 +52,9 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["proc-files", Core.CHECKED],
   ["file-rules", Core.CHECKED],
   ["file-rules", Core.RUST],
+  ["second-names", Core.CHECKED],
+  ["second-names", Core.RUST],
+  ["second-names", Core.TYPESCRIPT],
   ["shares", Core.CHECKED],
   ["shares", Core.RUST],
   ["shares", Core.TYPESCRIPT],

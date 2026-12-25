@@ -24,8 +24,8 @@ import {
 
 const OLD = "/work/old"
 const IMPATIENT_MS = 300
-/** On a busy computer one write to the disk can take most of a second. */
-const DISK_MS = 2_000
+/** As long as a disk has by itself. On a busy computer Firefox took almost nine seconds only to close the file. */
+const DISK_MS = 10_000
 const withOldFile = (name: string): Promise<unknown> =>
   withRuntime(inVolume(name), (runtime) => sh(runtime, `echo old >${OLD}`))
 /** Its page is hidden, and has given its volume away before anybody has read a file. */
@@ -186,7 +186,10 @@ export const endCases: readonly PageCase[] = [
         const name = `end-full-${isHidden}`
         const eyes = new Eyes()
         const runtime = createRuntime(
-          inVolume(name, { workers: { disk: fullDisk } }),
+          inVolume(name, {
+            workers: { disk: fullDisk },
+            filesystem: { shutdownTimeoutMs: IMPATIENT_MS },
+          }),
           undefined,
           eyes,
         )

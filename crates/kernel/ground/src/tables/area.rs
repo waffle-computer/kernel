@@ -10,6 +10,7 @@ use crate::bytes::Bytes;
 use crate::ids::{EntryId, HandleId, InodeId, InotifyId, Node, Owner, PageId, Slot};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
+use crate::tables::store::OpenedBy;
 use crate::word::{Named, OrZero, Own};
 
 pub const LONGEST_PATH: u32 = area::LONGEST_PATH;
@@ -253,6 +254,8 @@ row! {
         /// The sequence word of the inode when `found` was read.
         seq: Own<i32> = SEQ;
         found: Found = FOUND;
+        /// The name that the path ended with. See `Goal` in the core.
+        name: Own<OpenedBy> = NAME;
     }
 }
 impl Kept {
@@ -317,8 +320,7 @@ row! {
         changed: Own<i64> = CHANGED;
     }
 }
-const _: () =
-    assert!(found::BYTES <= area::FENCE && kept::FOUND + found::BYTES <= area::KEPT_BYTES);
+const _: () = assert!(found::BYTES <= area::FENCE && kept::FOUND + found::BYTES <= kept::NAME);
 /// Something that a function in front of a call loads from the Worker's area and returns in registers, see `lib.rs` of the core. A
 /// negative one is an answer instead.
 #[derive(Clone, Copy)]

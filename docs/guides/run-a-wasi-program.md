@@ -68,9 +68,8 @@ try {
 }
 ```
 
-Vite's `waffle()` plugin emits the worker entries. For manual builds, supply
-`fs`, `processOwner`, `preview1` and `notification` as shown in
-[Bundlers](bundlers.md). Use [Wafflify](../contributor/program-builds.md#prepare-a-program-for-distribution)
+Vite makes the runtime's Workers itself. With `Bun.build` or `esbuild`, build them into a folder and name it with
+`files`, as shown in [Bundlers](bundlers.md#without-vite). Use [Wafflify](../contributor/program-builds.md#prepare-a-program-for-distribution)
 to instrument ahead of time. Pass the receipt as `prepared` with the final bytes.
 
 ## Register a custom adapter or precompiled module

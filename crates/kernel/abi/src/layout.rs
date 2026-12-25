@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1858431950;
+pub const VERSION: i32 = 758522802;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -30,6 +30,7 @@ pub mod global {
     pub const PROC_HIGH: u32 = 264;
     pub const MARKS: u32 = 268;
     pub const STARVING: u32 = 272;
+    pub const EXHAUSTED: u32 = 276;
     pub const IDLE: u32 = 284;
     pub const DISK_WAIT: u32 = 288;
     pub const LOAD_AT: u32 = 420;
@@ -429,7 +430,6 @@ pub mod kernel {
     pub const MOST_PROCS: i32 = 1024;
     pub const NONE: i32 = -1;
     pub const NO_BIRTH: i32 = 0;
-    pub const OWNER_WORDS: i32 = 3;
     pub const PAGE_OWNER: i32 = 64;
     pub const PIPE_BASE: i32 = 32878;
     pub const PIPE_BUF: i32 = 4096;
@@ -785,6 +785,7 @@ pub mod store {
     pub const MEMORY_PLACES: i32 = 131072;
     pub const MOST_LINK_TEXT: i32 = 16384;
     pub const NAME_LENGTH: i32 = 65535;
+    pub const NAME_REMOVED: i32 = 1073741824;
     pub const NO_CUT: i32 = 2147483647;
     pub const ONE_TURN: i32 = 2;
     pub const ON_DISK: i32 = -2147483648;
@@ -1793,6 +1794,7 @@ pub mod kept {
     pub const SEQ: u32 = 28;
     pub const PATH: u32 = 32;
     pub const FOUND: u32 = 96;
+    pub const NAME: u32 = 152;
     pub const WORDS: u32 = 160;
 }
 pub mod wanted {

@@ -4,7 +4,7 @@
  */
 import { expect } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { MEMORY } from "../../../kernel/worker/memory-budget.ts"
+import { MEMORY } from "../../../kernel/worker/instances/memory-budget.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
 import { RELEASE } from "../places.ts"

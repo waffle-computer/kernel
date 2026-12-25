@@ -23,9 +23,17 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost, SiteCleared } from "../../../store/disk/disk-file.ts"
-import { doubtFile, fileState, letGo, takeBack, tellSite } from "../../../store/disk/disk-hold.ts"
+import {
+  doubtFile,
+  fileState,
+  letGo,
+  letGoOnceSaved,
+  takeBack,
+  tellSite,
+} from "../../../store/disk/disk-hold.ts"
 import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
+import { isAllKept } from "../../../store/disk/unsaved.ts"
 import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -1531,6 +1539,35 @@ test.each(["before", "after"])(
       expect(locks).toEqual(["given", "taken"])
     })
     expect(how).toBe(FINISHED)
+  },
+)
+
+test.each([SiteState.KEPT, SiteState.CLEARED])(
+  "a last save that is refused, and tried again after a sign of a clear, waits until this thread hears what the sign meant. Site: %i",
+  async (site) => {
+    const isKept = site === SiteState.KEPT
+    const file = new EndingFile(new MemoryFile())
+    const program: Program = function* ({ store, w }) {
+      put(store, "/a", 1)
+      let whenTold: FileState | undefined
+      spyOn(file, "write").mockImplementationOnce(() => {
+        tellSite(w, SiteState.UNSURE)
+        // Only a pause lets this timer run, and in a browser the messages of a clear.
+        setTimeout(() => {
+          whenTold = fileState(w)
+          tellSite(w, site)
+        }, PAGE_LOOKS_MS)
+        throw new DOMException("no room for now", "QuotaExceededError")
+      })
+      letGoOnceSaved(w)
+      while (fileState(w) === FileState.OPEN) yield
+      expect(whenTold).toBe(FileState.OPEN)
+      expect(isAllKept({ w, at: layoutOf(SIZES) })).toBe(isKept)
+      expect(fileState(w)).toBe(isKept ? FileState.CLOSED : FileState.CLEARED)
+      expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+    }
+    const how = await run(file, program, undefined, { unsureMostMs: 20 * PAGE_LOOKS_MS })
+    expect(how).toContain(isKept ? FINISHED : "cleared")
   },
 )
 

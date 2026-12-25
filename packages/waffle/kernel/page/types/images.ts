@@ -8,8 +8,8 @@ export interface ImagesApi {
    * waiting (`EBUSY` while anything holds it). A volume that mounts fails `EINVAL`; a newer build's
    * volume fails `UNSUPPORTED_FORMAT`. A volume that does not exist resolves. Checks the OPFS root
    * before each attempt to delete: if it has changed, fails `OWNER_LOST`, and the page needs a
-   * reload. Fails `ENOTSUP` without OPFS volumes. `options.workers` says where the page's Workers
-   * come from, for a page that also tells `createRuntime` so.
+   * reload. Fails `ENOTSUP` without OPFS volumes. `options` says where the runtime's files and
+   * Workers are, for a page that also tells `createRuntime` so.
    */
-  eraseCorrupt(name: string, options?: Pick<RuntimeOptions, "workers">): Promise<void>
+  eraseCorrupt(name: string, options?: Pick<RuntimeOptions, "files" | "workers">): Promise<void>
 }
