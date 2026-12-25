@@ -197,8 +197,9 @@ export interface ConnectedProgram {
   /** The `process` of its parent. */
   readonly parent: symbol
   /**
-   * `lane.port` of the adapter is its other end. The scripts of the program can use that too, so check whatever comes. `kill` and
-   * `runtime.dispose` close it. However else the program ends, what it has sent still arrives, and the page has to close it.
+   * `lane.port` of the adapter is its other end. The scripts of the program can use that too, so check whatever comes. `kill` closes it,
+   * and so does `runtime.dispose` before `ended`. However else the program ends, what it has sent still arrives, and the page has to
+   * close it.
    */
   readonly port: MessagePort
   /**
@@ -208,8 +209,8 @@ export interface ConnectedProgram {
   readonly ended: AbortSignal
   /**
    * Ends the process as SIGKILL does, also when it runs another program by now, and its Worker in the same step. After that
-   * `port.onmessage` hears nothing more. The `kill` of a command needs more turns of the page's event loop, which a program that
-   * sends without end may never leave it.
+   * `port.onmessage` hears nothing more. With process number 1 the whole system ends, as with `BootedSystem.forceStop`. The `kill` of a
+   * command needs more turns of the page's event loop, which a program that sends without end may never leave it.
    */
   kill(): void
 }

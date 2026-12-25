@@ -169,8 +169,8 @@ realm and can take it. So a page has to expect this:
 - **Memory that two programs share is outside the kernel.** No signal, limit or file permission applies
   there. Join a program only with its own child, and never the programs of two users.
 - **A program can be killed while it writes.** The memory is then half written, and a lock in it stays
-  taken. After `ended` nothing of the program writes any more, so that is the time to repair it or to tell
-  the others.
+  taken. After `ended` this program writes no more, so that is the time to repair it or to tell the others.
+  Whoever else has the memory still writes to it.
 - **`ended` may never come.** In WebKit nothing stops a script that computes in WebAssembly of its own. It
   goes on, and writes to the memory it was given, until the tab is closed. In Chromium a script that computes
   can go on for seconds. So never wait for `ended` without a limit, and don't use that memory again when it
@@ -180,10 +180,13 @@ realm and can take it. So a page has to expect this:
 
 Who closes the port:
 
-- `program.kill()` and `runtime.dispose()` close the page's end, and `port.onmessage` hears nothing more. In
-  Firefox a listener from `port.addEventListener` still hears some of what was on its way.
-- However else a program ends, its port stays open, because what it sent last can still arrive. Close it when
-  `ended` comes, as above. Firefox and WebKit otherwise keep the port of each program that ever ran.
+- `program.kill()` closes the page's end, and `port.onmessage` hears nothing more. `runtime.dispose()` does the
+  same for each program whose `ended` hasn't come. In Firefox a listener from `port.addEventListener` still
+  hears some of what was on its way.
+- However else a program ends, its port stays open, because what it sent last can still arrive, even after
+  `runtime.dispose()`. Close it when `ended` comes, as above. Firefox and WebKit otherwise keep the port of
+  each program that ever ran.
+- When `connect` throws, the port is closed for you.
 - In Firefox messages can arrive after `ended`, and a port that is closed then loses them. When the last
   message of a program matters, the program has to wait for an answer before it ends.
 
@@ -196,7 +199,7 @@ How it works:
   When a process goes on as another program with `exec`, it is called again, after the `ended` of the first
   one, with another port and the same `pid` and `process`.
 - `process` stands for the process and `parent` for its parent. Compare these. Process IDs can come again for
-  other processes.
+  other processes. When the parent is already gone, `parent` equals the `process` of no program.
 - `parentPid` is what `getppid()` answers when the program starts. A program that the page has started has a
   parent too, the page's own process, for which `connect` is never called.
 - `ended` is aborted when the Worker of the program is gone: after its exit, after a signal and after
@@ -205,6 +208,8 @@ How it works:
   with or without an adapter. Its parent and its children go on. So a command of the page
   that still has such children stays open, as described under
   [When the first process ends](run-an-installed-command.md#when-the-first-process-ends).
+- In a system that `runtime.boot()` has started, `kill()` on process number 1 ends the whole system, as
+  `system.forceStop()` does.
 - When `connect` throws, the start fails as when the module can't be loaded.
 - A program waits for its port, so a page that is busy delays the start. A signal ends the program
   meanwhile too. Once `runtime.dispose()` is called, `connect` is not called any more.
