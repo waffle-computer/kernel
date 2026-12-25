@@ -82,24 +82,34 @@ export const mayHaveVolume = (
   life: string,
   locks: Pick<LockManager, "query">,
 ): Promise<boolean> => mayHaveLock(locks, volumeLock(volume), lifeLock(life))
-/**
- * Resolves when the disk Worker with this `life` doesn't have the volume. It can have it once more by the time a busy page hears that,
- * and then the page waits on.
- */
-export async function whenVolumeLeft(
-  volume: string,
-  life: string,
-  signal: AbortSignal,
-  locks: AllLocks = navigator.locks,
-): Promise<void> {
-  for (;;) {
-    const names = await insist(() => locksBeside(locks, volumeLock(volume)), signal)
-    if (!names.includes(lifeLock(life))) return
-    const turn = names.find((name) => name.startsWith(TURN))
-    // Shared, because others wait for it too.
-    if (turn) await whenReleased(locks, turn, signal, "shared")
-    else await pause()
-    signal.throwIfAborted()
+/** Where a page waits until a disk Worker doesn't have the volume any more. */
+export class VolumeLine {
+  /** What the Worker with this `life` had beside the volume. Nobody else ever has a lock with that name, so an old one misleads nobody. */
+  private turn: { readonly life: string; readonly name: string } | undefined
+  constructor(
+    private readonly volume: string,
+    private readonly locks: AllLocks = navigator.locks,
+  ) {}
+  /**
+   * That Worker can have the volume once more by the time a busy page hears that its turn is over, and then the page waits on. It asks
+   * who has the volume only when it has to, see `hasVolumeOwner`.
+   */
+  async whenLeft(life: string, signal: AbortSignal): Promise<void> {
+    const { volume, locks } = this
+    for (;;) {
+      if (this.turn?.life === life) {
+        // Shared, because others wait for it too.
+        await whenReleased(locks, this.turn.name, signal, "shared")
+        signal.throwIfAborted()
+        if (!(await hasVolumeOwner(volume, locks))) return
+      }
+      const names = await insist(() => locksBeside(locks, volumeLock(volume)), signal)
+      if (!names.includes(lifeLock(life))) return
+      const name = names.find((held) => held.startsWith(TURN))
+      this.turn = name === undefined ? undefined : { life, name }
+      if (name === undefined) await pause()
+      signal.throwIfAborted()
+    }
   }
 }
 
@@ -118,8 +128,9 @@ export async function freeVolume(
   // That Worker's turn goes last, because pages look when it is over.
   const owner = names.filter((name) => name === ownerLock(volume))
   const turns = names.filter((name) => name.startsWith(TURN))
-  for (const name of [volumeLock(volume)].concat(owner, turns))
-    await locks.request(name, { steal: true }, () => undefined)
+  // Asked for all at once. This page can lose its time after any of them, and then nobody could go on.
+  const taking = [volumeLock(volume)].concat(owner, turns)
+  await Promise.all(taking.map((name) => locks.request(name, { steal: true }, () => undefined)))
 }
 
 /**

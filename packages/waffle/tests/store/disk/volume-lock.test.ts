@@ -1,13 +1,18 @@
 /** The locks by which one disk Worker has a volume, and pages hear when it has it no more. */
 import { expect, test } from "bun:test"
 import { FakeLocks } from "../../../../../tools/waffle-sim/origin/locks.ts"
-import { realmTasks } from "../../../../../tools/waffle-sim/origin/tasks.ts"
+import {
+  type OriginTaskKind,
+  type OriginTasks,
+  realmTasks,
+} from "../../../../../tools/waffle-sim/origin/tasks.ts"
 import {
   freeVolume,
   hasVolumeOwner,
   holdVolume,
+  isVolumeTaken,
   lifeLock,
-  whenVolumeLeft,
+  VolumeLine,
 } from "../../../store/disk/disk-watch.ts"
 import { holdLock } from "../../../store/disk/web-locks.ts"
 import { HeldTasks } from "../../fixtures/held-tasks.ts"
@@ -20,6 +25,20 @@ const LIFE = "mine"
 const isTurn = (name: string): boolean => name.startsWith("turn:")
 /** Longer than any answer takes here. */
 const settled = (): Promise<void> => Bun.sleep(5)
+
+/** The browser goes on while the page "busy" has no time, and that one hears everything afterwards. */
+class BusyPage implements OriginTasks {
+  isBusy = false
+  private later: (() => void)[] = []
+  post(client: string, task: () => void, why: OriginTaskKind): void {
+    if (this.isBusy && client === "busy") this.later.push(task)
+    else realmTasks.post(client, task, why)
+  }
+  goOn(): void {
+    this.isBusy = false
+    for (const task of this.later.splice(0)) task()
+  }
+}
 
 test("while a disk Worker has a volume it has two more locks, one each time with another name, and gives that back last", async () => {
   const locks = new FakeLocks()
@@ -74,14 +93,20 @@ test("a page that looks whether a volume is taken never has its lock, and doesn'
   // At that question Chromium ends the pages that it keeps for going back.
   expect([locks.requested.filter((name) => name === LOCK), locks.queries]).toEqual([[LOCK], 0])
 })
+test("a disk Worker that looks whether a volume is taken doesn't ask who has which lock either", async () => {
+  const locks = new FakeLocks()
+  const [disk, other] = [locks.manager("disk"), locks.manager("other")]
+  const giveBack = await holdVolume(VOLUME, undefined, disk)
+  expect(await isVolumeTaken(VOLUME, other)).toBe(true)
+  await giveBack()
+  // Also when a page has the lock that pages look at.
+  await holdLock(locks.manager("page"), OWNER)
+  expect([await isVolumeTaken(VOLUME, other), locks.queries]).toEqual([false, 0])
+})
 test("a page that is busy when it hears that a volume is free keeps nobody from it, and other pages hear who has it", async () => {
-  const later: (() => void)[] = []
-  const locks = new FakeLocks({
-    post: (client, task, why) => {
-      if (client === "busy") later.push(task)
-      else realmTasks.post(client, task, why)
-    },
-  })
+  const busy = new BusyPage()
+  busy.isBusy = true
+  const locks = new FakeLocks(busy)
   const page = locks.manager("page")
   const isLate = hasVolumeOwner(VOLUME, locks.manager("busy"))
   // It has the lock that pages look at, and hasn't heard of that.
@@ -90,7 +115,7 @@ test("a page that is busy when it hears that a volume is free keeps nobody from 
   expect([locks.holder(LOCK), await hasVolumeOwner(VOLUME, page)]).toEqual(["disk", true])
   await giveBack()
   expect([locks.entries("disk"), await hasVolumeOwner(VOLUME, page)]).toEqual([0, false])
-  for (const task of later) task()
+  busy.goOn()
   expect(await isLate).toBe(false)
   await settled()
   expect(locks.heldNames()).toEqual([])
@@ -125,30 +150,32 @@ test("a wait that is given up just as the lock comes is over only when others ca
 })
 
 /** A site with a disk Worker that lives. */
-async function siteWithDisk(): Promise<FakeLocks> {
-  const locks = new FakeLocks()
+async function siteWithDisk(tasks?: OriginTasks): Promise<FakeLocks> {
+  const locks = new FakeLocks(tasks)
   await holdLock(locks.manager("disk"), lifeLock(LIFE))
   return locks
 }
 test("who waits for the end of a leader hears nothing while that one has the volume, and waits on when it is back", async () => {
-  const locks = await siteWithDisk()
+  const busy = new BusyPage()
+  const locks = await siteWithDisk(busy)
   expect(locks.heldNames()).toEqual([lifeLock(LIFE)])
   const disk = locks.manager("disk")
   const signal = new AbortController().signal
   const first = await holdVolume(VOLUME, undefined, disk)
   let isLeft = false
+  const line = new VolumeLine(VOLUME, locks.manager("busy"))
+  const waiting = line.whenLeft(LIFE, signal).then(() => (isLeft = true))
+  await settled()
+  busy.isBusy = true
+  await first()
   // The page hears of the first end only after the Worker has the volume once more.
-  const page = locks.manager("page")
-  const waiting = whenVolumeLeft(VOLUME, LIFE, signal, page).then(() => (isLeft = true))
+  const second = await holdVolume(VOLUME, undefined, disk)
+  busy.goOn()
   await settled()
-  const back = first().then(() => holdVolume(VOLUME, undefined, disk))
-  locks.beforeSnapshot = async () => void (await back)
-  const second = await back
-  await settled()
-  expect([isLeft, locks.entries("page")]).toEqual([false, 1])
+  expect([isLeft, locks.entries("busy")]).toEqual([false, 1])
   await second()
   await waiting
-  expect(locks.entries("page")).toBe(0)
+  expect(locks.entries("busy")).toBe(0)
 })
 test.each([
   { who: "nobody", holder: undefined },
@@ -158,7 +185,8 @@ test.each([
   async ({ holder }) => {
     const locks = await siteWithDisk()
     if (holder) await holdVolume(VOLUME, undefined, locks.manager(holder))
-    await whenVolumeLeft(VOLUME, LIFE, new AbortController().signal, locks.manager("page"))
+    const line = new VolumeLine(VOLUME, locks.manager("page"))
+    await line.whenLeft(LIFE, new AbortController().signal)
     expect(locks.entries("page")).toBe(0)
   },
 )
@@ -166,12 +194,47 @@ test("who waits for the end of a leader hears of it also when the browser doesn'
   const locks = await siteWithDisk()
   await holdVolume(VOLUME, undefined, locks.manager("disk"))
   const page = locks.manager("page")
-  const isFree = whenVolumeLeft(VOLUME, LIFE, new AbortController().signal, page).then(
-    () => !locks.held(LOCK),
-  )
+  const line = new VolumeLine(VOLUME, page)
+  const isFree = line.whenLeft(LIFE, new AbortController().signal).then(() => !locks.held(LOCK))
   await settled()
   expect(locks.entries("page")).toBe(1)
   await freeVolume(VOLUME, LIFE, locks.manager("leader"))
   expect(await isFree).toBe(true)
   expect(locks.heldNames()).toEqual([lifeLock(LIFE)])
+})
+test("a page that waits again behind the same disk Worker doesn't ask who has which lock, and neither does one that finds nobody after it", async () => {
+  const locks = await siteWithDisk()
+  const giveBack = await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const line = new VolumeLine(VOLUME, locks.manager("page"))
+  for (let i = 0; i < 3; i++) {
+    const over = new AbortController()
+    const waiting = line.whenLeft(LIFE, over.signal)
+    await settled()
+    expect(locks.entries("page")).toBe(1)
+    over.abort(new Error("nobody looks at the page"))
+    await expect(waiting).rejects.toThrow("nobody looks at the page")
+  }
+  const waiting = line.whenLeft(LIFE, new AbortController().signal)
+  await settled()
+  await giveBack()
+  await waiting
+  expect([locks.queries, locks.entries("page")]).toEqual([1, 0])
+})
+test("a page that loses its time while it takes the volume from its disk Worker keeps nobody waiting for the turn alone", async () => {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const page = locks.manager("page")
+  const taken: string[] = []
+  const goOn = Promise.withResolvers<void>()
+  const request = async (name: string, options: LockOptions, use: () => unknown) => {
+    taken.push(name)
+    await page.request(name, options, use)
+    // It hears of no answer.
+    await goOn.promise
+  }
+  const freeing = freeVolume(VOLUME, LIFE, { ...page, request: request as LockManager["request"] })
+  await settled()
+  expect([taken.length, locks.heldNames()]).toEqual([3, [lifeLock(LIFE)]])
+  goOn.resolve()
+  await freeing
 })
