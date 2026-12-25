@@ -228,7 +228,7 @@ test(
           words[L.Import] = Special.Refuses
           words[L.Args] = 0
           Atomics.store(words, L.Turn, Turn.Kernel)
-          ring(kernel.bell!.words)
+          ring(new Int32Array(lane.bell))
         }
       },
     })
