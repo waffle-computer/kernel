@@ -546,7 +546,7 @@ const cases: Cases = {
     f.isTrue("a name is only opened", h.open("/open/d", { flags: flags | Open.PATH }) >= 0)
     f.isWhole(h)
   },
-  // It said 0 for any number.
+  // It said 0 for any number. As on Linux, only `read` asks what the file is, and `readv` of nothing doesn't.
   "a read or a write of nothing asks what the descriptor is"(f) {
     const h = new Hand(false)
     const { BADF, ISDIR } = Errno
@@ -566,7 +566,8 @@ const cases: Cases = {
       ["its start", start, BADF, 0],
     ] as const)
       for (const pieces of [[], [0], [0, 0]]) {
-        f.equal(`read of ${what}, ${pieces.length} pieces`, read(h, fd, ...pieces), ofRead)
+        const errno = ofRead === ISDIR && pieces.length !== 1 ? 0 : ofRead
+        f.equal(`read of ${what}, ${pieces.length} pieces`, read(h, fd, ...pieces), errno)
         f.equal(`write to ${what}, ${pieces.length} pieces`, write(h, fd, ...pieces), ofWrite)
       }
     f.isWhole(h)
