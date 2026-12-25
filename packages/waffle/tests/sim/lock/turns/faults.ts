@@ -170,8 +170,8 @@ export const faults = [
     "winner-takes-the-mark-back",
     PAGE,
     LOCK,
-    "    this.noteWork()\n    return false\n  }\n\n  /** Takes the lock if it is free this moment.",
-    `    this.noteWork()\n${WORKER_TAKES_BACK}    return false\n  }\n\n  /** Takes the lock if it is free this moment.`,
+    "    this.noteWork(isLeft ? this.owner : 0)\n",
+    `    this.noteWork(isLeft ? this.owner : 0)\n${WORKER_TAKES_BACK}`,
   ),
   fault(
     "goes-on-after-the-turn-of-a-worker",
@@ -236,8 +236,8 @@ export const faults = [
     "page-counts-a-turn-without-a-wait",
     EARNED,
     LOCK,
-    "    if (hasLooked) this.endLooking()\n    // After an earlier",
-    "    this.endLooking()\n    // After an earlier",
+    "    if (hasLooked) this.endLooking()\n    // A Worker waits here too",
+    "    this.endLooking()\n    // A Worker waits here too",
   ),
   fault(
     "sleeper-leaves-the-mark-of-the-page",
