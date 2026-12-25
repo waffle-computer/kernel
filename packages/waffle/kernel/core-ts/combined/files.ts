@@ -170,7 +170,7 @@ export class Files extends SharedStore implements Handles {
   greet(slot: number): void {
     this.askings.forget(slot)
     this.dropAnswer(slot)
-    this.questions.withdraw(slot)
+    this.questions.forget(slot)
   }
   /** A call of this process that had to wait is over, whatever ended it. */
   callOver(slot: number): void {

@@ -733,7 +733,7 @@ export abstract class Host implements Lifecycle {
   /** The process is over and its instance is free. Now its parent may learn it, and start the next one. */
   protected finish(p: Task): void {
     if (p.preparing) this.giveUp(p, p.preparing)
-    this.endStart(p)
+    this.endStarts(p)
     if (p.awaited) this.waitNoMore(p)
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
@@ -759,7 +759,7 @@ export abstract class Host implements Lifecycle {
     return { p, lender }
   }
   protected forgetTask(p: Task): void {
-    this.endStart(p)
+    this.endStarts(p)
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
   }
@@ -1074,7 +1074,8 @@ export abstract class Host implements Lifecycle {
   exec(p: Task, asked: ExecRequest, names: readonly string[] = [asked.executable]): number {
     const start = this.startOf(p, asked, names)
     const result = this.found(p, start) || this.startFound(p, start, start.program!)
-    if (result !== BLOCK) this.endStart(p)
+    if (result === GONE) this.endStarts(p)
+    else if (result !== BLOCK) this.endStart(p)
     return result
   }
   /** The start that this call has begun, or a new one. A signal handler may have left the call before. */
@@ -1087,8 +1088,17 @@ export abstract class Host implements Lifecycle {
     p.starting?.close()
     p.starting = undefined
   }
+  /** Also those of the calls whose handler has started another program, or has ended this one. */
+  private endStarts(p: Task): void {
+    this.endStart(p)
+    for (const start of p.startsAside.splice(0)) start?.close()
+  }
   /** 0 when it is certain which program is at the first name that can start. `BLOCK` until then, or why there is none. */
   private found(p: Task, start: Starting): number {
+    // What follows needs no directory any more, and may keep the program's file in the same place.
+    return this.calls.letGo(p, this.find(p, start))
+  }
+  private find(p: Task, start: Starting): number {
     while (!start.program) {
       const errno = start.file ? this.examine(p, start, start.file) : this.follow(p, start)
       if (errno === BLOCK) return BLOCK
@@ -1186,6 +1196,7 @@ export abstract class Host implements Lifecycle {
   }
   private become(p: Task, { request, name }: Starting, program: Program): number {
     this.counters.execs++
+    this.files.questions.forget(p.slot)
     p.argv = request.argv
     p.environ = request.environ
     this.kernel.prepareExec(p.slot)
@@ -1297,10 +1308,7 @@ export abstract class Host implements Lifecycle {
   private dirOf(p: Task, path: string): number {
     this.calls.actFor(p.home)
     if (path.charCodeAt(0) === 47) return ROOT_INO
-    const { files, kernel } = this
-    const cwd = kernel.proc(p.home, P.Cwd) - 1
-    const handle = kernel.fileWord(cwd, F.Target)
-    return files.outsideFrom(cwd, handle) || files.inoOf(handle)
+    return this.calls.cwd(p)
   }
   /** Whether a program that is about to start should do so in another Worker. */
   protected goesAway(p: Task): boolean {

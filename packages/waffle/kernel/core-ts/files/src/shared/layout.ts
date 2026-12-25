@@ -113,7 +113,10 @@ export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, W
 export enum LoadState { NONE = 0, ASKED = 1, DONE = 2 }
 /** The rest of a row of `LOADS`: what a process wants from the page, a file's contents or a name. */
 export enum AskField {
-  /** The number of the question while there is no answer. Then 0, or the errno below 0 until the process has seen it. */
+  /**
+   * The number of the question while there is no answer. Then the errno below 0, until the process has seen it, or
+   * `-EAGAIN` when it has to look again. 0 when it wants nothing.
+   */
   STATE = 5,
   /** The number of the file whose contents are missing, or of the directory in which the name is. */
   WHAT = 6,
