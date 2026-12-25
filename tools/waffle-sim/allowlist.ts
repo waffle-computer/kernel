@@ -107,6 +107,7 @@ export const GLOBALS = {
   fetch: ABSENT,
   location: ABSENT,
   matchMedia: ABSENT,
+  origin: ABSENT,
   process: ABSENT,
   setImmediate: ABSENT,
 } as const satisfies Record<string, GlobalSource>
