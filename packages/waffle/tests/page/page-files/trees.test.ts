@@ -38,20 +38,10 @@ test(
   LIMIT_MS,
 )
 test(
-  "a volume deeper than any path keeps the directories that it is in",
+  "a volume deeper than any path keeps its tree, and nothing of that is removed",
   async () => {
     const work = await deepTree(true)
     expect(await errnoOf(work.unlink("tree", { recursive: true }))).toBe(Errno.EBUSY)
-    expect(await names(work, "tree")).toContain("deep")
-  },
-  LIMIT_MS,
-)
-// What comes before it is removed. A volume whose path can be told is noticed before the first change.
-test.failing(
-  "and nothing beside them is removed either",
-  async () => {
-    const work = await deepTree(true)
-    await errnoOf(work.unlink("tree", { recursive: true }))
     expect(await names(work, "tree")).toEqual([BEFORE, "deep", AFTER])
   },
   LIMIT_MS,
