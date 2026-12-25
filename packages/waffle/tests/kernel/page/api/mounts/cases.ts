@@ -129,7 +129,7 @@ export const mountCases: readonly PageCase[] = [
   },
   {
     name: "without a saved workspace the budget is for / and /run together, however large it is",
-    right: ["4\n4\n", "none", "none", 28, 28, "none", "large", "none"],
+    right: ["4\n4\n", "none", "none", 28, 28, "none", "large", "none", "works\n"],
     async got({ runtime }) {
       await runtime.dispose()
       const inBudget = <T>(tmpfsBytes: number, work: (own: Runtime) => Promise<T>): Promise<T> =>
@@ -157,7 +157,8 @@ export const mountCases: readonly PageCase[] = [
         const isLarge = blocks.length === 2 && blocks.every((count) => count > 2 ** 22)
         return [isLarge ? "large" : blocks, await writeIn(own)("/work/file", 20)]
       })
-      return small.concat(large)
+      // Not even enough for what the system itself writes. It starts all the same.
+      return small.concat(large, await inBudget(1, (own) => sh(own, "echo works")))
     },
   },
   {
