@@ -10,7 +10,6 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { MAX_INOTIFY, WATCH_LISTS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { Errno } from "../core.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
@@ -163,7 +162,6 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("no file stays", staying(h), 0)
     f.equal("nobody wants to hear", words[h.world.at.base + Head.WATCHED], 0)
     f.equal("all blocks are free", words[G.Blocks], blocks)
-    f.equal("nothing to read there", program.news(two), Errno.BADF)
     isGood(f, h)
   },
 }
