@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
-import { admission } from "./admission-office.ts"
+import { admission } from "./admission/office.ts"
 import {
   auditFiles,
   type Files,
