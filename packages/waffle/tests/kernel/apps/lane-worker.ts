@@ -1,5 +1,6 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
@@ -19,6 +20,8 @@ export interface LaneStart {
   readonly adapters: readonly NumberedAdapter[]
   /** Programs are compiled only once the page has lost a Worker. */
   readonly isSlow?: boolean | undefined
+  /** No byte of a program's file ever comes from the disk. */
+  readonly isStuck?: boolean | undefined
 }
 export type ToLane =
   | LaneStart
@@ -30,12 +33,18 @@ export type FromLane = Failed | RunnerNews
 
 const post = (message: FromLane, moved: Transferable[] = []): void => postMessage(message, moved)
 const lost = Promise.withResolvers<void>()
+class StuckFiles extends Files {
+  override waited(): number {
+    return BLOCK
+  }
+}
 let host: LaneHost | undefined
-function start({ memory, at, bell, image, adapters, isSlow = false }: LaneStart): void {
+function start({ memory, at, bell, image, adapters, isSlow, isStuck }: LaneStart): void {
   addFeatures()
+  const OwnFiles = isStuck ? StuckFiles : Files
   host = new LaneHost(
     new Kernel(memory, at, LANES, bell),
-    new Files(memory, at, LANES + 1),
+    new OwnFiles(memory, at, LANES + 1),
     new SystemImage(image),
     {
       spare: 1,

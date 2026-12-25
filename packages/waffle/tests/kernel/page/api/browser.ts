@@ -2,6 +2,8 @@
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { adapterCases } from "./adapters/cases.ts"
 import { portCases } from "./adapters/port-cases.ts"
+import { bootCases } from "./boot/cases.ts"
+import { bootEndCases } from "./boot/end-cases.ts"
 import { catalogCases } from "./catalog/cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
@@ -17,6 +19,7 @@ import { streamCases } from "./streams/cases.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   adapters: adapterCases.concat(portCases),
+  boot: bootCases.concat(bootEndCases),
   catalog: catalogCases,
   commands: commandCases,
   files: filesCases,

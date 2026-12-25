@@ -4,8 +4,8 @@ inputs:
   bun-version:
     description: Exact Bun version
     required: true
-  node-version:
-    description: Optional Node major or exact version
+  node-release:
+    description: Optional release of actions/node-versions, such as 26.14.0-46561881984
     required: false
 runs:
   using: composite
@@ -13,6 +13,6 @@ runs:
     - shell: bash
       env:
         CI_BUN_VERSION: ${{ inputs.bun-version }}
-        CI_NODE_VERSION: ${{ inputs.node-version }}
+        CI_NODE_RELEASE: ${{ inputs.node-release }}
         GITHUB_TOKEN: ${{ github.token }}
       run: node "$GITHUB_WORKSPACE/tools/ci-bootstrap-tools.ts"

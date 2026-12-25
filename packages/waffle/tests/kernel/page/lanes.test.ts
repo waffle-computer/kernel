@@ -21,6 +21,8 @@ const RUNNER = "/runner.js"
 const LOOK_MS = 1000
 const LONGEST_PAUSE_MS = 10_000
 const LATER_LOOKS = 5
+/** More than a Worker gets that ends no program. */
+const MANY_LOOKS = 30
 const BUN: PageAdapter = { name: "bun", url: "https://site.example/bun.js" }
 const BASH: PageAdapter = { name: "bash", url: "https://site.example/bash.js" }
 
@@ -29,6 +31,8 @@ const workers: SiteWorker[] = []
 let failure: string | undefined
 /** From now on Workers have other Web Locks than the page. */
 let isCleared = false
+/** From now on Workers for lanes don't say that they are ready. */
+let isSlow = false
 class SiteWorker extends PlayedWorker {
   readonly heard: unknown[] = []
   constructor(readonly url: string) {
@@ -42,6 +46,7 @@ class SiteWorker extends PlayedWorker {
   }
   private answer(): void {
     if (this.url !== LANE_WORKER) return this.say({ ready: true })
+    if (isSlow) return
     if (failure !== undefined) return this.onerror!({ message: failure })
     this.say(isCleared ? { otherLocks: true } : { ready: true })
   }
@@ -58,7 +63,7 @@ let system: System | undefined
 beforeEach(() => {
   workers.length = 0
   failure = undefined
-  isCleared = false
+  isCleared = isSlow = false
   restore = playNoPrograms()
   swapGlobalWorker(SiteWorker)
 })
@@ -131,8 +136,8 @@ test("when it can't start, whoever needs it and `onError` hear why, and the next
   await system.openLanes()
   expect(those(LANE_WORKER).length).toBe(2)
 })
-/** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it still has to. */
-function giveAndKill({ kernel, memory, at }: System): () => boolean {
+/** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it has to. */
+function giveAndKill({ kernel, memory, at }: System): boolean {
   const first = new Kernel(memory, at, HOME)
   first.begin()
   const start = packStart({
@@ -148,26 +153,26 @@ function giveAndKill({ kernel, memory, at }: System): () => boolean {
   const slot = first.nextJob()
   first.giveJob(slot, LANES, first.takeJob(slot))
   kernel.kill(pid, Signal.KILL)
-  return () => kernel.dyingIn(LANES) === pid
+  return kernel.dyingIn(LANES) === pid
+}
+/** After this time, the page looks at what it has to do. */
+async function pass({ kernel }: System, clock: PlayedClock, ms: number): Promise<void> {
+  const { looks } = clock
+  clock.now += ms
+  kernel.demandWorker()
+  while (clock.looks === looks) await Bun.sleep(1)
+  await Bun.sleep(1)
 }
 test("a Worker for lanes that ends no program is replaced, and only once when the site's data was cleared", async () => {
   const { system, errors, reloads } = await boot()
   const lanes = await system.openLanes()
   lanes.adapt(file(1), BUN)
   const clock = new PlayedClock()
-  /** The page looks at what it has to do. */
-  const pass = async (ms: number): Promise<void> => {
-    const { looks } = clock
-    clock.now += ms
-    system.kernel.demandWorker()
-    while (clock.looks === looks) await Bun.sleep(1)
-    await Bun.sleep(1)
-  }
   try {
     isCleared = true
-    expect(giveAndKill(system)()).toBe(true)
-    while (those(LANE_WORKER).length < 2) await pass(LOOK_MS)
-    for (let look = 0; look < LATER_LOOKS; look++) await pass(LONGEST_PAUSE_MS)
+    expect(giveAndKill(system)).toBe(true)
+    while (those(LANE_WORKER).length < 2) await pass(system, clock, LOOK_MS)
+    for (let look = 0; look < LATER_LOOKS; look++) await pass(system, clock, LONGEST_PAUSE_MS)
     expect(those(LANE_WORKER).map(({ isEnded }) => isEnded)).toEqual([true, true])
     expect(errors).toEqual([])
     expect(reloads.length).toBe(1)
@@ -175,9 +180,30 @@ test("a Worker for lanes that ends no program is replaced, and only once when th
     clock.end()
   }
 })
+test("a Worker for lanes that needs long to start is not taken for one that ends no program", async () => {
+  const { system, errors } = await boot()
+  const clock = new PlayedClock()
+  try {
+    isSlow = true
+    const opening = system.openLanes()
+    while (those(LANE_WORKER).length === 0) await Bun.sleep(1)
+    expect(giveAndKill(system)).toBe(true)
+    for (let look = 0; look < MANY_LOOKS; look++) await pass(system, clock, LOOK_MS)
+    lastOf(LANE_WORKER).say({ ready: true })
+    await opening
+    expect([those(LANE_WORKER).length, lastOf(LANE_WORKER).isEnded, errors]).toEqual([1, false, []])
+  } finally {
+    clock.end()
+  }
+})
 test("a page that needs a reload starts no Worker for lanes, whoever asks for one", async () => {
   const { system, errors, reloads } = await boot()
+  failure = "no such file"
+  await expect(system.openLanes()).rejects.toThrow(failure)
+  expect(errors.splice(0).length).toBe(1)
+  workers.length = 0
   isCleared = true
+  failure = undefined
   for (let program = 0; program < 3; program++)
     await expect(system.openLanes()).rejects.toThrow("needs a reload")
   expect([those(LANE_WORKER).length, reloads.length, errors]).toEqual([1, 1, []])

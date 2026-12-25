@@ -30,6 +30,7 @@ import {
   Job,
   type Kernel,
   type KernelLayout,
+  newStat,
   NONE,
   OpenFlag,
   P,
@@ -86,6 +87,7 @@ interface Plan {
   /** Those that it has told of by then. */
   readonly adapters?: readonly NumberedAdapter[]
   readonly isSlow?: boolean
+  readonly isStuck?: boolean
   readonly wanted: (page: Told, number: number, init: RunnerInit) => void
   /** A program waits for a port. */
   readonly starting?: () => void
@@ -106,7 +108,7 @@ const NEVER: Plan = { wanted: () => {} }
 
 /** `early` is a program that this Worker is given before it exists, and `between` is done meanwhile. */
 async function open(
-  { adapters = [ADAPTER], isSlow, wanted, starting = () => {}, Files: OwnFiles }: Plan,
+  { adapters = [ADAPTER], isSlow, isStuck, wanted, starting = () => {}, Files: OwnFiles }: Plan,
   early?: string,
   between?: (host: SuspendHost) => void,
 ) {
@@ -152,7 +154,7 @@ async function open(
   // Worker 0 gives it away, and that rings.
   while (early !== undefined && Atomics.load(bell.words, Bell.Rings) === 0) await Bun.sleep(1)
   between?.(host)
-  lane.postMessage({ memory, at, bell, image, adapters, isSlow } satisfies ToLane)
+  lane.postMessage({ memory, at, bell, image, adapters, isSlow, isStuck } satisfies ToLane)
   await Promise.race([up.promise, broken.promise])
   return {
     ...page,
@@ -245,7 +247,7 @@ test(
           words[L.Import] = Special.Refuses
           words[L.Args] = 0
           Atomics.store(words, L.Turn, Turn.Kernel)
-          ring(kernel.bell!.words)
+          ring(new Int32Array(lane.bell))
         }
       },
     })
@@ -254,6 +256,26 @@ test(
       running = start(LANE)
       expect(await ended()).toEqual([running, signaled(Signal.KILL)])
     }
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a program that is killed while its file is read leaves nothing counted",
+  async () => {
+    const { start, ended, kernel } = await open({ ...NEVER, isStuck: true }, undefined, (host) => {
+      const { files, image } = host
+      const stat = newStat()
+      files.actFor(0, 0)
+      files.stat(ROOT_INO, PLAIN, true, stat)
+      image.adapted.add(stat, ADAPTER.number)
+    })
+    const before = kernel.memoryHeld()
+    const pid = start(PLAIN)
+    while (kernel.memoryHeld() === before) await Bun.sleep(1)
+    kernel.kill(pid, Signal.KILL)
+    expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
+    expect(kernel.memoryHeld()).toBe(before)
     expect(kernel.audit()).toEqual([])
   },
   HANG_MS,

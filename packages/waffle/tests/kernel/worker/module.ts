@@ -20,6 +20,8 @@ const MUTABLE = 1
 const HAS_MAXIMUM = 1
 const SHARED = 2
 const MOST_SHARED = 4096
+/** A number goes on in the next byte. */
+const MORE_BYTES = 0x80
 const WASM = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
 
 export interface Signature {
@@ -183,6 +185,27 @@ export function build(shape: Shape): Uint8Array<ArrayBuffer> {
   }
   return all
 }
+
+/** `source` with the byte at `at` as two that mean the same, and the size of its section put right. */
+export function padded(
+  source: Uint8Array<ArrayBuffer>,
+  at: number,
+): Uint8Array<ArrayBuffer> | undefined {
+  const part = sections(source).find(({ from, end }) => at >= from && at < end)
+  if (!part || source[at]! >= MORE_BYTES) return undefined
+  const size = part.end - part.from
+  const bytes = Array.from(source.subarray(0, part.from - u32(size).length)).concat(
+    u32(size + 1),
+    Array.from(source.subarray(part.from, at)),
+    source[at]! | MORE_BYTES,
+    0,
+    Array.from(source.subarray(at + 1)),
+  )
+  return new Uint8Array(bytes)
+}
+/** Where a module says how many memories it has. */
+export const memoryAt = (source: Uint8Array): number =>
+  sections(source).find(({ id }) => id === Section.MEMORY)!.from
 
 /** The functions that a program imports, with their types. */
 export function importsOf(bytes: Uint8Array): Import[] {

@@ -41,7 +41,8 @@ export interface LaneCalls {
   readonly view: DataView
   /**
    * Its first word changes when something happened that the program may want to look at: a signal, a child that ended, or
-   * news on a descriptor that `poll_oneoff` has looked at without waiting. `Atomics.waitAsync` waits for that.
+   * news on a descriptor of the last `poll_oneoff` that didn't wait. That one has to have found none of its descriptors ready:
+   * otherwise nobody watches the others. `Atomics.waitAsync` waits for that.
    */
   readonly news: Int32Array
   /** To the page, when `connect` was registered with the adapter. The scripts of the program can take it, so it proves nothing. */
@@ -106,8 +107,8 @@ export class Caller implements LaneCalls, Cut {
   private readonly spins: number
   isCut = false
   port: MessagePort | undefined
-  /** The program's signal dispatcher, once there is an instance. */
-  dispatch: (() => number) | undefined
+  /** The program's signal dispatcher, once there is an instance. Until then a signal stays where it is. */
+  dispatch = (): number => 0
 
   constructor(
     { control, window, bell }: LaneBuffers,
@@ -175,7 +176,7 @@ export class Caller implements LaneCalls, Cut {
     const { top, isCut } = this
     const kept = this.window.slice(0, top)
     const results = this.results.splice(0)
-    const flags = this.dispatch?.() ?? 0
+    const flags = this.dispatch()
     this.window.set(kept)
     this.top = top
     this.results.push(...results)
