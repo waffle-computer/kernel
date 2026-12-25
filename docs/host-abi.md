@@ -2296,7 +2296,8 @@ blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
 set `SA_RESTART`, as on Linux, where only the first signal taken meets the interrupted call; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
-signal first or it is blocked, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
+signal first, it is blocked, or the dispatcher left it pending, as libc does while it holds a lock of
+its own, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 
@@ -2583,6 +2584,9 @@ therefore asks guests to stop through the process outcome, which they poll:
 - What to poll: `runtime_proc.signal(0, 4)` (or the link loader's injected fatal checkpoint,
   which reads the same state). Poll it periodically while running guest code with no host
   calls, such as from a JavaScript engine's interrupt handler.
+  Programs share Workers, so this call is also where such code lets the others run: when the
+  program's turn is over, the call returns after theirs. It can therefore suspend the program. In a
+  program that shares its Worker, no JavaScript may stand between this call and the program's entry.
 - What means stop: the call throws instead of returning `0` once the process outcome is
   `signaled`. It never consumes a handled signal, and it ignores the interrupt cell.
 - The interrupt cell is not a stop flag. It is one Int32 word in the process's shared control
@@ -3543,8 +3547,8 @@ reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
 | 8      | `f_blocks`  | u64 total blocks                                                         |
 | 16     | `f_bfree`   | u64 free blocks                                                          |
 | 24     | `f_bavail`  | u64 blocks free to an unprivileged process                               |
-| 32     | `f_files`   | u64 total inodes, always 0: the kernel keeps no count of them            |
-| 40     | `f_ffree`   | u64 free inodes, always 0 too                                            |
+| 32     | `f_files`   | u64 total inodes, or 0 where their number has no limit of its own        |
+| 40     | `f_ffree`   | u64 files that still fit, or 0 there too                                 |
 | 48     | `f_fsid`    | Two u32 words, always 0                                                  |
 | 56     | `f_namelen` | Longest file name, 255                                                   |
 | 60     | `f_frsize`  | Fragment size, equal to `f_bsize`                                        |
@@ -3554,7 +3558,8 @@ reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
 The volume that holds the inode answers:
 
 - a volume in memory reports `TMPFS_MAGIC` (`0x01021994`) and its limit in 4096-byte blocks. `/dev` is
-  one, and so are the names in `/dev/pts`, where Linux says devpts;
+  one, and so are the names in `/dev/pts`, where Linux says devpts. Beside a saved root it also reports how
+  many files [all volumes in memory may have together](vfs.md#mounts);
 - a saved volume reports `0x46464157` (the bytes `WAFF`) and
   [its room](storage.md#room-on-the-disk) in 4096-byte blocks;
 - `/proc` reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts.

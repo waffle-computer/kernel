@@ -55,6 +55,8 @@ export enum Handled {
   RESTARTS = 2,
   /** The call is not made again, whatever the handler was installed with. */
   NO_RESTART = 4,
+  /** The program has no dispatcher. Only a Worker of this kind says it. */
+  NOBODY = 8,
 }
 /** On Linux a call that has run such a handler doesn't wait any more. */
 export const endsWaits = (flags: number): boolean =>

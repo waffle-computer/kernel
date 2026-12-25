@@ -58,6 +58,7 @@ export const programToolSources = [
   "shared-memory-limits.ts",
   "program-optimize.ts",
   "program-derivation.ts",
+  "program-pack.ts",
   "program-preparation.ts",
   "wasm-function-imports.ts",
   "program-symbols.ts",

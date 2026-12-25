@@ -1365,7 +1365,9 @@ fn transform_before_with_budget(
     let copies = copies_of(&module, &closure, facts.tables);
     let globals = PassGlobals::after(module.globals);
     let mut functions = PassFunctions::after(originals, &levers);
-    if threaded.is_some() {
+    let thread_root = threaded.as_ref().and_then(|shape| shape.thread.as_ref());
+    let thread_root = thread_root.map(|thread| thread.root.function);
+    if thread_root.is_some() {
         functions = functions.with_thread();
     }
     let accessors = AccessorPlan::build(&module, &globals, functions.accessors_base);
@@ -1423,7 +1425,7 @@ fn transform_before_with_budget(
     };
     let roots = Roots {
         main: entry(root),
-        thread: threaded.map(|shape| entry(shape.thread.root.function)),
+        thread: thread_root.map(entry),
     };
     let generated = generate(
         &module,
