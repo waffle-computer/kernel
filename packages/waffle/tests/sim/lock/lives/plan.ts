@@ -18,6 +18,8 @@ export interface Cut {
   /** In which of its changes, and before which access of it. */
   readonly change: number
   readonly steps: number
+  /** The steps count from when the change is done, so the call breaks down while it frees the files that it has closed. */
+  readonly whenDone?: boolean | undefined
   /** What tidies up after that is cut off too, after so many accesses. The next change does it then. */
   readonly again?: number | undefined
 }
@@ -43,6 +45,8 @@ export interface Life {
   readonly frees?: boolean | undefined
   /** Meanwhile it brings a program from a file, so many times. */
   readonly loads?: number | undefined
+  /** Before each program it looks for one that is not there. Such a call frees nothing, so what is left to free waits for a later turn. */
+  readonly seeks?: boolean | undefined
 }
 export interface DiskPlan {
   readonly times: number

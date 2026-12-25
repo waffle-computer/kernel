@@ -12,9 +12,9 @@ import {
 } from "../../../kernel/core.ts"
 import type { Context } from "../../threads.ts"
 import { AT } from "../tables.ts"
-import { type LivesPlan, N } from "./plan.ts"
+import { type Life, type LivesPlan, N } from "./plan.ts"
 
-const PROGRAM = "/program"
+const [PROGRAM, MISSING] = ["/program", "/missing"] as const
 /** Two open files without a name, as a program has them that nobody else shall find. Each has a page, which is free again after it. */
 const NAMELESS = 2
 const CONTENTS = new Uint8Array(100).fill(7)
@@ -70,14 +70,19 @@ async function openAndClose(files: Files): Promise<void> {
   await nextTurn()
   await files.patient(() => files.close(handle))
 }
+async function seek(files: Files): Promise<void> {
+  const found = await files.patient(() => files.open(ROOT_INO, MISSING, OpenFlag.PATH, 0))
+  if (found !== -StoreErrno.NOENT) throw new Error(`${MISSING} is there: ${found}`)
+}
 /** So many times, or until this Worker hears that it has to stop. */
 export async function bringPrograms(
   files: Files,
-  times: number,
+  { loads = 0, seeks }: Life,
   { note, wasEnded }: Context<LivesPlan>,
 ): Promise<void> {
   try {
-    for (let i = 0; i < times; i++) {
+    for (let i = 0; i < loads; i++) {
+      if (seeks) await seek(files)
       await openAndClose(files)
       await nextTurn()
     }
