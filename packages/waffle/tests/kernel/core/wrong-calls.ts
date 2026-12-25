@@ -4,8 +4,9 @@
  * becomes of the descriptor. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/wrong-calls.ts [CASE...]`.
  */
+import { MOST_PIECES } from "../../../kernel/abi/guest.ts"
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
-import { ENOTSUP, MOST_PIECES, Open, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, Open, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
 import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, F, StoreErrno } from "../core.ts"
