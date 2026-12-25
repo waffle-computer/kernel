@@ -263,7 +263,7 @@ fn count_change() {
 }
 /// The disk Worker saves changes. Wake it if it sleeps, or if it waits for a quiet moment and too much has piled up.
 #[inline(never)]
-fn tell_disk() {
+pub(crate) fn tell_disk() {
     let state = head().disk_state().load();
     let is_asleep = match state {
         Some(DiskState::Idle) => true,

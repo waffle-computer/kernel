@@ -838,7 +838,10 @@ export function differences(left: Tables, right: Tables, undone = false): string
   return bad
 }
 /** `own` are the handles that a Worker has for itself. */
-export function broken({ kernel, files }: World, own: readonly number[] = []): string[] {
+export function broken(
+  { kernel, files }: { readonly kernel: Kernel; readonly files: Files },
+  own: readonly number[] = [],
+): string[] {
   return kernel.audit().concat(auditFiles(kernel, files, own), check(files))
 }
 /**

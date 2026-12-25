@@ -23,10 +23,12 @@ import {
 import { Fifo, FIFO_BASE, MAX_FIFOS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { type CombinedCalls, Head, type KernelLayout } from "../core.ts"
+import { ROOM } from "../../../kernel/core/area.ts"
+import { GroupRow, GroupsHead } from "../../../kernel/core/memory-groups.ts"
+import { Head, type KernelLayout } from "../core.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { watch } from "./version.ts"
+import { type InWorker, watch } from "./version.ts"
 
 /** Where the module changes something. */
 export interface Site {
@@ -144,11 +146,16 @@ const ROWS: readonly Rows[] = [
   { first: PIPE_BASE, words: Pipe.WORDS, count: MOST_PIPES, state: Pipe.State },
   { first: FIFO_BASE, words: Fifo.WORDS, count: MAX_FIFOS, state: Fifo.Inode },
 ]
+/** The table that a page has only when it asks for it. */
+const groupRowsIn = (words: Int32Array): Rows => ({
+  first: words[GroupsHead.GroupRows]! / Int32Array.BYTES_PER_ELEMENT,
+  words: GroupRow.WORDS,
+  count: words[GroupsHead.GroupRowCount]!,
+  state: GroupRow.UsedFor,
+})
 /** Where the row with this word says whether it is free. */
-function stateOf(word: number): number | undefined {
-  const table = ROWS.find(
-    ({ first, words, count }) => word >= first && word < first + words * count,
-  )
+function stateOf(all: readonly Rows[], word: number): number | undefined {
+  const table = all.find(({ first, words, count }) => word >= first && word < first + words * count)
   if (!table) return undefined
   const { first, words, state } = table
   return first + Math.floor((word - first) / words) * words + state
@@ -198,12 +205,14 @@ export const readSites = async (module = "kernel"): Promise<readonly Site[]> =>
 export async function checkStores(core: string | undefined): Promise<void> {
   if (core !== Core.CHECKED) return
   const sites = await readSites()
-  watch.stores = (tables: WebAssembly.Memory, { kernel }: CombinedCalls) => {
+  watch.stores = (tables: WebAssembly.Memory, { kernel }: InWorker) => {
     const { at } = kernel
     const words = new Int32Array(tables.buffer)
     const [lock, count] = [at.base + Head.LOCK, at.base + Head.UNDO]
     const { areas, undo } = addressesOf(tables, at) as unknown as Record<string, number>
     const list = undo! >> 2
+    const endOfAreas = areas! + ROOM.FROM + ROOM.BYTES
+    const rows = ROWS.concat(groupRowsIn(words))
     const isMine = (): boolean => (words[lock]! & LOCK_NUMBER) === kernel.worker + 1
     /** What a word said when this change began, if that is written down. */
     const before = (word: number): number | undefined => {
@@ -214,7 +223,7 @@ export async function checkStores(core: string | undefined): Promise<void> {
     }
     /** This change has freed the row itself, so an undo has to bring back all of it. */
     const isLost = (word: number, { within }: Site): boolean => {
-      const state = within.includes(CONFIRMS) ? undefined : stateOf(word)
+      const state = within.includes(CONFIRMS) ? undefined : stateOf(rows, word)
       return state !== undefined && (before(state) ?? 0) !== 0
     }
     /** The lock, and the list itself. */
@@ -223,8 +232,8 @@ export async function checkStores(core: string | undefined): Promise<void> {
     return (index, address) => {
       const site = sites[index]!
       reached.add(index)
-      // The Worker's own area lies behind the tables.
-      if (!isStore(site) || address >= areas!) return
+      // The areas of the Workers and the page's room.
+      if (!isStore(site) || (address >= areas! && address < endOfAreas)) return
       const word = address >> 2
       const say = (what: string): void =>
         void strayStores.add(`${site.line} stores ${what}, in ${site.within.join(" < ")}`)

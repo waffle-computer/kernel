@@ -8,7 +8,7 @@ use crate::program::{Pieces, Span};
 use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
-use crate::{Here, errno_of, host, once_free, once_free_long};
+use crate::{Here, again, errno_of, host, once_free, once_free_long};
 use abi::layout::{Errno, area, kernel as limits, step, wire};
 use abi::{Reply, TO_SAVE};
 
@@ -66,6 +66,20 @@ impl Moved {
     fn has_begun(&self) -> bool {
         self.bytes > 0 || self.end.is_some()
     }
+    /// What a call has moved is its answer, also when the rest is not for here. Whoever has taken a place in a file has moved
+    /// something. Should there be nothing after all, the program must not take that for the end of the file.
+    #[inline(always)]
+    fn over_with_a_part(self) -> Moved {
+        let otherwise = if self.bytes > 0 {
+            Ok(())
+        } else {
+            Err(Errno::EIO.into())
+        };
+        Moved {
+            end: Some(self.end.unwrap_or(otherwise)),
+            ..self
+        }
+    }
 }
 /// Tells the program what came of its call. When that isn't over, the import that was there before goes on behind what is moved
 /// already.
@@ -87,6 +101,9 @@ fn settle(
     // The handlers that `finish` runs make calls of their own.
     drop(tries);
     let errno = if moved.has_to_save {
+        if again::hands_on(bytes | TO_SAVE) {
+            return finish(call, 0, Errno::EINTR as i32);
+        }
         errno_of_saving()
     } else if bytes > 0 {
         wire::SUCCESS
@@ -95,6 +112,18 @@ fn settle(
     };
     if errno == wire::SUCCESS {
         out.put_word::<0>(bytes);
+    }
+    finish(call, 0, errno)
+}
+/// What is left of a write when the try before this one has written everything, as [`settle`] has handed it on.
+#[inline(never)]
+fn save_only(call: Call, out: u32, done: u32) -> Done {
+    let Some(out) = Span::of(out, size_of::<u32>() as u32) else {
+        return finish(call, 0, Errno::EFAULT as i32);
+    };
+    let errno = errno_of_saving();
+    if errno == wire::SUCCESS {
+        out.put_word::<0>(done & !TO_SAVE);
     }
     finish(call, 0, errno)
 }
@@ -142,6 +171,12 @@ fn settle_taken(
     taken: Taken,
     make: impl FnOnce(i64) -> i32,
 ) -> Done {
+    // JavaScript makes a call of a lane only when this module is through with it, and then nobody would put the position right.
+    let moved = if cfg!(feature = "lane") {
+        moved.over_with_a_part()
+    } else {
+        moved
+    };
     if moved.end.is_some() {
         taken.end(fd, moved.bytes, tries.how());
     }
@@ -257,6 +292,9 @@ fn taken_with(moved: u32) -> Option<Taken> {
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_write")]
 pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
+    if let Some(done) = again::done_before() {
+        return save_only(Call::Write, out, done);
+    }
     let make = || slow::fd_write(fd, pieces, count, out);
     let (out_there, list, total) = match begin(pieces, count, out) {
         Some(Ok(begun)) => begun,
@@ -282,6 +320,9 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_pwrite")]
 pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> Done {
+    if let Some(done) = again::done_before() {
+        return save_only(Call::WriteAt, out, done);
+    }
     let make = || slow::fd_pwrite(fd, pieces, count, position, out);
     let (out_there, list, total) = match begin(pieces, count, out).filter(|_| position >= 0) {
         Some(Ok(begun)) => begun,
@@ -289,17 +330,21 @@ pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out
         None => return elsewhere(Call::WriteAt, 0, 0, make),
     };
     let mut tries = tries_at_place(total);
-    let from = position as f64;
+    let moved = write_at(&mut tries, fd, position as f64, list, total);
+    settle(Call::WriteAt, fd, out_there, tries, moved, make)
+}
+/// All steps of a write that does not go by the position of the open file.
+#[inline(always)]
+fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> Moved {
     if total > area::STAGE_BYTES {
-        let (moved, _) = write_long(&mut tries, fd, Some(from), list, total);
+        let (moved, _) = write_long(tries, fd, Some(from), list, total);
         if moved.has_begun() {
-            return settle(Call::WriteAt, fd, out_there, tries, moved, make);
+            return moved;
         }
     }
-    let moved = write_pieces(&mut tries, list, total, |done, wanted, how| {
+    write_pieces(tries, list, total, |done, wanted, how| {
         kernel::write(caller(), fd, from + done as f64, wanted, how)
-    });
-    settle(Call::WriteAt, fd, out_there, tries, moved, make)
+    })
 }
 /// Says to the kernel that the bytes go where the position of the open file is.
 const AT_POSITION: f64 = -1.0;
