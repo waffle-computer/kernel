@@ -4,12 +4,17 @@ import { Phase, readMessage, Say } from "../../../../../kernel/page/api/tabs/mes
 
 const MINE = 4
 const HERE = { kind: Say.Here, rev: MINE, leaderId: "a", phase: Phase.Ready }
+const SHOW = { kind: Say.Show, rev: MINE, leaderId: "a", viewer: "b-1" }
 
 test("a question and an answer of the same version", () => {
   expect(readMessage({ kind: Say.Probe, rev: MINE }, MINE)).toEqual({ kind: Say.Probe, rev: MINE })
-  expect(readMessage(HERE, MINE)).toEqual({ ...HERE, published: undefined })
+  expect(readMessage(HERE, MINE)).toEqual({ ...HERE, published: undefined, isServing: false })
   const published = { count: 2, state: { windows: [1, null] } }
-  expect(readMessage({ ...HERE, published }, MINE)).toEqual({ ...HERE, published })
+  const all = { ...HERE, published, isServing: true }
+  expect(readMessage(all, MINE)).toEqual(all)
+})
+test("a view asks its leader for terminals, in the same version", () => {
+  expect(readMessage(SHOW, MINE)).toEqual(SHOW)
 })
 test.each([
   ["no message", undefined],
@@ -23,6 +28,9 @@ test.each([
   ["a leader with an empty name", { ...HERE, leaderId: "" }],
   ["another phase", { ...HERE, phase: "ending" }],
   ["no phase", { ...HERE, phase: undefined }],
+  ["a view of another version", { ...SHOW, rev: 3 }],
+  ["a view without a name", { ...SHOW, viewer: undefined }],
+  ["a view of nobody", { ...SHOW, leaderId: undefined }],
 ])("%s is nothing", (_, data) => {
   expect(readMessage(data, MINE)).toBeUndefined()
 })
@@ -34,5 +42,6 @@ test("a state without a number is none", () => {
   expect(readMessage({ ...HERE, published: { state: 1 } }, MINE)).toEqual({
     ...HERE,
     published: undefined,
+    isServing: false,
   })
 })

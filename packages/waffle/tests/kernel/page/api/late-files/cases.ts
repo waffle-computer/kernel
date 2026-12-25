@@ -1,6 +1,5 @@
 /** Late files in a real browser: real programs wait for them, and the page brings them. */
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import { startMachine } from "../../../../../kernel/page/own/machine.ts"
 import type { PendingFile, PendingOptions } from "../../../../../kernel/page/types/pending.ts"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import type { Runtime } from "../../../../../runtime.ts"
@@ -67,7 +66,7 @@ async function storeIn({ filesystem }: Runtime, path = "/work"): Promise<Store> 
 function counted(): { runtime: Runtime; open(most: number): Promise<number> } {
   let count = (): number => 0
   const runtime = createRuntime({}, async (...given) => {
-    const machine = await startMachine(...given)
+    const machine = await Place.start(...given)
     count = () => machine.files.orphansOf(PAGE_OWNER).length
     return machine
   })

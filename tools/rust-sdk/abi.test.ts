@@ -1,3 +1,4 @@
+import type { Runtime } from "../../packages/waffle/index.ts"
 import { withCommand } from "./command.ts"
 import { checkNegativeControls } from "./abi-controls.ts"
 import { mkdtemp, rm } from "node:fs/promises"
@@ -12,12 +13,13 @@ import { Profile } from "./link.ts"
 const command = "/bin/abi"
 
 async function checkAbi(bytes: Uint8Array<ArrayBuffer>) {
-  await withCommand(command, bytes, async (runtime) => {
+  const exercise = async (runtime: Runtime): Promise<void> => {
     const result = await runtime.run(command, [], { cwd: "/work", deadlineMs: 60_000 })
     expect(new TextDecoder().decode(result.stderr.bytes)).toBe("")
     expect(result.exit).toMatchObject({ kind: "exited", code: 0 })
     expect(new TextDecoder().decode(result.stdout.bytes)).toBe("waffle-libc-abi ok\n")
-  })
+  }
+  await withCommand(command, bytes, exercise, "posix_fallocate")
 }
 
 async function buildAbi(directory: string, target: WasiTarget, deadline: AbortSignal) {

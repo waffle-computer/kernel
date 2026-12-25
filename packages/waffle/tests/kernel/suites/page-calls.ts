@@ -18,25 +18,27 @@ const BROUGHT: readonly Guest[] = [
   guestOf(join(API, "catalog/forks.c")),
   guestOf(join(API, "catalog/counting-threads.c")),
 ].map((guest) => ({ ...guest, isApart: true }))
-const GUESTS = BROUGHT.concat(
-  [
-    "boot/first.c",
-    "commands/tree.c",
-    "life/ticking-threads.c",
-    "mounts/fills-mount.c",
-    "mounts/service.c",
-    "network/addresses.c",
-    "network/dials.c",
-    "network/serves.c",
-    "rooted/rival.c",
-    "streams/yes.c",
-    "terminals/glass.c",
-  ].map((file) => guestOf(join(API, file))),
-  ["exec-waits.c", "open-waits.c"].map((file) =>
-    guestOf(join(API, "../../../page/page-life", file)),
-  ),
-  guestOf(join(import.meta.dir, "../../fixtures/pid1-boot-guest.c")),
+/** What the groups' cases run beside the system's programs, in a page as in Node and Bun. */
+export const OF_CASES: readonly Guest[] = [
+  "../../../fixtures/pid1-boot-guest.c",
+  "boot/first.c",
+  "commands/tree.c",
+  "life/ticking-threads.c",
+  "life/zone-calls.c",
+  "mounts/fills-mount.c",
+  "mounts/service.c",
+  "network/addresses.c",
+  "network/dials.c",
+  "network/serves.c",
+  "rooted/rival.c",
+  "streams/yes.c",
+  "terminals/glass.c",
+].map((file) => guestOf(join(API, file)))
+/** These wait for programs and files that only a page's server has. */
+const LATE = ["exec-waits.c", "open-waits.c"].map((file) =>
+  guestOf(join(import.meta.dir, "../../page/page-life", file)),
 )
+const GUESTS = BROUGHT.concat(OF_CASES, LATE)
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",
@@ -52,7 +54,7 @@ const WITH_RUN = [
   "s2a-sigchld-waitid",
   "s2b-sigpipe",
 ].map((name) => `linux/${name}`)
-const olderPrograms = async (): Promise<MainProgram[]> =>
+export const olderPrograms = async (): Promise<MainProgram[]> =>
   (await mainPrograms()).filter(({ name }) => WITH_RUN.includes(name))
 /** The page's name for `PageCases`. */
 const READY = "pageCases"
@@ -79,8 +81,14 @@ async function pageCalls(run: TestRun): Promise<void> {
       recover: () => tab.reload(),
     })
 }
-async function check(tab: TestPage, { guest, expected }: MainProgram): Promise<string | undefined> {
-  const got = await tab.evaluate(startInPage, pathOf(guest))
+const check = (tab: TestPage, program: MainProgram): Promise<string | undefined> =>
+  checkOutput(program, (path) => tab.evaluate(startInPage, path))
+/** What is wrong with the output and the status of an older program, or nothing. */
+export async function checkOutput(
+  { guest, expected }: MainProgram,
+  start: (path: string) => Promise<string>,
+): Promise<string | undefined> {
+  const got = await start(pathOf(guest))
   const wanted = JSON.stringify([await Bun.file(expected!).text(), 0])
   return got === wanted ? undefined : `got ${got}, not ${wanted}`
 }
