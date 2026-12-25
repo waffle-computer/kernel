@@ -28,7 +28,15 @@ import { planned } from "../runner/plan.ts"
 import { buildSite, Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
-import { type Groups, named, runInPage, type Script, withNewLibrary } from "./script-cases.ts"
+import { joins, JOINED } from "../worker/threaded.ts"
+import {
+  type Groups,
+  named,
+  print,
+  runInPage,
+  type Script,
+  withNewLibrary,
+} from "./script-cases.ts"
 
 /** Programs that never fork, so all of them can run behind a lane. */
 const PLAIN =
@@ -50,6 +58,11 @@ const STRANGERS = "strangers"
 const REALM = "realm"
 /** After each attack the kernel must still work. */
 const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "still here\n"]
+/** The image has no `chmod`, but a copy may run like what it was copied from. */
+const brought = (bytes: Uint8Array): string => `cp /usr/bin/clear x; ${print(bytes)} >x`
+/** What `env` goes on as, and `starts` starts, has threads and comes from outside, so it has no lane. */
+const GOES_ON: Script = [`${brought(joins)}; env ./x; echo $?; rm x`, `${JOINED}\n`]
+const STARTS: Script = [`${brought(joins)}; starts ./x; rm x`, `exit ${JOINED}\n`]
 interface Part {
   /** The programs that run behind a lane. */
   readonly lanes: readonly string[]
@@ -64,6 +77,7 @@ const PARTS: Readonly<Record<string, Part>> = {
       shell: CASES,
       files: FILE_CASES,
       proc: PROC_CASES,
+      "with threads": [GOES_ON],
     },
     needNewLibrary: { exec: EXEC_CASES, vfork: VFORK_CASES },
   },
@@ -100,7 +114,7 @@ const RUNG = QUIET.flatMap((command): Script[] => [
   [`${COMPILED}; rings wait ${command}`, RANG.waits],
   [`${COMPILED}; rings read ${command}`, RANG.reads],
 ])
-/** The cases of `AREA`, where every program has a lane, and so has whatever it starts. */
+/** The cases of `AREA`, whose programs all have a lane. */
 async function programsPart(): Promise<Part> {
   const cases = await findCases([`${AREA}/`])
   const withPath = ([script, out, status]: Script): Script => [
@@ -121,6 +135,7 @@ async function programsPart(): Promise<Part> {
       killed: [withPath(KILLED_FROM_OUTSIDE)],
       held: [HELD, HELD_BESIDE, KEPT].map(withPath),
       rung: RUNG.map(withPath),
+      "with threads": [withPath(STARTS)],
     },
   }
 }

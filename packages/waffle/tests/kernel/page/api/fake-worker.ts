@@ -32,6 +32,7 @@ import {
   USER,
   WOULD_BLOCK,
 } from "../../core.ts"
+import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
 import { startLater } from "./start-later.ts"
 
 const WORKER = 1
@@ -53,6 +54,8 @@ export interface FakeProgram {
   /** False when nobody reads. */
   write(fd: number, data: string | Uint8Array): Promise<boolean>
   isClosed(fd: number): boolean
+  /** Ends the program when somebody has killed it. */
+  mustGoOn(): void
   /** Never settles. Only a signal ends the program. */
   sleep(): Promise<never>
   /** Does the same, but tries to have a child once it was killed, which would sleep too. A real program can be in the middle of a fork then. */
@@ -197,6 +200,7 @@ class FakeWorker {
       env,
       slot,
       isClosed: (fd) => pipeOf(fd) === NONE,
+      mustGoOn: () => this.checkKilled(slot),
       read: async (fd) => {
         const pipe = pipeOf(fd)
         if (pipe === NONE) return undefined
@@ -243,17 +247,23 @@ function linesOf({ bytes, count }: StringBlock): string[] {
 
 export interface Made {
   readonly runtime: Runtime
-  readonly files: Files
+  readonly files: PageFiles
   /** The tables as the programs see them. */
   readonly worker: Kernel
   /** What the Workers would know about programs. */
   readonly image: SystemImage
+  /** Paths of the programs that the page wanted compiled before anybody started them. */
+  readonly compiled: readonly string[]
+  /** Whom programs ask for files that come later. */
+  readonly pending: Pending
   /** Where the page says that files of copies for `fork` are, by the number of the program. */
   readonly placed: readonly (readonly [number, readonly string[]])[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
   stopWorker(): void
+  /** As when the storage of the workspace is gone. */
+  loseWorkspace(): void
 }
 /** `beside` is there before the page makes its first call. The page itself installs the programs in `later`. */
 export function makeRuntime(
@@ -266,7 +276,7 @@ export function makeRuntime(
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
+  const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
   for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
@@ -283,6 +293,7 @@ export function makeRuntime(
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
+  const compiled: string[] = []
   const placed: (readonly [number, readonly string[]])[] = []
   const machine: Machine = {
     kernel,
@@ -290,9 +301,14 @@ export function makeRuntime(
     image,
     watches: () => addedTo(kernel).watches,
     bring,
+    async compileAhead(path) {
+      compiled.push(path)
+      await Bun.sleep(1)
+    },
     placeCopies: (...given) => void placed.push(given),
     packedProblem,
     stop: () => {
+      pending.stop()
       worker.stop()
       return Promise.resolve(true)
     },
@@ -303,8 +319,12 @@ export function makeRuntime(
     files,
     worker: own,
     image,
+    compiled,
+    pending,
     placed,
     started: worker.started,
     stopWorker: () => worker.stop(),
+    loseWorkspace: () =>
+      life?.ownership.lose({ reason: OwnerLossReason.StorageLost, message: "The storage is gone" }),
   }
 }

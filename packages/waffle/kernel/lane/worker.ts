@@ -32,12 +32,14 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
     onSpent: (spent) => post({ spent }),
   })
   for (const compiled of setup.known) host.learn(compiled)
+  for (const file of setup.knownFiles) host.learnFile(file)
   for (const message of early.splice(0)) take(message)
   post({ ready: true })
   await host.open()
 }
 function take(message: ToLaneWorker): void {
   if ("compiled" in message) host!.learn(message.compiled)
+  if ("compiledFile" in message) host!.learnFile(message.compiledFile)
   if ("lost" in message) host!.lose(message)
 }
 onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
