@@ -2,6 +2,7 @@
  * The only way to the kernel's core: the tables that all Workers share, the file store in them, and the calls that work on
  * both under one lock. All other code imports it from here and never past this file.
  */
+export { ENXIO } from "./core-ts/abi/wire.ts"
 export { movesAtPlace } from "./core-ts/combined/at-place.ts"
 export { auditFiles } from "./core-ts/combined/audit.ts"
 export { CombinedCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
@@ -184,7 +185,12 @@ export {
   newReceived,
 } from "./core-ts/terminals/kernel/sockets.ts"
 export { Lflag, Oflag, TermiosWord } from "./core-ts/terminals/kernel/termios.ts"
-export { Master, type Terminals, Y as TerminalRow } from "./core-ts/terminals/kernel/tty.ts"
+export {
+  Master,
+  PTY_MAJOR,
+  type Terminals,
+  Y as TerminalRow,
+} from "./core-ts/terminals/kernel/tty.ts"
 export {
   Bit,
   EVENT_BYTES,
@@ -192,4 +198,5 @@ export {
   type FileWatches,
   InotifyState,
 } from "./core-ts/terminals/kernel/watches.ts"
+export { PTMX } from "./core-ts/terminals/terminal-calls.ts"
 export { watchPath } from "./core-ts/terminals/watch-calls.ts"

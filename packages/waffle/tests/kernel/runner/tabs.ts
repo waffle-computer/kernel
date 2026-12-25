@@ -67,21 +67,36 @@ interface Kept {
   readonly left: Left | null
 }
 type Asked = [name: string, op: string, args: unknown[]]
+/** No file, but an answer that comes late. A page that waits for it does nothing else and hears nothing. */
+const HELD = "/held"
+class HeldAnswer {
+  private asked = Promise.withResolvers<() => void>()
+  readonly respond = (path: string): Promise<Response> | undefined => {
+    if (path !== HELD) return undefined
+    return new Promise((answer) => this.asked.resolve(() => answer(new Response())))
+  }
+  /** What comes out gives the answer. */
+  async whenAsked(): Promise<() => void> {
+    const answer = await this.asked.promise
+    this.asked = Promise.withResolvers()
+    return answer
+  }
+}
 export class Tabs {
   private wrong: string[] = []
   private constructor(
     private readonly tab: TestPage,
     readonly engine: PlaywrightEngine,
+    private readonly held: HeldAnswer,
   ) {}
   static async open(run: TestRun): Promise<Tabs> {
     const { engine } = run.plan
     if (!isPlaywright(engine)) throw new Error(`${engine} has no tabs`)
     // With a process kept ready for the next tab, nobody can tell which process a tab got.
     const firefoxUserPrefs = { "dom.ipc.processPrelaunch.enabled": false }
-    return new Tabs(
-      await TestPage.open(run, Site.Tabs, { ready: GLOBAL, firefoxUserPrefs }),
-      engine,
-    )
+    const held = new HeldAnswer()
+    const options = { ready: GLOBAL, firefoxUserPrefs, respond: held.respond }
+    return new Tabs(await TestPage.open(run, Site.Tabs, options), engine, held)
   }
   get context() {
     return this.tab.context
@@ -139,6 +154,20 @@ export class Tabs {
   until = (tab: Tab, ...states: readonly string[]): Promise<string> =>
     this.inTime(`until ${states.join(" or ")}`, tab.call<string>("until", ...states))
   state = (tab: Tab): Promise<State> => tab.call<State>("state")
+
+  /** Returns once the page does nothing any more. What comes out lets it go on. */
+  async standStill({ page }: Tab): Promise<() => Promise<void>> {
+    const standing = page.evaluate((path) => {
+      const request = new XMLHttpRequest()
+      request.open("GET", path, false)
+      request.send()
+    }, HELD)
+    const answer = await this.inTime("stand still", this.held.whenAsked())
+    return () => {
+      answer()
+      return standing
+    }
+  }
 
   /** The page hears that it is left. In WebKit one that calls `window.close()` does too, but can't write down any more what it hears. */
   async close(tab: Tab): Promise<void> {

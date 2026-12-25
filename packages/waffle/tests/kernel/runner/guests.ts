@@ -13,6 +13,7 @@ import { loadWafflify } from "../../../interrupt/wafflify-prepare.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../../scripts/fixture-sysroot.ts"
 import { buildLibrary, libraryName, linked, wantedBy } from "./linked-guests.ts"
 import { fetchedSource, PACKAGE, type Remote } from "./places.ts"
+import { ran } from "./ran.ts"
 
 /** A C program for a test. */
 export interface Guest {
@@ -106,9 +107,9 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     const raw = join(out, `${guest.name}.raw`)
     const command = [join(sdk, "bin/clang"), `--target=${target}`, `--sysroot=${sysroot}`]
     const libraries = await Promise.all(
-      (guest.libraries ?? []).map((library) => buildLibrary(library, command, out, compile)),
+      (guest.libraries ?? []).map((library) => buildLibrary(library, command, out, ran)),
     )
-    await compile(
+    await ran(
       command.concat(
         ["--no-wasm-opt", "-O2", `-Wl,--max-memory=${MOST_MEMORY[target]}`],
         STACK,
@@ -144,7 +145,7 @@ export async function buildForLinux(guests: readonly Guest[], out: string): Prom
     const shared = libraries.map((library) => join(dirname(to), `${libraryName(library)}.so`))
     await Promise.all(
       libraries.map((library, at) =>
-        compile(command.concat("-fPIC", "-shared", library, "-o", shared[at]!)),
+        ran(command.concat("-fPIC", "-shared", library, "-o", shared[at]!)),
       ),
     )
     // The program needs none of their names itself, and they need some of its.
@@ -156,7 +157,7 @@ export async function buildForLinux(guests: readonly Guest[], out: string): Prom
             `-L${dirname(to)}`,
           )
         : []
-    await compile(command.concat(files, ["-lm"], more, ["-o", to]))
+    await ran(command.concat(files, ["-lm"], more, ["-o", to]))
   })
 }
 
@@ -164,11 +165,6 @@ const placeOf = async ({ source }: Guest): Promise<string> =>
   typeof source === "string" ? source : fetchedSource(source)
 async function findSysroot(target: WasiTarget): Promise<string> {
   return (developmentSysroot(target) ?? (await pinnedFixtureSysroot(target, undefined))).path
-}
-async function compile(command: readonly string[]): Promise<void> {
-  const child = Bun.spawn(Array.from(command), { stdout: "ignore", stderr: "pipe" })
-  const errors = await new Response(child.stderr).text()
-  if ((await child.exited) !== 0) throw new Error(`${command.join(" ")}\n${errors}`)
 }
 async function onAll<T, R>(all: readonly T[], work: (one: T) => Promise<R>): Promise<R[]> {
   const results: R[] = []
