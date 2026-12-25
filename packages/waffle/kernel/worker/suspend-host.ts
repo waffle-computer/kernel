@@ -949,7 +949,8 @@ export class SuspendHost extends Host {
         this.resumed()
         return this.goHome(home, lenders, lender)
       }
-      if (this.instances.whyNone === BLOCK) return void this.moveInWithRoom(program, lenders, lender)
+      if (this.instances.whyNone === BLOCK)
+        return void this.moveInWithRoom(program, lenders, lender)
       this.bury(lender, lenders)
     }
   }

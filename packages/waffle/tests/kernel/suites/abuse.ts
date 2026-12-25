@@ -44,8 +44,10 @@ const MORE_RESTS = 10
  * but not for two copies.
  */
 const THIRD = 1250
-/** What a large program could have alone. A shell beside it is too much. */
-const MOST = LITTLE.pages - LITTLE.spare
+/** The shared memory that programs with threads have used is never given back, and has a little less. */
+const SHARED = 64
+/** What a large program could have beside that. A shell is too much then. */
+const MOST = LITTLE.pages - LITTLE.spare - SHARED
 const KILLED = 137
 interface Insisting {
   /** What asks for more than there is room for, until somebody ends it, and what it says on each refusal. */
@@ -92,7 +94,11 @@ async function restsBetween(page: KernelPage, file: string, enough: number): Pro
 /** `long` has 200 MiB, and only a few bytes of that are anywhere. */
 const LONG = "cp x long; dd if=/dev/null of=long bs=1M seek=200 count=0 2>/dev/null"
 /** A child asks for room again and again in the memory of its parent, who has it back soon enough to end the child. */
-async function outlasts(page: KernelPage, way: string, script: string): Promise<string | undefined> {
+async function outlasts(
+  page: KernelPage,
+  way: string,
+  script: string,
+): Promise<string | undefined> {
   await bootLittle(page, way)
   await page.sh(`${NEW}; ${LONG}`)
   const { out, err, status } = await page.sh(script)

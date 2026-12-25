@@ -6,8 +6,8 @@ import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { brokenRules, Kernel, P, Task } from "../core.ts"
-import { PAGE, spareMemory } from "../../../kernel/worker/program.ts"
-import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
+import { spareMemory } from "../../../kernel/worker/program.ts"
+import { EMPTY_TABLE, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import type { MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
@@ -252,9 +252,8 @@ testReleased("nor does the start of a program that waits for room for its memory
   expect({ out, err, kept: other.pages }).toEqual({ out: "0\n", err: "", kept: 0 })
   isRight(host)
 })
-/** What a program with the largest tables has beside its memory. */
-const TABLES = (MOST_ENTRIES * ENTRY_BYTES) / PAGE
 testReleased("the start of a program waits for room for its tables too", async () => {
+  // They take 320 pages.
   const table = MOST_ENTRIES - EMPTY_TABLE
   const host = await withPrograms(
     { large: { ...growOnce(1), pages: 600, table } },
@@ -267,13 +266,15 @@ testReleased("the start of a program waits for room for its tables too", async (
   isRight(host)
 })
 testReleased("and so does a fork", async () => {
-  const { host, memory, size } = await roomFor(2)
+  // Without turns that end, only the fork asks for room.
+  const { host, memory, size } = await roomFor(2, Infinity)
   host.slots.makeRoom()
   const shell = await host.programFor("dash")
-  // As if it were a program from outside.
-  shell.tables = TABLES
-  memory.pages += 2 * TABLES
-  using other = keeping(host, Math.floor((size + TABLES) / 2))
+  // As if it were a program from outside, with tables larger than its memory. That may have up to half as much again as it uses.
+  shell.tables = 4 * size
+  memory.pages = 2 * shell.tables + 3 * size
+  // Beside this there is room for the tables of one, but not of two.
+  using other = keeping(host, 2 * size)
   const { out, err } = await sh(host, `${GROWS}; x=$(echo a); echo $x`)
   expect({ out, err, kept: other.pages }).toEqual({ out: "a\n", err: "", kept: 0 })
   host.slots.makeRoom()
