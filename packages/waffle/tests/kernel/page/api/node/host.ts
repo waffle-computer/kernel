@@ -13,6 +13,7 @@ import { bootEndCases } from "../boot/end-cases.ts"
 import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
 import { breaking, lostCases } from "../life/lost-cases.ts"
+import { nameCases } from "../life/names-cases.ts"
 import { here } from "../life/tools.ts"
 import { mountCases } from "../mounts/cases.ts"
 import { networkCases } from "../network/cases.ts"
@@ -22,6 +23,7 @@ import { streamCases } from "../streams/cases.ts"
 import { terminalCases } from "../terminals/cases.ts"
 import { breakerInHost } from "./breaker.ts"
 import { hostCases, type Outside, outside, type Second, second } from "./cases.ts"
+import { largeCases } from "./large-cases.ts"
 import { running } from "./running.ts"
 import { threadCases } from "./thread-cases.ts"
 
@@ -69,7 +71,8 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
   files: filesCases,
   host: hostCases,
-  life: lostCases,
+  large: largeCases(programs),
+  life: lostCases.concat(nameCases),
   mounts: mountCases,
   network: networkCases,
   observe: observeCases,

@@ -2,7 +2,8 @@
 import { raise } from "../../abi/trap.ts"
 import { Doing, W, WORKER_BASE } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 
-export const Mishap = { TRAP: "trap", STUCK: "stuck" } as const
+/** An `ERROR` is one of JavaScript, which a program could catch if it came that far. */
+export const Mishap = { TRAP: "trap", ERROR: "error", STUCK: "stuck" } as const
 export type Mishap = (typeof Mishap)[keyof typeof Mishap]
 /** Where a Worker says that it stands still, as `Doing.Stuck`. */
 export const stuckAt = (worker: number): number => WORKER_BASE + worker * W.WORDS + W.Doing
@@ -33,10 +34,11 @@ function isCalledByProgram(): boolean {
 export function after(steps: number, mishap: Mishap, words: Int32Array, worker: number, disarm: () => void): () => void {
   let left = steps
   return () => {
-    if (left-- > 0 || (mishap === Mishap.TRAP && !isCalledByProgram())) return
+    if (left-- > 0 || (mishap !== Mishap.STUCK && !isCalledByProgram())) return
     disarm()
     ownWork.traps++
     if (mishap === Mishap.TRAP) throw raise()
+    if (mishap === Mishap.ERROR) throw new TypeError("a mishap")
     const at = stuckAt(worker)
     Atomics.store(words, at, Doing.Stuck)
     for (;;) Atomics.wait(words, at, Doing.Stuck)
