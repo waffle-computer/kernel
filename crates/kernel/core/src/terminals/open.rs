@@ -61,7 +61,7 @@ pub fn open_named(
     wanted: Wanted,
 ) -> Result<Fd, Refusal> {
     lock::with(outside, me.worker, |locked| {
-        let device = device_of(locked.quiet(), given.by(me)?, wanted)?;
+        let device = device_of(locked.quiet(), given.by(locked.quiet(), me)?, wanted)?;
         let how = How {
             flags: FileFlags::new(wanted.fd_flags, wanted.access, false),
             closes_with_exec: wanted.closes_with_exec(),
@@ -142,13 +142,13 @@ pub fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) ->
 }
 #[inline(always)]
 fn make(locked: Locked, me: Caller, how: How) -> Result<Fd, Errno> {
-    let terminal = new_terminal(locked, FIRST, Master::Program, me.process.uid().get())?;
+    let terminal = new_terminal(locked, LOWEST, Master::Program, me.process.uid().get())?;
     // `unlockpt` opens it.
     locked.set(terminal.row().is_locked(), true);
     new_file(locked, me, FileKind::Master, terminal, how)
 }
 /// The lowest number of a terminal.
-pub const FIRST: u32 = 0;
+pub const LOWEST: u32 = 0;
 /// The free one with the lowest number, but none below `from`. It has the settings that every terminal begins with. The last ones are
 /// for the page.
 #[inline(always)]

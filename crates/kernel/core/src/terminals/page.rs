@@ -3,7 +3,7 @@
 use super::line::waiting;
 use super::master::{self, show_to};
 use super::notes::asked;
-use super::open::{FIRST, How, new_terminal, open_slave};
+use super::open::{How, LOWEST, new_terminal, open_slave};
 use super::sessions::hang_up;
 use super::slave::{end_call, let_nobody_print};
 use crate::calls::{Caller, begin};
@@ -118,7 +118,7 @@ pub extern "C" fn make_terminal(
         let from = if spares_console {
             terminal_number::CONSOLE + 1
         } else {
-            FIRST
+            LOWEST
         };
         let terminal = new_terminal(locked, from, Master::Page, Uid(owner))?;
         let row = terminal.row();

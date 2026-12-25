@@ -78,7 +78,34 @@ fn read_stored(
 #[unsafe(no_mangle)]
 pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_at_place(&mut outside, me, fd, position, bytes, Step(how)).into()
+    let step = Step(how);
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    let row = file.row();
+    let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
+    if !is_usual {
+        return Err::<u32, Refusal>(Refusal::NotHere).into();
+    }
+    if !row.kind().is(FileKind::Regular) {
+        return read_no_file(caller, file, bytes);
+    }
+    read_at_place(&mut outside, me, fd, position, bytes, step).into()
+}
+/// `pread` on everything else that is open. It is a function of its own, because `read_at` would need a stack with it.
+#[inline(never)]
+fn read_no_file(caller: u32, file: FileId, bytes: u32) -> Reply {
+    let row = file.row();
+    match row.kind().get() {
+        Some(FileKind::Device) => read_device(Caller::of(caller), row.aux().get(), bytes),
+        Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
+        Some(FileKind::PipeRead | FileKind::Terminal | FileKind::Tty | FileKind::Master) => {
+            Err(Errno::ESPIPE.into())
+        }
+        _ => Err(Refusal::NotHere),
+    }
+    .into()
 }
 #[inline(always)]
 fn read_at_place(
@@ -89,20 +116,6 @@ fn read_at_place(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
-    if !is_usual {
-        return Err(Refusal::NotHere.into());
-    }
-    match row.kind().get() {
-        Some(FileKind::Regular) => {}
-        Some(FileKind::Device) => return Ok(read_device(me, row.aux().get(), bytes)?),
-        Some(FileKind::Directory) => return Err(Errno::EISDIR.into()),
-        Some(FileKind::PipeRead | FileKind::Terminal | FileKind::Tty | FileKind::Master) => {
-            return Err(Errno::ESPIPE.into());
-        }
-        _ => return Err(Refusal::NotHere.into()),
-    }
     for _ in 0..TRIES {
         let copied = if me.is_alone() {
             Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)

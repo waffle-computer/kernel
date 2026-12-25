@@ -330,7 +330,7 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
 /// The number of the device that a path leads to, for one that is more than its number. `NotHere` for every other file.
 #[inline(always)]
 pub fn device_of(quiet: Quiet, question: Question, wanted: Wanted) -> Result<i32, Refusal> {
-    let wanted = wanted.sane();
+    let wanted = wanted.sane()?;
     let target = if wanted.has(flag::CREAT) {
         find_or_plan(quiet, question, wanted)?
     } else {

@@ -11,7 +11,7 @@ use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
 };
-use crate::pipes;
+use crate::pipes::{self, End};
 use crate::stat::Head64;
 use crate::terminals;
 use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};

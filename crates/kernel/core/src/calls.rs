@@ -326,7 +326,9 @@ pub extern "C" fn open(
         path: Head64(a, b, c, d),
     };
     match files::open(&mut outside, me, given, wanted) {
-        Err(Refusal::NotHere) => terminals::open_named(&mut outside, me, given, wanted),
+        Err(Refusal::NotHere) => {
+            terminals::open_named(&mut outside, me, given, wanted).map(files::Opened::At)
+        }
         opened => opened,
     }
     .into()
