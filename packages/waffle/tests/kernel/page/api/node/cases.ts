@@ -113,15 +113,40 @@ async function shortestWay({ runtime }: Place): Promise<number> {
 export interface Second {
   /** The suite's file, as the first thread has it. */
   readonly setup: string
+  /** A folder of this computer that the first runtime has too. */
+  readonly folder?: string
 }
-/** Reads and writes the same file as the case below, in a runtime of its own. `host.ts` calls it in a second thread. */
-export async function second(): Promise<unknown> {
+/**
+ * What `host.ts` does in a second thread, with a runtime of its own: it reads and writes the same file as the case below, or it
+ * reads a file in that folder.
+ */
+export async function second({ folder: hostPath }: Second): Promise<unknown> {
   const { runtime } = new Place()
+  if (hostPath !== undefined) {
+    const mount = { type: "host", at: "/host", hostPath, readOnly: true } as const
+    await runtime.mounts.mount({ ...mount, createMountPoint: true })
+    const said = await runs({ runtime }, DASH, "-c", "cat /host/a/file")
+    await runtime.dispose()
+    return said
+  }
   const before = await runtime.filesystem.readText("/tmp/whose")
   await runtime.filesystem.writeFile("/tmp/whose", "second")
   const [said] = (await runs({ runtime }, DASH, "-c", "cat /tmp/whose")) as [string]
   await runtime.dispose()
   return [before ?? "nothing", said]
+}
+export async function inSecondThread(asked: Omit<Second, "setup"> = {}): Promise<unknown> {
+  const thread = new Thread(process.argv[1]!, {
+    workerData: { setup: process.argv[2]!, ...asked } satisfies Second,
+  })
+  const answer = Promise.withResolvers<unknown>()
+  thread.once("message", answer.resolve)
+  thread.once("error", answer.reject)
+  try {
+    return await answer.promise
+  } finally {
+    await thread.terminate()
+  }
 }
 
 export const hostCases: readonly PageCase[] = [
@@ -234,15 +259,10 @@ export const hostCases: readonly PageCase[] = [
     right: { second: ["nothing", "second"], first: ["first", 0] },
     async got(place) {
       await place.runtime.filesystem.writeFile("/tmp/whose", "first")
-      const thread = new Thread(process.argv[1]!, {
-        workerData: { setup: process.argv[2]! } satisfies Second,
-      })
-      const answer = Promise.withResolvers<unknown>()
-      thread.once("message", answer.resolve)
-      thread.once("error", answer.reject)
-      const got = await answer.promise
-      await thread.terminate()
-      return { second: got, first: await runs(place, DASH, "-c", "cat /tmp/whose") }
+      return {
+        second: await inSecondThread(),
+        first: await runs(place, DASH, "-c", "cat /tmp/whose"),
+      }
     },
   },
   {
