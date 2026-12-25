@@ -11,6 +11,10 @@ const VOLUME = diskFile("volume.ts")
 const FLUSHES = diskFile("flushes.ts")
 const HELD = diskFile("held.ts")
 const LOG = diskFile("segment-log.ts")
+const LOOP = diskFile("disk-loop.ts")
+
+/** While the browser has not answered, and only with the room that is there. */
+const SAVE_WHILE_BUSY = "    disk.save(true, true)\n"
 
 /** Every page that is read loses its last word. */
 const LAST_WORD_LOST: SuiteMutant = {
@@ -228,7 +232,7 @@ export const fixedMutants: readonly FixedMutant[] = [
   },
   {
     name: "deletion-does-not-wake-a-full-disk",
-    file: diskFile("disk-loop.ts"),
+    file: LOOP,
     find: "const isGathering = unsaved && !disk.retries.waitsForNews\n",
     replace: "const isGathering = unsaved\n",
     caughtBy: FixedCheck.SOON,
@@ -308,6 +312,7 @@ export const fixedMutants: readonly FixedMutant[] = [
       FixedSearch.ROOM_AFTER_DELETION,
       FixedSearch.IDLE_FLUSHES,
       FixedSearch.ONE_MORE_TREE,
+      FixedSearch.PAGE_WITHOUT_TIME,
     ],
   },
   {
@@ -326,6 +331,42 @@ export const fixedMutants: readonly FixedMutant[] = [
     replace: "    else if (this.begin()) this.finishTree()\n",
     caughtBy: FixedCheck.ROOM,
     foundIn: FixedSearch.ONE_MORE_TREE,
+  },
+  {
+    // The site's data can be gone by then. Writes and flushes would go on without an error.
+    name: "any-answer-counts-while-the-page-has-no-time",
+    file: LOOP,
+    find: "    const trustedUntil = this.askedAt + ASK_EVERY_MS\n",
+    replace: "    const trustedUntil = Infinity\n",
+    caughtBy: FixedCheck.TRUST,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // Whoever wants to add something asks with a sync, and takes that answer for a full disk.
+    name: "disk-is-called-full-while-the-page-has-no-time",
+    file: DISK,
+    find: " || this.mustStartOver || w[Head.FULL] !== 0) return false\n",
+    replace: " || this.mustStartOver) return false\n",
+    caughtBy: FixedCheck.ROOM,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // For what programs could write later.
+    name: "file-grows-while-the-page-has-no-time",
+    file: LOOP,
+    find: SAVE_WHILE_BUSY,
+    replace: "    disk.save(true)\n",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // The next save after the answer brings all of it, so only a power cut before that shows it.
+    name: "sync-is-answered-without-a-save-while-the-page-has-no-time",
+    file: LOOP,
+    find: SAVE_WHILE_BUSY,
+    replace: "",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
   },
 ]
 export const leftOutMutants: readonly SuiteMutant[] = [LEFT_OUT_RECORD_STAYS]
