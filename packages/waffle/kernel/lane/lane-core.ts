@@ -12,6 +12,8 @@
  *
  * A call is made as a plain one first, because a stack that can wait costs a part of what a short call takes. When it has to wait,
  * it has done nothing by then and is made again on such a stack. Only the `open` of a FIFO has done its first half, and hands that on.
+ * A short read or write has nothing to remember while it waits, so it waits without a stack and is made again after that: in WebKit
+ * such a stack takes as long as all the rest of a read.
  */
 import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK, GONE } from "../abi/calls.ts"
@@ -31,9 +33,18 @@ import { type Imports, offeredBy } from "../core/core.ts"
 import { Answer } from "../core/shared-numbers.ts"
 import { laneRoomOf } from "../core/tables.ts"
 import { WINDOW_BYTES } from "./layout.ts"
-import { Kind, type Part, SHAPES } from "./shapes.ts"
+import {
+  type Args,
+  type Bytes,
+  bytesOf,
+  type Copies,
+  copiesOf,
+  copyIn,
+  copyOut,
+  unsigned,
+} from "./room.ts"
+import { SHAPES } from "./shapes.ts"
 
-export type Args = readonly (number | bigint)[]
 /** An import of a program, called for its lane. */
 export type LaneImport = (...args: Args) => number
 type WaitingImport = (...args: Args) => Promise<number>
@@ -48,20 +59,25 @@ export interface Later {
 /** One program. */
 interface Lane {
   readonly seat: Seat<Task>
-  readonly window: Uint8Array
+  readonly window: Bytes
   /** Runs the handlers that are due, waits while the program is stopped, and throws when it has ended. */
   readonly called: BlockingImport
 }
 /** A call that the module offers. */
 interface Offered {
-  /** What a call names that is copied into the room, and what is copied back. */
-  readonly names: readonly Part[]
-  readonly tells: readonly Part[]
+  readonly copies: Copies
   /** Whether it is made on a stack that can wait from the start. */
   readonly isLong: (args: Args) => boolean
+  /** Without a time limit it remembers nothing of a wait, so it can as well begin anew. */
+  readonly beginsAnew: boolean
   readonly plain: LaneImport
   /** The same on a stack that can wait. Firefox takes a quarter of a millisecond to make one, so that is done when it is needed. */
   waiting: WaitingImport | undefined
+}
+interface FirstWait {
+  readonly seldom: SeldomWaits
+  /** How often somebody had woken the program when there was nothing for the call yet. */
+  readonly seen: number
 }
 /** One call of a program, from its arguments to its answer. */
 interface Call {
@@ -72,6 +88,8 @@ interface Call {
   readonly mayWait: boolean
   /** It is not, and would have to wait. What it answers means nothing then. */
   hasToWait: boolean
+  /** Then it begins anew after this wait. */
+  first: FirstWait | undefined
   /** When it is over, there is something for `Lane.called`. */
   isCalled: boolean
   /** What its last wait came to. */
@@ -92,39 +110,28 @@ const WAITS: ReadonlySet<string> = new Set([
   "fd_sync",
   "sync",
 ])
-const TELLS: ReadonlySet<Kind> = new Set([Kind.Fixed, Kind.Output])
-const NAMES: ReadonlySet<Kind> = new Set([Kind.Fixed, Kind.Output, Kind.Input])
-const PAIRS: ReadonlySet<Kind> = new Set([Kind.Input, Kind.Output])
-
+const ANEW: ReadonlySet<string> = new Set(["fd_read", "fd_write"])
 const interrupted = (): number => EINTR
 const as = (call: unknown): WebAssembly.ImportValue => call as WebAssembly.ImportValue
-const unsigned = (args: Args, i: number): number => (args[i] as number) >>> 0
-/** Copies what these arguments lead to. What is not inside is left out, and the module refuses such a call. */
-function copy(from: Uint8Array, to: Uint8Array, parts: readonly Part[], args: Args): void {
-  for (const { kind, at: i, bytes } of parts) {
-    const at = unsigned(args, i)
-    const length = PAIRS.has(kind) ? unsigned(args, i + 1) * bytes : bytes
-    const named = from.subarray(at, at + length)
-    if (named.length > 0) to.set(named, at)
-  }
-}
-
 const newCall = (lane: Lane, made: Offered, args: Args): Call => ({
   lane,
   made,
   args,
   mayWait: false,
   hasToWait: false,
+  first: undefined,
   isCalled: false,
   errno: 0,
   half: 0,
 })
 
 export class LaneCore {
-  private readonly room: Uint8Array
+  private readonly room: Bytes
   private readonly view: DataView
   private readonly offered: ReadonlyMap<string, Offered>
   private readonly current: WebAssembly.Global<"i32">
+  /** What `current` has. Setting it leaves the engine's fast path. */
+  private caller = 0
   /** Whose call the module makes. While a call waits, this is another one. */
   private now!: Call
   /** What the suspending function does next. */
@@ -140,8 +147,8 @@ export class LaneCore {
   ) {
     const { tables } = core.modules
     const start = laneRoomOf(core.around.at)
-    // It throws when not all of the room is in the memory.
-    this.room = new Uint8Array(tables.buffer, start, WINDOW_BYTES).fill(0)
+    this.room = bytesOf(tables.buffer, start)
+    this.room.bytes.fill(0)
     this.view = new DataView(tables.buffer, start, WINDOW_BYTES)
     const offered = offeredBy(module)
     const { exports } = new WebAssembly.Instance(module, {
@@ -158,10 +165,11 @@ export class LaneCore {
       offered.flatMap(({ whole, name }): [string, Offered][] => {
         const shape = SHAPES.get(whole)
         if (!shape) return []
-        const names = shape.parts.filter(({ kind }) => NAMES.has(kind))
-        const tells = names.filter(({ kind }) => TELLS.has(kind))
         const plain = exports[whole] as LaneImport
-        return [[whole, { names, tells, isLong: this.isLong(name), plain, waiting: undefined }]]
+        const [isLong, beginsAnew] = [this.isLong(name), ANEW.has(name)]
+        return [
+          [whole, { copies: copiesOf(name, shape), isLong, beginsAnew, plain, waiting: undefined }],
+        ]
       }),
     )
   }
@@ -171,7 +179,7 @@ export class LaneCore {
     const { calls } = this
     const lane: Lane = {
       seat,
-      window: new Uint8Array(window),
+      window: bytesOf(window, 0),
       called: {
         arity: 0,
         restart: Restart.NOINTR,
@@ -201,11 +209,39 @@ export class LaneCore {
     this.enter(call)
     if (made.isLong(args)) return this.later.note(this.makeWaiting(call, slow))
     const result = made.plain(...args)
-    if (call.hasToWait) return this.later.note(this.makeWaiting(call, slow))
-    if (result === Answer.NOT_HERE) return slow(...args)
-    if (!call.isCalled) return result
+    if (call.hasToWait) return this.later.note(this.afterWait(call, slow))
+    const ended = this.end(call, slow, result)
+    return typeof ended === "number" ? ended : this.later.note(ended)
+  }
+  /** What is left of a call that the module is through with. */
+  private end(
+    { lane, args, isCalled }: Call,
+    slow: LaneImport,
+    result: number,
+  ): number | Promise<number> {
+    if (result === Answer.NOT_HERE) {
+      const now = slow(...args)
+      return this.later.take() ?? now
+    }
+    if (!isCalled) return result
     const rest = this.runCalled(lane)
-    return typeof rest === "number" ? result : this.later.note(rest.then(() => result))
+    return typeof rest === "number" ? result : rest.then(() => result)
+  }
+  private afterWait(call: Call, slow: LaneImport): Promise<number> {
+    return call.first ? this.makeAnew(call, call.first, slow) : this.makeWaiting(call, slow)
+  }
+  private async makeAnew(
+    { lane, made, args }: Call,
+    { seldom, seen }: FirstWait,
+    slow: LaneImport,
+  ): Promise<number> {
+    this.waitsFor(lane, seen, Infinity, false)
+    const came = await this.waits.again(lane.seat, seldom)
+    if (came !== BLOCK) return came
+    const call = newCall(lane, made, args)
+    this.enter(call)
+    const result = made.plain(...args)
+    return call.hasToWait ? this.afterWait(call, slow) : this.end(call, slow, result)
   }
   /** From the start, because nothing is done yet but the first half of an `open`. */
   private async makeWaiting(plain: Call, slow: LaneImport): Promise<number> {
@@ -213,13 +249,7 @@ export class LaneCore {
     const call = { ...newCall(lane, made, args), mayWait: true, half }
     made.waiting ??= Jspi.promising(made.plain) as WaitingImport
     this.enter(call)
-    const result = await made.waiting(...args)
-    if (result === Answer.NOT_HERE) {
-      const now = slow(...args)
-      return this.later.take() ?? now
-    }
-    if (call.isCalled) await this.runCalled(lane)
-    return result
+    return this.end(call, slow, await made.waiting(...args))
   }
   private runCalled({ seat, called }: Lane): number | Promise<number> {
     return this.waits.whole(seat, called, 0, 0, 0, 0, 0)
@@ -228,12 +258,14 @@ export class LaneCore {
   private enter(call: Call): void {
     const { lane, made, args } = call
     this.now = call
-    this.current.value = this.core.caller(lane.seat.proc.slot)
-    copy(lane.window, this.room, made.names, args)
+    const caller = this.core.caller(lane.seat.proc.slot)
+    if (caller !== this.caller) this.current.value = this.caller = caller
+    copyIn(made.copies, lane.window, this.room, args)
   }
   private over(result: number): void {
     const { lane, made, args, hasToWait } = this.now
-    if (!hasToWait && result !== Answer.NOT_HERE) copy(this.room, lane.window, made.tells, args)
+    if (hasToWait || result === Answer.NOT_HERE) return
+    copyOut(made.copies, this.room, lane.window, args, result)
   }
   private isLong(name: string): Offered["isLong"] {
     if (WAITS.has(name)) return () => true
@@ -257,7 +289,7 @@ export class LaneCore {
   private stage(): Imports[string] {
     const { stage } = this.core
     const windowOf = (from: number, bytes: number): Uint8Array =>
-      this.now.lane.window.subarray(from >>> 0, (from >>> 0) + bytes)
+      this.now.lane.window.bytes.subarray(from >>> 0, (from >>> 0) + bytes)
     return {
       fill: as((from: number, offset: number, bytes: number) =>
         stage.set(windowOf(from, bytes), offset),
@@ -323,17 +355,22 @@ export class LaneCore {
   // Waiting
 
   private beginWait(seldom: SeldomWaits, seen: number, until: number, isForChild: boolean): number {
-    const { now, calls } = this
+    const { now } = this
     if (!now.mayWait) {
       now.hasToWait = true
+      const isPlain = until === Infinity && seldom.restart === Restart.SYS
+      if (now.made.beginsAnew && isPlain) now.first = { seldom, seen }
       return EINTR
     }
-    const { proc } = now.lane.seat
-    calls.kernel.parkedAt = seen
-    proc.deadline = until
-    proc.forChild = isForChild
+    this.waitsFor(now.lane, seen, until, isForChild)
     this.handed = () => this.wait(now, seldom)
     return SLOW
+  }
+  /** For the wait that begins next. */
+  private waitsFor({ seat }: Lane, seen: number, until: number, isForChild: boolean): void {
+    this.calls.kernel.parkedAt = seen
+    seat.proc.deadline = until
+    seat.proc.forChild = isForChild
   }
   private async wait(call: Call, seldom: SeldomWaits): Promise<Call> {
     const came = await this.waits.again(call.lane.seat, seldom)

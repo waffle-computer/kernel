@@ -33,8 +33,9 @@ import {
 } from "../../../kernel/core/core.ts"
 import { loadCore } from "../../../kernel/core/load.ts"
 import { laneRoomOf, roomOf } from "../../../kernel/core/tables.ts"
-import { type Args, LaneCore, type LaneImport } from "../../../kernel/lane/lane-core.ts"
+import { LaneCore, type LaneImport } from "../../../kernel/lane/lane-core.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
+import type { Args } from "../../../kernel/lane/room.ts"
 import { Kind, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
@@ -60,11 +61,15 @@ const { Fifo, FIFO_BASE } = ModuleRows
 const NOTED = -0x7777
 /** Bytes of somebody else, and what a window has in it before. */
 const [SECRET, OWN] = [0x53, 0x11]
+const SECRETS = [SECRET, 0xa7, 0xc6]
 /** Where a program has its things in the window. */
 const [LIST, OUT, STAT, PATH, SECOND, MASK, TIME, INFO, BUFFER] = [
   1024, 1536, 2048, 4096, 8192, 10240, 10304, 10368, 16384,
 ]
 const PIECE_BYTES = 8
+/** Where a `filestat` has the size. */
+const SIZE_AT = 32
+const NO_FILE = 77
 const PIPE_BYTES = 65536
 /** What one step of a read brings. */
 const STEP = AREA.STAGE_BYTES
@@ -387,12 +392,10 @@ const cases: Cases = {
     f.equal("where the window has something that nobody told", told, -1)
     f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
-  // Whatever it answers. Most of these fail, and then there is nothing to tell.
+  // Whatever it answers. Most of these fail, and then there is nothing to tell. The time may have any byte in it, so a byte is
+  // foreign when it is what the room was filled with each time.
   "no call brings a program what is in the room"(f) {
     for (const { module, name, whole } of NAMES) {
-      const lanes = new Lanes()
-      const program = lanes.program()
-      lanes.h.open("/open/a")
       const shape = SHAPES.get(whole)
       if (!shape) continue
       const args: (number | bigint)[] = shape.wide.map((isWide) => (isWide ? 0n : 0))
@@ -401,11 +404,52 @@ const cases: Cases = {
         args[at] = PATH * (index + 1)
         if (kind !== Kind.Fixed) args[at + 1] = PIECE_BYTES * 2
       })
-      lanes.room.fill(SECRET)
-      program.call(module, name, ...args)
-      const at = program.bytes.indexOf(SECRET)
+      const windows = SECRETS.map((secret) => {
+        const lanes = new Lanes()
+        const program = lanes.program()
+        lanes.h.open("/open/a")
+        lanes.room.fill(secret)
+        program.call(module, name, ...args)
+        return program.bytes
+      })
+      const at = windows[0]!.findIndex((_, at) =>
+        SECRETS.every((secret, i) => windows[i]![at] === secret),
+      )
       f.equal(`where ${whole} brings a foreign byte`, at, -1)
     }
+  },
+  "a stat tells all, or nothing when it fails"(f) {
+    const lanes = new Lanes()
+    const program = lanes.program()
+    const file = lanes.h.open("/open/a")
+    const { bytes, view } = program
+    const stats = (path: string, fd: number): Readonly<Record<string, () => number>> => {
+      const at = [...program.text(PATH, path), STAT] as const
+      return {
+        fd_filestat_ext: () => program.now(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES),
+        fd_filestat_get: () => program.now(WASI, "fd_filestat_get", fd, STAT),
+        path_filestat_ext: () =>
+          program.now(FS, "path_filestat_ext", AT_CWD, FOLLOW, ...at, STAT_BYTES),
+        path_filestat_get: () => program.now(WASI, "path_filestat_get", AT_CWD, FOLLOW, ...at),
+      }
+    }
+    const area = bytes.subarray(STAT, STAT + STAT_BYTES)
+    for (const [name, call] of Object.entries(stats("/open/missing", NO_FILE))) {
+      area.fill(OWN)
+      f.isTrue(`${name} fails`, call() > 0)
+      f.isTrue(`${name} leaves everything as it was`, areOf(area, OWN))
+    }
+    for (const [name, call] of Object.entries(stats("/open/a", file))) {
+      area.fill(OWN)
+      f.equal(name, call(), 0)
+      f.equal(`${name}: the size`, view.getBigUint64(STAT + SIZE_AT, true), BigInt(PAGE))
+      f.equal(`${name}: the device`, view.getUint32(STAT + 4, true), 0)
+    }
+    // The path is where the answer goes.
+    const [at, length] = program.text(STAT, "/open/a")
+    const here = program.now(FS, "path_filestat_ext", AT_CWD, FOLLOW, at, length, STAT, STAT_BYTES)
+    f.equal("a path in the place of the answer", here, 0)
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
   async "a read that has waited goes by its own list"(f) {
     const { lanes, first, second, reads, writes, disturb } = two()
@@ -419,6 +463,49 @@ const cases: Cases = {
     f.equal("its count", first.out, 30)
     f.isTrue("its bytes", isSame(first.bytes.slice(BUFFER, BUFFER + 30), counted(30)))
     f.isTrue("what is behind them", areOf(first.bytes.subarray(BUFFER + 30), OWN))
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  // One of two that were woken finds nothing any more. A short write waits until all of it has room.
+  async "a read and a write that were woken for nothing wait again"(f) {
+    const { lanes, first, second, reads, writes, disturb } = two()
+    const { kernel } = lanes.h.world
+    const programs = [first, second]
+    const reading = programs.map((program) => program.read(reads, 100))
+    for (const { seat } of programs)
+      f.equal("the last wake-up it knows", seat.proc.seen, kernel.proc(seat.proc.slot, P.Wake))
+    const third = lanes.child()
+    let isOver = false
+    void Promise.any(reading).then(() => (isOver = true))
+    for (const bytes of [10, 20]) {
+      f.equal("write", await lanes.through(third.write(writes, counted(bytes), BUFFER * 3)), 0)
+      await lanes.settle()
+      f.isTrue(`after ${bytes} bytes somebody has read`, isOver)
+    }
+    for (const answer of reading) f.equal("read", await lanes.through(answer), 0)
+    f.equal(
+      "what both got",
+      programs
+        .map(({ out }) => out)
+        .toSorted()
+        .join(),
+      "10,20",
+    )
+    for (const { bytes, out } of programs)
+      f.isTrue("its bytes", isSame(bytes.slice(BUFFER, BUFFER + out), counted(out)))
+
+    f.equal("fill", await lanes.through(third.write(writes, counted(PIPE_BYTES), BUFFER)), 0)
+    const writing = first.write(writes, counted(PAGE))
+    f.isTrue("the write waits", typeof writing !== "number")
+    f.equal("a small read", await lanes.through(third.read(reads, 100)), 0)
+    disturb()
+    await lanes.settle()
+    f.equal("a large one", await lanes.through(third.read(reads, PIPE_BYTES)), 0)
+    f.equal("has nothing of the write", third.out, PIPE_BYTES - 100)
+    f.equal("the write", await lanes.through(writing), 0)
+    f.equal("its count", first.out, PAGE)
+    f.equal("the last read", await lanes.through(third.read(reads, PIPE_BYTES)), 0)
+    f.isTrue("the bytes", isSame(third.bytes.slice(BUFFER, BUFFER + third.out), counted(PAGE)))
     f.equal("calls in TypeScript", lanes.missed.join(), "")
     f.isWhole(lanes.h)
   },
