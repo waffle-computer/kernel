@@ -291,13 +291,19 @@ class Story {
   }
   /** Why it should have gone on. */
   private whyNot(program: number): string | undefined {
-    const { plan, ends, input, output } = this
+    const { plan, ends, output } = this
     if (ends.isStopped(program)) return "it is stopped"
-    if (program === plan.writers.length)
-      return input.isReady ? "there is something to read" : undefined
+    if (program === plan.writers.length) return this.whyNotRead()
     return output.isStopped || this.isUntold()
       ? undefined
       : `it still has ${output.unprinted(program)} bytes`
+  }
+  private whyNotRead(): string | undefined {
+    const { input, output } = this
+    if (input.isReady) return "there is something to read"
+    // The terminal leaves keys alone that it cannot show for want of room.
+    if (input.unseen === 0 || output.isStopped || this.isUntold()) return undefined
+    return `the terminal has not looked at ${input.unseen} keys`
   }
   private isUntold(): boolean {
     if (this.told.isMissing) this.rules.sometimes(Known.UNTOLD)

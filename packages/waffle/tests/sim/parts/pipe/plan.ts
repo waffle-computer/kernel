@@ -15,6 +15,7 @@ export interface PipePlan extends Checked {
 }
 /** Writers come first, then readers, then the one that borrows. */
 export const readerOf = ({ writes }: PipePlan, reader: number): number => writes.length + reader
+export const borrowerOf = (plan: PipePlan): number => readerOf(plan, plan.reads.length)
 export const actorsOf = ({ writes, reads, borrows }: PipePlan): number =>
   writes.length + reads.length + Number(borrows > 0)
 

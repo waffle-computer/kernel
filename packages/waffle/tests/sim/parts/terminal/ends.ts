@@ -11,7 +11,7 @@ import {
   shellOf,
   type TerminalPlan,
 } from "./plan.ts"
-import { TerminalMoment, TerminalProperty } from "./properties.ts"
+import { HUNG_UP, TerminalMoment, TerminalProperty } from "./properties.ts"
 import { programIn } from "./tables.ts"
 
 const { ENDS } = TerminalProperty
@@ -172,6 +172,7 @@ export class Ends {
     const wasStopped = this.stops.some(
       (stop) => groups[stop.program] === groups[program] && stop.until > goneAt,
     )
+    if (wasStopped) this.rules.sometimes(HUNG_UP)
     return wasStopped || this.frontsFrom(goneAt).includes(group!)
   }
   private isInterrupted(program: number): void {

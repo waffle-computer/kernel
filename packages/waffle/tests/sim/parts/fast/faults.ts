@@ -20,7 +20,7 @@ export const faults = [
     ALONE,
     FAST,
     "    if (w[HEAD + Head.RETIRED + owner] === alive) {\n",
-    "    if (alive !== 0 || w[HEAD + Head.RETIRED + owner] === alive) {\n",
+    "    if (w[HEAD + Head.RETIRED + owner]! >= alive) {\n",
   ),
   fault(
     "gives-the-lock-back-and-tells-nobody",

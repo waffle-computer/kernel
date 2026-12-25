@@ -45,8 +45,9 @@ async function endFirst(context: Context<FastPlan>): Promise<void> {
   kernel.mutex.chaos = atRisk
   for (let step = 0; step < plan.after; step++) pause()
   const worker = { terminate: () => terminate(VICTIM) } as unknown as Worker
-  await new Undertaker(kernel, files).condemn({ worker, number: VICTIM, gone: gone(VICTIM) })
-  note(N.BURIED)
+  const target = { worker, number: VICTIM, gone: gone(VICTIM) }
+  const { undone } = await new Undertaker(kernel, files).condemn(target)
+  note(N.BURIED, undone)
 }
 
 export const subject: Subject<FastPlan> = {

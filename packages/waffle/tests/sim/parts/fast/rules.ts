@@ -13,8 +13,10 @@ export const FastProperty = {
   /** Everybody has what they had at the beginning, and the one that was ended has nothing. */
   LEFT: "fast.left",
 } as const
-/** The page had to undo a call that was half done, or a Worker heard in the middle of its calls that it has to stop. */
+/** A Worker heard in the middle of its calls that it has to stop. */
 export const HEARD = "fast.heard"
+/** The page undid a call that was half done. Only a list of orders has to come to it. */
+export const UNDONE = "fast.undone"
 
 export interface Process {
   readonly isRunning: boolean
@@ -44,6 +46,7 @@ class Story {
     else this.parts.add(note)
     if (kind === Seen.MARK && a === VICTIM + 1 && b === IS_RETIRED) this.isTold = true
     if (kind === N.BURIED) this.parts.buried(VICTIM)
+    if (kind === N.BURIED && a > 0) this.rules.sometimes(UNDONE)
     if (kind === N.COPIED || kind === N.CLOSED) {
       const isRight = a === (kind === N.COPIED ? COPY : 0)
       this.rules.always(

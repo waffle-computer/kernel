@@ -46,6 +46,9 @@ export const TerminalMoment = {
   UNDONE: "terminal.undone",
 } as const
 
+/** The shell was gone, and a group with a stopped program was ended because nobody could let it go on. Only a list has to come to it. */
+export const HUNG_UP = "terminal.hung-up"
+
 /** Wrong in the kernel and not repaired yet. The rules go on past it only where everything is exactly as it says here. */
 export const Known = {
   /**

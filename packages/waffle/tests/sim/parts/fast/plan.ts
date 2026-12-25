@@ -18,7 +18,7 @@ export enum N {
   CLOSED = 2,
   /** A Worker heard that it has to stop. */
   STOPPED = 3,
-  /** Nothing is left of the first Worker. */
+  /** Nothing is left of the first Worker. The page has undone `a` words of its last call. */
   BURIED = 4,
 }
 /** The descriptor that each program copies, and the one that the copy gets. */

@@ -67,7 +67,7 @@ export const faults = [
   // Somebody ended after it had taken a waiter off the list, and before it called that one.
   fault(
     "nobody-looks-again-after-a-death",
-    WAITS,
+    ThreadProperty.PROGRESS,
     KERNEL,
     "    this.wakeEveryone()\n    if (this.handles?.mayReap) await this.handles.reapLater()\n",
     "    if (this.handles?.mayReap) await this.handles.reapLater()\n",
