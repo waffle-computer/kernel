@@ -6,6 +6,7 @@ import {
   WAFFLIFY_REVISION,
 } from "../../../../../core/wasi/prepared-receipt.ts"
 import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
+import type { ProgramBytes } from "../../../../../kernel/page/program-bytes.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { type Behaviour, makeRuntime } from "../fake-worker.ts"
@@ -36,6 +37,7 @@ export class World {
   readonly runtime: Runtime
   readonly files: Files
   readonly image: SystemImage
+  readonly programBytes: ProgramBytes
   readonly placed: readonly (readonly [number, readonly string[]])[]
   readonly started: readonly string[]
   readonly compiled: readonly string[]
@@ -43,10 +45,11 @@ export class World {
   readonly loseWorkspace: () => void
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
     const made = makeRuntime({}, options, undefined, later)
-    const { runtime, files, image, placed, started, compiled, sent } = made
+    const { runtime, files, image, programBytes, placed, started, compiled, sent } = made
     this.runtime = runtime
     this.files = files
     this.image = image
+    this.programBytes = programBytes
     this.placed = placed
     this.started = started
     this.compiled = compiled

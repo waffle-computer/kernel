@@ -47,6 +47,7 @@ export async function startSystem(
     bring: (...file) => system.pending.bringContents(...file),
     compileAhead: (path) => system.compileAhead(path),
     placeCopies: (...given) => system.forkFiles.place(...given),
+    offerBytes: (...given) => system.programBytes.offer(...given),
     packedProblem,
     // Whoever has lost the volume was told of it, and has nothing left to save.
     stop: async () => (await system.stop()) || system.loss !== undefined,

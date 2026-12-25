@@ -118,6 +118,7 @@ export async function fileRuntime({
     bring: () => Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
+    offerBytes: () => () => Promise.resolve(),
     packedProblem: () => undefined,
     // As the disk's Worker, it goes on until everything is saved.
     stop: async () => {

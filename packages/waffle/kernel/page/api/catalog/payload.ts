@@ -12,6 +12,7 @@ import { KernelError } from "../../own/kernel-error.ts"
 import type { Supplies } from "../../own/supplies.ts"
 import type { Later } from "../later.ts"
 import type { Machine } from "../page.ts"
+import type { EndOffer } from "../../program-bytes.ts"
 import { check, type Load, NotRunnable } from "./loads.ts"
 import type { Contents, Places } from "./places.ts"
 import type { ProgramPlan } from "./plan.ts"
@@ -19,7 +20,7 @@ import { vouchFor } from "./vouching.ts"
 
 export interface PayloadParts extends Pick<
   Machine,
-  "image" | "bring" | "placeCopies" | "packedProblem"
+  "image" | "bring" | "placeCopies" | "offerBytes" | "packedProblem"
 > {
   readonly places: Places
   readonly later: Pick<Later, "files">
@@ -48,6 +49,8 @@ export class Payload {
   private isRefused = false
   private readonly closing = new AbortController()
   private readonly forget = new Map<Contents, () => void>()
+  /** How to end each, by the number of the program. A load after a failure can bring another one. */
+  private readonly offers = new Map<number, EndOffer>()
 
   constructor(
     readonly plan: PayloadPlan,
@@ -119,14 +122,33 @@ export class Payload {
     const problem = prepared && packedProblem(bytes, prepared.copies)
     if (problem) throw new NotRunnable(path, problem)
     // Before a file has the bytes, or a Worker could take them for those of a stranger.
-    if (prepared && !vouchFor(parts, contents, prepared))
-      throw new NotRunnable(path, "is one more than the kernel can know")
+    const number = prepared && vouchFor(parts, contents, prepared)
+    if (number === NONE) throw new NotRunnable(path, "is one more than the kernel can know")
     const row = await this.give(contents)
     this.bytes = bytes
     // Every Worker has the system's own programs already.
     if (image.find(contents.source) !== NONE) return
+    if (prepared?.fork) this.offerBytes(parts, number!, contents)
     const errno = await bring(row, contents.source, this.closing.signal)
     if (errno < 0) throw new KernelError(-errno, path)
+  }
+  /** For the copies of its functions that a Worker makes when the build's can't be had. */
+  private offerBytes({ offerBytes }: PayloadParts, number: number, { source }: Contents): void {
+    if (this.offers.has(number)) return
+    const atHand = (): Promise<Uint8Array | undefined> => this.read(source)
+    // Its files are left alone. Somebody may have changed them, and a program that runs needs what they had.
+    const again = async (signal: AbortSignal): Promise<Uint8Array> => {
+      const bytes = await this.plan.load(signal)
+      if (isSameSource(await sourceOf(bytes), source)) return bytes
+      throw new Error(`Program ${this.plan.paths[0]} is another one now than when it was started`)
+    }
+    this.offers.set(number, offerBytes(number, { atHand, again }))
+  }
+  /** Its files go, and programs that began in them may still fork, until `signal`. */
+  async endOffers(signal: AbortSignal): Promise<void> {
+    const all = Array.from(this.offers.values())
+    this.offers.clear()
+    await Promise.all(all.map((end) => end(signal)))
   }
   /** Tells all files what they await. Answers the row of one that needs it. */
   private async give(contents: Contents): Promise<number> {

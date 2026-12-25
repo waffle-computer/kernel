@@ -24,7 +24,7 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
     spins,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     companion,
-    share: (compiled) => post({ compiled }),
+    share: (compiled, bytes) => post({ compiled, bytes }),
     want: (asked) => post({ asked }),
     diagnostic: (text) => console.error(text),
     complain: (problem) => post({ problem }),

@@ -1,7 +1,7 @@
 /** Where a Worker gets what the forked processes of a program go on in: copies of its functions, in modules of their own. */
 import { companionOf } from "./compile.ts"
 import { NoForkFile } from "./fork-errno.ts"
-import { forkCopies, forkTool } from "./fork-files.ts"
+import { forkCopies, forkTool, programBytes } from "./fork-files.ts"
 import { ENOMEM } from "../abi/wire.ts"
 import type { Copies, Forking } from "./options.ts"
 import { forkInside, isPackedModule, packedOf } from "./packed.ts"
@@ -33,9 +33,12 @@ async function fromBuild(
   }
 }
 /** All of them, whatever files the build has. That takes a while, and happens once in a page. */
-async function made({ module, bytes }: Forking, signal: AbortSignal): Promise<WebAssembly.Module> {
+async function made(
+  { id, module, bytes }: Forking,
+  signal: AbortSignal,
+): Promise<WebAssembly.Module> {
   const synthesize = await forkTool(signal)
-  const source = bytes()
+  const source = bytes() ?? (await programBytes(id, signal))
   return WebAssembly.compile(
     companionOf(isPackedModule(module) ? undone(source) : source, synthesize),
   )

@@ -21,13 +21,14 @@ const STRANGER = build({ functions: [{ code: [], export: "_start" }], pages: 1 }
 async function worker(failures: readonly Error[] = []) {
   const compiled: number[] = []
   const told: CompiledFile[] = []
-  const shared: Compiled[] = []
+  /** The number of each program that it has compiled, and how many bytes came with it. */
+  const shared: (readonly [number, number | undefined])[] = []
   const host = await bootWith(
     [{ id: "dash", path: "/usr/bin/dash", aliases: [] }],
     () => `${RELEASE}/dash.wasm`,
     undefined,
     {
-      share: (each) => void shared.push(each),
+      share: ({ id }, bytes) => void shared.push([id, bytes?.length]),
       shareFile: (file) => void told.push(file),
       diagnostic: () => {},
       compile(id, source, checked, signal) {
@@ -108,19 +109,18 @@ testReleased("one that the page vouches for keeps its number", async () => {
   expect(compiled).toHaveLength(1)
 })
 testReleased(
-  "what is kept about the file of a program that can fork has none of its bytes",
+  "the page gets the bytes of a program that can fork, once, to make copies from",
   async () => {
-    const { host, shared, told } = await worker()
+    const { host, shared, told, run } = await worker()
     const bytes = await Bun.file(`${RELEASE}/bash.wasm`).bytes()
     host.image.vouched.add(await sourceOf(bytes), bytes.length)
     await put(host, bytes)
     await host.compileAhead(PATH)
-    const [other] = shared.filter(({ id }) => id !== 0)
-    // Whoever has to make its copies gets them here.
-    expect(other?.source).toHaveLength(bytes.length)
-    expect(told.map(({ compiled: { id, source } }) => [id, source])).toEqual([
-      [other!.id, undefined],
-    ])
+    expect((await run(`${PATH} -c :`)).status).toBe(0)
+    const [{ id }] = told.map(({ compiled }) => compiled) as [Compiled]
+    expect(shared.filter(([program]) => program === id)).toEqual([[id, bytes.length]])
+    // Every Worker has the system's own programs.
+    expect(shared).toContainEqual([0, undefined])
   },
 )
 testReleased("a start that comes meanwhile waits for the same work", async () => {

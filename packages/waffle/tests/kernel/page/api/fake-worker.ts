@@ -33,6 +33,7 @@ import {
   WOULD_BLOCK,
 } from "../../core.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
+import { ProgramBytes } from "../../../../kernel/page/program-bytes.ts"
 import { startLater } from "./start-later.ts"
 
 const WORKER = 1
@@ -254,6 +255,7 @@ export interface Made {
   /** How large the buffers were in which contents went to the Workers. */
   readonly sent: readonly number[]
   /** Where the page says that files of copies for `fork` are, by the number of the program. */
+  readonly programBytes: ProgramBytes
   readonly placed: readonly (readonly [number, readonly string[]])[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
@@ -293,6 +295,7 @@ export function makeRuntime(
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const compiled: string[] = []
+  const programBytes = new ProgramBytes()
   const placed: (readonly [number, readonly string[]])[] = []
   const machine: Machine = {
     kernel,
@@ -305,6 +308,7 @@ export function makeRuntime(
       await Bun.sleep(1)
     },
     placeCopies: (...given) => void placed.push(given),
+    offerBytes: (...given) => programBytes.offer(...given),
     packedProblem,
     stop: () => {
       worker.stop()
@@ -320,6 +324,7 @@ export function makeRuntime(
     compiled,
     sent,
     placed,
+    programBytes,
     started: worker.started,
     stopWorker: () => worker.stop(),
     loseWorkspace: () =>

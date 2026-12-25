@@ -289,7 +289,9 @@ a process owner and run without a memory group or graphics grant. The build tran
   the child, otherwise `EAGAIN`.
 
 The first `fork` in a page of a program that came without its rewind code, or whose files of it do
-not load, downloads `wafflify.wasm`. If that fails or takes longer than 45 seconds, `fork_reserve` returns `-EIO`
+not load, downloads `wafflify.wasm`. The page also needs the program's own bytes then. It reads them from the
+installed file, and loads the program again when that file was changed or deleted. If any of that fails or takes
+longer than 45 seconds, `fork_reserve` returns `-EIO`
 (`-29`), as [a spawn does](#process-admission) when a file it needs cannot be fetched, and the page
 gets [the reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct equivalent,
 because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for memory, and

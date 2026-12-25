@@ -43,7 +43,7 @@ const FILL_TRIES = 240
 const NEXT_TRY_MS = 50
 
 /** They go to a Worker, and a message takes all of a buffer along, also what is around these bytes. */
-const cut = (bytes: Uint8Array): Uint8Array =>
+export const cut = (bytes: Uint8Array): Uint8Array =>
   bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice()
 
 export class Pending {

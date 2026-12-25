@@ -12,10 +12,10 @@ import { digestOf, PROGRAM, REFUSED, runIn, saved, UNREAD, withOptions } from ".
 
 import { withTraps } from "./trapping-copies.ts"
 
-const PATH = "/usr/bin/shell"
-const COPY = "/work/mine"
-const USUAL = "shell.fork.wasm"
-const REST = "shell.fork-rest.wasm"
+export const PATH = "/usr/bin/shell"
+export const COPY = "/work/mine"
+export const USUAL = "shell.fork.wasm"
+export const REST = "shell.fork-rest.wasm"
 const TOOL = "wafflify.wasm"
 /** The first fork needs only the usual file, and the second one needs both. */
 const SCRIPT = "(echo below); x=$(echo got); echo $x"
@@ -25,14 +25,14 @@ const LOOK_MS = 10
 const latin1 = new TextDecoder("latin1")
 
 /** From the module that a package's own code imports. */
-async function receiptOfBuild(): Promise<PreparedReceipt> {
+export async function receiptOfBuild(): Promise<PreparedReceipt> {
   const { href } = new URL("/shell-prepared.js", location.href)
   const { prepared } = (await import(href)) as { readonly prepared: PreparedReceipt }
   return prepared
 }
 const bytesOf = async (name: string): Promise<Uint8Array<ArrayBuffer>> =>
   new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer())
-const bytesOfShell = (): Promise<Uint8Array<ArrayBuffer>> => bytesOf("shell.wasm")
+export const bytesOfShell = (): Promise<Uint8Array<ArrayBuffer>> => bytesOf("shell.wasm")
 const answerWith = (bytes: Uint8Array<ArrayBuffer>): Response =>
   new Response(bytes, { headers: { "Content-Type": "application/wasm" } })
 const packageOf = (prepared: PreparedReceipt, path = PATH): ProgramPackage => ({
@@ -46,7 +46,7 @@ async function print({ runtime }: Place, shell = PATH, script = SCRIPT): Promise
 }
 
 /** What the page asks for because a program forks, while `work` runs. `instead` may answer. */
-async function asking<T>(
+export async function asking<T>(
   work: () => Promise<T>,
   instead: (name: string) => Response | undefined = () => undefined,
 ): Promise<{ readonly got: T; readonly asked: readonly URL[] }> {
@@ -68,7 +68,7 @@ async function asking<T>(
 }
 const nameOf = ({ pathname }: URL): string => pathname.split("/").at(-1)!
 /** The files, and what the owner of the page hears. */
-const heardIn =
+export const heardIn =
   (heard: string[]) =>
   (error: unknown): void =>
     void heard.push(

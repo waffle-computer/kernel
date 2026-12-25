@@ -109,8 +109,6 @@ export class Program {
   stackTop = 0
   /** The program with a number that this file is a copy of. */
   same: Program | undefined
-  /** Its bytes, as long as copies of its functions may have to be made of them and nobody else has them. */
-  source: Uint8Array | undefined
   /** Processes that wait until that is done. */
   waiting: number[] = []
   /** It asks which descriptors it began with. */
@@ -208,21 +206,18 @@ export interface Compiled {
   readonly outside?: Limits | undefined
   /** Only once a process of it has forked, and it may come again with more. */
   readonly companions?: readonly WebAssembly.Module[]
-  /** See `Program`. The Workers share these. */
-  readonly source?: Uint8Array
 }
 /** Which file has a compiled program. Its key also says which contents, so nobody has to read them to know. */
 export interface CompiledFile {
   readonly key: string
-  /** Without `source`: whoever hears of a program with a number here has heard of it as `Compiled` before. */
-  readonly compiled: Compiled & { readonly source?: undefined }
+  readonly compiled: Compiled
 }
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, fork, outside, source }: Compiled,
+  { module, first, again, shared, long, fork, outside }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
@@ -232,14 +227,13 @@ export function adopt(
   program.long = long
   program.fork = fork
   program.outside = outside
-  program.source = source
   program.module = module
 }
 
 /** What `adopt` took, for another Worker. */
 export function compiledOf(program: Program): Compiled {
-  const { id, first, again, shared, long, fork, outside, source } = program
-  return { id, module: program.module!, first, again, shared, long, fork, outside, source }
+  const { id, first, again, shared, long, fork, outside } = program
+  return { id, module: program.module!, first, again, shared, long, fork, outside }
 }
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */

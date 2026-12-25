@@ -58,7 +58,7 @@ export class Installer {
     private readonly owners: Owners,
   ) {
     this.parts = page.started.then((started) => {
-      const { files, image, bring, placeCopies, packedProblem, compileAhead } = started
+      const { files, image, bring, placeCopies, offerBytes, packedProblem, compileAhead } = started
       const users = new Users(started)
       const places = new Places(files, image)
       return {
@@ -66,6 +66,7 @@ export class Installer {
         later: page.later,
         bring,
         placeCopies,
+        offerBytes,
         packedProblem,
         compileAhead,
         places,
@@ -219,6 +220,7 @@ export class Installer {
     collect: Collect,
   ): Promise<void> {
     const used = await Promise.all(entries.map((entry) => this.usedOf(users, entry, collect)))
+    await Promise.all(entries.map(({ payload }) => payload.endOffers(this.page.ending.signal)))
     for (const path of made.toReversed()) await places.leave(path).catch(collect)
     await Promise.all(entries.map(({ payload }) => payload.close()))
     for (const { path, payload } of kept) await places.empty(path, payload.unknown).catch(collect)

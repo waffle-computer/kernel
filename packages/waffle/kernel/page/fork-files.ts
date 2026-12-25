@@ -13,12 +13,14 @@ import type { PreparedIdentity } from "../../core/wasi/prepared-receipt.ts"
 import { checkCompanionDriver } from "../../interrupt/wafflify.ts"
 import { outOfMemory } from "../../proc/start-failure.ts"
 import { EIO, ENOMEM } from "../abi/wire.ts"
+import { cut } from "../late/pending.ts"
 import type {
   CopiesFile,
   ForkFileAnswer,
   ForkFileReply,
   ForkFileRequest,
 } from "../worker/fork-files.ts"
+import { unlessAborted } from "./own/aborts.ts"
 
 /** For the whole file, and also for a second request. A connection can die without a word. */
 const LIMIT_MS = 45_000
@@ -27,6 +29,8 @@ const NO_FILE: ForkFileAnswer = { errno: EIO }
 export interface ForkFilesOptions {
   /** Where the tool is. Read only when it is needed, because a test makes a system where there is no page. */
   readonly tool: () => URL
+  /** The bytes of a program that the system image doesn't have. */
+  readonly programBytes: (program: number, signal: AbortSignal) => Promise<Uint8Array>
   /**
    * Hears once why a file can't be used, before any `fork` fails or takes longer because of that. Also hears when a Worker
    * can't be sent any answer, because then its `fork` waits for ever.
@@ -40,11 +44,13 @@ export class ForkFiles {
   private readonly addresses = new Map<number, readonly string[]>()
   /** Those that somebody has asked for, by the number of the program and that of the file. */
   private readonly copies = new Map<string, SharedFile>()
+  /** The programs themselves, by their numbers. */
+  private readonly bytes = new Map<number, SharedFile>()
   constructor(private readonly options: ForkFilesOptions) {
     this.tool = new SharedFile(options, async (signal, bypassCache) => {
       const file = await compileFile(options.tool(), { signal, bypassCache })
       checkCompanionDriver(file)
-      return file
+      return moduleIn(file)
     })
   }
 
@@ -56,10 +62,11 @@ export class ForkFiles {
     if (!this.addresses.has(program)) this.addresses.set(program, addresses)
   }
   /** What a Worker says about its requests. */
-  hear(worker: Worker, { forkFile: number, copies, isOver }: ForkFileRequest): void {
+  hear(worker: Worker, request: ForkFileRequest): void {
+    const { forkFile: number, isOver } = request
     if (isOver) return this.leave((other) => other.worker === worker && other.number === number)
     const asker = { worker, number }
-    const file = copies ? this.fileOf(copies) : this.tool
+    const file = this.wantedBy(request)
     if (file) file.ask(asker)
     else tellAll([asker], NO_FILE, this.options.onError)
   }
@@ -70,6 +77,21 @@ export class ForkFiles {
   private leave(isGone: IsGone): void {
     this.tool.leave(isGone)
     for (const file of this.copies.values()) file.leave(isGone)
+    for (const file of this.bytes.values()) file.leave(isGone)
+  }
+  private wantedBy({ copies, bytesOf }: ForkFileRequest): SharedFile | undefined {
+    if (bytesOf !== undefined) return this.bytesFor(bytesOf)
+    return copies ? this.fileOf(copies) : this.tool
+  }
+  private bytesFor(program: number): SharedFile {
+    const known = this.bytes.get(program)
+    if (known) return known
+    const load = async (signal: AbortSignal): Promise<Found> => ({
+      bytes: cut(await unlessAborted(this.options.programBytes(program, signal), signal)),
+    })
+    const made = new SharedFile(this.options, load, false)
+    this.bytes.set(program, made)
+    return made
   }
   /** Undefined when nobody has said where it is. */
   private fileOf({ program, file, content }: CopiesFile): SharedFile | undefined {
@@ -79,7 +101,7 @@ export class ForkFiles {
     const known = this.copies.get(key)
     if (known) return known
     const made = new SharedFile(this.options, (signal, bypassCache) =>
-      loadCopies(addresses[file], content, signal, bypassCache),
+      loadCopies(addresses[file], content, signal, bypassCache).then(moduleIn),
     )
     this.copies.set(key, made)
     return made
@@ -115,7 +137,9 @@ interface Asker {
   readonly number: number
 }
 type IsGone = (asker: Asker) => boolean
-type LoadFile = (signal: AbortSignal, bypassCache: boolean) => Promise<LoadedFile>
+type Found = Exclude<ForkFileAnswer, { errno: number }>
+type LoadFile = (signal: AbortSignal, bypassCache: boolean) => Promise<Found>
+const moduleIn = ({ module, url, status }: LoadedFile): Found => ({ module, url: url.href, status })
 function tell({ worker, number }: Asker, answer: ForkFileAnswer): void {
   const send = (what: ForkFileAnswer): void =>
     worker.postMessage({ forkFile: number, answer: what } satisfies ForkFileReply)
@@ -147,17 +171,19 @@ function tellAll(
 class SharedFile {
   private waiting: readonly Asker[] = []
   private loading: AbortController | undefined
-  private file: LoadedFile | undefined
+  private file: Found | undefined
   /** The browser may have kept an answer that was wrong. */
   private bypassCache = false
   constructor(
     private readonly options: Pick<ForkFilesOptions, "onError" | "limitMs">,
     private readonly loadFile: LoadFile,
+    /** Whether whoever comes later gets it at once. */
+    private readonly keepsIt = true,
   ) {}
 
   ask(asker: Asker): void {
     this.waiting = this.waiting.concat(asker)
-    if (this.file) return this.give(this.file)
+    if (this.file) return this.answer(this.file)
     if (!this.loading) void this.load()
   }
   /** Some don't wait any more. What nobody waits for is given up, and that is no failure. */
@@ -175,8 +201,8 @@ class SharedFile {
     const timer = setTimeout(() => loading.abort(new DownloadTimeout(limitMs)), limitMs)
     try {
       const file = await this.loadFile(loading.signal, this.bypassCache)
-      this.file = file
-      this.give(file)
+      if (this.keepsIt) this.file = file
+      this.answer(file)
     } catch (error) {
       if (this.loading === loading) this.failed(error)
     } finally {
@@ -193,9 +219,6 @@ class SharedFile {
     } finally {
       this.answer(isMemory ? { errno: ENOMEM } : NO_FILE)
     }
-  }
-  private give({ module, url, status }: LoadedFile): void {
-    this.answer({ module, url: url.href, status })
   }
   /** To all who wait. */
   private answer(answer: ForkFileAnswer): void {

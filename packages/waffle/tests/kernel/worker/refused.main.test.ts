@@ -22,7 +22,7 @@ const refuses: MakeCompanion = async () => ({
 })
 async function makes({ bytes }: Forking): Promise<Copies> {
   const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
-  const copies = companionOf(bytes(), (from) => synthesize(from).bytes)
+  const copies = companionOf(bytes()!, (from) => synthesize(from).bytes)
   return { module: await WebAssembly.compile(copies), hasAll: true }
 }
 

@@ -77,10 +77,13 @@ export type PackageProgram = {
       readonly script?: never
     }
   | {
-      /** Called on first exec, not at install, and again only after a failure. It may prepare
-       * files the program needs before returning its Wasm bytes. `signal` is aborted when the program
-       * is uninstalled or the runtime ends. From then on nobody waits for the answer, and the
-       * package's `dispose` may run, so stop there and leave nothing behind. */
+      /** Called on first exec, not at install, and again after a failure. Also when a program forks
+       * or is uninstalled while it runs, if its files were changed or deleted and the copies of its
+       * functions for `fork` haven't all been loaded. It has to bring the same bytes then, or a
+       * `fork` that needs them fails with `EIO`. It may prepare files the program needs before
+       * returning its Wasm bytes. `signal` is aborted when the program is uninstalled or the
+       * runtime ends. From then on nobody waits for the answer, and the package's `dispose` may
+       * run, so stop there and leave nothing behind. */
       readonly launch?: ProgramLaunch
       readonly source: (signal: AbortSignal) => Promise<Uint8Array>
       /** The receipt of a module the build already prepared with `wafflify process`. */

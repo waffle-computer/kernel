@@ -1,12 +1,13 @@
 /** The files that the page loads for `fork`: one request for all who wait, and an answer whatever becomes of it. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
 import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
-import { ForkFiles } from "../../../kernel/page/fork-files.ts"
+import { ForkFiles, type ForkFilesOptions } from "../../../kernel/page/fork-files.ts"
 import type {
   CopiesFile,
   ForkFileAnswer,
   ForkFileReply,
+  ForkFileRequest,
 } from "../../../kernel/worker/fork-files.ts"
 import { withSection } from "../../../kernel/worker/pack.ts"
 import { type Endless, endlessModule, endlessPage } from "../endless.ts"
@@ -31,6 +32,9 @@ afterEach(() => server?.stop(true))
 
 type Give = () => Response | Promise<Response>
 /** A page whose server gives these answers in turn. */
+/** What the page has of programs. A test says so. */
+let bytesOf: ForkFilesOptions["programBytes"]
+beforeEach(() => (bytesOf = () => Promise.reject(new Error("nobody asks for them here"))))
 const scene = (...answers: readonly Give[]) => patientScene(LIMIT_MS, ...answers)
 function patientScene(limitMs: number, ...answers: readonly Give[]) {
   const requests: string[] = []
@@ -43,12 +47,16 @@ function patientScene(limitMs: number, ...answers: readonly Give[]) {
   const url = new URL("/wafflify.wasm", server.url)
   const files = new ForkFiles({
     tool: () => url,
+    programBytes: (...given) => bytesOf(...given),
     onError: (error) => told.push(error),
     limitMs,
   })
   /** One that can only ask, and that hears of its last request. `takes` may refuse an answer on its way. */
   let last = 0
-  const ask = (copies?: CopiesFile, takes: (answer: ForkFileAnswer) => void = () => {}): Asked => {
+  const ask = (
+    wanted?: CopiesFile | number,
+    takes: (answer: ForkFileAnswer) => void = () => {},
+  ): Asked => {
     const { promise, resolve } = Promise.withResolvers<ForkFileAnswer>()
     const forkFile = ++last
     const worker = {
@@ -57,12 +65,14 @@ function patientScene(limitMs: number, ...answers: readonly Give[]) {
         if (reply.forkFile === forkFile) resolve(reply.answer)
       },
     } as unknown as Worker
-    files.hear(worker, { forkFile, copies })
+    files.hear(worker, { forkFile, ...asked(wanted) })
     return { answer: promise, worker, leave: () => files.hear(worker, { forkFile, isOver: true }) }
   }
   const at = (path: string): string => new URL(path, url).href
   return { files, told, requests, ask, url, at }
 }
+const asked = (wanted?: CopiesFile | number): Omit<ForkFileRequest, "forkFile"> =>
+  typeof wanted === "number" ? { bytesOf: wanted } : { copies: wanted }
 interface Asked {
   readonly answer: Promise<ForkFileAnswer>
   readonly worker: Worker
@@ -317,5 +327,51 @@ test("a Worker that ends while others wait for another file changes nothing for 
   expect(await ask(wanted()).answer).toHaveProperty("module")
   const copies = at(`/tool.fork.wasm?sha256=${NEW}`)
   expect(requests).toEqual([copies, at("/wafflify.wasm"), copies])
+  expect(told).toEqual([])
+})
+
+// Programs whose copies a Worker makes
+
+const BYTES = fileOf("program")
+test("a program's bytes are got once for all who wait, and again for one who comes later", async () => {
+  const { ask, told, requests } = scene()
+  const programs: number[] = []
+  const gate = Promise.withResolvers<Uint8Array>()
+  bytesOf = (program) => (programs.push(program), gate.promise)
+  const both = [ask(PROGRAM), ask(PROGRAM)].map(({ answer }) => answer)
+  // A message would take the whole buffer along.
+  gate.resolve(new Uint8Array(BYTES.length * 2).subarray(0, BYTES.length))
+  for (const answer of await Promise.all(both)) {
+    const { bytes } = answer as { readonly bytes: Uint8Array }
+    expect([bytes.length, bytes.buffer.byteLength]).toEqual([BYTES.length, BYTES.length])
+  }
+  await ask(PROGRAM).answer
+  expect(programs).toEqual([PROGRAM, PROGRAM])
+  expect([told, requests]).toEqual([[], []])
+})
+test("bytes that can't be got are told once, and the next one asks again", async () => {
+  const { ask, told } = scene()
+  const failure = new Error("no server")
+  bytesOf = () => Promise.reject(failure)
+  const both = [ask(PROGRAM), ask(PROGRAM)].map(({ answer }) => answer)
+  expect(await Promise.all(both)).toEqual([{ errno: EIO }, { errno: EIO }])
+  expect(told).toEqual([failure])
+  bytesOf = async () => BYTES
+  expect(await ask(PROGRAM).answer).toEqual({ bytes: BYTES })
+})
+test("bytes that never come are given up after the limit, also when whoever brings them doesn't listen", async () => {
+  const { ask, told } = patientScene(LIMIT_MS)
+  bytesOf = () => new Promise(() => {})
+  expect(await ask(PROGRAM).answer).toEqual({ errno: EIO })
+  expect(told).toMatchObject([{ name: "DownloadTimeout" }])
+})
+test("nobody brings bytes any more when the only one who waits for them is gone", async () => {
+  const { ask, files, told } = scene()
+  const signals: AbortSignal[] = []
+  bytesOf = (_, signal) => (signals.push(signal), new Promise(() => {}))
+  ask(PROGRAM).leave()
+  files.forget(ask(PROGRAM).worker)
+  expect(signals.map(({ aborted }) => aborted)).toEqual([true, true])
+  await Bun.sleep(1)
   expect(told).toEqual([])
 })

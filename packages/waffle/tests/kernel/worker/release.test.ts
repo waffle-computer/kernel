@@ -91,7 +91,7 @@ testReleased(
     const host = await bootReleased({
       companion: async ({ bytes }) => {
         if (++asked === 1) throw new Error("not found")
-        const copies = companionOf(bytes(), (from) => synthesize(from).bytes)
+        const copies = companionOf(bytes()!, (from) => synthesize(from).bytes)
         return { module: await WebAssembly.compile(copies), hasAll: true }
       },
     })

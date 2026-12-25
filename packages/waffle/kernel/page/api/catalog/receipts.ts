@@ -6,6 +6,7 @@ import {
   readPreparedReceipt,
   type PreparedReceipt,
 } from "../../../../core/wasi/prepared-receipt.ts"
+import { NONE } from "../../../core.ts"
 import { wordsOf } from "../../../late/source.ts"
 import type { Machine } from "../page.ts"
 import { vouchFor } from "./vouching.ts"
@@ -36,7 +37,7 @@ export function vouchForAll(
 ): void {
   for (const receipt of receipts) {
     const { sha256, bytes } = receipt.output
-    if (!vouchFor(machine, { source: wordsOf(sha256), size: bytes }, receipt))
+    if (vouchFor(machine, { source: wordsOf(sha256), size: bytes }, receipt) === NONE)
       throw new RangeError("preparedReceipts has more programs than the kernel can know")
   }
 }

@@ -142,7 +142,7 @@ export async function bootWith(
       compile(id, source, { admitter, away, outside: core !== undefined }, checked, signal),
     companion: async ({ module, bytes }, file) => {
       const built = isPackedModule(module) && (forkInside(module) ?? (await copiesOf(module, file)))
-      const copies = built || companionOf(bytes(), (from) => synthesize(from).bytes)
+      const copies = built || companionOf(bytes()!, (from) => synthesize(from).bytes)
       return { module: await WebAssembly.compile(copies), hasAll: !built }
     },
     diagnostic: (text) => process.stderr.write(text),

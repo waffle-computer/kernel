@@ -111,6 +111,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
     bring: () => Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
+    offerBytes: () => () => Promise.resolve(),
     packedProblem: () => undefined,
     stop: () => {
       disk?.stop()

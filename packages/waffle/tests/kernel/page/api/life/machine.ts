@@ -36,6 +36,7 @@ export function machineOf(
     bring: () => Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
+    offerBytes: () => () => Promise.resolve(),
     packedProblem: () => undefined,
     stop,
   }

@@ -31,6 +31,7 @@ import { type KnownMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { ForkFiles } from "./fork-files.ts"
+import { ProgramBytes } from "./program-bytes.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import { sourcesOf, type WorkerSources } from "./sources.ts"
 import { CompiledFiles } from "./compiled-files.ts"
@@ -190,8 +191,9 @@ async function loadPrograms(load: Load, guests: readonly string[]): Promise<Prog
   return { rows, image }
 }
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
-const copiesOf = ({ companions = [], fork }: Compiled): number =>
-  companions.length === fork?.files ? Infinity : companions.length
+const copiesOf = (compiled: Compiled): number =>
+  isWhole(compiled) ? Infinity : (compiled.companions?.length ?? 0)
+const isWhole = ({ companions = [], fork }: Compiled): boolean => companions.length === fork?.files
 
 export class System {
   readonly kernel: Kernel
@@ -224,6 +226,7 @@ export class System {
   private readonly lockNames = new Set<string>()
   readonly runners: Runners | undefined
   readonly forkFiles: ForkFiles
+  readonly programBytes = new ProgramBytes()
   /** What Workers have said that only the page's owner can put right. Each says it by itself. */
   private readonly problems = new Set<string>()
   private readonly waiting = new Map<number, Waiting>()
@@ -253,6 +256,7 @@ export class System {
     const make = (): Worker => createModuleWorker(runner)
     if (bell) this.runners = new Runners(bell, make, options.runners ?? 1, options.laneSpins)
     this.forkFiles = new ForkFiles({
+      programBytes: (program, signal) => this.programBytes.bytesOf(program, signal),
       tool: () => options.forkTool ?? new URL("/wafflify.wasm", location.href),
       onError: options.onError ?? console.error,
       limitMs: options.forkFileMs,
@@ -495,7 +499,7 @@ export class System {
         this.runners!.start(data.wanted, data.init, (lost) => this.tellLost(remote, lost))
       else if ("spent" in data) this.runners!.end(data.spent)
       else if ("otherLocks" in data) settle(false)
-      else if ("compiled" in data) this.share(data.compiled, number)
+      else if ("compiled" in data) this.share(data.compiled, number, data.bytes)
       else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
@@ -588,10 +592,12 @@ export class System {
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)
   }
-  private share(compiled: Compiled, from: number): void {
-    const at = this.compiled.findIndex(({ id }) => id === compiled.id)
+  private share(compiled: Compiled, from: number, bytes?: Uint8Array): void {
+    const { id, fork } = compiled
+    const at = this.compiled.findIndex((known) => known.id === id)
     // It comes again when it has forked, with what others need to go on with a child.
     if (at >= 0 && copiesOf(this.compiled[at]!) >= copiesOf(compiled)) return
+    this.programBytes.heard(id, fork !== undefined && !isWhole(compiled), bytes)
     this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
     this.tellOthers({ compiled }, from)
   }

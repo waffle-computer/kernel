@@ -1,6 +1,6 @@
 /**
- * A Worker's end of the files that a program needs when it forks: its copies of functions, and the tool that makes such
- * copies. The page loads them, once for all Workers, and only it knows where they are: see `page/fork-files.ts`.
+ * A Worker's end of what a program needs when it forks: its copies of functions, or its own bytes and the tool that makes such
+ * copies from them. The page loads them, once for all Workers, and only it knows where they are: see `page/fork-files.ts`.
  */
 import { synthesizerOf } from "../../interrupt/wafflify.ts"
 import { untilAborted } from "../../core/control/until-aborted.ts"
@@ -19,20 +19,26 @@ export interface CopiesFile {
 /** To the page. Each Worker counts its requests. */
 export interface ForkFileRequest {
   readonly forkFile: number
-  /** Without it, the tool is wanted. */
-  readonly copies?: CopiesFile
+  /** Without this and `bytesOf`, the tool is wanted. */
+  readonly copies?: CopiesFile | undefined
+  /** The number of a program whose own bytes are wanted. */
+  readonly bytesOf?: number | undefined
   /** Nobody waits for this one any more. */
   readonly isOver?: true
 }
 export type ForkFileAnswer =
   | { readonly module: WebAssembly.Module; readonly url: string; readonly status?: number }
+  | { readonly bytes: Uint8Array }
   | { readonly errno: number }
 /** From the page. It comes as an ordinary message, because Firefox sends no module through a `MessagePort`. */
 export interface ForkFileReply {
   readonly forkFile: number
   readonly answer: ForkFileAnswer
 }
-type Arrived = Extract<ForkFileAnswer, { module: WebAssembly.Module }>
+type Arrived = Exclude<ForkFileAnswer, { errno: number }>
+type ArrivedModule = Extract<ForkFileAnswer, { module: WebAssembly.Module }>
+type ArrivedBytes = Extract<ForkFileAnswer, { bytes: Uint8Array }>
+type Wanted = Pick<ForkFileRequest, "copies" | "bytesOf">
 
 const requests = new Map<number, PromiseWithResolvers<Arrived>>()
 let last = 0
@@ -46,14 +52,15 @@ export function takeForkFile({ forkFile: number, answer }: ForkFileReply): void 
   else request?.resolve(answer)
 }
 /** `signal` comes when the program doesn't wait any more. */
-async function ask(copies: CopiesFile | undefined, signal: AbortSignal): Promise<Arrived> {
+async function ask<What extends Arrived>(wanted: Wanted, signal: AbortSignal): Promise<What> {
   signal.throwIfAborted()
   const number = ++last
   const request = Promise.withResolvers<Arrived>()
   requests.set(number, request)
-  tell({ forkFile: number, copies })
+  tell({ forkFile: number, ...wanted })
   try {
-    return await untilAborted(request.promise, signal)
+    // The page answers what it was asked for.
+    return (await untilAborted(request.promise, signal)) as What
   } finally {
     if (requests.delete(number)) tell({ forkFile: number, isOver: true })
   }
@@ -62,12 +69,15 @@ async function ask(copies: CopiesFile | undefined, signal: AbortSignal): Promise
 export const forkCopies = async (
   copies: CopiesFile,
   signal: AbortSignal,
-): Promise<WebAssembly.Module> => (await ask(copies, signal)).module
+): Promise<WebAssembly.Module> => (await ask<ArrivedModule>({ copies }, signal)).module
+/** Of a program that the system image doesn't have. */
+export const programBytes = async (program: number, signal: AbortSignal): Promise<Uint8Array> =>
+  (await ask<ArrivedBytes>({ bytesOf: program }, signal)).bytes
 
 let tool: Synthesize | undefined
 export async function forkTool(signal: AbortSignal): Promise<Synthesize> {
   if (tool) return tool
-  const { module, url, status } = await ask(undefined, signal)
+  const { module, url, status } = await ask<ArrivedModule>({}, signal)
   const synthesize = synthesizerOf({ module, url: new URL(url), status })
   tool ??= (source) => synthesize(source).bytes
   return tool

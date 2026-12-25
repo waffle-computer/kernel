@@ -22,8 +22,8 @@ export interface Forking {
   /** Its number, see `CopiesFile`. */
   readonly id: number
   readonly module: WebAssembly.Module
-  /** A copy of its file, which only the way without the build's files needs. */
-  readonly bytes: () => Uint8Array<ArrayBuffer>
+  /** A copy of its file, which only the way without the build's files needs. The page has it when the system image doesn't. */
+  readonly bytes: () => Uint8Array<ArrayBuffer> | undefined
 }
 export interface Copies {
   readonly module: WebAssembly.Module
@@ -64,8 +64,8 @@ export interface HostOptions {
   readonly adapters?: Readonly<Record<string, string>>
   /** Print every call that comes over a lane. */
   readonly traceLanes?: boolean
-  /** Tell the other Workers about a program that this one compiled. */
-  readonly share?: (compiled: Compiled) => void
+  /** Tell the other Workers about a program that this one compiled. `bytes` are for the page: see `page/program-bytes.ts`. */
+  readonly share?: (compiled: Compiled, bytes?: Uint8Array) => void
   /** The same for a file that was compiled before anybody started it. */
   readonly shareFile?: (file: CompiledFile) => void
   /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */

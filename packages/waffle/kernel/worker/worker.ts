@@ -49,7 +49,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
     ...options,
     ...own,
     companion,
-    share: (compiled) => post({ compiled }),
+    share: (compiled, bytes) => post({ compiled, bytes }),
     shareFile: (compiledFile) => post({ compiledFile }),
     want: (asked) => post({ asked }),
     shareMemory: (shared) => post({ shared }),

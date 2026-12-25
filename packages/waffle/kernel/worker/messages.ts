@@ -19,7 +19,7 @@ export type FromWorker =
   | { readonly ready: true }
   /** It has other Web Locks than the page, so the page could not see that it lives. It does nothing. */
   | { readonly otherLocks: true }
-  | { readonly compiled: Compiled }
+  | { readonly compiled: Compiled; readonly bytes?: Uint8Array | undefined }
   | { readonly compiledFile: CompiledFile }
   /** A process waits for something that the page has to bring. */
   | { readonly asked: Question }
