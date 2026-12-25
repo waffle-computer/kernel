@@ -23,10 +23,10 @@ export function thread(h: Hand, task: Task, runs: boolean): number {
   if (runs) kernel.finishJob(kernel.nextJob())
   return (kernel as unknown as { nextThread(slot: number): number }).nextThread(task.slot)
 }
-/** A second thread of the first process. */
-export function secondThread(h: Hand): Task {
-  const { kernel } = h.world
-  const slot = thread(h, h.task, true)
-  h.task.threaded = true
-  return new Task(slot, h.task.pid, h.task.slot, kernel.proc(slot, P.Thread))
+/** The same thread as somebody who makes calls. */
+export function secondThread(h: Hand, first = h.task): Task {
+  const slot = thread(h, first, true)
+  const second = new Task(slot, first.pid, first.slot, h.world.kernel.proc(slot, P.Thread))
+  first.threaded = second.threaded = true
+  return second
 }
