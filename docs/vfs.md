@@ -62,8 +62,8 @@ The start doesn't wait until the old files are deleted. Their space becomes free
 something, or when a program needs it, and the next start goes on with the rest. Until then `statfs` counts them as used. A
 runtime that only reads leaves them on the disk.
 
-A link into `/tmp` leads nowhere after the next start. If `/work`, `/home/user` or a directory with programs is one, the start
-makes an empty directory where the link points.
+A link into `/tmp` leads nowhere after the next start. If `/work`, the user's home directory or one with programs is such a
+link, the start makes an empty directory where it points.
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.

@@ -150,6 +150,7 @@ test("a volume begins with an empty /tmp for everybody, and with what the page h
 const INTO_TMP: readonly (readonly [string, string])[] = [
   ["/work", "/tmp/deep/work"],
   ["/home/user", "../tmp/home"],
+  ["/home/user", "old/home"],
   ["/home", "/tmp/home"],
   ["/usr/bin", "/tmp/programs"],
   ["/bin", "/srv/bin"],
@@ -162,6 +163,7 @@ test.each(INTO_TMP)(
     const whole = usedVolume(image, (files) => {
       files.putNow(kept, contentsOf(kept))
       if (path === "/home") files.rmdir(ROOT_INO, "/home/user")
+      if (target === "old/home") expect(files.symlink("/tmp", ROOT_INO, "/home/old")).toBe(0)
       replace(files, path, target)
       // A second link on the way, which leads into the old folder too.
       files.makeDirs("/tmp/bin")

@@ -272,10 +272,25 @@ const fields = {
   turns: fc.array(turn, { minLength: 1, maxLength: 5 }),
   old: fc.constant(0),
 }
+/**
+ * The old folder goes only after a mount's first save, and in several commits only when these are small. So most ends are at one
+ * of the mount's own commits, wherever that is. A volume that is harmed shows what it had, and a rescue the old files too.
+ */
+const withOld = (input: DiskInput): DiskInput => ({
+  ...input,
+  harms: 0,
+  isForgetful: true,
+  turns: input.turns.map((each) => ({ ...each, stop: each.stop && atOwnCommit(each.stop) })),
+})
+const atOwnCommit = ({ call, nth, mounting }: IoPoint): IoPoint => ({
+  call,
+  nth,
+  mounting,
+  inCommits: true,
+})
 export const diskInput: fc.Arbitrary<DiskInput> = fc
   .record({ ...fields, old: fc.constantFrom(0, 0, 0, OLD_FILES) })
-  // A volume that is harmed shows what it had, and a rescue the old files too.
-  .map((input) => (input.old > 0 ? { ...input, harms: 0 } : input))
+  .map((input) => (input.old > 0 ? withOld(input) : input))
 
 /** The most flushes that may be out of order while a volume still opens, see `APART` in `flushes.ts`. */
 const LOOSE_MOST = 4

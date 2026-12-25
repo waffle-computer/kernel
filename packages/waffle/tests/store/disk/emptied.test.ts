@@ -184,7 +184,7 @@ test("a page that writes nothing leaves the volume as it was, and the next start
     const { store, disk } = open(file)
     expect(namesIn(store, "/tmp")).toEqual([])
     // However long it stays. A hidden page that the volume is from can go on with it.
-    while (disk.step());
+    while (disk.step()) if (disk.isGathering) disk.commit()
     expect(disk.commits).toBe(0)
   }
   expect(Buffer.compare(file.bytesAt(0, file.getSize()), bytes)).toBe(0)
@@ -193,6 +193,7 @@ test("a page that writes nothing leaves the volume as it was, and the next start
 test("a folder that is empty stays the same one, and nothing is written for it", () => {
   const file = used()
   const first = open(file)
+  own(first)
   rest(first)
   const { ino } = statOf(first.store, "/tmp") as { ino: number }
   const again = open(file)

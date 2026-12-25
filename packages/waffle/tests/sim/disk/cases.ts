@@ -1117,12 +1117,12 @@ export const cases = {
     turn([write, sync, rest, chmod, sync], NEW_TREES),
     turn([read]),
   ),
-  /** A power cut before each flush of a start that frees an old folder, and the start after that goes on. */
+  /** Two tabs end while they free an old folder, after the first commit of that. The next one goes on. */
   "an-old-folder-is-freed-between-power-cuts": withOld(
     scenario(
       CHROMIUM,
-      turn([write, sync], { ...killedAtFlush(2), ...powerCut(), probes: 4 }),
-      turn([other, sync], { ...killedAtFlush(2), ...powerCut(), probes: 4 }),
+      turn([write, sync], { ...killedAtCommit(2), ...powerCut(), probes: 4 }),
+      turn([other, sync], { ...killedAtCommit(2), ...powerCut(), probes: 4 }),
       turn([chmod, sync], { ...NEW_TREES, ...HIDDEN, probes: 4 }),
       turn([read], SECOND),
     ),
