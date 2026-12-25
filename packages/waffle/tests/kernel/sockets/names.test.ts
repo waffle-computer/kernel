@@ -20,7 +20,6 @@ import {
   P,
   PAGE_OWNER,
   kernelLayout,
-  newMemory,
   SharedStore,
   type Address,
   Domain,
@@ -34,6 +33,7 @@ import {
 import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT } from "../../../kernel/sockets/names.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
+import { memoryFor, pageCore } from "../page/api/memory.ts"
 
 const TABLE: Table = {
   "one.test": { A: ["11.250.1.20"] },
@@ -53,11 +53,12 @@ let one: Kernel
 let sockets: Sockets
 beforeAll(async () => {
   const layout = kernelLayout({ pages: 64 })
-  const memory = newMemory(layout)
+  const { memory, core: modules } = memoryFor(layout)
   SharedStore.format(memory, layout, false)
   one = new Kernel(memory, layout, 0)
   sockets = addedTo(one).sockets
-  outside = await Outside.start(new Kernel(memory, layout, PAGE_OWNER))
+  const page = new Kernel(memory, layout, PAGE_OWNER)
+  outside = await Outside.start(page, { core: pageCore(page, modules) })
 })
 afterAll(() => outside.stop())
 

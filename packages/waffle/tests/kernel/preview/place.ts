@@ -2,13 +2,13 @@
 import { addedTo } from "../../../kernel/core-install.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside, type Server as Listener } from "../../../kernel/sockets/outside.ts"
+import { memoryFor, pageCore } from "../page/api/memory.ts"
 import {
   Domain,
   Errno,
   Kernel,
   kernelLayout,
   newAddress,
-  newMemory,
   P,
   PAGE_OWNER,
   SharedStore,
@@ -39,10 +39,11 @@ export class Place {
     readonly outside: Outside,
   ) {}
   static async open(): Promise<Place> {
-    const memory = newMemory(at)
+    const { memory, core: modules } = memoryFor(at)
     SharedStore.format(memory, at, false)
     const page = new Kernel(memory, at, PAGE_OWNER)
-    return new Place(page, new Kernel(memory, at, 0), await Outside.start(page))
+    const outside = await Outside.start(page, { core: pageCore(page, modules) })
+    return new Place(page, new Kernel(memory, at, 0), outside)
   }
   /** A process that counts as a program's. */
   process(parent?: Process): Process {

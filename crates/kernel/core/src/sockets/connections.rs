@@ -2,7 +2,9 @@
 //! when it accepts. One to another computer goes to whoever holds the gateway of the process, and that says when it is there.
 use super::names::{self, HOST, find, have_port, have_port_to_listen, is_path, kind_of, parse};
 use super::paths::at_path;
-use super::{Ways, connect_to, create, fail, give, socket_of, tell_listeners, wait, with_socket};
+use super::{
+    AT_ONCE, Ways, connect_to, create, fail, give, socket_of, tell_listeners, wait, with_socket,
+};
 use crate::calls::{Caller, begin};
 use crate::held::Step;
 use crate::pipes::{End, close_end, new_pipe_within};
@@ -49,21 +51,39 @@ fn start_listening(me: Locked, socket: SocketId, backlog: i32) -> Result<(), Err
         }
         return Ok(());
     }
+    begin_listening(me, row);
+    Ok(())
+}
+/// Answers a number that no other listener ever has.
+#[inline(never)]
+pub fn begin_listening(me: Locked, row: &Socket) -> i32 {
     let number = Network::number().get().wrapping_add(1);
     me.set(Network::number(), number);
-    if !is_unix {
+    // A local one is found by the number of its file.
+    if !row.domain().is(Domain::Unix) {
         me.set(row.inode(), number);
     }
     me.set(row.state(), SocketState::Listening);
     tell_listeners(me, row);
-    Ok(())
+    number
 }
 
 /// The address is on the stage and has `bytes` bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn connect(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
+    connect_by(caller, fd, bytes, Step(how), None)
+}
+/// The same for the page, to the listener with this number and to no other, also when another one has its port by now. When it
+/// answers `NOT_YET`, the page makes it again once it was woken.
+#[unsafe(no_mangle)]
+pub extern "C" fn dial(caller: u32, fd: i32, bytes: u32, server: i32) -> Answer {
+    connect_by(caller, fd, bytes, AT_ONCE, Some(server))
+        .words()
+        .0
+}
+#[inline(never)]
+fn connect_by(caller: u32, fd: i32, bytes: u32, step: Step, server: Option<i32>) -> Reply {
     let (me, mut outside) = begin(caller);
-    let step = Step(how);
     lock::with(&mut outside, me.worker, |locked| {
         let (file, socket) = socket_of(me, fd, step)?;
         let try_ = Try {
@@ -72,6 +92,7 @@ pub extern "C" fn connect(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
             file,
             step,
             bytes,
+            server,
         };
         try_.connect(locked, socket).map(|()| 0)
     })
@@ -85,6 +106,8 @@ struct Try {
     file: FileId,
     step: Step,
     bytes: u32,
+    /// The number of the only listener that will do, if there is one.
+    server: Option<i32>,
 }
 impl Try {
     #[inline(always)]
@@ -130,6 +153,7 @@ impl Try {
             Some(_) => named,
             None if address.is_local() => {
                 find(me.worker(), address, self.bytes, SocketType::Stream)
+                    .filter(|&it| self.wants(it))
             }
             None => Some(gateway_of(self.me).ok_or(Errno::ENETUNREACH)?),
         };
@@ -146,6 +170,11 @@ impl Try {
             return Err(Refusal::NotHere.into());
         }
         self.reach(me, socket, listener, address)
+    }
+    #[inline(always)]
+    fn wants(self, listener: SocketId) -> bool {
+        self.server
+            .is_none_or(|number| listener.row().inode().is(number))
     }
     /// The address on the stage is none, so a datagram socket hears everybody again.
     #[inline(always)]

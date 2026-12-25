@@ -124,6 +124,7 @@ import {
   SOCKETS_KEEP_FIRST,
   SOCKETS_ONLY_IN_RUST,
 } from "./stopped-sockets.ts"
+import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
 import { Watching } from "./watching.ts"
 
@@ -246,6 +247,7 @@ function aChild(h: Hand): void {
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
   ...SOCKET_STOPS,
+  ...GATEWAY_STOPS,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {

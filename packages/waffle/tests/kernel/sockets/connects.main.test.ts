@@ -8,6 +8,7 @@ import {
 import { EHOSTUNREACH, ETIMEDOUT } from "../../../core/control/errno.js"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
+import { memoryFor, pageCore } from "../page/api/memory.ts"
 import {
   Access,
   Ctl,
@@ -19,7 +20,6 @@ import {
   kernelLayout,
   NetErrno,
   newAddress,
-  newMemory,
   P,
   PAGE_OWNER,
   Ready,
@@ -62,11 +62,11 @@ class Peer {
 }
 /** A program with a socket that has begun to connect. */
 async function begun() {
-  const memory = newMemory(at)
+  const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const [page, one] = [new Kernel(memory, at, PAGE_OWNER), new Kernel(memory, at, 0)]
   const { sockets, epolls } = addedTo(one)
-  const outside = await Outside.start(page)
+  const outside = await Outside.start(page, { core: pageCore(page, modules) })
   running.push(outside)
   const peer = new Peer()
   const program = one.createHost(0)

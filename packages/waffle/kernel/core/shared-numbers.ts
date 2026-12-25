@@ -79,3 +79,22 @@ export const SpawnHow = { BEGINS_SESSION: 1, HAS_GROUP: 2, HAS_MASK: 4 } as cons
 
 /** What `take_over` answers besides a count: the Worker that is gone didn't have the lock, or somebody else has it by now. */
 export const TakenOver = { NOT_THEIRS: -(2 ** 31) } as const
+
+/** What `look_at_socket` puts onto the stage about a socket of the page, in words. */
+export const SocketFacts = {
+  /** The number of its row plus one, which the file of its name has. */
+  NUMBER: 0,
+  /** Which directions are over, as in `Shut`. */
+  SHUT: 1,
+  /** 1 when nobody can read any more what it sends. */
+  IS_GONE: 2,
+  /** The process at the other end, or the one that has sent the first datagram that waits. Then its user, its group and its gateway. */
+  PID: 3,
+  UID: 4,
+  GID: 5,
+  GATEWAY: 6,
+  /** Its own port. For a connection to another computer it is the one there, and the host comes behind it. */
+  PORT: 7,
+  HOST_BYTES: 8,
+  HOST: 9,
+} as const

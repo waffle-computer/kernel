@@ -109,6 +109,11 @@ impl Shut {
     pub fn has(self, other: Shut) -> bool {
         self.0 & other.0 != 0
     }
+    /// As the page takes them.
+    #[inline(always)]
+    pub fn bits(self) -> i32 {
+        self.0
+    }
     #[inline(always)]
     pub fn and(self, other: Shut) -> Shut {
         Shut(self.0 | other.0)

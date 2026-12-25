@@ -41,6 +41,35 @@ export interface PageCalls {
       outBytes: number,
     ): number
   }
+  readonly runtime_net: {
+    socket(domain: number, type: number, protocol: number, out: number): number
+    bind(fd: number, address: number, bytes: number): number
+    listen(fd: number, most: number): number
+    accept4(fd: number, address: number, bytes: number, flags: number, out: number): number
+    setsockopt(fd: number, level: number, name: number, value: number, bytes: number): number
+    shutdown(fd: number, how: number): number
+    send(fd: number, from: number, bytes: number, flags: number, out: number): number
+    recv(fd: number, into: number, most: number, flags: number, out: number): number
+    sendto(
+      fd: number,
+      from: number,
+      bytes: number,
+      flags: number,
+      address: number,
+      addressBytes: number,
+      out: number,
+    ): number
+    recvfrom(
+      fd: number,
+      into: number,
+      most: number,
+      flags: number,
+      address: number,
+      addressBytes: number,
+      out: number,
+      outFlags: number,
+    ): number
+  }
   readonly wasi_snapshot_preview1: {
     fd_read(fd: number, pieces: number, count: number, out: number): number
     fd_write(fd: number, pieces: number, count: number, out: number): number

@@ -18,6 +18,7 @@ import {
   JobFor,
   OpenHow,
   PipeEnds,
+  SocketFacts,
   SpawnHow,
   Step,
   TakenOver,
@@ -339,6 +340,7 @@ const core: readonly Numbers[] = [
   unsigned("pipe_ends", PipeEnds),
   values("wait_how", WaitHow),
   values("taken_over", TakenOver),
+  fields("socket_facts", SocketFacts),
   unsigned("area", AREA),
   fields("kept", KEPT),
 ]

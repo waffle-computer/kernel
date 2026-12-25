@@ -12,6 +12,7 @@ import {
   Claimed,
   OpenHow,
   PipeEnds,
+  SocketFacts,
   SpawnHow,
   TakenOver,
 } from "./shared-numbers.ts"
@@ -57,6 +58,26 @@ export interface Waited {
   readonly answer: number
   readonly value: number
   readonly status: number
+}
+/** What the page may know of one of its sockets. */
+export interface SocketLook {
+  /** The number that the file of its name has. */
+  readonly number: number
+  /** The bits of `Shut`. */
+  readonly shut: number
+  /** Nobody can read any more what it sends. */
+  readonly isGone: boolean
+  /**
+   * The process at the other end, or for datagrams the one that has sent the first that waits, or 0. Then its user, its group, and
+   * the number of the gateway that its own connections go through.
+   */
+  readonly pid: number
+  readonly uid: number
+  readonly gid: number
+  readonly gateway: number
+  /** Where a connection to another computer goes. */
+  readonly port: number
+  readonly host: Uint8Array
 }
 /** What the module offers to the Worker around it. */
 export interface KernelExports {
@@ -117,6 +138,11 @@ export interface KernelExports {
   end_disk_waits(caller: number): number
   end_resting(caller: number, worker: number, stamp: number): number
   dismiss_all(caller: number): number
+  dial(caller: number, fd: number, bytes: number, server: number): number
+  open_gateway(caller: number, fd: number): number
+  settle(caller: number, fd: number, errno: number): number
+  bind_to_file(caller: number, fd: number, inode: number, bytes: number): number
+  look_at_socket(caller: number, fd: number): number
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
@@ -444,6 +470,48 @@ export abstract class HostCalls {
   }
   endEverybody(): number | undefined {
     return this.call("end_everybody", this.caller(0))
+  }
+
+  // Sockets of the page. Each answers a negative errno when it can't.
+
+  /**
+   * Connects to the listener with the number `server`, and to no other that has its port. `WOULD_BLOCK` when too many wait there
+   * already. Then the process is woken, and makes the call again.
+   */
+  dial(slot: number, fd: number, address: Uint8Array, server: number): number | undefined {
+    this.stage.set(address)
+    return this.call("dial", this.caller(slot), fd, address.length, server)
+  }
+  /** `fd` takes the connections to other computers from now on, of every process that has the number which this answers. */
+  openGateway(slot: number, fd: number): number {
+    return this.ask("open_gateway", this.caller(slot), fd)
+  }
+  /** The connection that a gateway has accepted as `fd` is made, or `errno` says why not. */
+  settle(slot: number, fd: number, errno: number): number {
+    return this.ask("settle", this.caller(slot), fd, errno)
+  }
+  /** Gives a Unix socket the name of a file, which has the number of the socket already. */
+  bindToFile(slot: number, fd: number, name: Uint8Array, inode: number): number {
+    this.stage.set(name)
+    return this.ask("bind_to_file", this.caller(slot), fd, inode, name.length)
+  }
+  lookAtSocket(slot: number, fd: number): SocketLook | number {
+    const errno = this.ask("look_at_socket", this.caller(slot), fd)
+    if (errno !== 0) return errno
+    const { stage, words } = this
+    const word = (at: number): number => words[stage.byteOffset / WORD_BYTES + at]!
+    const host = SocketFacts.HOST * WORD_BYTES
+    return {
+      number: word(SocketFacts.NUMBER),
+      shut: word(SocketFacts.SHUT),
+      isGone: word(SocketFacts.IS_GONE) !== 0,
+      pid: word(SocketFacts.PID),
+      uid: word(SocketFacts.UID),
+      gid: word(SocketFacts.GID),
+      gateway: word(SocketFacts.GATEWAY),
+      port: word(SocketFacts.PORT),
+      host: stage.slice(host, host + word(SocketFacts.HOST_BYTES)),
+    }
   }
 
   // What a Worker says about itself, and what the page tells it. None of these takes the lock.

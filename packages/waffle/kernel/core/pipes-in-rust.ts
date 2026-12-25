@@ -1,7 +1,7 @@
 /** What the page does with its ends of pipes. `undefined` when TypeScript has to do that. */
 import { BLOCK } from "../abi/calls.ts"
-import { unlessTaken } from "../core-ts/files/src/shared/lock.ts"
-import { BYTES_AT_ONCE, type PageCalls, type PageCore } from "./page.ts"
+import type { PageCalls, PageCore } from "./page.ts"
+import { inPieces, joined } from "./pieces.ts"
 
 /** Where the list of a `read` or `write` is, behind the count that it answers. It has one piece: where that begins, and its length. */
 const LIST = 16
@@ -45,36 +45,4 @@ export class PipesInRust {
     if (errno === undefined || errno === BLOCK) return errno
     return errno === 0 ? view.getUint32(answer, true) : -errno
   }
-}
-/**
- * Moves so many bytes with several calls, as long as each moves all that it was asked for. What the first ones have moved counts,
- * whatever the next one says.
- */
-function inPieces(
-  bytes: number,
-  move: (at: number, asked: number) => number | undefined,
-): number | undefined {
-  const first = Math.min(bytes, BYTES_AT_ONCE)
-  let done = move(0, first)
-  if (done !== first) return done
-  while (done < bytes) {
-    const [at, asked] = [done, Math.min(bytes - done, BYTES_AT_ONCE)]
-    const count = unlessTaken(() => move(at, asked))?.answer ?? 0
-    done += Math.max(0, count)
-    if (count !== asked) break
-  }
-  return done
-}
-function joined(
-  pieces: readonly Uint8Array<ArrayBuffer>[],
-  bytes: number,
-): Uint8Array<ArrayBuffer> {
-  if (pieces.length === 1) return pieces[0]!
-  const all = new Uint8Array(bytes)
-  let at = 0
-  for (const piece of pieces) {
-    all.set(piece, at)
-    at += piece.length
-  }
-  return all
 }
