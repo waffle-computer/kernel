@@ -133,9 +133,9 @@ test("a Worker that was told to stop looks no more", () => {
   expect(looks.length).toBe(0)
 })
 
-/** Hears that a program has left its instance. */
-class Leaves extends SuspendHost {
-  leaves(image: Image, error: unknown): void {
+/** Tells the host that a program has left its instance. */
+class Told extends SuspendHost {
+  hearsOf(image: Image, error: unknown): void {
     this.outcome(image, error)
   }
 }
@@ -146,7 +146,7 @@ test.each([
   "a Worker that was told to stop does nothing for a program whose call was cut off, when the error %s",
   (_, cause) => {
     const said: string[] = []
-    const host = emptyHost(Leaves, { diagnostic: (text) => void said.push(text) })
+    const host = emptyHost(Told, { diagnostic: (text) => void said.push(text) })
     const { mutex } = host.kernel
     const seat = newSeat(new Task(0, 1))
     // The function around the call ends the program with a trap, and the host gets only that.
@@ -155,8 +155,8 @@ test.each([
     tellToStop(host)
     // It was cut off after it had won the lock once more. The page frees that.
     host.files.w[Head.LOCK] = mutex.mine
-    const leaves = (): void => host.leaves(image, new WebAssembly.RuntimeError("unreachable"))
-    expect(leaves).toThrow(Condemned)
+    const hear = (): void => host.hearsOf(image, new WebAssembly.RuntimeError("unreachable"))
+    expect(hear).toThrow(Condemned)
     expect({ over: seat.proc.over, holder: mutex.holder, said }).toEqual({
       over: undefined,
       holder: mutex.owner,
