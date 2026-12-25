@@ -256,12 +256,17 @@ test("others may find a copy half done, and no access at which somebody ends com
   for (const [, atTheEnd] of all) expect(atTheEnd).toEqual([1, 0])
 })
 
-test("a watch hears of plain stores that change something, and not of copies", () => {
-  const { changes } = play(Scene.STORED)
-  expect(changes).toEqual([
-    [1, 0, 7],
-    [1, 7, 8],
-  ])
+test("a watch hears of plain stores that change a word, also of those that a copy makes", () => {
+  for (const seed of seeds)
+    expect(play(Scene.STORED, seed).changes).toEqual([
+      [1, 0, 7],
+      [1, 7, 8],
+      // `set`, then `fill`, and then `copyWithin`.
+      [1, 8, 6],
+      [0, 0, 6],
+      [2, 5, 6],
+      [4, 0, 6],
+    ])
 })
 
 test.each(Object.values(Place))(
