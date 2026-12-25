@@ -410,8 +410,17 @@ function signalsOf(program: Program): Costs {
   })
   new DataView(program.memory.buffer).setBigUint64(set, 1n << BigInt(Signal.TERM - 1), true)
   program.once(program.call("signal_mask", BLOCK, set, 0))
+  const handled = program.room(8)
+  new DataView(program.memory.buffer).setBigUint64(handled, 1n << BigInt(Signal.INT - 1), true)
   const costs: Record<string, Turns> = {
     "signal, sent and handled": { calls: [signal(Signal.INT, SignalMode.RAISE)] },
+    "signal, held back and let in": {
+      calls: [
+        program.call("signal_mask", BLOCK, handled, 0),
+        signal(Signal.INT, SignalMode.RAISE),
+        program.call("signal_mask", UNBLOCK, handled, 0),
+      ],
+    },
     "signal, sent and waited for": {
       calls: [
         signal(Signal.TERM, SignalMode.RAISE),
@@ -489,7 +498,7 @@ function threadAndEnd(kernel: Kernel, home: number): () => number {
   }
 }
 
-const BLOCK = 0
+const [BLOCK, UNBLOCK] = [0, 1] as const
 /** The same for the calls that wait for several files. Their pipe is another one, because each write to it tells an `epoll`. */
 function eventCostsOf(calls: CombinedCalls): Costs {
   eventsOf({ kernel: calls.kernel, calls })
