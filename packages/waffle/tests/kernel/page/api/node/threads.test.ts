@@ -3,11 +3,12 @@ import { afterEach, expect, test } from "bun:test"
 import { LockTable } from "../../../../../kernel/node/locks.ts"
 import { Threads } from "../../../../../kernel/node/threads.ts"
 import { HostWorker } from "../../../../../kernel/node/thread.ts"
+import { moduleOf } from "./thread-cases.ts"
 
 const SOON_MS = 20
 /** It never stops by itself. */
 const BUSY = new URL("data:text/javascript,setInterval(()=>{},1000)")
-const ENDS = new URL("data:text/javascript,process.exit()")
+const ENDS = new URL(moduleOf("process.exit()"))
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
 

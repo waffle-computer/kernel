@@ -10,7 +10,7 @@ import { Turn, TURN_WORDS } from "../../../../../../kernel/node/folder/turn.ts"
 import { LockTable } from "../../../../../../kernel/node/locks.ts"
 import { PROGRAM } from "../../../../../../kernel/node/places.ts"
 import { HostWorker } from "../../../../../../kernel/node/thread.ts"
-import { type PageCase, sleep, textOf } from "../../case.ts"
+import { comes, type PageCase, sleep, textOf } from "../../case.ts"
 import { until } from "../../life/tools.ts"
 import { moduleOf } from "../thread-cases.ts"
 import { inTree, INSIDE, openIn, type Tree } from "./tree.ts"
@@ -73,8 +73,8 @@ class Scene {
     this.worker.tellOfFolder(this.threads.begin(thread))
   }
   /** What it has said first, or undefined when it doesn't for long. */
-  says(): Promise<unknown> {
-    return Promise.race([this.said, sleep(LATE_MS)])
+  async says(): Promise<unknown> {
+    return (await comes(this.said, LATE_MS)) ? this.said : undefined
   }
   /** What the thread has said first. It is over then, and what it had for itself is closed. */
   async over(afterMs = 0): Promise<unknown> {
