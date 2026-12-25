@@ -14,23 +14,25 @@ const TRIED: Readonly<Record<string, readonly string[]>> = {
   wasi_snapshot_preview1: ["fd_read", "fd_write"],
   runtime_fs: ["path_filestat_ext"],
 }
+const interrupted = (): number => EINTR
 /** The call has to wait, and is made again as a whole after that. This Worker answers all lanes, so it may not sleep in one. */
 export class WouldWait extends Error {
   constructor(readonly seldom: SeldomWaits) {
     super("the call would wait")
   }
 }
-const interrupted = (): number => EINTR
+/** Made once, because an engine writes down the stack for each new one, which takes longer than the call. */
+const newSignal = (restart: Restart): WouldWait => new WouldWait({ restart, interrupted })
 const as = (call: unknown): WebAssembly.ImportValue => call as WebAssembly.ImportValue
 
 function waitsOfLane(seat: Seat<Task>, calls: CombinedCalls, core: RustCore): Waits {
   const wait = (restart: Restart): WebAssembly.ImportValue => {
-    const seldom = { restart, interrupted }
+    const signal = newSignal(restart)
     return as((seen: number, until: number, isForChild: number): never => {
       calls.kernel.parkedAt = seen
       seat.proc.deadline = until
       seat.proc.forChild = isForChild !== 0
-      throw new WouldWait(seldom)
+      throw signal
     })
   }
   return {
