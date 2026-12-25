@@ -1,5 +1,5 @@
 /** The page reads the files of installed programs, also those that nobody has run yet. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { FileSizeLimitError } from "../../../../../kernel/page/types/files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
@@ -109,6 +109,17 @@ test("a limit counts for the real size", async () => {
   const read = (maxBytes: number) => filesystem.readFile("/bin/tool", { maxBytes })
   expect(await failureOf(read(BYTES.length - 1))).toBeInstanceOf(FileSizeLimitError)
   expect(await read(BYTES.length)).toEqual(BYTES)
+})
+// In WebKit a listener keeps the bytes of the program for as long as the signal lives.
+test("a read leaves nobody behind who listens to its signal", async () => {
+  const { runtime } = await added(new Tool({ bytes: BYTES }).pkg)
+  const { signal } = new AbortController()
+  const [adds, removes] = [spyOn(signal, "addEventListener"), spyOn(signal, "removeEventListener")]
+  for (const path of TOOL_PATHS)
+    expect(await runtime.filesystem.readFile(path, { signal })).toEqual(BYTES)
+  const gone = new Set(removes.mock.calls.map(([, listener]) => listener))
+  expect(adds).toHaveBeenCalled()
+  expect(adds.mock.calls.filter(([, listener]) => !gone.has(listener))).toEqual([])
 })
 test("a read that is given up fails at once, and the load goes on for the next one", async () => {
   const gate = Promise.withResolvers<void>()
