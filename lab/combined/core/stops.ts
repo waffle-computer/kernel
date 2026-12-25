@@ -1,10 +1,11 @@
 /**
  * A Worker that ends in the middle of a call, tried at every single step. Another Worker then takes the
  * lock over and undoes or finishes the change. The tables must be as before the call or as after it, and whole.
- * The same is asked of a Worker that goes on after a call which was cut off, and there nobody else has to do anything.
+ * The same is asked of a Worker that goes on after a call which was cut off, and there nobody else has to do anything. Its next
+ * call finds nothing that the one before has noted in it.
  */
 import { Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
-import { Head } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
+import { DiskState, Head } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
@@ -51,6 +52,11 @@ const stops: Readonly<Record<string, Stop>> = {
   "open what is there with O_CREAT": { call: (h) => h.open("/open/a", create) },
   "make a file": { call: (h) => h.as(OWNER).open("fresh", create) },
   "make a file when the disk has everything": { prepare: (h) => allWritten(h.world), call: (h) => h.as(OWNER).open("fresh", create) },
+  "make a file while the disk Worker sleeps": {
+    prepare: ({ world: { files } }) => void (files.w[Head.DISK_IDLE] = DiskState.IDLE),
+    call: (h) => h.as(OWNER).open("fresh", create),
+    several: true,
+  },
   "make a file through a link": { call: (h) => h.as(OWNER).open("new", create) },
   // Of two, so that the lists of free rows go on behind the one that is taken.
   "make the first file of a directory, where others were": {
@@ -143,6 +149,8 @@ export const repair = {
     files.lock.drop()
   },
 }
+/** What the disk Worker has to save. */
+const isListed = (now: Tables, before: Tables): boolean => [Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES].some((list) => now.store[list] !== before.store[list])
 /** As the host of a Worker does when a program comes back with an error. */
 export function abandonCall({ files, kernel }: World): void {
   ;(kernel.core as RustCore | undefined)?.abandon()
@@ -154,6 +162,10 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   const hand = new Hand(durable)
   const { kernel: { memory }, at, tasks } = hand.world
   prepare?.(hand)
+  const goesOn = fate === Fate.GOES_ON
+  // For the next call of a Worker that goes on. It closes the last of a file, and that is a change of both kernel and files.
+  const next = goesOn ? hand.as(GROUP).open("/etc/passwd") : 0
+  if (next < 0) throw new Error(`the file for the next call: ${next}`)
   hand.as(ROOT)
   const live = tablesOf(hand.world)
   const before = copyOf(live)
@@ -162,7 +174,7 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   const witness = newWorker(memory, at, OTHER, tasks)
   const judge = newWorker(memory, at, OTHER, tasks)
   let left = Infinity
-  const goesOn = fate === Fate.GOES_ON
+  let doomed = hand.world
   // A Worker that is ended leaves the tables as they are. One that throws may still tidy up, so what it left is kept.
   const relic = copyOf(before)
   let isLeft = false
@@ -178,7 +190,7 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   const run = (steps: number): boolean => {
     restore(live, before)
     left = Infinity
-    const doomed = newWorker(memory, at, WORKER, tasks, step)
+    doomed = newWorker(memory, at, WORKER, tasks, step)
     view(witness)
     left = steps
     isLeft = false
@@ -191,6 +203,13 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
       else copyInto(live, relic)
       return true
     }
+  }
+  /** What is wrong once the Worker that goes on has made one more call. */
+  const nextCall = (): readonly string[] => {
+    left = Infinity
+    doomed.kernel.close(tasks[GROUP]!.slot, next)
+    const wrong = broken(judge)
+    return view(doomed) === view(judge) ? wrong : wrong.concat("it remembers something that is not so")
   }
   run(Infinity)
   const after = copyOf(live)
@@ -216,8 +235,10 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
       for (const word of wokenIn(after, before)) if (!woken.has(word)) say(`nobody is woken: ${word}`)
     }
     if (view(witness) !== view(judge)) say("another Worker remembers something that is not so")
+    if (before.store[Head.DISK_IDLE] === DiskState.IDLE && live.store[Head.DISK_IDLE] === DiskState.IDLE && isListed(live, before)) say("the disk Worker sleeps on")
+    if (goesOn) for (const text of nextCall()) say(`after its next call, ${text}`)
   }
-  if (durable && after.store[Head.CHANGES] === before.store[Head.CHANGES] && [Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES].some((list) => after.store[list] !== before.store[list])) bad.push(`${name}: the disk does not hear of it`)
+  if (durable && after.store[Head.CHANGES] === before.store[Head.CHANGES] && isListed(after, before)) bad.push(`${name}: the disk does not hear of it`)
   if (steps === 0 && !quiet && bad.length === 0) bad.push(`${name}: changed nothing`)
   return { steps, ...count, bad }
 }

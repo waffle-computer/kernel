@@ -4,6 +4,7 @@
 //! gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
 use crate::abi::stored::Stored;
 use crate::abi::{Refusal, Stop};
+use crate::change::tell_disk;
 use crate::host;
 use crate::ids::{Slot, WorkerId};
 use crate::layout::store;
@@ -92,6 +93,7 @@ pub unsafe fn take_over(_: &mut Outside, worker: WorkerId, gone: WorkerId) -> Op
     // Whoever had the lock may have said that it is at work. It is gone, so it doesn't say that this is over.
     head().at_work().put(0);
     let settled = settle();
+    tell_disk();
     held.finish();
     Some(settled)
 }
@@ -108,6 +110,8 @@ pub fn abandon(_: &mut Outside, worker: WorkerId) {
         // It may have been a call in TypeScript, which says that it is at work.
         head().at_work().put(0);
         settle();
+        // The change may have been over, and only the disk not told yet.
+        tell_disk();
         unlock();
     }
     wake_marked(worker);

@@ -229,6 +229,7 @@ export class SharedStore implements Store {
   protected repair(): number {
     this.repairs++
     const undone = settle(this.all, this.at)
+    this.fresh()
     this.mayReap = true
     // The change may have been over, and only the disk not told yet.
     if (this.durable) this.tellDisk()
@@ -243,7 +244,8 @@ export class SharedStore implements Store {
     this.isShortOfPages = false
     this.fresh()
   }
-  private fresh(): void {
+  /** What is noted here about a change goes, because that is over or taken back. */
+  protected fresh(): void {
     this.oddCount = 0
     this.released = 0
     this.spared = 0

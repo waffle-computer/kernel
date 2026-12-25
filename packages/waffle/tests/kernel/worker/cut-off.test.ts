@@ -7,9 +7,10 @@ import { DASH, ENV, run, sh } from "../../../kernel/worker/driver.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { afterSteps, Mishap, P, PAGE, ProcState, STEP_PAGES, Waiter } from "../core.ts"
+import { afterSteps, Files, Mishap, P, PAGE, ProcState, STEP_PAGES, Waiter } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased } from "../program-tests.ts"
+import { broken } from "../world.ts"
 import { catching, EMPTIES, FRESH, MAKES, type Round, ROUNDS, STARTS } from "./catching.ts"
 
 /** The build that a page gets has no place where it could be cut off. */
@@ -116,6 +117,35 @@ testReleased("a call that breaks down between two steps no longer keeps the file
   expect(await runIt(host, () => {})).toEqual(BROKEN)
   expect([kernel.mutex.holder, during, kept()]).toEqual([0, before + 1, before])
   expect(kernel.audit()).toEqual([])
+})
+
+/** Files whose change breaks down before one of the words that it writes. */
+class Breaking extends Files {
+  /** So many words are written before that. */
+  left = Infinity
+  protected override set(address: number, value: number): void {
+    if (this.left-- === 0) return fault()
+    super.set(address, value)
+  }
+}
+/** So many words a program writes that makes a directory, removes it, and begins again. */
+const WORDS = 30
+testReleased("a call that is cut off before any word of its change leaves no mark", async () => {
+  const host = await bootReleased({ Files: Breaking })
+  await put(host, MAKES)
+  const files = host.files as Breaking
+  for (let step = 0; step < WORDS; step++) {
+    const ended = await run(host, {
+      // Its end closes this file, and that is the next change of files here.
+      argv: [DASH, "-c", `exec ${PROGRAM} 5<${PROGRAM}`],
+      env: ENV,
+      cwd: "/work",
+      stdout: () => void (files.left = step),
+      stderr: () => {},
+    })
+    expect([step, ended, broken(host)]).toEqual([step, BROKEN, []])
+  }
+  expect((await sh(host, "echo went on")).out).toBe("went on\n")
 })
 
 /** Where the start of a child breaks down: before its file actions, and in one of them. */

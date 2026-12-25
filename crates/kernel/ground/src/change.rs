@@ -133,7 +133,7 @@ fn bump(word: &Word<i32>) {
 }
 /// The disk Worker saves changes. Wake it if it sleeps, or if it waits for a quiet moment and too much has piled up.
 #[inline(never)]
-fn tell_disk() {
+pub(crate) fn tell_disk() {
     let word = head().disk_state();
     let Some(state) = word.load() else {
         return;

@@ -596,7 +596,13 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
   }
   return bad
 }
-export function broken({ kernel, files }: World): string[] {
+export function broken({
+  kernel,
+  files,
+}: {
+  readonly kernel: Kernel
+  readonly files: Files
+}): string[] {
   return kernel.audit().concat(auditFiles(kernel, files), check(files))
 }
 /** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */

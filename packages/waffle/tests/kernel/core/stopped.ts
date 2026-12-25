@@ -3,10 +3,9 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
-import { Open, WaitOption } from "../../../kernel/abi/wire.ts"
+import { WaitOption } from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
@@ -21,7 +20,6 @@ import {
   BLOCK_BYTES,
   Disposition,
   G,
-  Head,
   Job,
   KEPT_BLOCKS,
   NONE,
@@ -143,11 +141,6 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => h.world.kernel.setProc(h.task.slot, P.FileLimit, 1),
     call: (h) => pipe(h),
     quiet: true,
-  },
-  "make a file while the disk Worker sleeps": {
-    prepare: ({ world: { words, at } }) => void (words[at.base + Head.DISK_IDLE] = DiskState.IDLE),
-    call: (h) => h.open("/open/new-one", { flags: Open.CREAT, write: true }),
-    several: true,
   },
   "write a little": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100) },
   "write several pieces": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100, 0, 3000) },
