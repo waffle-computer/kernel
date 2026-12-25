@@ -83,52 +83,69 @@ fn mount_on(
 ) -> Result<Number, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        let quiet = edit.quiet();
-        let covered = directory_at(quiet, asked(me, bytes)?)?;
-        // On top of another one, or of everything, nobody needs one.
-        if covered == InodeId::ROOT || mounted_at(covered).is_some() {
-            return Err(Errno::EBUSY.into());
-        }
-        let volume = free_volume(quiet).ok_or(Errno::ENOSPC)?;
-        let is_computed = mode & mode_flag::NAMES_COMPUTED as u32 != 0;
-        // One place in the tree is enough for it.
-        if is_computed && VolumeId::computed().is_some() {
-            return Err(Errno::ENOTSUP.into());
-        }
-        let hidden = covered.row();
-        let above = hidden.parent().get().ok_or(Refusal::NotHere)?;
-        let name = name_in(above, covered).ok_or(Refusal::NotHere)?;
-        let root = NewInode::plan(edit, volume.index() as i32)?;
-
-        // Its readers wait from here on.
-        lead(edit, name, root.id());
-        // Whoever has the directory has what hides it.
-        let maker = Maker {
-            kind: FileType::Dir,
-            who: Who {
-                uid: hidden.uid().get(),
-                gid: hidden.gid().get(),
-            },
-            permissions: mode,
-            aux: 0,
-            ms,
-        };
-        let new = root.make(edit, maker, above, Times::take(quiet, ms));
-        // It counts as open. So no name above it leaves memory: the disk knows nothing of what is mounted.
-        edit.set(new.id().row().opens(), 1);
-        let row = volume.row();
-        edit.set(row.root(), Some(new.id()));
-        edit.set(row.covered(), Some(covered));
-        edit.set(row.name(), Some(name));
-        edit.set(row.pages(), 0);
-        edit.set(row.limit(), pages);
-        edit.set(row.state(), MountState::Mounted);
+        let covered = directory_at(edit.quiet(), asked(me, bytes)?)?;
+        let volume = hide(edit, covered, mode, pages, ms)?;
         Ok(Number(volume.index()))
     })
 }
+/// Hides a directory behind a new, empty volume. `EBUSY` when one is there already.
+#[inline(always)]
+pub fn hide(
+    edit: Edit,
+    covered: InodeId,
+    mode: u32,
+    pages: u32,
+    ms: f64,
+) -> Result<VolumeId, Refusal> {
+    let quiet = edit.quiet();
+    // On top of another one, or of everything, nobody needs one.
+    if covered == InodeId::ROOT || mounted_at(covered).is_some() {
+        return Err(Errno::EBUSY.into());
+    }
+    let volume = free_volume(quiet).ok_or(Errno::ENOSPC)?;
+    let is_computed = mode & mode_flag::NAMES_COMPUTED as u32 != 0;
+    // One place in the tree is enough for it.
+    if is_computed && VolumeId::computed().is_some() {
+        return Err(Errno::ENOTSUP.into());
+    }
+    let hidden = covered.row();
+    let above = hidden.parent().get().ok_or(Refusal::NotHere)?;
+    let name = name_in(above, covered).ok_or(Refusal::NotHere)?;
+    let root = NewInode::plan(edit, volume.index() as i32)?;
+
+    // Its readers wait from here on.
+    lead(edit, name, root.id());
+    // Whoever has the directory has what hides it.
+    let maker = Maker {
+        kind: FileType::Dir,
+        who: Who {
+            uid: hidden.uid().get(),
+            gid: hidden.gid().get(),
+        },
+        permissions: mode,
+        aux: 0,
+        ms,
+    };
+    let new = root.make(edit, maker, above, Times::take(quiet, ms));
+    // It counts as open. So no name above it leaves memory: the disk knows nothing of what is mounted.
+    edit.set(new.id().row().opens(), 1);
+    let row = volume.row();
+    edit.set(row.root(), Some(new.id()));
+    edit.set(row.covered(), Some(covered));
+    edit.set(row.name(), Some(name));
+    edit.set(row.pages(), 0);
+    edit.set(row.limit(), pages);
+    edit.set(row.state(), MountState::Mounted);
+    Ok(volume)
+}
 #[inline(always)]
 fn directory_at(quiet: Quiet, question: Question) -> Result<InodeId, Refusal> {
-    let Node::Stored(inode) = find_node(quiet, question)? else {
+    as_directory(find_node(quiet, question)?)
+}
+/// What can have a volume mounted on it.
+#[inline(always)]
+pub fn as_directory(node: Node) -> Result<InodeId, Refusal> {
+    let Node::Stored(inode) = node else {
         return Err(Errno::ENOTSUP.into());
     };
     if inode.row().mode().get().is(FileType::Dir) {

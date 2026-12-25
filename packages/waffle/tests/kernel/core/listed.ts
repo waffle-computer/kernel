@@ -410,6 +410,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
   abandon: "second-module.ts, because a call that was cut off comes before it",
+  make_all: "making.ts, with a list that has every kind of order",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {

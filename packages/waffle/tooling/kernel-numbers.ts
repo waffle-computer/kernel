@@ -13,6 +13,7 @@ import { DNS_PORT } from "../browser/net/net-constants.ts"
 import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, ASKED, KEPT, PROGRAM, WANTED_NAME } from "../kernel/core/area.ts"
 import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
+import { Making, MakingHow, ORDER } from "../kernel/core/making.ts"
 import * as groups from "../kernel/core/memory-groups.ts"
 import { WINDOW_BYTES } from "../kernel/lane/layout.ts"
 import {
@@ -442,6 +443,9 @@ const core: readonly Numbers[] = [
   fields("socket_facts", SocketFacts),
   states("ActsAs", ActsAs),
   unsigned("path_how", PathHow),
+  states("Making", Making),
+  unsigned("making_how", MakingHow),
+  fields("order", ORDER, [["SIZE", "UID"]]),
   unsigned("area", AREA),
   unsigned("lane", { WINDOW_BYTES }),
   fields("kept", KEPT),

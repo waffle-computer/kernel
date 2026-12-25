@@ -15,6 +15,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["lane-calls", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
+  ["making", Core.CHECKED],
+  ["making", Core.RUST],
   ["meeting", Core.CHECKED],
   ["waiting", Core.CHECKED],
   ["waiting", Core.RUST],
