@@ -309,7 +309,7 @@ testReleased(
     await parentIsOver
     expect(out).toBe("ready\nstatus 1\n")
     expect([kernel.proc(child, P.State), kernel.proc(child, P.Worker)]).toEqual([
-      ProcState.Ready,
+      ProcState.Running,
       other.worker,
     ])
     // It has the output of the command, which is over only now.
