@@ -62,11 +62,16 @@ export function filesOf(page: Page): FilesApi {
     checkLimit(asked)
     const { signal, maxBytes } = asked
     signal?.throwIfAborted()
-    const all = await running()
-    signal?.throwIfAborted()
-    const found = await all.store.contents.read(path, maxBytes)
-    signal?.throwIfAborted()
-    return found && "source" in found ? fromElsewhere(all, page.supplies, found, signal) : found
+    for (;;) {
+      const all = await running()
+      signal?.throwIfAborted()
+      const found = await all.store.contents.read(path, maxBytes)
+      signal?.throwIfAborted()
+      if (!found || !("source" in found)) return found
+      const bytes = await fromElsewhere(all, page.supplies, found, signal)
+      // None means that the file has its contents or awaits others by now, as that of a program does once it is loaded.
+      if (bytes.length > 0) return bytes
+    }
   }
   const write = async (path: string, order: WriteOrder): Promise<void> => {
     const { contents, saving } = (await running()).store

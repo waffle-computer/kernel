@@ -396,6 +396,25 @@ const loadedCases: readonly PageCase[] = [
     },
   },
   {
+    name: "the page reads a program that nobody has run yet, under both of its names and as an open file",
+    right: [true, true, true, 1],
+    async got({ runtime }) {
+      const { pkg, seen } = toolPackage()
+      await runtime.programs.onDemand(pkg)
+      const { filesystem } = runtime
+      const right = await digestOf(new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer()))
+      const isRead = async (bytes: Uint8Array | undefined): Promise<boolean> =>
+        bytes !== undefined && (await digestOf(bytes)) === right
+      const other = await isRead(await filesystem.readFile("/opt/tools/other"))
+      const own = await isRead(await filesystem.readFile("/usr/bin/tool"))
+      const reader = await (await filesystem.root("/opt/tools")).openRevision("other")
+      const open = new Uint8Array(Number(reader.size))
+      await reader.read(open, 0n)
+      await reader.close()
+      return [other, own, await isRead(open), seen.loads]
+    },
+  },
+  {
     name: "the names of the system's own programs are taken",
     right: ["ProgramConflictError", "still\n"],
     async got(place) {

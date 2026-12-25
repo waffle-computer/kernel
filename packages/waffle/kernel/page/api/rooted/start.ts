@@ -35,11 +35,12 @@ export function startRooted(
     return image.bytesOf(index)
   }
   const isLate = (stat: StoreStat): boolean => isPending({ image, supplies }, stat)
-  const bringLate = async (stat: StoreStat): Promise<void> => {
+  const bringLate = async (stat: StoreStat): Promise<boolean> => {
     const { aux, row, source, type } = stat
-    if (type !== FileType.FILE || aux === 0 || image.find(source) !== NONE) return
+    if (type !== FileType.FILE || aux === 0 || image.find(source) !== NONE) return false
     if (isLate(stat)) throw contentPending(files.isDurable)
     must(await bring(row, source, NEVER), "")
+    return true
   }
   const { steps, saving } = session
   const replacing = new Replacing(session)
