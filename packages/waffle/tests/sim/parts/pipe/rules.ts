@@ -2,13 +2,13 @@
  * What comes out of a pipe, compared with what went in. The simulator sees where each call has put its bytes and from where another
  * one has taken them, so any number of writers and readers can be compared byte by byte.
  */
-import { NONE, PIPE_BUF } from "../../../kernel/core.ts"
+import { Errno, NONE, PIPE_BUF } from "../../../kernel/core.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, Queue, type Run, textOf } from "../runs.ts"
-import { actorsOf, N, type PipePlan, Saw } from "./plan.ts"
+import { N, pageOf, type PipePlan, processesOf, Saw } from "./plan.ts"
 import { Waits, WAITS } from "./waits.ts"
 
 export const PipeProperty = {
@@ -20,6 +20,8 @@ export const PipeProperty = {
   WHOLE: "pipe.whole",
   /** A reader hears of the end when nobody can write any more and nothing is left, and before that all has come out. */
   END: "pipe.end",
+  /** Whoever writes hears when nobody can read any more, and not before. */
+  UNREAD: "pipe.unread",
   /** Blocks that somebody has reserved are its own, and it gets them unless a pipe needs one. */
   BLOCKS: "pipe.blocks",
   /** Whoever sleeps is called as soon as there is something for it. */
@@ -33,6 +35,11 @@ export const PipeMoment = {
   EMPTY: "pipe.empty",
   /** It gave its block to somebody else. */
   LENT: "pipe.gave-its-block-back",
+  /** Nobody read any more what somebody wanted to write, or what was still in the pipe. */
+  UNREAD: "pipe.nobody-reads",
+  DROPPED: "pipe.dropped-with-bytes",
+  /** The page took back what a process had begun to write or to read. */
+  UNDONE: "pipe.undone",
 } as const
 /** The pipe got a block while a writer slept for room. Only a list of orders has to come to it. */
 export const GROWN = "pipe.grown-while-one-waits"
@@ -46,6 +53,7 @@ const sum = (numbers: readonly number[]): number => numbers.reduce((all, one) =>
 
 class Story {
   readonly parts: PartRules
+  private readonly page: number
   private readonly waits: Waits
   /** What stands in the pipe, in the order in which it went in. */
   readonly stream = new Queue()
@@ -57,6 +65,13 @@ class Story {
   private readonly due = new Map<number, readonly Run[]>()
   private readonly got = new Map<number, Run[]>()
   private readonly closed = new Set<number>()
+  /** Who is about to close the end that gives bytes, or has. */
+  private readonly leaving = new Set<number>()
+  /** Whose call began when nobody could read any more, and who was told so. */
+  private readonly tooLate = new Set<number>()
+  private readonly told = new Set<number>()
+  /** What was in the pipe when it was given up. */
+  private lost: readonly Run[] = []
   /** Since somebody asked for blocks, the pipe has had bytes in one. */
   private isNeeded = false
 
@@ -64,8 +79,9 @@ class Story {
     private readonly rules: Rules,
     private readonly plan: PipePlan,
   ) {
-    this.parts = new PartRules(rules, NOBODY)
+    this.parts = new PartRules(rules, plan.ends === undefined ? NOBODY : pageOf(plan))
     this.waits = new Waits(rules, plan)
+    this.page = pageOf(plan)
     this.sent = plan.writes.map(() => 0)
   }
   add(note: Note): void {
@@ -75,18 +91,23 @@ class Story {
     this.waits.look(note, this.stream.held)
   }
   private hear(note: Note): void {
+    if (note.actor === this.page) return this.hearPage(note)
     const { actor, kind, a, b, d } = note
     if (kind === N.RUN) return void this.got.get(actor)?.push({ writer: a, first: b, length: d })
     this.compare(actor)
     switch (kind) {
       case Called.SLEEPS:
         return this.sleeps(actor)
+      case N.WRITES:
+        return void (this.waits.isUnread && this.tooLate.add(actor))
       case N.WROTE:
-        return this.answers(note, a > 0)
+        return this.wrote(note)
       case N.GOT:
         return this.gets(note)
       case N.CLOSES:
         return void this.closed.add(actor)
+      case N.LEAVES:
+        return void this.leaving.add(actor)
       case N.ASKS:
         this.isNeeded = this.hasFullBlock
         return
@@ -99,6 +120,31 @@ class Story {
         return this.takes(note)
       case Saw.BLOCK:
         return this.changesBlock(b)
+      case Saw.STATE:
+        return void (b === 0 && this.dropped())
+    }
+  }
+  /** It changes the pipe when it undoes something, and when it closes what the process had. */
+  private hearPage({ kind, a, b }: Note): void {
+    const victim = this.plan.ends!
+    switch (kind) {
+      case N.BURIES:
+        this.closed.add(victim)
+        return void this.leaving.add(victim)
+      case N.BURIED:
+        return this.parts.buried(victim)
+      case Saw.HEAD:
+        this.rules.sometimes(PipeMoment.UNDONE)
+        this.sent[victim]! -= a - b
+        return this.stream.putBack(a - b)
+      case Saw.TAIL:
+        this.rules.sometimes(PipeMoment.UNDONE)
+        this.stream.takeBack(this.due.get(victim) ?? [])
+        return void this.due.delete(victim)
+      case Saw.BLOCK:
+        return this.changesBlock(b)
+      case Saw.STATE:
+        return b === 0 ? this.dropped() : this.stream.takeBack(this.lost)
     }
   }
   private get hasFullBlock(): boolean {
@@ -138,11 +184,41 @@ class Story {
       `actor ${actor} was told ${a} at step ${step}, and it was ${moved}`,
     )
   }
+  private wrote(note: Note): void {
+    const { actor, a, step } = note
+    const isBroken = a === -Errno.PIPE
+    this.rules.always(
+      PipeProperty.UNREAD,
+      isBroken ? this.leaving.size === processesOf(this.plan) : !this.tooLate.has(actor),
+      isBroken
+        ? "a writer was told that nobody reads, and somebody still can"
+        : "a write went in although nobody could read any more",
+      `actor ${actor} was told ${a} at step ${step}`,
+    )
+    if (!isBroken) return this.answers(note, a > 0)
+    this.told.add(actor)
+    this.rules.sometimes(PipeMoment.UNREAD)
+    this.answers({ ...note, a: 0 }, true)
+  }
+  /** Nobody has the pipe any more, and what is left in it goes with it. */
+  private dropped(): void {
+    const all = processesOf(this.plan)
+    const { held } = this.stream
+    // Whoever has read until the end keeps its descriptor for a moment longer.
+    this.rules.always(
+      PipeProperty.END,
+      this.closed.size === all && (held === 0 || this.leaving.size === all),
+      "the pipe was given up while somebody could still use it",
+      `${this.closed.size} of ${all} will not write any more, ${this.leaving.size} will not read, and ${held} bytes were left`,
+    )
+    if (held > 0) this.rules.sometimes(PipeMoment.DROPPED)
+    this.lost = this.stream.take(held)
+  }
   private gets(note: Note): void {
     const { actor, a } = note
     this.answers(note, a >= 0)
     if (a > 0) return void this.got.set(actor, [])
-    const [open, { held }] = [actorsOf(this.plan) - this.closed.size, this.stream]
+    const [open, { held }] = [processesOf(this.plan) - this.closed.size, this.stream]
     this.rules.always(
       PipeProperty.END,
       open === 0 && held === 0,
@@ -186,9 +262,13 @@ class Story {
   end(): void {
     for (const actor of Array.from(this.got.keys())) this.compare(actor)
     const [sent, planned] = [this.sent, this.plan.writes.map(sum)]
+    const isAll = sent.every(
+      (bytes, writer) =>
+        bytes === planned[writer] || this.told.has(writer) || writer === this.plan.ends,
+    )
     this.rules.always(
       PipeProperty.END,
-      this.stream.held === 0 && sent.join() === planned.join(),
+      this.stream.held === 0 && isAll,
       "not all bytes went through the pipe",
       `${sent.join(" and ")} of ${planned.join(" and ")} went in, and ${this.stream.held} are left`,
     )

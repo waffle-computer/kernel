@@ -4,6 +4,7 @@ import type { Case, Pause } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"
 import { AT } from "../../lock/tables.ts"
+import { everyEndOf } from "../every-end.ts"
 import { everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
 import { borrowerOf, N, type PipePlan, readerOf } from "./plan.ts"
 import { GROWN, PipeMoment } from "./rules.ts"
@@ -26,6 +27,8 @@ const turns = {
 } as const
 
 const [LONG, SHORT] = [0, 1] as const
+/** The writer fills the small ring and waits, and then nobody reads any more. */
+const leaving: PipePlan = { ...planFor([12_000]), free: 0, leavesAfter: 0 }
 /** Three times as much as the small ring holds. Somebody else writes as much as one read takes, and then a byte. */
 const lending: PipePlan = {
   isChecked: false,
@@ -35,6 +38,8 @@ const lending: PipePlan = {
   free: KEPT_BLOCKS + 1,
   borrows: 1,
 }
+/** The writer needs a block for its write, and somebody else still has something to write when it is gone. */
+const dying: PipePlan = { ...lending, writes: [[5000, 1], [1000]], borrows: 0, ends: LONG }
 const [READER, BORROWER] = [readerOf(lending, 0), borrowerOf(lending)] as const
 /** How long they stand still: the short writer before each of its writes, whoever has the block, and the reader. */
 const [FIRST_MS, SECOND_MS, BLOCK_MS, READER_MS] = [1, 3, 2, 6] as const
@@ -73,6 +78,24 @@ export const pipeSearches = {
     first: BORROWER,
     other: LONG,
     reaches: [PipeMoment.LENT],
+  }),
+  "every-turn-of-the-last-reader": everyTurnOf(pipe, {
+    plans: [leaving, { ...leaving, leavesAfter: 1 }],
+    first: LONG,
+    other: readerOf(leaving, 0),
+    reaches: [PipeMoment.UNREAD, PipeMoment.DROPPED],
+  }),
+  "every-end-of-a-write": everyEndOf(pipe, {
+    plans: [dying],
+    mortal: LONG,
+    first: LONG,
+    reaches: [PipeMoment.UNDONE],
+  }),
+  "every-end-of-a-read": everyEndOf(pipe, {
+    plans: [{ ...dying, ends: readerOf(dying, 0) }],
+    mortal: readerOf(dying, 0),
+    first: LONG,
+    reaches: [PipeMoment.UNDONE],
   }),
   "a-pipe-that-grows": searchOf(pipe, [GROWN], (runner) =>
     new Growing(runner, pipe, lending, BORROWER).all(),

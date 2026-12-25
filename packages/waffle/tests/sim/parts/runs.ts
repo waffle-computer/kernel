@@ -32,6 +32,23 @@ export class Queue {
       this.held += run.length
     }
   }
+  /** Its last put was undone. */
+  putBack(length: number): void {
+    for (let left = length; left > 0 && this.runs.length > 0;) {
+      const run = this.runs.pop()!
+      const count = Math.min(left, run.length)
+      left -= count
+      this.held -= count
+      if (count < run.length) this.runs.push({ ...run, length: run.length - count })
+    }
+  }
+  /** What was taken last was not taken after all. */
+  takeBack(runs: readonly Run[]): void {
+    for (const run of runs.toReversed()) {
+      this.runs.unshift(run)
+      this.held += run.length
+    }
+  }
   /** Takes the oldest bytes, or as many as there are. */
   take(length: number): readonly Run[] {
     const taken: Run[] = []

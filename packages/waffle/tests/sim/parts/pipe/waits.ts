@@ -4,10 +4,10 @@
  */
 import { BLOCK_BYTES, NONE, P, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
-import type { Note, Rules } from "../../threads.ts"
+import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { rowOf } from "../tables.ts"
-import { actorsOf, N, type PipePlan, readerOf, Saw, slotOf } from "./plan.ts"
+import { N, type PipePlan, processesOf, readerOf, Saw, slotOf } from "./plan.ts"
 
 export const WAITS = "pipe.waits"
 
@@ -17,6 +17,8 @@ export class Waits {
   private readonly called = new Set<number>()
   /** Who has changed the pipe and is still in that call. It calls the others before the call is over. */
   private readonly busy = new Set<number>()
+  /** Who has closed the end that gives bytes. */
+  private readonly left = new Set<number>()
   /** What a writer asks one call to write. */
   readonly wants = new Map<number, number>()
   /** The one that the pipe has its bytes in, or none. */
@@ -27,6 +29,10 @@ export class Waits {
   ) {}
   isWriter(actor: number): boolean {
     return actor < readerOf(this.plan, 0)
+  }
+  /** Nobody can read any more. */
+  get isUnread(): boolean {
+    return this.left.size === processesOf(this.plan)
   }
   get hasSleepingWriter(): boolean {
     return Array.from(this.asleep).some((actor) => this.isWriter(actor))
@@ -42,6 +48,15 @@ export class Waits {
         return void this.busy.delete(actor)
       case N.WRITES:
         return void this.wants.set(actor, a)
+      case N.LEFT:
+        return void this.left.add(actor)
+      // It may have ended before it called anybody. The page looks after that.
+      case Happened.DIED:
+        return void this.busy.add(actor)
+      case N.BURIED:
+        this.left.add(this.plan.ends!)
+        this.busy.delete(this.plan.ends!)
+        return void this.busy.delete(actor)
       case Saw.BLOCK:
         this.block = b
         return void this.busy.add(actor)
@@ -56,7 +71,7 @@ export class Waits {
     }
   }
   private calls(word: number): void {
-    for (let actor = 0; actor < actorsOf(this.plan); actor++)
+    for (let actor = 0; actor < processesOf(this.plan); actor++)
       if (rowOf(slotOf(actor)) + P.Wake === word) this.called.add(actor)
   }
   /** After each note, when `held` bytes are in the pipe. */
@@ -67,6 +82,13 @@ export class Waits {
   private lookAt(actor: number, held: number, step: number): void {
     const size = this.block === NONE ? SMALL_PIPE_BYTES : BLOCK_BYTES
     const isWriter = this.isWriter(actor)
+    if (isWriter && this.isUnread)
+      return this.rules.always(
+        WAITS,
+        false,
+        "a writer sleeps although nobody can read any more",
+        `actor ${actor} at step ${step}`,
+      )
     // A long write goes in piece by piece, but it is not called for a few bytes.
     const needs = Math.min(this.wants.get(actor) ?? 0, PIPE_BUF)
     this.rules.always(
