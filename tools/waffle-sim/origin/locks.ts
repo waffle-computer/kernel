@@ -251,8 +251,7 @@ export class FakeLocks {
     const holders = this.holders(entry.name)
     this.granted.delete(entry.name)
     // Its client hears of that in a turn of its own.
-    for (const holder of holders)
-      this.post(holder, () => holder.reject(abortError("lock stolen")))
+    for (const holder of holders) this.post(holder, () => holder.reject(abortError("lock stolen")))
     this.grant(entry)
   }
 

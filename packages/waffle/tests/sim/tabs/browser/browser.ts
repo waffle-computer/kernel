@@ -231,7 +231,9 @@ export class Browser {
     if (!page.isStopped && !page.isBusy) this.world.thaw(page.actor)
   }
   private wait(page: Page): Promise<void> {
-    return new Promise((resolve) => this.later("stands", page, STAND_LOOK_MS * TICKS_PER_MS, resolve))
+    return new Promise((resolve) =>
+      this.later("stands", page, STAND_LOOK_MS * TICKS_PER_MS, resolve),
+    )
   }
   stop(page: Page): void {
     if (page.isStopped || !page.actor.alive) return

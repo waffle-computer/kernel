@@ -2,7 +2,12 @@
  * A page's disk Worker. How it takes the volume's lock and its file, when it saves, and how it lets go and comes back are the
  * kernel's own. What it saves is one record, which says who has written it and on which record it builds.
  */
-import type { FromDisk, GoAhead, OwnDiskSetup, TellStage } from "../../../kernel/page/disk-messages.ts"
+import type {
+  FromDisk,
+  GoAhead,
+  OwnDiskSetup,
+  TellStage,
+} from "../../../kernel/page/disk-messages.ts"
 import { openOwn, takeAgain } from "../../../kernel/page/disk-open.ts"
 import { STORE_OWNER } from "../../../kernel/page/disk-sleep.ts"
 import { troubleOf } from "../../../kernel/page/disk-trouble.ts"

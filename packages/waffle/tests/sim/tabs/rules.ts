@@ -73,11 +73,7 @@ const ENDED = [
     isHarmed(tab) || tab.wasHidden || isBroken || hasOldRival,
 ] as const
 const REASONS: Readonly<Record<Over, Reasons>> = {
-  [Over.Lease]: [
-    LEFT,
-    [/parked its storage/, (tab) => tab.page.window.isAway],
-    ENDED,
-  ],
+  [Over.Lease]: [LEFT, [/parked its storage/, (tab) => tab.page.window.isAway], ENDED],
   [Over.Start]: [
     LEFT,
     [/hid before/, (tab) => tab.page.window.isAway],
@@ -112,7 +108,12 @@ export class Rules {
     this.check(Rule.ONE_WRITER, builds === last, "a tab writes over what it has not read", tab)
   }
   starts(tab: Tab): void {
-    this.check(Rule.STARTS_SEEN, !tab.page.window.isHidden, "a page that nobody looks at starts its runtime", tab)
+    this.check(
+      Rule.STARTS_SEEN,
+      !tab.page.window.isHidden,
+      "a page that nobody looks at starts its runtime",
+      tab,
+    )
   }
   over(tab: Tab, what: Over, reason: unknown): void {
     const { message = "" } = (reason ?? {}) as Partial<Error>
@@ -123,10 +124,7 @@ export class Rules {
       what === Over.Start && !hasRival && tab.holder !== undefined && RIVAL.test(message)
     if (isOwn) return this.reach(Known.TAKES_OWN_LOCK)
     const facts = { hasRival, isBroken: this.isBroken, hasOldRival: this.hasOldRival(tab) }
-    const isTold = REASONS[what].some(
-      ([says, isTrue]) =>
-        says.test(message) && isTrue(tab, facts),
-    )
+    const isTold = REASONS[what].some(([says, isTrue]) => says.test(message) && isTrue(tab, facts))
     this.check(Rule.TELLS_WHY, isTold, `a ${what} ends with "${message}"`, tab)
   }
   ended(tab: Tab): void {
@@ -175,7 +173,10 @@ export class Rules {
   }
   describe(first?: Tab): string {
     const others = this.site.tabs.filter((tab) => tab !== first && (tab.isOpen || tab.holder))
-    return (first ? [first] : []).concat(others).map((tab) => tab.describe()).join("; ")
+    return (first ? [first] : [])
+      .concat(others)
+      .map((tab) => tab.describe())
+      .join("; ")
   }
 
   // Over time
@@ -259,13 +260,15 @@ export class Rules {
   private holderFor(tab: Tab): Tab | undefined {
     const name = holderIn(tab.page.locks)
     return this.site.tabs.find(
-      ({ page }) => page.actor.name === name || page.workers.some(({ actor }) => actor.name === name),
+      ({ page }) =>
+        page.actor.name === name || page.workers.some(({ actor }) => actor.name === name),
     )
   }
   /** A tab from before a clear has the new file open, with a lock that means nothing to newer tabs. See `Known.OLD_TAB_HAS_NEW_FILE`. */
   private hasOldRival(tab: Tab): boolean {
     return this.site.tabs.some(
-      (other) => other !== tab && other.clearedOpening && other.isOpen && other.holder !== undefined,
+      (other) =>
+        other !== tab && other.clearedOpening && other.isOpen && other.holder !== undefined,
     )
   }
   /** Whoever has the volume can't answer, or doesn't know that its files are gone. Nobody else can do anything about it. */
@@ -291,8 +294,7 @@ export class Rules {
   }
   private lookAtFollower(tab: Tab): void {
     const isLate = this.followsLast(tab)
-    if (this.count(Known.FOLLOWS_THE_LAST, tab, isLate) > LAG_MS)
-      this.reach(Known.FOLLOWS_THE_LAST)
+    if (this.count(Known.FOLLOWS_THE_LAST, tab, isLate) > LAG_MS) this.reach(Known.FOLLOWS_THE_LAST)
     const leader = this.leaderOf(tab)
     const isOther = leader?.kind.isNewer !== tab.kind.isNewer
     if (!leader?.isRunning || !leader.leads) return
