@@ -453,9 +453,8 @@ const PAGES: Cases = {
     isInPieces: true,
     prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
     call: (p) => {
-      p.kernel.countMemory(REST)
-      p.kernel.countMemory(-1)
-      return p.kernel.memoryHeld()
+      const counts = [REST, -1].map((pages) => p.kernel.countMemory(pages))
+      return counts.concat(p.kernel.memoryHeld()).join()
     },
   },
   "reserve pages until there are none left": {

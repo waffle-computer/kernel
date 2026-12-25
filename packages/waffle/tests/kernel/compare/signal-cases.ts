@@ -44,6 +44,14 @@ const MASKS: Cases = {
     },
     call: (p) => change(p, MaskChange.Block, Signal.INT),
   },
+  "hold back a signal that another thread can take": {
+    prepare: (p) => {
+      handled(p, Signal.INT)
+      thread(p)
+      kill(p, Signal.INT)
+    },
+    call: (p) => change(p, MaskChange.Block, Signal.INT),
+  },
   "let in a signal that is handled": {
     prepare: (p) => {
       handled(p, Signal.INT)

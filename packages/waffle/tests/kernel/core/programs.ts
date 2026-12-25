@@ -11,6 +11,7 @@ import { FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
 import { AT_CWD, type World } from "../world.ts"
 
 const GUEST_PAGES = 2
+const MEMORY = { initial: GUEST_PAGES, maximum: GUEST_PAGES } as const
 /** `OUT` has room for what `fstat` tells. */
 const [IOVS, OUT, BUFFER] = [0, 256, 4096] as const
 /** Up to the texts. */
@@ -97,15 +98,19 @@ const placementOf = ({ calls }: World): Placement<Task> =>
     if (!parking.park) throw new Waits("nothing has to wait here")
     parking.park()
   })
-const newProgramMemory = (): WebAssembly.Memory =>
-  new WebAssembly.Memory({ initial: GUEST_PAGES, maximum: GUEST_PAGES })
-/** Worlds that can stop at each step make one call and end, so they share this. To make a memory takes longer than the call. */
-const forOneCall = newProgramMemory()
 const places = new WeakMap<World, Place>()
+/** For the programs of Workers that make one call. They run one after the other. */
+let forOneCall: WebAssembly.Memory | undefined
+function memoryFor({ isForOneCall }: World): WebAssembly.Memory {
+  if (!isForOneCall) return new WebAssembly.Memory(MEMORY)
+  forOneCall ??= new WebAssembly.Memory(MEMORY)
+  new Uint8Array(forOneCall.buffer).fill(0)
+  return forOneCall
+}
 function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
-  const memory = world.kernel.chaos ? forOneCall : newProgramMemory()
+  const memory = memoryFor(world)
   const place = makePlace(
     { wanted: WANTED.map(([module, name]) => ({ module, name })) },
     world.calls,

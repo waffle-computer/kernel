@@ -284,6 +284,10 @@ export class Kernel {
   private ownCore: HostCalls | undefined
   /** In the page: what makes its core with the first call, and has none while the page has the lock. */
   pageCore: { readonly ready: HostCalls | undefined } | undefined
+  /** Whether Rust makes changes here too. It takes a signal that waits for a thread for one that another thread has sent. */
+  private get isBesideRust(): boolean {
+    return (this.ownCore ?? this.pageCore) !== undefined
+  }
   /** Gives the leader of a session this terminal, or says why not. The lock is held. */
   giveTerminal: ((slot: number, terminal: number) => number) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
@@ -577,11 +581,12 @@ export class Kernel {
   // Memory that belongs to a Worker, not to a process
 
   /**
-   * This Worker has `pages` more, or fewer. Only the Worker itself writes the word, so it needs no lock. It outlives
-   * terminate(): the browser may take seconds to stop a Worker, and its memory is in use until then.
+   * This Worker has `pages` more, or fewer. Answers how many it has then. Only the Worker itself writes the word, so it
+   * needs no lock. It outlives terminate(): the browser may take seconds to stop a Worker, and its memory is in use until then.
    */
-  countMemory(pages: number): void {
-    if (!this.core?.countMemory(pages)) Atomics.add(this.words, WORKER_BASE + this.worker * W.WORDS + W.Pages, pages)
+  countMemory(pages: number): number {
+    const at = WORKER_BASE + this.worker * W.WORDS + W.Pages
+    return this.core?.countMemory(pages) ?? Atomics.add(this.words, at, pages) + pages
   }
   /** What the programs of all Workers have together, in pages. An ended Worker's count until `recover`. */
   memoryHeld(): number {
@@ -1600,7 +1605,7 @@ export class Kernel {
       taker = slot
       break
     }
-    const isAlone = words[row + P.Threads] === 0 && words[row + P.FirstLeft] === 0
+    const isAlone = !this.isBesideRust && words[row + P.Threads] === 0 && words[row + P.FirstLeft] === 0
     this.sendTo(taker, signal, row + (isAlone ? P.Pending : P.Shared))
   }
   /**
@@ -2122,8 +2127,10 @@ export class Kernel {
     if (words[row + P.After] === Job.None) return this.endLocked(home, words[row + P.Exit]! - 1)
     this.freeMemoryOf(home)
     for (const field of [P.After, P.Exit, P.Kill, P.Pending]) this.set(row + field, 0)
-    this.set(row + P.Pending, words[row + P.Shared]!)
-    this.set(row + P.Shared, 0)
+    if (!this.isBesideRust) {
+      this.set(row + P.Pending, words[row + P.Shared]!)
+      this.set(row + P.Shared, 0)
+    }
     this.set(row + P.Blocked, words[row + P.AfterMask]!)
     this.set(row + P.Thread, MAIN_THREAD)
     // What waited for a handler of the program before has none now.

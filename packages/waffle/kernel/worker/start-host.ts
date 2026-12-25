@@ -92,8 +92,7 @@ export class StartHost extends SuspendHost {
   }
 
   /** They come over the network, so never while this Worker waits, however few bytes stand for them here. */
-  protected override await(p: Task, program: Program, bytes: () => Uint8Array): number {
-    if (program.id === NONE) return super.await(p, program, bytes)
+  protected override await(p: Task, program: Program): number {
     this.load(program, HEADER)
     return this.waitFor(p, program)
   }
