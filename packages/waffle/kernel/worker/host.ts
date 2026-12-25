@@ -432,9 +432,13 @@ export abstract class Host implements Lifecycle {
     const program = p.next!
     if (!keepsFile(program)) this.closeFile(p.slot)
     const image = this.instances.get(program, p, 0, true)
-    if (!image && this.instances.whyNone === BLOCK) return this.launchWithRoom(p, program)
+    if (image) return this.startIn(image, p, program)
+    const { whyNone } = this.instances
+    return whyNone === BLOCK ? this.launchWithRoom(p, program) : this.notLaunched(p, whyNone)
+  }
+  /** Starts the program that `p` has become in `image`. */
+  protected startIn(image: Image, p: Task, program: Program): Image {
     p.next = undefined
-    if (!image) return this.notLaunched(p, this.instances.whyNone)
     image.start = image.main
     this.occupy(image, p)
     hasBegun(this.kernel, p.slot)
@@ -445,6 +449,7 @@ export abstract class Host implements Lifecycle {
   protected abstract launchWithRoom(p: Task, program: Program): undefined
   /** The program before it is gone, so only a command of the page can still say why. */
   private notLaunched(p: Task, errno: number): undefined {
+    p.next = undefined
     p.over = isBeginning(this.kernel, p.slot) ? notStarted(errno) : signaled(Signal.KILL)
     this.finish(p)
   }

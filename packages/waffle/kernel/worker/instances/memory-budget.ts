@@ -113,7 +113,7 @@ export class MemoryBudget {
     // What is smaller than a page doesn't count, so that a script can start when others have taken everything.
     const pages = Math.floor(bytes / PAGE)
     const most = this.mostFor(pages)
-    const errno = pages === 0 ? 0 : this.room(p, at, pages, most, () => this.reserve(pages, most))
+    const errno = pages === 0 ? 0 : this.roomIn(p, at, pages, most, () => this.reserve(pages, most))
     return errno === 0 ? this.held(pages) : errno
   }
   /** The same for something that can be done later just as well. Undefined when there is no room now. */
@@ -182,25 +182,33 @@ export class MemoryBudget {
       return false
     }
   }
-  /** Whether there is room for a program of this size, which `p` starts or forks. The answer is that of `room`. */
+  /** Whether there is room for a program of this size, which `p` forks. The answer is that of `room`. */
   roomFor(p: Task, at: Waiting, pages: number): number {
     const most = this.mostFor(pages)
     const has = (): boolean => this.kernel.memoryHeld() + this.shared() + pages <= most
-    return this.room(p, at, pages, most, () => has() || (dropLarge() && has()))
+    return this.roomIn(p, at, pages, most, () => has() || (dropLarge() && has()))
   }
-  /** The same for one that was let in before, so it may have everything. `comesIn` tries that. */
-  roomAgain(p: Task, at: Waiting, pages: number, comesIn: () => boolean): number {
-    return this.room(p, at, pages, this.limits.pages, comesIn)
+  /** The same for `pages` in the `most` that all may have. What can never fit is refused at once. */
+  private roomIn(
+    p: Task,
+    at: Waiting,
+    pages: number,
+    most: number,
+    isRoom: () => boolean,
+  ): number {
+    if (!this.isHopeless(pages, most)) return this.room(p, at, isRoom)
+    at.rounds = undefined
+    return -ENOMEM
   }
   /**
-   * 0 when `isRoom` for `pages` in the `most` that all may have, or `-ENOMEM`. `BLOCK` while the other Workers give up what they
-   * only keep. A call of `p` that is made again after that asks them once more, until they have nothing left to give.
+   * 0 when `isRoom`, or `-ENOMEM`. `BLOCK` while the other Workers give up what they only keep. A call of `p` that is made again
+   * after that asks them once more, until they have nothing left to give. `isRoom` may as well take what it needs. Then it says
+   * yes too when it will never get that.
    */
-  private room(p: Task, at: Waiting, pages: number, most: number, isRoom: () => boolean): number {
+  room(p: Task, at: Waiting, isRoom: () => boolean): number {
     const { kernel } = this
     const { rounds } = at
     at.rounds = undefined
-    if (this.isHopeless(pages, most)) return -ENOMEM
     if (isRoom()) return 0
     if (rounds && performance.now() < rounds.until)
       return this.waitFor(p, at, rounds, ForRoom.GOES_ON)

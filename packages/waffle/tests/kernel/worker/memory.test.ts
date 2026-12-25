@@ -13,7 +13,7 @@ import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP, type Shape } from "./module.ts"
 import { liveIn } from "./neighbour.ts"
-import { growsShared } from "./threaded.ts"
+import { growsShared, threaded } from "./threaded.ts"
 
 const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256, shared: 1024 }
 const STEP = 256
@@ -263,6 +263,24 @@ testReleased("the start of a program waits for room for its tables too", async (
   using other = keeping(host, 400)
   const { out, err } = await sh(host, "/work/large; echo $?")
   expect({ out, err, kept: other.pages }).toEqual({ out: "0\n", err: "", kept: 0 })
+  isRight(host)
+})
+testReleased("one with threads asks only for what its shared memory lacks", async () => {
+  const [had, all, other] = [500, 600, 460]
+  const leaves = (status: number, pages: number): Uint8Array<ArrayBuffer> =>
+    threaded({ main: constant(status).concat(call(0)), thread: [Op.UNREACHABLE], pages })
+  // Without what the other Worker keeps there is room for that, but not for all of its pages once more.
+  const memory = { ...LIMITS, pages: other + all - 10, spare: 0 }
+  const host = await bootReleased({ memory, diagnostic: () => {} })
+  host.files.makeDirs("/work")
+  await host.files.put("/work/first", leaves(0, had), 0o755)
+  await host.files.put("/work/next", leaves(3, all), 0o755)
+  expect(await sh(host, "/work/first")).toMatchObject({ status: 0, err: "" })
+  expect(host.shared.held).toBe(had)
+  using kept = keeping(host, other)
+  const { status, err } = await sh(host, "exec /work/next")
+  expect({ status, err, kept: kept.pages }).toEqual({ status: 3, err: "", kept: 0 })
+  expect(host.shared.held).toBe(all)
   isRight(host)
 })
 testReleased("and so does a fork", async () => {
