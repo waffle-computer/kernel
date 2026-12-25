@@ -32,12 +32,14 @@ jobs:
     outputs:
       push_base: ${{ steps.base.outputs.push_base }}
       fast_path: ${{ steps.verify.outcome == 'success' && steps.verify.outputs.fast_path == 'true' && 'true' || 'false' }}
+      # The run that has passed with the same files, when there is one. Then no other job runs.
+      tested_by: ${{ steps.same-tree.outputs.tested_by }}
     steps:
       # Never install dependencies or run local actions before the trusted verifier.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: history
         if: >-
-          (github.event_name == 'pull_request' && github.base_ref == 'main') ||
+          github.event_name == 'pull_request' ||
           (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced)
         continue-on-error: true
         with:
@@ -45,7 +47,7 @@ jobs:
           persist-credentials: false
       - name: Install verified standards CLI
         id: install-standards
-        if: steps.history.outcome == 'success'
+        if: steps.history.outcome == 'success' && (github.event_name != 'pull_request' || github.base_ref == 'main')
         continue-on-error: true
         timeout-minutes: 2
         env: &standards-pin
@@ -108,6 +110,12 @@ jobs:
             echo 'fast_path=true' >> "$GITHUB_OUTPUT"
           fi
           rm -f "$proof_file"
+      - name: Find a run that has passed with the same files
+        id: same-tree
+        if: github.event_name == 'pull_request' && steps.history.outcome == 'success' && steps.verify.outputs.fast_path != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: node tools/ci-same-tree.ts >> "$GITHUB_OUTPUT"
       - name: Find the nearest main ancestor that passed full CI
         id: base
         if: github.event_name == 'push' && steps.history.outcome == 'success' && steps.verify.outputs.fast_path != 'true'
@@ -142,7 +150,7 @@ jobs:
     needs: classify
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.classify.outputs.fast_path != 'true'
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.classify.outputs.fast_path != 'true' && needs.classify.outputs.tested_by == ''
     outputs:
       paths_outcome: ${{ steps.paths.outcome }}
       selection_valid: ${{ steps.select.outputs.selection_valid }}
@@ -1686,6 +1694,7 @@ jobs:
         env:
           CLASSIFY: ${{ needs.classify.result }}
           FAST_PATH: ${{ needs.classify.outputs.fast_path }}
+          TESTED_BY: ${{ needs.classify.outputs.tested_by }}
           RELEASE_SMOKE: ${{ needs.release-smoke.result }}
           ARTIFACTS: ${{ needs.artifacts.result }}
           PATHS_OUTCOME: ${{ needs.artifacts.outputs.paths_outcome }}
@@ -1726,6 +1735,23 @@ jobs:
           if [[ "$FAST_PATH" != false || "$RELEASE_SMOKE" != skipped ]]; then
             echo "::error::Invalid release selection ($FAST_PATH, smoke $RELEASE_SMOKE)."
             exit 1
+          fi
+          if [[ -n "$TESTED_BY" ]]; then
+            if [[ ! "$TESTED_BY" =~ ^https://github\.com/$GITHUB_REPOSITORY/actions/runs/[0-9]+$ ]]; then
+              echo "::error::Invalid earlier run ($TESTED_BY)."
+              exit 1
+            fi
+            for result in "$ARTIFACTS" "$CORE" "$PROGRAM_SMOKE" "$BROWSER_PARALLEL" "$BROWSER_WEBKIT" \
+              "$RUST_SDK" "$RELAY_SERVER" "$WAFFLIFY" "$KERNEL_CORE"; do
+              if [[ "$result" != skipped ]]; then
+                echo "::error::A run that relies on an earlier one must skip every other job ($result)."
+                exit 1
+              fi
+            done
+            message="Nothing was tested again. These are exactly the files, on the same base, that passed in $TESTED_BY. All checks and the sizes are in that run."
+            echo "::notice title=Tested before::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           if [[ "$ARTIFACTS" != success ]]; then
             echo "::error::Complete CI requires artifacts ($ARTIFACTS) to succeed."
@@ -1797,8 +1823,22 @@ jobs:
           check_conditional relay-server "$RELAY_SERVER" "$RELAY_SERVER_SELECTED"
           check_conditional wafflify "$WAFFLIFY" "$WAFFLIFY_SELECTED"
           check_conditional kernel-core "$KERNEL_CORE" "$KERNEL_CORE_SELECTED"
+      # tools/ci-same-tree.ts looks for it. Only the name counts, because an artifact can't be empty.
+      - name: Name the commit that was tested
+        id: tested
+        if: github.event_name == 'pull_request' && needs.classify.outputs.fast_path != 'true' && needs.classify.outputs.tested_by == '' && success() && steps.required.outcome == 'success'
+        continue-on-error: true
+        run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/tested-commit"
+      - uses: actions/upload-artifact@v4
+        if: steps.tested.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: ci-tested-${{ github.sha }}
+          path: ${{ runner.temp }}/tested-commit
+          retention-days: 30
+          overwrite: true
       - name: Full CI verified
-        if: needs.classify.outputs.fast_path != 'true' && success() && steps.required.outcome == 'success'
+        if: needs.classify.outputs.fast_path != 'true' && needs.classify.outputs.tested_by == '' && success() && steps.required.outcome == 'success'
         run: echo "All selected CI checks passed."
 
   publish-report:
@@ -1852,6 +1892,7 @@ jobs:
           GITHUB_TOKEN: ""
           STANDARDS_CLI: ${{ runner.temp }}/standards-cli/package/dist/cli.js
           STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
+          TESTED_BY: ${{ needs.classify.outputs.tested_by }}
           CLASSIFY_RESULT: ${{ needs.classify.result }}
           RELEASE_SMOKE_RESULT: ${{ needs.release-smoke.result }}
           ARTIFACTS_RESULT: ${{ needs.artifacts.result }}
@@ -1866,7 +1907,7 @@ jobs:
         run: |
           set -euo pipefail
           record_job() {
-            local gate="$1" result="$2" status exit_code
+            local gate="$1" result="$2" summary="${3:-$2}" status exit_code
             case "$result" in
               success) status="pass"; exit_code=0 ;;
               skipped) return 0 ;;
@@ -1875,12 +1916,15 @@ jobs:
             timeout 15 env -u GITHUB_JOB -u GITHUB_RUN_ATTEMPT node "$STANDARDS_CLI" report record \
               --gate "$gate" \
               --status "$status" \
-              --summary "$result" \
+              --summary "$summary" \
               --exit-code "$exit_code" \
               --producer-job "$gate" \
               || echo "::warning::failed to record $gate ($result) in standards report"
           }
           record_job "classify" "$CLASSIFY_RESULT"
+          if [[ -n "$TESTED_BY" ]]; then
+            record_job "tested-before" success "Same files: all other checks and the sizes are in $TESTED_BY"
+          fi
           record_job "release-smoke" "$RELEASE_SMOKE_RESULT"
           record_job "artifacts" "$ARTIFACTS_RESULT"
           record_job "core" "$CORE_RESULT"

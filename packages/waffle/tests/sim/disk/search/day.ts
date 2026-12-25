@@ -12,7 +12,7 @@ import { DISK, type Mounted, mounted } from "./mounted.ts"
 import { fails } from "./referee.ts"
 
 /** `performance.now()` is 0 in no Worker that has started. */
-const STARTED_AT = 1000
+export const STARTED_AT = 1000
 /** No history looks at the clock so often. Whoever waits there for something that never comes would keep this thread busy for ever. */
 const LOOKS_MOST = 100_000
 /** Each value is how many milliseconds pass before the programs go on. */
