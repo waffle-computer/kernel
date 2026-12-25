@@ -1,8 +1,11 @@
 /** Ports between a page and its programs, in a real browser. The other ends are in the hands of the programs' scripts. */
+import { startWith } from "../../../../../kernel/page/api/start.ts"
+import { startSystem } from "../../../../../kernel/page/own/machine.ts"
 import type { ConnectedProgram } from "../../../../../kernel/page/types/programs.ts"
+import { isTaken, type Locks } from "../../../../../store/disk/web-locks.ts"
 import { ADAPTERS } from "../../../adapters/folder.ts"
 import { STOPPED } from "../boot/tools.ts"
-import { ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
+import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { until, withOptions } from "../catalog/cases.ts"
 import { addScripts, bytesAt, CANNOT_START, endOf, moduleOf, REFUSED } from "./cases.ts"
 
@@ -52,20 +55,6 @@ os.finish(pid, fd)`
 /** Has a child that the page hears of. Neither ends by itself. */
 const FIRST = `const { pid, fd } = os.start("exec js -e 'os.port.postMessage(0); return new Promise(() => {})'")
 os.finish(pid, fd)`
-/**
- * Takes a lock away from whoever has it, and gives it back with the next message. Its shared one was first in line, so the page
- * waits. Whoever only looks, as a Worker does, gets a shared one too, and takes the lock for a free one.
- */
-const THIEF = `let giveBack
-const keep = () => {
-  postMessage("has it")
-  return new Promise((done) => (giveBack = done))
-}
-onmessage = ({ data: name }) => {
-  if (giveBack) return void (giveBack = giveBack())
-  navigator.locks.request(name, { mode: "shared" }, keep)
-  navigator.locks.request(name, { steal: true }, () => {})
-}`
 /** Starts a program when the page says so, and lets it be. */
 const STARTS_LATER = `return new Promise((done) => {
   os.port.onmessage = ({ data: words }) => {
@@ -122,17 +111,32 @@ interface Said {
   readonly stops?: Int32Array
   readonly otherLocks?: true
 }
-/** Makes the Workers for programs. The lock `name` is away from the time that one begins until it has looked for it. */
+/**
+ * The browser's locks and the Workers for programs, as in Safari when it suspends a page. The page's lock is taken away each time
+ * that a Worker begins, and the page asks for it again only when the Worker has looked for it. A browser may be as slow.
+ */
 class Thefts {
+  /** The page's lock. */
   name = ""
-  /** So many have looked in vain. */
+  /** So many Workers have looked in vain. */
   looked = 0
-  private readonly thief = new Worker(moduleOf(THIEF))
+  /** Settled when the page may ask for it. */
+  private away = Promise.resolve()
   /** One after the other. The page has its lock when it is settled. */
   private last = Promise.resolve()
   private readonly script = moduleOf(
     `import "${moduleOf(STOPS)}"\nimport "${location.origin}/runner.js"`,
   )
+  private readonly locks: Locks = {
+    request: async (name, options, use) => {
+      if (name === this.name && !options.ifAvailable) await this.away
+      return navigator.locks.request(name, options, use)
+    },
+  }
+  readonly start = startWith(async () => ({
+    startMachine: ({ workers }, ...rest) =>
+      startSystem({ sources: workers, locks: this.locks }, ...rest),
+  }))
   readonly runner = (): Worker => {
     const worker = new Worker(this.script, { type: "module" })
     const begins = Promise.withResolvers<Int32Array>()
@@ -149,26 +153,20 @@ class Thefts {
     return worker
   }
   private async steal(begins: Promise<Int32Array>, looks: Promise<void>): Promise<void> {
-    const { thief, name } = this
     const stops = await begins
-    const isAway = new Promise((resolve) => (thief.onmessage = resolve))
-    thief.postMessage(name)
-    await isAway
+    this.away = looks
+    // Whoever steals it gives it back at once, so it is free.
+    await navigator.locks.request(this.name, { steal: true }, () => {})
     Atomics.store(stops, 0, 1)
     Atomics.notify(stops, 0)
     await looks
     this.looked++
-    thief.postMessage(name)
-    while (!(await isKept(name))) await sleep(1)
+    while (!(await isTaken(navigator.locks, this.name))) await sleep(1)
   }
-  stop(): void {
-    this.thief.terminate()
+  /** Also for the Worker that waits for the next program. */
+  over(): Promise<void> {
+    return this.last
   }
-}
-/** Whether a page has this lock, and not only the thief. */
-async function isKept(lock: string): Promise<boolean> {
-  const { held = [] } = await navigator.locks.query()
-  return held.some(({ name, mode }) => name === lock && mode === "exclusive")
 }
 
 /** As the guide has it: a program and its own child can send each other whatever a port takes. */
@@ -251,15 +249,20 @@ const startCases: readonly PageCase[] = [
       const heard: string[] = []
       const onError = (error: unknown): void => void heard.push(String(error))
       const thefts = new Thefts()
-      const { runner } = thefts
-      return withOptions(place, { onError, workers: { runner } }, async (own) => {
+      const { runner, start } = thefts
+      await place.runtime.dispose()
+      const own = new Place({ onError, workers: { runner } }, start)
+      try {
         await own.sh("true")
         thefts.name = await lockOfPage()
         await addScripts(own, JS)
         let said = ""
         for (let i = 0; i < THEFTS; i++) said += (await own.sh("js -e 0; echo $?")).out
+        await thefts.over()
         return [said, thefts.looked >= THEFTS, heard]
-      }).finally(() => thefts.stop())
+      } finally {
+        await own.runtime.dispose()
+      }
     },
   },
   {
