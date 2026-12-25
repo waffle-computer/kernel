@@ -347,8 +347,11 @@ test("a file that is written and deleted again and again leaves no more than a f
 test("blocks that were free, because the file has been made shorter since, are no reason to make it longer", () => {
   const file = new MemoryFile()
   const { store, disk } = volume(file)
-  for (let i = 0; i < 30; i++) save(store, `/f${i}`, 1, MIB)
-  for (let i = 0; i < 30; i++) store.unlink(ROOT_INO, `/f${i}`)
+  // Many more than what is set aside for deletions, which the file keeps. The last ones are few enough to be held back.
+  for (let i = 0; i < 80; i++) save(store, `/f${i}`, 1, MIB)
+  for (let i = 0; i < 50; i++) store.unlink(ROOT_INO, `/f${i}`)
+  expect(store.sync()).toBe(0)
+  for (let i = 50; i < 80; i++) store.unlink(ROOT_INO, `/f${i}`)
   expect(store.sync()).toBe(0)
   const long = file.getSize()
   // Each time the file is open again, there is a flush and no new commit.

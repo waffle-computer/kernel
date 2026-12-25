@@ -1206,7 +1206,7 @@ function tightAfterLoss(): { memory: MemoryFile; sizes: Sizes } {
   for (let gone = 3; gone < 14; gone++) {
     const memory = endLost(gone)
     if (memory.getSize() % SEGMENT === 0) continue
-    for (let pages = 128; pages <= 1024; pages += 64) {
+    for (let pages = 1024; pages <= 3072; pages += 128) {
       const sizes: Sizes = { ...SIZES, pages }
       const { store, disk } = mounted(new MemoryFile(memory), sizes)
       if (disk.isTight) continue
@@ -1260,9 +1260,15 @@ test("room for deletions is set aside a second after the last sync, and the file
     }
     expect(works).not.toHaveBeenCalled()
     const last = performance.now()
+    file.isBusy = true
     while (works.mock.calls.length === 0) yield
     waited = performance.now() - last
+    const size = file.memory.getSize()
+    for (let i = 0; i < 100; i++) yield
+    expect(file.memory.getSize()).toBe(size)
+    file.isBusy = false
     while (disk.lacksAside) yield
+    expect(file.memory.getSize()).toBeGreaterThan(size)
     put(store, "/a", 7)
     yield* sync(system)
     expect(valueOf(afterCrash(file.memory), "/a")).toBe(7)
