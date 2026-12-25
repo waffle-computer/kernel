@@ -26,7 +26,16 @@ import {
 } from "../../core.ts"
 import { transparent } from "../sim.ts"
 import { watch } from "../version.ts"
-import { HOST, isRowFree, memoryWord, PROCESSES, processWord, rowWord, slots } from "./table.ts"
+import {
+  HOST,
+  isRowFree,
+  memoryWord,
+  PROCESS_ROWS,
+  PROCESSES,
+  processWord,
+  rowWord,
+  slots,
+} from "./table.ts"
 
 /** What starts and ends processes, and gives them memories. */
 type ProcessCalls = Pick<
@@ -81,7 +90,7 @@ export const NOW = 0
 
 export class Workers {
   readonly at: KernelLayout = kernelLayout({
-    processes: 32,
+    processes: PROCESS_ROWS,
     pipes: 16,
     blocks: 32,
     pages: 64,

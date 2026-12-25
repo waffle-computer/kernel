@@ -46,7 +46,10 @@ export const PROCESSES = 8
 export const HOST = PROCESSES
 const PARTS: ReadonlySet<GroupRowKind> = new Set([Kind.Pages, Kind.Area, Kind.Kept])
 const USES: ReadonlySet<GroupRowKind> = new Set([Kind.Hold, Kind.Publication])
+/** So many rows for processes there are. */
+export const PROCESS_ROWS = 32
 export const slots: readonly number[] = Array.from({ length: PROCESSES }, (_, slot) => slot)
+const allSlots: readonly number[] = Array.from({ length: PROCESS_ROWS }, (_, slot) => slot)
 export const processWord = (slot: number, field: P | MemberField): number =>
   PROC_BASE + slot * P.WORDS + field
 export const memoryWord = (memory: number, field: M): number =>
@@ -210,7 +213,7 @@ export function brokenTable(
   ending: ReadonlySet<number> = new Set(),
 ): readonly string[] {
   const rows = rowsOf(words)
-  const members = slots.map((slot) => memberAt(words, slot))
+  const members = allSlots.map((slot) => memberAt(words, slot))
   const wrong = brokenHead(words, rows)
   for (const { slot, memory, lostAt, runner, hasWriter } of members) {
     if (runner !== 0 && memory === NONE) wrong.push(`process ${slot} has a runner and no memory`)

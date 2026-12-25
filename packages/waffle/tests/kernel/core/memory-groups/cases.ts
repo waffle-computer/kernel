@@ -34,6 +34,22 @@ export function group(play: Play, first: number, ...others: readonly number[]): 
 const kept = (play: Play): number =>
   rowsOf(play.workers.words).filter(({ kind }) => kind === GroupRowKind.Kept).length
 
+/** No other one gets this number in a case. */
+const LAST_RUNNER = 99
+/** A child of the first process ends in the row behind the page's agent, which has the last one that is in use. Its runner is left. */
+function overBehindAll({ workers }: Play, equal: Equal): number {
+  const [calls, caller] = workers.by(ONE)
+  const share = (): number => calls.spawn_child(caller, NOW, SpawnHow.SHARES_MEMORY, 0, 0, 0)
+  const last = workers.into(HOST + 1, share)
+  equal("its row", last, HOST + 1)
+  workers.put(last, P.Worker, FIRST)
+  const [, its] = workers.by(last)
+  equal("its pages", calls.place_pages(its, LAST_RUNNER, 1) > 0, true)
+  equal("its end", calls.end(its, 0, NOW), 0)
+  equal("rows that are in use", workers.words[G.ProcHigh], last)
+  return last
+}
+
 export const CASES: Readonly<Record<string, Case>> = {
   "a page without groups"(_, equal, code) {
     const workers = new Workers(code, { rows: 0, members: 0 })
@@ -124,8 +140,8 @@ export const CASES: Readonly<Record<string, Case>> = {
   },
   "a memory that is full"(play, equal) {
     group(play, ONE)
-    while (play.grow(ONE, 16) >= 0);
-    while (play.grow(ONE, 1) >= 0);
+    for (const pages of [16, 1])
+      for (let had = 0; had < MEMORY_PAGES && play.grow(ONE, pages) >= 0; had += pages);
     equal("an area", play.create(ONE, 1), -NOMEM)
     equal("one more page", play.grow(ONE, 1), -NOMEM)
     play.join(ONE, TWO)
@@ -172,6 +188,16 @@ export const CASES: Readonly<Record<string, Case>> = {
     equal("for another process", play.attach(TWO, area), -AGAIN)
     play.begin(FAR)
     equal("another group", play.settle(FAR, 1), -AGAIN)
+  },
+  "a full group leaves rows for others"(_, equal, code) {
+    const play = new Play(new Workers(code, { rows: 4 * MAX_MEMORIES, members: MEMBERS }))
+    group(play, ONE)
+    const area = play.create(ONE, 8)
+    while (play.publish(ONE, area) >= 0);
+    play.begin(FAR)
+    equal("another group", play.settle(FAR, 1) > 0, true)
+    play.endAll()
+    equal("the table", play.wrong.join(), "")
   },
   "holds are counted"(play, equal) {
     group(play, ONE, TWO)
@@ -286,15 +312,15 @@ export const CASES: Readonly<Record<string, Case>> = {
   },
   "of several lost members the last loss counts"(play, equal) {
     group(play, ONE, TWO, THREE)
-    play.over(TWO)
-    const between = play.create(THREE, 8)
     play.over(ONE)
+    const between = play.create(THREE, 8)
+    play.over(TWO)
     play.detach(THREE, between)
     equal("only the second one knows it", kept(play), 1)
     // The other one knows the pages of this one too.
-    play.runnerGone(TWO)
-    equal("with the pages of the first one", kept(play), 2)
     play.runnerGone(ONE)
+    equal("with the pages of the first one", kept(play), 2)
+    play.runnerGone(TWO)
     equal("in the end", kept(play), 0)
   },
   "a memory waits for all that were in it"(play, equal) {
@@ -365,6 +391,14 @@ export const CASES: Readonly<Record<string, Case>> = {
     play.bury(FIRST)
     equal("then it calls from there", play.canCall(TWO), true)
   },
+  /** Its first thread has left that one, so nothing there can write for it. */
+  "the next program doesn't wait for a Worker that the one before has left"(play, equal) {
+    group(play, ONE, TWO)
+    play.exec(TWO, SECOND)
+    play.condemn(FIRST)
+    play.runnerGone(TWO)
+    equal("it goes on", play.canCall(TWO), true)
+  },
   "a member without a runner goes on at once"(play, equal) {
     group(play, ONE)
     play.join(ONE, TWO)
@@ -379,6 +413,20 @@ export const CASES: Readonly<Record<string, Case>> = {
     equal("its row meanwhile", play.start(), THREE)
     play.runnerGone(TWO)
     equal("its row then", play.start(), TWO)
+  },
+  "a member is over behind all rows that are in use"(play, equal) {
+    group(play, ONE, TWO)
+    play.losses = MOST_LOSSES - 1
+    const area = play.create(ONE, 8)
+    const { workers } = play
+    const last = overBehindAll(play, equal)
+    play.detach(ONE, area)
+    equal("an area that it knows stays", kept(play), 1)
+    play.over(TWO)
+    equal("its loss when the count begins again", workers.of(last, MemberField.LostAt), 1)
+    const [page, caller] = workers.page
+    equal("its runner is gone", page.runner_gone(caller, LAST_RUNNER, NOW), 0)
+    equal("nobody has its row", workers.of(last, MemberField.Runner), 0)
   },
   "a process ends when the runner of its program is lost"(play, equal) {
     group(play, ONE, TWO)
@@ -521,8 +569,12 @@ export function fixedCases(code: WebAssembly.Module): string[] {
     const equal: Equal = (what, got, want) => {
       if (got !== want) wrong.push(`${what}: ${String(got)} instead of ${String(want)}`)
     }
-    act(play, equal, code)
-    play.endAll()
+    try {
+      act(play, equal, code)
+      play.endAll()
+    } catch (error) {
+      wrong.push(`it can't go on: ${String(error)}`)
+    }
     return wrong.concat(play.wrong).map((line) => `${name}: ${line}`)
   })
 }
