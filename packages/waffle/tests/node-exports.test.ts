@@ -69,3 +69,12 @@ test(
   },
   testCap(2),
 )
+
+test("Node gets what the program tools pack programs with", () => {
+  const script = `
+    const { loadProgramPacking } = await import("@waffle-os/runtime/tooling")
+    console.log(typeof (await loadProgramPacking()))`
+  const options = { cwd: resolve(import.meta.dir, ".."), encoding: "utf8" } as const
+  const said = execFileSync("node", ["--input-type=module", "--eval", script], options)
+  expect(said).toBe("function\n")
+})
