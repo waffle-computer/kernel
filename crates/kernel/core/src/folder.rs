@@ -14,6 +14,9 @@ use ground::tables::files::{Descriptor, File, FileFlags};
 use ground::tables::global;
 use ground::tables::store::HandleOwner;
 
+/// What a directory is open for where a process works.
+const READABLE: FileFlags = FileFlags::new(0, access::READ, false);
+
 #[unsafe(no_mangle)]
 pub extern "C" fn chdir(
     caller: u32,
@@ -64,6 +67,7 @@ pub extern "C" fn settle_in(caller: u32) -> Answer {
             InodeId::ROOT,
             open_flag::READ,
             FileKind::Directory,
+            READABLE,
         )?;
         let place = me.process.fds().at(AFTER_THE_USUAL);
         edit.set(place, Some(Descriptor::new(root, false).of_host()));
@@ -88,14 +92,15 @@ fn work_in(edit: Edit, me: Caller, inode: InodeId) -> Result<(), Refusal> {
         .map(|old| Dropped::of(edit.quiet(), old))
         .transpose()?;
     let flags = open_flag::DIRECTORY | open_flag::PATH;
-    let file = open_again(edit, me, inode, flags, FileKind::Directory)?;
+    let file = open_again(edit, me, inode, flags, FileKind::Directory, READABLE)?;
     edit.set(cwd, Some(file));
     if let Some(old) = old {
         old.go(&mut edit.notes());
     }
     Ok(())
 }
-/// Another open file on what somebody has found or open. It is for one place, which the caller fills. `flags` are the store's.
+/// Another open file on what somebody has found or open. It is for one place, which the caller fills. `flags` are the store's, and
+/// `own` those of the open file.
 #[inline(always)]
 pub fn open_again(
     edit: Edit,
@@ -103,6 +108,7 @@ pub fn open_again(
     inode: InodeId,
     flags: i32,
     kind: FileKind,
+    own: FileFlags,
 ) -> Result<FileId, Errno> {
     let quiet = edit.quiet();
     let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
@@ -120,10 +126,7 @@ pub fn open_again(
     marked.put(opened, Some(inode));
     marked.put(opens, opens.get() + 1);
     marked.fill(file.field(File::refs), 1);
-    marked.fill(
-        file.field(File::flags),
-        FileFlags::new(0, access::READ, false),
-    );
+    marked.fill(file.field(File::flags), own);
     marked.fill(file.field(File::handle), Some(handle.id));
     marked.fill(file.field(File::aux), 0);
     marked.fill(file.field(File::mark), 0);

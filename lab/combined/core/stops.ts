@@ -332,7 +332,8 @@ export function tryAll(
     for (const handle of judge.files.orphansOf(worker)) judge.files.close(handle)
     const say = (text: string): void =>
       void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
-    for (const text of broken(judge).concat(look(judge))) say(text)
+    const theirs = judge.files.orphansOf(OTHER)
+    for (const text of broken(judge, theirs).concat(look(judge))) say(text)
     const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))
     const notDone = differences(live, after, true).filter((text) => !wakes || !isWake(text))
     const isOld = notOld.length === 0

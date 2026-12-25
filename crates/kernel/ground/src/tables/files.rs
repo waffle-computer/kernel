@@ -57,9 +57,11 @@ crate::abi::stored_as! { FileFlags: i32, |bits: i32| FileFlags(bits as u32), |fl
 impl FileFlags {
     /// It is only a name. Nothing can be read or written.
     pub const PATH_ONLY: FileFlags = FileFlags(kernel::FILE_PATH_ONLY as u32);
+    /// It is a program that starts. Whoever may execute it needs no right to read it.
+    pub const TO_RUN: FileFlags = FileFlags(0);
     /// `access` is of the numbers in `layout::access`.
     #[inline(always)]
-    pub fn new(flags: i32, access: i32, is_path_only: bool) -> FileFlags {
+    pub const fn new(flags: i32, access: i32, is_path_only: bool) -> FileFlags {
         let path_only = if is_path_only {
             kernel::FILE_PATH_ONLY
         } else {

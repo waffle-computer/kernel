@@ -826,14 +826,16 @@ const cases: Cases = {
       return { kind: FileActionKind.OPEN, fd, path, oflags, mode: 0o600 }
     }
     const MAKES = LibcOpen.WRITE | (Open.CREAT << LibcOpen.OFLAGS_SHIFT)
+    const goesTo = (path: string): FileAction => ({ kind: FileActionKind.CHDIR, path })
+    // The names of a directory stay in memory while something in it is in use, so each of these is of another directory.
     does("a file", opens("/home/u/file", 5), 5)
-    does("a file in the place of that", opens("/home/u/ro", 5), 5)
+    does("a file in the place of that", opens("/home/v/secret", 5), 5)
     does("a new file", opens("/home/u/pub/made", 6, MAKES), 6)
-    does("a file that isn't there", opens("/home/u/pub/nothing", 7), -Errno.NOENT)
-    does("a directory", { kind: FileActionKind.CHDIR, path: "/home/u/pub/deep" })
-    does("a file from there", opens("../../group", 7), 7)
-    does("a directory that isn't there", { kind: FileActionKind.CHDIR, path: "no" }, -Errno.NOENT)
-    const gone = { kind: FileActionKind.CHDIR, path: "/home/v" } as const
+    does("a file that isn't there", opens("/open/nothing", 7), -Errno.NOENT)
+    does("a directory", goesTo("/open/d"))
+    does("a directory from there that isn't there", goesTo("../../etc/no"), -Errno.NOENT)
+    does("a file from there", opens("../../etc/passwd", 7), 7)
+    const gone = goesTo("/home/u/pub/deep/er")
     does("a directory that the disk can't bring", gone, -Errno.IO, () => cold.answer(-Errno.IO))
     does("the same once it can", gone)
     f.isWhole(h)

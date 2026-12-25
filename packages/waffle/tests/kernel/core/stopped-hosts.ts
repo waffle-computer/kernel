@@ -29,7 +29,7 @@ import {
   WorkerState,
   Unfinished,
 } from "../core.ts"
-import { AT_CWD, OTHER, WORKER } from "../world.ts"
+import { AT_CWD, newWorker, OTHER, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
 import { childOf } from "./relatives.ts"
@@ -82,6 +82,8 @@ const OPENS: Readonly<Record<string, Stop>> = {
       h.world.calls.open(reader, AT_CWD, FIFO, true, 0, Access.READ, FdFlag.NONBLOCK, 0)
     },
     call: (h) => act(h, opens(FIFO, LibcOpen.WRITE)),
+    // First the thread keeps it, and then the child has it.
+    several: true,
   },
   "the directory of a child": {
     call: (h) => act(h, { kind: FileActionKind.CHDIR, path: "/open" }),
@@ -92,11 +94,15 @@ const programFiles = (h: Hand): ProgramFiles => new ProgramFiles(h.world.calls)
 const putProgram = (h: Hand): void => h.world.files.putNow(PROGRAM, new Uint8Array(100), 0o755)
 const openProgram = (h: Hand): ProgramFacts | number =>
   programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot))
-/** The handle by which the Worker has it open. */
+/** The handle by which a Worker has it open. */
 let opened = 0
+/** Another Worker, because whatever the lost one had open for itself is closed. */
 function hasOpen(h: Hand): void {
   putProgram(h)
+  const { world } = h
+  h.with(newWorker(world.kernel.memory, world.at, OTHER, world.tasks))
   const facts = openProgram(h)
+  h.with(world)
   if (typeof facts === "number") throw new Error(`no program: ${facts}`)
   opened = facts.handle
 }

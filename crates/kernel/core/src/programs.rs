@@ -16,6 +16,7 @@ use ground::free::Free;
 use ground::ids::{EntryId, HandleId, InodeId};
 use ground::lock::{self, Quiet};
 use ground::tables::area::{Area, Loaded, Program};
+use ground::tables::files::FileFlags;
 use ground::tables::store::HandleOwner;
 use ground::word::Named;
 
@@ -149,7 +150,14 @@ pub extern "C" fn keep_program(caller: u32, handle: i32) -> Answer {
             return Err(Refusal::NotHere);
         }
         drop_use(*edit, me.thread, kept);
-        let file = open_again(edit, me, inode, open_flag::PATH, FileKind::Regular)?;
+        let file = open_again(
+            edit,
+            me,
+            inode,
+            open_flag::PATH,
+            FileKind::Regular,
+            FileFlags::TO_RUN,
+        )?;
         edit.set(kept, Some(file));
         Ok(())
     })
