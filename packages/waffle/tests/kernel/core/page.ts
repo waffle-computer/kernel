@@ -29,6 +29,7 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import { CONSOLE_TERMINAL } from "../../../kernel/devices/number.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
+import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { FD_CLOEXEC, Kept } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
@@ -36,13 +37,8 @@ import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { INOTIFY_BASE, Inotify } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import {
-  ALL_CHANGES,
-  Bit,
-  type FileWatches,
-  InotifyState,
-} from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
+import { ALL_CHANGES, Bit, InotifyState } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Questions } from "../../../kernel/core-ts/late/questions.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
@@ -51,6 +47,7 @@ import { PageFiles } from "../../../kernel/page/page-files.ts"
 import {
   Access,
   Errno,
+  FileType,
   F,
   G,
   Head,
@@ -82,6 +79,7 @@ import {
   THREAD_OVER,
 } from "../core.ts"
 import { clearTerminalModes, copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+import type { Seen } from "../callers.ts"
 import {
   answering,
   AT_CWD,
@@ -297,8 +295,6 @@ const LONGEST = `/${"d/".repeat(2047)}`
 const TOO_LONG = `${LONGEST.slice(0, 4095)}d`
 /** What Rust leaves to TypeScript. */
 const FOR_TYPESCRIPT: readonly string[] = [TOO_LONG]
-/** Only Rust says for it what it says for a descriptor of it, which has a number of its own. `terminal-names.ts` has the cases. */
-const TERMINAL = "/dev/tty"
 const PATHS: readonly string[] = [
   "/",
   "//etc/./passwd",
@@ -338,7 +334,7 @@ const PATHS: readonly string[] = [
   NAMED_PIPE,
   "/bin/tool",
   "/dev/null",
-  TERMINAL,
+  "/dev/tty",
   `/${"x".repeat(255)}`,
   `/${"x".repeat(256)}`,
   "/open/ä",
@@ -350,13 +346,22 @@ const PATHS: readonly string[] = [
   TOO_LONG,
   `/home/u/${"./".repeat(100)}file`,
 ]
-const FACTS = ["ino", "volume", "type", "mode", "uid", "gid", "nlink", "size"] as const
-const TIME_WORDS = 6
-const factsOf = (stat: StoreStat): string =>
+const FACTS = ["ino", "mode", "uid", "gid", "nlink", "size"] as const
+type Facts = Pick<StoreStat, (typeof FACTS)[number]>
+/** A program hears of a named pipe in another way, not in the type. */
+const shownType = (type: number): number => (type === FileType.FIFO ? FileType.UNKNOWN : type)
+/** Three times of two words. */
+const TIMES = 3
+const factsOf = (stat: Facts, type: number, device: number, times: readonly bigint[]): string =>
   FACTS.map((name) => `${name} ${stat[name]}`)
-    .concat(stat.times.slice(0, TIME_WORDS).join(" "))
+    .concat(`type ${type}`, `device ${device}`, `times ${times.join(" ")}`)
     .join(", ")
-
+/** What the page has learned about a file. */
+function ownFacts(stat: StoreStat): string {
+  const times = Array.from(new BigInt64Array(stat.times.buffer, stat.times.byteOffset, TIMES))
+  return factsOf(stat, shownType(stat.type), FileSystem.FILES + stat.volume, times)
+}
+const theirFacts = (seen: Seen): string => factsOf(seen, seen.type, seen.dev, seen.times)
 /** Everything that the page calls here, with the process in the last row that was made for it. */
 let slot = 0
 const makeSlot = (h: Hand): void => void (slot = pageProcess(h.world))
@@ -831,43 +836,43 @@ function wakesLeft({ kernel, at }: World): number {
   const marks = Array.from({ length: AREA.COUNT }, marksOf)
   return marks.flatMap((bytes) => Array.from(bytes)).filter((byte) => byte !== 0).length
 }
-/** A watcher of the page in each language, on the same tables. */
+/** A watcher of the page and one of a program, on the same tables. */
 class TwoWatchers {
   readonly h = new Hand(false)
   readonly inRust: WatchesInRust
   readonly number: number
-  private readonly page: Page
-  private readonly tables: FileWatches
-  private readonly other: number
+  /** Of the program, for its own watcher. */
+  private readonly fd: number
   constructor(private readonly f: Findings) {
     const { h } = this
-    eventsOf(h.world)
-    this.page = pageOf(h.world, pageProcess(h.world))
-    this.tables = eventsOf(this.page.world).files
-    this.inRust = this.page.watches()
+    this.inRust = pageOf(h.world, pageProcess(h.world)).watches()
     this.number = this.inRust.open()!
-    this.other = this.page.world.kernel.update(() => this.tables.open(InotifyState.PAGE))
-    works(this.number, this.other)
+    this.fd = this.calls("inotify_init1", Flag.NONBLOCK)
+    works(this.number, this.fd)
+  }
+  private calls(name: string, ...given: readonly (number | string)[]): number {
+    const { world, task } = this.h
+    return world.by.call(task, name, ...given)
   }
   add(path: string, mask: number): void {
-    const { kernel, files } = this.page.world
-    const { tables, other } = this
-    const add = (): number => watchPath(files, tables, other, ROOT_INO, path, mask)
-    files.actFor(0, 0)
-    const want = files.withNames(() => kernel.update(add))
+    // The page's paths begin at the root.
+    const whole = path === "" || path.startsWith("/") ? path : `/${path}`
+    const want = this.calls("inotify_add_watch", this.fd, whole, mask)
     this.f.equal(`watch "${path.slice(0, 40)}"`, this.inRust.add(path, mask), want)
   }
   remove(number: number): void {
-    const { tables, other } = this
-    const want = this.page.world.kernel.update(() => tables.remove(other, number))
+    const want = this.calls("inotify_rm_watch", this.fd, number)
     this.f.equal(`watch ${number} no more`, this.inRust.remove(number), want)
   }
   /** Both have heard the same, and of something. */
   compare(what: string): void {
-    const { tables, other, f } = this
-    const { kernel } = this.page.world
+    const { h, f } = this
+    const reads = (into: Uint8Array): number => {
+      const count = h.world.by.read(h.task, this.fd, into)
+      return count === -Errno.AGAIN ? 0 : count
+    }
     const got = newsOf((into) => this.inRust.take(into))
-    const want = newsOf((into) => kernel.update(() => tables.takeFor(other, into)))
+    const want = newsOf(reads)
     f.isTrue(`${what}: nobody heard of it`, want.length > 0)
     f.equal(what, got, want)
   }
@@ -877,7 +882,7 @@ class TwoWatchers {
   }
   isWhole(): void {
     this.f.isWhole(this.h)
-    this.f.equal("the watches", this.tables.audit().join("; "), "")
+    this.f.equal("the watches", eventsOf(this.h.world).files.audit().join("; "), "")
     this.f.equal("what still says whom to wake", wakesLeft(this.h.world), 0)
   }
 }
@@ -925,29 +930,31 @@ async function emptyWhileSomebodySwaps(
 const cases: Readonly<Record<string, Case>> = {
   ...PAGE_SOCKET_CASES,
   ...PAGE_PIPE_CASES,
-  "stat says the same as TypeScript"(f) {
+  "stat says the same to the page as to a program"(f) {
     const { world } = new Hand(false)
     world.root.mkfifo(NAMED_PIPE, 0o644)
-    const pages = USERS.map((user) => ({ user, page: pageOf(world, pageProcess(world, user)) }))
+    const pages = world.tasks.map((task, i) => ({
+      task,
+      page: pageOf(world, pageProcess(world, USERS[i]!)),
+    }))
     // Without a process of its own a call is root's.
-    pages.push({ user: { uid: 0, gid: 0 }, page: pageOf(world, PAGE_ITSELF) })
+    pages.push({ task: world.tasks[0]!, page: pageOf(world, PAGE_ITSELF) })
     const asked = pages.flatMap((asks) =>
       PATHS.flatMap((path) => [true, false].map((follow) => ({ ...asks, path, follow }))),
     )
     const elsewhere = new Set<string>()
-    for (const { user, page, path, follow } of asked) {
-      const [mine, theirs] = [newStat(), newStat()]
-      world.files.actFor(user.uid, user.gid)
-      const want = world.files.stat(ROOT_INO, path, follow, theirs)
-      const got = page.files.stat(path, follow, mine)
+    for (const { task, page, path, follow } of asked) {
+      const stat = newStat()
+      const got = page.files.stat(path, follow, stat)
       if (got === undefined) {
         elsewhere.add(path)
         continue
       }
-      const what = `${path.slice(0, 40)} for ${user.uid}${follow ? "" : ", without links"}`
-      f.equal(what, got, want)
-      if (path === TERMINAL) [theirs.ino, theirs.volume] = [mine.ino, mine.volume]
-      if (want === 0) f.equal(what, factsOf(mine), factsOf(theirs))
+      const seen = world.by.stat(task, AT_CWD, path, follow)
+      const who = `${world.kernel.proc(task.slot, P.Uid)}${follow ? "" : ", without links"}`
+      const [mine, theirs] =
+        typeof seen === "number" ? [got, seen] : [got || ownFacts(stat), theirFacts(seen)]
+      f.equal(`${path.slice(0, 40)} for ${who}`, mine, theirs)
     }
     f.equal("paths for TypeScript", Array.from(elsewhere).join(), FOR_TYPESCRIPT.join())
   },
@@ -1050,7 +1057,7 @@ const cases: Readonly<Record<string, Case>> = {
     const files = new FilesInRust(new Waiting(kernel, modules, fail))
     const stat = newStat()
     f.equal("the look", files.stat("/etc/passwd", true, stat), BLOCK)
-    f.equal("what it knows", factsOf(stat), factsOf(newStat()))
+    f.equal("what it knows", ownFacts(stat), ownFacts(newStat()))
   },
   "a call with two paths has room for the longest ones"(f) {
     const h = new Hand(false)
@@ -1292,7 +1299,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("what was told", new Set(told).size, 2)
     f.isWhole(h)
   },
-  "the page hears of files as it does from TypeScript"(f) {
+  "the page hears of files as a program does"(f) {
     const both = new TwoWatchers(f)
     const { h } = both
     f.equal("the number of the first watcher", both.number, 0)

@@ -41,6 +41,8 @@ export interface Seen {
   readonly uid: number
   readonly gid: number
   readonly rdev: number
+  /** When it was read, when its contents changed, and when anything did, in nanoseconds since 1970. */
+  readonly times: readonly bigint[]
 }
 function seenIn(view: DataView): Seen {
   const long = (at: number): number => Number(view.getBigUint64(at, true))
@@ -55,6 +57,7 @@ function seenIn(view: DataView): Seen {
     uid: word(72),
     gid: word(76),
     rdev: long(88),
+    times: [40, 48, 56].map((at) => view.getBigInt64(at, true)),
   }
 }
 export interface Named {
