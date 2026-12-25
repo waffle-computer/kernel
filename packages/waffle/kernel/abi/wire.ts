@@ -6,6 +6,9 @@ export * from "./guest.ts"
 export * from "../../core/control/errno.ts"
 export { FT_CHAR, FT_DIR, FT_FILE, FT_UNKNOWN } from "../../core/wasi/preview1-flags.ts"
 
+/** What `uname` and `/proc/sys/kernel/osrelease` say. The calls follow this version of Linux. */
+export const KERNEL_RELEASE = "6.18.0-waffle"
+
 /** Preview 1's file type `symbolic_link`. */
 export const FT_SYMLINK = 7
 

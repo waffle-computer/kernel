@@ -1,10 +1,13 @@
-/** What a caller says about a socket of the page. All of it is read once and checked before anything waits. */
+/** What a caller says about a socket of the page or a name. All of it is read once and checked before anything waits. */
+import type { LookupRequest } from "../../own/network/name-lookup.ts"
+import { LookupFamily } from "../../../../browser/net/net-constants.ts"
+import { type NetworkEgress, snapshotEgress } from "../../../../browser/net/outbound.ts"
 import { isCanonicalPath } from "../../../../core/path-bytes.ts"
 import { EINVAL } from "../../../../core/control/errno.ts"
 import { toStore } from "../../own/files/paths.ts"
 import { KernelError } from "../../own/kernel-error.ts"
 import type { SocketPlace } from "../../own/network/socket-file.ts"
-import type { LocalBind } from "../../types/network.ts"
+import type { LocalBind, RuntimeNetworkLookupOptions } from "../../types/network.ts"
 
 /** As long as an address of the family Unix may be on Linux, in bytes. */
 const LONGEST_NAME = 108
@@ -27,4 +30,31 @@ function nameOf(name: string): string {
   if (inStore.length === 0 || inStore.length > LONGEST_NAME)
     throw new KernelError(EINVAL, "wrong name for a socket")
   return inStore
+}
+
+export interface Lookup {
+  readonly request: LookupRequest
+  readonly egress: NetworkEgress | undefined
+  readonly signal: AbortSignal
+}
+const isObject = (value: unknown): boolean => typeof value === "object" && value !== null
+
+export function lookupOf(hostname: string, options: RuntimeNetworkLookupOptions = {}): Lookup {
+  if (!isObject(options)) throw new TypeError("Lookup options must be an object")
+  const { family = LookupFamily.Any, hints = 0, egress, signal } = options
+  if (typeof hostname !== "string" || hostname.length === 0)
+    throw new TypeError("Lookup hostname must be a nonempty string")
+  if (!Object.values(LookupFamily).includes(family))
+    throw new TypeError("Lookup family must be 0, 4, or 6")
+  if (!Number.isSafeInteger(hints) || hints < 0)
+    throw new TypeError("Lookup hints must be a nonnegative integer")
+  if (egress !== undefined && !isObject(egress))
+    throw new TypeError("Lookup egress must be an object")
+  if (signal !== undefined && !(signal instanceof AbortSignal))
+    throw new TypeError("Lookup signal must be an AbortSignal")
+  return {
+    request: { hostname, family, hints },
+    egress: egress && snapshotEgress(egress),
+    signal: signal ?? new AbortController().signal,
+  }
 }
