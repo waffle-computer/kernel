@@ -1,6 +1,13 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
-import { fileState, isAway, isComingBack, letGo, takeBack } from "../../store/disk/disk-hold.ts"
+import {
+  fileState,
+  isAway,
+  isClosed,
+  isComingBack,
+  letGo,
+  takeBack,
+} from "../../store/disk/disk-hold.ts"
 import { Flag, NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
@@ -161,8 +168,7 @@ export class OwnDisk {
     const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
     await this.whileIn(w, isComingBack, limitMs)
     if (wasClosed && !isOpen(w)) return wasSaved && !hasUnsaved(store)
-    letGo(w)
-    await this.whileIn(w, isOpen, limitMs)
+    await this.giveUp(w, limitMs)
     if (fileState(w) === FileState.CLOSED) await this.tryAgain(store, limitMs)
     const isSavedNow = isAllSaved(store)
     if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
@@ -180,9 +186,12 @@ export class OwnDisk {
     const end = performance.now() + limitMs
     takeBack(w)
     while (canHelp() && performance.now() < end) await fileChange(w, LOOK_MS)
-    if (isComingBack(w)) return
+    await this.giveUp(w, limitMs)
+  }
+  /** Waits until it is saved and closed, or until the Worker has left the line for it. */
+  private giveUp(w: Int32Array, limitMs: number): Promise<void> {
     letGo(w)
-    await this.whileIn(w, isOpen, limitMs)
+    return this.whileIn(w, isOnItsWay, limitMs)
   }
   private get isWorking(): boolean {
     return !this.trouble && !this.isGone
@@ -207,9 +216,10 @@ const hasFailed = (w: Int32Array): boolean => Atomics.load(w, Head.FAILED) !== F
 export const isAllSaved = (store: StoreWords): boolean => hadLastSave(store.w) && isAllKept(store)
 const isOpen = (w: Int32Array): boolean =>
   fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
+/** The disk Worker has the file, or may still get it. */
+const isOnItsWay = (w: Int32Array): boolean => isOpen(w) || fileState(w) === FileState.RETURNING
 /** The disk Worker says that it closes the file only once its last save is done. */
-const hadLastSave = (w: Int32Array): boolean =>
-  fileState(w) === FileState.CLOSED || fileState(w) === FileState.CLOSING
+const hadLastSave = (w: Int32Array): boolean => isClosed(w) || fileState(w) === FileState.CLOSING
 
 async function fileChange(w: Int32Array, limitMs: number): Promise<void> {
   const waiting = waitOnPage(w, Head.FILE_STATE, fileState(w), limitMs)

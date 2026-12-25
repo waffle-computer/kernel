@@ -21,6 +21,7 @@ import type { LifePlan } from "./options.ts"
 import { Ownership } from "./ownership.ts"
 import { type PageView, Parking } from "./parking.ts"
 import { stagesOf } from "./stages.ts"
+import { Fate, tellOfVolume } from "./volume-news.ts"
 
 export type LifeApi = Pick<Runtime, "disposed" | "dispose" | "onDispose">
 type LoadFurnished = () => Promise<Pick<typeof import("../../own/furnished.ts"), "furnished">>
@@ -54,6 +55,7 @@ export function live(
   const waited = waitedFor(ending.signal, plan.signal, parking?.gaveUp)
   const lastCalls = new LastCalls(plan.shutdownTimeoutMs, ending.signal, waited.signal)
   const life: Life = {
+    name: `page-${crypto.randomUUID()}`,
     plan,
     ownership: new Ownership(),
     ...stagesOf(options, ending.signal),
@@ -106,6 +108,7 @@ async function begin(
     const rest = load()
     // It counts once it is waited for.
     rest.catch(() => {})
+    if (life.plan.volume !== undefined) tellOfVolume({ fate: Fate.Starting, life: life.name })
     const machine = await start(options, onError, life, supplies)
     parking?.opened(machine.files.w)
     const started = await orStopped(machine, ending, async () => {

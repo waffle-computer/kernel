@@ -180,6 +180,31 @@ const CASES: readonly TabsCase[] = [
     },
   },
   {
+    name: "a late word of the last leader brings nobody back to it",
+    async work(bench) {
+      const a = await bench.leader("a")
+      await a.call("publish", "from a")
+      const b = await bench.open("b")
+      await b.until("follower")
+      // Hidden, so the other one goes on.
+      const c = await bench.open("c", true)
+      await c.until("follower")
+      await c.call("hide")
+      const word = await c.call("whoLeads", bench.volume)
+      await a.close()
+      await b.until("leader")
+      // It says that it leads once more when its runtime is there. After the late word, that would hide the fault.
+      await b.call("settled")
+      await b.call("publish", "from b")
+      const hears = async (state: string): Promise<boolean> => (await c.seen()).published === state
+      await untilObserved(() => hears("from b"), "the next leader's state")
+      await c.call("tellAll", bench.volume, word)
+      await Bun.sleep(NOTHING_MS)
+      const { now, published } = await c.seen()
+      return unlike([now, published], ["follower", "from b"])
+    },
+  },
+  {
     name: "a tab says that a silent one has the files, and follows that when it speaks again",
     async work(bench) {
       const a = await bench.leader("a")

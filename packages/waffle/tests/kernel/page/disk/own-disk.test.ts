@@ -186,6 +186,7 @@ test.each([
   { how: "hangs", last: FileState.OPEN, waits: true },
   { how: "never finishes closing", last: FileState.CLOSING, waits: true },
   { how: "was lost", last: FileState.CLEARED, waits: true },
+  { how: "was on its way back until now", last: FileState.RETURNING, waits: true },
   { how: "has let go of its volume", last: FileState.CLOSED, waits: false },
 ])(
   "the end of a Worker whose file $how waits only if others can't have the volume yet",
@@ -325,7 +326,7 @@ async function endWhileComingBack(from: FileState, limitMs = NEVER) {
   await Bun.sleep(QUIET_MS)
   return { w, worker, closing }
 }
-test.each([FileState.CLOSED, FileState.CLOSING])(
+test.each([FileState.CLOSED, FileState.CLOSING, FileState.RETURNING])(
   "a volume that is on its way back is waited for, and then saved. It was %p",
   async (from) => {
     const { w, closing } = await endWhileComingBack(from)

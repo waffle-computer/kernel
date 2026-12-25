@@ -39,6 +39,8 @@ export interface Machine {
 }
 /** What a start is told about the life that begins with it. */
 export interface Life extends Stages {
+  /** Its disk Worker has the lock `lifeLock(name)`. No other runtime has this name. */
+  readonly name: string
   readonly plan: LifePlan
   readonly ownership: Ownership
   readonly memory: CountedMemory

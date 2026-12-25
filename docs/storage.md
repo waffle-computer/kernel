@@ -360,6 +360,9 @@ that another owner never waits for room. What could not be saved stays in the pa
 when the page has its storage back. It is lost when another owner has written to the workspace by then,
 or when the page ends first. The next page in the same tab is told of that.
 
+A page that becomes visible while the park still saves keeps its storage. One that hides again before
+it has its storage back stops asking for it, so another tab can have it.
+
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the
 workspace since the park. Otherwise the runtime has lost its workspaces: pending and later calls
@@ -396,7 +399,8 @@ runtime.filesystem.onOwnershipLost = ({ reason }) => showReloadBanner(reason)
 ```
 
 A page hidden while its filesystem is still opening abandons the startup when its policy parks,
-and so does a page that is already hidden when the runtime starts: `ready()` rejects with an error
+and so does a page that is already hidden when the runtime starts. A page that enters the
+back/forward cache meanwhile abandons it under every policy. `ready()` then rejects with an error
 saying the page was hidden while the filesystem was opening.
 
 Disposing a parked runtime completes without taking its storage back. Waiting requests fail with
@@ -480,11 +484,12 @@ and keeps waiting. If the frozen page comes back, it announces itself and the wa
 it. If it closes, the waiting page leads.
 
 A start that fails ends presence with its error, even if the page was hidden for a while during it.
-Only a start that a parking page gives up because it hid joins again, and starts once shown.
+Only a start that the page gives up because it hid or was left joins again, and starts once shown.
 Calling `joinWorkspace` in a browser without Web Locks throws a `StorageUnavailableError`.
 
 `await presence.leave()` disposes this page's runtime, if it started one, waits for any start still
-under way, and then lets a follower take over.
+under way, and then lets a follower take over. If that runtime could not save every file, `leave()` rejects
+with `OWNER_LOST`, as `runtime.dispose()` does. The page has left the workspace even then.
 
 ### Mirror the leader's terminals
 
