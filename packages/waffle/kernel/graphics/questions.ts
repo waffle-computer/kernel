@@ -64,7 +64,7 @@ export class Questions {
     if (!asked) return
     this.asked.delete(number)
     asked.answer = graphics
-    // Known from now on, so that the page can take back what it has just given.
+    // The program that waits for it finds it here, and needn't ask once more.
     const { kind, pid } = asked.question
     if (kind === Ask.Open && typeof graphics === "object")
       this.connectionsOf(pid).set(graphics.id, asked)
