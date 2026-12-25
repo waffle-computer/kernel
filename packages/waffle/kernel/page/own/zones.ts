@@ -7,7 +7,15 @@
  */
 import { readZoneEntryTzif } from "../../../core/tz/loader.ts"
 import { isZoneDirectory, lookupZoneEntry, type ZoneEntry } from "../../../core/tz/lookup.ts"
-import { FileType, OpenFlag, ROOT_INO, type StoreStat as Stat, SYSTEM_PAGES, Time, Volumes } from "../../core.ts"
+import {
+  FileType,
+  OpenFlag,
+  ROOT_INO,
+  type StoreStat as Stat,
+  SYSTEM_PAGES,
+  Time,
+  Volumes,
+} from "../../core.ts"
 import type { AsRoot } from "./as-root.ts"
 import type { Supplies } from "./supplies.ts"
 

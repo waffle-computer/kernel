@@ -95,7 +95,8 @@ export function openInMemory(
 ): SharedDisk {
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }
-  return new SharedDisk(memory, at, owner, { ...found, leftovers: new Int32Array(0) }, places + SYSTEM_PAGES)
+  const volume = { ...found, leftovers: new Int32Array(0) }
+  return new SharedDisk(memory, at, owner, volume, places + SYSTEM_PAGES)
 }
 
 /**
