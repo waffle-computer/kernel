@@ -86,6 +86,9 @@ export const isSame = (one: StoreStat, other: StoreStat): boolean =>
   one.times[Time.CONTENTS] === other.times[Time.CONTENTS] &&
   one.times[Time.CONTENTS + 1] === other.times[Time.CONTENTS + 1]
 
+/** Somebody who changes the way to a file all the time cannot keep the page busy forever. */
+const TRIES = 5
+
 /** The same change as one call in Rust, which looks for whom it acts. `undefined` when it is not for Rust. */
 export type InRust = (files: FilesInRust, acts: ActsAs) => number | undefined
 
@@ -146,6 +149,29 @@ export class Steps {
    */
   inOneHold(look: () => number, change: () => number): Promise<number> {
     return this.attempt(() => this.hold(look, change))
+  }
+  /**
+   * The same when Rust can make the change. The page looks first, and Rust looks once more in the call that makes it, which answers
+   * `EAGAIN` when the page has to look anew. When that goes on for too long, the page does all of it in one hold.
+   */
+  async lookAndChange(
+    look: () => number,
+    change: () => number,
+    inRust?: (files: FilesInRust) => number | undefined,
+  ): Promise<number> {
+    const { inRust: rust } = this.files
+    let isInRust = inRust !== undefined && rust !== undefined
+    for (let tries = 0; isInRust && tries < TRIES; tries++) {
+      const errno = await this.inOneHold(look, () => 0)
+      if (errno < 0) return errno
+      const result = await this.files.patient(() => {
+        const answer = inRust!(rust!)
+        isInRust = answer !== undefined
+        return answer ?? 0
+      })
+      if (isInRust && result !== -StoreErrno.AGAIN) return result
+    }
+    return this.inOneHold(look, change)
   }
   private hold(look: () => number, change: () => number): number {
     const { files } = this

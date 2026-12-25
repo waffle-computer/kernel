@@ -201,6 +201,39 @@ pub fn missing(area: &Area, directory: InodeId, mode: Mode) -> Refusal {
     }
 }
 
+/// How a walk differs from that of a program. Everything that this asks for is a constant in a program's walk, so it costs nothing.
+pub trait Rule: Copy {
+    /// Where the path begins, or a link in it, when there is a slash in front.
+    fn top(self, is_link: bool) -> Result<InodeId, Errno>;
+    /// What `..` means in this directory.
+    fn above(self, at: InodeId) -> Result<InodeId, Miss>;
+    /// Whether the walk may come to this file.
+    fn enter(self, child: InodeId) -> Result<(), Errno>;
+    /// Who goes on behind a link in the directory `from`.
+    fn behind(self, who: Who, from: InodeId, link: InodeId) -> Result<Who, Errno>;
+}
+/// That of programs.
+#[derive(Clone, Copy)]
+pub struct Everywhere;
+impl Rule for Everywhere {
+    #[inline(always)]
+    fn top(self, _: bool) -> Result<InodeId, Errno> {
+        Ok(InodeId::ROOT)
+    }
+    #[inline(always)]
+    fn above(self, at: InodeId) -> Result<InodeId, Miss> {
+        above(at, at.row())
+    }
+    #[inline(always)]
+    fn enter(self, _: InodeId) -> Result<(), Errno> {
+        Ok(())
+    }
+    #[inline(always)]
+    fn behind(self, who: Who, _: InodeId, _: InodeId) -> Result<Who, Errno> {
+        Ok(who)
+    }
+}
+
 /// Where one text has led.
 #[derive(Clone, Copy)]
 enum Reached {
@@ -214,9 +247,11 @@ enum Reached {
 }
 /// Follows a path that is in the first of the two places of the Worker's area. It stays as it is there. What a link on the way
 /// says goes to the second one, and what is left behind that link waits on the trail until the text is read to its end.
-pub struct Walk {
+pub struct Walk<R> {
     area: &'static Area,
-    who: Who,
+    /// Who asks by now.
+    pub who: Who,
+    rule: R,
     /// The link whose text is being read, or nothing for the path itself.
     text: Option<InodeId>,
     /// How much waits on the trail.
@@ -224,12 +259,13 @@ pub struct Walk {
     /// Whether the last name is a link, so that following links matters.
     pub ends_in_link: bool,
 }
-impl Walk {
+impl<R: Rule> Walk<R> {
     #[inline(always)]
-    pub fn new(area: &'static Area, who: Who) -> Walk {
+    pub fn new(area: &'static Area, who: Who, rule: R) -> Walk<R> {
         Walk {
             area,
             who,
+            rule,
             text: None,
             waiting: 0,
             ends_in_link: false,
@@ -248,7 +284,7 @@ impl Walk {
                 return Err(Miss::Torn);
             }
             if place == 0 && path.byte(0) == SLASH {
-                at = InodeId::ROOT;
+                at = self.rule.top(self.text.is_some())?;
             }
             match self.go(path, end, place, at)? {
                 Reached::End(found) if self.waiting == 0 => return Ok(found),
@@ -263,6 +299,7 @@ impl Walk {
                             return Ok(link);
                         }
                     }
+                    self.who = self.rule.behind(self.who, from, link)?;
                     self.go_through(link, rest)?;
                     at = from;
                     place = 0;
@@ -292,7 +329,7 @@ impl Walk {
             match Dots::of(name) {
                 Dots::Here => continue,
                 Dots::Above => {
-                    at = above(at, row)?;
+                    at = self.rule.above(at)?;
                     continue;
                 }
                 Dots::Neither => {}
@@ -303,6 +340,7 @@ impl Walk {
             let entry = Name::new(name).find(at)?;
             let entry = entry.ok_or_else(|| missing(self.area, at, mode))?.row();
             let child = entry.child().get().ok_or(Miss::Torn)?;
+            self.rule.enter(child)?;
             if child.row().mode().get().is(FileType::Link) {
                 return Ok(Reached::Link {
                     from: at,

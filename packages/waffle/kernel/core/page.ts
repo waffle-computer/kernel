@@ -17,7 +17,7 @@ import { ENDLESS } from "../abi/placement.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
-import { AREA, ROOM } from "./area.ts"
+import { AREA, ASKED, ROOM } from "./area.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
 import { ActsAs, Answer, Step } from "./shared-numbers.ts"
 import { areaOf, roomOf } from "./tables.ts"
@@ -83,6 +83,22 @@ export interface PageCalls {
     ): number
     path_unlink_file(directory: number, path: number, pathBytes: number): number
     path_remove_directory(directory: number, path: number, pathBytes: number): number
+    path_link(
+      from: number,
+      follow: number,
+      path: number,
+      pathBytes: number,
+      to: number,
+      otherPath: number,
+      otherBytes: number,
+    ): number
+    path_symlink(
+      text: number,
+      textBytes: number,
+      directory: number,
+      path: number,
+      pathBytes: number,
+    ): number
     path_rename(
       from: number,
       path: number,
@@ -106,28 +122,43 @@ interface ByteCalls {
 const HALF = 32n
 /** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
 const COUNT_BITS = 31
-/** What the page says beside a call. */
-export interface Beside {
-  /** For whom it acts at the end of the path. */
-  readonly acts: ActsAs
-  /** The file that the last name has to be. Otherwise the call answers that there is none. */
+/** A path that does not leave the directory where it begins, see `core/src/rooted.rs`. */
+export interface Rooted {
+  /** Bits of `PathHow`. */
+  readonly how: number
+  /** The number of the directory that the page has seen the last name in. In another one, the call answers `EAGAIN`. */
+  readonly parent: number
+  /** What `Head.MOVED` was then, for `PathHow.KEEPS_NAME`. */
+  readonly moved: number
+}
+/** What the page says of a path beside its text. */
+export interface AskedPath {
+  /** The file that the last name has to be. Otherwise the call answers that there is none, or `EAGAIN` for a rooted path. */
   readonly expected?: { readonly volume: number; readonly ino: number } | undefined
   /** Only when that file still has the contents that it had then. Otherwise the call answers `EAGAIN`. */
   readonly unchanged?: Pick<Stat, "size" | "times"> | undefined
+  /** The same when anything else about it has changed, such as its mode or how many names it has. */
+  readonly changed?: Pick<Stat, "times"> | undefined
   /** The row of the directory where a path without a slash begins. Somebody has it open. */
   readonly from?: number | undefined
+  readonly rooted?: Rooted | undefined
+}
+/** What the page says beside a call. */
+export interface Beside extends AskedPath {
+  /** For whom it acts at the end of each path. */
+  readonly acts: ActsAs
+  /** The second path of a call that has two. */
+  readonly other?: AskedPath | undefined
 }
 const AS_ITSELF: Beside = { acts: ActsAs.Itself }
 /** Where each of these is, in words from the first one. */
 const Said = {
   ACTS_AS: 0,
-  VOLUME: (AREA.EXPECTED_VOLUME - AREA.ACTS_AS) / WORD_BYTES,
-  FILE: (AREA.EXPECTED_FILE - AREA.ACTS_AS) / WORD_BYTES,
-  FROM: (AREA.PATH_FROM - AREA.ACTS_AS) / WORD_BYTES,
-  SIZE: (AREA.EXPECTED_SIZE - AREA.ACTS_AS) / WORD_BYTES,
-  SINCE: (AREA.EXPECTED_SINCE - AREA.ACTS_AS) / WORD_BYTES,
+  PATH: (AREA.ASKED - AREA.ACTS_AS) / WORD_BYTES,
+  OTHER_PATH: (AREA.ASKED + AREA.ASKED_BYTES - AREA.ACTS_AS) / WORD_BYTES,
   HAS_MADE: (AREA.HAS_MADE - AREA.ACTS_AS) / WORD_BYTES,
 } as const
+const NOTHING_SAID: AskedPath = {}
 const SAID_WORDS = Said.HAS_MADE + 1
 /** What is behind a call that is not in Rust, or not for this case. */
 const notHere = (() => Answer.NOT_HERE) as WebAssembly.ImportValue
@@ -154,7 +185,7 @@ export class PageCore {
   /** Where every call puts what it answers. A `read` or `write` has its count here. */
   readonly answer: number
   readonly path: number
-  /** For a call with two paths. */
+  /** For a call with two paths, and for what a link says. */
   readonly otherPath: number
   readonly data: number
   /** What the page says beside its calls, for the core. */
@@ -279,16 +310,26 @@ export class PageCore {
     if (process !== undefined) this.say(beside)
     return process
   }
-  private say({ acts, expected, unchanged, from = 0 }: Beside): void {
-    const { said, view } = this
-    said[Said.ACTS_AS] = acts
-    said[Said.VOLUME] = expected?.volume ?? 0
-    said[Said.FILE] = expected?.ino ?? 0
-    said[Said.FROM] = from
-    view.setFloat64(said.byteOffset + Said.SIZE * WORD_BYTES, unchanged?.size ?? 0, true)
-    said[Said.SINCE] = unchanged?.times[Time.CONTENTS] ?? 0
-    said[Said.SINCE + 1] = unchanged?.times[Time.CONTENTS + 1] ?? 0
+  private say(beside: Beside): void {
+    const { said } = this
+    said[Said.ACTS_AS] = beside.acts
     said[Said.HAS_MADE] = 0
+    this.sayOf(Said.PATH, beside)
+    this.sayOf(Said.OTHER_PATH, beside.other ?? NOTHING_SAID)
+  }
+  private sayOf(at: number, { expected, unchanged, changed, from = 0, rooted }: AskedPath): void {
+    const { said, view } = this
+    said[at + ASKED.FROM] = from
+    said[at + ASKED.HOW] = rooted?.how ?? 0
+    said[at + ASKED.INO] = expected?.ino ?? 0
+    said[at + ASKED.VOLUME] = expected?.volume ?? 0
+    said[at + ASKED.PARENT] = rooted?.parent ?? 0
+    said[at + ASKED.MOVED] = rooted?.moved ?? 0
+    view.setFloat64(said.byteOffset + (at + ASKED.LENGTH) * WORD_BYTES, unchanged?.size ?? 0, true)
+    said[at + ASKED.SINCE] = unchanged?.times[Time.CONTENTS] ?? 0
+    said[at + ASKED.SINCE + 1] = unchanged?.times[Time.CONTENTS + 1] ?? 0
+    said[at + ASKED.CHANGED] = changed?.times[Time.CHANGED] ?? 0
+    said[at + ASKED.CHANGED + 1] = changed?.times[Time.CHANGED + 1] ?? 0
   }
   /** Whether the last call has opened a file that wasn't there before. */
   get hasMade(): boolean {

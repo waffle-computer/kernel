@@ -87,8 +87,36 @@ export const ActsAs = {
   File: 3,
   /** The same, but only for what belongs to the system. */
   Owned: 4,
+  /** Root, but only where the programs' user could change the names too. */
+  ForUser: 5,
 } as const
 export type ActsAs = (typeof ActsAs)[keyof typeof ActsAs]
+
+/**
+ * How the page wants one path of a call to be followed. Without a bit it goes from the root, as the paths of programs do, and the
+ * page is only root where that leads word for word.
+ */
+export const PathHow = {
+  /**
+   * The path does not leave the directory where it begins, which is the root of the path and of every link in it. The page is still
+   * root behind a link that nobody but root can have put there.
+   */
+  IS_ROOTED: 1,
+  /** It does not leave the volume of that directory either. */
+  ONE_VOLUME: 2,
+  /** Links that begin with a slash are refused. */
+  LINKS_RELATIVE: 4,
+  /** All links are. */
+  LINKS_NONE: 8,
+  /** A link that has the last name leads on. */
+  FOLLOWED: 16,
+  /** The page was the programs' user before the path began. */
+  AS_USER: 32,
+  /** The directory still has to be where the page has seen it. */
+  KEEPS_NAME: 64,
+  /** Nothing may have the last name. */
+  IS_NEW: 128,
+} as const
 
 /** What it hears when it isn't root there. Nothing has changed, and it can do the same as the programs' user. */
 export const PageErrno = { NOTCAPABLE: 76 } as const

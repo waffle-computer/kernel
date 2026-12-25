@@ -6,7 +6,7 @@ const ALIGNED = 64
 export const COUNT = PAGE_OWNER + 1
 /** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */
 const PATH_BYTES = 4096
-const LONGEST_PATH = PATH_BYTES - 1
+export const LONGEST_PATH = PATH_BYTES - 1
 const PATH_ROOM = PATH_BYTES + ALIGNED
 /** Results that go back in more than one register, and the word whose store orders loads. */
 const OUT = 0
@@ -74,18 +74,40 @@ const NEED_OF = COPY_TO + 4
 const NEED_FIRST = NEED_OF + 4
 const NEED_COUNT = NEED_FIRST + 4
 /**
- * What the page says beside a call, because a program can't say it: for whom it acts (`ActsAs`), which file the last name has to
- * be, or 0, and in which row the directory is where a path without a slash begins. When that file may not have changed, its size and
- * the time of its contents are there too, eight bytes each. Nobody looks at these in the area of a Worker.
+ * What the page says beside a call, because a program can't say it: for whom it acts (`ActsAs`), and something about each of its
+ * paths. Nobody looks at these in the area of a Worker.
  */
 const ACTS_AS = NEED_COUNT + 4
-const EXPECTED_VOLUME = ACTS_AS + 4
-const EXPECTED_FILE = EXPECTED_VOLUME + 4
-const PATH_FROM = EXPECTED_FILE + 4
-const EXPECTED_SIZE = Math.ceil((PATH_FROM + 4) / 8) * 8
-const EXPECTED_SINCE = EXPECTED_SIZE + 8
+/** What it says about one path, in words. */
+export const ASKED = {
+  /** The row of the directory where a path without a slash begins. Somebody has it open. */
+  FROM: 0,
+  /** Bits of `PathHow`. */
+  HOW: 1,
+  /** Which file the last name has to be, or 0. */
+  INO: 2,
+  VOLUME: 3,
+  /** The number of the directory that it has to be in, or 0. */
+  PARENT: 4,
+  /** What `Head.MOVED` was when the page saw where the directory `FROM` is. */
+  MOVED: 5,
+  /**
+   * How long that file was then, eight bytes, and when its contents had changed last. The page has read these when that isn't 0. And
+   * when anything about the file had changed last, or 0.
+   */
+  LENGTH: 6,
+  SINCE: 8,
+  CHANGED: 10,
+  /** The core answers here: the directory that a path with `IS_ROOTED` has led to. */
+  LED: 12,
+  WORDS: 14,
+} as const
+const ASKED_BYTES = ASKED.WORDS * 4
+/** One for each path that a call can have. An open file has the first one. */
+const ASKED_ROOM = 2
+const ASKED_AT = Math.ceil((ACTS_AS + 4) / 8) * 8
 /** What the core says beside its answer: whether the last `open` of this Worker has made the file. */
-const HAS_MADE = EXPECTED_SINCE + 8
+const HAS_MADE = ASKED_AT + ASKED_ROOM * ASKED_BYTES
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
 const LOOK_AT = HAS_MADE + 8
 const LIMIT = LOOK_AT + 8
@@ -121,11 +143,9 @@ export const AREA = {
   NEED_FIRST,
   NEED_COUNT,
   ACTS_AS,
-  EXPECTED_VOLUME,
-  EXPECTED_FILE,
-  PATH_FROM,
-  EXPECTED_SIZE,
-  EXPECTED_SINCE,
+  ASKED: ASKED_AT,
+  ASKED_BYTES,
+  ASKED_ROOM,
   HAS_MADE,
   LOOK_AT,
   LIMIT,

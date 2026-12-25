@@ -291,7 +291,7 @@ impl Given {
             return Ok(InodeId::ROOT);
         }
         if me.worker == Owner::PAGE
-            && let Some(directory) = me.area().path_from().get()
+            && let Some(directory) = me.area().asked().at(self.is_aside as u32).from().get()
         {
             return if directory.is_computed() {
                 Err(Refusal::NotHere)

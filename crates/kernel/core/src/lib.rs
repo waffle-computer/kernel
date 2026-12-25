@@ -42,6 +42,7 @@ mod positions;
 mod processes;
 mod reads;
 mod rights;
+mod rooted;
 mod saves;
 mod signals;
 mod spawns;

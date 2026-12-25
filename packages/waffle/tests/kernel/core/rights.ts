@@ -4,7 +4,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/rights.ts [CASE...]`, with `SEED` for other trees.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { AREA } from "../../../kernel/core/area.ts"
+import { AREA, ASKED } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { FileFacts } from "../../../kernel/core/files-in-rust.ts"
 import { type Beside, FROM_ROOT, PAGE_ITSELF, type PageCalls } from "../../../kernel/core/page.ts"
@@ -12,7 +12,6 @@ import { ActsAs, PageErrno } from "../../../kernel/core/shared-numbers.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
 import { Rights } from "../../../kernel/page/own/files/rights.ts"
-import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import {
   Errno,
   FileType,
@@ -29,6 +28,7 @@ import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { OwnPage } from "./own-page.ts"
 import { mkdir } from "./programs.ts"
+import { grow, pathBy, TOP } from "./grown-tree.ts"
 import { Dice } from "./together.ts"
 import { chooseCore } from "./version.ts"
 
@@ -45,13 +45,7 @@ interface Calls extends PageCalls {
   }
 }
 const IS_THERE = 0
-const [TREES, NAMES, PATHS] = [40, 40, 400] as const
-/** Few names, so that a path by chance often leads somewhere. */
-const STEPS = ["a", "a", "b", "b", "c", "..", ".", ""] as const
-const OWN_NAMES = ["a", "b", "c"] as const
-const MODES = [0o755, 0o755, 0o777, 0o775, 0o1777, 0o700] as const
-const OWNERS = [0, 0, 0, USER] as const
-const TOP = "/tree"
+const [TREES, PATHS] = [40, 400] as const
 /** That many a path may lead through. */
 const MOST_LINKS = 40
 
@@ -101,40 +95,6 @@ const userOf = (answer: number): string => {
   return answer === 0 ? "root" : "the user"
 }
 
-const pathBy = (dice: Dice, most: number): string =>
-  Array.from({ length: 1 + dice.below(most) }, () => dice.of(STEPS)).join("/")
-
-/** Directories, files, links and second names, some of them by a program. */
-function grow({ files }: Both, dice: Dice): void {
-  files.actFor(0, 0)
-  files.mkdir(ROOT_INO, TOP, 0o755)
-  const directories = [TOP]
-  for (let i = 0; i < NAMES; i++) {
-    const name = `${dice.of(directories)}/${dice.of(OWN_NAMES)}`
-    const kind = dice.below(8)
-    const isDirectory = kind < 4
-    const errno = isDirectory
-      ? files.mkdir(ROOT_INO, name, 0o755)
-      : growLeaf(files, dice, name, kind)
-    if (errno < 0) continue
-    if (isDirectory) directories.push(name)
-    const isOther = kind === 7
-    if (!isOther) files.chown(ROOT_INO, name, dice.of(OWNERS), USER)
-    if (isDirectory) files.chmod(ROOT_INO, name, dice.of(MODES))
-  }
-}
-function growLeaf(files: PageFiles, dice: Dice, name: string, kind: number): number {
-  const start = dice.of([`${TOP}/`, "", ""])
-  if (kind === 4) return files.symlink(`${start}${pathBy(dice, 3)}`, ROOT_INO, name)
-  if (kind === 7) return files.link(ROOT_INO, `${TOP}/${pathBy(dice, 4)}`, ROOT_INO, name)
-  try {
-    files.putNow(name, Uint8Array.of(1))
-    return 0
-  } catch {
-    return -Errno.EXIST
-  }
-}
-
 /** Some of them, and how often each version said what. */
 function compare(f: Findings, both: Both, dice: Dice, said: Map<string, number>): void {
   const kinds = [ActsAs.Name, ActsAs.File, ActsAs.Owned] as const
@@ -165,7 +125,7 @@ const cases: Cases = {
     for (let i = 0; i < TREES; i++) {
       const h = new Hand(false)
       const both = new Both(h.world)
-      grow(both, dice)
+      grow(both.files, dice)
       compare(f, both, dice, said)
       f.isWhole(h)
     }
@@ -378,8 +338,8 @@ const cases: Cases = {
     const core = h.world.kernel.core as RustCore
     const area = areaOf(core.modules.tables, h.world.at, WORKER)
     const words = new Int32Array(area.buffer, area.byteOffset, area.length / 4)
-    words[AREA.EXPECTED_FILE / 4] = 12345
-    words[AREA.PATH_FROM / 4] = ROOT_INO
+    words[AREA.ASKED / 4 + ASKED.INO] = 12345
+    words[AREA.ASKED / 4 + ASKED.FROM] = ROOT_INO
     for (const acts of [ActsAs.User, ActsAs.Owned]) {
       words[AREA.ACTS_AS / 4] = acts
       const name = `/etc/of-root-${acts}`

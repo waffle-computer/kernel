@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 523440625;
+pub const VERSION: i32 = 1294307965;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1238,6 +1238,17 @@ crate::numbered! { ActsAs
     Name = 2,
     File = 3,
     Owned = 4,
+    ForUser = 5,
+}
+pub mod path_how {
+    pub const IS_ROOTED: u32 = 1;
+    pub const ONE_VOLUME: u32 = 2;
+    pub const LINKS_RELATIVE: u32 = 4;
+    pub const LINKS_NONE: u32 = 8;
+    pub const FOLLOWED: u32 = 16;
+    pub const AS_USER: u32 = 32;
+    pub const KEEPS_NAME: u32 = 64;
+    pub const IS_NEW: u32 = 128;
 }
 pub mod area {
     pub const STAGE: u32 = 64;
@@ -1267,15 +1278,13 @@ pub mod area {
     pub const NEED_FIRST: u32 = 91044;
     pub const NEED_COUNT: u32 = 91048;
     pub const ACTS_AS: u32 = 91052;
-    pub const EXPECTED_VOLUME: u32 = 91056;
-    pub const EXPECTED_FILE: u32 = 91060;
-    pub const PATH_FROM: u32 = 91064;
-    pub const EXPECTED_SIZE: u32 = 91072;
-    pub const EXPECTED_SINCE: u32 = 91080;
-    pub const HAS_MADE: u32 = 91088;
-    pub const LOOK_AT: u32 = 91096;
-    pub const LIMIT: u32 = 91104;
-    pub const ASIDE: u32 = 91136;
+    pub const ASKED: u32 = 91056;
+    pub const ASKED_BYTES: u32 = 56;
+    pub const ASKED_ROOM: u32 = 2;
+    pub const HAS_MADE: u32 = 91168;
+    pub const LOOK_AT: u32 = 91176;
+    pub const LIMIT: u32 = 91184;
+    pub const ASIDE: u32 = 91200;
     pub const COUNT: u32 = 65;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
@@ -1286,7 +1295,7 @@ pub mod area {
     pub const KEPT: u32 = 8384;
     pub const KEPT_BITS: u32 = 9;
     pub const KEPT_BYTES: u32 = 160;
-    pub const BYTES: u32 = 95296;
+    pub const BYTES: u32 = 95360;
 }
 pub mod kept {
     pub const VERSION: u32 = 0;
@@ -1300,4 +1309,17 @@ pub mod kept {
     pub const PATH: u32 = 32;
     pub const FOUND: u32 = 96;
     pub const WORDS: u32 = 160;
+}
+pub mod asked {
+    pub const FROM: u32 = 0;
+    pub const HOW: u32 = 4;
+    pub const INO: u32 = 8;
+    pub const VOLUME: u32 = 12;
+    pub const PARENT: u32 = 16;
+    pub const MOVED: u32 = 20;
+    pub const LENGTH: u32 = 24;
+    pub const SINCE: u32 = 32;
+    pub const CHANGED: u32 = 40;
+    pub const LED: u32 = 48;
+    pub const WORDS: u32 = 56;
 }

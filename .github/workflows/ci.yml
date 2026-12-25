@@ -1647,6 +1647,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/page.ts
           bun packages/waffle/tests/kernel/core/rights.ts
           bun packages/waffle/tests/kernel/core/page-contents.ts
+          bun packages/waffle/tests/kernel/core/rooted.ts
           bun packages/waffle/tests/kernel/core/times.ts
       # Each test leaves in a folder which lines of the core it came to.
       - name: Test the same on the build with checks, and stop it at each store
@@ -1665,6 +1666,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/page.ts
           bun packages/waffle/tests/kernel/core/rights.ts
           bun packages/waffle/tests/kernel/core/page-contents.ts
+          bun packages/waffle/tests/kernel/core/rooted.ts
           bun packages/waffle/tests/kernel/core/second-module.ts
           bun packages/waffle/tests/kernel/core/readers.ts
           bun packages/waffle/tests/kernel/core/hard-tests.ts noted

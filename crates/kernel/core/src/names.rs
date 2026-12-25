@@ -163,6 +163,13 @@ impl Aside {
     fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
         self.given.by(quiet, me)
     }
+    /// Puts it where a walk reads it. What the first path named must be found by then.
+    #[inline(always)]
+    fn lay_out(self, question: Question) {
+        let text = self.area.aside().part(0, question.bytes);
+        self.area.path(Side::First).take(text);
+        count_links_anew(self.area);
+    }
     #[inline(always)]
     fn text(self) -> &'static Bytes {
         self.area.aside().part(0, self.bytes)
@@ -272,7 +279,7 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
         let inode = find(quiet, given.by(quiet, me)?)?;
         // What is wrong with the first path is told before anything about the second, as on Linux.
         let second = other.by(quiet, me)?;
-        other.lay_out();
+        other.lay_out(second);
         let (parent, name) = new_name(edit, second, false)?;
         if !is_same_volume(inode, parent) {
             return Err(Errno::EXDEV.into());
@@ -315,14 +322,6 @@ fn may_name_again(who: Who, inode: InodeId) -> bool {
         mode.bits() & SET_USER != 0 || mode.bits() & SET_GROUP_AND_RUN == SET_GROUP_AND_RUN;
     mode.is(FileType::File) && !runs_as_owner && who.may(row, mode, may::READ | may::WRITE)
 }
-impl Aside {
-    /// Puts it where a walk reads it. What the first path named must be found by then.
-    #[inline(always)]
-    fn lay_out(self) {
-        self.area.path(Side::First).take(self.text());
-        count_links_anew(self.area);
-    }
-}
 
 // Moving
 
@@ -347,7 +346,7 @@ fn move_name(
         };
         // As in `add_name`. Whether the first name is there comes after both directories.
         let second = other.by(quiet, me)?;
-        other.lay_out();
+        other.lay_out(second);
         let target = Leaf::of(quiet, second)?;
         let (from, to) = (source.parent, target.parent);
         if !is_same_volume(from, to) {

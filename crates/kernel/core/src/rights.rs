@@ -9,14 +9,15 @@
 use crate::calls::Caller;
 use crate::leaf::{Last, Leaf, child_with, last_name, without_slashes};
 use crate::path::{Dots, Name, SLASH, Who, above};
+use crate::rooted::rooted;
 use crate::stat::Question;
 use abi::Refusal;
-use abi::layout::{ActsAs, Errno, FileType, store};
+use abi::layout::{ActsAs, Errno, FileType, path_how, store};
 use ground::bytes::Bytes;
 use ground::ids::{InodeId, Owner};
 use ground::lock::Quiet;
 use ground::packed::Packed;
-use ground::tables::area::{Area, Side};
+use ground::tables::area::{Area, Asked, Side};
 use ground::tables::processes::Uid;
 use ground::tables::store::Inode;
 
@@ -32,8 +33,10 @@ pub fn settled(
         return Ok(question);
     }
     let area = question.area;
+    let asked = area.asked().at(is_aside as u32);
+    let is_rooted = asked.how().get() & path_how::IS_ROOTED != 0;
     let is_itself = area.acts_as().get() == Some(ActsAs::Itself);
-    if is_itself && area.expected_file().is(0) {
+    if is_itself && !is_rooted && asked.file().is(0) {
         return Ok(question);
     }
     if is_aside {
@@ -41,7 +44,10 @@ pub fn settled(
         area.path(Side::First).take(text);
     }
     question.lay_out();
-    look(area, question.start, question.bytes).unpack()?;
+    if is_rooted {
+        return rooted(area, asked, question, is_aside);
+    }
+    look(area, asked, question.start, question.bytes).unpack()?;
     let who = match area.acts_as().get() {
         Some(ActsAs::User) => Who::PROGRAMS,
         _ => question.who,
@@ -50,16 +56,26 @@ pub fn settled(
 }
 /// Whether the page may go on as it says. The path is laid out already, and stays so.
 #[inline(never)]
-fn look(area: &'static Area, start: InodeId, bytes: u32) -> Packed<Result<(), Refusal>> {
-    Packed::new(may_go_on(area, start, bytes))
+fn look(
+    area: &'static Area,
+    asked: &'static Asked,
+    start: InodeId,
+    bytes: u32,
+) -> Packed<Result<(), Refusal>> {
+    Packed::new(may_go_on(area, asked, start, bytes))
 }
 #[inline(always)]
-fn may_go_on(area: &'static Area, start: InodeId, bytes: u32) -> Result<(), Refusal> {
+fn may_go_on(
+    area: &'static Area,
+    asked: &'static Asked,
+    start: InodeId,
+    bytes: u32,
+) -> Result<(), Refusal> {
     let acts = area.acts_as().get().unwrap_or(ActsAs::User);
-    let is_as_it_says = matches!(acts, ActsAs::Itself | ActsAs::User);
+    let is_as_it_says = matches!(acts, ActsAs::Itself | ActsAs::User | ActsAs::ForUser);
     let leaf = match Leaf::at(area, Who::ROOT, start, bytes) {
         Ok(leaf) => leaf,
-        Err(Refusal::Errno(_)) if area.expected_file().is(0) => {
+        Err(Refusal::Errno(_)) if asked.file().is(0) => {
             // The call finds the same, or that the user may not know it.
             return if is_as_it_says {
                 Ok(())
@@ -70,7 +86,7 @@ fn may_go_on(area: &'static Area, start: InodeId, bytes: u32) -> Result<(), Refu
         Err(refusal) => return Err(refusal),
     };
     let found = found_at(area, leaf)?;
-    expect(area, found)?;
+    expect(asked, found)?;
     if is_as_it_says || is_root_at(area, start, bytes, leaf.parent, found, acts)? {
         return Ok(());
     }
@@ -90,17 +106,17 @@ fn found_at(area: &Area, leaf: Leaf) -> Result<Option<InodeId>, Refusal> {
 }
 /// Whether the name is still the one of the file that the page means, and that has the contents that the page has seen.
 #[inline(always)]
-fn expect(area: &Area, found: Option<InodeId>) -> Result<(), Refusal> {
-    let file = area.expected_file().get();
+pub fn expect(asked: &Asked, found: Option<InodeId>) -> Result<(), Refusal> {
+    let file = asked.file().get();
     if file == 0 {
         return Ok(());
     }
-    let volume = area.expected_volume().get();
+    let volume = asked.volume().get();
     let its = |row: &&Inode| row.volume().is(volume) && row.file().get() & !store::ON_DISK == file;
     let row = found.map(InodeId::row).filter(its).ok_or(Errno::ENOENT)?;
-    let since = area.expected_since().get();
-    let is_same = row.contents().is(since) && row.size().get() == area.expected_size().get();
-    if since != 0 && !is_same {
+    let (since, changed) = (asked.since().get(), asked.changed().get());
+    let has_same_bytes = row.contents().is(since) && row.size().get() == asked.size().get();
+    if since != 0 && !has_same_bytes || changed != 0 && !row.changed().is(changed) {
         return Err(Errno::EAGAIN.into());
     }
     Ok(())
@@ -136,7 +152,7 @@ fn is_root_at(
 #[inline(always)]
 pub fn expect_open(me: Caller, inode: InodeId) -> Result<(), Refusal> {
     if me.worker == Owner::PAGE {
-        expect(me.area(), Some(inode))
+        expect(me.area().asked().at(0), Some(inode))
     } else {
         Ok(())
     }
@@ -150,19 +166,23 @@ pub fn owner_of_new(worker: Owner, maker: Who) -> Who {
     maker
 }
 #[inline(always)]
-fn is_roots(inode: InodeId) -> bool {
+pub fn is_roots(inode: InodeId) -> bool {
     inode.row().uid().is(Uid::ROOT)
 }
 /// Whether a program can have given a file of the system this second name.
 #[inline(always)]
-fn is_planted(parent: InodeId, inode: InodeId) -> bool {
-    /// The mode of a directory that not only its owner can change.
-    const WRITABLE_BY_OTHERS: u32 = 0o022;
+pub fn is_planted(parent: InodeId, inode: InodeId) -> bool {
     let row = inode.row();
     if row.mode().get().is(FileType::Dir) || !is_roots(inode) || row.links().is(1) {
         return false;
     }
-    !is_roots(parent) || parent.row().mode().get().bits() & WRITABLE_BY_OTHERS != 0
+    !is_only_roots(parent)
+}
+/// Whether nobody but root can change the names in a directory.
+#[inline(always)]
+pub fn is_only_roots(directory: InodeId) -> bool {
+    const WRITABLE_BY_OTHERS: u32 = 0o022;
+    is_roots(directory) && directory.row().mode().get().bits() & WRITABLE_BY_OTHERS == 0
 }
 
 /// Whether `directory` is the one that these names lead to when none of them is a link. It goes from the last one up, and each `..`

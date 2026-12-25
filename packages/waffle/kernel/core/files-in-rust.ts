@@ -228,6 +228,24 @@ export class FilesInRust {
       wasi.path_remove_directory(FROM_ROOT, core.path, bytes),
     )
   }
+  /** Another name for the file at `path`. A link gets one itself. */
+  link(path: string, other: string, beside: Beside): number | undefined {
+    const { core } = this
+    const bytes = core.putPath(path)
+    const otherBytes = core.putPath(other, core.otherPath)
+    return this.change(beside, ({ wasi_snapshot_preview1: wasi }) =>
+      wasi.path_link(FROM_ROOT, 0, core.path, bytes, FROM_ROOT, core.otherPath, otherBytes),
+    )
+  }
+  /** Makes a link at `path` that says `text`. */
+  symlink(text: string, path: string, beside: Beside): number | undefined {
+    const { core } = this
+    const bytes = core.putPath(path)
+    const textBytes = core.putPath(text, core.otherPath)
+    return this.change(beside, ({ wasi_snapshot_preview1: wasi }) =>
+      wasi.path_symlink(core.otherPath, textBytes, FROM_ROOT, core.path, bytes),
+    )
+  }
   rename(path: string, other: string, beside: Beside): number | undefined {
     const { core } = this
     const bytes = core.putPath(path)
@@ -236,11 +254,15 @@ export class FilesInRust {
       wasi.path_rename(FROM_ROOT, core.path, bytes, FROM_ROOT, core.otherPath, otherBytes),
     )
   }
-  /** Where the page isn't root, it does the same once more as the programs' user. The first try has changed nothing then. */
+  /**
+   * Where the page isn't root, it does the same once more as the programs' user. The first try has changed nothing then. Whoever
+   * says that it is root there has seen another path than there is now.
+   */
   private change(beside: Beside, call: (calls: PageCalls) => number): number | undefined {
     const { core, slot } = this
     const first = core.make(slot, call, beside)
     const isRefused = first === PageErrno.NOTCAPABLE
+    if (isRefused && beside.acts === ActsAs.Itself) return -Errno.AGAIN
     const errno = isRefused ? core.make(slot, call, { ...beside, acts: ActsAs.User }) : first
     this.uid = isRefused || beside.acts === ActsAs.User ? USER : 0
     return errno === undefined || errno === BLOCK ? errno : -errno

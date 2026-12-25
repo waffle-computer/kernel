@@ -57,7 +57,7 @@ impl Leaf {
 }
 impl Last {
     #[inline(always)]
-    fn of(name: &'static Bytes) -> Last {
+    pub fn of(name: &'static Bytes) -> Last {
         if name.is_empty() {
             return Last::Nothing;
         }
@@ -103,7 +103,7 @@ pub fn walk_locked(
     bytes: u32,
     follow: bool,
 ) -> Packed<Result<InodeId, Refusal>> {
-    let walked = Walk::new(area, Who { uid, gid }).follow(start, bytes, follow);
+    let walked = Walk::new(area, Who { uid, gid }, Everywhere).follow(start, bytes, follow);
     Packed::new(walked.map_err(|miss| match miss {
         Miss::Refused(refusal) => refusal,
         // As in `entry_of`.
@@ -127,8 +127,9 @@ fn parent_of(
     };
     Packed::new(parent.and_then(|parent| searched(parent, Who { uid, gid })))
 }
+/// The directory, when it is one that `who` may search.
 #[inline(always)]
-fn searched(directory: InodeId, who: Who) -> Result<InodeId, Refusal> {
+pub fn searched(directory: InodeId, who: Who) -> Result<InodeId, Refusal> {
     let row = directory.row();
     let mode = row.mode().get();
     if !mode.is(FileType::Dir) {
