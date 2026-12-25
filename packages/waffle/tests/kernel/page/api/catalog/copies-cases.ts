@@ -7,7 +7,7 @@ import {
   type PreparedReceipt,
   WAFFLIFY_REVISION,
 } from "../../../../../core/wasi/prepared-receipt.ts"
-import { ENV, type PageCase, type Place, textOf } from "../case.ts"
+import { ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { digestOf, PROGRAM, REFUSED, runIn, saved, withOptions } from "./cases.ts"
 
 import { withTraps } from "./trapping-copies.ts"
@@ -21,6 +21,7 @@ const TOOL = "wafflify.wasm"
 const SCRIPT = "(echo below); x=$(echo got); echo $x"
 const PRINTED = "below\ngot\n"
 const NOT_FOUND = 404
+const LOOK_MS = 10
 const latin1 = new TextDecoder("latin1")
 
 /** From the module that a package's own code imports. */
@@ -75,6 +76,11 @@ const heardIn =
         ? `${nameOf(new URL(error.url))} ${error.reason} ${error.status}`
         : String(error),
     )
+
+/** A Worker says why it refuses a program in a message, which can come after the command has ended. */
+async function untilHeard(heard: readonly string[]): Promise<void> {
+  while (heard.length === 0) await sleep(LOOK_MS)
+}
 
 /** The same program as an earlier build had made it, with its receipt. */
 async function older(): Promise<{ bytes: Uint8Array<ArrayBuffer>; receipt: PreparedReceipt }> {
@@ -247,7 +253,9 @@ export const copiesCases: readonly PageCase[] = [
       const options = { preparedReceipts: [receipt], onError: heardIn(heard) }
       return withOptions(place, options, async (own) => {
         await own.runtime.filesystem.writeFile(COPY, bytes, PROGRAM)
-        return [message, first, await runIn(own, COPY), heard]
+        const second = await runIn(own, COPY)
+        await untilHeard(heard)
+        return [message, first, second, heard]
       })
     },
   },
