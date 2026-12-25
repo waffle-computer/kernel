@@ -17,6 +17,13 @@ by path. A site-only change can skip runtime checks. Browser matrices, libc
 tests and the site build have their own conditions. Check the selected jobs
 before interpreting a skipped result.
 
+A pull request whose files were tested before is not tested again. This happens
+when it builds on another one that has been merged since: merging `main` then
+changes the commits and no file. The first job looks for an earlier successful
+run of the same branch that tested the same files on a base with the same files.
+If there is one, all other jobs are skipped, and the gate and the CI report name
+that run. To test the same files again, choose "Re-run all jobs".
+
 [Main CI](../.github/workflows/ci-main.yml) lets an ordinary run finish while one
 push waits. Before entering the queue, a first attempt checks the current tip of
 `main`. An older ordinary push skips the checks and supplies no gate evidence. If routing

@@ -100,17 +100,20 @@ function answerTo(network: RuntimeNetwork, port: number, question: string): Prom
   const { route } = network.getListenerSnapshot().find((one) => one.route.port === port)!
   return new Promise((resolve) => {
     let answer = ""
-    const line = network.resolveListener(route)!.connect({
-      data(bytes) {
-        answer += textOf(bytes)
-        if (answer !== question) return
-        line!.close()
-        resolve(answer)
+    const line = network.resolveListener(route)!.connect(
+      {
+        data(bytes) {
+          answer += textOf(bytes)
+          if (answer !== question) return
+          line!.close()
+          resolve(answer)
+        },
+        end: () => resolve(`${answer}, and the end`),
+        error: resolve,
       },
-      end: () => resolve(`${answer}, and the end`),
-      error: resolve,
-    })
-    line!.write(encoder.encode(question))
+      {},
+    )
+    void line!.write(encoder.encode(question))
   })
 }
 
