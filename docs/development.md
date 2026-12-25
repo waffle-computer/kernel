@@ -69,7 +69,14 @@ The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, wh
 - `disk-fixed` and `disk-left-out` are short histories, most of them with every power cut that matters.
   Some have a full volume, and one a page that has no time to answer the disk Worker.
 
-`known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
+The suite `tabs` in `packages/waffle/tests/sim/tabs/` has up to four tabs that share a workspace. They are
+hidden, stopped, kept for the way back, closed and ended, and the site's data is cleared. Each page has the
+kernel's own presence, start, parking and end, and each disk Worker its own locks, files and loop. The tables
+and the programs are missing, and what is saved is one record. The rules in `rules.ts` ask the browser's lock
+who has the volume, and never the page. One thing that Chromium before 161 does isn't there: it deletes new
+files when a page from before a clear closes its old ones.
+
+`known.ts` of each folder lists what is wrong and not repaired yet. A test fails as soon as one of those
 is gone, so that the repair takes it off the list.
 
 ```sh

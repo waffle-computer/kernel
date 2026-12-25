@@ -60,6 +60,7 @@ export const GLOBALS = {
   WeakMap: NATIVE,
   WeakSet: NATIVE,
   atob: NATIVE,
+  encodeURIComponent: NATIVE,
   queueMicrotask: NATIVE,
   undefined: NATIVE,
 
@@ -92,6 +93,7 @@ export const GLOBALS = {
   addEventListener: BROWSER,
   document: BROWSER,
   localStorage: BROWSER,
+  reportError: BROWSER,
 
   Bun: ABSENT,
   CSS: ABSENT,

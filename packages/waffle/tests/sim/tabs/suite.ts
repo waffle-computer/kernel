@@ -1,0 +1,119 @@
+/** Two to four tabs that share a workspace, while people and the browser do to them whatever they like. */
+import { join } from "node:path"
+import { buildProgram, type Mutant, type Suite, type World } from "../engine.ts"
+import { openTab, perform, type TabsInput, tabsInput } from "./acts.ts"
+import { mutants } from "./mutants.ts"
+import { TabsRule, TabsWitness } from "./names.ts"
+import { type DiskProgram, type Programs, Site } from "./site.ts"
+import { pageFile, storeFile } from "./sources.ts"
+import type { PageProgram } from "./tab.ts"
+
+const DISK_LOOP = storeFile("disk-loop.ts")
+const DISK_OPEN = pageFile("disk-open.ts")
+/**
+ * Here a Worker can't sleep or save without giving its turn away, because the clock stands still in the middle of a turn. So the
+ * loop waits for both. Nothing else in it changes.
+ */
+const AWAITS: readonly Mutant[] = [
+  ["rests", "    this.sleep(wake, limitMs)\n", "    return this.sleep(wake, limitMs)\n"],
+  [
+    "rests-while-away",
+    "      else this.rest(wake, Infinity)\n",
+    "      else await this.rest(wake, Infinity)\n",
+  ],
+  [
+    "works-while-asking",
+    "!file.isLost) this.workOnce(end, trustedUntil)\n",
+    "!file.isLost) await this.workOnce(end, trustedUntil)\n",
+  ],
+  ["saves", "    disk.save(isSync, isLast)\n", "    await disk.save(isSync, isLast)\n"],
+  ["saves-while-asking", "    disk.save(true, true)\n", "    await disk.save(true, true)\n"],
+  ["asks-while-saving", "  private workOnce(", "  private async workOnce("],
+].map(([name, find, replace]) => ({
+  name: name!,
+  file: DISK_LOOP,
+  find: find!,
+  replace: replace!,
+}))
+/** For the same reason the browser holds a page that is left, instead of the page itself. */
+const STANDS_STILL: Mutant = {
+  name: "stands-still",
+  file: pageFile("leave.ts"),
+  find: `  const limit = performance.now() + limitMs
+  // A page's own thread may not wait in any other way.
+  while (mayKeepVolume(w) && performance.now() < limit);
+`,
+  replace: "  navigator.standStill(() => mayKeepVolume(w), limitMs)\n",
+}
+/** Loaded only when a page starts its runtime, and this one has no use for it. */
+const UNFURNISHED: Mutant = {
+  name: "unfurnished",
+  file: pageFile("api/life/run.ts"),
+  find: '() => import("../../own/furnished.ts")\n',
+  replace: "() => Promise.reject()\n",
+}
+const NEWER: Mutant = {
+  name: "newer-messages",
+  file: pageFile("api/tabs/messages.ts"),
+  find: "export const REVISION = 5\n",
+  replace: "export const REVISION = 6\n",
+}
+
+const PAGE = join(import.meta.dir, "page-program.ts")
+const DISK = join(import.meta.dir, "disk-program.ts")
+/** A fault in one of these files goes into the disk Worker's program alone, and any other one into the page's alone. */
+const IN_DISK: readonly string[] = [
+  DISK_LOOP,
+  DISK_OPEN,
+  storeFile("disk-hold.ts"),
+  storeFile("disk-file.ts"),
+]
+async function build(mutant?: Mutant): Promise<Programs & { readonly fingerprint: string }> {
+  const isInDisk = mutant !== undefined && IN_DISK.includes(mutant.file)
+  const page = [STANDS_STILL, UNFURNISHED, isInDisk ? undefined : mutant]
+  const disk = AWAITS.concat(isInDisk ? mutant : [])
+  const programs = {
+    page: await buildProgram<PageProgram>(PAGE, ...page),
+    newerPage: await buildProgram<PageProgram>(PAGE, NEWER, ...page),
+    disk: await buildProgram<DiskProgram>(DISK, ...disk),
+  }
+  const fingerprint = Object.values(programs)
+    .map(({ fingerprint }) => fingerprint)
+    .join(" ")
+  return { ...programs, fingerprint }
+}
+
+/** Nothing goes wrong any more for so long that every tab that is seen can settle. */
+const CALM_MS = 10_000
+
+async function run(world: World, programs: Programs, input: TabsInput): Promise<void> {
+  const site = new Site(world, programs, input.engine)
+  for (const [at, { startsHidden }] of input.tabs.entries())
+    openTab(site, input.tabs, at, startsHidden)
+  for (const step of input.steps) {
+    world.note(step)
+    perform(site, input, step)
+    await site.pause(step.waitMs)
+  }
+  world.note("calm")
+  // Twice, because a save asks for the file only when the last answer is a second old.
+  for (let half = 0; half < 2; half++) {
+    site.calmDown()
+    await site.pause(CALM_MS / 2)
+  }
+  await site.end()
+  site.stopLooking()
+}
+
+export const tabsSuite: Suite<TabsInput> = {
+  name: "tabs",
+  input: tabsInput,
+  always: Object.values(TabsRule),
+  sometimes: Object.values(TabsWitness),
+  delays: [0, 100, 2_000, 15_000],
+  mutants,
+  async prepare(mutant) {
+    const { fingerprint, ...programs } = await build(mutant)
+    return { fingerprint, run: (world, input) => run(world, programs, input) }
+  },
+}

@@ -1,0 +1,62 @@
+/** What the suite promises about tabs that share a workspace. Nothing here asks the code under test whether it holds. */
+export const TabsRule = {
+  /** Whoever writes the workspace's file has its lock, and builds on what is in the file. */
+  ONE_WRITER: "tabs.one-writer",
+  /** A page that says it leads has the volume. */
+  LEADS_WITH_VOLUME: "tabs.leads-with-the-volume",
+  /** A page from before a clear of the site's data soon stops saying that it leads. */
+  OLD_ENDS: "tabs.an-old-page-stops-leading",
+  /** As long as somebody looks at a tab, that tab leads, or it follows the one that does. */
+  SETTLES: "tabs.a-seen-tab-leads-or-follows",
+  /** A tab that waits long for somebody silent says so. */
+  SAYS_SILENT: "tabs.says-that-the-leader-is-silent",
+  /** A follower knows whether its leader is ready. */
+  KNOWS_READY: "tabs.knows-whether-the-leader-is-ready",
+  /** A follower sees what its leader has published last. */
+  SEES_PUBLISHED: "tabs.sees-what-is-published",
+  /** Only a page that somebody looks at starts its runtime. */
+  STARTS_SEEN: "tabs.only-a-seen-page-starts",
+  /** A tab that nobody looks at stands in nobody's way: it waits for no volume. */
+  HIDDEN_LEAVES_LINE: "tabs.a-hidden-tab-leaves-the-line",
+  /** One that gives its volume up when it is hidden has none any more when the browser stops it. */
+  STOPS_WITHOUT: "tabs.a-stopped-tab-has-given-its-volume-up",
+  /** A tab that comes back goes on with its runtime, unless another tab has written or has the volume. */
+  KEEPS_RUNTIME: "tabs.a-tab-that-comes-back-goes-on",
+  /** A runtime that ends has saved everything, unless its files or its disk Worker are gone. */
+  SAVES_ALL: "tabs.saves-everything",
+  /** Each lease, start and presence ends with the reason for it. */
+  TELLS_WHY: "tabs.every-end-tells-its-reason",
+  /** Leaving ends, and leaves nothing behind. */
+  LEAVES_CLEAN: "tabs.leaves-nothing-behind",
+} as const
+export type TabsRule = (typeof TabsRule)[keyof typeof TabsRule]
+
+/** Rare states that a search has to reach, or its silence says little. */
+export const TabsWitness = {
+  /** Another tab leads after the first one was closed, was hidden or has crashed. */
+  HANDED_OVER: "tabs.handed-over",
+  /** A hidden page has its volume again, and nobody else had written. */
+  CAME_BACK: "tabs.came-back",
+  /** Somebody else had, so the page has joined again. */
+  SUPERSEDED: "tabs.superseded",
+  /** A tab waits for a leader that its browser has stopped. */
+  WAITED_FOR_STOPPED: "tabs.waited-for-a-stopped-leader",
+  /** A start was put off because the page was hidden. */
+  PUT_OFF: "tabs.start-put-off",
+  /** A leader with another version of the messages. */
+  OTHER_VERSION: "tabs.followed-another-version",
+  /** A page from before a clear and one from after it are open at the same time, with a runtime each. */
+  OLD_AND_NEW: "tabs.old-and-new-runtimes",
+  /** The disk was so slow that a page that is left could not wait for it. */
+  LEFT_TOO_SOON: "tabs.left-before-the-last-save",
+} as const
+export type TabsWitness = (typeof TabsWitness)[keyof typeof TabsWitness]
+
+/** A rule was silent because of something that is no fault. A search doesn't have to reach these, but it counts them. */
+export const TabsExcuse = {
+  /** A seen tab neither leads nor follows, because whoever has the volume can't answer. */
+  HELD_UP: "excused.whoever-has-the-volume-cannot-answer",
+  /** Chromium refuses the site's files to every tab, after a clear in the middle of a start. */
+  BROKEN_FILES: "excused.a-clear-has-broken-the-sites-files",
+} as const
+export type TabsExcuse = (typeof TabsExcuse)[keyof typeof TabsExcuse]
