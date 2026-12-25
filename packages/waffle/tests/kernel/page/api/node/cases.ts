@@ -9,6 +9,7 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { endBusy } from "../terminals/cases.ts"
+import { leftOver } from "./left-over.ts"
 import { running } from "./running.ts"
 
 /** Compiled programs beside those of the system. */
@@ -65,30 +66,6 @@ async function refusal(place: Place, options: RuntimeOptions): Promise<string> {
 
 /** Node tells of the first thread long before the start is over. In Bun these are all in vain, and the runtime ends after its start. */
 const LOOKS = 500
-
-const RUNTIMES = 60
-/** So many come before the first that are counted, and so many are compared with as many of the last. */
-const WARM = 15
-const MIB = 1 << 20
-const FILE_BYTES = 8 * MIB
-/**
- * An engine frees memory when it finds time, so without any leak this was up to 62 MiB in ten measurements. It would be 240 if only
- * the file of each runtime stayed.
- */
-const MOST_MIB = 150
-/** How much memory this process has more, in MiB, at its least after thirty more runtimes. */
-async function growth(): Promise<number> {
-  const used: number[] = []
-  const file = new Uint8Array(FILE_BYTES).fill(1)
-  for (let i = 0; i < RUNTIMES; i++) {
-    const { runtime } = new Place()
-    await runtime.filesystem.writeFile("/work/file", file)
-    await runtime.run(DASH, ["-c", "cat /work/file | wc -c"], { env: ENV })
-    await runtime.dispose()
-    used.push(process.memoryUsage.rss() / MIB)
-  }
-  return Math.min(...used.slice(-WARM)) - Math.min(...used.slice(WARM, 2 * WARM))
-}
 
 /** The clock of this process, which its runtime hands to all threads. */
 const now = (): number => performance.timeOrigin + performance.now()
@@ -244,12 +221,11 @@ export const hostCases: readonly PageCase[] = [
     },
   },
   {
-    name: "memory doesn't grow with the runtimes that have ended",
-    right: "it doesn't",
+    name: "after a collection nothing is left of the runtimes that have ended",
+    right: "nothing",
     async got(place) {
       await place.runtime.dispose()
-      const more = await growth()
-      return more < MOST_MIB ? "it doesn't" : `${more.toFixed()} MiB more`
+      return leftOver()
     },
   },
 ]
