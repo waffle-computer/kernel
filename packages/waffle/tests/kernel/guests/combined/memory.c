@@ -1,5 +1,6 @@
 /* What a program finds in its memory, and what one leaves behind that keeps to no rule. */
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -8,7 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { PAGE = 65536, DIRT = 0xa5, NEAR = 4096, TOO_MANY = 60000, WORDS = 1024 };
+enum { PAGE = 65536, DIRT = 0xa5, NEAR = 4096, TOO_MANY = 60000, WORDS = 1024, MANY = 20 };
 extern unsigned char __stack_high, __data_end;
 _Noreturn void leave(int) __attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit")));
 
@@ -78,17 +79,38 @@ static int beyond(size_t pages) {
   spoil(end, end + pages * PAGE);
   leave(4);
 }
-/* Takes `pages` and asks for a fork, or for the program in `file`, until somebody ends it. Says once why it gets none. */
-static int insist(size_t pages, char *file) {
-  if (strcmp(grow(pages), "zeros")) return 2;
+/* Asks for the program in `file`, or for a fork, until somebody ends it. Says once why it gets none. */
+static int insist(char *file, int borrows) {
   for (int refused = 0;; refused++) {
-    pid_t child = file ? execl(file, file, NULL) : fork();
+    pid_t child = -1;
+    if (file) execl(file, file, NULL);
+    else child = borrows ? vfork() : fork();
     if (child == 0) _exit(0);
     if (child > 0) return puts("there was room") < 0;
     if (refused > 0) continue;
     puts(strerror(errno));
     fflush(stdout);
   }
+}
+/* A child of a signal handler gets a memory of its own also after `vfork`. */
+static void insists(int signal) {
+  (void)signal;
+  exit(insist(NULL, 1));
+}
+static int handle(void) {
+  signal(SIGUSR1, insists);
+  return raise(SIGUSR1);
+}
+/* Each child goes on for its parent. It rests a moment, so the parent needs a memory of its own. The first one makes a file
+   `begun`, and the last one sees a file `stop`. */
+static int chain(void) {
+  for (int forks = 0; forks < MANY || access("stop", F_OK);) {
+    pid_t child = fork();
+    if (child > 0) return waitpid(child, NULL, 0) != child;
+    if (child == 0 && forks++ == 0) close(creat("begun", 0644));
+    usleep(1000);
+  }
+  return puts("the last one") < 0;
 }
 
 int main(int argc, char **argv) {
@@ -100,6 +122,9 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "clean")) return clean();
   if (!strcmp(what, "stray")) return stray(arg);
   if (!strcmp(what, "beyond")) return beyond((size_t)atol(arg));
-  if (!strcmp(what, "insist")) return insist((size_t)atol(arg), argc > 3 ? argv[3] : NULL);
+  if (strcmp(grow((size_t)atol(arg)), "zeros")) return 2;
+  if (!strcmp(what, "insist")) return insist(argc > 3 ? argv[3] : NULL, 0);
+  if (!strcmp(what, "handle")) return handle();
+  if (!strcmp(what, "chain")) return chain();
   return 64;
 }

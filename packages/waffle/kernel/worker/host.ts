@@ -491,12 +491,13 @@ export abstract class Host implements Lifecycle {
     return !isOverBudget || kernel.memoryHeld() < held
   }
   /** The errno for the last program that got none, or `BLOCK` when it has to wait for room. */
-  private whyNoInstance = ENOMEM
+  protected whyNoInstance = ENOMEM
   /**
    * An instance for `program` in process `p` with room for `pages`, or undefined when there is none. This Worker stops while
    * others make room for it, unless `mayWait` says that `p` can wait for that by itself.
    */
   protected instance(program: Program, p: Task, pages = 0, mayWait = false): Image | undefined {
+    this.whyNoInstance = ENOMEM
     program.runs++
     for (let tries = 0; ; tries++) {
       try {
@@ -793,9 +794,13 @@ export abstract class Host implements Lifecycle {
     const failure = this.takeForkFailure(program, p)
     const isCovered = this.coversCallers(program, p)
     if (!isCovered) return failure === 0 ? this.awaitCompanion(p, program) : -failure
-    const errno = p.borrowed ? 0 : this.budget.roomFor(p, p, pagesOf(image))
+    const errno = this.lendsMemory(p) ? 0 : this.budget.roomFor(p, p, pagesOf(image))
     if (errno !== 0) return errno
     return this.getsCopies(image) ? 0 : -ENOMEM
+  }
+  /** Its next child borrows its memory. One of a signal handler, or beside other threads, always gets its own, see `copyApart`. */
+  private lendsMemory({ borrowed, handlers, slot }: Task): boolean {
+    return borrowed && handlers === 0 && !this.kernel.hasThreads(slot)
   }
   /** That takes about as long as a fork itself. So a program that forks often gets all copies, and nobody waits for them. */
   private lookAtStack(image: Image): { readonly functions: Callers } {
@@ -926,7 +931,8 @@ export abstract class Host implements Lifecycle {
   }
   /**
    * The same for a program whose other threads go on, and are held until this is done. The child gets a memory of its
-   * own at once, and `goOn` lets it go on there. Answers its instance, or undefined when there is no room.
+   * own at once, and `goOn` lets it go on there. Answers its instance, or undefined when there is no room. The program has
+   * waited for that before, see `mayFork`.
    */
   protected copyApart(
     image: Image,
@@ -939,7 +945,7 @@ export abstract class Host implements Lifecycle {
     if (slot < 0) return undefined
     const child = this.child(parent, slot)
     const pages = pagesOf(image)
-    const copy = this.second(image.program, child, pages)
+    const copy = this.second(image.program, child, pages, true)
     if (!copy) {
       child.over = signaled(Signal.KILL)
       this.kernel.forgetChild(slot)
@@ -972,9 +978,9 @@ export abstract class Host implements Lifecycle {
     this.kernel.setLoad(this.tasks.size)
     return task
   }
-  /** An instance for a program that forked, which had `pages`. Undefined when the engine has no room for all of it. */
-  protected second(program: Program, p: Task, pages: number): Image | undefined {
-    const image = this.instance(program, p, pages)
+  /** An instance for a program that forked, which had `pages`. Undefined when there is no room for all of it, see `instance`. */
+  protected second(program: Program, p: Task, pages: number, mayWait = false): Image | undefined {
+    const image = this.instance(program, p, pages, mayWait)
     return image && this.withCopies(image)
   }
   private withCopies(image: Image): Image | undefined {

@@ -27,6 +27,11 @@ const LITTLE = { pages: 4096, spare: 512, small: 256 }
 const HALF = 2000
 /** They take much longer than the limit when each of them has to wait until one that asks has been refused. */
 const MANY_RUNS = 200
+/**
+ * Whoever grows by this holds half as much again. There is room for that and for one saved copy of this size beside some shells,
+ * but not for two copies.
+ */
+const THIRD = 1250
 /** What a large program could have alone. A shell beside it is too much. */
 const MOST = LITTLE.pages - LITTLE.spare
 const KILLED = 137
@@ -58,14 +63,18 @@ async function beside(page: KernelPage, guest: string): Promise<string | undefin
   const { runsMs } = await page.call<Neighbour>("neighbour", guest, RUNS)
   return runsMs.length === RUNS ? undefined : `only ${runsMs.length} of ${RUNS} commands ran`
 }
+/** Boots with `LITTLE` memory. */
+async function bootLittle(page: KernelPage, way: string): Promise<void> {
+  const { host, ...options } = WAYS[way]!
+  await page.boot({ ...options, host: { ...host, memory: LITTLE } })
+}
 /** The one who asks begins where the shell does. Everybody else goes on, and a kill ends it. */
 async function insists(
   page: KernelPage,
   way: string,
   { script, says }: Insisting,
 ): Promise<string | undefined> {
-  const { host, ...options } = WAYS[way]!
-  await page.boot({ ...options, host: { ...host, memory: LITTLE } })
+  await bootLittle(page, way)
   // `long` has 200 MiB, and only a few bytes of that are anywhere.
   await page.sh(
     `${NEW}; cp x long; ${print(ends(MOST))} >x; dd if=/dev/null of=long bs=1M seek=200 count=0 2>/dev/null`,
@@ -80,6 +89,20 @@ async function insists(
   await page.boot(WAYS[way])
   if (out === `${says}\n` && status === KILLED && wrong.length === 0) return undefined
   return JSON.stringify({ out, err, status, wrong })
+}
+/** Each of these forks leaves a parent without room, which ends by that. A shell and the last child go on. */
+async function follows(page: KernelPage, way: string): Promise<string | undefined> {
+  await bootLittle(page, way)
+  const [{ out }, shell] = await Promise.all([
+    page.sh(`memory chain ${THIRD} 2>/dev/null | cat`),
+    page.sh(
+      `until [ -e begun ]; do clear; done >/dev/null; for i in $(seq ${MANY_RUNS}); do clear; done >/dev/null; >stop`,
+    ),
+  ])
+  const wrong = await page.call<readonly string[]>("pageAudit")
+  await page.boot(WAYS[way])
+  if (out === "the last one\n" && shell.status === 0 && wrong.length === 0) return undefined
+  return JSON.stringify({ out, shell, wrong })
 }
 /** Ends at once. */
 const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] = []) =>
@@ -98,6 +121,10 @@ const NEW = "cp /usr/bin/clear x"
 const TEN = Array(10).fill("p").join(" ")
 const INSISTS: Readonly<Record<string, Insisting>> = {
   "a fork": { script: `exec memory insist ${HALF} >said`, says: "Out of memory" },
+  "a fork in a signal handler": {
+    script: `exec memory handle ${HALF} >said`,
+    says: "Out of memory",
+  },
   "an exec": { script: `exec memory insist ${HALF} ./long >said`, says: "Out of memory" },
   "a program that is too large": { script: "while :; do ./x; done 2>said", says: "Killed" },
 }
@@ -159,6 +186,7 @@ async function abuse(run: TestRun): Promise<void> {
         (page) => insists(page, part, insisting),
       ]),
     ),
+    "a shell beside forks whose parents find no room": (page) => follows(page, part),
     "programs that no compiler made": outside,
     "the kernel afterwards": afterwards,
   }

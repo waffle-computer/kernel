@@ -182,21 +182,50 @@ function keeping({ kernel: { memory, at } }: SuspendHost, pages: number) {
   }
   return kept
 }
-/** Room for `GROWS` and a child of it, but for no third one of that size. */
-async function roomForTwo() {
+/** Room for as many as `GROWS` makes a shell, and half of one more. */
+async function roomFor(shells: number, sliceMs?: number) {
   const memory = { pages: 1 << 17, spare: 0, small: 0 }
-  const host = await bootReleased({ memory, diagnostic: () => {} })
+  const host = await bootReleased({ memory, sliceMs, diagnostic: () => {} })
   const { out } = await sh(host, `${GROWS}; (:); read pages rest </proc/$$/statm; echo $pages`)
   const size = Number(out)
-  memory.pages = Math.floor(size * 2.5)
+  memory.pages = Math.floor(size * (shells + 0.5))
   return { host, size }
 }
 testReleased("a fork that waits for the other Workers doesn't stop its own", async () => {
-  const { host, size } = await roomForTwo()
+  const { host, size } = await roomFor(2)
   using other = keeping(host, size)
   const { out, err } = await sh(host, `${GROWS}; x=$(echo a); echo $x`)
   expect({ out, err, kept: other.pages }).toEqual({ out: "a\n", err: "", kept: 0 })
   // What the shell has left for its next fork counts too.
+  host.slots.makeRoom()
+  isRight(host)
+})
+testReleased("nor does a parent that needs a memory of its own while its child waits", async () => {
+  // While the parent moves there are its saved memory, its new one and that of the child.
+  const { host, size } = await roomFor(3)
+  using other = keeping(host, size)
+  const { out, err } = await sh(host, `${GROWS}; sleep 0.2 | (read x; echo child); echo parent`)
+  expect({ out, err, kept: other.pages }).toEqual({ out: "child\nparent\n", err: "", kept: 0 })
+  host.slots.makeRoom()
+  isRight(host)
+})
+testReleased("a parent stays where it is while its child waits for room itself", async () => {
+  // Room for the saved memory of both and for a third one, which only the child of the child is to get. Without turns that
+  // end, nobody moves for another reason on a busy computer.
+  const { host, size } = await roomFor(3, Infinity)
+  const { splits } = host.counters
+  using other = keeping(host, size)
+  const { out, err } = await sh(
+    host,
+    `${GROWS}; (x=$(echo a); echo child $x); echo parent $? \${#y}`,
+  )
+  const moved = host.counters.splits - splits
+  expect({ out, err, kept: other.pages, moved }).toEqual({
+    out: "child a\nparent 0 16777216\n",
+    err: "",
+    kept: 0,
+    moved: 0,
+  })
   host.slots.makeRoom()
   isRight(host)
 })
@@ -222,7 +251,7 @@ testReleased("nor does the start of a program that waits for room for its memory
 testReleased(
   "a fork without room is refused to the child that asks, and its parent goes on",
   async () => {
-    const { host } = await roomForTwo()
+    const { host } = await roomFor(2)
     const { out, err } = await sh(
       host,
       `${GROWS}; (x=$(echo a); echo child); echo parent $? \${#y}`,

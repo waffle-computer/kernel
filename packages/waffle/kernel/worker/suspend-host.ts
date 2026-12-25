@@ -873,15 +873,38 @@ export class SuspendHost extends Host {
   /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is no room ends. */
   private moveIn(program: Program, lenders: Snapshot[]): void {
     for (let lender = this.nextLender(lenders); lender; lender = this.nextLender(lenders)) {
-      const home = this.second(program, lender.proc, lender.pages)
-      if (home) return this.goHome(home, lenders, lender)
-      lender.proc.over = signaled(Signal.KILL)
+      const home = this.second(program, lender.proc, lender.pages, true)
+      if (home) {
+        this.resumed()
+        return this.goHome(home, lenders, lender)
+      }
+      if (this.whyNoInstance === BLOCK) return void this.moveInWithRoom(program, lenders, lender)
       this.bury(lender, lenders)
     }
   }
+  /** The same once there is room for `first`. */
+  private async moveInWithRoom(
+    program: Program,
+    lenders: Snapshot[],
+    first: Snapshot,
+  ): Promise<void> {
+    const { proc, pages } = first
+    const at: Waiting = { rounds: undefined }
+    let home: Image | undefined
+    const comesIn = (): boolean => {
+      home = this.second(program, proc, pages, true)
+      return home !== undefined || this.whyNoInstance !== BLOCK
+    }
+    this.resumed()
+    while (!this.calls.gone(proc) && this.budget.roomAgain(proc, at, pages, comesIn) === BLOCK)
+      await this.pause(proc)
+    if (home) return this.goHome(home, lenders, first)
+    this.suspended()
+    this.bury(first, lenders)
+    this.moveIn(program, lenders)
+  }
   private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
     home.lenders = lenders
-    this.resumed()
     this.go(this.back(home, first))
   }
 }

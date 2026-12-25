@@ -82,7 +82,8 @@ export class MemoryBudget {
   hold(p: Task, at: Waiting, bytes: number): Held | number {
     // What is smaller than a page doesn't count, so that a script can start when others have taken everything.
     let pages = Math.floor(bytes / PAGE)
-    const errno = pages === 0 ? 0 : this.room(p, at, pages, (most) => this.reserve(pages, most))
+    const most = this.mostFor(pages)
+    const errno = pages === 0 ? 0 : this.room(p, at, pages, most, () => this.reserve(pages, most))
     if (errno !== 0) return errno
     return {
       back: () => {
@@ -134,26 +135,28 @@ export class MemoryBudget {
   }
   /** Whether there is room for a program of this size, which `p` starts or forks. The answer is that of `room`. */
   roomFor(p: Task, at: Waiting, pages: number): number {
-    return this.room(p, at, pages, (most) => {
-      const has = (): boolean => this.kernel.memoryHeld() + pages <= most
-      return has() || (dropLarge() && has())
-    })
+    const most = this.mostFor(pages)
+    const has = (): boolean => this.kernel.memoryHeld() + pages <= most
+    return this.room(p, at, pages, most, () => has() || (dropLarge() && has()))
+  }
+  /** The same for one that was let in before, so it may have everything. `comesIn` tries that. */
+  roomAgain(p: Task, at: Waiting, pages: number, comesIn: () => boolean): number {
+    return this.room(p, at, pages, this.limits.pages, comesIn)
   }
   /**
-   * 0 when `isRoom`, which hears how much all may have, or `-ENOMEM`. `BLOCK` while the other Workers give up what they only
-   * keep. A call of `p` that is made again after that asks them once more, until they have nothing left to give.
+   * 0 when `isRoom` for `pages` in the `most` that all may have, or `-ENOMEM`. `BLOCK` while the other Workers give up what they
+   * only keep. A call of `p` that is made again after that asks them once more, until they have nothing left to give.
    */
-  private room(p: Task, at: Waiting, pages: number, isRoom: (most: number) => boolean): number {
+  private room(p: Task, at: Waiting, pages: number, most: number, isRoom: () => boolean): number {
     const { kernel } = this
     const { rounds } = at
-    const most = this.mostFor(pages)
     at.rounds = undefined
     if (pages > most) return -ENOMEM
-    if (isRoom(most)) return 0
+    if (isRoom()) return 0
     if (rounds && performance.now() < rounds.until) return this.waitFor(p, at, rounds)
     if (rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)) return -ENOMEM
     this.giveUp()
-    if (isRoom(most)) return 0
+    if (isRoom()) return 0
     kernel.starve()
     const left = (rounds?.left ?? ROOM_TRIES) - 1
     const until = performance.now() + ROOM_WAIT_MS
