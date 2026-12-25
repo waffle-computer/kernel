@@ -105,17 +105,55 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
 - `lock-turns` has long writes that step aside for others, Workers and a page that wait for the lock, and
   Workers that end or are told to stop meanwhile.
 - `lock-lives` gives the same few process numbers to one Worker after the other. Some of them end in the
-  middle of a change, and the page undoes what they leave half done.
+  middle of a change, and the page undoes what they leave half done. For others only the call breaks down, as
+  with a full stack, or a change of the page throws halfway. Then the lock has to be free again at once, with
+  nothing changed.
+  A Worker that was told to stop may go on until it is ended, as the kernel's host does: it tidies up after
+  the call that said "stop", and may still want to free files that nothing names any more. It must not change
+  the tables beside somebody else then. In some runs even its end is an error that its code can catch. WebKit
+  was not seen to do that, but the lock has to hold all the same.
 
-Neither suite checks when a call of the page gives up that has a time limit, and in neither does a change
-throw halfway.
+Neither suite checks when a call of the page gives up that has a time limit.
 
 Some mistakes need several threads at one certain step each, and hardly any seed brings that about. For
 those, `orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still in
 the middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more
 after it was told to stop, while another one waits. That list is short, and `test:sim` goes through it to the
-end. The others take minutes. `test:sim` uses two of them to find a planted fault, and `sim:long` goes
-through all of them to the end.
+end. In two more lists that Worker still tidies up or frees files, and the page or another Worker goes on in
+the middle of that. All lists but the short one take minutes. `test:sim` uses two of them to find a planted
+fault, and `sim:long` goes through all of them to the end.
+
+The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
+
+- `mask` has a thread that holds a signal back and lets it in again, several times, while somebody sends it
+  that signal once. `mask/orders.ts` lets each of the two go on in the middle of the other one's calls.
+- `fast-calls` has Workers that copy and close descriptors, while the page ends one of them or gives up all.
+  In some runs a call breaks down halfway, and what tidies up after it may break down too.
+  `fast/orders.ts` ends that one before each access of a call, or lets it go on after it was told to stop,
+  while another one takes the lock over from it.
+- `pipe` has writers, readers, and a process that takes the blocks of empty pipes. Its checks know from the
+  scheduler where each call has put its bytes, so they can say what every reader has to get, and whether
+  somebody sleeps on although there are bytes or room for it. In `pipe/orders.ts` one goes on in the middle
+  of the other one's calls: a reader and a writer, or a writer and whoever takes the pipe's block. In one
+  more list the pipe gets a block while a writer waits for room.
+- `epoll` has a program that adds, changes or drops one watch of an epoll, and ends in the middle. Its
+  parent has to hear of what was watched before, or of what is watched after the change. `epoll/orders.ts`
+  ends the program before each access of every change.
+- `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
+  have. In `file-locks/orders.ts` two of them want each other's bytes, or one ends before each access of its
+  calls while another one waits.
+
+Some things do not happen in these suites yet:
+
+- `pipe`: no writer is left without readers, so none is told `EPIPE`, and nobody ends in the middle of a
+  call.
+- `epoll`: no watched file is closed, replaced or read empty, nobody hears of a hangup, and all watches wait
+  for bytes in a pipe.
+- `file-locks`: all programs of a run use the same kind of lock, and none closes a file before it ends.
+
+They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
+`lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and
+`sim:long` through all of them.
 
 The commands above run these suites too, for example `bun run sim --suite lock-turns --seed 0x40`.
 
@@ -136,8 +174,10 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
 `a[i] += 1` or a default. Some forms can't be rewritten, such as `a[i] ||= 1` and `const { 5: x } = a`, and
-are refused when the program is built. Functions such as `fill`, `slice` and `Object.values`, which go
-through a whole array, are refused when they run. Other ways to reach shared memory go past the scheduler
+are refused when the program is built. `fill`, `slice` and `set` copy in two steps, so others may find them
+half done. `copyWithin`, and `set` from shared memory to shared memory, first read in two steps and then
+write in two. Other functions that go through a whole array, such as `indexOf` and
+`Object.values`, are refused when they run. Other ways to reach shared memory go past the scheduler
 unnoticed. These are known, and there may be more:
 
 - `a["5"]` and `const { "5": x } = a`
@@ -148,11 +188,11 @@ unnoticed. These are known, and there may be more:
 
 ### Run the simulator for hours
 
-`bun run sim:long` is for a new version of the volume, of its lock or of the kernel's lock. It runs many
-more seeds than `test:sim`, the lists of orders of the kernel's lock, pairs of torn root records, and the
-fixed cases of the disk again with one more crash or failure at each of the first 100 steps. `--list` prints
-the parts. That is about six hours of work for one process. It stops at the first failure and prints the seed
-or the case, and the command that repeats it.
+`bun run sim:long` is for a new version of the volume, of its lock, of the kernel's lock or of a part of the
+kernel that has a suite. It runs many more seeds than `test:sim`, all lists of orders, pairs of torn root
+records, and the fixed cases of the disk again with one more crash or failure at each of the first 100
+steps. `--list` prints the parts. That is about seven hours of work for one process. It stops at the first
+failure and prints the seed or the case, and the command that repeats it.
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated
 run gets the same. `--seed` chooses another number, `--only` runs some of the parts, and `--seconds 60`

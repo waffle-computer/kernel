@@ -1,5 +1,5 @@
 /** One actor's side of a run: what it waits for, what happens to it, and the record of its accesses. */
-import type { Baton } from "./baton.ts"
+import { type Baton, Ended } from "./baton.ts"
 import { C, MAX_TRACED, Result, TRACE_AT, TRACE_WORDS } from "./control.ts"
 import type { Mail } from "./mail.ts"
 import type { Subject, Watch } from "./subject.ts"
@@ -15,18 +15,25 @@ export enum Op {
   WAIT = 5,
   WAIT_ASYNC = 6,
   NOTIFY = 7,
+  /** Half of a copy from the memory under test, or into it, and how many elements that was. */
+  READ_MANY = 8,
+  WRITE_MANY = 9,
 }
 /** How `Atomics.wait` ends. */
 export const Wake = { OK: "ok", NOT_EQUAL: "not-equal", TIMED_OUT: "timed-out" } as const
 export type Wake = (typeof Wake)[keyof typeof Wake]
 
 interface Timer {
+  /** Tasks of one queue keep their order. */
+  readonly queue: unknown
   readonly at: number
   readonly run: () => void
 }
 /** A promise of `Atomics.waitAsync`. */
 interface Promised {
   readonly waiter: number
+  /** The same for all that wait for one word. */
+  readonly word: string
   readonly at: number
   readonly settle: (how: Wake) => void
 }
@@ -88,20 +95,23 @@ export class Realm {
     if (baton.over) throw baton.over
     baton.note(baton.me, kind, a, b, d)
   }
+  /** What nobody has caught ends the run. Only an actor's own end does not: nobody hears of an error in a Worker that is gone. */
   fail(error: unknown): void {
-    if (!this.baton.over) this.failure ??= { error }
+    if (this.baton.over || error instanceof Ended) return
+    this.failure ??= { error }
+    this.baton.report(error)
   }
 
   beMainThread(): void {
     this.isMainThread = true
   }
   setTimeout(callback: (...args: unknown[]) => void, ms = 0, ...args: unknown[]): number {
-    return this.later(Math.max(SHORTEST_TIMER_MS, ms), () => callback(...args))
+    return this.later(this.timers, Math.max(SHORTEST_TIMER_MS, ms), () => callback(...args))
   }
   /** A task of this actor's event loop. */
-  later(ms: number, run: () => void): number {
+  later(queue: unknown, ms: number, run: () => void): number {
     const id = ++this.lastTimer
-    this.timers.set(id, { at: this.baton.clock + ms, run })
+    this.timers.set(id, { queue, at: this.baton.clock + ms, run })
     return id
   }
 
@@ -113,6 +123,7 @@ export class Realm {
     baton.step(C.ATOMIC_ODDS)
     const isEqual = isExpected()
     this.saw(Op.WAIT, id, address, Number(isEqual))
+    if (id === WATCHED && !isEqual) this.watch?.staysAwake?.(address)
     if (!isEqual) return Wake.NOT_EQUAL
     if (id === WATCHED) this.watch?.sleeps(address, ms)
     return baton.sleep(id, address, ms) === Result.OK ? Wake.OK : Wake.TIMED_OUT
@@ -129,6 +140,14 @@ export class Realm {
   /** Tells the `Watch` of an atomic access that has changed something. */
   changed(id: number, address: number, old: number, now: number): void {
     if (id === WATCHED && old !== now) this.watch?.changed(address, old, now)
+  }
+  /** The same for a plain store. */
+  stored(id: number, address: number, old: number, now: number): void {
+    if (id === WATCHED && old !== now) this.watch?.stored?.(address, old, now)
+  }
+  /** Tells it of every `Atomics.load`. */
+  loaded(id: number, address: number, value: number): void {
+    if (id === WATCHED) this.watch?.loaded?.(address, value)
   }
 }
 

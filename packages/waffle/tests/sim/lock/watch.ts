@@ -1,6 +1,6 @@
 /** Writes down what happens to the lock, to the word that counts turns, and to the marks that tell Workers to stop, in the moment in which it happens. */
 import type { Watch, Watching } from "../threads.ts"
-import { Head, IS_RETIRED } from "../../kernel/core.ts"
+import { Head, IS_RETIRED, PAGE_WAITS } from "../../kernel/core.ts"
 import { AT } from "./tables.ts"
 
 /** Kinds of notes, beyond those of any program. */
@@ -9,12 +9,17 @@ export enum Seen {
   LOCK = 100,
   /** The same for the word that counts turns. */
   TURNS = 101,
-  /** `actor` falls asleep for `a`, a `For`, and for `b` microseconds at the most. */
+  /**
+   * `actor` falls asleep for `a`, a `For`, and for `b` microseconds at the most. Before that it has looked at the turns `d` times in
+   * a row and found the mark of the page each time.
+   */
   SLEEPS = 102,
   /** It has woken these actors, as bits, that slept for `a`. */
   WAKES = 103,
   /** Whoever has the number `a` in the lock is told to stop, or, when `b` is 0, may begin. */
   MARK = 104,
+  /** The word in which whoever changes the tables says so was `a` and is `b`. Only builds that check the lock have it. */
+  WORKS = 105,
 }
 /** The word for which somebody sleeps. */
 export enum For {
@@ -26,6 +31,7 @@ export const MICROSECONDS = 1000
 const ENDLESS = 2 ** 31 - 1
 export const LOCK = AT.base + Head.LOCK
 const TURNS = AT.base + Head.TURNS
+export const AT_WORK = AT.base + Head.AT_WORK
 const MARKS = AT.base + Head.RETIRED
 const END_OF_MARKS = AT.base + Head.DISK_HOLD
 
@@ -43,18 +49,31 @@ export const isAboutLock = (address: number): boolean =>
   wordOf(address) !== undefined || isMark(address)
 
 export class LockWatch implements Watch {
-  constructor(private readonly watching: Watching) {}
+  /** Since it gave the lock back or wanted to sleep. */
+  private looks = 0
+  constructor(protected readonly watching: Watching) {}
+  loaded(address: number, value: number): void {
+    if (address === TURNS) this.looks = (value & PAGE_WAITS) === 0 ? 0 : this.looks + 1
+  }
+  staysAwake(address: number): void {
+    if (address === TURNS) this.looks = 0
+  }
   changed(address: number, old: number, now: number): void {
     const { watching } = this
-    if (address === LOCK) watching.note(Seen.LOCK, old, now)
+    if (address === LOCK) {
+      this.looks = 0
+      watching.note(Seen.LOCK, old, now)
+    }
     if (address === TURNS) watching.note(Seen.TURNS, old, now)
+    if (address === AT_WORK) watching.note(Seen.WORKS, old, now)
     if (isMark(address) && ((old ^ now) & IS_RETIRED) !== 0)
       watching.note(Seen.MARK, address - MARKS, now & IS_RETIRED)
   }
   sleeps(address: number, limitMs: number): void {
     const what = wordOf(address)
     if (what === undefined) return
-    this.watching.note(Seen.SLEEPS, what, Math.min(limitMs * MICROSECONDS, ENDLESS))
+    this.watching.note(Seen.SLEEPS, what, Math.min(limitMs * MICROSECONDS, ENDLESS), this.looks)
+    this.looks = 0
   }
   wakes(address: number, actors: readonly number[]): void {
     const what = wordOf(address)

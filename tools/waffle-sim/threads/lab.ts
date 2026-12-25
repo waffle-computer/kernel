@@ -52,8 +52,8 @@ export interface Case<Plan = unknown> {
   /** What the program finds under the names that the suite brings along. */
   readonly globals: ProgramGlobals
   readonly schedule: Schedule
-  /** Each stops one actor for good before one of its accesses. */
-  readonly deaths: readonly (readonly [actor: number, step: number])[]
+  /** Each stops one actor for good before one of its accesses. With `goesOn` its code may tidy up, as in `Context.terminate`. */
+  readonly deaths: readonly (readonly [actor: number, step: number, goesOn?: number])[]
   readonly pauses: readonly Pause[]
   /** More of them, at random. */
   readonly asides?: Asides | undefined
@@ -171,7 +171,10 @@ export class Lab<Plan> {
       words[rowOf(actor) + A.UNFINISHED] = 1
       words[rowOf(actor) + A.PRIORITY] = draw(words, C.SCHEDULE) >>> 1
     }
-    for (const [actor, step] of deaths) words[rowOf(actor) + A.DIES_AT] = step
+    for (const [actor, step, goesOn = 0] of deaths) {
+      words[rowOf(actor) + A.DIES_AT] = step
+      words[rowOf(actor) + A.GOES_ON] = goesOn
+    }
     // A shorter plan may have fewer actors than the script knew.
     if (schedule.policy === Policy.SCRIPT) return schedule.first < actors ? schedule.first : 0
     if (schedule.policy === Policy.RANDOM) {
