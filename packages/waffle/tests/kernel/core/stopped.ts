@@ -1,6 +1,7 @@
 /**
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
- * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
+ * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
+ * of a Worker that goes on after such a call, as when a stack is full.
  */
 import { Open, WaitOption } from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
@@ -8,7 +9,14 @@ import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
+import {
+  abandonCall,
+  Fate,
+  type Stop,
+  stopEverywhere,
+  STOPS,
+  tryAll,
+} from "../../../../../lab/combined/core/stops.ts"
 import {
   BLOCK_BYTES,
   Disposition,
@@ -492,6 +500,7 @@ function comparable(live: Tables): Tables {
 async function tryEnd(
   name: string,
   { prepare, slot = (h) => h.task.slot, status = STATUS }: End,
+  fate: Fate,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
   const hand = new Hand(false)
@@ -532,7 +541,10 @@ async function tryEnd(
       return false
     } catch (error) {
       if (!(error instanceof Stopped) || !isLeft) throw error
-      copyInto(live, relic)
+      if (fate === Fate.GOES_ON) {
+        left = Infinity
+        abandonCall(doomed)
+      } else copyInto(live, relic)
       return true
     }
   }
@@ -551,8 +563,9 @@ async function tryEnd(
   const count = { old: 0, done: 0 }
   let steps = 0
   for (; bad.length === 0 && run(steps); steps++) {
-    const now = await lost()
     const say = (text: string): void => void bad.push(`${name}, stopped at step ${steps}: ${text}`)
+    if (fate === Fate.GOES_ON && kernel.mutex.holder !== 0) say("nobody else gets the lock")
+    const now = await lost()
     for (const text of broken(judge)) say(text)
     const [notOld, notDone] = [differences(now, old, true), differences(now, done, true)]
     if (notOld.length === 0) count.old++
@@ -569,7 +582,12 @@ async function tryEnd(
 }
 
 /** Every `of`-th case, or the one that is named. */
-export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
+export async function stopped(
+  share: number,
+  of: number,
+  only = "",
+  fate: Fate = Fate.ENDS,
+): Promise<PartResult> {
   let total = 0
   const said: string[] = []
   const bad: string[] = []
@@ -577,7 +595,7 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
   for (const name of Object.keys(single).filter(isMine))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, single[name]!, durable)
+      const tried = tryAll(name, single[name]!, durable, fate)
       said.push(
         `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,
       )
@@ -585,10 +603,23 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
       bad.push(...tried.bad)
     }
   for (const name of Object.keys(ends).filter(isMine)) {
-    const tried = await tryEnd(name, ends[name]!)
+    const tried = await tryEnd(name, ends[name]!, fate)
     said.push(`${name}: ${tried.each}`)
     total += tried.steps
     bad.push(...tried.bad)
   }
   return { text: `stopped ${total} times\n${said.join("\n")}`, bad }
+}
+
+/**
+ * The same calls and those on files, in a Worker that goes on. Another Worker gets the lock at once, and whoever a finished change
+ * was going to wake is woken.
+ */
+export async function cutOff(share: number, of: number, only = ""): Promise<PartResult> {
+  const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
+  const files = stopEverywhere(STOPS.filter(isMine), Fate.GOES_ON)
+  const text = `cut off ${files.steps} times in calls on files`
+  if (STOPS.includes(only)) return { text, bad: files.bad }
+  const others = await stopped(share, of, only, Fate.GOES_ON)
+  return { text: `${text}\n${others.text}`, bad: files.bad.concat(others.bad) }
 }

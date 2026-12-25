@@ -5,7 +5,7 @@
  */
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
-import { Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -193,6 +193,7 @@ class Side {
             wrapped(
               IMPORTS[name][2],
               place.imports[IMPORTS[name][0]]![IMPORTS[name][1]] as WebAssembly.ImportValue,
+              place.seat.broken,
             ),
           ),
         ]),
@@ -230,7 +231,7 @@ class Side {
     runner.calls[name](...(given as number[])).then(
       (result) => over(String(result)),
       (error) => {
-        over(error === LEAVE ? "left" : (error as Error).name)
+        over(error === LEAVE ? "left" : (causeOf(runner.place.seat, error) as Error).name)
         runner.hasFailed = error !== LEAVE && slot !== 0
       },
     )
