@@ -835,9 +835,10 @@ const WATCHED: readonly (readonly [path: string, mask: number])[] = [
 /** How many bytes of all Workers still say whom to wake. There are none once the lock is free. */
 function wakesLeft({ kernel, at }: World): number {
   const tables = memories.get(kernel.memory)!
-  const marksOf = (_: unknown, worker: number): Uint8Array =>
+  const marksOf = (worker: number): Uint8Array =>
     areaOf(tables, at, worker).subarray(AREA.WAKES, AREA.POSITION)
-  const marks = Array.from({ length: AREA.COUNT }, marksOf)
+  const workers = Array.from({ length: tables.workers }, (_, worker) => worker)
+  const marks = workers.concat(PAGE_OWNER).map(marksOf)
   return marks.flatMap((bytes) => Array.from(bytes)).filter((byte) => byte !== 0).length
 }
 /** A watcher of the page in each language, on the same tables. */

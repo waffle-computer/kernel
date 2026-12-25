@@ -28,11 +28,11 @@ import { DentryField as D } from "../../../kernel/core-ts/files/src/shared/layou
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { AREA, ROOM } from "../../../kernel/core/area.ts"
+import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { loadModules } from "../../../kernel/core/load.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
-import { roomOf } from "../../../kernel/core/tables.ts"
+import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -53,6 +53,7 @@ import {
 } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
+import { AREAS } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { answerAll, type Case, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
 import { Program } from "./program.ts"
@@ -273,15 +274,15 @@ const cases: Cases = {
         files.push(file)
         return bytesOf(file)
       }
-      const { tables } = await loadModules(asked, at, hasLanes)
-      const spare = tables.buffer.byteLength - (roomOf(at) + ROOM.BYTES)
+      const { tables } = await loadModules(asked, at, { ...AREAS, hasLanes })
+      const spare = tables.buffer.byteLength - (laneRoomOf(at, AREAS.workers) - AREA.BYTES)
       return { files: files.join(), spare }
     }
     const [without, having] = [await load(false), await load(true)]
     f.equal("files without lanes", without.files, CORE_FILE)
     f.isTrue(`${without.spare} bytes are left without lanes`, without.spare < WASM_PAGE)
     f.equal("files with lanes", having.files, `${CORE_FILE},${LANES_FILE}`)
-    f.isTrue(`${having.spare} bytes are left with lanes`, having.spare >= WINDOW_BYTES)
+    f.isTrue(`${having.spare} bytes are left with lanes`, having.spare >= AREA.BYTES + WINDOW_BYTES)
   },
   "every call names only what can be copied"(f) {
     const others = NAMES.filter(({ whole }) =>

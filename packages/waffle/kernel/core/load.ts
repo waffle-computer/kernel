@@ -2,9 +2,9 @@
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { BRIDGE_SECTION, type CoreModules } from "./core.ts"
 import { type BytesOf, CORE_FILE, LANES_FILE } from "./source.ts"
-import { newTables } from "./tables.ts"
+import { type Areas, newTables, type Tables } from "./tables.ts"
 
-type Compiled = Omit<CoreModules, "tables">
+type Compiled = Omit<CoreModules, keyof Tables>
 
 /** A memory of one page or more that no thread shares, as a module says it. The page is written as long as `LIMITS_BYTES` needs. */
 const ALONE = Uint8Array.of(0x00, 0x81, 0x80, 0x80, 0x00)
@@ -34,11 +34,11 @@ export async function compileCore(bytesOf: BytesOf): Promise<Compiled> {
 export async function loadModules(
   bytesOf: BytesOf,
   at: KernelLayout,
-  hasLanes = false,
+  areas: Areas,
 ): Promise<CoreModules> {
   const [compiled, lanes] = await Promise.all([
     compileCore(bytesOf),
-    hasLanes ? compileFile(bytesOf, LANES_FILE) : undefined,
+    areas.hasLanes ? compileFile(bytesOf, LANES_FILE) : undefined,
   ])
-  return { ...compiled, lanes, tables: newTables(at, hasLanes) }
+  return { ...compiled, lanes, ...newTables(at, areas) }
 }

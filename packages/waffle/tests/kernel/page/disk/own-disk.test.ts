@@ -5,6 +5,7 @@ import { errorOf, SavesLost } from "../../../../kernel/page/disk-errors.ts"
 import { progressTeller, ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { lossOf } from "../../../../kernel/page/loss.ts"
+import { OtherBuild } from "../../../../kernel/page/needs-reload.ts"
 import { OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
 import type { StuckVolume } from "../../../../kernel/page/stuck-volume.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
@@ -112,6 +113,8 @@ test("a start that fails ends its Worker, whatever was wrong", async () => {
   const trouble = { code: "WORKSPACE_BUSY", message: "taken" } as const
   expect(await failed((worker) => worker.say({ trouble }))).toMatchObject(trouble)
   expect(await failed((worker) => worker.say({ otherLocks: true }))).toBe(OTHER_LOCKS)
+  const old = await failed((worker) => worker.say({ otherBuild: true }))
+  expect(old).toEqual(new OtherBuild("the disk Worker"))
   const broken = await failed((worker) => worker.onerror!({ message: "no script" }))
   expect(String(broken)).toBe("Error: disk Worker: no script")
 })

@@ -22,7 +22,7 @@ pub const TRAIL: u32 = area::TRAIL_ROOM;
 pub const MOST_OPENED: u32 = area::OPENED_ROOM;
 /// So many bytes go in or out in one step.
 pub const STAGE_BYTES: u32 = area::STAGE_BYTES;
-const _: () = assert!(STAGE_BYTES.is_power_of_two() && area::COUNT == Owner::MOST);
+const _: () = assert!(STAGE_BYTES.is_power_of_two());
 // A whole step of the registers may begin at the last byte of the stage. What it writes over then is nobody's.
 const _: () = assert!(area::STAGE + STAGE_BYTES + REGISTERS <= area::KEPT);
 
@@ -100,10 +100,11 @@ row! {
     }
 }
 impl Owner {
+    /// What this instance of the module has to itself. An instance is made for one owner, and nobody else calls it.
     #[inline(always)]
     pub fn area(self) -> &'static Area {
-        // SAFETY: a page tells where it has put `COUNT` of these, and the number of an owner is below that.
-        unsafe { row_at(at::areas(), self.index()) }
+        // SAFETY: whoever makes the instance has put a whole area there.
+        unsafe { row_at(at::area(), 0) }
     }
 }
 impl Area {

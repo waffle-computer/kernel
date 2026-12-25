@@ -172,8 +172,8 @@ export class LaneCore {
     private readonly waits: Waits<Task>,
     private readonly later: Later,
   ) {
-    const { tables } = core.modules
-    const start = laneRoomOf(core.around.at)
+    const { tables, workers } = core.modules
+    const start = laneRoomOf(core.around.at, workers)
     this.room = bytesOf(tables.buffer, start)
     this.room.bytes.fill(0)
     this.view = new DataView(tables.buffer, start, WINDOW_BYTES)

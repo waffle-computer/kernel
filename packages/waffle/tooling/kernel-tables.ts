@@ -4,12 +4,12 @@
  *
  * The check also finds a number that Rust has by hand although the list has it, by its name and value.
  *
- * Both files also have a checksum of all these numbers. The page compares its own with that of the module when it starts it,
- * so a module from another build is refused.
+ * Both files also have a checksum of all these numbers, and of what lanes need. The page compares its own with that of the module
+ * and of each Worker when it starts them, so one from another build is refused.
  */
 import { join, relative } from "node:path"
 import { Glob } from "bun"
-import { NUMBERS, type Numbers, RustType } from "./kernel-numbers.ts"
+import { BEHIND_LANES, NUMBERS, type Numbers, RustType } from "./kernel-numbers.ts"
 
 const REPOSITORY = join(import.meta.dir, "../../..")
 const CRATES = join(REPOSITORY, "crates/kernel")
@@ -84,11 +84,14 @@ function moduleOf(numbers: Numbers): string {
 }
 
 /** What each file says, by its path. */
-export function kernelTables(numbers: readonly Numbers[] = NUMBERS): ReadonlyMap<string, string> {
+export function kernelTables(
+  numbers: readonly Numbers[] = NUMBERS,
+  behindLanes: readonly unknown[] = BEHIND_LANES,
+): ReadonlyMap<string, string> {
   const modules = numbers.map(moduleOf).join("\n")
-  const checksum = Bun.hash.crc32(modules) | 0
+  const checksum = Bun.hash.crc32(modules + JSON.stringify(behindLanes)) | 0
   const about =
-    "Of all numbers that the core shares with TypeScript. The module has to say the same one."
+    "Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one."
   return new Map([
     [RUST, `${MADE}\n/// ${about}\npub const VERSION: i32 = ${checksum};\n${modules}\n`],
     [TYPESCRIPT, `${MADE}\n/** ${about} */\nexport const TABLES_VERSION = ${checksum}\n`],

@@ -1,9 +1,12 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
+import { join } from "node:path"
+import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
 import type { Over } from "../page/api/life/over.ts"
 import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
+import { planned } from "../runner/plan.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import { Site } from "../runner/sites.ts"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
@@ -30,6 +33,7 @@ const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
+const JAVASCRIPT = "text/javascript"
 /** With nothing, the page gets the file. */
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
@@ -165,6 +169,25 @@ const scriptIsMissing =
     return unlike(
       [ended, again, said, await tab.evaluate(typed, undefined)],
       [undefined, undefined, "hi\n", "a text that nobody has saved"],
+    )
+  }
+/** The start says so before that Worker has touched anything, and the next one is right once all files are of one build again. */
+const scriptIsOld =
+  (path: string) =>
+  async ({ run, tab, server }: Bench): Promise<string | undefined> => {
+    const script = await Bun.file(join(planned.site(run.plan.folder, Site.Calls), path)).text()
+    const old = script.replaceAll(String(TABLES_VERSION), String(TABLES_VERSION + 1))
+    if (old === script) return `${path} doesn't say which tables it has`
+    server.answer(path, () => new Response(old, { headers: { "content-type": JAVASCRIPT } }))
+    const why = await tab.evaluate(begin, SAVED)
+    if (!why?.includes("from another build")) return `the start says ${why}`
+    const ended = await tab.evaluate(end, undefined)
+    server.behave()
+    const again = await tab.evaluate(begin, SAVED)
+    const said = await tab.evaluate(say, "echo hi")
+    return unlike(
+      [ended, again, said, await tab.evaluate(end, undefined)],
+      [undefined, undefined, "hi\n", undefined],
     )
   }
 /** Until the case is over, the page waits for the script. */
@@ -571,6 +594,8 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       }),
   )
   .concat(
+    { name: `${PROGRAMS} is from another build`, work: scriptIsOld(PROGRAMS) },
+    { name: `${DISK} is from another build`, work: scriptIsOld(DISK) },
     {
       name: "a runtime ends while its page still loads what starts the Workers",
       work: startIsHeld(MACHINE),
