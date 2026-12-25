@@ -61,6 +61,9 @@ export type Pick = (stream: string, options: number) => number
 /** How much of one write survives. */
 const Fate = { LOST: 0, KEPT: 1, BY_SECTOR: 2, COUNT: 3 } as const
 
+/** When so many are lost, no length says how long the file was before. */
+const MANY_LENGTHS = 2
+
 const EMPTY_SECTOR = new Uint8Array(SECTOR)
 
 /** As much as a mount reads at once. Most of that was never written, and goes to new memory. */
@@ -205,7 +208,8 @@ export class Medium {
   /**
    * The machine stops, and of the last flushes some arrived and some did not, or only in part, as if their order had been
    * any other. `fates` says it for each of them and for what no flush has covered, oldest first. The length is one that the
-   * file had once: it is a single number, and a write never makes this file longer.
+   * file had once: it is a single number, and a write never makes this file longer. Only when many lengths are lost can a
+   * write that arrives be the end of the file, as on a system that writes its lengths later than anything else.
    */
   cutLoosely(fates: readonly Survivors[], pick: Pick): void {
     this.saved = new Map(this.settled)
@@ -222,7 +226,7 @@ export class Medium {
         ),
       )
       this.save(kept, resizesKept(survivors, resizes))
-      this.savedSize = Math.max(this.savedSize, longest)
+      if (survivors.lengthsLost < MANY_LENGTHS) this.savedSize = Math.max(this.savedSize, longest)
     }
     this.start()
   }

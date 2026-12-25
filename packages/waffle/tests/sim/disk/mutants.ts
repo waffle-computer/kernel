@@ -596,6 +596,14 @@ export const orderMutants: readonly SuiteMutant[] = [
     caughtBy: DiskCheck.OPENS,
   },
   {
+    // The disk has lost its length with its records, so it ends with a write that did arrive.
+    name: "new-volume-without-its-length-refused",
+    file: ROOT,
+    find: "file.getSize() % Int32Array.BYTES_PER_ELEMENT === 0\n",
+    replace: "file.getSize() % SEGMENT === 0\n",
+    caughtBy: OrderCheck.OPENS,
+  },
+  {
     name: "loss-of-both-records-not-told",
     file: VOLUME,
     find: "  const loss = hasRemains(file) ? lostAll(place) : undefined\n",
