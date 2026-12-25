@@ -228,6 +228,13 @@ export class Room {
     const isItsOwn = image !== undefined && image.number === NONE && image.lenders.length === 0
     return isItsOwn ? sizeOf(image) : 0
   }
+  /**
+   * `p` becomes `program` in another Worker. When that fits only once the memory of `p` has gone, this Worker doesn't keep
+   * it for later: the other one would have to ask for it, and this one may be busy then.
+   */
+  makeWay(p: Task, program: Program): void {
+    if (this.fitsOnlyAfter(program, this.leavingWith(p))) p.image!.spoiled = true
+  }
   /** Gives up what nobody uses, and waits a moment for the other Workers to do the same. */
   makeRoom(): void {
     this.supply.clear()

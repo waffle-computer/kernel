@@ -1162,7 +1162,9 @@ export abstract class Host implements Lifecycle {
     const next = this.room.reservedBy(p)
     // With a shared memory for its next program it has returned the one before already.
     if (p.image && (next?.number ?? NONE) === NONE) this.returnMemory(p.image, p)
-    if (next || !this.isTaken(p, program) || !this.send(p, program)) p.next = program
+    const isTaken = !next && this.isTaken(p, program)
+    if (isTaken) this.room.makeWay(p, program)
+    if (!isTaken || !this.send(p, program)) p.next = program
     return GONE
   }
   /**
@@ -1227,6 +1229,7 @@ export abstract class Host implements Lifecycle {
     runs()
     kernel.prepareExec(p.slot)
     if (p.image) this.returnMemory(p.image, p)
+    this.room.makeWay(p, program)
     this.giveAway(p, program, job)
     return GONE
   }

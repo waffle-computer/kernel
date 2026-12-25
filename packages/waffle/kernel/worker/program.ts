@@ -187,7 +187,7 @@ export interface Image {
   lenders: Snapshot[]
   /** One for each of the program's `companions` that it has, which gives those copies their first state. */
   readonly resetCopies: (() => void)[]
-  /** Its program was cut off or broke down, so nobody else gets it. */
+  /** Nobody else gets it, because its program was cut off or broke down, or because the next one needs the room. */
   spoiled: boolean
   /** Its program has ended, and what it left is still there. */
   used: boolean
