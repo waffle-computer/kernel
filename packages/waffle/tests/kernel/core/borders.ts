@@ -366,6 +366,15 @@ const cases: Readonly<Record<string, Case>> = {
       f.isTrue("another Worker forks", h.other.kernel.fork(h.world.tasks[1]!.slot) >= 0)
     }
   },
+  "the page gives everything up: every Worker is told to stop, and whoever sleeps is woken"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { slot } = childOf(h, h.task)
+    const before = kernel.proc(slot, P.Wake)
+    kernel.dismissAll()
+    f.isTrue("a process that sleeps is woken", kernel.proc(slot, P.Wake) !== before)
+    f.isTrue("another Worker doesn't get the lock", !h.other.kernel.mutex.tryTake())
+  },
   "the list of pieces changes while a write waits"(f) {
     const others: readonly Piece[] = [
       [BUFFER, 1],
