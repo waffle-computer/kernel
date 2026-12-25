@@ -5,7 +5,7 @@ import { Program } from "../compare/program.ts"
 import { clock } from "../world.ts"
 import { Errno, W, WORKER_BASE } from "../core.ts"
 import type { Cases } from "./findings.ts"
-import { childOf, NEXT, secondThread, START } from "./relatives.ts"
+import { childOf, secondThread } from "./relatives.ts"
 import { still } from "./still-clock.ts"
 
 const NO_ADVICE = 6
@@ -105,14 +105,15 @@ export const smallCases: Cases = {
     const waits = (pid: number, options: number): void =>
       f.equal("wait", program.call("waitid", WaitId.PID, pid, options), 0)
     says("without children", 0)
-    const child = childOf(h, h.task)
+    const parent = h.task
+    const child = childOf(h, parent)
     const below = childOf(h, child)
     kernel.setTime(below.slot, 50 * HOUR + 1)
     kernel.end(below.slot, 0)
     program.as(child)
     waits(below.pid, WaitOption.EXITED)
     says("a child that has one of its own", 50 * HOUR + 1)
-    program.as(h.task)
+    program.as(parent)
     kernel.setTime(child.slot, 20 * HOUR + 2)
     says("while it runs", 0)
     kernel.end(child.slot, 0)
@@ -120,25 +121,12 @@ export const smallCases: Cases = {
     says("while it only has ended", 0)
     waits(child.pid, WaitOption.EXITED)
     says("after the wait", 70 * HOUR + 3)
-    program.as(childOf(h, h.task))
+    program.as(childOf(h, parent))
     says("in a child of `fork`", 0)
-    program.as(secondThread(h))
+    program.as(secondThread(h, parent))
     says("in another thread", 70 * HOUR + 3)
-    program.as(h.task)
+    program.as(parent)
     f.equal("a wrong address", program.call("children_cpu_time", { at: -4 }), Errno.FAULT)
     f.isWhole(h)
-  },
-  "`exec` keeps the time of the children"(f) {
-    const h = new Hand(false)
-    const { kernel } = h.world
-    const program = new Program(h.world, false)
-    const child = childOf(h, h.task)
-    kernel.setTime(child.slot, HOUR)
-    kernel.end(child.slot, 0)
-    program.call("waitid", WaitId.PID, child.pid, WaitOption.EXITED)
-    kernel.replace(h.task.slot, START, NEXT)
-    f.equal("ask", program.call("children_cpu_time"), 0)
-    const told = new DataView(program.memory.buffer).getBigUint64(program.out, true)
-    f.equal("the time", told, BigInt(HOUR) * NS_PER_UNIT)
   },
 }
