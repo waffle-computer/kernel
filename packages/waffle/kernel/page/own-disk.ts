@@ -3,7 +3,7 @@ import { createModuleWorker, type WorkerSource } from "../../browser/worker/sour
 import { fileState, isAway, isClosed, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
-import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
+import { Errno, VfsErrnoError } from "../../vfs/errno.ts"
 import { FileState, Head } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
@@ -40,7 +40,8 @@ export interface DiskHooks {
   /** A test plays the browser. */
   readonly stuck?: StuckVolume
 }
-export const DISK_ENDED = "the disk Worker has ended"
+/** Nobody knows why, so it is a failure of the storage like any other. */
+export const diskEnded = (): Error => new VfsErrnoError(Errno.EIO, "the disk Worker has ended")
 /** Says that this page can't tell whether the Worker lives. */
 export const OTHER_LOCKS = Symbol("other locks")
 
@@ -98,7 +99,7 @@ export class OwnDisk {
   private async watch(over: AbortSignal): Promise<void> {
     try {
       await this.hooks.whenGone(over)
-      this.opened.reject(new Error(DISK_ENDED))
+      this.opened.reject(diskEnded())
     } catch (error) {
       this.opened.reject(error)
     }
@@ -200,19 +201,4 @@ async function fileChange(w: Int32Array, limitMs: number): Promise<void> {
   void waiting.value.then(() => resolve())
   await promise
   clearTimeout(timer)
-}
-
-const REASONS: Partial<Readonly<Record<FileState, OwnerLossReason>>> = {
-  [FileState.CHANGED]: OwnerLossReason.Superseded,
-  [FileState.CLEARED]: OwnerLossReason.StorageLost,
-}
-const LOSSES: Readonly<Record<OwnerLossReason, string>> = {
-  [OwnerLossReason.Superseded]: "Another owner has taken the workspace, or written to it",
-  [OwnerLossReason.StorageLost]: "The site's data was cleared, and the workspace with it",
-  [OwnerLossReason.Fault]: "The storage of the workspace has failed",
-}
-/** Why the volume is gone, now that its Worker is. */
-export function lossOf(w: Int32Array, trouble: DiskTrouble | undefined): OwnerLoss {
-  const reason = REASONS[fileState(w)] ?? OwnerLossReason.Fault
-  return { reason, message: trouble?.message ?? LOSSES[reason] }
 }

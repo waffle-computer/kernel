@@ -247,12 +247,13 @@ test("two at work: the second one is found as soon as it begins", () => {
   expect(files.w[Head.UNDO]).toBe(1)
 })
 
-test("two at work: the message says what became of the first one, and who took the lock from it", () => {
+test("two at work: the message says what became of the first one, and who took the lock from it", async () => {
   const { page, start, other } = scene()
   const early = start(GONE + 1)
   page.condemn(GONE + 1)
-  void page.recover(GONE + 1)
-  void page.revive(GONE + 1)
+  // Nobody gives the lock back at the end. A recovery that isn't over by then would ask for it during all later tests.
+  await page.recover(GONE + 1)
+  await page.revive(GONE + 1)
   const late = start(GONE + 1)
   beginChange(late)
   // As if the first one, which was thought to be gone, gave back what it took for its own.

@@ -215,6 +215,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
   isStopped(p: Task): boolean {
     return this.kernel.isStopped(p.slot)
   }
+  /** With the TypeScript core a call that was stopped while it slept looks again before any handler runs, as it always did. */
+  stops(p: Task): number {
+    return this.kernel.core ? this.kernel.proc(p.home, P.Stops) : 0
+  }
   /** Moving many bytes costs as much of a program's turn as many calls. */
   moves(bytes: number): void {
     this.credit -= 1 + bytes / BYTES_PER_CALL

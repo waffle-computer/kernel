@@ -18,6 +18,7 @@ import {
   Time,
   USER,
 } from "../../../core.ts"
+import { mustHaveVolume } from "../../loss.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { canceled } from "../last-calls.ts"
 import { fromStore } from "./paths.ts"
@@ -108,8 +109,19 @@ export class Steps {
     this.rights = new Rights(files)
   }
 
-  /** A call of the page, which the end of the runtime waits for. */
-  async admit<T>(call: () => Promise<T>, running = this.running): Promise<T> {
+  /** A file call of the page. When the volume is lost by its end, that is its answer, whatever it has found or done. */
+  admit<T>(call: () => Promise<T>, running = this.running): Promise<T> {
+    return this.run(async () => {
+      mustHaveVolume(this.files)
+      try {
+        return await call()
+      } finally {
+        mustHaveVolume(this.files)
+      }
+    }, running)
+  }
+  /** What the end of the runtime waits for. */
+  async run<T>(call: () => Promise<T>, running = this.running): Promise<T> {
     if (this.isOver) throw canceled()
     const work = call()
     running.add(work)

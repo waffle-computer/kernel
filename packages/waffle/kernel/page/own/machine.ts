@@ -6,7 +6,7 @@
  * from there. A build cuts out what two downloads share, and a browser that loads six files at a time then has small ones in front
  * of the large ones. With that line the start stays whole. It costs nothing, because all of this has come by then.
  */
-import { OPFS_VFS, type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
+import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
 import { kernelLayout, MEMORY_SHARE, PAGE } from "../../core.ts"
@@ -16,6 +16,7 @@ import { packedProblem } from "../../worker/packed.ts"
 import type { LifePlan } from "../api/life/options.ts"
 import type { Life, Machine, StartMachine } from "../api/page.ts"
 import type { Patience } from "../disk-messages.ts"
+import { lostError } from "../loss.ts"
 import { NeedsReload } from "../needs-reload.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { AsRoot } from "./as-root.ts"
@@ -118,8 +119,7 @@ const patienceIn = ({ onBusy, reloadGraceMs, handoffTimeoutMs }: Patience): Pati
   handoffTimeoutMs,
 })
 /** Chromium gives an old page no Workers that could have its volume. */
-const lostBy = ({ message }: NeedsReload): VfsError =>
-  new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, message)
+const lostBy = ({ message }: NeedsReload): VfsError => lostError(message)
 /** The site's data was cleared before the start was over, so this page never had its files. */
 const lossIn = (error: unknown): OwnerLoss | undefined =>
   error instanceof VfsError && error.code === VfsErrorCode.OwnerLost

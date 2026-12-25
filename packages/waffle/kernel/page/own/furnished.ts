@@ -1,5 +1,5 @@
 /** The page's side of a system that has started. */
-import { ROOT_INO, WatchesInRust } from "../../core.ts"
+import { ROOT_INO } from "../../core.ts"
 import type { Life, Machine, Started } from "../api/page.ts"
 import { PageWatches } from "../page-watch.ts"
 import { unlessAborted } from "../../late/aborts.ts"
@@ -44,7 +44,7 @@ export async function furnished(
       )
     let opened: PageWatches | undefined
     const openWatches = (): PageWatches =>
-      (opened ??= new PageWatches(kernel, files, watches()!, core && new WatchesInRust(core)))
+      (opened ??= new PageWatches(kernel, files, watches()!, core?.watches))
     const tellWatchers = async (): Promise<void> => opened?.flush()
     return { ...machine, mounts, notices, process, steps, saving, openWatches, tellWatchers }
   } catch (error) {

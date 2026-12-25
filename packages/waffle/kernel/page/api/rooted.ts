@@ -2,15 +2,18 @@
 import { memoizeLoad } from "../../../core/control/memoize-load.ts"
 import { loadScript } from "../runtime-files.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
-import type { Page } from "./page.ts"
+import type { Life, Page } from "./page.ts"
 import type { Rooted } from "./rooted/start.ts"
 
 export type RootedApi = Pick<RuntimeFilesystem, "root" | "reconcile">
 
 type Code = Pick<typeof import("./rooted/start.ts"), "startRooted">
-
+/** What this needs of its page. */
+interface Surroundings extends Pick<Page, "ending" | "supplies" | "afterFileCalls"> {
+  readonly life: Pick<Life, "ownership">
+}
 export function rootedOf(
-  { ending, supplies, afterFileCalls }: Pick<Page, "ending" | "supplies" | "afterFileCalls">,
+  { ending, life, supplies, afterFileCalls }: Surroundings,
   download = (): Promise<Code> => import("./rooted/start.ts"),
 ): RootedApi {
   let rooted: Promise<Rooted> | undefined
@@ -20,7 +23,7 @@ export function rootedOf(
       afterFileCalls(),
       loadScript(download, import.meta.url),
     ])
-    return startRooted(all, supplies)
+    return startRooted(all, supplies, life.ownership.lost)
   })
   // After the hooks of whoever uses the runtime, which may have a folder open, and before the files are saved.
   ending.onDispose(async () => {

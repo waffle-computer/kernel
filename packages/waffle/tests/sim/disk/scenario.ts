@@ -97,6 +97,9 @@ function filling({ filled: blocks, names }: DiskInput): readonly Turn[] {
   return [turn(made.concat(writes, op(OpKind.SYNC)))]
 }
 
+/** So many turns come before those of the input. */
+export const turnsBefore = (input: DiskInput): number => filling(input).length
+
 /** Tabs that no input knows. */
 const LAST_TABS = [100, 101] as const
 const LAST_PATH = "/z"

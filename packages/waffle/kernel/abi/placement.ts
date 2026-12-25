@@ -286,9 +286,19 @@ const isFutile = <P>({ dispatch }: Seat<P>, restart: Restart): boolean =>
 function noteLeft<P>(calls: Calls<P>, { proc }: Seat<P>, { left }: SeldomWaits, ran: number): void {
   if (left) left.isLeft = !(ran & RAN) && calls.deliverable(proc)
 }
-/** To be asked before `deliverable`: it may go on between the two looks, and then its handlers are due at once. */
-const isStopped = <P>(calls: Calls<P>, { proc }: Seat<P>): boolean =>
-  calls.isStopped?.(proc) === true
+/** In the place of a number of stops: it is stopped now. */
+const IS_STOPPED = -1
+/**
+ * What `wasStopped` compares after a sleep. To be asked before `deliverable`: it may go on between the two looks, and then its handlers
+ * are due at once. The number comes first, or a stop between the two would count as an old one.
+ */
+function stopsBefore<P>(calls: Calls<P>, { proc }: Seat<P>): number {
+  const stops = calls.stops?.(proc) ?? 0
+  return calls.isStopped?.(proc) ? IS_STOPPED : stops
+}
+/** Whether a sleep began or went on while the program was stopped. */
+const wasStopped = <P>(calls: Calls<P>, proc: P, before: number): boolean =>
+  (calls.stops?.(proc) ?? 0) !== before
 /** Whether a call that waits sleeps now, or runs its handlers first. Signals that the program has left alone wait until after a sleep. */
 function hasToSleep<P>(calls: Calls<P>, seat: Seat<P>): boolean {
   const { isLeft } = seat
@@ -351,11 +361,11 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   }
   /**
    * Waits for a call. As on Linux, one that was woken looks again before any handler runs, so it gets what it was woken for.
-   * One that was stopped runs its handlers first. Answers whether the call looks again now.
+   * One that was stopped, before or meanwhile, runs its handlers first. Answers whether the call looks again now.
    */
-  async function sleep(p: P, wasStopped: boolean): Promise<boolean> {
+  async function sleep(p: P, stops: number): Promise<boolean> {
     await rest(p)
-    return !wasStopped || !calls.deliverable(p)
+    return !wasStopped(calls, p, stops) || !calls.deliverable(p)
   }
   /**
    * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can leave the
@@ -429,9 +439,9 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        const wasStopped = isStopped(calls, seat)
+        const stops = stopsBefore(calls, seat)
         const sleeps = hasToSleep(calls, seat)
-        if (sleeps && !(await sleep(seat.proc, wasStopped))) continue
+        if (sleeps && !(await sleep(seat.proc, stops))) continue
         const ran = sleeps ? 0 : await handlers(seat)
         seat.isLeft = !sleeps && !(ran & RAN) && calls.deliverable(seat.proc)
         // Made again before it waits, because what it waits for may have come meanwhile.
@@ -473,9 +483,9 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     const { proc } = seat
     const rule = ruleNow(calls, seat, waits)
     if (endsNow(calls, seat, rule)) return endSeldom(seat, waits)
-    const wasStopped = isStopped(calls, seat)
+    const stops = stopsBefore(calls, seat)
     if (waits.left?.isLeft || isFutile(seat, rule) || !calls.deliverable(proc)) {
-      const looks = await sleep(proc, wasStopped)
+      const looks = await sleep(proc, stops)
       // After every sleep, also when handlers run first now: with this mark the call would sleep over the next signal.
       if (waits.left) waits.left.isLeft = false
       if (looks) return BLOCK
@@ -623,10 +633,10 @@ export function jspiPlacement<P>(
  */
 export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placement<P> {
   /** Waits for a call, and answers whether it looks again now, as above. */
-  function sleep(p: P, wasStopped: boolean): boolean {
+  function sleep(p: P, stops: number): boolean {
     park(p)
     if (calls.gone(p)) throw LEAVE
-    return !wasStopped || !calls.deliverable(p)
+    return !wasStopped(calls, p, stops) || !calls.deliverable(p)
   }
   /** A program that is stopped, by this call or by another program, sleeps in `spent` until it goes on. */
   function rest(p: P): void {
@@ -701,9 +711,9 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        const wasStopped = isStopped(calls, seat)
+        const stops = stopsBefore(calls, seat)
         const sleeps = hasToSleep(calls, seat)
-        if (sleeps && !sleep(seat.proc, wasStopped)) continue
+        if (sleeps && !sleep(seat.proc, stops)) continue
         const ran = sleeps ? 0 : handlers(seat)
         seat.isLeft = !sleeps && !(ran & RAN) && calls.deliverable(seat.proc)
         result = repeats(rule, ran) ? spec.call(a, b, c, d, e) : spec.interrupted(a, b, c, d, e)
@@ -725,9 +735,9 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const { proc } = seat
     const rule = ruleNow(calls, seat, waits)
     if (endsNow(calls, seat, rule)) return endSeldom(seat, waits)
-    const wasStopped = isStopped(calls, seat)
+    const stops = stopsBefore(calls, seat)
     if (waits.left?.isLeft || isFutile(seat, rule) || !calls.deliverable(proc)) {
-      const looks = sleep(proc, wasStopped)
+      const looks = sleep(proc, stops)
       // After every sleep, also when handlers run first now: with this mark the call would sleep over the next signal.
       if (waits.left) waits.left.isLeft = false
       if (looks) return BLOCK

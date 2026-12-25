@@ -165,6 +165,7 @@ export const filesCases: readonly PageCase[] = [
   {
     name: "a file that does not fit leaves the old one as it was",
     right: [28, true, "none"],
+    isLarge: true,
     async got({ runtime: { filesystem } }) {
       const old = random(300 * KIB)
       await filesystem.writeFile("/work/file", old)

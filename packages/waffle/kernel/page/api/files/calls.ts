@@ -10,13 +10,13 @@ import type { Started } from "../page.ts"
 import type { WriteOrder } from "./options.ts"
 import { entryOf, resolvedOf, statOf, syncResults } from "./views.ts"
 
-const NEVER = new AbortController().signal
-
 export class FileCalls {
   readonly store: PageStore
   constructor(
     private readonly started: Started,
     private readonly supplies: Supplies,
+    /** Aborted when the runtime loses its volume. */
+    private readonly lost: AbortSignal,
   ) {
     const { files, steps, saving } = started
     this.store = new PageStore(files, steps, saving)
@@ -39,8 +39,8 @@ export class FileCalls {
       const index = image.find(found.source)
       // Nobody puts those into the store before somebody writes to the file.
       if (index !== NONE) return new Uint8Array(image.bytesOf(index))
-      const { supplies } = this
-      await bringLate({ bring, files, supplies }, found, toStore(path), signal ?? NEVER)
+      const { supplies, lost } = this
+      await bringLate({ bring, files, supplies, lost }, found, toStore(path), signal)
     }
   }
   async write(path: string, order: WriteOrder): Promise<void> {
