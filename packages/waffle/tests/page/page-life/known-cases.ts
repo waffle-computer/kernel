@@ -1,4 +1,4 @@
-/** Cases like those in `cases.ts` that the kernel is known to fail. The suite `page-places` runs them, because `page-calls` knows no such cases. */
+/** Cases like those in `cases.ts` that the kernel is known to fail. The suite `page-places` runs them. */
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { type PageCase, Place } from "../../kernel/page/api/case.ts"
 import { codeOf, sh } from "../../kernel/page/api/life/in-page.ts"
