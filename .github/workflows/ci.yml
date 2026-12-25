@@ -17,7 +17,7 @@ concurrency:
 env:
   GITHUB_TOKEN: ${{ github.token }}
   BUN_VERSION: "1.4.4"
-  NODE_VERSION: "26.14.0"
+  NODE_RELEASE: "26.14.0-46561881984"
   WASI_SDK_SHA256: 92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72
 
 jobs:
@@ -692,7 +692,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       # Needs only Bun and the full history fetched above, so it fails before the install.
       - name: Require a changeset for published package changes
         if: github.event_name == 'pull_request'
@@ -968,7 +968,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1046,7 +1046,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1150,7 +1150,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1401,7 +1401,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
