@@ -63,6 +63,8 @@ async function within(
   const timer = setTimeout(() => late.abort(), LIMIT_MS)
   const stop = signal ? AbortSignal.any([signal, late.signal]) : late.signal
   const { promise: stopped, reject } = Promise.withResolvers<never>()
+  // `resolve` can end the wait itself and then throw, before anybody waits for this.
+  stopped.catch(() => {})
   const giveUp = (): void => reject(stop.reason)
   stop.addEventListener("abort", giveUp, { once: true })
   try {

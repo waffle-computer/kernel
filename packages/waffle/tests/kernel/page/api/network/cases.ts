@@ -11,7 +11,16 @@ const ADDRESSES = "/usr/bin/addresses"
 const HOSTS = "/etc/hosts"
 const LOCALHOST = ["::1", "127.0.0.1"]
 /** Those that a program can reach here come first. */
-const IN_ORDER = ["::1", "127.0.0.1", "::ffff:127.0.0.2", "fe80::5", "2001:db8::1", "192.0.2.5"]
+const IN_ORDER = [
+  "::1",
+  "127.0.0.1",
+  "0.0.0.0",
+  "::",
+  "::ffff:127.0.0.2",
+  "fe80::5",
+  "2001:db8::1",
+  "192.0.2.5",
+]
 const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
 const EXITED = { kind: "exited", code: 0, status: 0 }

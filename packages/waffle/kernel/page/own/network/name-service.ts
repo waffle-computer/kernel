@@ -14,8 +14,10 @@ import { isErrno } from "../files/steps.ts"
 
 const HOSTS = "/etc/hosts"
 const MOST_HOSTS = 1 << 20
-/** Also in the form that an IPv4 address has among those of IPv6. */
-const LOOPBACK = /^(::1$|(::ffff:)?127\.)/
+/**
+ * What a program's socket reaches without a way out. The kernel leads `0.0.0.0` and `::` here too, but not `::ffff:0.0.0.0`.
+ */
+const HERE = /^(::1?$|0\.0\.0\.0$|(::ffff:)?127\.)/
 /** What a socket here has as its own address, whichever address of this computer it talks to. One of IPv6 has it for those of IPv4 too. */
 const OWN_V4 = Uint8Array.of(127, 0, 0, 1)
 const OWN_V6 = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
@@ -61,7 +63,7 @@ export class NameService {
 function sourceFor(egress: NetworkEgress | undefined): ConnectSource {
   return (address) => {
     const isV6 = address.length === IPV6_BYTES
-    if (LOOPBACK.test(inetNtop(address))) return isV6 ? OWN_V6 : OWN_V4
+    if (HERE.test(inetNtop(address))) return isV6 ? OWN_V6 : OWN_V4
     return egress?.datagram && new Uint8Array(address.length)
   }
 }

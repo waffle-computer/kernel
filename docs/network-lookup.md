@@ -52,8 +52,8 @@ The steps are musl 1.2.6's `__lookup_name`, the code behind guest `getaddrinfo`:
   `/etc/resolv.conf` is not read.
 - **Order.** Mixed-family and IPv6 answers are sorted by musl's subset of RFC 6724: policy
   precedence and label, scope, and whether a UDP socket could connect to the address and with what
-  source address. Loopback addresses always connect, and other addresses connect only when the
-  egress record has `datagram`. So `localhost`
+  source address. Loopback addresses, `0.0.0.0` and `::` always connect, and other addresses connect
+  only when the egress record has `datagram`. So `localhost`
   gives `::1` before `127.0.0.1`. IPv4-only answers, and every answer to a `family: 4` lookup,
   keep their order.
 

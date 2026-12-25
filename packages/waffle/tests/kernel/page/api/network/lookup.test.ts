@@ -262,6 +262,13 @@ test("of the addresses of this computer, those that a socket has itself come fir
   const right = [v6("::1"), v4("127.0.0.1"), v4("127.0.0.2"), v6("::ffff:127.0.0.2")]
   expect(found).toEqual(right)
 })
+test("the addresses that stand for every one of this computer lead here too, but not in the form for IPv6", async () => {
+  const { network } = await world(
+    "::ffff:0.0.0.0 any.test\n2001:db8::1 any.test\n:: any.test\n0.0.0.0 any.test\n",
+  )
+  const right = [v4("0.0.0.0"), v6("::"), v6("2001:db8::1"), v6("::ffff:0.0.0.0")]
+  expect(await network.lookup("any.test")).toEqual(right)
+})
 
 test(
   "a failure says what getaddrinfo would",
@@ -342,6 +349,22 @@ test("an abort ends the lookup with its reason, and the questions too", async ()
     await expect(find(name, { signal: abort.signal })).rejects.toBe(reason)
   await expect(find("::1", { hints: 0x40, signal: abort.signal })).rejects.toBe(reason)
   expect(names.asked.length).toBe(2)
+})
+test("whoever is asked may abort the lookup and throw, and nothing else hears of that", async () => {
+  const unhandled: unknown[] = []
+  const record = (reason: unknown): void => void unhandled.push(reason)
+  process.on("unhandledRejection", record)
+  const { find } = await world()
+  const abort = new AbortController()
+  const reason = new Error("not this one")
+  const resolve = (): never => {
+    abort.abort(reason)
+    throw new Error("at once")
+  }
+  await expect(find("a.test", { egress: { resolve }, signal: abort.signal })).rejects.toBe(reason)
+  await Bun.sleep(50)
+  process.off("unhandledRejection", record)
+  expect(unhandled).toEqual([])
 })
 test("the end of the runtime ends every lookup and its questions, and none begins", async () => {
   const { find, names, runtime, network } = await world()
