@@ -123,8 +123,6 @@ export {
   NO_CUT,
   PAGE,
   PAGE_WORDS,
-  PageField,
-  PageState,
   ROOM_TRIES,
 } from "./core-ts/files/src/shared/layout.ts"
 export { type Settled, SharedLock, type UnderLock } from "./core-ts/files/src/shared/lock.ts"

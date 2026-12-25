@@ -24,12 +24,13 @@ function put(store: SharedStore, path: string): number {
 }
 /** All of it is saved: `/kept`, and a file that is still open and was deleted. */
 function saved() {
-  const { store } = mounted(new MemoryFile(), SIZES)
+  const file = new MemoryFile()
+  const { store } = mounted(file, SIZES)
   store.close(put(store, "/kept"))
   const nameless = put(store, "/gone")
   expect(store.unlink(ROOT_INO, "/gone")).toBe(0)
   expect(store.sync()).toBe(0)
-  return { store, nameless }
+  return { store, nameless, file }
 }
 type Later = (store: SharedStore, nameless: number) => unknown
 
@@ -42,6 +43,10 @@ test.each<[string, Later]>([
   ["a mode", (store) => store.chmod(ROOT_INO, "/kept", 0o600)],
   ["another name", (store) => store.rename(ROOT_INO, "/kept", ROOT_INO, "/other")],
   ["a deletion", (store) => store.unlink(ROOT_INO, "/kept")],
+  [
+    "a mode, with a write to a deleted file after it,",
+    (store, nameless) => store.chmod(ROOT_INO, "/kept", 0o600) || store.write(nameless, ONE, 1),
+  ],
 ])("%s that came after the save is unsaved", (_, later) => {
   const { store, nameless } = saved()
   later(store, nameless)
@@ -59,6 +64,15 @@ test.each<[string, Later]>([
   later(store, nameless)
   expect(isDirty(store.w)).toBe(true)
   expect(hasUnsaved({ w: store.w, at })).toBe(false)
+})
+test("what the disk has refused is unsaved, though it is in no list any more", () => {
+  const { store, file } = saved()
+  const { w } = store
+  file.isDiskFull = true
+  expect(store.chmod(ROOT_INO, "/kept", 0o600)).toBe(0)
+  expect(store.sync()).toBeLessThan(0)
+  expect(isDirty(w)).toBe(false)
+  expect(hasUnsaved({ w, at })).toBe(true)
 })
 test("a list that is being changed just now holds nobody up, and counts as unsaved", () => {
   const { store, nameless } = saved()
