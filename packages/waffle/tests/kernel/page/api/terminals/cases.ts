@@ -89,7 +89,10 @@ async function sharing(
   const first = await held.promise
   if (isKilled) void command.kill()
   const said = command.result.then(({ stdout }) => textOf(stdout.bytes))
-  const all = [first, await Promise.race([said, sleep(HANG_MS).then(() => "nothing")])]
+  const { promise: nothing, resolve: giveUp } = Promise.withResolvers<string>()
+  const limit = setTimeout(giveUp, HANG_MS, "nothing")
+  const all = [first, await Promise.race([said, nothing])]
+  clearTimeout(limit)
   await holder.kill()
   return all
 }
