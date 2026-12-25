@@ -181,8 +181,9 @@ jobs:
           filters: |
             simulator:
               - "tools/waffle-sim/**"
-              - "packages/waffle/browser/net/net-constants.ts"
+              - "packages/waffle/browser/net/{net-constants,own-address}.ts"
               - "packages/waffle/{core,interrupt,kernel,proc,store}/**"
+              - "packages/waffle/vfs/errno.ts"
               - "lab/files/src/shared/**"
               - "lab/{abi,combined/core,isolation}/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
