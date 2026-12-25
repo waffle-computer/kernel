@@ -56,7 +56,11 @@ export const OF_CASES: readonly Guest[] = [
 ]
   .map((file) => guestOf(join(API, file)))
   .concat(kernelGuests("names"))
-const GUESTS = BROUGHT.concat(OF_CASES)
+/** These wait for programs and files that only a page's server has. */
+const LATE = ["exec-waits.c", "open-waits.c"].map((file) =>
+  guestOf(join(import.meta.dir, "../../page/page-life", file)),
+)
+const GUESTS = BROUGHT.concat(OF_CASES, LATE)
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",
@@ -79,6 +83,7 @@ const PARTS = shares(3)
 /** How long each group takes in the browsers, on average. A number that is wrong only makes one part longer than the others. */
 const SECONDS: Readonly<Record<string, number>> = {
   life: 114,
+  "late programs": 40,
   "page files": 35,
   terminals: 29,
   "start and end": 29,
@@ -93,6 +98,7 @@ const SECONDS: Readonly<Record<string, number>> = {
   run: 13,
   rooted: 8,
   images: 7,
+  "late-files": 7,
   observe: 4,
 }
 /** The page's name for `PageCases`. */
