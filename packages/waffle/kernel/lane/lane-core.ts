@@ -14,6 +14,8 @@ const TRIED: Readonly<Record<string, readonly string[]>> = {
   wasi_snapshot_preview1: ["fd_read", "fd_write"],
   runtime_fs: ["path_filestat_ext"],
 }
+/** Set by the call that was just made, when it has to wait. */
+export const asked: { seldom: SeldomWaits | undefined } = { seldom: undefined }
 /** Calls that went on in TypeScript, for whoever measures. */
 export const left = { calls: 0 }
 const counting =
@@ -34,19 +36,30 @@ const newSignal = (restart: Restart): WouldWait => new WouldWait({ restart, inte
 const as = (call: unknown): WebAssembly.ImportValue => call as WebAssembly.ImportValue
 
 function waitsOfLane(seat: Seat<Task>, calls: CombinedCalls, core: RustCore): Waits {
+  const note = (seen: number, until: number, isForChild: number): void => {
+    calls.kernel.parkedAt = seen
+    seat.proc.deadline = until
+    seat.proc.forChild = isForChild !== 0
+  }
+  /** The call ends as if a signal had come, and `LaneHost` takes no notice of what it answers. An exception would take longer than the call. */
   const wait = (restart: Restart): WebAssembly.ImportValue => {
-    const signal = newSignal(restart)
-    return as((seen: number, until: number, isForChild: number): never => {
-      calls.kernel.parkedAt = seen
-      seat.proc.deadline = until
-      seat.proc.forChild = isForChild !== 0
-      throw signal
+    const seldom = { restart, interrupted }
+    return as((seen: number, until: number, isForChild: number): number => {
+      note(seen, until, isForChild)
+      asked.seldom = seldom
+      return EINTR
     })
   }
+  /** One that waits for the disk may not end, or it would let go of what the disk answers. */
+  const signal = newSignal(Restart.NOINTR)
+  const waitOn = as((seen: number, until: number, isForChild: number): never => {
+    note(seen, until, isForChild)
+    throw signal
+  })
   return {
     wait: wait(Restart.SYS),
     wait_once: wait(Restart.NOHAND),
-    wait_on: wait(Restart.NOINTR),
+    wait_on: waitOn,
     may_sleep: as(() => 0),
     // The next look at `L.Attention` runs them.
     called: as(() => 0),

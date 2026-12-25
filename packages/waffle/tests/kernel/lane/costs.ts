@@ -18,7 +18,7 @@ const CALLS = {
 } as const
 const BATCHES = 5
 /** A multiple of the number of ways, so that each is equally often the first. */
-const ROUNDS = 8
+const ROUNDS = 12
 const BEFORE = /^before=(.+)$/
 /** Such as `only=stat,pipe`. */
 const ONLY = /^only=(.+)$/

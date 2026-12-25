@@ -48,7 +48,7 @@ import {
   Turn,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
-import { besideLane, left, WouldWait } from "./lane-core.ts"
+import { asked, besideLane, left, WouldWait } from "./lane-core.ts"
 import type { RunnerInit } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
@@ -398,13 +398,20 @@ export class LaneHost extends Host {
   }
   private begin(runner: Runner, { call }: Served, args: readonly (number | bigint)[]): number {
     try {
-      return call(...args) as number
+      const result = call(...args) as number
+      const { seldom } = asked
+      if (!seldom) return result
+      asked.seldom = undefined
+      return this.beginWait(runner, seldom)
     } catch (error) {
       if (!(error instanceof WouldWait)) throw error
-      runner.waited = true
-      this.late = this.again(runner.seat!, error.seldom)
-      return WAITS
+      return this.beginWait(runner, error.seldom)
     }
+  }
+  private beginWait(runner: Runner, seldom: SeldomWaits): number {
+    runner.waited = true
+    this.late = this.again(runner.seat!, seldom)
+    return WAITS
   }
   /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
   private done(runner: Runner, result: number): void {
