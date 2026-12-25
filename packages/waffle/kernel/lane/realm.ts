@@ -15,9 +15,11 @@ const ownersOf = (owner: object | null): readonly object[] =>
   !owner || SHARED.has(owner)
     ? []
     : [owner].concat(ownersOf(Object.getPrototypeOf(owner) as object | null))
+const isObject = (value: unknown): boolean =>
+  (typeof value === "object" && value !== null) || typeof value === "function"
 /** A number or a text that cannot be taken away can do no harm. So a browser that adds one still runs programs. */
 const isConstant = ({ configurable, get, value }: PropertyDescriptor): boolean =>
-  !configurable && !get && Object(value) !== value
+  !configurable && !get && !isObject(value)
 
 interface Closing {
   readonly owner: object
