@@ -10,9 +10,8 @@ A [Wayland client](../sdk/wayland.md) still needs a compositor.
 
 Start with an unused HTML canvas. Waffle transfers control to an
 `OffscreenCanvas` when it attaches the surface. Leave the canvas context
-unopened. If your bundler doesn't make the runtime's Workers, build the entry
-`@waffle-os/runtime/workers/display` yourself and give its address as
-`workers.display` when creating the runtime.
+unopened. The display Worker is one of the runtime's own files. If your bundler
+doesn't make those, [build them yourself](bundlers.md#without-vite).
 
 ```ts
 const display = await runtime.display();

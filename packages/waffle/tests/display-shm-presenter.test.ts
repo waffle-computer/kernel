@@ -110,7 +110,10 @@ test("DisplayService lazily loads GPU module only on GPU open and settles opens 
 
 test("software surfaces exceed 16 up to 32 per image and 64 per runtime while GPU bindings cap at 16", () => {
   mockDomEnvironment(cleanups)
-  const owner = createDisplayOwner(() => {})
+  const worker = () => {
+    throw new Error("a surface without a picture needs no Worker")
+  }
+  const owner = createDisplayOwner(() => {}, { worker })
   cleanups.push(() => owner.dispose())
 
   const image1: DisplaySurface[] = []

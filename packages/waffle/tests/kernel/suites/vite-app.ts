@@ -30,6 +30,8 @@ const PROGRAM_WORKER = "worker.js"
 /** The admission Worker is called like the one for programs. Only what Vite puts behind the name tells them apart. */
 const ADMISSION_WORKER = "worker.js"
 const DISK_WORKER = "disk-worker.js"
+/** The display's. */
+const SERVICE_WORKER = "service-worker.js"
 const FORK_TOOL = "wafflify.wasm"
 const OF_RUNTIME = /(?:worker|runner|wafflify)-[\w-]{8}\.\w+$/
 /** Vite answers it with the app's page. */
@@ -143,6 +145,15 @@ const CASES: readonly Case[] = [
     async work(ask) {
       await ask("install", LARGE)
       return ask("run", LARGE, "too")
+    },
+  },
+  {
+    name: "a canvas shows a picture",
+    loads: [SERVICE_WORKER, PROGRAM_WORKER],
+    says: "255,0,0,255",
+    async work(ask) {
+      await ask("start")
+      return ask("show")
     },
   },
   {

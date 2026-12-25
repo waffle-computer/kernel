@@ -38,12 +38,7 @@ import {
   type DisplayShmFrame,
   type GraphicsOpen,
 } from "./protocol.js"
-import {
-  createModuleWorker,
-  RuntimeService,
-  serviceWorkerSource,
-  type WorkerSource,
-} from "../worker/source.js"
+import { createModuleWorker, type WorkerSource } from "../worker/source.js"
 
 export type { DisplayRevisionCommit } from "./revision-latch.js"
 export { DisplayPixelFormat, type DisplayShmFrame } from "./protocol.js"
@@ -320,7 +315,7 @@ const retainedServices = new Set<ServiceOwner>()
 const ownedWorkers = new WeakSet<Worker>()
 
 export interface DisplayOwnerOptions {
-  readonly worker?: WorkerSource
+  readonly worker: WorkerSource
   /** Makes shared memory that the page counts. */
   readonly allocate?: (bytes: number) => SharedArrayBuffer
   /** How long `dispose()` waits for a Worker that doesn't answer. Without it, for ever. */
@@ -328,7 +323,7 @@ export interface DisplayOwnerOptions {
 }
 
 /** Page-only owner. Constructing it, surfaces or grants never loads a GPU implementation. */
-export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerOptions = {}) {
+export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerOptions) {
   const allocate = options.allocate ?? allocateSharedControl
   const surfaces = new Map<number, SurfaceOwner>()
   const imageSurfaceCounts = new Map<number, number>()
@@ -641,7 +636,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     service = owner
     let worker: Worker
     try {
-      worker = createDisplayWorker(options)
+      worker = createModuleWorker(options.worker)
       if (ownedWorkers.has(worker)) throw new Error("Display Worker already owned")
       ownedWorkers.add(worker)
       owner.worker = worker
@@ -1269,8 +1264,4 @@ function serviceIncarnation(value: number): ServiceIncarnation {
 
 function isDataCloneError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "DataCloneError"
-}
-
-function createDisplayWorker(options: DisplayOwnerOptions): Worker {
-  return createModuleWorker(serviceWorkerSource(RuntimeService.Display, options.worker))
 }

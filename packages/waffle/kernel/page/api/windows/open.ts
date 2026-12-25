@@ -18,10 +18,10 @@ export interface OpenDisplay {
   allow(session: GraphicsSession, program: Program): void
 }
 
-export function openDisplay({ options, started, ending, life }: Page): OpenDisplay {
+export function openDisplay({ started, ending, life }: Page): OpenDisplay {
   const { ledger } = life.memory
   const owner = createDisplayOwner(() => ending.mustGoOn(), {
-    worker: options.workers?.display,
+    worker: life.plan.sources.display,
     patienceMs: life.plan.shutdownTimeoutMs,
     allocate: (length) => ledger.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
   })
