@@ -205,6 +205,8 @@ export interface DescriptorLocks {
   descriptorClosed(slot: number, file: number, inode: number): void
   /** The last descriptor is closed. */
   closed(file: number, inode: number): void
+  /** The thread waits for no lock any more. */
+  stopWaiting(slot: number): void
 }
 export interface JobRequest {
   readonly kind: Job
@@ -490,10 +492,12 @@ export class Kernel {
   /**
    * Undoes an update that threw, or finishes it if it was over but for what follows it. If the throw came after the unlock, somebody else may hold the lock
    * already, and there is nothing left to undo. This may run out of stack too: then the lock stays
-   * ours, and the next call finishes the job.
+   * ours, and the next call finishes the job. A fast call does not catch what cuts it off, so the host comes here for it.
    */
-  private abandon(): void {
+  abandon(): void {
     if (this.mutex.held()) {
+      // It may have been cut short before it noted its work.
+      this.mutex.noteWork(this.mutex.owner)
       this.mend()
       this.mutex.drop()
     }
@@ -1765,8 +1769,10 @@ export class Kernel {
   }
   /** One of those has been told by other means than a handler. Part of an update. */
   takeSignal(slot: number, signal: number): void {
+    const home = rowOf(this.homeOf(slot))
     const isOwn = (this.proc(slot, P.Pending) & bitOf(signal)) !== 0
-    this.drop(isOwn ? rowOf(slot) + P.Pending : rowOf(this.homeOf(slot)) + P.Shared, bitOf(signal))
+    this.isFromThread = isOwn && this.words[home + P.Threads] !== 0
+    this.drop(isOwn ? rowOf(slot) + P.Pending : home + P.Shared, bitOf(signal))
   }
   /** The last signal that was taken came from a thread of the same process. */
   isFromThread = false
@@ -1895,6 +1901,8 @@ export class Kernel {
     const home = words[row + P.Home]!
     const process = rowOf(home)
     this.releaseLocked(row)
+    // Its call never came back to say so, and its process may go on with another program.
+    this.locks?.stopWaiting(slot)
     this.onAway?.(slot)
     // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
     const isOver = slot === home && words[row + P.Threads] === 0 && words[row + P.After] === Job.None
@@ -2431,6 +2439,20 @@ export class Kernel {
     if (file !== NONE) this.fillFile(file, kind, object, 0, flags)
     return file
   }
+  /** For a new pipe or socket. */
+  setMaker(file: number, slot: number): void {
+    const { words } = this
+    const [row, maker] = [FILE_BASE + file * F.WORDS, rowOf(slot)]
+    words[row + F.Uid] = words[maker + P.Uid]!
+    words[row + F.Gid] = words[maker + P.Gid]!
+  }
+  /** One end of a pipe, see `newPipe`. */
+  newEnd(kind: FileKind.PipeRead | FileKind.PipeWrite, pipe: number, slot: number): number {
+    const access = kind === FileKind.PipeRead ? Access.Read : Access.Write
+    const file = this.newFile(kind, pipe, access << FILE_ACCESS, slot)
+    if (file !== NONE) this.setMaker(file, slot)
+    return file
+  }
 
   private fdLimit(slot: number): number {
     return Math.min(MAX_FDS, this.words[PROC_BASE + slot * P.WORDS + P.FileLimit]! || MAX_FDS)
@@ -2648,7 +2670,7 @@ export class Kernel {
     const pipe = this.newPipe(slot)
     if (pipe === NONE) return -Errno.NFILE
     const flags = cloexec ? FD_CLOEXEC : 0
-    const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS, slot), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS, slot)]
+    const ends = [this.newEnd(FileKind.PipeRead, pipe, slot), this.newEnd(FileKind.PipeWrite, pipe, slot)]
     const read = ends.includes(NONE) ? -Errno.NFILE : this.bind(slot, 0, ends[0]!, flags)
     const write = read < 0 ? read : this.bind(slot, 0, ends[1]!, flags)
     if (write >= 0) return [read, write] as const

@@ -216,7 +216,7 @@ const external: ProgramPreparation<WafflifyProcessOperation> = createWafflifyPre
 assert.deepEqual(external.prepare(bytes), product);
 assert.throws(() => createWafflifyPreparation(() => ({ wasm: product.bytes, receipt: {} })).prepare(bytes),
   /Invalid prepared program receipt/);
-assert.deepEqual(stagedProgramFiles("guest", { prepare: external, emitSymbols: true, emitReferences: false }),
+assert.deepEqual(stagedProgramFiles("guest", { prepare: external, emitSymbols: true, emitReferences: false }, 0),
   ["guest.wasm", "guest.wasm.gz", "guest.wasm.br", "guest-program.json", "guest-symbols.json"]);
 const checked = validatePreparedProgram(prepared, product.bytes);
 assert.deepEqual(checked.receipt, result.receipt);
