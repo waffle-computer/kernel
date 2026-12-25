@@ -430,7 +430,9 @@ test(
         WebAssembly.Module.customSections(module, ".debug_info").length > 0,
         strip === '"none"',
       )
-      assert.ok(WebAssembly.Module.imports(module).some((entry) => entry.name === "fd_prestat_get"))
+      assert.ok(
+        WebAssembly.Module.imports(module).some((entry) => entry.name === "path_filestat_get"),
+      )
     }
   },
   TEST_CAP_MS,

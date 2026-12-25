@@ -480,7 +480,6 @@ const cases: readonly ScriptCase[] = [
       "fchown(ends[1], KEEP, KEEP): ok",
       "fchown(ends[0], STRANGER, KEEP): EPERM",
     ),
-    fails: { new: "stat says that a pipe belongs to root" },
   },
   {
     name: "naming the owner again is a change of the file",
@@ -497,7 +496,6 @@ const cases: readonly ScriptCase[] = [
       "the host has one name: 1",
       "a version: 1, a machine: 1",
     ),
-    fails: { new: "uname and /proc tell two releases" },
   },
   // The scene `relative` is wrong on the new kernel, but right now and then: a relative path meets a change of the folder only
   // between two reads that follow each other, and on two busy cores one run in ten never does. It belongs here once the

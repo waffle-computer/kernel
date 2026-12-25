@@ -103,6 +103,36 @@ test("the answer of a call is not lost with the memory that was lent", () => {
   assert.deepEqual(bytes().slice(0, 65), new Uint8Array(65).fill(DIRECTORY, 0, 64))
 })
 
+test("an open asks for no more rights than the directory passes on", () => {
+  const PASSED_ON = 0b0110n
+  const seen: unknown[] = []
+  const { memory, bytes, calls } = host({
+    fd_fdstat_get: (_fd, output) => {
+      new DataView(memory.buffer).setBigUint64(Number(output) + 16, PASSED_ON, true)
+      return 0
+    },
+    path_open: (fd, _flags, _at, _length, _oflags, rights, inheriting) => {
+      seen.push([fd, rights, inheriting])
+      return 0
+    },
+  })
+  const paths = new StockPaths(
+    () => calls,
+    () => memory,
+    "/",
+    ["/"],
+  )
+  const place = put(bytes(), 0, "file")
+  const before = bytes().slice()
+  for (const directory of [AT_FDCWD, 7])
+    assert.equal(paths.calls.path_open!(directory, 0, ...place, 0, 0b1100n, -1n, 0, 64), 0)
+  assert.deepEqual(seen, [
+    [3, 0b0100n, PASSED_ON],
+    [7, 0b0100n, PASSED_ON],
+  ])
+  assert.deepEqual(bytes(), before)
+})
+
 test("what cannot be found or read is refused", () => {
   const { memory, bytes, seen, calls } = host()
   const paths = new StockPaths(

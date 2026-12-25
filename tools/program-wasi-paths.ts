@@ -14,9 +14,13 @@ const AT_FDCWD = -2
 const FIRST_FOLDER_FD = 3
 const FD_BYTES = 4
 const SIZE_BYTES = 4
+const FDSTAT_BYTES = 24
+const FDSTAT_INHERITING = 16
 const FILESTAT_BYTES = 64
 const FILESTAT_FILETYPE = 16
 const FILETYPE_DIRECTORY = 3
+/** Where `path_open` has the rights of the new descriptor, and those it passes on. */
+const OPEN_RIGHTS = [5, 6] as const
 
 type Argument = number | bigint
 export type Preview1Call = (...args: Argument[]) => number
@@ -177,6 +181,22 @@ export class StockPaths<Host extends object> {
     return end <= memory.length ? byteText(memory.subarray(start, end)) : undefined
   }
 
+  /**
+   * A program with `waffle-process.o` asks an open for every right a file can have, and the kernel gives
+   * what the directory allows. Node refuses to give more than the directory passes on.
+   */
+  private limitRights(args: Argument[], used: readonly Range[]): void {
+    borrow(this.bytes(), FDSTAT_BYTES, used, (at) => {
+      const status = this.ask("fd_fdstat_get", [args[0]!, at])
+      if (status !== SUCCESS) return status
+      const passedOn = memoryViews(this.memory())
+        .view()
+        .getBigUint64(at + FDSTAT_INHERITING, true)
+      for (const place of OPEN_RIGHTS) args[place] = BigInt(args[place]!) & passedOn
+      return SUCCESS
+    })
+  }
+
   /** The deepest folder that a path is in, and what is left of the path there. */
   private find(path: string): { readonly fd: number; readonly rest: string } | undefined {
     if (path === "") return undefined
@@ -192,7 +212,6 @@ export class StockPaths<Host extends object> {
 
   private call(name: string, { paths, uses }: PathCall, given: readonly Argument[]): number {
     const moved = paths.filter(([directory]) => given[directory] === AT_FDCWD)
-    if (moved.length === 0) return this.ask(name, given)
     const args = given.slice()
     const names: Buffer[] = []
     for (const [directory, pointer, length] of moved) {
@@ -207,6 +226,8 @@ export class StockPaths<Host extends object> {
     const used = paths
       .map(([, pointer, length]) => range(numbers[pointer], numbers[length]! >>> 0))
       .concat(uses?.(numbers) ?? [])
+    if (name === "path_open") this.limitRights(args, used)
+    if (moved.length === 0) return this.ask(name, args)
     const all = Buffer.concat(names)
     return borrow(this.bytes(), all.length, used, (start) => {
       this.bytes().set(all, start)
