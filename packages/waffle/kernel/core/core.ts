@@ -149,6 +149,7 @@ export class RustCore extends HostCalls {
         this.request(slot, ino, what, hash, this.textAt(text, length)),
       asked_over: (slot: number) => this.questions.withdraw(slot),
       spend: (calls: number) => this.spend(calls),
+      random: (bytes: number) => this.random(bytes),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
       kernel: { memory: modules.tables },
@@ -225,6 +226,10 @@ export class RustCore extends HostCalls {
   /** A call has done the work of so many more. */
   private spend(calls: number): void {
     if (this.budget) this.budget.value -= calls
+  }
+  /** For the devices of random bytes. The browser fills no shared memory. */
+  private random(bytes: number): void {
+    this.stage.set(crypto.getRandomValues(new Uint8Array(bytes)))
   }
   private get atOnce(): AtOnce {
     return this.kernel as unknown as AtOnce

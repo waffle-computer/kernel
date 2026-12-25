@@ -14,7 +14,7 @@ use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, ProcId};
-use ground::lock::{self, Outside, Quiet};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Found, Loaded};
 use ground::tables::files::{Descriptor, File};
@@ -179,7 +179,13 @@ pub extern "C" fn chmod(
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
-            let inode = changeable(find_node(edit.quiet(), question)?)?;
+            let node = find_node(edit.quiet(), question)?;
+            if let Node::Computed(link) = node
+                && follows
+            {
+                return set_linked_mode(*edit, question.who, link, mode);
+            }
+            let inode = changeable(node)?;
             if inode.row().mode().get().is(FileType::Link) {
                 return Err(Errno::ENOTSUP.into());
             }
@@ -192,6 +198,17 @@ pub extern "C" fn chmod(
             Ok(())
         })
     })
+}
+/// For what is open and has no file, by its link in `/proc`. Of these only a terminal has a mode that somebody can change.
+#[inline(always)]
+fn set_linked_mode(locked: Locked, who: Who, link: ProcId, mode: u32) -> Result<(), Refusal> {
+    let file = proc::open_file(locked.quiet(), link).map(FileId::row);
+    if let Some(file) = file
+        && let Behind::Tty | Behind::Master = Behind::of(file.kind().get())
+    {
+        return terminals::set_open_mode(locked, who, file, mode).unpack();
+    }
+    Err(Errno::EPERM.into())
 }
 /// `fchmod`
 #[unsafe(no_mangle)]
@@ -404,26 +421,39 @@ pub extern "C" fn access(
     let given = Given::new(directory, follows, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
-            let question = given.by(locked.quiet(), me)?;
             let quiet = locked.quiet();
-            match find_node(quiet, question)? {
-                Node::Stored(inode) if TerminalName::at(inode.row()).is_some() => {
-                    terminals::may_use(question.who, inode.row(), wanted).unpack()
-                }
-                Node::Stored(inode) => Rights::of(inode.row()).let_use(question.who, wanted),
-                // The link of a pipe or a terminal, which leads to that itself.
-                Node::Computed(file) if follows && proc::is_link(file) => {
-                    tell_linked(quiet, caller, file).unpack()?;
-                    told_rights(me.area().out()).let_use(question.who, wanted)
-                }
-                Node::Computed(file) => Ok(proc::may_use(quiet, question.who.uid, file, wanted)?),
-            }
+            let question = given.by(quiet, me)?;
+            let node = find_node(quiet, question)?;
+            may_use(quiet, caller, question.who, node, follows, wanted).unpack()
         })
+    })
+}
+/// Whether this user may use what a path has led to. `follows` says whether a link at its end was to be followed.
+#[inline(never)]
+pub fn may_use(
+    quiet: Quiet,
+    caller: u32,
+    who: Who,
+    node: Node,
+    follows: bool,
+    wanted: i32,
+) -> Packed<Result<(), Refusal>> {
+    let area = Caller::of(caller).area();
+    Packed::new(match node {
+        Node::Stored(inode) if TerminalName::at(inode.row()).is_some() => {
+            terminals::may_use(who, inode.row(), wanted).unpack()
+        }
+        Node::Stored(inode) => Rights::of(inode.row()).let_use(who, wanted),
+        // The link of a pipe or a terminal, which leads to that itself.
+        Node::Computed(link) if follows && proc::is_link(link) => tell_linked(quiet, caller, link)
+            .unpack()
+            .and_then(|()| told_rights(area.out()).let_use(who, wanted)),
+        Node::Computed(file) => proc::may_use(quiet, who.uid, file, wanted).map_err(Refusal::from),
     })
 }
 /// Of an open file that isn't in the store, which `out` tells about. None of them is a directory.
 #[inline(always)]
-fn told_rights(out: &Found) -> Rights {
+pub fn told_rights(out: &Found) -> Rights {
     Rights {
         uid: out.uid().get(),
         gid: out.gid().get(),
