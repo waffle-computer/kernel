@@ -9,7 +9,7 @@
 import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { BRIDGE_SECTION, CORE_FILE } from "../kernel/core/core.ts"
+import { BRIDGE_SECTION, CORE_FILE, LANES_FILE } from "../kernel/core/core.ts"
 import {
   type Allowed,
   finishModule,
@@ -46,6 +46,12 @@ const BRIDGE: Allowed = {
   variables: ["current", "known", "masks"],
 }
 const COUNTING: Allowed = { ...BRIDGE, imports: BRIDGE.imports.concat("test.tell") }
+/** The build of the same crate for programs behind lanes. */
+const FOR_LANES = ["lane"]
+const LANES: Allowed = {
+  imports: ["program.memory", "kernel.*", "host.*", "stage.*", "slow.*", "room.start"],
+  variables: ["apart", "current"],
+}
 
 interface Module {
   readonly name: string
@@ -98,12 +104,7 @@ export function compile(
   }
   return readFileSync(join(output, TARGET, "release", `${LIBRARIES[crate]}.wasm`))
 }
-/** The numbers that both languages share come from TypeScript. */
-function writeTables(root: string): void {
-  execFileSync(process.execPath, [join(root, "tooling/kernel-tables.ts")], { stdio: "inherit" })
-}
-
-/** Answers where the program is that puts pauses into a module. */
+/** Builds the tool that puts pauses into a module, and answers where it is. */
 export function buildPauses(repository: string): string {
   const tool = join(repository, CRATES, PAUSES)
   // From the root, because the settings beside the crates would make a module of it.
@@ -114,6 +115,32 @@ export function buildPauses(repository: string): string {
   )
   return join(process.env.CARGO_TARGET_DIR ?? join(tool, MADE), "release/waffle-kernel-pauses")
 }
+/** Puts the pauses into `input`. Answers the module and the list of its sites. */
+function pause(
+  tool: string,
+  input: string,
+  out: string,
+  options: readonly string[],
+): readonly [module: string, sites: string] {
+  const made = [`${out}.wasm`, `${out}-sites.json`] as const
+  execFileSync(tool, [input].concat(made, options), { stdio: "inherit" })
+  return made
+}
+/** The part for lanes with a pause before each load and store, for the test that looks at every address. No page gets it. */
+export function watchLanes(
+  repository: string,
+  tool: string,
+  out: string,
+): ReturnType<typeof pause> {
+  const named = `${out}-named.wasm`
+  writeFileSync(named, compile(repository, "bridge", FOR_LANES))
+  return pause(tool, named, out, PAUSED.loads)
+}
+/** The numbers that both languages share come from TypeScript. */
+function writeTables(root: string): void {
+  execFileSync(process.execPath, [join(root, "tooling/kernel-tables.ts")], { stdio: "inherit" })
+}
+
 /** Makes the three builds in `out`. */
 function buildKernel(root: string, out: string): void {
   const repository = resolve(root, "../..")
@@ -138,6 +165,9 @@ function buildKernel(root: string, out: string): void {
     }
   }
   addBridge(["plain"], [], BRIDGE)
+  // No program could catch what is thrown here, and the Worker of the lanes needs the exception itself. So it has no net.
+  const lanes = finishModule(LANES_FILE, compile(repository, "bridge", FOR_LANES), LANES)
+  for (const build of ["plain"].concat(Object.keys(PAUSED))) save(build, LANES_FILE, lanes)
   const tool = buildPauses(repository)
   /** With names, so that a pause can say where it is. */
   const named = (crate: string): string => {
@@ -146,14 +176,10 @@ function buildKernel(root: string, out: string): void {
     return file
   }
   const [core, checks] = [named("core"), named("checks")]
-  const pause = (input: string, build: string, name: string, options: readonly string[]): void => {
-    const made = [input, join(out, build, `${name}.wasm`), join(out, build, `${name}-sites.json`)]
-    execFileSync(tool, made.concat(options), { stdio: "inherit" })
-  }
   for (const [build, options] of Object.entries(PAUSED)) {
     mkdirSync(join(out, build), { recursive: true })
-    pause(core, build, "kernel", options)
-    pause(checks, build, "checks", options)
+    pause(tool, core, join(out, build, "kernel"), options)
+    pause(tool, checks, join(out, build, "checks"), options)
   }
   addBridge(Object.keys(PAUSED), ["checked"], COUNTING)
 }
