@@ -112,6 +112,9 @@ export class Page {
   remove(path: string): void {
     expect(this.tab.store.unlink(ROOT_INO, path)).toBe(0)
   }
+  has(path: string): boolean {
+    return this.tab.store.open(ROOT_INO, path, OpenFlag.READ, 0) >= 0
+  }
   save(): void {
     expect(this.tab.store.sync()).toBe(0)
   }

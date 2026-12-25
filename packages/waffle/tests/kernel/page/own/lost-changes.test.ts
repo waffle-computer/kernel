@@ -69,6 +69,46 @@ test("a save that the disk has refused leaves a note", async () => {
   expect(await heard(await site.open())).toEqual([loss()])
 })
 
+/** Shows what the next page would find if the disk Worker ended at one of its calls. The computer goes on, so all that is written is. */
+class WatchedFile extends MemoryFile {
+  onCall: (found: MemoryFile) => void = () => {}
+  private show(): void {
+    this.onCall(this.crashed(() => true))
+  }
+  override write(from: Uint8Array, place: { at: number }): number {
+    this.show()
+    return super.write(from, place)
+  }
+  override flush(): void {
+    this.show()
+    super.flush()
+  }
+}
+test("a page that is left during a save has lost nothing once all of it is written, though the disk hasn't said so", async () => {
+  const file = new WatchedFile()
+  const { site, page } = await changed({ file })
+  const ends: { found: MemoryFile; notes: [string, string][] }[] = []
+  file.onCall = (found) => {
+    page.changes.left()
+    ends.push({ found, notes: Array.from(site.storage.entries) })
+  }
+  page.save()
+  await page.end()
+  const areThere: boolean[] = []
+  for (const { found, notes } of ends) {
+    expect(notes).toHaveLength(1)
+    site.storage.entries.clear()
+    for (const [key, note] of notes) site.storage.setItem(key, note)
+    const next = await site.open({ file: found })
+    const isThere = next.has("/last")
+    expect(await heard(next)).toEqual(isThere ? [] : [loss()])
+    areThere.push(isThere)
+    await next.end()
+  }
+  expect(areThere[0]).toBe(false)
+  expect(areThere.at(-1)).toBe(true)
+})
+
 test("a page that has saved everything leaves no note", async () => {
   const { site, page } = await changed()
   page.save()

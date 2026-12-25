@@ -152,6 +152,8 @@ export class LostChanges {
     if (!isSame && !isReplaced) return undefined
     const latest = isSame ? found.latest : 0n
     if (latest < BigInt(note.last)) return msOf(latest)
+    // Two pages that have changed the volume apart from each other can have the same times, once the clock was set back. So for a
+    // page without its file no time says that the volume has the change. For one with its file it does, flushed or not.
     return note.isGivenUp ? note.since : undefined
   }
   /** Waits until the writer is gone for good. Until then somebody can come back to it, and it still has everything. */
