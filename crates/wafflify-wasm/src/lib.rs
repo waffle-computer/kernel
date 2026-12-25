@@ -100,6 +100,23 @@ pub extern "C" fn allocate(length: usize) -> *mut u8 {
     })
 }
 
+/// Leaves the companion Wasm bytes for these functions of `input` in the output, or a UTF-8
+/// diagnostic in the message.
+fn synthesize_into(call: &mut Call, input: &[u8], targets: TargetOrdinals<'_>) -> bool {
+    match synthesize(input, targets, &SynthesisOptions::default()) {
+        Ok(companion) => {
+            call.output = companion.bytes;
+            call.message.clear();
+            true
+        }
+        Err(error) => {
+            call.output.clear();
+            call.message = error.to_string();
+            false
+        }
+    }
+}
+
 /// Synthesizes the whole-closure lazy companion for a prepared ABI 2 `main.wasm` buffer placed
 /// into `input` via [`allocate`]. On success `output`/`output_len` holds the companion Wasm
 /// bytes; on failure `message`/`message_len` holds a UTF-8 diagnostic.
@@ -107,18 +124,7 @@ pub extern "C" fn allocate(length: usize) -> *mut u8 {
 pub extern "C" fn synthesize_companion() -> bool {
     with_call(|call| {
         let input = core::mem::take(&mut call.input);
-        match synthesize(&input, TargetOrdinals::All, &SynthesisOptions::default()) {
-            Ok(companion) => {
-                call.output = companion.bytes;
-                call.message.clear();
-                true
-            }
-            Err(error) => {
-                call.output.clear();
-                call.message = error.to_string();
-                false
-            }
-        }
+        synthesize_into(call, &input, TargetOrdinals::All)
     })
 }
 

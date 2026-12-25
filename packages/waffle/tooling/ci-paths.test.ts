@@ -1523,6 +1523,7 @@ test("program-smoke runs for SDK and runtime inputs", () => {
     "tools/program-release.test.ts",
     "tools/program-optimize.test.ts",
     "tools/program-wafflify.test.ts",
+    "packages/waffle/tests/kernel/guests/forks/two-ways.c",
     "tools/wasi-artifact-fixture.ts",
     "tools/fixtures/stock-locks.c",
     "tools/tsconfig.kernel-tools.json",
@@ -1792,11 +1793,8 @@ test("the kernel's tests have the programs that they start, with both cores", ()
     [coreSteps, packageTestsStepName],
     [kernelCoreSteps, tests],
   ] as const) {
-    const rust = steps.findIndex((step) => step.uses === "dtolnay/rust-toolchain@stable")
     const programs = steps.findIndex((step) => step.run === get)
-    // One of them is a tool that is built with cargo.
-    expect(rust, name).toBeGreaterThan(-1)
-    expect(programs, name).toBeGreaterThan(rust)
+    expect(programs, name).toBeGreaterThan(-1)
     expect(steps.findIndex((step) => step.name === name)).toBeGreaterThan(programs)
   }
   const run = stringField(kernelCoreSteps.find((step) => step.name === tests)?.run)
@@ -1816,13 +1814,13 @@ test("a change of the kernel's core or of what its tests need starts the job tha
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
       Array.from(
-        new Bun.Glob("packages/waffle/tests/kernel/{worker,apps}/*.test.ts").scanSync(
+        new Bun.Glob("packages/waffle/tests/kernel/{core/*,worker/*.test,apps/*.test}.ts").scanSync(
           repositoryRoot,
         ),
       ),
     ),
   )
-  expect(commands).toContain("bun tests/kernel/run.ts contract,compare bun")
+  expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")
   const crates = [
     "core/src/lib.rs",
     "abi/src/layout.rs",
@@ -1832,7 +1830,6 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   ]
   const inputs = tried.concat(
     crates.map((path) => `crates/kernel/${path}`),
-    "lab/programs/fork-modules/Cargo.toml",
     "crates/wafflify/src/lib.rs",
     "crates/Cargo.lock",
     "rust-toolchain.toml",

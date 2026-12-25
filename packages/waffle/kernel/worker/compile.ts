@@ -24,7 +24,10 @@ export interface Packed {
   readonly shared: boolean
   readonly long: boolean
   readonly fork: ForkParts | undefined
-  /** Names the program that its files of copies were made for. The same functions have other numbers in another build. */
+  /**
+   * Names what the build made together: the program and its files of copies. Another program has other numbers for the
+   * same functions, and another list puts other functions into each file.
+   */
   readonly build: string
 }
 const SECTION = "waffle.start"
@@ -45,16 +48,37 @@ export const FORK_SECTION = "waffle.fork"
 /** The names of the files of copies: the usual ones or all, and the rest. */
 export const forkFile = (id: string, file: number): string =>
   `${id}.${file === 0 ? "fork" : "fork-rest"}.wasm`
+/** Where a file of a program is served. */
+export type UrlOf = (file: string) => string
 /** A program waits for this, and a connection that has died without a word would keep it for minutes. */
 const FETCH_MS = 60_000
-/** `signal` comes when it doesn't wait any more. */
-export const fetchCopies = (url: string, signal: AbortSignal): Promise<WebAssembly.Module> =>
-  WebAssembly.compileStreaming(
-    fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_MS)]) }),
-  )
-/** Every file of copies says which program it is for. */
+/**
+ * The build is in the address, so a cache keeps the files of two builds apart. It can still have a wrong answer, from a
+ * server that didn't have the right file yet. So a second try goes past the cache. `signal` comes when nobody waits any
+ * more.
+ */
+export async function fetchCopies(
+  module: WebAssembly.Module,
+  file: number,
+  urlOf: UrlOf,
+  signal: AbortSignal,
+): Promise<WebAssembly.Module> {
+  const { id, build } = packedOf(module)
+  const url = new URL(new Request(urlOf(forkFile(id, file))).url)
+  url.searchParams.set("build", build)
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(FETCH_MS)])
+  const ask = async (cache: RequestCache): Promise<WebAssembly.Module> => {
+    const response = await fetch(url, { signal: limit, cache })
+    if (!response.ok) throw new Error(`${url} has the status ${response.status}`)
+    const copies = await WebAssembly.compileStreaming(response)
+    if (!isMadeFor(module, copies)) throw new Error(`${url} is from another build`)
+    return copies
+  }
+  return ask("default").catch(() => ask("reload"))
+}
+/** Every file of copies says which build it is from. */
 export const BUILD_SECTION = "waffle.build"
-/** Whether these copies are for exactly this program. They are when they were made here. */
+/** Whether the build made these copies together with this program. They fit too when they were made here. */
 export function isMadeFor(module: WebAssembly.Module, companion: WebAssembly.Module): boolean {
   if (WebAssembly.Module.customSections(module, SECTION).length === 0) return true
   const [build] = WebAssembly.Module.customSections(companion, BUILD_SECTION)

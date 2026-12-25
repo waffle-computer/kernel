@@ -17,7 +17,7 @@ export interface LinkedProgram {
 export function linkedSource(
   program: LinkedProgram,
 ): (signal: AbortSignal) => Promise<Uint8Array<ArrayBuffer>> {
-  // The app may change its own objects and bytes later.
+  // The app may change its own plan and bytes later.
   const core = keep(program.core)
   const libraries = program.libraries.map(keep)
   const { reserve } = program
@@ -35,7 +35,7 @@ export function linkedSource(
         ...libraries.map(bring),
       ])
       signal.throwIfAborted()
-      return mergeLinked({ core: main, libraries: others, reserve })
+      return await mergeLinked({ core: main, libraries: others, reserve })
     } catch (error) {
       failing.abort(error)
       throw error
@@ -45,6 +45,9 @@ export function linkedSource(
 const keep = (member: LinkedMember): LinkedMember => ({
   ...member,
   source: typeof member.source === "function" ? member.source : member.source.slice(),
+  checkpoint: { ...member.checkpoint },
+  initializeMemory: member.initializeMemory.slice(),
+  initialize: member.initialize.slice(),
 })
 const bytesOf = async ({ source }: LinkedMember, signal: AbortSignal): Promise<Uint8Array> =>
   typeof source === "function" ? source(signal) : source
