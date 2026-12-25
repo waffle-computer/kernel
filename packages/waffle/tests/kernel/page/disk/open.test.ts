@@ -226,6 +226,17 @@ test("a volume is opened only in the site's folder from before the first lock", 
   await expect(opening).rejects.toBeInstanceOf(SiteCleared)
   expect(site.opened).toBe(0)
 })
+test("a clear that comes just before the file is made is told as one, also without a sign", async () => {
+  const site = new Site()
+  const root = await site.getDirectory()
+  site.getFileHandle = () => {
+    site.getDirectory = () => Promise.resolve(new Site())
+    return Promise.reject(new Named("NotFoundError"))
+  }
+  const own = openOwn({ root: Promise.resolve(root), sign: NO_SIGN })
+  const opening = own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  await expect(opening).rejects.toBeInstanceOf(SiteCleared)
+})
 test("the first look is over when the site's folder is there, or when it failed", async () => {
   const site = new Site()
   const folder = Promise.withResolvers<Directory>()

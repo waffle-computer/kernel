@@ -254,14 +254,29 @@ test("a sign that was made just now is not enough: the site's folder has to say 
   for (const count of [3, 3]) expect([await file.isCurrent(), asked()]).toEqual([true, count])
   setSystemTime()
 })
+test("a folder that was compared before the sign was old is compared once more", async () => {
+  const storage = new FakeStorage()
+  const { file } = await openWithSign(storage, Date.now())
+  const root = await storage.getDirectory()
+  // The clear deletes the file after this comparison, and then the sign gets old.
+  spyOn(storage, "getDirectory").mockImplementationOnce(async () => {
+    storage.site++
+    setSystemTime(Date.now() + 60_000)
+    return root
+  })
+  expect([await file.isCurrent(), await file.isCurrent()]).toEqual([true, false])
+  setSystemTime()
+})
 test("a clear that had left only the file when the sign was made is noticed", async () => {
   const storage = new FakeStorage()
   await open(storage)
   const { file } = await openWithSign(storage, Date.now())
   storage.site++
   storage.files.clear()
-  expect(await file.isCurrent()).toBe(false)
+  setSystemTime(Date.now() + 60_000)
+  expect([await file.isCurrent(), await file.isCurrent()]).toEqual([false, false])
   expect(file.isLost).toBe(false)
+  setSystemTime()
 })
 test("after a clear nobody asks for the site's folder any more, not even to open the file again", async () => {
   const storage = new FakeStorage()
