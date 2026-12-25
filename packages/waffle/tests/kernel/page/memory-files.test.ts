@@ -256,14 +256,14 @@ test.each(REFUSALS)("a browser without memory is a full disk, and loses nothing:
     if (isEmpty) throw refusal
     return new Uint8Array(bytes)
   }
-  const { store, fill, wrongPages } = world(new FileInMemory(make), LARGE_LIMIT)
+  const { store, keeper, fill, wrongPages } = world(new FileInMemory(make), LARGE_LIMIT)
   const before = fill("/a", SIZES.pages)
   isEmpty = true
   const { answer, pages } = fill("/b")
   expect([before.pages, answer]).toEqual([SIZES.pages, -Errno.NOSPC])
   expect(pages).toBeLessThan(LARGE_LIMIT / 4)
-  // A program that asks for its data on the disk hears it too.
-  expect(store.sync()).toBe(-Errno.NOSPC)
+  // Both errors mean that there is no more room, and not that something broke.
+  expect(keeper().refusal).toBe(Errno.NOSPC)
   expect(wrongPages("/a", SIZES.pages) + wrongPages("/b", pages)).toBe(0)
   isEmpty = false
   expect(store.unlink(ROOT_INO, "/a")).toBe(0)
