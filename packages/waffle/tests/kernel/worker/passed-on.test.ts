@@ -8,7 +8,9 @@ import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { MEMORY } from "../../../kernel/worker/memory-budget.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
-import { bootReleased } from "../check.ts"
+import { undone } from "../../../kernel/worker/undo.ts"
+import { bootReleased, bootWith } from "../check.ts"
+import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { build, call, constant } from "./module.ts"
 
@@ -27,7 +29,8 @@ async function memories(host: Host, script: string): Promise<{ made: number; pas
   const before = { ...host.slots.counts }
   expect(await sh(host, script)).toMatchObject({ status: 0, err: "" })
   const { made, passedOn, wrong } = host.slots.counts
-  // The build of a released program leaves out what shows its globals. The list takes no more than twenty lines.
+  // The build of a released program leaves out what shows its globals, so only its memory is compared here. The list takes no
+  // more than twenty lines.
   expect(wrong.splice(0).filter((line) => !line.endsWith("no globals to compare"))).toEqual([])
   const passed = passedOn - before.passedOn
   return { made: made - before.made - passed, passedOn: passed }
@@ -60,6 +63,23 @@ testReleased("a script with few programs makes each of them once", async () => {
   const loop = "for i in 1 2 3; do clear; echo a | cat; seq 1; echo b | wc -c; done"
   expect(await memories(host, loop)).toEqual({ made: 5, passedOn: 0 })
   expect(await memories(host, loop)).toEqual({ made: 0, passedOn: 0 })
+})
+
+testReleased("a program that runs again has the globals of one that never ran", async () => {
+  // As it was before its build packed it. This kernel prepares it, and then its globals can be seen.
+  const source = undone(await Bun.file(`${RELEASE}/bash.wasm`).bytes())
+  const row = { id: "bash", path: "/usr/bin/bash", aliases: [] }
+  const host = await bootWith([row], () => source, undefined, { checked: true })
+  const script = "f() { echo $1 $(echo b); }; f a"
+  for (let time = 0; time < 2; time++)
+    expect(await sh(host, script, { argv: [row.path, "-c", script] })).toMatchObject({
+      out: "a b\n",
+      status: 0,
+    })
+  const { checked, reused, wrong } = host.slots.counts
+  expect(wrong).toEqual([])
+  expect(checked).toBeGreaterThan(0)
+  expect(reused).toBeGreaterThan(0)
 })
 
 /** What the memories of seven programs that have ended take is all that there is. */
