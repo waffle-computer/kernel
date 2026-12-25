@@ -2,7 +2,7 @@
  * Two may never have the lock at once, also when a Worker is ended while it has it. One thread plays the page and all Workers.
  * The lock's `chaos` runs after a look at who has it and before what follows from that look, so each test has exactly one order.
  */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import {
   Condemned,
   DISK_OWNER,
@@ -40,7 +40,8 @@ function scene() {
     worker.begin()
     return worker
   }
-  return { page, files, start, other: start(OTHER), gone: start(GONE) }
+  const storeOf = (number: number): Files => new Files(memory, at, number + 1)
+  return { page, files, start, storeOf, other: start(OTHER), gone: start(GONE) }
 }
 function thrownBy(work: () => void): unknown {
   try {
@@ -135,6 +136,32 @@ test.each([
     let before = 0
     meanwhile(gone, () => (before = beginChange(other)))
     expect(() => goOn(gone)).toThrow(Condemned)
+    endChange(other, before)
+    expect(page.mutex.holder).toBe(0)
+    expect(page.audit()).toEqual([])
+  },
+)
+
+test.each([
+  ["the kernel", (worker: Kernel): void => worker.abandon()],
+  ["the file store", (_: Kernel, files: Files): void => void files.rollback()],
+] as const)(
+  "a Worker that was told to stop is cut off with the lock, and somebody takes it while %s tidies up: the other change stays",
+  (_, tidyUp) => {
+    const { page, storeOf, other, gone } = scene()
+    const files = storeOf(GONE)
+    gone.handles = files
+    endWithTheLock(page, gone)
+    let before = 0
+    for (const lock of [gone.mutex, files.lock]) {
+      const held = spyOn(lock, "held").mockImplementationOnce(() => {
+        held.mockRestore()
+        const isHeld = lock.held()
+        before = beginChange(other)
+        return isHeld
+      })
+    }
+    expect(() => tidyUp(gone, files)).toThrow(Condemned)
     endChange(other, before)
     expect(page.mutex.holder).toBe(0)
     expect(page.audit()).toEqual([])

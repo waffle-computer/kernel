@@ -2298,7 +2298,8 @@ export class SharedStore implements Store {
    * catches the throw calls it. No program can: it ends by such a call, and then `Kernel.abandon` does this.
    */
   rollback(): number {
-    if (!this.lock.held()) return 0
+    // A Worker that was told to stop hears of it in `take` and changes nothing.
+    if (!this.lock.held() || !this.lock.take()) return 0
     const undone = this.repair()
     this.leave()
     return undone
