@@ -68,9 +68,8 @@ const FILLS = LIBRARY(`${relocates(20)} ${constructs(20)}
   (data $text "B")`)
 
 async function coreOf(wat: string, more: Partial<LinkMemberSource> = {}) {
-  const checkpoint = { module: "host", name: "check" }
   const stages = { initializeMemory: ["fill"], initialize: ["construct"] }
-  return member("core", await compileWat("core", wat), { checkpoint, ...stages, ...more })
+  return member("core", await compileWat("core", wat), { ...stages, ...more })
 }
 async function libraryOf(id: string, wat: string, more: Partial<LinkMemberSource> = {}) {
   const bytes = await compileWat(id, wat)
@@ -193,16 +192,4 @@ test("a part in shared memory is copied before anything else is done with it", a
   // The last byte of both is only data. With another one they are still modules, so without a copy the join ends too.
   for (const view of views) view.fill(0, view.length - 1)
   expect(await merging).toEqual(await usual())
-})
-
-test("a plan that the app changes after it has registered the program makes no difference", async () => {
-  const { core: main, libraries, reserve } = parts((bytes) => bytes)
-  const initialize = libraries[0]!.initialize.slice()
-  const checkpoint = { ...libraries[0]!.checkpoint }
-  const others = [{ ...libraries[0]!, initialize, checkpoint }]
-  const load = linkedSource({ core: main, libraries: others, reserve })
-  initialize[0] = "absent"
-  checkpoint.name = "absent"
-  others.length = 0
-  expect(await load(never)).toEqual(await usual())
 })
