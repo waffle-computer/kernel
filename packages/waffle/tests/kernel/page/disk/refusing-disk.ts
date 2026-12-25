@@ -22,7 +22,8 @@ import { put } from "../../../store/one-value.ts"
 
 export const SIZES: StoreSizes = { inodes: 256, dentries: 512, handles: 16, pages: 64 }
 const DISK = 9
-const FILE_PAGES = 16
+/** As many as one call takes when memory has room for 64. */
+const FILE_PAGES = 12
 /** When a program deletes a file. A disk that refuses takes that too, unlike a new file. */
 export const Moment = {
   /** The disk refuses the last save. */
