@@ -291,8 +291,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
     p.startedIn = 0
     if (startedIn !== 0 && startedIn === this.kernel.proc(p.home, P.Cwd)) this.keepCwd(p)
   }
-  /** The one that the call has kept already, or 0. */
+  /** The one that the call has kept already, or 0. Every quick `stat` and `open` of a program with threads asks. */
   keptCwd(p: Task): number {
+    if (p.uses.length === 0) return 0
     return (p.uses.find(({ fd }) => fd === AT_CWD)?.file ?? NONE) + 1
   }
   /** While a spawned child is prepared, its parent, whose call that is. */
