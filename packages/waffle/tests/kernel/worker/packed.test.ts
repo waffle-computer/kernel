@@ -188,14 +188,9 @@ function unshared(source: Bytes): Bytes {
 test("nobody gets a memory for an import that only looks like that of the build", async () => {
   const bytes = unshared(shared())
   expect(takes(new WebAssembly.Module(bytes), { initial: PAGES, maximum: MOST })).toBe(true)
-  await expect(compile(NUMBER, bytes, admission)).rejects.toThrow("memory that is not shared")
-  await expect(compile(NONE, bytes, admission)).rejects.toThrow(
-    "a program from outside with a memory",
-  )
   for (const id of [NUMBER, NONE])
-    await expect(compile(id, prepare(small(MOST)).bytes, admission)).rejects.toThrow(
-      WebAssembly.CompileError,
-    )
+    for (const source of [bytes, prepare(small(MOST)).bytes])
+      await expect(compile(id, source, admission)).rejects.toThrow("memory that is not shared")
 })
 
 // For which kernel it is
