@@ -263,6 +263,10 @@ class Silent extends Names {
   isOver(name: string): boolean {
     return this.about(name).every(({ signal }) => signal.aborted)
   }
+  /** Nobody wants the answer any more, or none came in time. */
+  why(name: string): string {
+    return (this.about(name)[0]!.signal.reason as DOMException).name
+  }
 }
 const overStream = (message: Uint8Array): Uint8Array =>
   Uint8Array.of(message.length >> 8, message.length & 0xff, ...message)
@@ -272,30 +276,35 @@ const LEAVES = {
 } as const
 
 const KINDS = [
-  [SocketType.DGRAM, "datagram.test", "later-datagram.test"],
-  [SocketType.STREAM, "stream.test", "later-stream.test"],
+  [SocketType.DGRAM, "datagram.test", "other-datagram.test"],
+  [SocketType.STREAM, "stream.test", "other-stream.test"],
 ] as const
 
 for (const [how, leave] of Object.entries(LEAVES))
-  test(`a question is over when the program that asked ${how}, and another one goes on`, async () => {
-    const silent = new Silent(KINDS.flatMap(([, first, later]) => [first, later]))
-    const gateway = await outside.gateway(silent.way)
-    const ask = async (type: SocketType, name: string): Promise<Program> => {
-      const program = new Program(gateway, type)
-      program.say(question(name, 1))
-      await silent.heard(name)
-      return program
-    }
-    for (const [type, first, later] of KINDS) {
-      const leaving = await ask(type, first)
-      const staying = await ask(type, later)
-      leave(leaving)
-      // By itself the later one would be over only after this one.
-      while (!silent.isOver(first)) await tick()
-      expect(silent.isOver(later)).toBe(false)
-      staying.end()
-    }
-  })
+  test(
+    `a question is over when the program that asked ${how}, and another one goes on`,
+    async () => {
+      const silent = new Silent(KINDS.flatMap(([, name, other]) => [name, other]))
+      const gateway = await outside.gateway(silent.way)
+      const ask = async (type: SocketType, name: string): Promise<Program> => {
+        const program = new Program(gateway, type)
+        program.say(question(name, 1))
+        await silent.heard(name)
+        return program
+      }
+      const why = async (name: string): Promise<string> => {
+        while (!silent.isOver(name)) await tick()
+        return silent.why(name)
+      }
+      for (const [type, name, other] of KINDS) {
+        await ask(type, other)
+        leave(await ask(type, name))
+      }
+      const reasons = KINDS.map(([, name, other]) => Promise.all([name, other].map(why)))
+      expect(await Promise.all(reasons)).toEqual(KINDS.map(() => ["AbortError", "TimeoutError"]))
+    },
+    LIMIT_MS,
+  )
 
 test("a program that only ends what it says still gets the answer", async () => {
   const [asked, go] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
