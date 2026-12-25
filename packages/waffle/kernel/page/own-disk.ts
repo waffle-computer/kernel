@@ -146,7 +146,8 @@ export class OwnDisk {
    */
   async close(store: StoreWords, limitMs: number): Promise<boolean> {
     const isKept = await this.saveLast(store, limitMs)
-    this.hasLetGo = isAway(store.w)
+    // The Worker calls its file closed as soon as it leaves the line for the volume, and may have just got the lock or get it yet.
+    this.hasLetGo = isAway(store.w) && !(await this.stuck.isHeld())
     return isKept
   }
   private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {
