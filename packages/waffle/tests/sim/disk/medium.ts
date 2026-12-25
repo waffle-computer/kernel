@@ -197,13 +197,6 @@ export class Medium {
   wantRoot(record: Uint8Array): void {
     this.wholeRoots.want(record)
   }
-  /** A program finds a root record that is there only in part. */
-  get hasTornRoot(): boolean {
-    return ROOT_SECTORS.some((root) => {
-      const sector = this.cached.get(root) ?? EMPTY_SECTOR
-      return sector.some((byte) => byte !== 0) && !this.wholeRoots.isWhole(sector)
-    })
-  }
   /** A program finds a whole root record there, or the disk has had one for certain. */
   get mustHaveRoot(): boolean {
     return this.hadRoot || this.hasRootIn(this.cached)

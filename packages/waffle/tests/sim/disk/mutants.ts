@@ -439,6 +439,17 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "programs-take-no-names-from-others",
   },
   {
+    // An old piece in one of the two places is nobody's sign.
+    name: "old-piece-counts-as-a-strange-record",
+    file: ROOT,
+    find: "    if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
+    replace: `    if (now.some((words) => judge(words) === Slot.TORN)) return false
+    if (!now.every((words, place) => isSame(words, known[place]!))) return false
+`,
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "old-piece-of-a-root-record",
+  },
+  {
     name: "mark-goes-with-a-new-mode",
     file: tableFile("shared-store.ts"),
     find: "(old & ~PERMISSIONS) | (mode & PERMISSIONS)",

@@ -71,6 +71,8 @@ const tears = (root: number, bytes: number, part: Partial<Fault> = {}): Fault =>
 })
 /** All of a mark, but not all of the record. */
 const WITH_MARK = 64
+/** The number of the record, but nothing of the mark behind it, and with one word of that. */
+const [WITH_NUMBER, WITH_FIRST_OF_MARK] = [36, 40] as const
 /** A mount reads the two root records, then without a tree the log, and then what the last commit wrote. */
 const cannotRead = (nth: number, times = 1): Partial<Turn> => ({
   faults: [fault({ call: IoCall.READ, nth, times, mounting: true })],
@@ -1008,6 +1010,30 @@ export const cases = {
     turn([other, sync], HIDDEN),
     turn([mkdir, sync, chmod, sync], {
       faults: [tears(1, WITH_MARK, { kind: FaultKind.TORN_ENDED })],
+    }),
+    turn([read]),
+  ),
+  /**
+   * A piece of a newer root record has made the older one useless. The next tab wants to write the older one's number again, and
+   * of that only the beginning arrives. So the older record is whole again, although nobody has written it.
+   */
+  "old-root-record-is-whole-again": scenario(
+    CHROMIUM,
+    turn([write, sync, chmod, sync, chmod, sync], {
+      ...NEW_TREES,
+      faults: [tears(2, WITH_FIRST_OF_MARK, { kind: FaultKind.TORN_ENDED })],
+    }),
+    turn([other, sync], { faults: [tears(1, WITH_NUMBER, { kind: FaultKind.TORN_ENDED })] }),
+    turn([read]),
+  ),
+  /** The file ends for a tab while such a piece is there, and before the tab has written anything. It goes on. */
+  "old-piece-of-a-root-record": scenario(
+    CHROMIUM,
+    turn([write, sync, chmod, sync], {
+      faults: [tears(1, WITH_MARK, { kind: FaultKind.TORN_ENDED })],
+    }),
+    turn([other, sync], {
+      faults: [fault({ call: IoCall.WRITE, nth: 0, kind: FaultKind.ENDED })],
     }),
     turn([read]),
   ),
