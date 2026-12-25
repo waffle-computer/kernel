@@ -342,7 +342,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     files.begin()
     const file = kernel.freeFile(slot)
     if (file < 0) return files.abort(-ENFILE)
-    const handle = files.newHandle(files.inoOf(opened), OpenFlag.PATH, file + 1)
+    const handle = files.newHandle(files.inoOf(opened), OpenFlag.PATH, file + 1, files.entryOfOpen(opened))
     if (handle === 0) return files.abort(-ENFILE)
     kernel.keepProgram(slot, file, handle)
     return files.end()
@@ -820,7 +820,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
   link(p: Task, fromFd: number, from: string, follow: boolean, toFd: number, to: string): number {
     const source = this.base(p, fromFd, from)
     const target = source < 0 ? source : this.base(p, toFd, to)
-    return this.files.waited(target < 0 ? target : this.files.link(source, from, target, to, follow))
+    const result = target < 0 ? target : this.files.link(source, from, target, to, follow)
+    // A pipe or terminal is in no folder, so no folder is on the same volume.
+    return this.files.waited(result === OPEN_FILE ? -Errno.XDEV : result)
   }
   symlink(p: Task, target: string, dirfd: number, path: string): number {
     const dir = this.base(p, dirfd, path)

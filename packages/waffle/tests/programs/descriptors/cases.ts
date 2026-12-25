@@ -577,6 +577,7 @@ const cases: readonly Case[] = first.concat(
         "it: /work/b/two",
         "the new name: /work/a/new",
         "without following: EXDEV",
+        "a name for a pipe: EXDEV",
         "after its own name is gone: ok",
         "it: deleted",
         "after all are gone: ENOENT",

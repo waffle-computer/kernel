@@ -4,7 +4,7 @@
  */
 import "../../../kernel/core-install.ts"
 import { expect, test } from "bun:test"
-import { check, type Files, newStat, OpenFlag, ROOT_INO, StoreErrno } from "../core.ts"
+import { check, F, type Files, newStat, OpenFlag, P, ROOT_INO, StoreErrno } from "../core.ts"
 import { copyOf, makeWorld, newWorker, OTHER, restore, tablesOf, WORKER } from "../world.ts"
 
 const [FIRST, SECOND, MOVED, REPLACED] = ["/open/a", "/open/d/two", "/open/e/three", "/open/b"]
@@ -79,3 +79,18 @@ for (const [what, [act, after]] of Object.entries(ACTS))
     }
     expect(Array.from(met)).toEqual([SECOND, after])
   })
+
+test("the program that a start keeps has the name it was opened by, also after a move", () => {
+  const { calls, files, kernel, tasks } = makeWorld()
+  const { slot } = tasks[0]!
+  calls.actFor(slot)
+  expect(files.link(ROOT_INO, FIRST, ROOT_INO, SECOND)).toBe(0)
+  const opened = files.open(ROOT_INO, SECOND, OpenFlag.PATH, 0)
+  expect(calls.keepProgram(slot, opened)).toBe(0)
+  const kept = kernel.fileWord(kernel.proc(slot, P.Uses) - 1, F.Target)
+  files.close(opened)
+  const name = (): string | number => files.pathOfOpen(files.inoOf(kept), kept)
+  expect(name()).toBe(SECOND)
+  expect(files.rename(ROOT_INO, SECOND, ROOT_INO, MOVED)).toBe(0)
+  expect(name()).toBe(MOVED)
+})

@@ -91,6 +91,23 @@ The site of the test suite `package` in
 `/etc/hosts`, `/etc/resolv.conf` and `/etc/services` are ordinary files that belong to root, with mode `0644`.
 A start adds those that are missing and leaves the others as they are, so a saved volume keeps its own.
 
+### Names of open files
+
+`readlink` of `/proc/PID/fd/N` answers the name that the file was opened by, as on Linux. The release
+answers the file's first remaining name. When the name or a folder above it is moved, the link says the
+new path. A later name of the same file changes nothing.
+
+These differ from Linux:
+
+- When the name that the file was opened by has been removed or replaced, the link says `/ (deleted)`.
+  Linux puts the old path before ` (deleted)`. Both say so also when the file has other names.
+- `/proc/PID/exe` looks up the path that the program was started from. After that file was moved it says
+  the old path with ` (deleted)`, where Linux says the new one. After another file took its place it says
+  the path without ` (deleted)`.
+- A folder that a program watches hears of changes through a file that is open. After the file's name in
+  that folder is gone, Linux still tells the folder about it under the old name, unless the watch has
+  `IN_EXCL_UNLINK`. Waffle tells the folder of another name of the file, if there is one.
+
 ## What the release supports
 
 | Area                                       | Capability and limits                                                                                                                                              |

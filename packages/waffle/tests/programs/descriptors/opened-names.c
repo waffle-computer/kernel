@@ -127,12 +127,15 @@ static void one_name(void) {
   show("none is left", fd);
 }
 static void link_descriptor(void) {
+  int ends[2];
   two_names();
+  must(pipe(ends), "pipe");
   int two = by("b/two");
   say("a name for a descriptor", linkat(AT_FDCWD, descriptor(two), AT_FDCWD, "a/new", AT_SYMLINK_FOLLOW));
   show("it", two);
   show("the new name", by("a/new"));
   say("without following", linkat(AT_FDCWD, descriptor(two), AT_FDCWD, "a/newer", 0));
+  say("a name for a pipe", linkat(AT_FDCWD, descriptor(ends[0]), AT_FDCWD, "a/pipe", AT_SYMLINK_FOLLOW));
   must(unlink("b/two"), "unlink");
   say("after its own name is gone", linkat(AT_FDCWD, descriptor(two), AT_FDCWD, "b/new", AT_SYMLINK_FOLLOW));
   show("it", two);
