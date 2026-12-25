@@ -59,10 +59,14 @@ class NewMachine implements Machine {
     await this.boot()
     return { out: "", err: `it did not end in ${run.limitMs} ms: ${where}`, status: HUNG }
   }
-  async open(argv: readonly string[], env?: Readonly<Record<string, string>>): Promise<Terminal> {
+  async open(
+    argv: readonly string[],
+    env?: Readonly<Record<string, string>>,
+    limitMs?: number,
+  ): Promise<Terminal> {
     const plan = { argv, env: { ...ENV, ...env }, rows: ROWS, columns: COLUMNS }
     const { terminal, pid } = await current().call<Session>("openSession", [plan])
-    const talk = new Talk()
+    const talk = new Talk(limitMs)
     talk.screen = screens().attach(terminal, talk.onOutput)
     talk.exit = current()
       .call<ExitStatus>("endOf", [pid])

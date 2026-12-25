@@ -14,6 +14,7 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 - `new` is the kernel in this package, and what runs when you name none. `today` is the one before it. See [The kernel before this one](#the-kernel-before-this-one).
 - A case runs when its name has one of your words in it.
 - `--times 10` runs everything ten times, to find cases that are only right most of the time.
+- `--known-seconds 5` ends each case that is known to fail after five seconds, as a whole, and names those that it ended. CI runs so. When you repair something slow, leave it out: then such a case has as long as before, and you see that it is right now.
 - `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
 - Without arguments the command lists all suites, with their engines.
 - It prints what was wrong and what was expected. It ends with 0 only if everything was right.
@@ -79,7 +80,7 @@ export default cases
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
 2. Run it in `bun`, and at the end in `browsers`, with `--times 3`.
-3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
+3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
 ## A call in both versions of the core
