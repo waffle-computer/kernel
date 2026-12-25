@@ -17,7 +17,10 @@ function measure(sizes: readonly number[]): Copied[] {
   const window = new Uint8Array(new SharedArrayBuffer(2 * PAGE_BYTES)).fill(7)
   const own = new WebAssembly.Memory({ initial: 2, maximum: 2 })
   const tables = new WebAssembly.Memory({ initial: 256, maximum: 256, shared: true })
-  const targets = { "own memory": new Uint8Array(own.buffer), "beside the tables": new Uint8Array(tables.buffer) }
+  const targets = {
+    "own memory": new Uint8Array(own.buffer),
+    "beside the tables": new Uint8Array(tables.buffer),
+  }
   const copy = (bytes: Uint8Array, length: number, times: number): number => {
     const from = performance.now()
     for (let i = 0; i < times; i++) {
@@ -35,7 +38,9 @@ function measure(sizes: readonly number[]): Copied[] {
   }
   const one = (to: string, bytes: Uint8Array, length: number): Copied => {
     const times = timesFor(bytes, length)
-    const all = Array.from({ length: BATCHES }, () => copy(bytes, length, times) / times).sort((a, b) => a - b)
+    const all = Array.from({ length: BATCHES }, () => copy(bytes, length, times) / times).sort(
+      (a, b) => a - b,
+    )
     return { to, bytes: length, ns: all[BATCHES >> 1]! * 1e6 }
   }
   return Object.entries(targets).flatMap(([to, bytes]) => sizes.map((size) => one(to, bytes, size)))
@@ -44,6 +49,9 @@ function measure(sizes: readonly number[]): Copied[] {
 export async function measureCopies(run: TestRun): Promise<void> {
   const page = await KernelPage.open(run)
   const all = await page.tab.evaluate(measure, SIZES)
-  const rows = all.map(({ to, bytes, ns }) => `${to.padEnd(18)} ${String(bytes).padStart(6)} bytes ${ns.toFixed(0).padStart(7)} ns`)
+  const rows = all.map(
+    ({ to, bytes, ns }) =>
+      `${to.padEnd(18)} ${String(bytes).padStart(6)} bytes ${ns.toFixed(0).padStart(7)} ns`,
+  )
   run.note(["a copy in and one out"].concat(rows).join("\n"))
 }

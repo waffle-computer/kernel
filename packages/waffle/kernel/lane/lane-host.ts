@@ -391,7 +391,7 @@ export class LaneHost extends Host {
    * an `open` may only then come to its second half, and that waits too.
    */
   private serve(runner: Runner, served: Served, args: readonly (number | bigint)[]): void {
-    const now = this.make(runner, served, args)
+    const now = this.begin(runner, served, args)
     const late = this.takeLate()
     if (this.options.traceLanes) this.trace(runner, served.name, args, late ?? now)
     if (!late) return this.done(runner, now)
@@ -401,7 +401,7 @@ export class LaneHost extends Host {
       )
       .catch((error: unknown) => this.leave(runner, error))
   }
-  private make(runner: Runner, { call }: Served, args: readonly (number | bigint)[]): number {
+  private begin(runner: Runner, { call }: Served, args: readonly (number | bigint)[]): number {
     try {
       return call(...args) as number
     } catch (error) {

@@ -35,7 +35,10 @@ function makeMore([kind, count]: [Kind, number]): { ms: number[]; error?: string
     const from = performance.now()
     try {
       const made = makers[kind]()
-      kept.push(made, new Uint8Array(made instanceof WebAssembly.Memory ? made.buffer : made).fill(1))
+      kept.push(
+        made,
+        new Uint8Array(made instanceof WebAssembly.Memory ? made.buffer : made).fill(1),
+      )
     } catch (error) {
       return { ms, error: String(error) }
     }
@@ -55,7 +58,12 @@ async function reserved(page: KernelPage): Promise<number> {
 function fastPlaces(run: TestRun): string {
   const { browserLog } = run.plan
   const text = existsSync(browserLog) ? readFileSync(browserLog, "utf8") : ""
-  return Array.from(text.matchAll(/fast memories =\s+(\d+)\/(\d+)/g)).at(-1)?.slice(1).join("/") ?? "no log"
+  return (
+    Array.from(text.matchAll(/fast memories =\s+(\d+)\/(\d+)/g))
+      .at(-1)
+      ?.slice(1)
+      .join("/") ?? "no log"
+  )
 }
 const close = (run: TestRun, page: KernelPage): Promise<unknown> =>
   run.lifecycle.closeContext(page.tab.context)
