@@ -612,7 +612,7 @@ const TYPING: Cases = {
     },
     call: (p) => type(p, "kept\r"),
   },
-  "type nothing": { prepare: terminal, call: (p) => p.write(MASTER, 0), notInRust: true },
+  "type nothing": { prepare: terminal, call: (p) => p.write(MASTER, 0) },
 }
 
 const READING: Cases = {
@@ -740,7 +740,6 @@ const READING: Cases = {
       type(p, "a\r")
     },
     call: (p) => p.read(SLAVE, 0),
-    notInRust: true,
   },
   "read in raw mode": {
     prepare: (p) => {
@@ -813,7 +812,6 @@ const READING: Cases = {
       open(p, "/dev/tty", { rights: 0x40 })
     },
     call: (p) => p.read(2, 100),
-    notInRust: true,
   },
   "read the master": {
     prepare: (p) => {
@@ -856,7 +854,7 @@ const READING: Cases = {
 const PRINTING: Cases = {
   "print a word": { prepare: terminal, call: (p) => print(p, "word") },
   "print lines and tabs": { prepare: terminal, call: (p) => print(p, "a\tb\nc\r\x1b[1mé\b\n") },
-  "print nothing": { prepare: terminal, call: (p) => p.write(SLAVE, 0), notInRust: true },
+  "print nothing": { prepare: terminal, call: (p) => p.write(SLAVE, 0) },
   "print for somebody who looks": {
     prepare: (p) => {
       terminal(p)

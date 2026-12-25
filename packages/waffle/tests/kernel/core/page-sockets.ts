@@ -412,9 +412,8 @@ export const PAGE_SOCKET_CASES: Cases = {
       f.equal(`dial ${fd}`, page.dial(fd, HERE, 1), -errno)
       f.equal(`accept ${fd}`, page.accept(fd), -errno)
     }
-    // TypeScript says why.
-    f.equal("read 50", page.read(50, 1), undefined)
-    f.equal("write 50", page.write(50, pattern(1)), undefined)
+    f.equal("read 50", page.read(50, 1), -Errno.BADF)
+    f.equal("write 50", page.write(50, pattern(1)), -Errno.BADF)
     f.isWhole(h)
   },
 }

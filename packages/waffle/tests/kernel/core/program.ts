@@ -403,8 +403,6 @@ export class Program {
   /** Sets the position of a file. A function of its own, for loops that are timed. */
   readonly seekTo = (fd: number, position: number): number | undefined =>
     this.call(WASI, "fd_seek", fd, BigInt(position), Whence.SET, SEEK_OUT)
-  readonly flagsTo = (fd: number, out: number): number | undefined =>
-    this.call(WASI, "fd_fdstat_get", fd, out)
   /** The paths are below open directories. */
   rename(fromDir: number, from: string, toDir: number, to: string): number | undefined {
     const text = new TextEncoder()

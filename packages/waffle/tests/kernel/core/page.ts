@@ -300,8 +300,6 @@ const BROUGHT = "/open/net"
 const FEW_QUESTIONS = 5
 const LONGEST = `/${"d/".repeat(2047)}`
 const TOO_LONG = `${LONGEST.slice(0, 4095)}d`
-/** What Rust leaves to TypeScript. */
-const FOR_TYPESCRIPT: readonly string[] = [TOO_LONG]
 const PATHS: readonly string[] = [
   "/",
   "//etc/./passwd",
@@ -959,7 +957,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(what, got, want)
       if (want === 0) f.equal(what, factsOf(mine), factsOf(theirs))
     }
-    f.equal("paths for TypeScript", Array.from(elsewhere).join(), FOR_TYPESCRIPT.join())
+    f.equal("paths for TypeScript", Array.from(elsewhere).join(), "")
   },
   async "while the page has the lock, nobody comes between its look and its change"(f) {
     const inTypeScript = (_: Page, files: PageFiles): number =>
