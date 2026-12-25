@@ -65,19 +65,35 @@ fn write_from_stage(
     step: Step,
 ) -> Result<u32, Stop> {
     let row = opened(me, fd, step)?.row();
-    let is_whole = !step.is_later() && bytes <= STAGE_BYTES;
+    let kind = row.kind().get();
+    // As one `match`, this makes the compiler want a stack for the writing of files.
+    if kind != Some(FileKind::Regular) && kind != Some(FileKind::Device) {
+        if !spot.is_position() {
+            return Err(has_no_places(row).into());
+        }
+        let bytes = bytes.min(STAGE_BYTES);
+        return if kind == Some(FileKind::Socket) {
+            sockets::write(outside, caller, fd, bytes, step).unpack()
+        } else {
+            pipes::write(outside, me, fd, bytes, step)
+        };
+    }
+    if step.is_later() || bytes > STAGE_BYTES {
+        return Err(Refusal::NotHere.into());
+    }
+    if kind == Some(FileKind::Device) {
+        return Ok(write_device(row, bytes)?);
+    }
+    write_file(outside, me, fd, spot, bytes, step)
+}
+/// What `pwrite` says of something that isn't in the store.
+#[inline(always)]
+fn has_no_places(row: &File) -> Refusal {
     match row.kind().get() {
-        Some(FileKind::Regular) if is_whole => write_file(outside, me, fd, spot, bytes, step),
-        Some(FileKind::Device) if is_whole => Ok(write_device(row, bytes)?),
-        Some(FileKind::Regular | FileKind::Device) => Err(Refusal::NotHere.into()),
-        Some(FileKind::Socket) if spot.is_position() => {
-            sockets::write(outside, caller, fd, bytes.min(STAGE_BYTES), step).unpack()
-        }
-        _ if spot.is_position() => pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step),
         Some(FileKind::PipeWrite | FileKind::Terminal) if row.flags().get().may_write() => {
-            Err(Errno::ESPIPE.into())
+            Errno::ESPIPE.into()
         }
-        _ => Err(Refusal::NotHere.into()),
+        _ => Refusal::NotHere,
     }
 }
 /// Bytes for a device are gone.
