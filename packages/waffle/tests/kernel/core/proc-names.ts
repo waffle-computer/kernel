@@ -17,6 +17,7 @@ import { Errno, FOLLOW, Head, P, STAT_BYTES, type Task } from "../core.ts"
 import {
   AT_CWD,
   broken,
+  clearOpenedNames,
   clock,
   copyOf,
   differences,
@@ -534,7 +535,9 @@ class Names extends Scene {
     restore(live, before)
     const got = this.inRust(attempt, want)
     if (!this.isRight(got, want, attempt)) return void restore(live, before)
-    const changes = differences(after, live, true).filter((text) => !isOfHandles(attempt, text))
+    const now = copyOf(live)
+    for (const tables of [after, now]) clearOpenedNames(tables)
+    const changes = differences(after, now, true).filter((text) => !isOfHandles(attempt, text))
     if (changes.length > 0)
       wrong.push(`${show(attempt)} for ${h.task.pid}: ${changes.slice(0, 5).join()}`)
   }
