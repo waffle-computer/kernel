@@ -34,7 +34,6 @@ import {
   I as Pipe,
   InodeField,
   leftInMemory,
-  LOAD_NAMES,
   LoadField,
   LoadState,
   LOCK_WAITERS,
@@ -533,10 +532,6 @@ class ColdPage {
   }
   get question(): number {
     return this.words[this.state]!
-  }
-  /** Whether that is about the names of a directory. */
-  get isForNames(): boolean {
-    return this.words[this.state - LoadField.STATE + LoadField.FIRST] === LOAD_NAMES
   }
   /** The disk has no room for more, until it is asked to save again. */
   fillUp(): void {
@@ -1048,23 +1043,24 @@ const cases: Readonly<Record<string, Case>> = {
     const { files: rust, core } = cold.page
     const { kernel, at } = cold.h.world
     const files = new Counting(kernel.memory, at, new LastCalls(0), rust)
-    // Nobody has anything in this directory in use, so its names can leave.
-    const NAME = "/home/u/pub/link"
+    // Nobody has anything in these directories in use, so their names can leave.
+    const [FIRST, DIRECTORY] = ["/home/u/pub/deep", "/home/u/pub/more"]
+    const SECOND = `${DIRECTORY}/file`
     f.equal(
-      "the link",
-      cold.brought(() => rust.symlink("text", NAME, { acts: ActsAs.Itself })),
+      "the directory",
+      cold.brought(() => rust.mkdir(DIRECTORY, 0o755, { acts: ActsAs.Itself })),
       0,
     )
+    rust.close(cold.makes(SECOND))
     cold.near.forget()
-    let text: string | number | undefined
     let questions = 0
-    /** Asks for the names, and then for the text. `errno` is what the disk says to that. */
+    /** Asks for the names above, and then for those in the directory. `errno` is what the disk says to that. */
     const look = (errno: number) => (): number => {
-      const missing = rust.stat(NAME, false, newStat())
-      text = missing === 0 ? rust.readlink(NAME) : missing
-      if (text !== BLOCK) return typeof text === "number" ? text : 0
+      const first = rust.stat(FIRST, false, newStat())!
+      const result = first === 0 ? rust.stat(SECOND, false, newStat())! : first
+      if (result !== BLOCK) return result
       questions++
-      if (cold.isForNames || errno === 0) cold.near.disk.serveLoads()
+      if (first === BLOCK || errno === 0) cold.near.disk.serveLoads()
       else cold.answer(errno)
       return BLOCK
     }
@@ -1074,7 +1070,6 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the question afterwards", cold.question, LoadState.NONE)
     f.equal("how often it has asked, for the next step", core.asked, 0)
     f.equal("the next look", await files.patient(look(0)), 0)
-    f.equal("the text", text, "text")
     f.isWhole(cold.h)
   },
   "a question that somebody with the lock kept from waiting is answered too"(f) {
