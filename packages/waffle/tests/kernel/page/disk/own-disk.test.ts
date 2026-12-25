@@ -8,6 +8,7 @@ import { lossOf, OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { MountOver } from "../../../../store/disk/disk-loop.ts"
 import { Errno as PageErrno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
   StorageUnavailableError,
@@ -54,6 +55,9 @@ test("why a volume can't be had reaches the page as today's errors", () => {
   const codeOf = (error: unknown): string => (seen(error) as VfsError).code
   expect(codeOf(new VolumeError(Trouble.DAMAGED, "torn"))).toBe("CORRUPT_DISK")
   expect(codeOf(new SiteCleared())).toBe("OWNER_LOST")
+  const cleared = seen(new MountOver(FileState.CLEARED, "it was cleared"))
+  expect(cleared).toMatchObject({ code: "OWNER_LOST", message: new SiteCleared().message })
+  expect(codeOf(new MountOver(FileState.BROKEN, "the device fails"))).toBeUndefined()
   const detail = { name: "SecurityError", message: "no", file: "/" }
   const refused = new DiskRefusal({ code: "STORAGE_UNAVAILABLE", message: "none", detail })
   expect(seen(refused)).toMatchObject({ code: "STORAGE_UNAVAILABLE", message: "none", detail })

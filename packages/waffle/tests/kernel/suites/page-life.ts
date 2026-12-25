@@ -308,7 +308,8 @@ async function clearBeforeLook({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
   await tab.evaluate(say, "echo old >/work/file; sync")
   await tab.reload()
-  await tab.evaluate(beginAcrossClear, [SAVED, `/${CLEAR}`] as const)
+  const why = await tab.evaluate(beginAcrossClear, [SAVED, `/${CLEAR}`] as const)
+  if (why !== undefined && why !== "OWNER_LOST") return `the start says ${why}`
   await untilObserved(() => tab.evaluate(isLost, undefined), "a page that knows of the clear")
   return unlike(await startAgain(tab), undefined)
 }
