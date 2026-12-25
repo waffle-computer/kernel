@@ -16,8 +16,8 @@ export const runtimeAvailability = (): RuntimeAvailability => page[KEY]?.() ?? F
  * and Bun always do, and have no word for it.
  */
 export function sharesMemory(): boolean {
-  const { crossOriginIsolated }: { readonly crossOriginIsolated?: boolean } = globalThis
-  return crossOriginIsolated !== false && "SharedArrayBuffer" in globalThis
+  const host: Partial<Pick<typeof globalThis, "crossOriginIsolated">> = globalThis
+  return host.crossOriginIsolated !== false && "SharedArrayBuffer" in globalThis
 }
 
 /** Takes the page for one runtime. Answers how to give it back, which counts once. */
