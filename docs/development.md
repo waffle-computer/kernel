@@ -109,8 +109,8 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
 Some mistakes need several threads at one certain step each, and hardly any seed brings that about. For
 those, `orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still
 at each step of a long write. In `lock/lives/` a Worker wins the lock once more after it was told to stop,
-while another one waits. `sim:long` goes through all of these lists, and `test:sim` only until each has found
-its planted faults.
+while another one waits. That list is short, so `test:sim` goes through all of it. The others take minutes and
+belong to `sim:long`.
 
 The commands above run these suites too, for example `bun run sim --suite lock-turns --seed 0x40`.
 

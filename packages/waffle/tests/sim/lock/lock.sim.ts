@@ -30,3 +30,16 @@ test.each(Object.entries(ONLY_IN_ORDERS))(
   },
   HANG_MS,
 )
+/** It has only a few hundred. */
+const SHORT_LIST = "last-win"
+test(
+  `the lock is right in every order of ${SHORT_LIST}`,
+  async () => {
+    const { runs, isWhole, failure, missing } = await searchNamed(SHORT_LIST).tryAll()
+    console.log(`${SHORT_LIST}: ${runs} orders`)
+    expect(failure?.violation).toBeUndefined()
+    expect(isWhole).toBe(true)
+    expect(missing).toEqual([])
+  },
+  HANG_MS,
+)
