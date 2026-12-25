@@ -1,4 +1,5 @@
 /** The page's side of the lanes: it starts and ends Workers for programs that run JavaScript in their realm. */
+import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { BellOf, Kernel } from "../core.ts"
@@ -8,6 +9,7 @@ import { type StartLimit, within } from "./start-limit.ts"
 import type { AdapterOptions } from "./types/programs.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { textOf } from "../lane/adapters.ts"
+import { reasonOf } from "../worker/script/error.ts"
 import { Bell, L, Reply, Turn } from "../lane/layout.ts"
 import type {
   Connection,
@@ -45,8 +47,8 @@ interface Running {
 export interface RunnersOptions {
   readonly kernel: Kernel
   readonly bell: BellOf
-  /** Makes the Worker for one program. */
-  readonly make: () => Worker
+  /** Of the Worker for one program. */
+  readonly source: WorkerSource
   readonly counted: CountedMemory | undefined
   readonly locks: Locks
   /** The names of their own Web Locks begin with its name. Nobody else has such names. */
@@ -55,6 +57,7 @@ export interface RunnersOptions {
   readonly startLimit?: StartLimit | undefined
   /** This page can start no Worker any more. */
   readonly onNeedsReload: (error: unknown) => void
+  readonly onError: (error: unknown) => void
   /** The whole system has ended. */
   readonly ended: AbortSignal
 }
@@ -73,21 +76,25 @@ export class Runners {
   /** `onLost`: there is no such Worker, it had an error before it could take a program, or it has ended by itself. */
   start(number: number, init: RunnerInit, onLost: (lost: RunnerLost) => void): void {
     let running: Running | undefined
-    const lose = (why: string): void => {
+    const drop = (tell: () => void): void => {
       // It was ended meanwhile, and its number may belong to another one.
       if (running && this.running.get(number) !== running) return
-      console.error(`runner ${number}: ${why}`)
+      tell()
       this.end(number)
       onLost({ lost: number, hasLived: running?.hasLived ?? false })
     }
+    const lose = (why: string): void => drop(() => console.error(`runner ${number}: ${why}`))
+    const { source, counted, pageLock, onError } = this.options
+    /** The browser can't make one. That isn't the program's fault, so the app hears why. */
+    const fail = (why: string): void =>
+      drop(() => onError(new Error(`the Worker for a program with an adapter: ${why}`)))
     if (this.needsReload) return lose("the page needs a reload first")
-    const { make, counted, pageLock } = this.options
     const { changes } = pageLock
     const { control, window } = init.lane
     let uncount: (() => void) | undefined
     try {
       uncount = counted?.add(control.byteLength + window.byteLength)
-      const worker = make()
+      const worker = createModuleWorker(source)
       const lockName = `${pageLock.name}-lane-${this.started++}`
       const { promise: settled, resolve: settle } = Promise.withResolvers<void>()
       const words = new Int32Array(control)
@@ -103,10 +110,10 @@ export class Runners {
       running = begun
       this.running.set(number, begun)
       tellClock(worker)
-      worker.onerror = ({ message }) => {
+      worker.onerror = (event) => {
         // A program goes on after an error that nobody has caught, like any page.
-        if (begun.hasLived) console.error(`runner ${number}: ${message}`)
-        else lose(message)
+        if (begun.hasLived) console.error(`runner ${number}: ${event.message}`)
+        else fail(reasonOf(source, event))
       }
       const setup: RunnerSetup = { ...init, lockName, pageLock: pageLock.name }
       worker.postMessage(setup, [init.port])
@@ -114,7 +121,7 @@ export class Runners {
     } catch (error) {
       // Without a Worker there is none to end.
       if (!running) uncount?.()
-      lose(String(error))
+      fail(String(error))
     }
   }
   /** Hears whether it lives, and then when it doesn't any more. `changes`: so many the page's lock had before it was started. */

@@ -11,6 +11,7 @@ export interface Printed {
 const LIMIT_BYTES = 1 << 20
 const RUNNER = "/runner.js"
 const PRINTER = "/usr/bin/printer"
+const PRINTING = { adapter: "/adapter.js", file: "/jsguest.wasm" }
 const decoder = new TextDecoder()
 let runtime: Runtime | undefined
 /** What the runtime has told the app outside of any call. */
@@ -54,8 +55,21 @@ const ops = {
       status: exit?.status,
     }
   },
+  /** A program of the app, which the runtime loads when somebody wants it. */
+  offer: (path: string, file: string): Promise<void> =>
+    current().programs.onDemand({
+      name: "offered",
+      programs: [{ path, wasm: new URL(file, location.href) }],
+    }),
+  /** A program with JavaScript of its own. The runtime loads both files when somebody runs it. */
+  async adapt(path: string, { adapter, file }: typeof PRINTING): Promise<void> {
+    const source = async (): Promise<Uint8Array> =>
+      new Uint8Array(await (await fetch(file)).arrayBuffer())
+    current().registerAdapter(adapter, adapter)
+    current().registerProgram(path, { adapter, source })
+  },
   /**
-   * A program with JavaScript of its own, in a new runtime. Ends with how often the page was asked for the program's Worker, when
+   * Such a program in a new runtime. Ends with how often the page was asked for the program's Worker, when
    * it is one that the page names.
    */
   async lane(script: string, isNamed: boolean): Promise<Printed & { readonly named: number }> {
@@ -66,10 +80,7 @@ const ops = {
     }
     const why = await ops.start(isNamed ? { workers: { runner } } : {})
     if (why !== undefined) throw new Error(why)
-    const source = async (): Promise<Uint8Array> =>
-      new Uint8Array(await (await fetch("/jsguest.wasm")).arrayBuffer())
-    current().registerAdapter("printing", "/adapter.js")
-    current().registerProgram(PRINTER, { adapter: "printing", source })
+    await ops.adapt(PRINTER, PRINTING)
     return { ...(await ops.run(PRINTER, "-e", script)), named }
   },
   write: (path: string, text: string): Promise<void> => current().filesystem.writeFile(path, text),

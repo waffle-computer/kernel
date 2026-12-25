@@ -5,7 +5,7 @@ import type { PageView, Sight } from "../../../../../kernel/page/api/life/parkin
 import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { SITE_SIGN } from "../../../../../store/disk/disk-watch.ts"
+import { SITE_SIGN } from "../../../../../store/disk/site-sign.ts"
 import { sleep } from "../case.ts"
 import { heldLocks, sh, volumeLock } from "./in-page.ts"
 
@@ -30,11 +30,15 @@ export class Timers {
   private readonly stop = globalThis.clearTimeout
   constructor() {
     const { running, start, stop } = this
-    const count = (work: () => void, ms?: number): number => {
+    const count = <T extends readonly unknown[]>(
+      work: (...given: T) => void,
+      ms?: number,
+      ...given: T
+    ): number => {
       const timer: number = Number(
         start(() => {
           running.delete(timer)
-          work()
+          work(...given)
         }, ms),
       )
       running.set(timer, ms)

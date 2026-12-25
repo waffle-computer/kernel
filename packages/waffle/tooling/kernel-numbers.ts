@@ -299,7 +299,6 @@ const files: readonly Numbers[] = [
   values("dentry_flag", store.DentryFlag),
   states("DiskState", store.DiskState),
   states("Durable", store.Durable),
-  states("SiteState", store.SiteState),
   states("FileType", FileType),
   values("open_flag", OpenFlag),
   values("mode_flag", store.ModeFlag),

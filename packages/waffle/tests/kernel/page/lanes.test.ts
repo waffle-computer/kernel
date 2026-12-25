@@ -282,6 +282,22 @@ test("a program whose adapter fails is told to `onError`, with the names of both
     `Error: /usr/bin/bash can't run, because its adapter bash (${BASH.url}) failed: Error: no`,
   ])
 })
+test("when the browser can't load the Worker for a program, `onError` hears which file is missing", async () => {
+  const { system, errors, reserved } = await boot()
+  await system.openLanes()
+  const before = reserved()
+  const answers = lastOf(LANE_WORKER)
+  const { port1, port2 } = new MessageChannel()
+  answers.say({ wanted: 0, init: { lane: makeLane(makeBell()), port: port2 } })
+  port1.close()
+  // As browsers do it, without a reason.
+  lastOf(RUNNER).onerror!({ message: "" })
+  expect(errors).toEqual([
+    `Error: the Worker for a program with an adapter: cannot load ${RUNNER}. The app has to serve it.`,
+  ])
+  expect(answers.heard.at(-1)).toEqual({ lost: 0, hasLived: false })
+  expect(reserved()).toBe(before)
+})
 test("the memory of a program's lane counts until its Worker is ended", async () => {
   const { system, reserved } = await boot()
   await system.openLanes()

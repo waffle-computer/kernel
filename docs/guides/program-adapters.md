@@ -15,6 +15,14 @@ runtime.registerProgram("/usr/bin/js", {
 })
 ```
 
+In a Vite app with `waffle()`, let Vite make the adapter's file, also from TypeScript with imports of its own:
+
+```ts
+import adapter from "./scripts.ts?worker&url"
+
+runtime.registerAdapter("scripts", adapter)
+```
+
 This works in the current source tree and not in the release on npm, see
 [release status](../status.md#this-checkout-is-between-two-kernels).
 
@@ -32,14 +40,15 @@ program that runs goes on.
 of the language, so the runtime can't take it away. A script can read with it what your site answers to
 that user, login included, and send it to any other site.
 
-Only the server can close this. Whoever serves `/runner.js` has to send this header with it:
+Only the server can close this. Whoever serves `runner.js` has to send this header with it. A build with Vite
+names the file `assets/runner-<hash>.js`:
 
 ```http
 Content-Security-Policy: script-src https://example.com/scripts.js blob: 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'none'
 ```
 
-It belongs to this one file, also when yours has another name (`workers.runner` of `createRuntime()`), and
-not to the page.
+It belongs to this one file, also when yours has another name or place (`files` and `workers.runner` of
+`createRuntime()`), and not to the page. Vite's servers for development and preview don't send it.
 
 - **Put the full addresses of your adapter's files in place of `https://example.com/scripts.js`.** Name the
   module and every file that it imports, with spaces between them. `'self'` isn't enough: scripts could
@@ -85,7 +94,8 @@ export default makeAdapter
 
 Each process has a Worker of its own, which loads the module when the process starts. When it can't be
 loaded, or has no such export, the start fails as for a file that isn't a program (`ENOEXEC`, and 126 in a
-shell), and the option `onError` of `createRuntime()` hears why.
+shell), and the option `onError` of `createRuntime()` hears why. It also hears when the file of that Worker is
+missing. The start then fails with `EAGAIN`.
 
 ## Wait for something without holding up JavaScript
 
