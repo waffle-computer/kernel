@@ -54,6 +54,28 @@ Each process has a Worker of its own, which loads the module when the process st
 loaded, or has no such export, the start fails as for a file that isn't a program (`ENOEXEC`, and 126 in a
 shell), and the option `onError` of `createRuntime()` hears why.
 
+## Wait for something without holding up JavaScript
+
+A call that waits in the kernel holds up the whole Worker, with its timers and promises. The adapter gets a
+second argument for that, `lane`. The first word of `lane.news` changes when there is something to look at: a
+signal, a child that ended, or a descriptor that `poll_oneoff` has found not ready.
+
+```ts
+const { news } = lane
+for (;;) {
+  const heard = Atomics.load(news, 0)
+  // Calls `poll_oneoff` with a timeout of 0. True when a descriptor was ready.
+  if (handleWhatIsReady()) continue
+  await Atomics.waitAsync(news, 0, heard).value
+}
+```
+
+- **Wait only after a `poll_oneoff` that found nothing.** When it finds one descriptor ready, the kernel
+  watches none of the others. A program that waits then may never hear of them, for example of a child's
+  output. So deal with what is ready, and ask again.
+- Name all descriptors in one call. Only those of the last `poll_oneoff` are sure to be watched.
+- Read the word before that call. What happens in between then ends the wait at once.
+
 ## What the program's scripts can reach
 
 A program with an adapter always has a Worker of its own, without the kernel's memory. Its calls go to the

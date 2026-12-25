@@ -41,7 +41,8 @@ export interface LaneCalls {
   readonly view: DataView
   /**
    * Its first word changes when something happened that the program may want to look at: a signal, a child that ended, or
-   * news on a descriptor that `poll_oneoff` has looked at without waiting. `Atomics.waitAsync` waits for that.
+   * news on a descriptor of the last `poll_oneoff` that didn't wait. That one has to have found none of its descriptors ready:
+   * otherwise nobody watches the others. `Atomics.waitAsync` waits for that.
    */
   readonly news: Int32Array
   /** Free bytes of the window. */
