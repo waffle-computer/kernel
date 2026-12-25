@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { prepareSubject, runSeed } from "../../engine.ts"
-import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
+import { HANG_MS, testFaults, testSeeds } from "../../seed-tests.ts"
 import { TurnCheck } from "./checks.ts"
 import { rootSuite } from "./roots.ts"
 import { turnSuites } from "./turns.ts"

@@ -78,9 +78,8 @@ const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
 /**
  * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
- * ends a call that waits for the disk. It takes any time for a sleep, and saves a file for `O_SYNC` that is only in memory. And a
- * thread whose wait an exception ended waits at the old place for ever. That core is a copy that goes when the last call is in
- * Rust, so it stays as it is.
+ * ends a call that waits for the disk. It takes any time for a sleep, and saves a file for `O_SYNC` that is only in memory. That
+ * core is a copy that goes when the last call is in Rust, so it stays as it is.
  */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "programs that read one pipe are woken in turns, so that each gets something",
@@ -89,7 +88,6 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "every call that Rust has asks for handlers when it is over",
   "a call that waits for a lock puts that aside for a handler",
   // What Linux does, and the TypeScript core never did.
-  "an exception ends a read that waits, and an open of a FIFO follows",
   "a FIFO that a handler finds isn't open",
   "other threads don't see a FIFO that is being opened",
   "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits",
@@ -102,7 +100,6 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a circle of processes in which a second thread waits",
   "a circle with the lock of an open file in it",
   "flock looks at the operation before the descriptor",
-  "an exception ends a wait, and the next one is for another word",
   "every call looks at the clock when its turn is over, and goes on",
   "a program that calls for more than one turn stays in Rust",
   "a program that was told to end doesn't hear that it can't start a thread",
@@ -1876,19 +1873,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "path_open_mode")
   },
-  "an exception ends a read that waits, and an open of a FIFO follows"(f) {
+  "a handler jumps out of a read that waits, and an open of a FIFO follows"(f) {
     const h = new Hand(false)
     makeFifo(h.world)
     const program = new Program(h)
     program.pipe()
     secondThread(h)
     program.list([BUFFER, LITTLE])
-    f.equal("read", program.read(0), undefined)
-    f.isTrue("the thread keeps the file of that", kept(h) !== 0)
+    jumpsOut(f, h, program, () => void program.read(0))
+    f.equal("a file that the thread still keeps", kept(h), 0)
     f.equal("open", program.open(FIFO, Rights.BOTH), 0)
     f.equal("its descriptor", program.opened, 2)
     f.equal("close", program.close(2), 0)
-    f.equal("another read", program.read(0), undefined)
     f.isWhole(h)
   },
   "there are only so many FIFOs"(f) {

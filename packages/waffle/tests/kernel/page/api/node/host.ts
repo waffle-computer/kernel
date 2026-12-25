@@ -6,7 +6,8 @@ import { readFile } from "node:fs/promises"
 import { isMainThread, parentPort, workerData } from "node:worker_threads"
 import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
-import { type ImageData, loadImage } from "../../../../../kernel/late/system-image.ts"
+import { loadImage } from "../../../../../kernel/late/system-image.ts"
+import type { Programs } from "../../../../../kernel/page/system.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { bootCases } from "../boot/cases.ts"
 import { bootEndCases } from "../boot/end-cases.ts"
@@ -47,8 +48,12 @@ const setup = JSON.parse(await readFile(setupFile, "utf8")) as HostSetup
 const bytesOf = async (id: string): Promise<Uint8Array> =>
   new Uint8Array(await readFile(setup.files[id]!))
 /** The programs of the system come from this process. A runtime that ends while it starts doesn't wait for them. */
-let loading: Promise<ImageData> | undefined
-const programs = (): Promise<ImageData> => (loading = loadImage(setup.rows, bytesOf))
+let loading: Promise<unknown> | undefined
+async function programs(): Promise<Programs> {
+  const image = loadImage(setup.rows, bytesOf)
+  loading = image
+  return { rows: setup.rows, image: await image }
+}
 Place.start = here.start = startWithPrograms(programs)
 breaking.begin = () => breakerInHost(programs)
 here.leftBy = async (work) => {
