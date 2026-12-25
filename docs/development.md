@@ -225,8 +225,7 @@ A run that finds nothing says less there than the words "the core passes" would:
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
 - Of all that programs can ask for, the other two suites have only `read` and `write` at a pipe, file locks,
   `close` and the end of a process. They also take blocks and give them back, and the page clears away one
-  program. The rest of the kernel has no suite on this core. `epoll` can't have one yet, because it is still
-  TypeScript.
+  program. The rest of the kernel has no suite on this core, `epoll` neither.
 - At a pipe nobody stops reading while somebody still writes, no program ends in the middle of a call, and all
   calls may wait. All file locks of a run are of one kind, and three programs hardly ever wait for each other
   in a circle. Each program has one thread.
