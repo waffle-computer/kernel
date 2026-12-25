@@ -11,6 +11,9 @@ static void says(const char *text) { fprintf(stdout, "%s\n", text); }
 static int reads_clocks(struct timespec *steady, struct timespec *wall) {
   return clock_gettime(CLOCK_MONOTONIC, steady) | clock_gettime(CLOCK_REALTIME, wall);
 }
+static int has_clocks(clockid_t steady, clockid_t wall) {
+  return steady == CLOCK_MONOTONIC && wall == CLOCK_REALTIME;
+}
 static int reads_errno(void) { return errno; }
 static void fails(void) { open("/there/is/no/such/file", O_RDONLY); }
 static void sets_errno(int number) { errno = number; }
@@ -67,8 +70,9 @@ __attribute__((destructor)) static void end(void) {
   if (is_waiting_for_end) puts("a library hears of it");
 }
 
-static const struct first all = {says,         reads_clocks, reads_errno, fails, sets_errno, asks_program,
-                                 is_on_stack,  is_aligned,   is_whole,    name,  asks_twin,  says_when_it_ends};
+static const struct first all = {says,         reads_clocks, has_clocks, reads_errno, fails,     sets_errno,
+                                 asks_program, is_on_stack,  is_aligned, is_whole,    name,      asks_twin,
+                                 says_when_it_ends};
 __attribute__((constructor)) static void construct(void) {
   library_checkpoint();
   names_first(&all);

@@ -35,7 +35,9 @@ static void clocks(void) {
   int answer = first.reads_clocks(&steady[1], &wall[1]);
   clock_gettime(CLOCK_MONOTONIC, &steady[2]);
   clock_gettime(CLOCK_REALTIME, &wall[2]);
-  printf("a library reads both clocks: %d\n", answer);
+  /* Both clocks may begin at the same moment. Then their times don't show which one the library has read. */
+  printf("a library means the same two clocks: %s\n", yes(first.has_clocks(CLOCK_MONOTONIC, CLOCK_REALTIME)));
+  printf("it reads both: %d\n", answer);
   printf("its steady one is the program's: %s\n", yes(is_between(steady[0], steady[1], steady[2])));
   printf("so is the other one: %s\n", yes(is_between(wall[0], wall[1], wall[2])));
 }

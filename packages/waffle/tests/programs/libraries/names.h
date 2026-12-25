@@ -15,6 +15,7 @@ int program_adds(int number);
 struct first {
   void (*says)(const char *text);
   int (*reads_clocks)(struct timespec *steady, struct timespec *wall);
+  int (*has_clocks)(clockid_t steady, clockid_t wall);
   int (*reads_errno)(void);
   void (*fails)(void);
   void (*sets_errno)(int);

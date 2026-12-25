@@ -165,23 +165,34 @@ const parts = (place: (bytes: Uint8Array) => Uint8Array) => ({
   reserve: RESERVE,
 })
 const usual = (): Promise<Uint8Array<ArrayBuffer>> => mergeLinked(parts((bytes) => bytes))
+/** The same parts, each in a buffer of its own that somebody can still change. */
+function placed(memory: typeof ArrayBuffer | typeof SharedArrayBuffer) {
+  const views: Uint8Array[] = []
+  const plan = parts((bytes) => {
+    const view = within(bytes, new memory(bytes.length + 2 * OFFSET))
+    views.push(view)
+    return view
+  })
+  return { plan, views }
+}
 
 for (const [what, memory] of [
   ["a larger buffer", ArrayBuffer],
   ["shared memory", SharedArrayBuffer],
 ] as const)
   test(`a part may lie in the middle of ${what}`, async () => {
-    const views: Uint8Array[] = []
-    const plan = parts((bytes) => {
-      const view = within(bytes, new memory(bytes.length + 2 * OFFSET))
-      views.push(view)
-      return view
-    })
+    const { plan, views } = placed(memory)
     expect(await mergeLinked(plan)).toEqual(await usual())
     const load = linkedSource(plan)
     for (const view of views) view.fill(0)
     expect(await load(never)).toEqual(await usual())
   })
+test("a part in shared memory is copied before anything else is done with it", async () => {
+  const { plan, views } = placed(SharedArrayBuffer)
+  const merging = mergeLinked(plan)
+  for (const view of views) view.fill(0)
+  expect(await merging).toEqual(await usual())
+})
 
 test("a plan that the app changes after it has registered the program makes no difference", async () => {
   const { core: main, libraries, reserve } = parts((bytes) => bytes)

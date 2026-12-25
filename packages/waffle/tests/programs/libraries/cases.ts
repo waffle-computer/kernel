@@ -10,7 +10,8 @@ const cases: readonly Case[] = [
     name: "a library names the clocks",
     script: "names clocks",
     out: lines(
-      "a library reads both clocks: 0",
+      "a library means the same two clocks: yes",
+      "it reads both: 0",
       "its steady one is the program's: yes",
       "so is the other one: yes",
     ),
