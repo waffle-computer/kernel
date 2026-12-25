@@ -263,8 +263,9 @@ export class SharedDisk {
     this.settle()
   }
   private settle(): void {
-    this.tellClean()
+    // Once nothing is on its way, a program believes that there is no more room than this.
     this.tellRoom()
+    this.tellClean()
     this.cache.makeRoom()
     this.names.tidy()
     this.note()
