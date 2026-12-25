@@ -96,7 +96,9 @@ export class Realm {
     baton.note(baton.me, kind, a, b, d)
   }
   fail(error: unknown): void {
-    if (!this.baton.over) this.failure ??= { error }
+    if (this.baton.over) return
+    this.failure ??= { error }
+    this.baton.report(error)
   }
 
   beMainThread(): void {

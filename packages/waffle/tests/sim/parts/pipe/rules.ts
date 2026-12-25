@@ -8,7 +8,8 @@ import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, Queue, type Run, textOf } from "../runs.ts"
-import { actorsOf, N, type PipePlan, readerOf, Saw } from "./plan.ts"
+import { actorsOf, N, type PipePlan, Saw } from "./plan.ts"
+import { Waits, WAITS } from "./waits.ts"
 
 export const PipeProperty = {
   /** Every byte comes out once, in the order in which it went in. */
@@ -21,6 +22,8 @@ export const PipeProperty = {
   END: "pipe.end",
   /** Blocks that somebody has reserved are its own, and it gets them unless a pipe needs one. */
   BLOCKS: "pipe.blocks",
+  /** Whoever sleeps is called as soon as there is something for it. */
+  WAITS,
   /** In the end nothing is taken by a pipe that nobody has. */
   LEFT: "pipe.left",
 } as const
@@ -43,20 +46,17 @@ const sum = (numbers: readonly number[]): number => numbers.reduce((all, one) =>
 
 class Story {
   readonly parts: PartRules
+  private readonly waits: Waits
   /** What stands in the pipe, in the order in which it went in. */
   readonly stream = new Queue<Run>()
   /** Bytes that each writer has put in. */
   private readonly sent: number[]
-  /** What a writer asks one call to write. */
-  private readonly wants = new Map<number, number>()
   /** What the call that an actor is in has moved so far. */
   private readonly moved = new Map<number, number>()
   /** What a reader should have got with its last call, and what it says of it. */
   private readonly due = new Map<number, readonly Run[]>()
   private readonly got = new Map<number, Run[]>()
-  private readonly asleep = new Set<number>()
   private readonly closed = new Set<number>()
-  private block: number = NONE
   /** Since somebody asked for blocks, the pipe has had bytes in one. */
   private isNeeded = false
 
@@ -65,18 +65,22 @@ class Story {
     private readonly plan: PipePlan,
   ) {
     this.parts = new PartRules(rules, NOBODY)
+    this.waits = new Waits(rules, plan)
     this.sent = plan.writes.map(() => 0)
   }
   add(note: Note): void {
-    const { actor, kind, a, b, d } = note
     this.parts.add(note)
+    this.waits.hear(note)
+    this.hear(note)
+    this.waits.look(note, this.stream.held)
+  }
+  private hear(note: Note): void {
+    const { actor, kind, a, b, d } = note
     if (kind === N.RUN) return void this.got.get(actor)?.push({ writer: a, first: b, length: d })
     this.compare(actor)
-    if (kind === Called.SLEEPS) return this.sleeps(actor)
-    this.asleep.delete(actor)
     switch (kind) {
-      case N.WRITES:
-        return void this.wants.set(actor, a)
+      case Called.SLEEPS:
+        return this.sleeps(actor)
       case N.WROTE:
         return this.answers(note, a > 0)
       case N.GOT:
@@ -98,22 +102,18 @@ class Story {
     }
   }
   private get hasFullBlock(): boolean {
-    return this.block !== NONE && this.stream.held > 0
+    return this.waits.block !== NONE && this.stream.held > 0
   }
   private sleeps(actor: number): void {
-    this.asleep.add(actor)
-    if (this.isWriter(actor)) this.rules.sometimes(PipeMoment.FULL)
+    if (this.waits.isWriter(actor)) this.rules.sometimes(PipeMoment.FULL)
     else this.rules.sometimes(PipeMoment.EMPTY)
-  }
-  private isWriter(actor: number): boolean {
-    return actor < readerOf(this.plan, 0)
   }
   private move(actor: number, bytes: number): void {
     this.moved.set(actor, (this.moved.get(actor) ?? 0) + bytes)
     this.isNeeded ||= this.hasFullBlock
   }
   private puts({ actor, a, b, step }: Note): void {
-    const [bytes, wanted] = [b - a, this.wants.get(actor)!]
+    const [bytes, wanted] = [b - a, this.waits.wants.get(actor)!]
     this.stream.put([{ writer: actor, first: this.sent[actor]!, length: bytes }])
     this.sent[actor]! += bytes
     this.move(actor, bytes)
@@ -167,10 +167,9 @@ class Story {
     )
   }
   private changesBlock(block: number): void {
-    this.block = block
     this.isNeeded ||= this.hasFullBlock
     if (block === NONE) return this.rules.sometimes(PipeMoment.LENT)
-    if (Array.from(this.asleep).some((actor) => this.isWriter(actor))) this.rules.sometimes(GROWN)
+    if (this.waits.hasSleepingWriter) this.rules.sometimes(GROWN)
   }
   private borrows({ kind, a: changed, step }: Note): void {
     const isGiven = kind === N.BORROWED

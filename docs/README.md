@@ -19,6 +19,7 @@ These pages describe the release on npm. This checkout is moving to a new kernel
 - [Persist files across reloads](guides/persist-the-filesystem.md) and [manage workspaces and archives](storage.md)
 - [Choose programs](programs.md), [install a package](guides/install-program-packages.md) and [configure loading and sessions](guides/configure-program-loading.md)
 - [Run an installed command](guides/run-an-installed-command.md) or [bring a WASI module](guides/run-a-wasi-program.md)
+- [Join a program with its libraries](guides/link-libraries.md)
 - [Run on Node or Bun](guides/node-host.md)
 - [Attach a terminal](guides/terminals.md) or [present pixels and WebGPU frames](guides/display-and-gpu.md)
 - [Share a runtime with a view](guides/runtime-views.md)

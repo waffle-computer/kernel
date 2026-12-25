@@ -21,15 +21,13 @@ import {
   untilAnswered,
   usedRows,
 } from "../tables.ts"
-import { actorsOf, letterOf, N, type PipePlan, readerOf, Saw } from "./plan.ts"
+import { actorsOf, letterOf, N, type PipePlan, readerOf, Saw, slotOf } from "./plan.ts"
 import { check } from "./rules.ts"
 
 const [READ_FD, WRITE_FD] = [0, 1] as const
 /** The only one. */
 const PIPE = 0
 const ROW = K.PIPE_BASE + PIPE * K.I.WORDS
-/** The first row belongs to the shell that has started the others. */
-const slotOf = (actor: number): number => actor + 1
 /** No writer has this letter. */
 const MINE = 255
 /** More than any reader can get from a pipe that works. */

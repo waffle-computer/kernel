@@ -6,7 +6,7 @@ import { FROM_STOPPED, LockProperty } from "../../lock/properties.ts"
 import { PartProperty } from "../rules.ts"
 import { faults } from "./faults.ts"
 import type { FastPlan } from "./plan.ts"
-import { FastProperty, HEARD } from "./rules.ts"
+import { BY_ITSELF, FastProperty, HEARD } from "./rules.ts"
 
 const [FEWEST, MOST] = [2, 4] as const
 
@@ -25,7 +25,7 @@ export const fastCalls: ThreadSuite<FastPlan> = {
     [PartProperty.TABLES, LockProperty.ALONE, LockProperty.FREE, LockProperty.WOKEN],
     Object.values(ThreadProperty),
   ),
-  sometimes: [FROM_STOPPED, HEARD],
+  sometimes: [FROM_STOPPED, HEARD, BY_ITSELF],
   mutants: faults,
   changes: CHANGES,
   globals: checks,

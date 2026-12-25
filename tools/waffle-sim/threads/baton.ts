@@ -539,11 +539,18 @@ export class Baton {
     this.leave(why)
     this.give(next)
   }
+  /** An error that nobody handles. The run fails with it, also when this actor ends before its event loop comes to it. */
+  report(error: unknown): void {
+    const { c } = this
+    if (c[C.REPORTED] !== 0) return
+    c[C.REPORTED] = 1
+    const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    writeText(c, C.MESSAGE, this.memory.message, text)
+  }
   /** The run is over for everybody. */
-  finish(how: End, message = ""): never {
+  finish(how: End): never {
     const { c, me } = this
-    c[C.END] = how
-    writeText(c, C.MESSAGE, this.memory.message, message)
+    c[C.END] = c[C.REPORTED] === 0 ? how : End.THREW
     const over = this.leave("the run is over")
     for (let actor = 0; actor < this.actors; actor++) if (actor !== me) this.give(actor)
     throw over
