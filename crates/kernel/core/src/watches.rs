@@ -292,7 +292,8 @@ pub fn tell_no_more_before(
 
 /// How many may watch each other in a row.
 const DEEPEST: u32 = 4;
-/// So many watches one `epoll` may be under. Linux has limits for this too, which count the ways that lead up from a file.
+/// So often an `epoll` can itself be watched by others. How many files it watches is not limited by this. Linux has limits for this
+/// too, which count the ways that lead up from a file.
 const MOST_ON_EPOLL: u32 = 32;
 /// They may not watch each other in a circle either.
 #[inline(always)]
