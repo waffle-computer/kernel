@@ -295,6 +295,54 @@ test("so has a disk whose every call is short, when the page may wait for no lon
     clock.mockRestore()
   }
 })
+/** So much of a long limit is kept for the close. */
+const CLOSE_MS = 1000
+/** Plays the time for the end of a page. `isWaitingAt` goes to a moment, and answers whether the page waits then. */
+async function closeInPlayedTime(limitMs: number) {
+  const w = words()
+  const disk = await mountedDisk()
+  let ms = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => ms)
+  let isOver = false
+  const closing = disk.close({ w, at }, limitMs).finally(() => (isOver = true))
+  const isWaitingAt = async (moment: number): Promise<boolean> => {
+    ms = moment
+    Atomics.notify(w, Head.FILE_STATE)
+    await Bun.sleep(QUIET_MS)
+    return !isOver
+  }
+  return { w, closing, isWaitingAt, [Symbol.dispose]: () => clock.mockRestore() }
+}
+test("a file that is still open once the tries are over is given up, and has time to close within the limit", async () => {
+  using played = await closeInPlayedTime(NEVER)
+  const { w, closing, isWaitingAt } = played
+  expect(await isWaitingAt(NEVER / 2)).toBe(true)
+  expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.ONCE_SAVED)
+  expect(await isWaitingAt(NEVER - 1)).toBe(true)
+  expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
+  setFileState(w, FileState.CLOSED)
+  expect(await closing).toBe(true)
+})
+test("a page that comes to that only after its limit still says so, and waits for the close", async () => {
+  using played = await closeInPlayedTime(NEVER)
+  const { w, closing, isWaitingAt } = played
+  expect(await isWaitingAt(2 * NEVER)).toBe(true)
+  expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
+  setFileState(w, FileState.CLOSED)
+  expect(await closing).toBe(true)
+})
+test.each([FileState.OPEN, FileState.CLOSING])(
+  "a disk that does nothing any more is waited for exactly until the limit. Its file stays %p",
+  async (state) => {
+    using played = await closeInPlayedTime(NEVER)
+    const { w, closing, isWaitingAt } = played
+    setFileState(w, state)
+    for (const moment of [NEVER / 2, NEVER - CLOSE_MS, NEVER - 1])
+      expect(await isWaitingAt(moment)).toBe(true)
+    expect(await isWaitingAt(NEVER)).toBe(false)
+    expect(await closing).toBe(state === FileState.CLOSING)
+  },
+)
 test("a disk that fails at the end is not waited for", async () => {
   const w = words()
   const worker = new QuietWorker()
