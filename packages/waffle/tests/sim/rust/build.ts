@@ -40,10 +40,15 @@ function replaceIn(all: Sources, name: string, path: string, find: string, repla
 }
 const pathOf = (file: string): string => relative(CRATES, file)
 
+/** The name that a `let` gives, and to what. */
+const LET = /^(\s*let \w+ = )([^;]*);\n$/
 /** The right code and the wrong one, and the choice between them. */
-function choice({ file, find, replace }: Mutant, number: number): string {
+function choice({ name, file, find, replace }: Mutant, number: number): string {
   const at = pathOf(file).startsWith("ground") ? "crate::at" : "ground::at"
   const isWrong = `${at}::planted() == ${number}`
+  const [right, wrong] = [LET.exec(find), LET.exec(replace)]
+  if (right?.[1] !== wrong?.[1]) throw new Error(`${name}: both have to give the same name`)
+  if (right && wrong) return `${right[1]}if ${isWrong} { ${wrong[2]} } else { ${right[2]} };\n`
   if (/[;}]\s*$/.test(find)) return `if ${isWrong} {\n${replace}} else {\n${find}}\n`
   return `(if ${isWrong} { ${replace} } else { ${find} })`
 }

@@ -1867,8 +1867,10 @@ test("a change of the kernel's core or of what its tests need starts the job tha
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
       ["core/*", "worker/*.test", "apps/*.test", "page/**/*.test"].flatMap(testsOfKernel),
+      Array.from(new Glob("packages/waffle/tests/sim/rust/*.sim.ts").scanSync(repositoryRoot)),
     ),
   )
+  expect(commands).toContain("bun run test:sim:rust")
   expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")
   const crates = [
     "core/src/lib.rs",

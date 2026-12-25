@@ -158,7 +158,7 @@ export function stepsFor(
   const { pause, copy, fill, notify, wait } = steps
   return { pause, copy, fill, notify, wait, wait64: wait } as unknown as StepImports
 }
-export const PAGE_BYTES = 65_536
+const PAGE_BYTES = 65_536
 export const memoryOf = ({ bytes }: WasmParts): WebAssembly.Memory => {
   const pages = Math.ceil(bytes / PAGE_BYTES)
   return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })

@@ -187,6 +187,8 @@ jobs:
               - "lab/files/src/shared/**"
               - "lab/{abi,combined/core,isolation}/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
+              # `bun run sim` also has suites for the core in Rust, which it builds.
+              - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -509,7 +511,7 @@ jobs:
               - ".github/actions/wafflify-wasm/**"
               # The core in TypeScript, which has to do the same, and what the tests of both need.
               - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
-              - "packages/waffle/tests/kernel/**"
+              - "packages/waffle/tests/{kernel,sim}/**"
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
@@ -1660,6 +1662,9 @@ jobs:
           mkdir "$LAB_REACHED"
           (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 35)
           bun packages/waffle/tests/kernel/core/listed.ts
+      # The Core job has the same suites with the core in TypeScript.
+      - name: Simulate the kernel's lock with the core in Rust
+        run: bun run test:sim:rust
       - name: Get the programs that the kernel's tests start
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
       # The package's tests in the Core job are the same with the core in TypeScript. No page of an app gets the checked build, so

@@ -1,11 +1,10 @@
 /** What a Worker still does after the page has told it to stop or the browser has ended it, while the page and another Worker want the lock. */
-import type { Access, Case, ThreadRunner } from "../../engine.ts"
+import type { Access, Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { Happened } from "../../threads.ts"
 import { isAtLock, type Script } from "../lock-orders.ts"
 import { AT_WORK } from "../watch.ts"
 import { heir, HEIR, LastWins, PAGE_READY, plan, victim, VICTIM } from "./last-wins.ts"
 import { End, type Life, type LivesPlan, N, PAGE } from "./plan.ts"
-import { lockLives } from "./suite.ts"
 import { isGuarded } from "./words.ts"
 
 /** The page ends another Worker right after the victim, and needs the lock for that. */
@@ -29,9 +28,10 @@ const isAtWork = (access: Access): boolean =>
 abstract class GoesOn extends LastWins {
   constructor(
     runner: ThreadRunner<LivesPlan>,
+    suite: ThreadSuite<LivesPlan>,
     protected readonly whole: LivesPlan,
   ) {
-    super(runner, lockLives, whole, PAGE)
+    super(runner, suite, whole, PAGE)
   }
   /** Somebody else goes on before each of these accesses of the victim. */
   protected *before(script: Script, steps: readonly Access[]): Generator<Script> {
@@ -113,9 +113,9 @@ const busyHeir: Life = { ...heir, times: 200 }
  * brings a program wants to free that file too, because the host goes on for a while: a call that says "stop" has broken down for it.
  */
 export class FreesAfterStop extends GoesOn {
-  constructor(runner: ThreadRunner<LivesPlan>, whole: LivesPlan) {
+  constructor(runner: ThreadRunner<LivesPlan>, suite: ThreadSuite<LivesPlan>, whole: LivesPlan) {
     const lives = whole.lives.with(0, [{ ...whole.lives[0]![0]!, ...frees }]).with(1, [busyHeir])
-    super(runner, { ...whole, lives })
+    super(runner, suite, { ...whole, lives })
   }
   /** The page comes as soon as the victim has given the lock back after its first change. */
   protected override pageComes(): Script {
