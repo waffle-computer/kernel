@@ -6,6 +6,7 @@ import { Ending } from "../../../../../kernel/page/own/ending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { newStat, ROOT_INO, StoreErrno } from "../../../core.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
+import { failOnce, offline } from "../later-page.ts"
 import { asRoot, endAll, start } from "../rooted/product.ts"
 
 afterEach(endAll)
@@ -39,15 +40,14 @@ test("a handle keeps the directory in use until it is released, and that counts 
 })
 test("code that couldn't be loaded once is asked for again", async () => {
   const { files } = await start()
-  const offline = new Error("offline")
   const download = mock(() => import("../../../../../kernel/page/own/directories.ts"))
-  download.mockRejectedValueOnce(offline)
+  failOnce(download)
   const directories = sharedDirectories(async () => ({ files }), new Ending(), download)
   await expect(directories()).rejects.toMatchObject({ name: "RuntimeFileError", cause: offline })
   const all = await directories()
   expect(all).toBeInstanceOf(Directories)
   expect(await directories()).toBe(all)
-  expect(download).toHaveBeenCalledTimes(2)
+  expect(download).toHaveBeenCalledTimes(3)
 })
 test("only a directory has a handle, also behind a link", async () => {
   const { filesystem, files, open } = await start()

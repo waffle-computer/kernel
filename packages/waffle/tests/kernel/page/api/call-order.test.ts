@@ -15,7 +15,7 @@ import type { CommandOptions } from "../../../../kernel/page/types/commands.ts"
 import { ProgramConflictError } from "../../../../kernel/page/types/programs.ts"
 import { newStat, ROOT_INO } from "../../core.ts"
 import { endWorlds, failureOf, one, WASM, World } from "./catalog/world.ts"
-import { atOnce, begin, endPages, offline, settled } from "./later-page.ts"
+import { atOnce, begin, endPages, failOnce, offline, settled } from "./later-page.ts"
 
 afterEach(async () => {
   await endPages()
@@ -100,7 +100,7 @@ for (const [name, find] of Object.entries(kinds)) {
     await Promise.all(writing)
   })
   test(`${name} goes on when the code for an earlier call can't be loaded`, async () => {
-    const world = begin(mock(atOnce).mockRejectedValueOnce(offline))
+    const world = begin(failOnce(mock(atOnce)))
     const writing = world.files.writeFile(TOOL, WASM)
     const found = find(world)
     expect(await failureOf(writing)).toMatchObject({ cause: offline })

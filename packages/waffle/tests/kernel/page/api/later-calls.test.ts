@@ -8,7 +8,7 @@ import type { ProgramLoadState, ProgramPackage } from "../../../../kernel/page/t
 import { Errno } from "../../../../vfs/errno.ts"
 import { exited, newStat, NONE, ROOT_INO } from "../../core.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
-import { atOnce, begin, endPages, NOT_LOADED, offline, settled, source } from "./later-page.ts"
+import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled, source } from "./later-page.ts"
 
 const encoder = new TextEncoder()
 
@@ -59,14 +59,14 @@ test("nothing asks for it once the runtime ends", async () => {
 })
 test("a call that comes first loads it, also when it failed ahead of the call", async () => {
   const { page, download, files } = begin(atOnce)
-  download.mockRejectedValueOnce(offline).mockRejectedValueOnce(offline)
+  failOnce(failOnce(download))
   await print(page, "$ ")
-  await until(() => download.mock.calls.length > 0)
+  await until(() => download.mock.calls.length > 1)
   await settled()
   expect(await failureOf(files.readFile("/tmp/a"))).toMatchObject(NOT_LOADED)
   await files.writeFile("/tmp/a", "a")
   expect(await files.readText("/tmp/a")).toBe("a")
-  expect(download).toHaveBeenCalledTimes(3)
+  expect(download).toHaveBeenCalledTimes(5)
 })
 test("programs in the options have it loaded beside the system, and others don't", async () => {
   expect(begin(atOnce).download).toHaveBeenCalledTimes(0)
@@ -77,7 +77,7 @@ test("programs in the options have it loaded beside the system, and others don't
   expect(catalog.programs.path).toEqual(["/bin"])
 })
 test("programs of the options are there after the next call when their code couldn't be loaded", async () => {
-  const offlineOnce = mock(atOnce).mockRejectedValueOnce(offline)
+  const offlineOnce = failOnce(mock(atOnce))
   const { page, catalog } = begin(offlineOnce, { onDemand: [one("tool")] })
   expect(await failureOf(catalog.programs.ready)).toMatchObject(NOT_LOADED)
   // Commands of the system go on without them.
@@ -102,7 +102,7 @@ test("a path is taken as soon as somebody registers it, long before that code is
 })
 test("a program whose registration couldn't load it says so, and leaves its path free", async () => {
   const { page, download, files, catalog } = begin(atOnce)
-  download.mockRejectedValueOnce(offline)
+  failOnce(download)
   const states: ProgramLoadState[] = []
   const onLoad = (state: ProgramLoadState): void => void states.push(state)
   const release = catalog.registerProgram("/bin/tool", { source, preload: true, onLoad })
@@ -188,7 +188,7 @@ test("an installation that is cancelled while that code is on its way ends at on
   expect(catalog.programs.path).toEqual([])
 })
 test("an installation whose code can't be loaded leaves its paths free, and the next one works", async () => {
-  const { catalog } = begin(mock(atOnce).mockRejectedValueOnce(offline))
+  const { catalog } = begin(failOnce(mock(atOnce)))
   expect(await failureOf(installPrograms(catalog, [one("tool")]))).toMatchObject(NOT_LOADED)
   expect(catalog.programs.path).toEqual([])
   expect((await installPrograms(catalog, [one("tool")])).executables).toEqual(["/bin/tool"])

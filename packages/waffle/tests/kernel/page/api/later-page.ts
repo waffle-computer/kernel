@@ -1,5 +1,5 @@
 /** A page of its own whose later code comes from the test. */
-import { mock } from "bun:test"
+import { type Mock, mock } from "bun:test"
 import { catalogOf } from "../../../../kernel/page/api/catalog.ts"
 import { filesOf } from "../../../../kernel/page/api/files.ts"
 import type { Download } from "../../../../kernel/page/api/later.ts"
@@ -16,6 +16,9 @@ export const offline = new Error("offline")
 export const NOT_LOADED = { name: "RuntimeFileError", cause: offline }
 export const source = async (): Promise<Uint8Array> => WASM
 export const atOnce: Download = async () => code
+/** The next load of this script fails. Each load tries twice. */
+export const failOnce = <Get extends (...args: never[]) => Promise<unknown>>(get: Mock<Get>) =>
+  get.mockRejectedValueOnce(offline).mockRejectedValueOnce(offline)
 export const settled = (): Promise<void> => Bun.sleep(5)
 
 const ends: (() => Promise<void>)[] = []
