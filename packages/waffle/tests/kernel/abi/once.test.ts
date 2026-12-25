@@ -12,6 +12,11 @@ import { type Kind, type Shape, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { brokenRules, LockTaken, OpenFlag, PAGE, ROOT_INO, type Task } from "../core.ts"
 import { makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { ChangingGuest } from "./changing.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(Core.TYPESCRIPT)
 
 const PAGES = 2
 const WASI = "wasi_snapshot_preview1"

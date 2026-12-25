@@ -10,6 +10,11 @@ import {
 import { threadImports } from "../../../kernel/threads/imports.ts"
 import { Disposition, Signal, type Task, WaitResult } from "../core.ts"
 import { makeWorld, type World } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(Core.TYPESCRIPT)
 
 const [OUTER, INNER] = [64, 128] as const
 const FOR_EVER = -1n
