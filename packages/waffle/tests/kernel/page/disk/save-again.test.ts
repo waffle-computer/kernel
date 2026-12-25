@@ -70,6 +70,11 @@ async function refused(worker?: QuietWorker) {
   return { w, disk, seen, closing }
 }
 const isHeld = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP
+/** The page finds the file closed, and has asked for it again before any timer runs. */
+async function untilTriedAgain(w: Int32Array): Promise<void> {
+  await Bun.sleep(1)
+  expect(isHeld(w)).toBe(true)
+}
 
 test("when somebody else has the volume by then, the page waits no longer than its limit, and its end until others can have it", async () => {
   const { w, disk, seen, closing } = await refused()
@@ -89,7 +94,7 @@ test("a page whose volume was changed by somebody else meanwhile waits no longer
   const worker = new QuietWorker()
   const { w, closing } = await refused(worker)
   const answer = closing(NEVER)
-  while (!isHeld(w)) await Bun.sleep(1)
+  await untilTriedAgain(w)
   setFileState(w, FileState.CHANGED)
   worker.say({ trouble: { code: "OWNER_LOST", message: "somebody else wrote to it" } })
   expect(await answer).toBe(false)
@@ -98,7 +103,7 @@ test("nor does one whose disk Worker is gone by then", async () => {
   const gone = Promise.withResolvers<void>()
   const { w, closing } = await refused()
   const answer = closing(NEVER, gone.promise)
-  while (!isHeld(w)) await Bun.sleep(1)
+  await untilTriedAgain(w)
   gone.resolve()
   expect(await answer).toBe(false)
 })
