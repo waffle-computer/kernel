@@ -132,7 +132,12 @@ impl Poll {
                 Tried::Done(ready) => ready,
                 Tried::Again => continue,
                 Tried::Failed(failure) => return Some(Err(failure)),
-                Tried::NotHere => return None,
+                Tried::NotHere => {
+                    if clocks.first < f64::INFINITY {
+                        host::counts_from(clocks.since);
+                    }
+                    return None;
+                }
             };
             if ready > 0 || !may_wait {
                 break (ready, timed);

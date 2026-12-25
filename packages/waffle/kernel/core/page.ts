@@ -333,6 +333,8 @@ export class PageCore {
       let_go: never,
       go_on_from() {},
       handles: never,
+      // Its calls never wait.
+      counts_from: never,
       // `enter` gives each call more than it can use up.
       pause: never,
       progress: ((bytes: number) => void (this.moved = bytes)) as WebAssembly.ImportValue,

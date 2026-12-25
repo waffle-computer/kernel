@@ -9,6 +9,7 @@ import {
   defaultTermios,
   Flush,
   Ioctl,
+  Lflag,
   PtyFlag,
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
@@ -20,11 +21,12 @@ import { jumpOut } from "../still-waits.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
+import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { toRead, toWrite } from "./polling.ts"
-import { Asleep, BUFFER, Program } from "./program.ts"
+import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { kill } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { pageSide } from "./page-terminals.ts"
@@ -97,15 +99,29 @@ function handles(
   return () => handled
 }
 /** Settings without line mode, where a read has a least count and a time limit in tenths of a second. */
-function raw(least: number, tenths: number): Uint8Array {
+function raw(least: number, tenths: number, local = 0): Uint8Array {
   const words = defaultTermios()
-  words[TermiosWord.LFLAG] = 0
+  words[TermiosWord.LFLAG] = local
   words[TermiosWord.OFLAG] = 0
   const bytes = new Uint8Array(words.buffer)
   bytes[CC_BYTE + Cc.MIN] = least
   bytes[CC_BYTE + Cc.TIME] = tenths
   return bytes
 }
+/** What a `read` on the terminal behind this master waits for. */
+function leastOf(program: Program, master: number): number | string {
+  const answer = program.ioctl(master, Ioctl.TCGETS)
+  return answer === 0 ? program.bytes[OUT + CC_BYTE + Cc.MIN]! : `errno ${answer}`
+}
+/** A program that a signal could end at once, with a file whose end is for TypeScript. So is each call that may send one. */
+function endsInTypeScript(h: Hand): void {
+  const { kernel } = h.world
+  const task = childOf(h, h.task, WORKER)
+  eventsOf(h.world).events.create(task.slot, 0, false, false, false)
+  thread(h, task, true)
+  kernel.end(task.slot, THREAD_OVER)
+}
+type Four = [Program, Program, Program, Program]
 /** What a new terminal has. */
 const settings = (): Uint8Array => new Uint8Array(defaultTermios().buffer)
 /** The descriptor of a terminal that the page shows. */
@@ -505,6 +521,70 @@ const cases: Readonly<Record<string, Case>> = {
     jumpOut(two.place.seat)
     f.equal("what the first one leaves", left(h, h.task), NOTHING_LEFT)
     f.equal("what the other one leaves", left(h, other), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "settings that wait for output reach their own terminal when TypeScript has to go on"(f) {
+    for (const request of [Ioctl.TCSETSW, Ioctl.TCSETSF]) {
+      const h = new Hand(false)
+      const { kernel, calls } = h.world
+      const [one, two, writer, typist] = [0, 1, 2, 3].map(() => new Program(h)) as Four
+      const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+      const [otherMaster, other] = one.terminal(PtyFlag.NOCTTY)
+      byChild(h, writer)
+      byChild(h, typist)
+      endsInTypeScript(h)
+      const second = (two.by = secondThread(h))
+      one.ioctl(slave, Ioctl.TCSETS, raw(1, 0, Lflag.ECHO))
+      one.ioctl(other, Ioctl.TCSETS, raw(2, 0))
+      f.equal("type on the other one", one.writeText(otherMaster, "keep this"), 0)
+      const waits = onWaits(
+        two,
+        () => {
+          // Its echo finds no room, so it waits for the next one who looks, and could send a signal.
+          f.equal("type a key", typist.writeText(master, "k"), 0)
+          f.equal("dup2", calls.dup(h.task, other, slave, true, false), slave)
+        },
+        () => jumpOut(writer.place.seat),
+      )
+      onWaits(writer, () => {
+        const name = Ioctl[request]
+        f.equal(name, two.ioctl(slave, request, raw(5, 0)), 0)
+        f.equal(`waits of ${name}`, waits(), 2)
+        if (kernel.core instanceof CheckedCore)
+          f.equal("calls in TypeScript", kernel.core.tally.calls["tty_ioctl"]!.missed, 1)
+        f.equal("what the call leaves", left(h, second), NOTHING_LEFT)
+      })
+      writer.list([BUFFER, OUT_RING + 100])
+      f.equal("a long write waits once more", writer.write(slave), undefined)
+      jumpOut(writer.place.seat)
+      f.equal("the least count of the terminal", leastOf(one, master), 5)
+      f.equal("that of the other one", leastOf(one, otherMaster), 2)
+      f.equal("the input of the other one", one.readText(other), "keep this")
+      f.isWhole(h)
+    }
+  },
+  "settings that waited are those that the program asked for"(f) {
+    const h = new Hand(false)
+    const [one, writer, looker] = [new Program(h), new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    byChild(h, writer)
+    byChild(h, looker)
+    one.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
+    onWaits(writer, () => {
+      const waits = onWaits(one, () => {
+        // Until then the settings were where these bytes go.
+        f.equal("bytes for the looker", looker.readText(master, 20_000).length, 20_000)
+        jumpOut(writer.place.seat)
+      })
+      f.equal("TCSETSW", one.ioctl(slave, Ioctl.TCSETSW, raw(5, 7)), 0)
+      f.equal("its waits", waits(), 1)
+      throw new Asleep("its handler has jumped out")
+    })
+    writer.list([BUFFER, OUT_RING + 100])
+    f.equal("a long write", writer.write(slave), undefined)
+    f.equal("the least count", leastOf(one, slave), 5)
+    f.equal("the time limit", one.bytes[OUT + CC_BYTE + Cc.TIME], 7)
     f.isWhole(h)
     isInRust(f, h)
   },

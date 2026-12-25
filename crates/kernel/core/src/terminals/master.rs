@@ -67,7 +67,7 @@ pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32
     let row = terminal.row();
     let raw_head = row.ends().raw_head();
     let head = raw_head.get();
-    let room = ring::RAW - head.wrapping_sub(row.line().raw_tail().get());
+    let room = ring::RAW.saturating_sub(head.wrapping_sub(row.line().raw_tail().get()));
     let count = bytes.min(STAGE_BYTES).min(room);
     if count == 0 {
         let seen = wait_if_it_may(locked, me, file, row.master_wait())?;
