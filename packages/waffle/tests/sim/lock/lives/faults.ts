@@ -71,6 +71,36 @@ export const faults = [
     "    const undone = heldLock ? this.mend() : 0\n",
     "    const undone = 0\n    this.words[this.count] = 0\n",
   ),
+  // As before the change "End a program when one of its calls breaks down, and give the kernel's lock back at once".
+  fault(
+    "broken-call-keeps-the-lock",
+    FREE,
+    KERNEL,
+    "      this.mend()\n      this.mutex.drop()\n",
+    "      this.mend()\n",
+  ),
+  fault(
+    "broken-call-left-half-done",
+    WHOLE,
+    KERNEL,
+    "      this.mend()\n      this.mutex.drop()\n",
+    "      Atomics.store(this.words, this.count, 0)\n      this.mutex.drop()\n",
+  ),
+  // Beside the exception for one that is cut off after it has freed the lock.
+  fault(
+    "broken-call-tells-nobody",
+    WOKEN,
+    KERNEL,
+    "      this.mend()\n      this.mutex.drop()\n",
+    "      this.mend()\n      this.mutex.drop.call(Object.create(this.mutex, { wakeOne: { value() {} } }))\n",
+  ),
+  fault(
+    "broken-call-with-the-lock-of-another-one",
+    ALONE,
+    KERNEL,
+    "  abandon(): void {\n    if (this.mutex.held()) {\n",
+    "  abandon(): void {\n    if (this.mutex.holder !== 0) {\n",
+  ),
   fault(
     "others-who-sleep-forgotten",
     WOKEN,

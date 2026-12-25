@@ -19,7 +19,7 @@ export function testOrders(name: string, search: Search): void {
   )
 }
 /** Some order of the list finds each of these planted faults, with the check that is meant for it. */
-export function testFaultsInOrders(
+function testFaultsIn(
   name: string,
   search: Search,
   suite: AnySuite,
@@ -36,3 +36,19 @@ export function testFaultsInOrders(
     HANG_MS,
   )
 }
+/** Faults that hardly any seed comes to, and which list finds each. */
+export type OnlyInOrders = Readonly<Record<string, string>>
+export function testFaultsInOrders(
+  faults: OnlyInOrders,
+  searches: Readonly<Record<string, Search>>,
+  suites: readonly AnySuite[],
+): void {
+  for (const [name, search] of Object.entries(searches)) {
+    const own = Object.keys(faults).filter((fault) => faults[fault] === name)
+    const suite = suites.find((one) => one.name === search.suite)!
+    if (own.length > 0) testFaultsIn(name, search, suite, own)
+  }
+}
+/** The others, which seeds have to find. */
+export const faultsForSeeds = ({ mutants }: AnySuite, others: OnlyInOrders): readonly string[] =>
+  mutants.map(({ name }) => name).filter((name) => !(name in others))

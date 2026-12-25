@@ -1,5 +1,6 @@
 /** All lists of orders, and the faults that need them. */
 import { livesSearches } from "./lives/orders.ts"
+import type { OnlyInOrders } from "./order-tests.ts"
 import type { Search } from "./scripted.ts"
 import { turnSearches } from "./turns/orders.ts"
 
@@ -9,8 +10,7 @@ export function searchNamed(name: string): Search {
   if (search) return search
   throw new Error(`No search ${name}, only: ${Object.keys(searches).join(", ")}`)
 }
-/** Hardly any seed comes to these faults. Which search finds each. */
-export const ONLY_IN_ORDERS: Readonly<Record<string, string>> = {
+export const ONLY_IN_ORDERS: OnlyInOrders = {
   "mark-taken-back-counts-as-a-turn": "mark-taken-back",
   "new-mark-taken-back-at-once": "page-gives-up-twice",
   "looked-at-then-taken-over": "last-win",
