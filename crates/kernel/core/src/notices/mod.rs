@@ -101,8 +101,7 @@ fn add(
         hear_too(me, asked);
         return Ok(WatchNumber(row.number().get()));
     }
-    // TypeScript can make room by taking names out of memory.
-    let watch = free_watch(me).ok_or(Refusal::NotHere)?;
+    let watch = free_watch(me).ok_or(Errno::ENOSPC)?;
     let row = watch.row();
     let owner = inotify.row();
     let number = owner.number().get() + 1;
