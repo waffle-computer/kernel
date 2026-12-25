@@ -8,7 +8,7 @@ use crate::held::hold;
 use crate::leaf::{Last, Leaf, entry_of, walk_locked};
 use crate::path::*;
 use crate::stat::Question;
-use crate::writes::{empty, is_long};
+use crate::writes::empty;
 use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
     store,
@@ -170,12 +170,6 @@ impl Opening {
         if let Target::There(inode) = target {
             may_open(question.who, inode.row(), wanted)?;
             is_half = !wanted.has(flag::PATH) && inode.row().mode().get().is(FileType::Fifo);
-            let has_steps = wanted.has(flag::TRUNC) && is_long(inode.row().size().get());
-            let keeps_file = is_half || has_steps || wanted.is_for_call;
-            // An exception has ended an earlier call of the thread, and its file is still kept.
-            if keeps_file && !me.thread.uses().is(None) {
-                return Err(Refusal::NotHere);
-            }
         }
         Ok(Opening {
             fd,

@@ -1,6 +1,6 @@
 /** How a start finds the file of a program, and how its Worker reads that. JavaScript makes these calls, and no program does. */
 import { OpenFlag, P, type ProgramFacts, ProgramFiles, ROOT_INO, Unfinished } from "../core.ts"
-import { type Cases, open, OWNER, STRANGER } from "./case.ts"
+import { type Cases, OWNER, STRANGER } from "./case.ts"
 import type { Program } from "./program.ts"
 
 const PATH = "/open/program"
@@ -141,14 +141,6 @@ export const SEARCH_CASES: Cases = {
   },
   "keep a program for another Worker": {
     prepare: hasOpen,
-    call: (p) => [filesOf(p).keep(p.task.slot, handle), p.kernel.proc(p.task.slot, P.Uses)].join(),
-  },
-  "keep a program after a call that was cut short": {
-    prepare: (p) => {
-      hasOpen(p)
-      open(p, "/open/b")
-      p.kernel.useFile(p.task.slot, 0)
-    },
     call: (p) => [filesOf(p).keep(p.task.slot, handle), p.kernel.proc(p.task.slot, P.Uses)].join(),
   },
   "close an open program": {
