@@ -1,6 +1,13 @@
 /** The site's tabs, and all that people and the browser do to them. */
 import { PresenceRole as Role, type PresenceState } from "../../../kernel/page/types/tabs.ts"
-import { type Actor, ActorKilledError, type Program, TICKS_PER_MS, type World } from "../engine.ts"
+import {
+  type Actor,
+  ActorKilledError,
+  type FakeLocks,
+  type Program,
+  TICKS_PER_MS,
+  type World,
+} from "../engine.ts"
 import { Browser, type Engine, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
 import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
@@ -57,6 +64,9 @@ export class Site {
   get open(): readonly Tab[] {
     return this.tabs.filter(({ isOpen }) => isOpen)
   }
+  get locks(): FakeLocks {
+    return this.browser.origin.locks
+  }
   tabOf(id: string | undefined): Tab | undefined {
     return this.tabs.find((tab) => id !== undefined && tab.id === id)
   }
@@ -109,13 +119,16 @@ export class Site {
     this.world.note({ tab: tab.name, role, wait, leaderId })
     tab.state = state
     if (role === Role.Leader || role === Role.Parked) tab.id = leaderId
-    tab.lookAtLock(this.now)
+    tab.lookAtLock(this.now, 0)
     if (before === Role.Parked && role === Role.Leader) {
       this.world.sometimes(Witness.CAME_BACK)
       // Its programs go on where they were.
       this.write(tab)
     }
-    if (before === Role.Parked && role === Role.Joining) this.world.sometimes(Witness.SUPERSEDED)
+    if (before === Role.Parked && role === Role.Joining) {
+      this.world.sometimes(Witness.SUPERSEDED)
+      this.rules.loses(tab, this.writer)
+    }
     if (role === Role.Ended) this.rules.ended(tab)
   }
   private setupOf(tab: Tab): PageSetup {
@@ -260,13 +273,16 @@ export class Site {
   /** Somebody goes to another site in this tab. `isKept`: the browser keeps the page for the way back. */
   private async leavePage(tab: Tab, isKept: boolean): Promise<void> {
     tab.isSeen = false
+    let changes = 0
     const { window } = tab.page
     await this.runPage(tab, "leave the page", () => {
       tab.wasHidden = true
+      if (tab.isReady && tab.leads && tab.isFileOpen) changes = tab.changes
       window.leave(isKept)
       window.see(true)
     })
-    await this.browser.letStand(tab.page)
+    const stoodMs = await this.browser.letStand(tab.page)
+    if (!isKept) this.rules.closes(tab, changes, stoodMs)
   }
   async keep(tab: Tab): Promise<void> {
     if (!tab.isSeen || !tab.isRunning) return
@@ -302,7 +318,7 @@ export class Site {
     // Each with the runtime that hears of it, because the next one may start before the files are gone.
     const heard = new Map(
       this.open
-        .filter(({ page }) => this.browser.hearsClears(page))
+        .filter((tab) => this.browser.hearsClears(tab.page) || this.rules.hasToHear(tab))
         .map((tab) => [tab, tab.starts] as const),
     )
     this.browser.clear(() => {

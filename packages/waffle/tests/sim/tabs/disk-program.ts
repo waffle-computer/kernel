@@ -17,9 +17,9 @@ import { type DiskSleep, type OpenFile, runDisk } from "../../../store/disk/disk
 import { NO_ERROR } from "../../../store/disk/head-values.ts"
 import { holdLife } from "../../../store/disk/disk-watch.ts"
 import { isTaken } from "../../../store/disk/web-locks.ts"
-import { Head } from "../../../kernel/core.ts"
+import { END, Head } from "../../../kernel/core.ts"
 import { beginSave, endSave } from "./light-tables.ts"
-import type { DiskSetup } from "./protocol.ts"
+import { AT, type DiskSetup } from "./protocol.ts"
 
 /** Its own number, that of the record before it, and how many changes it has. */
 const RECORD_WORDS = 3
@@ -48,7 +48,7 @@ class OneRecord {
     return this.read() === this.last
   }
   async save(): Promise<void> {
-    if (Atomics.load(this.w, Head.DIRTY_INODES) === -1) return
+    if (Atomics.load(this.w, Head.DIRTY_INODES) === END) return
     const record = Int32Array.of(newNumber(), this.last, beginSave(this.w))
     this.device.saving(true)
     await pause(this.device.workMs())
@@ -63,7 +63,7 @@ class OneRecord {
     Atomics.notify(this.w, Head.SYNC_DONE)
   }
   // Nothing of this ever has to be done for a volume of one record.
-  readonly at = { pages: 1 << 20 }
+  readonly at = AT
   readonly space = { isMostOutdated: false }
   readonly retries = { waitsForNews: false, hasNews: false, at: Infinity, restUntil: 0 }
   readonly isTight = false

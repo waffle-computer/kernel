@@ -33,6 +33,12 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
     tabs: [PHONE, PHONE],
     steps: [step(Act.PUBLISH, 1, 80), step(Act.HIDE, 0), step(Act.CRASH_DISK, 0, REST_MS)],
   },
+  // The second tab follows. Its page is busy when the first one is hidden and seen again.
+  [Known.LOSES_TO_THE_LINE]: phone(
+    step(Act.STALL, 1, 0, 1),
+    step(Act.HIDE, 0, 600),
+    step(Act.SHOW, 0, REST_MS),
+  ),
   // The site is loaded anew after the clear.
   [Known.OLD_TAB_HAS_NEW_FILE]: {
     engine: Engine.Chromium,
@@ -113,6 +119,12 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
       step(Act.OPEN, 0, REST_MS, 1),
     ],
   },
+  // The first tab starts during the clear, and the second one follows it. The site is loaded anew after that, with other locks.
+  "a tab from before a clear that hears a leader from after it": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [step(Act.CLEAR, 0, 3 * REST_MS, 2)],
+  },
   // The second tab has the volume. The first one wants it back, is refused after a second, and leaves just then.
   "a tab that is refused its volume and leaves just then": {
     engine: Engine.WebKit,
@@ -125,6 +137,18 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
       step(Act.LEAVE, 0, REST_MS),
     ],
   },
+}
+
+/** The second tab waits for the volume when the site's data is cleared, because the first one's page is busy and does not answer. */
+const waitsThroughClear: TabsInput = {
+  engine: Engine.Chromium,
+  tabs: [DESKTOP],
+  steps: [
+    step(Act.PUBLISH, 0, 3000),
+    step(Act.STALL, 0, 100, 1),
+    step(Act.OPEN, 0, 2000, 1),
+    step(Act.CLEAR, 0, 3 * REST_MS),
+  ],
 }
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
@@ -149,6 +173,33 @@ export const besideKnown: Readonly<Record<string, TabsInput>> = {
     tabs: [PHONE, PHONE],
     steps: [step(Act.PUBLISH, 1, 80), step(Act.SUSPEND, 0, 12_000), step(Act.SHOW, 0, REST_MS)],
   },
+  // The tab is hidden and seen again, twice.
+  "every-second-return-costs-the-runtime": {
+    engine: Engine.WebKit,
+    tabs: [PHONE],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.HIDE, 0, 1500),
+      step(Act.SHOW, 0, 1500),
+      step(Act.HIDE, 0, 1500),
+      step(Act.SHOW, 0, REST_MS),
+    ],
+  },
+  "opens-its-volume-without-a-second-look-at-the-folder": waitsThroughClear,
+  "looks-for-the-folder-only-with-the-lock": waitsThroughClear,
+  "does-not-watch-the-sites-data": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [step(Act.PUBLISH, 0, REST_MS), step(Act.CLEAR, 0, REST_MS)],
+  },
+  "closed-page-does-not-wait-for-its-save": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [step(Act.PUBLISH, 0, REST_MS), step(Act.WRITE, 0), step(Act.CLOSE, 0, 1500)],
+  },
+  "parked-tab-always-reports-a-loss": phone(step(Act.HIDE, 0, 1500), step(Act.LEAVE, 0, REST_MS)),
+  "old-follower-believes-a-newer-leader":
+    repairedCases["a tab from before a clear that hears a leader from after it"]!,
   "closes-the-file-of-a-tab-that-is-seen-again":
     repairedCases["a tab that is hidden and seen again during its last save"]!,
   "hidden-tab-waits-on-for-its-volume":

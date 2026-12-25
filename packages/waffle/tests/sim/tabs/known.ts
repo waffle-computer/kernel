@@ -30,5 +30,11 @@ export const Known = {
    * to two seconds.
    */
   WAITS_FOR_THE_DEAD: "known.a-start-that-is-given-up-waits-for-a-dead-worker",
+  /**
+   * A follower waits in line for the volume, only to hear that it is free. When its turn comes while its page is busy, it keeps the
+   * lock until the page has time. A tab that comes back meanwhile gives up after a second and begins a new runtime. So its programs
+   * end, although nobody else has used the volume.
+   */
+  LOSES_TO_THE_LINE: "known.a-busy-follower-costs-a-tab-its-runtime",
 } as const
 export type Known = (typeof Known)[keyof typeof Known]

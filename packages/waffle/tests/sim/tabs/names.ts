@@ -20,6 +20,8 @@ export const TabsRule = {
   HIDDEN_LEAVES_LINE: "tabs.a-hidden-tab-leaves-the-line",
   /** One that gives its volume up when it is hidden has none any more when the browser stops it. */
   STOPS_WITHOUT: "tabs.a-stopped-tab-has-given-its-volume-up",
+  /** A tab that comes back goes on with its runtime, unless another tab has written or has the volume. */
+  KEEPS_RUNTIME: "tabs.a-tab-that-comes-back-goes-on",
   /** A runtime that ends has saved everything, unless its files or its disk Worker are gone. */
   SAVES_ALL: "tabs.saves-everything",
   /** Each lease, start and presence ends with the reason for it. */
@@ -49,3 +51,12 @@ export const TabsWitness = {
   LEFT_TOO_SOON: "tabs.left-before-the-last-save",
 } as const
 export type TabsWitness = (typeof TabsWitness)[keyof typeof TabsWitness]
+
+/** A rule was silent because of something that is no fault. A search doesn't have to reach these, but it counts them. */
+export const TabsExcuse = {
+  /** A seen tab neither leads nor follows, because whoever has the volume can't answer. */
+  HELD_UP: "excused.whoever-has-the-volume-cannot-answer",
+  /** Chromium refuses the site's files to every tab, after a clear in the middle of a start. */
+  BROKEN_FILES: "excused.a-clear-has-broken-the-sites-files",
+} as const
+export type TabsExcuse = (typeof TabsExcuse)[keyof typeof TabsExcuse]

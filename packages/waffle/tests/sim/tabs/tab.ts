@@ -18,6 +18,9 @@ export interface TabKind {
 const LOCK = `volume:${WORKSPACE}`
 export const holderIn = (locks: FakeLocks): string | undefined => locks.holder(LOCK)
 
+/** A page that has time gives the lock back long before this. */
+const HELD_UP_MS = 300
+
 const isQueued = ({ actor, locks }: Pick<Worker, "actor" | "locks">): boolean =>
   locks.queued(LOCK).includes(actor.name)
 
@@ -76,6 +79,10 @@ export class Tab {
   /** When it last had the volume, in ms, and which of the browser's locks that was. */
   heldAt = -Infinity
   private heldIn: FakeLocks | undefined
+  /** For how long its page itself has had the volume's lock, in ms, as a follower does whose turn has come. */
+  private pageHeldMs = 0
+  /** When its page last had that lock for too long because it was busy, in ms. See `Known.LOSES_TO_THE_LINE`. */
+  heldUpAt = -Infinity
   /** When a tab from before a clear last had the new file, in ms. See `Known.OLD_TAB_HAS_NEW_FILE`. */
   oldRivalAt = -Infinity
   /** When the browser stopped it, its disk Worker was at work on a save. */
@@ -101,7 +108,9 @@ export class Tab {
   isCleared(hasHeard: boolean): void {
     this.clears++
     const opensAgain = this.holder !== undefined && !this.isFileOpen
-    this.clearedOpening ||= opensAgain || (this.isStarting && !this.words)
+    const isOpening = opensAgain || (this.isStarting && !this.words)
+    // One that waits for the lock has the folder from before, and can tell once it has the lock.
+    this.clearedOpening ||= isOpening && !this.isDiskInLine
     if (!this.hasFile) return
     this.runtimeClears++
     this.clearedUnheard ||= !hasHeard
@@ -127,27 +136,30 @@ export class Tab {
   get holder(): Worker | undefined {
     return this.page.workers.find(({ actor, locks }) => holderIn(locks) === actor.name)
   }
-  lookAtLock(now: number): void {
-    const { holder } = this
+  /** Called every `passedMs`. */
+  lookAtLock(now: number, passedMs: number): void {
+    const { holder, page } = this
+    this.pageHeldMs = holderIn(page.locks) === this.name ? this.pageHeldMs + passedMs : 0
+    if (page.isBusy && this.pageHeldMs > HELD_UP_MS) this.heldUpAt = now
     if (!holder) return
     this.heldAt = now
     this.heldIn = holder.locks
   }
-  /** Whether it has the volume by these locks, or by any, or had it at this time or later. */
-  hadLockIn(locks: FakeLocks | undefined, since: number): boolean {
-    const isMeant = (own: FakeLocks | undefined): boolean =>
-      own !== undefined && own === (locks ?? own)
-    return isMeant(this.holder?.locks) || (isMeant(this.heldIn) && this.heldAt >= since)
+  /** Whether it has the volume by these locks, or had it at this time or later. */
+  hadLockIn(locks: FakeLocks, since: number): boolean {
+    return this.holder?.locks === locks || (this.heldIn === locks && this.heldAt >= since)
   }
   /** Whether the browser's lock is with the page itself, or with a disk Worker that nobody has ended. */
   get hasVolume(): boolean {
     const { actor, locks } = this.page
     return holderIn(locks) === actor.name || this.holder?.isEnding === false
   }
+  private get isDiskInLine(): boolean {
+    return this.page.workers.some((worker) => !worker.isEnding && isQueued(worker))
+  }
   /** Whether the page or one of its Workers waits for the volume. */
   get isInLine(): boolean {
-    const isWaiting = this.page.workers.some((worker) => !worker.isEnding && isQueued(worker))
-    return isWaiting || isQueued(this.page)
+    return this.isDiskInLine || isQueued(this.page)
   }
   /** The page has ended a disk Worker, and the browser lets it go on for a moment. */
   get isDiskEnding(): boolean {

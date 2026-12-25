@@ -81,7 +81,9 @@ export interface FileNews {
 
 export class Browser {
   readonly origin: Origin
-  private readonly databases = new SiteDatabases((client, run) => this.post(client, run))
+  private readonly databases = new SiteDatabases((client, run) =>
+    this.post(client, run, "database"),
+  )
   private readonly clients = new Map<string, Client>()
 
   constructor(
@@ -90,16 +92,17 @@ export class Browser {
     private readonly news: FileNews,
   ) {
     this.origin = new Origin({
-      post: (client, run) => this.post(client, run),
+      post: (client, run, why) => this.post(client, run, why),
     })
   }
   private pause(name: string, values: readonly number[]): number {
     return values[this.world.pick(name, values.length)]! * TICKS_PER_MS
   }
-  private post(client: string, run: () => void): void {
+  /** Only answers of the same kind, `why`, come in their order. */
+  private post(client: string, run: () => void, why: string): void {
     const { actor } = this.clients.get(client)!
     if (!actor.alive) return
-    actor.post({ kind: "browser", queue: `browser:${client}`, delay: actor.transit(), run })
+    actor.post({ kind: "browser", queue: `browser:${client} ${why}`, delay: actor.transit(), run })
   }
   /** Nobody waits for what the browser does to another client. */
   private later(kind: string, { actor }: Client, delay: number, run: () => void): void {
@@ -133,7 +136,7 @@ export class Browser {
       storage: storageOf({
         origin,
         client: files,
-        answer: () => new Promise((resolve) => this.post(name, resolve)),
+        answer: () => new Promise((resolve) => this.post(name, resolve, "file")),
         opened: () => this.news.opened(name),
         closed: () => this.news.closed(name),
         writes: (bytes, before) => this.news.writes(name, bytes, before),
@@ -241,13 +244,15 @@ export class Browser {
     for (const worker of page.workers) this.endWorker(worker)
   }
 
-  /** Resolves when it may go on. */
-  async letStand(page: Page): Promise<void> {
+  /** Resolves when it may go on, with how long it has stood, in ms. */
+  async letStand(page: Page): Promise<number> {
     const { standing } = page
-    if (!standing) return
+    if (!standing) return 0
+    const began = this.world.now
     while (standing.mustWait() && this.world.now < standing.until) await this.wait(page)
     page.standing = undefined
     if (!page.isStopped && !page.isBusy) this.world.thaw(page.actor)
+    return (this.world.now - began) / TICKS_PER_MS
   }
   private wait(page: Page): Promise<void> {
     return new Promise((resolve) =>
@@ -268,7 +273,7 @@ export class Browser {
     for (const { actor } of page.workers) if (actor.alive) this.world.thaw(actor)
     const { tellDropped } = page
     page.tellDropped = undefined
-    if (tellDropped) this.post(page.actor.name, tellDropped)
+    if (tellDropped) this.post(page.actor.name, tellDropped, OriginTaskKind.Grant)
   }
   setBusy(page: Page, isBusy: boolean): void {
     page.isBusy = isBusy

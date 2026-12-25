@@ -7,6 +7,7 @@ const TURN = pageFile("api/tabs/turn.ts")
 const PARKING = pageFile("api/life/parking.ts")
 const DISK_LOOP = storeFile("disk-loop.ts")
 const DISK_OPEN = pageFile("disk-open.ts")
+const OWN_DISK = pageFile("own-disk.ts")
 
 /** One for each rule and for each exception from one. */
 export const mutants: readonly SuiteMutant[] = [
@@ -23,6 +24,14 @@ export const mutants: readonly SuiteMutant[] = [
     find: "    if (!disk.isStillMine())\n",
     replace: "    if (disk === undefined)\n",
     caughtBy: Rule.ONE_WRITER,
+  },
+  {
+    // Beside a tab that a busy follower costs its runtime.
+    name: "every-second-return-costs-the-runtime",
+    file: DISK_LOOP,
+    find: "    if (!disk.isStillMine())\n",
+    replace: "    if (!disk.isStillMine() || Atomics.load(w, Head.CHANGES) % 2 === 0)\n",
+    caughtBy: Rule.KEEPS_RUNTIME,
   },
   {
     name: "leads-while-parked",
@@ -234,7 +243,7 @@ export const mutants: readonly SuiteMutant[] = [
   },
   {
     name: "ends-without-its-last-save",
-    file: pageFile("own-disk.ts"),
+    file: OWN_DISK,
     find: "    letGo(w)\n    await this.whileIn(w, isOpen, limitMs)\n    const isSavedNow = isAllSaved(store)\n",
     replace: "    const isSavedNow = true\n",
     caughtBy: Rule.SAVES_ALL,
@@ -242,7 +251,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     // Beside a wait for a dead disk Worker: this one lives, and has given its volume back.
     name: "waits-although-all-is-saved",
-    file: pageFile("own-disk.ts"),
+    file: OWN_DISK,
     find: "    await this.whileIn(w, isOpen, limitMs)\n",
     replace: "    await this.whileIn(w, () => true, limitMs)\n",
     caughtBy: Rule.LEADS_WITH_VOLUME,
@@ -250,7 +259,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     // Beside changes that are lost with a parked tab: that one has to say so.
     name: "loses-changes-without-a-word",
-    file: pageFile("own-disk.ts"),
+    file: OWN_DISK,
     find: "return wasSaved && !hasUnsaved(store)\n",
     replace: "return wasSaved || !hasUnsaved(store)\n",
     caughtBy: Rule.SAVES_ALL,
@@ -258,16 +267,66 @@ export const mutants: readonly SuiteMutant[] = [
   {
     // Beside a tab that leaves without the volume, and with everything saved.
     name: "reports-a-loss-at-every-end",
-    file: pageFile("own-disk.ts"),
+    file: OWN_DISK,
     find: "    this.hasLetGo = isAway(store.w)\n    return isKept\n",
     replace: "    this.hasLetGo = isAway(store.w)\n    return false\n",
     caughtBy: Rule.SAVES_ALL,
   },
   {
     name: "reports-a-loss-that-is-none",
-    file: pageFile("own-disk.ts"),
+    file: OWN_DISK,
     find: "  if (fileState(store.w) === FileState.CHANGED) return !hasUnsaved(store)\n",
     replace: "",
+    caughtBy: Rule.SAVES_ALL,
+  },
+  {
+    // Beside a tab from before a clear that has the new file: this one has waited in line, and could have noticed.
+    name: "opens-its-volume-without-a-second-look-at-the-folder",
+    file: storeFile("disk-file.ts"),
+    find: "  if (!(await isSameRoot(storage, root))) throw new SiteCleared()\n",
+    replace: "",
+    caughtBy: Rule.TELLS_WHY,
+  },
+  {
+    name: "looks-for-the-folder-only-with-the-lock",
+    file: DISK_OPEN,
+    find: `  const root = await rootOf(storage)
+  const giveBack = await takeVolume(lock, patience, tellStage)
+`,
+    replace: `  const giveBack = await takeVolume(lock, patience, tellStage)
+  const root = await rootOf(storage)
+`,
+    caughtBy: Rule.ONE_WRITER,
+  },
+  {
+    // Beside a new tab that can't open the file of an older one. These two are both from before the clear, and share their locks.
+    name: "old-follower-believes-a-newer-leader",
+    file: PRESENCE,
+    find: "|| (await this.asked(around.lock.isWith(life)))\n",
+    replace: "|| this.current.role === Role.Follower\n",
+    caughtBy: Rule.SETTLES,
+  },
+  {
+    // Beside a page that doesn't hear of a clear: this one has been open for long.
+    name: "does-not-watch-the-sites-data",
+    file: storeFile("disk-watch.ts"),
+    find: "    if (signal.aborted) end()\n",
+    replace: "    if (!signal.aborted) end()\n",
+    caughtBy: Rule.OLD_ENDS,
+  },
+  {
+    // Beside a page that has waited for its last save as long as it may.
+    name: "closed-page-does-not-wait-for-its-save",
+    file: PARKING,
+    find: "    leaveVolume(this.w, this.view.lastSaveMs)\n",
+    replace: "    leaveVolume(this.w, 0)\n",
+    caughtBy: Rule.SAVES_ALL,
+  },
+  {
+    name: "parked-tab-always-reports-a-loss",
+    file: OWN_DISK,
+    find: "return wasSaved && !hasUnsaved(store)\n",
+    replace: "return false\n",
     caughtBy: Rule.SAVES_ALL,
   },
   {

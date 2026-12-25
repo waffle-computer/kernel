@@ -62,7 +62,12 @@ const NEWER: Mutant = {
 const PAGE = join(import.meta.dir, "page-program.ts")
 const DISK = join(import.meta.dir, "disk-program.ts")
 /** Only the disk Worker's program has these files, and only the page's has the others in which faults are planted. */
-const IN_DISK: readonly string[] = [DISK_LOOP, DISK_OPEN, storeFile("disk-hold.ts")]
+const IN_DISK: readonly string[] = [
+  DISK_LOOP,
+  DISK_OPEN,
+  storeFile("disk-hold.ts"),
+  storeFile("disk-file.ts"),
+]
 async function build(mutant?: Mutant): Promise<Programs & { readonly fingerprint: string }> {
   const isInDisk = mutant !== undefined && IN_DISK.includes(mutant.file)
   const page = [STANDS_STILL, UNFURNISHED, isInDisk ? undefined : mutant]
