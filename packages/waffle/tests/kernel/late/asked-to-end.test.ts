@@ -1,21 +1,19 @@
 /** Whether the handlers of a call were for a signal that asks the program to end, when several come. Then a download ends. */
 import { describe, expect, test } from "bun:test"
-import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import { Disposition, Signal } from "../core.ts"
-import { makeWorld } from "../world.ts"
-import { Core } from "../core/builds.ts"
+import { makeWorld, type World } from "../world.ts"
 import { chooseForFile } from "../scene.ts"
 
-// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
-await chooseForFile(Core.TYPESCRIPT)
+await chooseForFile()
 
 const { INT, ALRM } = Signal
+/** A place in the program's memory for what it learns of a signal. */
+const INFO = 1024
 
-type World = ReturnType<typeof makeWorld>
 /** How a program takes a signal: with who sent it, or by `signal(0, 0)`, see docs/host-abi.md. */
 const WAYS = {
-  claim_signal: ({ calls, seat }: World) => calls.claim(seat.proc, new SignalInfo()),
-  "signal(0, 0)": ({ calls, seat }: World) => calls.signal(seat.proc, 0, 0),
+  claim_signal: ({ by, seat }: World) => by.call(seat.proc, "claim_signal", INFO),
+  "signal(0, 0)": ({ by, seat }: World) => by.call(seat.proc, "signal", 0, 0),
 } as const
 type Way = keyof typeof WAYS
 const ways: readonly Way[] = ["claim_signal", "signal(0, 0)"]
@@ -28,7 +26,7 @@ function scene(way: Way) {
   /** A handler for `signal` begins. */
   const takes = (signal: Signal): void => {
     expect(kernel.kill(task.pid, signal)).toBe(0)
-    expect(WAYS[way](world)).toBe(signal)
+    expect(Math.abs(WAYS[way](world))).toBe(signal)
   }
   return { begins: () => calls.handling(task), takes }
 }

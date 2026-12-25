@@ -390,7 +390,7 @@ export function inOneMoment({ store, at }: World): void {
 
 /** A process of its own, with `/open` as its working directory. */
 export function newTask({ kernel, by }: Pick<World, "kernel" | "by">, { uid, gid }: User): Task {
-  const slot = kernel.createHost(WORKER)
+  const slot = kernel.createHost(kernel.worker)
   if (slot < 0) throw new Error(`no process: ${slot}`)
   // It stands for a program, which gets no more than one.
   kernel.setProc(slot, P.IsPage, 0)
