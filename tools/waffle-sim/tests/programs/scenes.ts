@@ -9,11 +9,16 @@ export const Scene = {
   PAGE: "page",
   SILENT_CHANGE: "silent change",
   TOLD_CHANGE: "told change",
-  BULK: "bulk",
+  REFUSED: "refused",
+  COPIES: "copies",
+  HALF_COPY: "half a copy",
+  STORED: "stored",
   CHANCE: "chance",
   QUIET: "quiet",
   SETUP: "setup",
 } as const
+/** What the `Watch` notes. */
+export const STORED = 100
 export type Scene = (typeof Scene)[keyof typeof Scene]
 export interface ScenePlan {
   readonly scene: Scene
@@ -23,6 +28,8 @@ type Play = (context: Context<ScenePlan>, words: Int32Array) => void | Promise<v
 /** Longer than any of these scenes takes otherwise. */
 const LONG_MS = 1000
 const SIZE = 64
+/** Words of a copy that somebody may find half done. */
+const LONG = 32
 /** Plain accesses to this word are no steps. */
 const QUIET = SIZE - 1
 const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -33,19 +40,14 @@ function changeAfterAWhile(words: Int32Array, isTold: boolean): void {
   Atomics.store(words, 0, 1)
   if (isTold) Atomics.notify(words, 0)
 }
-function bulk(words: Int32Array): readonly (() => unknown)[] {
+function past(words: Int32Array): readonly (() => unknown)[] {
   const shared = words.buffer
   return [
-    () => new Int32Array(SIZE).set(words),
     () => new Int32Array(words),
     () => new DataView(shared),
     () => Array.from(words),
-    () => words.fill(1),
-    () => words.slice(0, 1),
-    () => words.set([1]),
-    () => words.copyWithin(1, 0),
     () => words.indexOf(1),
-    () => words.subarray(1).fill(1),
+    () => words.subarray(1).at(0),
   ]
 }
 function isRefused(use: () => unknown): boolean {
@@ -96,8 +98,33 @@ const first: Readonly<Record<Scene, Play>> = {
   [Scene.TOLD_CHANGE]({ note }, words) {
     note(Number(Atomics.wait(words, 0, 0, LONG_MS) === "timed-out"))
   },
-  [Scene.BULK]({ note }, words) {
-    for (const use of bulk(words)) note(Number(isRefused(use)))
+  [Scene.REFUSED]({ note }, words) {
+    for (const use of past(words)) note(Number(isRefused(use)))
+  },
+  [Scene.COPIES]({ note }, words) {
+    const own = Int32Array.of(1, 2, 3, 4)
+    words.set(own, 1)
+    words.copyWithin(3, 1, 5)
+    words.set([9])
+    words.subarray(1, 3).fill(8)
+    const all = new Int32Array(8)
+    all.set(words.subarray(0, 8))
+    for (const word of all) note(word)
+    for (const word of words.slice(3, 5)) note(word)
+  },
+  async [Scene.HALF_COPY]({ note, terminate, gone }, words) {
+    const seen = words.slice(0, LONG)
+    note(0, Number(new Set(seen).size > 1))
+    terminate(1)
+    await gone(1)
+    note(1, Number(new Set(words.slice(0, LONG)).size > 1))
+  },
+  [Scene.STORED](_context, words) {
+    words[1] = 7
+    words[1] = 7
+    words[1]! += 1
+    Atomics.store(words, 2, 5)
+    words.set([6], 1)
   },
   [Scene.CHANCE]({ note }) {
     note(Math.floor(Math.random() * 2 ** 30), Date.now() / LONG_MS)
@@ -130,6 +157,12 @@ const second: Partial<Record<Scene, Play>> = {
       }
     }
   },
+  [Scene.HALF_COPY](_context, words) {
+    for (let value = 1; ; value++) {
+      words.fill(value, 0, LONG)
+      Atomics.load(words, 0)
+    }
+  },
   [Scene.PAGE]: (_context, words) => changeAfterAWhile(words, true),
   [Scene.SILENT_CHANGE]: (_context, words) => changeAfterAWhile(words, false),
   [Scene.TOLD_CHANGE]: (_context, words) => changeAfterAWhile(words, true),
@@ -146,5 +179,11 @@ export const subject: Subject<ScenePlan> = {
     return plays[context.plan.scene]?.(context, new Int32Array(context.memories[0]!))
   },
   check() {},
+  watch: ({ note }) => ({
+    changed() {},
+    stored: (address, old, now) => note(STORED, address, old, now),
+    sleeps() {},
+    wakes() {},
+  }),
   isQuiet: (_memory, address) => address === QUIET,
 }

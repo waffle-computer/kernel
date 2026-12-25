@@ -14,7 +14,7 @@ import type { ThreadSuite } from "../threads/suite.ts"
 import { parseTrace } from "../trace.ts"
 import { runInWorker } from "../worker-process.ts"
 import type { GatePlan } from "./programs/gate.ts"
-import { Scene, type ScenePlan } from "./programs/scenes.ts"
+import { Scene, type ScenePlan, STORED } from "./programs/scenes.ts"
 import { gate } from "./suites/gate.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
@@ -53,10 +53,11 @@ afterAll(async () => {
 function play(scene: Scene, seed = 1n) {
   const one: Case<ScenePlan> = { ...caseOf(scenes, seed), plan: { scene }, pauses: [] }
   const { end, message, notes: all, hash } = lab.run(one)
-  const said = all.filter(({ kind }) => kind >= 0)
+  const said = all.filter(({ kind }) => kind >= 0 && kind !== STORED)
+  const changes = all.filter(({ kind }) => kind === STORED).map(({ a, b, d }) => [a, b, d])
   const notes = said.map(({ kind, a }) => [kind, a] as const)
   const missed = all.filter(({ kind }) => kind === Happened.MISSED)
-  return { end, message, missed, hash, notes, kinds: said.map(({ kind }) => kind) }
+  return { end, message, missed, changes, hash, notes, kinds: said.map(({ kind }) => kind) }
 }
 const seeds = Array.from({ length: 20 }, (_, seed) => BigInt(seed))
 
@@ -171,7 +172,26 @@ test("a sleeper that only its time limit has helped is named, unless somebody wo
 })
 
 test("whatever would go past the scheduler is refused", () => {
-  const { kinds } = play(Scene.BULK)
-  expect(kinds).toHaveLength(10)
+  const { kinds } = play(Scene.REFUSED)
+  expect(kinds).toHaveLength(5)
   expect(kinds).not.toContain(0)
+})
+
+test("copies do what those of the browser do", () => {
+  for (const seed of seeds)
+    expect(play(Scene.COPIES, seed).kinds).toEqual([9, 8, 8, 1, 2, 3, 4, 0, 1, 2])
+})
+
+test("others may find a copy half done, and nobody ends in the middle of one", () => {
+  const all = Array.from({ length: 200 }, (_, seed) => play(Scene.HALF_COPY, BigInt(seed)).notes)
+  expect(all.some(([seen]) => seen![1] === 1)).toBe(true)
+  for (const [, atTheEnd] of all) expect(atTheEnd).toEqual([1, 0])
+})
+
+test("a watch hears of plain stores that change something, and not of copies", () => {
+  const { changes } = play(Scene.STORED)
+  expect(changes).toEqual([
+    [1, 0, 7],
+    [1, 7, 8],
+  ])
 })

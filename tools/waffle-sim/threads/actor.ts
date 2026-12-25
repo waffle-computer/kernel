@@ -10,7 +10,7 @@ import { Mail } from "./mail.ts"
 import { enter, Realm } from "./realm.ts"
 import { rest } from "./rest.ts"
 import type { Context, Subject } from "./subject.ts"
-import { refuseCopies } from "./views.ts"
+import { watchCopies } from "./views.ts"
 
 export interface ActorSetup {
   readonly me: number
@@ -116,7 +116,7 @@ process.on("unhandledRejection", (error) => {
   if (!(error instanceof Over)) running?.fail(error)
 })
 self.onmessage = async ({ data }: MessageEvent<ActorSetup>) => {
-  refuseCopies()
+  watchCopies()
   const { code, added, ...rest } = data
   const { names, boot } = await loadCode(code)
   const outsider = outsiderOf({ names, boot }, added)

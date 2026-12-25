@@ -54,7 +54,7 @@ export const gate: ThreadSuite<GatePlan> = {
       THROUGH,
       `    void Promise.reject(new Error("nobody waits for this"))\n${THROUGH}`,
     ),
-    defect("copy", ThreadProperty.NO_ERROR, ADD, `${ADD}\n      new Int32Array(4).set(words)`),
+    defect("go-past", ThreadProperty.NO_ERROR, ADD, `${ADD}\n      Array.from(words)`),
     // Takes the thread and never gives it back, so no check of the run itself can name it.
     defect("stand-still", ThreadProperty.PROGRESS, ENTER, `${ENTER}\n    for (;;);`),
   ],

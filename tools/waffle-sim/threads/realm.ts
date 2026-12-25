@@ -15,18 +15,25 @@ export enum Op {
   WAIT = 5,
   WAIT_ASYNC = 6,
   NOTIFY = 7,
+  /** Half of a copy from the memory under test, or into it, and how many elements that was. */
+  READ_MANY = 8,
+  WRITE_MANY = 9,
 }
 /** How `Atomics.wait` ends. */
 export const Wake = { OK: "ok", NOT_EQUAL: "not-equal", TIMED_OUT: "timed-out" } as const
 export type Wake = (typeof Wake)[keyof typeof Wake]
 
 interface Timer {
+  /** Tasks of one queue keep their order. */
+  readonly queue: unknown
   readonly at: number
   readonly run: () => void
 }
 /** A promise of `Atomics.waitAsync`. */
 interface Promised {
   readonly waiter: number
+  /** The same for all that wait for one word. */
+  readonly word: string
   readonly at: number
   readonly settle: (how: Wake) => void
 }
@@ -96,12 +103,12 @@ export class Realm {
     this.isMainThread = true
   }
   setTimeout(callback: (...args: unknown[]) => void, ms = 0, ...args: unknown[]): number {
-    return this.later(Math.max(SHORTEST_TIMER_MS, ms), () => callback(...args))
+    return this.later(this.timers, Math.max(SHORTEST_TIMER_MS, ms), () => callback(...args))
   }
   /** A task of this actor's event loop. */
-  later(ms: number, run: () => void): number {
+  later(queue: unknown, ms: number, run: () => void): number {
     const id = ++this.lastTimer
-    this.timers.set(id, { at: this.baton.clock + ms, run })
+    this.timers.set(id, { queue, at: this.baton.clock + ms, run })
     return id
   }
 
@@ -129,6 +136,10 @@ export class Realm {
   /** Tells the `Watch` of an atomic access that has changed something. */
   changed(id: number, address: number, old: number, now: number): void {
     if (id === WATCHED && old !== now) this.watch?.changed(address, old, now)
+  }
+  /** The same for a plain store. */
+  stored(id: number, address: number, old: number, now: number): void {
+    if (id === WATCHED && old !== now) this.watch?.stored?.(address, old, now)
   }
 }
 

@@ -18,7 +18,7 @@ class Channel {
   } = { onmessage: undefined, close: () => void (this.port1.onmessage = undefined) }
   readonly port2 = {
     postMessage: (data: unknown) =>
-      void realm.later(MESSAGE_MS, () => this.port1.onmessage?.({ data })),
+      void realm.later(this, MESSAGE_MS, () => this.port1.onmessage?.({ data })),
     close: () => {},
   }
 }

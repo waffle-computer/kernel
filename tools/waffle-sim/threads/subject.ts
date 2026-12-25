@@ -80,6 +80,8 @@ export interface Subject<Plan> {
 export interface Watch {
   /** After an atomic access that changed a word. */
   changed(address: number, old: number, now: number): void
+  /** After a plain store that changed a word. Copies of many words are not told. */
+  stored?(address: number, old: number, now: number): void
   /** Before this actor falls asleep until somebody wakes it for this word, or until its time limit. */
   sleeps(address: number, limitMs: number): void
   /** After this actor has woken these, which slept for this word. */
