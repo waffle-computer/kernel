@@ -11,6 +11,8 @@ test.each([
   "[a[i]] = all",
   "for (a[i] of all);",
   "a[i] ||= 1",
+  "delete a?.[i]",
+  "(a?.[i])(x)",
 ])("a program with %s is not built", (text) => {
   expect(() => rewriteAccesses(text)).toThrow("Cannot rewrite")
 })
