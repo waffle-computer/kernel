@@ -267,9 +267,9 @@ start the command. When the last program of the command has ended, its way out i
 [Outbound egress](host-abi.md#outbound-egress).
 
 What a program has sent before it closes a connection or ends still goes out. Waffle writes it to
-the `writable` of your connection in pieces of at most 16 KiB. If `writable` takes none of them for
-10 seconds, Waffle gives the connection up: it aborts `writable` and the `signal` that `connect`
-got, and cancels `readable`. A computer that reads slowly gets everything. A program that keeps its
+the `writable` of your connection in pieces of at most 64 KiB. For each one `writable` has 10 seconds
+per 16 KiB or part of it, so at most 40 seconds. After that Waffle gives the connection up: it aborts
+`writable` and the `signal` that `connect` got, and cancels `readable`. A program that keeps its
 connection open can wait for as long as it likes. `runtime.dispose()` gives up all connections at
 once.
 

@@ -39,7 +39,7 @@ import { IpFamily, IPV4_BYTES } from "../../browser/net/net-constants.ts"
 import { unmapped } from "../../browser/net/own-address.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
-import { letGo, MOST_STALL_MS, opened, PIECE, relay } from "./far-side.ts"
+import { letGo, MOST_STALL_MS, opened, relay } from "./far-side.ts"
 import type { Listening } from "./listening.ts"
 
 const CHUNK = 65536
@@ -565,7 +565,7 @@ export class Outside {
     abort: AbortController,
   ): Promise<void> {
     // Before it is connected the program can send nothing, so all there may be to read is that it has given up.
-    const first = inner.read(PIECE)
+    const first = inner.read()
     let isOpen = false
     const givenUp = (): void => void (isOpen || abort.abort())
     void first.then(givenUp, givenUp)

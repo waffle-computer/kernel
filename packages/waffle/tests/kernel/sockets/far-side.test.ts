@@ -2,7 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { NetConnect, NetOutboundStream } from "../../../browser/net/outbound.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
-import { PIECE } from "../../../kernel/sockets/far-side.ts"
+import { STEP } from "../../../kernel/sockets/far-side.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import {
   Domain,
@@ -23,6 +23,8 @@ const HOST = Uint8Array.of(203, 0, 113, 20)
 const REMOTE = { address: HOST.join("."), family: "IPv4", port: PORT } as const
 /** In place of the ten seconds. */
 const LIMIT_MS = 200
+/** As much as goes out in one piece. */
+const LARGE = 4 * STEP
 /** Longer than anybody needs to notice that a program is gone, and then the limit. */
 const LONG_MS = 1_500
 /** Close to the most that the page can hold. */
@@ -150,7 +152,7 @@ const isBack =
     JSON.stringify(held()) === JSON.stringify(before)
 
 test("a computer that takes nothing of what a program has left behind is given up", async () => {
-  const all = await stalled(3 * PIECE)
+  const all = await stalled(3 * STEP)
   await all.end()
   expect(all.held().pipes).toBeGreaterThan(all.before.pipes)
   await until(isBack(all))
@@ -158,31 +160,42 @@ test("a computer that takes nothing of what a program has left behind is given u
   expect(all.far.got).toBe(0)
 })
 test("one that takes a piece now and then gets all of them, however long that is", async () => {
-  const pieces = 4
-  const all = await stalled(pieces * PIECE)
+  const all = await stalled(STEP)
+  // It waits in the kernel until the first piece is taken.
+  expect(all.line.write(STEP)).toBe(STEP)
   await all.end()
-  for (let taken = 0; taken < pieces; taken++) {
+  // Both pieces and the end, which together last longer than the limit.
+  for (let taken = 0; taken < 3; taken++) {
     await until(() => all.far.isWaiting)
     await Bun.sleep(LIMIT_MS / 2)
     all.far.take()
   }
-  await until(() => all.far.isWaiting)
-  expect(all.far.take()).toBe(true)
   await until(isBack(all))
-  expect(all.far).toMatchObject({ got: pieces * PIECE, isClosed: true })
+  expect(all.far).toMatchObject({ got: 2 * STEP, isClosed: true })
+})
+test("a large piece gets more time, because nobody sees how much of it is taken already", async () => {
+  const all = await stalled(LARGE)
+  await all.end()
+  await Bun.sleep(2 * LIMIT_MS)
+  expect(all.far.isGivenUp).toBe(false)
+  all.far.take()
+  expect(all.far.got).toBe(LARGE)
+  await until(() => all.far.take())
+  await until(isBack(all))
+  expect(all.far.isClosed).toBe(true)
 })
 test("a program that is there waits as long as it likes", async () => {
-  const { far, line } = await stalled(PIECE)
+  const { far, line } = await stalled(STEP)
   await Bun.sleep(LONG_MS)
   expect([far.isCancelled, far.isAborted, far.signal!.aborted]).toEqual([false, false, false])
   far.take()
   far.speak!.enqueue(Uint8Array.of(42))
   const into = new Uint8Array(1)
   await until(() => line.read(into) === 1)
-  expect([far.got, into[0]]).toEqual([PIECE, 42])
+  expect([far.got, into[0]]).toEqual([STEP, 42])
 })
 test("a program that has sent its end, and ends later, is noticed too", async () => {
-  const all = await stalled(PIECE)
+  const all = await stalled(STEP)
   all.line.finish()
   // The page has heard of that end, and there is no other one to read.
   await Bun.sleep(LIMIT_MS)
@@ -192,11 +205,11 @@ test("a program that has sent its end, and ends later, is noticed too", async ()
   await until(() => all.far.isGivenUp)
 })
 test("a computer that takes all bytes and never the end is given up", async () => {
-  const all = await stalled(PIECE)
+  const all = await stalled(STEP)
   await all.end()
   all.far.take()
   await until(isBack(all))
-  expect(all.far).toMatchObject({ got: PIECE, isClosed: false, isGivenUp: true })
+  expect(all.far).toMatchObject({ got: STEP, isClosed: false, isGivenUp: true })
 })
 test("the kernel gets its rows back when the page's `connect` never answers and ignores its signal", async () => {
   const { program, held } = await world()
@@ -227,7 +240,7 @@ test("the end of the network gives all connections up at once, whatever they wai
   for (const far of [stalls, idles]) {
     const line = (await program(far.connect)).socket()
     await line.connected()
-    if (far === stalls) line.write(PIECE)
+    if (far === stalls) line.write(STEP)
   }
   ;(await program(never)).socket().dial()
   await until(() => opening !== undefined && stalls.isWaiting)

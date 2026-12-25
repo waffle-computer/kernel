@@ -8,12 +8,11 @@ import { untilAborted } from "../../core/control/until-aborted.ts"
 import type { Connection } from "./outside.ts"
 
 /**
- * So much of what a program sends goes to another computer at once. A small piece shows sooner that the computer still reads,
- * and also over a slow line it is taken in time.
+ * So long a computer may take for each `STEP` bytes of a piece that a program has left behind. Nobody sees how much of a piece it
+ * has taken, so a large one gets more time, or a slow line would be cut. While there is a program, it may take as long as it likes.
  */
-export const PIECE = 16_384
-/** So long a computer may take none of what a program has left behind. While there is a program, it may take as long as it likes. */
 export const MOST_STALL_MS = 10_000
+export const STEP = 16_384
 const ignore = (): void => {}
 
 /** What the page's `connect` answers. Rejects as soon as `signal` is aborted, and lets go of a connection that comes later. */
@@ -38,8 +37,8 @@ export function letGo({ readable, writable }: NetOutboundStream): void {
 }
 /**
  * Carries bytes in both directions until both are over, or the program has closed its socket. `first` is what it has sent
- * already. Throws when either direction breaks, and when `abort` is aborted, which it does itself after `mostStall` milliseconds
- * without a program and without a taker for its bytes.
+ * already. Throws when either direction breaks, and when `abort` is aborted, which it does itself when nobody takes what a
+ * program has left behind, see `MOST_STALL_MS`.
  */
 export async function relay(
   inner: Connection,
@@ -50,14 +49,15 @@ export async function relay(
 ): Promise<void> {
   const [reader, writer] = [readable.getReader(), writable.getWriter()]
   let limit: ReturnType<typeof setTimeout> | undefined
-  const taken = async (work: Promise<void>): Promise<void> => {
-    if (!(await inner.outlasts(work))) limit = setTimeout(() => abort.abort(), mostStall)
+  const taken = async (work: Promise<void>, count = STEP): Promise<void> => {
+    const most = mostStall * Math.ceil(count / STEP)
+    if (!(await inner.outlasts(work))) limit = setTimeout(() => abort.abort(), most)
     await work
     clearTimeout(limit)
   }
   const send = async (): Promise<void> => {
-    for (let bytes = await first; bytes; bytes = await inner.read(PIECE))
-      await taken(writer.write(bytes))
+    for (let bytes = await first; bytes; bytes = await inner.read())
+      await taken(writer.write(bytes), bytes.length)
     await taken(writer.close())
   }
   const receive = async (): Promise<void> => {
