@@ -1,4 +1,5 @@
 /** What `fork` ends with when what the child needs can't be had. */
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { EIO, ENOEXEC, ENOMEM } from "../abi/wire.ts"
 
 /** The page could not load the tool that makes the copies, and has told its owner why. */
@@ -10,11 +11,11 @@ export class NoForkTool extends Error {
 }
 /**
  * Not `EAGAIN`, because then a shell would wait and fork again for a file that may not exist. An engine without memory
- * throws one of two.
+ * throws what `isFailedAllocation` knows, or an `InternalError`.
  */
 export function forkErrno(error: unknown): number {
   if (error instanceof NoForkTool) return error.errno
-  const isMemory = error instanceof RangeError || (error as Error)?.name === "InternalError"
+  const isMemory = isFailedAllocation(error) || (error as Error)?.name === "InternalError"
   return isMemory ? ENOMEM : EIO
 }
 

@@ -1,7 +1,9 @@
 /** A fork that fails halfway ends only the program that asked for it: the others in its Worker go on, and so does the Worker. */
-import { afterEach, expect } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { ContinuationAbi } from "../../../interrupt/continuation-abi.ts"
+import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
+import { forkErrno } from "../../../kernel/worker/fork-errno.ts"
 import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
 import { engine, type Image, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -47,6 +49,13 @@ async function goesOn(host: SuspendHost): Promise<void> {
   expect(host.kernel.memoryHeld()).toBe(host.slots.held)
 }
 
+test("each engine says in its own way that it has no memory for a fork", () => {
+  const isTooLarge = Object.assign(new Error("allocation size overflow"), { name: "InternalError" })
+  // Firefox also throws nothing but this text.
+  for (const error of [new RangeError("Out of memory"), isTooLarge, "out of memory"])
+    expect(forkErrno(error)).toBe(ENOMEM)
+  expect(forkErrno(new Error("something else"))).toBe(EIO)
+})
 testReleased("without room for its own copies a program hears that it can't fork", async () => {
   const host = await bootOne()
   const { refused } = refuseCopies(() => true)
