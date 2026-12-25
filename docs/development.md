@@ -223,6 +223,11 @@ A run that finds nothing says less there than the words "the core passes" would:
   tells Workers to stop, clears away what they leave, and gives up the system. How the undo log keeps readers
   of files out isn't tested.
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
+- In half of the runs of `lock-lives-in-rust` a Worker asks whether it was told to stop before it tidies up,
+  and then leaves everything to the page. Nothing checks that it does no more after that.
+- What tidies up after a broken call also closes the handles that the call had kept. No Worker has such a
+  handle, no call that breaks down closes files, and what brings a program only looks at a file and never
+  opens one.
 - Of all that programs can ask for, the other two suites have only `read` and `write` at a pipe, file locks,
   `close` and the end of a process. They also take blocks and give them back, and the page clears away one
   program. The rest of the kernel has no suite on this core, `epoll` neither.
