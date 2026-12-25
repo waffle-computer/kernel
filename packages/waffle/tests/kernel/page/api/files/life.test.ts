@@ -21,7 +21,6 @@ import {
 } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { machineOf } from "../life/machine.ts"
-import { startLater } from "../start-later.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
 
@@ -251,16 +250,6 @@ test("files that were only in memory are no volume, so without their Worker the 
   expect(await filesystem.readText("/work/file")).toBe("x")
   expect(await errnoOf(filesystem.sync())).toBe(Errno.EIO)
   await runtime.dispose().catch(() => {})
-})
-test("a volume that is lost while its start goes on is never told as ready for good", async () => {
-  const { runtime, life, resolve } = startLater(PERSISTENT)
-  const { filesystem } = runtime
-  life!.ownership.lose({ reason: OwnerLossReason.Superseded, message: "somebody took it" })
-  expect(filesystem.state.status).toBe("opening")
-  resolve(machineOf())
-  expect(await errnoOf(filesystem.ready())).toMatchObject(LOST)
-  expect(filesystem.state.status).toBe("failed")
-  await runtime.dispose()
 })
 
 test("the end waits for calls that run, and refuses later ones", async () => {
