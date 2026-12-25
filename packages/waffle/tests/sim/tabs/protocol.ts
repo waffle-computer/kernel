@@ -1,19 +1,23 @@
 /** What a simulated page and its disk Worker have in common, and what they tell the suite. */
 import type { WorkspacePresence } from "../../../kernel/page/types/tabs.ts"
 import type { KernelLayout } from "../../../kernel/core.ts"
-import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Head, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 
 export const WORKSPACE = "shared"
 
-/** The words that a page and its disk Worker talk through. Nothing here has any tables behind them. */
+/** The words that a page and its disk Worker talk through. Of the tables behind them there are only two inodes here. */
 const WORDS = Head.LOADS
+const INODES = 2
+const ALL_WORDS = WORDS + INODES * InodeField.WORDS
 /** So many pages that no save is ever hurried because too many of them have changed. */
 const PAGES = 1 << 20
 export const AT = {
   base: 0,
   undo: WORDS,
   pages: PAGES,
-  bytes: WORDS * Int32Array.BYTES_PER_ELEMENT,
+  inode: WORDS,
+  inodes: INODES,
+  bytes: ALL_WORDS * Int32Array.BYTES_PER_ELEMENT,
 } as unknown as KernelLayout
 
 type State = WorkspacePresence["state"]

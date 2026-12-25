@@ -170,7 +170,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "ends-without-its-last-save",
     file: pageFile("own-disk.ts"),
-    find: "    letGo(w)\n    await this.whileIn(w, isOpen, limitMs)\n    const isSavedNow = isAllSaved(w)\n",
+    find: "    letGo(w)\n    await this.whileIn(w, isOpen, limitMs)\n    const isSavedNow = isAllSaved(store)\n",
     replace: "    const isSavedNow = true\n",
     caughtBy: Rule.SAVES_ALL,
   },

@@ -111,7 +111,7 @@ async function startMachine(
     ended.abort()
     // Its programs have ended.
     words = undefined
-    const isKept = await own.close(w, plan.shutdownTimeoutMs)
+    const isKept = await own.close({ w, at: AT }, plan.shutdownTimeoutMs)
     const isFree = own.end()
     pageLock.release()
     await isFree

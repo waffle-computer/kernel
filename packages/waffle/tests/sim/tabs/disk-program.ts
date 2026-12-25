@@ -12,7 +12,7 @@ import { type DiskSleep, type OpenFile, runDisk } from "../../../store/disk/disk
 import { holdLife } from "../../../store/disk/disk-watch.ts"
 import { isTaken } from "../../../store/disk/web-locks.ts"
 import { Head } from "../../../kernel/core.ts"
-import { saved } from "./light-tables.ts"
+import { beginSave, endSave } from "./light-tables.ts"
 import type { DiskSetup } from "./protocol.ts"
 
 /** Its own number, that of the record before it, and how many changes it has. */
@@ -43,13 +43,14 @@ class OneRecord {
   }
   async save(): Promise<void> {
     if (Atomics.load(this.w, Head.DIRTY_INODES) === -1) return
-    const record = Int32Array.of(newNumber(), this.last, saved(this.w))
+    const record = Int32Array.of(newNumber(), this.last, beginSave(this.w))
     this.device.saving(true)
     await pause(this.device.workMs())
     this.device.saving(false)
     this.file.write(new Uint8Array(record.buffer), { at: 0 })
     this.file.flush()
     this.last = record[0]!
+    endSave(this.w)
   }
   answer(want: number): void {
     Atomics.store(this.w, Head.SYNC_DONE, want)
