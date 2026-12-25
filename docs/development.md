@@ -112,6 +112,26 @@ at each step of a long write. In `lock/lives/` a Worker wins the lock once more 
 while another one waits. That list is short, so `test:sim` goes through all of it. The others take minutes and
 belong to `sim:long`.
 
+The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
+
+- `mask` sends signals to a thread while it holds them back and lets them in again.
+- `fast-calls` has Workers that copy and close descriptors, while the page ends one of them.
+  `fast/orders.ts` lets a Worker go on after it was told to stop, while another one takes the lock over
+  from it.
+- `pipe` has writers, readers, and a process that takes the blocks of empty pipes. Its checks know from
+  the scheduler where each call has put its bytes, so they can say what every reader has to get.
+- `epoll` changes one of the files that an epoll watches, and ends the program in the middle. Its parent
+  has to hear of the files as they were, or as they are after the change. `epoll/orders.ts` ends the
+  program before each access of every change.
+- `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
+  have. `file-locks/orders.ts` ends one of them before each access of every change.
+- `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
+  types, and signals. Its checks work out from the terminal's row what the page has to show and what the
+  reader has to get.
+
+They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
+`lab/isolation/rules.ts` look at all tables.
+
 The commands above run these suites too, for example `bun run sim --suite lock-turns --seed 0x40`.
 
 A suite's program exports a `Subject`, see `tests/sim/threads.ts`: what each actor does, what to write down

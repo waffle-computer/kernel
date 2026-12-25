@@ -1,0 +1,198 @@
+import { fault } from "../../lock/changes.ts"
+import { Source } from "../changes.ts"
+import { PartProperty } from "../rules.ts"
+import { TerminalProperty } from "./properties.ts"
+
+const { LINE, TTY } = Source
+const { ANSWERS, ECHO, ENDS, GOES_ON, INPUT, LEFT, LINES, ROW, SCREEN, SETTINGS, STOPS, TURNS } =
+  TerminalProperty
+
+/** Who may print, and what of it the page gets. */
+const ofOutput = [
+  fault(
+    "others-write-between-two-parts-of-a-call",
+    TURNS,
+    TTY,
+    "      if (writer !== 0 && writer !== slot + 1) return",
+    "      if (writer < 0) return",
+  ),
+  fault(
+    "turn-given-up-after-each-part",
+    TURNS,
+    TTY,
+    "      if (count === from.length && !goesOn) this.passOn(terminal)\n",
+    "      if (count === from.length) this.passOn(terminal)\n",
+  ),
+  fault(
+    "turn-kept-by-a-writer-that-is-gone",
+    PartProperty.TABLES,
+    TTY,
+    "    kernel.onAway = (slot) => this.writerLeft(slot)\n",
+    "",
+  ),
+  fault(
+    "no-second-look-at-the-room",
+    GOES_ON,
+    TTY,
+    "    this.want(terminal, room)\n    return this.line(terminal).write(from)\n",
+    "    this.want(terminal, room)\n    return 0\n",
+  ),
+  fault(
+    "write-says-that-all-went-in",
+    ANSWERS,
+    TTY,
+    "      if (count > 0) {\n        this.show(terminal)\n        return count\n",
+    "      if (count > 0) {\n        this.show(terminal)\n        return from.length\n",
+  ),
+  fault(
+    "output-shown-before-it-counts",
+    SCREEN,
+    LINE,
+    "    store.savepoint()\n    const shown = this.shownEnd\n",
+    "    const shown = this.shownEnd\n",
+  ),
+  fault(
+    "printed-although-a-key-has-stopped-it",
+    STOPS,
+    LINE,
+    "    if (this.isStopped) return 0\n    const plain",
+    "    const plain",
+  ),
+  fault(
+    "output-dropped-with-the-input",
+    SCREEN,
+    LINE,
+    "    if (what === Flush.INPUT) return this.save()\n",
+    "",
+  ),
+]
+/** What becomes of typed keys. */
+const ofInput = [
+  fault(
+    "printed-text-taken-back-with-the-echo",
+    ECHO,
+    LINE,
+    "    if (!this.isStopped) this.mark()\n    this.draining = true\n",
+    "    this.draining = true\n",
+  ),
+  fault(
+    "nothing-shown-while-the-output-is-stopped",
+    ECHO,
+    LINE,
+    "    return this.isMuted || this.tryEcho(byte, literal, startsLine) || this.mute()\n",
+    "    return this.isMuted || this.mute() || this.tryEcho(byte, literal, startsLine)\n",
+  ),
+  fault(
+    "any-key-starts-the-output-again",
+    STOPS,
+    LINE,
+    "    if (iflag & Iflag.IXANY) this.restart()\n    const taken",
+    "    this.restart()\n    const taken",
+  ),
+  fault(
+    "input-kept-although-it-is-interrupted",
+    INPUT,
+    LINE,
+    "      this.dropInput()\n      this.backToMark()\n",
+    "      this.backToMark()\n",
+  ),
+  fault(
+    "input-dropped-by-any-new-settings",
+    INPUT,
+    TTY,
+    "    if (request === Ioctl.TCSETSF) line.flush(Flush.INPUT)\n",
+    "    line.flush(Flush.INPUT)\n",
+  ),
+  fault(
+    "output-dropped-by-new-settings",
+    SCREEN,
+    TTY,
+    "    if (request === Ioctl.TCSETSF) line.flush(Flush.INPUT)\n",
+    "    if (request === Ioctl.TCSETSF) line.flush(Flush.BOTH)\n",
+  ),
+  fault(
+    "all-finished-lines-read-at-once",
+    LINES,
+    LINE,
+    "    const left = (end - s[L.ReadTail]!) | 0\n",
+    "    const left = this.readable\n",
+  ),
+  fault(
+    "reader-not-told-of-new-settings",
+    GOES_ON,
+    TTY,
+    "    line.setTermios(next)\n    this.goOn(terminal)\n",
+    "    line.setTermios(next)\n",
+  ),
+]
+/** Whom the terminal stops and ends. */
+const ofPrograms = [
+  fault(
+    "key-interrupts-the-session-and-not-the-group-in-front",
+    ENDS,
+    TTY,
+    "signalGroup(this.kernel, this.get(terminal, T.Foreground), signal)\n    this.lines",
+    "signalGroup(this.kernel, this.get(terminal, Y.Session), signal)\n    this.lines",
+  ),
+  fault(
+    "new-size-sent-as-a-hang-up",
+    ENDS,
+    TTY,
+    "signalGroup(this.kernel, this.get(terminal, T.Foreground), Signal.WINCH)",
+    "signalGroup(this.kernel, this.get(terminal, T.Foreground), Signal.HUP)",
+  ),
+  fault(
+    "writers-behind-are-always-held-back",
+    ENDS,
+    TTY,
+    "      if (kernel.words[row + T.Termios + TermiosWord.LFLAG]! & Lflag.TOSTOP) {\n",
+    "      {\n",
+  ),
+  fault(
+    "reader-behind-gets-an-error",
+    ENDS,
+    TTY,
+    "    if (isOrphaned(kernel, group, words[row + P.Session]!, NONE)) return -Errno.IO\n",
+    "    if (signal === Signal.TTIN) return -Errno.IO\n",
+  ),
+]
+/** What the page leaves in the row, and what is left there. */
+const ofTheRow = [
+  fault(
+    "notes-of-the-page-forgotten-when-a-worker-ends",
+    LEFT,
+    TTY,
+    "    kernel.onRecovered = () => this.noteAll()\n",
+    "",
+  ),
+  fault(
+    "nobody-looks-for-notes-after-the-lock",
+    GOES_ON,
+    TTY,
+    "    kernel.mutex.onDropped = () => this.serveNotes()\n",
+    "",
+  ),
+  fault(
+    "newer-size-forgotten",
+    SETTINGS,
+    TTY,
+    "      Atomics.compareExchange(this.kernel.words, row + Y.AskedSize, size, 0)\n",
+    "      Atomics.store(this.kernel.words, row + Y.AskedSize, 0)\n",
+  ),
+  fault(
+    "group-in-front-changed-without-the-lock",
+    ROW,
+    TTY,
+    "    this.put(terminal, T.Foreground, group)\n    // Somebody may",
+    "    this.kernel.commit()\n    this.kernel.words[rowOf(terminal) + T.Foreground] = group\n    this.kernel.mutex.take()\n    // Somebody may",
+  ),
+  fault(
+    "terminal-kept-by-a-session-without-a-leader",
+    SETTINGS,
+    TTY,
+    "    kernel.onLeaderEnd = (slot) => this.leaderEnds(slot)\n",
+    "",
+  ),
+]
+
+export const faults = ofOutput.concat(ofInput, ofPrograms, ofTheRow)

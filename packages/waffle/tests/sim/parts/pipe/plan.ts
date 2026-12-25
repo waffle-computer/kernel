@@ -1,0 +1,44 @@
+/** One pipe between processes in Workers of their own. They write, read, wait and end. */
+import type { Checked } from "../../lock/changes.ts"
+import { FIRST_OF_PART } from "../calls.ts"
+import { LETTERS } from "../runs.ts"
+
+export interface PipePlan extends Checked {
+  /** What each writer writes, call by call, in bytes. */
+  readonly writes: readonly (readonly number[])[]
+  /** How much each reader takes at most in one call. */
+  readonly reads: readonly number[]
+  /** Blocks that nobody has at first. A pipe without one goes on with its small ring. */
+  readonly free: number
+  /** One more process takes as many blocks as were free so many times, and gives them back. An empty pipe has to let go of its own for that. */
+  readonly borrows: number
+}
+/** Writers come first, then readers, then the one that borrows. */
+export const readerOf = ({ writes }: PipePlan, reader: number): number => writes.length + reader
+export const actorsOf = ({ writes, reads, borrows }: PipePlan): number =>
+  writes.length + reads.length + Number(borrows > 0)
+
+export enum N {
+  /** A writer is about to write `a` bytes with one call, and `write` has answered `a`. */
+  WRITES = 1,
+  WROTE = 2,
+  /** `read` has answered `a`. After it come the `RUN`s that make up what it got. */
+  GOT = 3,
+  /** Letters that count on, from writer `a`, beginning with the letter `b`, and `d` of them. */
+  RUN = 4,
+  /** This process is about to let go of the end that takes bytes. */
+  CLOSES = 5,
+  /** Whoever borrows asks for its blocks. It gets them, and `a` of the bytes there change while they are its own, or it does not. */
+  ASKS = 6,
+  BORROWED = 7,
+  REFUSED = 8,
+}
+/** What the simulator saw of the pipe's row. Each was `a` and is `b`. */
+export enum Saw {
+  HEAD = FIRST_OF_PART,
+  TAIL = FIRST_OF_PART + 1,
+  BLOCK = FIRST_OF_PART + 2,
+}
+
+export const letterOf = (writer: number, count: number): number =>
+  writer * LETTERS + (count % LETTERS)

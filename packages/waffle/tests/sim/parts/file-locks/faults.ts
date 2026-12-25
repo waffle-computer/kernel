@@ -1,0 +1,73 @@
+import { ThreadProperty } from "../../engine.ts"
+import { fault } from "../../lock/changes.ts"
+import { Source } from "../changes.ts"
+import { FileLocksProperty } from "./rules.ts"
+
+const { EVENTS, FILE_LOCKS } = Source
+const { ALONE, LEFT, REFUSED, WAITS } = FileLocksProperty
+
+export const faults = [
+  fault(
+    "readers-beside-a-writer",
+    ALONE,
+    FILE_LOCKS,
+    "      if (mode !== LockMode.WRITE && words[row + L.Mode] !== (LockMode.WRITE as number)) continue\n",
+    "      if (mode !== LockMode.WRITE) continue\n",
+  ),
+  fault(
+    "range-one-byte-too-short",
+    ALONE,
+    FILE_LOCKS,
+    "      if (this.wide(row + L.Start) <= end && start <= this.wide(row + L.End)) return row\n",
+    "      if (this.wide(row + L.Start) < end && start <= this.wide(row + L.End)) return row\n",
+  ),
+  fault(
+    "circle-seen-where-somebody-only-waits",
+    REFUSED,
+    FILE_LOCKS,
+    "      if (slot < 0 || words[waitOf(slot) + Q.Pid] !== pid) return false\n",
+    "      if (slot < 0 || words[waitOf(slot) + Q.Pid] !== pid) return steps > 0\n",
+  ),
+  fault(
+    "refused-by-its-own-lock",
+    REFUSED,
+    FILE_LOCKS,
+    "      if (this.isRow(row, kind, owner)) continue\n",
+    "",
+  ),
+  fault(
+    "wait-remembered-after-it-is-over",
+    LEFT,
+    FILE_LOCKS,
+    "      for (let mask = kernel.words[list + part]!; mask !== 0; mask &= mask - 1) this.stopWaiting(part * 32 + 31 - Math.clz32(mask & -mask))\n",
+    "",
+  ),
+  fault(
+    "whom-a-process-waits-for-is-not-noted",
+    ThreadProperty.PROGRESS,
+    FILE_LOCKS,
+    "        this.kernel.set(waitOf(slot) + Q.Pid, owner)\n",
+    "",
+  ),
+  fault(
+    "part-given-up-and-nobody-told",
+    WAITS,
+    FILE_LOCKS,
+    "    if (isLess) this.wake(inode)\n",
+    "",
+  ),
+  fault(
+    "row-used-again-without-a-note",
+    LEFT,
+    EVENTS,
+    "  kernel.clear(row + 1, row + size)\n",
+    "  kernel.words.fill(0, row + 1, row + size)\n",
+  ),
+  fault(
+    "lock-counted-without-a-note",
+    LEFT,
+    FILE_LOCKS,
+    "    kernel.set(G.Locks, kernel.words[G.Locks]! + 1)\n",
+    "    kernel.words[G.Locks]!++\n",
+  ),
+]

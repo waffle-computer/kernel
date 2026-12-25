@@ -21,7 +21,3 @@ export const Known = {
    */
   BIG_COMMIT_MESSAGE: "known.big-commit-message",
 } as const
-
-const NAMES: readonly string[] = Object.values(Known)
-/** A run can meet one of these, or a rare state that only another suite asks for. */
-export const isKnown = (state: string): boolean => NAMES.includes(state)

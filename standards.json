@@ -300,7 +300,7 @@
           "**/*.test.ts",
           // The simulator's suites, and the programs they build by path.
           "tests/sim/{main,long}.ts",
-          "tests/sim/{disk,lock}/**/*{.sim,-program}.ts",
+          "tests/sim/{disk,lock,parts}/**/*{.sim,-program}.ts",
           // Started by path, for all orders of the lock.
           "tests/sim/lock/try-orders.ts",
           // For work on what the suites of the disk try.

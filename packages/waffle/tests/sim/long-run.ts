@@ -1,6 +1,6 @@
 import { join } from "node:path"
-import { isKnown } from "./disk/known.ts"
 import { type AnySuite, formatSeed, printCampaign, runCampaign, type Seed } from "./engine.ts"
+import { isKnown } from "./known.ts"
 
 /** What the processes of a campaign start. It knows every suite. */
 const MAIN = join(import.meta.dir, "main.ts")

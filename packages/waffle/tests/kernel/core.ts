@@ -21,6 +21,7 @@ export {
   MOST_PROCS,
   QUEUE_BASE,
   ROOT_UID,
+  SMALL_PIPE_BYTES,
   TERMINAL_BASE,
   W,
   WORD_BYTES,
@@ -62,9 +63,24 @@ export { Waiter } from "../../kernel/core-ts/late/askings.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
-export { LockKind, LockMode, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
+export { Epolls } from "../../kernel/core-ts/terminals/kernel/epoll.ts"
+export {
+  LockKind,
+  LockMode,
+  type LockRequest,
+  Locks,
+  NO_END,
+} from "../../kernel/core-ts/terminals/kernel/locks.ts"
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
-export { Terminals, Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
-export { Ioctl } from "../../kernel/core-ts/terminals/kernel/termios.ts"
+export { L as LineRow, RINGS } from "../../kernel/core-ts/terminals/kernel/line.ts"
+export { newRead, Terminals, Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
+export {
+  Cc,
+  CC_BYTE,
+  defaultTermios,
+  Flush,
+  Iflag,
+  Ioctl,
+} from "../../kernel/core-ts/terminals/kernel/termios.ts"

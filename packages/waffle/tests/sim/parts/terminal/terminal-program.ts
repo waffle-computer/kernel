@@ -1,0 +1,95 @@
+/** Programs at one terminal on the real tables, with a page that draws and types, and with Workers that end at any access. */
+import {
+  Head,
+  Kernel,
+  KernelRows,
+  LineRow as L,
+  P,
+  PAGE_OWNER,
+  TermiosWord,
+} from "../../../kernel/core.ts"
+import { Seen } from "../../lock/watch.ts"
+import type { Subject } from "../../threads.ts"
+import { Called, CallWatch } from "../calls.ts"
+import { nameOf } from "../names.ts"
+import { AT, rowOf, TABLES_BYTES } from "../tables.ts"
+import { Page } from "./page.ts"
+import { FIRST_PROGRAM, N, PAGE, Saw, senderOf, shellOf, type TerminalPlan } from "./plan.ts"
+import { runProgram, runSender, runShell } from "./programs.ts"
+import { check } from "./rules.ts"
+import { furnish, ROW, tablesOf } from "./tables.ts"
+
+const { G, T } = KernelRows
+/** How many words the running change has noted. At 0 all of it counts, or was undone. */
+const NOTED = AT.base + Head.UNDO
+const FIELDS: ReadonlyMap<number, Saw> = new Map([
+  [T.Rules + L.RawTail, Saw.RAW],
+  [T.Rules + L.OutHead, Saw.OUT],
+  [T.Rules + L.ReadTail, Saw.READ],
+  [T.Rules + L.EditHead, Saw.EDIT],
+  [T.Rules + L.Flow, Saw.FLOW],
+  [T.Termios + TermiosWord.LFLAG, Saw.FLAGS],
+  [T.Foreground, Saw.FRONT],
+])
+class TerminalWatch extends CallWatch {
+  /** Something here has changed, and may still be undone. */
+  private isOpen = false
+  override changed(address: number, old: number, now: number): void {
+    super.changed(address, old, now)
+    if (address === ROW + T.Rules + L.OutTail) this.watching.note(Saw.TAIL, old, now)
+    else this.stored(address, old, now)
+  }
+  stored(address: number, old: number, now: number): void {
+    if (address === NOTED) return this.closes(now)
+    const what = FIELDS.get(address - ROW)
+    if (what !== undefined) return this.opens(what, old, now)
+    const inRow = address - rowOf(0)
+    if (inRow < 0 || inRow >= AT.processes * P.WORDS || inRow % P.WORDS !== (P.Stopped as number))
+      return
+    this.opens(Saw.STOPPED, Math.floor(inRow / P.WORDS), now)
+  }
+  private opens(what: Saw, a: number, b: number): void {
+    this.isOpen = true
+    this.watching.note(what, a, b)
+  }
+  private closes(noted: number): void {
+    if (noted !== 0 || !this.isOpen) return
+    this.isOpen = false
+    this.watching.note(Saw.WHOLE)
+  }
+}
+
+export const subject: Subject<TerminalPlan> = {
+  sizes: [TABLES_BYTES],
+  setUp: ([memory], plan) => furnish(memory!, plan),
+  act(context) {
+    const { me, plan, memories, atRisk } = context
+    if (me === PAGE) return new Page(context).run()
+    const number = me - FIRST_PROGRAM
+    const tables = tablesOf(memories[0]!, number)
+    tables.kernel.mutex.chaos = atRisk
+    if (number === senderOf(plan)) return runSender(context, tables)
+    return number === shellOf(plan) ? runShell(context, tables) : runProgram(context, tables)
+  },
+  watch: (watching) => new TerminalWatch(watching),
+  check(rules, { plan, memories: [memory], notes }) {
+    const { kernel, terminals } = tablesOf(memory!, PAGE_OWNER)
+    check(rules, notes, plan, memory!, {
+      front: firstFront(plan),
+      left: {
+        ...kernel.counts(),
+        notes: kernel.words[G.Notes]!,
+        terminals: kernel.words[ROW + T.State]!,
+      },
+      wrong: terminals.audit(),
+    })
+  },
+  nameOf: (_memory, address) => nameOf(address),
+  noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,
+}
+/** The group that is in front at first, in a memory like the one that the run began with. */
+function firstFront(plan: TerminalPlan): number {
+  const memory = new SharedArrayBuffer(TABLES_BYTES)
+  furnish(memory, plan)
+  return new Kernel(memory, AT, PAGE_OWNER).words[ROW + T.Foreground]!
+}

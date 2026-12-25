@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test"
 import type { AnySuite } from "../engine.ts"
-import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
+import { testFaults, testSeeds } from "../seed-tests.ts"
 import { lockLives } from "./lives/suite.ts"
-import { ONLY_IN_ORDERS, searchNamed } from "./searches.ts"
+import { testFaultsInOrders, testOrders } from "./order-tests.ts"
+import { ONLY_IN_ORDERS, searches, searchNamed } from "./searches.ts"
 import { lockSuites } from "./suites.ts"
 import { lockTurns } from "./turns/suite.ts"
 
@@ -18,28 +18,11 @@ testSeeds(lockLives, LIVES)
 testFaults(lockTurns, faultsOf(lockTurns), FAULT_SEEDS)
 testFaults(lockLives, faultsOf(lockLives), FAULT_SEEDS)
 
-const caughtBy = new Map(
-  lockSuites.flatMap(({ mutants }) => mutants.map((fault) => [fault.name, fault.caughtBy])),
-)
-test.each(Object.entries(ONLY_IN_ORDERS))(
-  "an order of the lock finds %s",
-  async (mutant, name) => {
-    const { runs, failure } = await searchNamed(name).tryAll({ mutant })
-    console.log(`${name} finds ${mutant} with order ${runs}`)
-    expect(failure?.violation?.property).toBe(caughtBy.get(mutant)!)
-  },
-  HANG_MS,
-)
+for (const [name, search] of Object.entries(searches)) {
+  const faults = Object.keys(ONLY_IN_ORDERS).filter((fault) => ONLY_IN_ORDERS[fault] === name)
+  const suite = lockSuites.find((one) => one.name === search.suite)!
+  if (faults.length > 0) testFaultsInOrders(name, search, suite, faults)
+}
 /** It has only a few hundred. */
 const SHORT_LIST = "last-win"
-test(
-  `the lock is right in every order of ${SHORT_LIST}`,
-  async () => {
-    const { runs, isWhole, failure, missing } = await searchNamed(SHORT_LIST).tryAll()
-    console.log(`${SHORT_LIST}: ${runs} orders`)
-    expect(failure?.violation).toBeUndefined()
-    expect(isWhole).toBe(true)
-    expect(missing).toEqual([])
-  },
-  HANG_MS,
-)
+testOrders(SHORT_LIST, searchNamed(SHORT_LIST))

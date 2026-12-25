@@ -43,7 +43,7 @@ export const isAboutLock = (address: number): boolean =>
   wordOf(address) !== undefined || isMark(address)
 
 export class LockWatch implements Watch {
-  constructor(private readonly watching: Watching) {}
+  constructor(protected readonly watching: Watching) {}
   changed(address: number, old: number, now: number): void {
     const { watching } = this
     if (address === LOCK) watching.note(Seen.LOCK, old, now)

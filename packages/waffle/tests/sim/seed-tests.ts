@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { isKnown } from "./disk/known.ts"
 import { type AnySuite, openRunner, type RunReport, Verdict } from "./engine.ts"
+import { isKnown } from "./known.ts"
 
 /** Only for a run that hangs. */
 export const HANG_MS = 180_000

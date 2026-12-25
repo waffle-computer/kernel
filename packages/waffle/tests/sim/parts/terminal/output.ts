@@ -1,0 +1,238 @@
+/** What programs print and typed keys show, on its way to the page, and whose turn it is to write. */
+import { RINGS } from "../../../kernel/core.ts"
+import { NOBODY } from "../../lock/owners.ts"
+import type { Rules } from "../../threads.ts"
+import { Queue, type Run } from "../runs.ts"
+import type { Changed } from "./changed.ts"
+import { bytesIn, callsOf, NEW_LINE, NOBODYS, runsIn, shownAs } from "./letters.ts"
+import { Key, Saw, type TerminalPlan } from "./plan.ts"
+import { TerminalMoment, TerminalProperty } from "./properties.ts"
+
+const { ANSWERS, ECHO, SCREEN, STOPS, TURNS } = TerminalProperty
+
+interface Piece extends Run {
+  /** It shows a typed key. */
+  readonly isEcho: boolean
+}
+interface Flow {
+  /** A key has stopped the output, and it ends at this position until another key starts it again. */
+  readonly stopsAt: number | undefined
+  /** There was no room for what a key shows while it was stopped. After that keys show nothing until it goes on. */
+  readonly isMuted: boolean
+}
+const RUNNING: Flow = { stopsAt: undefined, isMuted: false }
+export interface View {
+  /** The settings say that keys are shown. */
+  readonly isShown: boolean
+  /** The next key will interrupt programs. */
+  readonly isInterrupted: boolean
+}
+export interface Wrong {
+  readonly property: string
+  readonly cause: string
+}
+interface Echo {
+  readonly runs: readonly Run[]
+  readonly length: number
+  readonly flow: Flow
+}
+const lengthOf = (runs: readonly Run[]): number => runs.reduce((all, { length }) => all + length, 0)
+const SHOWN_LINE = runsIn(Uint8Array.from(shownAs(NEW_LINE)))
+/** What a call of a writer looks like on the terminal. It has no other signs than new lines. */
+const shownBy = (bytes: Uint8Array): readonly Run[] =>
+  runsIn(bytes).flatMap((run) => (run.writer === NOBODYS ? SHOWN_LINE : [run]))
+
+/** What one writer still has to print. */
+class Text {
+  private readonly runs = new Queue<Run>()
+  /** Where its calls end. */
+  private readonly ends = new Set<number>([0])
+  private printed = 0
+  constructor(calls: readonly Uint8Array[]) {
+    for (const call of calls) {
+      this.runs.put(shownBy(call))
+      this.ends.add(this.runs.held)
+    }
+  }
+  get left(): number {
+    return this.runs.held
+  }
+  get isInCall(): boolean {
+    return !this.ends.has(this.printed)
+  }
+  take(length: number): readonly Run[] {
+    this.printed += length
+    return this.runs.take(length)
+  }
+}
+
+export class Output {
+  private readonly texts: readonly Text[]
+  /** What the page has not taken yet. */
+  private readonly held = new Queue<Piece>()
+  private end = 0
+  private flow = RUNNING
+  /** The writer that has printed a part of its call. */
+  private turn = NOBODY
+  /** How many bytes the call of each writer has moved since its last answer. */
+  private readonly moved = new Map<number, number>()
+  isAbandoned = false
+  /** From where on output was there when the one who has the lock took it. */
+  private tailBefore = 0
+
+  constructor(
+    private readonly rules: Rules,
+    plan: TerminalPlan,
+  ) {
+    this.texts = plan.writers.map((writer, i) => new Text(callsOf(writer, i)))
+  }
+  get isStopped(): boolean {
+    return this.flow.stopsAt !== undefined
+  }
+  /** Whether something is printed that the page has not got, and nothing keeps it. */
+  get isLeft(): boolean {
+    return !this.isStopped && this.held.some(({ isEcho }) => !isEcho)
+  }
+  private get tail(): number {
+    return this.end - this.held.held
+  }
+  /** What this writer has not printed. */
+  unprinted(writer: number): number {
+    return this.texts[writer]!.left
+  }
+  /** Somebody else has the lock now. */
+  begins(): void {
+    this.tailBefore = this.tail
+  }
+
+  // Writers
+
+  prints(writer: number, change: Changed): void {
+    const { rules, turn } = this
+    const [text, length] = [this.texts[writer]!, change.by(Saw.OUT)]
+    rules.always(
+      STOPS,
+      !this.isStopped,
+      "somebody prints although a key has stopped the output",
+      change.where,
+    )
+    rules.always(
+      TURNS,
+      turn === NOBODY || turn === writer,
+      "a writer prints in the middle of another one's call",
+      `writer ${writer} in a call of ${turn}, ${change.where}`,
+    )
+    rules.always(
+      SCREEN,
+      length > 0 && length <= text.left,
+      "a writer prints more than it has",
+      change.where,
+    )
+    const runs = text.take(length)
+    this.put(runs, false)
+    this.moved.set(writer, (this.moved.get(writer) ?? 0) + bytesIn(runs))
+    this.turn = text.isInCall ? writer : NOBODY
+  }
+  answers(writer: number, answer: number, step: number): void {
+    const moved = this.moved.get(writer) ?? 0
+    this.moved.delete(writer)
+    this.rules.always(
+      ANSWERS,
+      answer === moved || (answer < 0 && moved === 0),
+      "write did not say how many bytes it has moved",
+      `writer ${writer} was told ${answer} at step ${step}, and it was ${moved}`,
+    )
+  }
+  /** Its call ends here, by itself or because it is stopped or ended. */
+  passesOn(writer: number): void {
+    if (this.turn === writer) this.turn = NOBODY
+  }
+  get writes(): number {
+    return this.turn
+  }
+  private put(runs: readonly Run[], isEcho: boolean): void {
+    this.held.put(runs.map((run) => ({ ...run, isEcho })))
+    this.end += lengthOf(runs)
+  }
+
+  // Typed keys
+
+  /**
+   * What the terminal shows of the keys that it has looked at. When this change can't come from them, the answer says what is wrong,
+   * and nothing has happened here. The key that interrupts takes back what those before it have shown and nobody has seen yet.
+   */
+  shows(change: Changed, keys: readonly number[], view: View): Wrong | undefined {
+    const { isShown, isInterrupted } = view
+    const length = change.by(Saw.OUT)
+    // The page may have taken something while the terminal looked at them.
+    const echoes = [this.tailBefore, this.tail].map((tail) => this.echoOf(keys, isShown, tail))
+    const whole = echoes.find((echo) => echo.length === length)
+    const echo = whole ?? echoes[0]!
+    if (!whole && !(isInterrupted && length < echo.length))
+      return { property: ECHO, cause: "the terminal does not show what was typed" }
+    if (!this.isIn(change, echo.flow, isInterrupted))
+      return { property: STOPS, cause: "another key than planned stops the output or starts it" }
+    this.put(echo.runs, true)
+    this.flow = echo.flow
+    this.takeBack(echo.length - length, change)
+    if (this.flow.isMuted) this.rules.sometimes(TerminalMoment.STOPPED)
+    return undefined
+  }
+  /** Whether the terminal says the same of its flow. Before the key that interrupts it may go on, to have room for that. */
+  private isIn(change: Changed, flow: Flow, mayGoOn: boolean): boolean {
+    const now = change.now(Saw.FLOW)
+    const isStopped = now === undefined ? this.isStopped : now !== 0
+    return isStopped === (flow.stopsAt !== undefined) || (mayGoOn && !isStopped)
+  }
+  private echoOf(keys: readonly number[], isShown: boolean, tail: number): Echo {
+    let { flow, end } = this
+    const bytes: number[] = []
+    for (const key of keys) {
+      if (key === (Key.STOP as number) && flow === RUNNING) flow = { stopsAt: end, isMuted: false }
+      if (key === (Key.START as number) || key === (Key.INTERRUPT as number)) flow = RUNNING
+      if (key === (Key.STOP as number) || key === (Key.START as number)) continue
+      const shown = shownAs(key)
+      const isFull = flow.stopsAt !== undefined && end - tail + shown.length > RINGS.out
+      if (isShown && isFull) flow = { ...flow, isMuted: true }
+      if (!isShown || flow.isMuted) continue
+      bytes.push(...shown)
+      end += shown.length
+    }
+    return { runs: runsIn(Uint8Array.from(bytes)), length: bytes.length, flow }
+  }
+  /** What nobody will see of the end of the output. */
+  private takeBack(length: number, change: Changed): void {
+    if (length === 0) return
+    const taken = this.held.takeBack(length)
+    this.end -= length
+    this.rules.always(
+      ECHO,
+      lengthOf(taken) === length && taken.every(({ isEcho }) => isEcho),
+      "something was taken back that a program has printed, or that the page has seen",
+      `${length} bytes, ${change.where}`,
+    )
+    this.rules.sometimes(TerminalMoment.TAKEN_BACK)
+  }
+  /** The page looks at nothing any more. */
+  abandon(): void {
+    this.isAbandoned = true
+    this.flow = RUNNING
+  }
+
+  // Whoever looks
+
+  /** Somebody takes the oldest bytes away: the page to show them, or the shell to throw them away. */
+  leaves(length: number, step: number): readonly Run[] {
+    const { flow, tail } = this
+    const [most, to] = [flow.stopsAt ?? this.end, tail + length]
+    this.rules.always(
+      to <= this.end ? STOPS : SCREEN,
+      to <= most,
+      to <= this.end
+        ? "output is shown although a key has stopped it"
+        : "the page shows something that is not there yet",
+      `up to ${to} of ${this.end} at step ${step}, and it stops at ${most}`,
+    )
+    return this.held.take(length)
+  }
+}
