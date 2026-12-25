@@ -74,11 +74,18 @@ fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
             let device = terminal_device::PTY_MAJOR + row.terminal().get().index() as i32;
             out.device().put(device as u32);
         }
-        Behind::Elsewhere => return Err(Refusal::NotHere),
+        Behind::Tty
+        | Behind::Master
+        | Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Socket
+        | Behind::Elsewhere => return Err(Refusal::NotHere),
     }
     Ok(Some(out))
 }
-/// A file that has no name anywhere. Its number is that of the row at `index`, and it has no times.
+/// A file that has no name anywhere. Its number is that of the row at `index`, it has no times, and it belongs to root.
 #[inline(always)]
 fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
     const PRIVATE: u32 = 0o600;
@@ -149,7 +156,14 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
         match Behind::of(file.kind().get()) {
             Behind::Store => {}
             Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::ESPIPE.into()),
-            Behind::Elsewhere => return Err(Refusal::NotHere),
+            Behind::Tty
+            | Behind::Master
+            | Behind::Event
+            | Behind::Timer
+            | Behind::Signals
+            | Behind::Epoll
+            | Behind::Socket
+            | Behind::Elsewhere => return Err(Refusal::NotHere),
         }
         set_mode(edit, Who::of(me.process), inode_behind(file)?, mode, ms)
     })
@@ -266,7 +280,14 @@ pub extern "C" fn set_times(
         match Behind::of(file.kind().get()) {
             Behind::Store => {}
             Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::EBADF.into()),
-            Behind::Elsewhere => return Err(Refusal::NotHere),
+            Behind::Tty
+            | Behind::Master
+            | Behind::Event
+            | Behind::Timer
+            | Behind::Signals
+            | Behind::Epoll
+            | Behind::Socket
+            | Behind::Elsewhere => return Err(Refusal::NotHere),
         }
         give_times(edit, Who::of(me.process), inode_behind(file)?, new, ms)
     })

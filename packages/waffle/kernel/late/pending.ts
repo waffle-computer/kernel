@@ -10,6 +10,7 @@ import {
 import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
 import { type Waiter, Waiting } from "./waiting.ts"
+import { ownBytes } from "../../core/own-bytes.ts"
 
 /** Who knows where files come from. What it throws, a program sees as `EIO`, or as the errno of a `CannotBring`. */
 export interface Supplier {
@@ -61,9 +62,9 @@ const FILL_TRIES = 240
 const NEXT_TRY_MS = 50
 const NO_HANDLE = 0
 
-/** They go to a Worker, and a message takes all of a buffer along, also what is around these bytes. A `Buffer` has no `slice` that copies. */
+/** They go to a Worker, and a message takes all of a buffer along, also what is around these bytes. */
 const cut = (bytes: Uint8Array): Uint8Array =>
-  bytes.byteLength === bytes.buffer.byteLength ? bytes : new Uint8Array(bytes)
+  bytes.byteLength === bytes.buffer.byteLength ? bytes : ownBytes(bytes)
 
 export class Pending {
   private readonly downloads = new Map<string, Download>()

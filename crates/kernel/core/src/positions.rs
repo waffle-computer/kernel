@@ -49,8 +49,15 @@ fn next_position(
     match Behind::of(file.kind().get()) {
         Behind::Store if file.kind().is(FileKind::Device) => return Ok(None),
         Behind::Store => {}
-        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::ESPIPE.into()),
-        Behind::Elsewhere => return Err(Refusal::NotHere),
+        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal | Behind::Tty | Behind::Master => {
+            return Err(Errno::ESPIPE.into());
+        }
+        Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Socket
+        | Behind::Elsewhere => return Err(Refusal::NotHere),
     }
     let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
     let from = match Whence::from_number(whence) {

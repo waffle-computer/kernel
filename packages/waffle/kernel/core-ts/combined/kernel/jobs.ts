@@ -136,6 +136,14 @@ export function isGroupIn(kernel: Kernel, group: number, session: number): boole
   }
   return false
 }
+/** The session of a group, or 0 when there is no such group. As on Linux, a process that leads none may stand for one. */
+export function sessionOfGroup(kernel: Kernel, group: number): number {
+  for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {
+    const row = rowOf(slot)
+    if (isProcess(kernel, slot) && (kernel.words[row + P.Group] === group || kernel.words[row + P.Pid] === group)) return kernel.words[row + P.Session]!
+  }
+  return 0
+}
 
 export function setsid(kernel: Kernel, slot: number): number {
   const { words } = kernel

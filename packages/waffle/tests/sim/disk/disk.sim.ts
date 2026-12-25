@@ -4,7 +4,7 @@ import { caseNames, cases } from "./cases.ts"
 import { mutants } from "./mutants.ts"
 import { HANG_MS, testSeeds } from "../seed-tests.ts"
 import { diskSuite } from "./suite.ts"
-import { runInput } from "./trace.ts"
+import { runInput, turnsOf } from "./trace.ts"
 
 const SEEDS = 100
 
@@ -14,9 +14,11 @@ for (const name of caseNames) {
   test(
     `${name} loses nothing`,
     async () => {
-      const { verdict, violation } = await runInput(code, cases[name])
-      expect(violation).toBeUndefined()
-      expect(verdict).toBe(Verdict.PASSED)
+      const report = await runInput(code, cases[name])
+      expect(report.violation).toBeUndefined()
+      expect(report.verdict).toBe(Verdict.PASSED)
+      // A stop or a fault that no longer comes would leave a case that tries nothing.
+      expect(turnsOf(report).filter(({ missed }) => missed > 0)).toEqual([])
     },
     HANG_MS,
   )
