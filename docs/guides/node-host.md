@@ -36,6 +36,10 @@ them: their build adds that, or the runtime when it loads them. If a thread is s
 runtime then, but the thread keeps the process alive, so your script has to call `process.exit()`.
 Node stops such a thread.
 
+A thread can also end by itself, for example when it has no memory left. Its commands then end with the
+status 137, the option `onError` gets an error, and
+[another thread takes its place](../runtime-startup.md#what-a-start-waits-for).
+
 `network().listenLocal()` gives you a `port`. Close it yourself after the listener: an open port can
 keep the process alive.
 

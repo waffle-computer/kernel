@@ -1,11 +1,12 @@
 /** A Worker for programs that ends by itself, as when the browser ends it. Nothing tells the page but its Web Lock. */
+import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, sleep, textOf } from "../case.ts"
 import { sh } from "./in-page.ts"
 import { inVolume, leftBy, printed, until, withRuntime } from "./tools.ts"
 
 const ORDERS = "worker-orders"
-enum Order {
+export enum Order {
   Close = "close",
   Throw = "throw",
 }
@@ -41,21 +42,22 @@ new BroadcastChannel("${ORDERS}").onmessage = ({ data: [number, order] }) => {
   if (order === "${Order.Close}") return close()
   throw new Error("broken on purpose")
 }`
-interface Breakable {
-  readonly options: RuntimeOptions
-  readonly failures: string[]
+/** Starts Workers that do what they are told. They count from 0, in the order in which they come. */
+export interface Breaker {
+  /** What a runtime needs to have them. */
+  readonly options?: RuntimeOptions
+  readonly start?: StartMachine
   /** How many Workers can take programs, or could until they ended. */
   readonly ready: () => number
   tell(number: number, order: Order): void
   /** From now on each new Worker ends at once, or no longer. Answers how many there have been. */
   shorten(isShort: boolean): number
+  end(): void
 }
-/** Its Workers count from 0, in the order in which the page starts them. */
-async function withBreakable<T>(
-  use: (runtime: Runtime, breakable: Breakable) => Promise<T>,
-  more: RuntimeOptions = {},
-): Promise<T> {
-  const failures: string[] = []
+interface Breakable extends Breaker {
+  readonly failures: string[]
+}
+function breakerInPage(): Breaker {
   const channel = new BroadcastChannel(ORDERS)
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
   let [made, ready, end] = [0, 0, ""]
@@ -64,23 +66,37 @@ async function withBreakable<T>(
     worker.addEventListener("message", ({ data }) => void (ready += Number("ready" in data)))
     return worker
   }
-  const options: RuntimeOptions = {
-    ...more,
-    workers: { program },
-    onError: (error) => void failures.push(String(error)),
+  return {
+    options: { workers: { program } },
+    ready: () => ready,
+    tell: (number, order) => channel.postMessage([number, order]),
+    shorten(isShort) {
+      end = isShort ? SHORT_LIVED : ""
+      return made
+    },
+    end() {
+      channel.close()
+      URL.revokeObjectURL(url)
+    },
   }
-  const tell = (number: number, order: Order): void => channel.postMessage([number, order])
-  const shorten = (isShort: boolean): number => {
-    end = isShort ? SHORT_LIVED : ""
-    return made
-  }
+}
+/** `../node/host.ts` has another one, without a page. */
+export const breaking = { begin: breakerInPage }
+async function withBreakable<T>(
+  use: (runtime: Runtime, breakable: Breakable) => Promise<T>,
+  more: RuntimeOptions = {},
+): Promise<T> {
+  const failures: string[] = []
+  const breaker = breaking.begin()
+  const onError = (error: unknown): void => void failures.push(String(error))
   try {
-    return await withRuntime(options, (runtime) =>
-      use(runtime, { options, failures, ready: () => ready, tell, shorten }),
+    return await withRuntime(
+      { ...more, ...breaker.options, onError },
+      (runtime) => use(runtime, { ...breaker, failures }),
+      breaker.start,
     )
   } finally {
-    channel.close()
-    URL.revokeObjectURL(url)
+    breaker.end()
   }
 }
 const lost = (number: number): string =>

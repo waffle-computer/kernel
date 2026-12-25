@@ -31,6 +31,8 @@ const LEAVE_MS = 10_000
  * the page's server, and one counts the Workers of a page.
  */
 const ONLY_IN_PAGE: readonly string[] = [
+  "boot: a system that restarts itself finds its files again",
+  "life: when a Worker ends by itself while its programs write, their files stay whole and are saved",
   "files: saved files are there in the next runtime, whole and with their modes",
   "files: a durable write is on the disk before the page goes on",
   "files: nothing is left after the end, although calls still ran",
@@ -42,7 +44,10 @@ const ONLY_IN_PAGE: readonly string[] = [
 ]
 /** What the groups' cases run beside the system's programs. */
 const OWN = [
+  "../../../fixtures/pid1-boot-guest.c",
+  "boot/first.c",
   "commands/tree.c",
+  "life/ticking-threads.c",
   "network/dials.c",
   "rooted/rival.c",
   "streams/yes.c",

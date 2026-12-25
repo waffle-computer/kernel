@@ -43,9 +43,10 @@ export class HostWorker extends EventTarget implements Worker {
     this.thread.on("error", (error) => this.fail(String(error)))
     this.exited = new Promise((resolve) =>
       this.thread.once("exit", (code) => {
-        locks.endAll()
+        const hadLocks = locks.endAll()
         control.close()
-        this.fail(`the thread has ended with status ${code}`)
+        // The kernel sees the end of a Worker by its lock, as in a browser. Of a thread without one nobody else would tell.
+        if (!hadLocks) this.fail(`the thread has ended with status ${code}`)
         this.isOver = true
         resolve()
       }),

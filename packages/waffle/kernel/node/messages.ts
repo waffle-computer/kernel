@@ -59,8 +59,11 @@ export class Proxy {
     this.leave.get(number)?.()
     this.leave.delete(number)
   }
-  endAll(): void {
+  /** Answers whether there was anything to give back. */
+  endAll(): boolean {
     this.isOver = true
-    for (const number of Array.from(this.leave.keys())) this.end(number)
+    const numbers = Array.from(this.leave.keys())
+    for (const number of numbers) this.end(number)
+    return numbers.length > 0
   }
 }

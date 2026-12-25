@@ -23,7 +23,7 @@ interface Scene {
   hears(count: number): Promise<void>
 }
 /** The address of a module with this code. Bun would take what follows a dot for the ending of a file's name. */
-const moduleOf = (code: string): string =>
+export const moduleOf = (code: string): string =>
   `data:text/javascript,${encodeURIComponent(code).replaceAll(".", "%2E")}`
 /** `code` is the module of the Worker. It may use only what a browser's Worker has. */
 const threadOf = (code: string, { ask }: LockTable): HostWorker =>
@@ -150,13 +150,25 @@ export const threadCases: readonly PageCase[] = [
       }),
   },
   {
-    name: "a thread that ends by itself is an error",
-    right: ["error the thread has ended with status 3"],
-    got: (place) =>
-      withThread(place, "process.exit(3)", async ({ worker, heard }) => {
+    name: "a thread that ends by itself is an error, but one with a lock is only missed by who waits for that",
+    right: { without: ["error the thread has ended with status 3"], with: ["held"] },
+    async got(place) {
+      const without = await withThread(place, "process.exit(3)", async ({ worker, heard }) => {
         await worker.exited
         return heard
-      }),
+      })
+      const code = `void navigator.locks.request("${LOCK}", {}, () => {
+        postMessage("held")
+        setTimeout(() => process.exit(3), 5)
+        return new Promise(() => {})
+      })`
+      const withLock = await withThread(place, code, async ({ table, heard, hears }) => {
+        await hears(1)
+        await whenReleased(locksFrom(table.ask), LOCK)
+        return heard
+      })
+      return { without, with: withLock }
+    },
   },
   {
     name: "nothing is heard of a thread any more once it was told to end",

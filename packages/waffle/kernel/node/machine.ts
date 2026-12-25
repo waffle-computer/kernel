@@ -17,9 +17,9 @@ const nothing = (): Promise<never> => Promise.reject(new Error("there is no prog
 const stillThere = (threads: number): string =>
   `${threads} threads of the runtime still run. If the process doesn't end by itself, call process.exit()`
 
-/** With these programs from the start. */
+/** With these programs from the start. `worker` is the module of each thread that runs programs. */
 export const startWithPrograms =
-  (firstPrograms: () => Promise<ImageData>): StartMachine =>
+  (firstPrograms: () => Promise<ImageData>, worker = PROGRAM): StartMachine =>
   async (options, onError, life, supplies) => {
     mustBePossible(options, life)
     const { ask } = new LockTable()
@@ -29,7 +29,7 @@ export const startWithPrograms =
       if (left > 0) onError(new Error(stillThere(left)))
     }
     const around = {
-      sources: { program: () => threads.start(PROGRAM) },
+      sources: { program: () => threads.start(worker) },
       locks: locksFrom(ask),
       firstPrograms,
       forkTool: FORK_TOOL,
