@@ -1,0 +1,131 @@
+/**
+ * What the build does with a prepared program, so that no page has to: everything that `compile.ts` would do before the
+ * first start, and the copies of functions that a forked process goes on in.
+ *
+ * The copies come in two files if the build knows which functions are on the stack when the program usually forks. The
+ * first has those, and the second all others. `fork-stack.ts` looks at the stack before each fork, so a function that is
+ * missing in the first file costs a request and never gives a wrong child. Few copies are part of the program itself.
+ */
+import { ClosureKind, extractRewindMap } from "../../interrupt/rewind-map.ts"
+import { BUILD_SECTION, FORK_SECTION, forkPartsOf, sectionOf } from "./compile.ts"
+import { COPY_NAME } from "./fork-stack.ts"
+import { prepare, prepareCompanion } from "./prepare.ts"
+import { Cursor, HEADER_BYTES, name as named, Section, sections, u32 } from "./wasm-code.ts"
+
+type Bytes = Uint8Array<ArrayBuffer>
+/** The part of Wafflify that writes copies: those of these functions or, with `others`, those of all others. */
+export type CopyMaker = (
+  program: Bytes,
+  functions: readonly number[],
+  others: boolean,
+) => Uint8Array
+export interface PackOptions {
+  /** What the file is called without its ending. */
+  readonly id: string
+  /**
+   * The SHA-256 of some bytes, as text. The program and its files of copies say the one of all of them together, and a page
+   * takes only files that say the same as the program.
+   */
+  readonly hash: (bytes: Bytes) => string
+  /** The functions that are usually on the stack in a fork, by their place in the program's `RewindMap.closures`. */
+  readonly usual?: readonly number[] | undefined
+  /** Whether the program asks at each step if its turn is over. Only tests want that. */
+  readonly checked?: boolean
+  /** Up to this size the copies are inside the program, all of them. */
+  readonly insideBytes?: number
+}
+export interface PackedProgram {
+  readonly bytes: Bytes
+  /** The files of copies, or what is inside the program. Empty for one that never forks. */
+  readonly copies: readonly Bytes[]
+  readonly isInside: boolean
+}
+/** So that a small shell needs no second download. `dash` has 48 KB of copies, or 17 KB with gzip. */
+const INSIDE_BYTES = 128 * 1024
+/** The section with the names of functions, and the part of it that has them. */
+const NAMES = "name"
+const FUNCTION_NAMES = 1
+const encoder = new TextEncoder()
+
+/** Throws for a program that the kernel cannot run. */
+export function pack(program: Bytes, copy: CopyMaker, options: PackOptions): PackedProgram {
+  const { id, hash, usual = [], checked = false, insideBytes = INSIDE_BYTES } = options
+  const { bytes, first, again, shared, long } = prepare(program, checked)
+  const { pages, from, length } = first
+  const fork = forkPartsOf(new WebAssembly.Module(bytes), program)
+  const about = { id, first: { pages, from, length }, again, shared, long }
+  if (!fork) {
+    const alone = withAbout(bytes, { ...about, fork, build: hash(program) })
+    return { bytes: alone, copies: [], isInside: false }
+  }
+  const all = copy(program, [], true)
+  const isInside = all.length <= insideBytes
+  const isInTwo =
+    !isInside &&
+    usual.length > 0 &&
+    usual.length < forkable(program).filter(({ isCopied }) => isCopied).length
+  const made = isInTwo ? [false, true].map((others) => copy(program, usual, others)) : [all]
+  const modules = made.map((module) => withNames(prepareCompanion(module)))
+  const build = hash(joined([program].concat(modules)))
+  const copies = modules.map((module) => withSection(module, BUILD_SECTION, encoder.encode(build)))
+  const whole = isInside ? withSection(bytes, FORK_SECTION, copies[0]!) : bytes
+  const files = { ...fork, files: copies.length }
+  return { bytes: withAbout(whole, { ...about, fork: files, build }), copies, isInside }
+}
+/** A function that can be on the stack when the program forks. */
+export interface Forkable {
+  readonly index: number
+  /** Whether it needs a copy that isn't in the program already. */
+  readonly isCopied: boolean
+}
+/** All of them in a program that forks. `PackOptions.usual` names them by their place in this list. */
+export const forkable = (program: Uint8Array): readonly Forkable[] =>
+  extractRewindMap(program).closures.map(({ finalFuncIdx, kind }) => ({
+    index: finalFuncIdx,
+    isCopied: kind.kind === ClosureKind.Lazy,
+  }))
+function withAbout(bytes: Uint8Array, about: Parameters<typeof sectionOf>[0]): Bytes {
+  const [section, text] = sectionOf(about)
+  return withSection(bytes, section, encoder.encode(text))
+}
+export function withSection(bytes: Uint8Array, name: string, content: Uint8Array): Bytes {
+  const title = named(name)
+  return joined([
+    bytes,
+    [Section.CUSTOM].concat(u32(title.length + content.length), title),
+    content,
+  ])
+}
+function joined(parts: readonly ArrayLike<number>[]): Bytes {
+  const whole = new Uint8Array(parts.reduce((sum, { length }) => sum + length, 0))
+  let at = 0
+  for (const part of parts) {
+    whole.set(part, at)
+    at += part.length
+  }
+  return whole
+}
+/** Gives all functions of a module the same name, which a stack trace shows. */
+function withNames(companion: Bytes): Bytes {
+  const parts = sections(companion)
+  const own = parts.find(({ id }) => id === Section.FUNCTION)
+  const imported = WebAssembly.Module.imports(new WebAssembly.Module(companion)).filter(
+    ({ kind }) => kind === "function",
+  ).length
+  const count = imported + (own ? new Cursor(companion, own.from).u32() : 0)
+  const names = u32(count).concat(
+    Array.from({ length: count }, (_, at) => u32(at).concat(named(COPY_NAME))).flat(),
+  )
+  const kept = parts.filter(
+    ({ id, from }) => id !== Section.CUSTOM || new Cursor(companion, from).name() !== NAMES,
+  )
+  const chunks = kept.flatMap(({ id, from, end }): ArrayLike<number>[] => [
+    [id].concat(u32(end - from)),
+    companion.subarray(from, end),
+  ])
+  return withSection(
+    joined([companion.subarray(0, HEADER_BYTES) as ArrayLike<number>].concat(chunks)),
+    NAMES,
+    new Uint8Array([FUNCTION_NAMES].concat(u32(names.length), names)),
+  )
+}
