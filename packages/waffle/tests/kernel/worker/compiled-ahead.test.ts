@@ -17,8 +17,8 @@ const PATH = "/tmp/tool"
 const SYNTAX_ERROR = 2
 const STRANGER = build({ functions: [{ code: [], export: "_start" }], pages: 1 })
 
-/** A Worker that notes what it compiles beside its shell, and what it tells the others. */
-async function worker() {
+/** A Worker that notes what it compiles beside its shell, and what it tells the others. Its first compiles end with `failures`. */
+async function worker(failures: readonly Error[] = []) {
   const compiled: number[] = []
   const told: CompiledFile[] = []
   const host = await bootWith(
@@ -29,7 +29,9 @@ async function worker() {
       shareFile: (file) => void told.push(file),
       diagnostic: () => {},
       compile(id, source, checked, signal) {
+        const failure = id === 0 ? undefined : failures[compiled.length]
         if (id !== 0) compiled.push(id)
+        if (failure) return Promise.reject(failure)
         const admitter = () => Promise.resolve(rewriteInterruptsOwned)
         return compile(id, source, { admitter }, checked, signal)
       },
@@ -167,3 +169,56 @@ testReleased(
     expect(host.kernel.memoryHeld()).toBe(held)
   },
 )
+const PASSING = [new RangeError("out of memory"), new TypeError("the tool was not loaded")]
+for (const failure of PASSING)
+  testReleased(`after a ${failure.name} the first start compiles it again`, async () => {
+    const { host, compiled, told, run } = await worker([failure])
+    await put(host, STRANGER)
+    await host.compileAhead(PATH)
+    expect(told).toEqual([])
+    expect((await run(PATH)).status).toBe(0)
+    expect(compiled).toEqual([NONE, NONE])
+  })
+testReleased("a start that waited for work that failed tries once more", async () => {
+  const { host, compiled, run } = await worker(PASSING.slice(0, 1))
+  await put(host, STRANGER)
+  const [, { status }] = await Promise.all([host.compileAhead(PATH), run(PATH)])
+  expect(status).toBe(0)
+  expect(compiled).toEqual([NONE, NONE])
+})
+testReleased("contents, not names, decide what is compiled", async () => {
+  const { host, told, run } = await worker()
+  const { files } = host
+  // Of the same length: the one does nothing, and the other traps.
+  const [good, bad] = [1, 0].map((code) =>
+    build({ functions: [{ code: [code], export: "_start" }], pages: 1 }),
+  ) as [Uint8Array, Uint8Array]
+  const HARD = "/tmp/hard"
+  /** Runs it after this Worker has heard once more of all that was compiled so far. */
+  const runs = async (path = PATH): Promise<boolean> => {
+    for (const file of told) host.learnFile(file)
+    return (await run(path)).status === 0
+  }
+  const writeOver = (path: string, bytes: Uint8Array): void => {
+    const handle = files.open(ROOT_INO, path, OpenFlag.WRITE, 0)
+    expect(files.write(handle, bytes, 0)).toBe(bytes.length)
+    files.close(handle)
+  }
+  await put(host, good)
+  await host.compileAhead(PATH)
+  expect(files.link(ROOT_INO, PATH, ROOT_INO, HARD)).toBeGreaterThanOrEqual(0)
+  expect([await runs(), await runs(HARD)]).toEqual([true, true])
+  writeOver(HARD, bad)
+  expect(await runs()).toBe(false)
+  writeOver(PATH, good)
+  expect(await runs()).toBe(true)
+  await files.put("/tmp/new", bad, 0o755)
+  expect(files.rename(ROOT_INO, "/tmp/new", ROOT_INO, PATH)).toBeGreaterThanOrEqual(0)
+  expect([await runs(), await runs(HARD)]).toEqual([false, true])
+})
+testReleased("a file that nobody may run stays so when it is compiled ahead", async () => {
+  const { host, run } = await worker()
+  await host.files.put(PATH, STRANGER, 0o644)
+  await host.compileAhead(PATH)
+  expect((await run(PATH)).status).toBe(126)
+})

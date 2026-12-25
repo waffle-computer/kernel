@@ -339,12 +339,16 @@ export abstract class Host implements Lifecycle {
     this.loadWith(program, async (signal) => this.identify(program, bytes.slice(), signal))
   }
   /** The same for a program from a file, for which nothing is under way. */
-  private loadFile(program: Program, lent: Lent): void {
-    this.loadWith(program, (signal) =>
-      this.identify(program, lent.bytes, signal).finally(() => lent.back()),
-    )
+  private loadFile(program: Program, lent: Lent, fail?: (error: unknown) => void): void {
+    const make = (signal: AbortSignal): Promise<Made> =>
+      this.identify(program, lent.bytes, signal).finally(() => lent.back())
+    this.loadWith(program, make, fail)
   }
-  private loadWith(program: Program, make: (signal: AbortSignal) => Promise<Made>): void {
+  private loadWith(
+    program: Program,
+    make: (signal: AbortSignal) => Promise<Made>,
+    fail = (error: unknown): void => this.refuse(program, error),
+  ): void {
     void this.workOn(
       program,
       make,
@@ -352,7 +356,7 @@ export abstract class Host implements Lifecycle {
         if (is !== program) program.same = is
         if (compiled) this.compiled(is, compiled)
       },
-      (error) => this.refuse(program, error),
+      fail,
     ).then(() => this.prepareFork(program.same ?? program))
   }
   /** Finds out what a file is, and compiles it. Nobody else changes `source`, so what is compiled is what was compared. */
@@ -467,7 +471,11 @@ export abstract class Host implements Lifecycle {
     const isNews = !program.work && !program.module && !program.failure
     // When somebody has written to it meanwhile, these may be parts of two programs.
     if (isNews && bytes && isWasm(bytes) && keyOf(this.statOf(handle)) === key)
-      return this.loadFile(program, { bytes, back: held.back })
+      return this.loadFile(program, { bytes, back: held.back }, (error) => {
+        this.refuse(program, error)
+        // A start would end by this one, and the next time it may work. So whoever waits here finds no failure, and tries again.
+        this.failureOf(program)
+      })
     held.back()
   }
   /** Undefined when not all of them can be read. */
