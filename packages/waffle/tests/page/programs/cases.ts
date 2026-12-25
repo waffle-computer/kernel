@@ -144,7 +144,7 @@ const ownCases: readonly PageCase[] = [
   },
   {
     name: "a start that is killed while its program loads leaves the load to another one that waits",
-    right: [true, "kill", "/opt/tool b\n", 1, "loaded"],
+    right: [137, "kill", "/opt/tool b\n", 1, "loaded"],
     async got({ runtime }) {
       const asked = Promise.withResolvers<void>()
       const gate = Promise.withResolvers<void>()
@@ -164,9 +164,14 @@ const ownCases: readonly PageCase[] = [
       const { exit, stopRequested } = await killed.kill()
       gate.resolve()
       const { stdout } = await other
-      const isOver = exit === null || exit.kind === "signaled"
       const { state } = runtime.programs.get("tool")!
-      return [isOver, stopRequested, textOf(stdout.bytes), loads, state.kind]
+      return [
+        exit?.kind === "signaled" && exit.status,
+        stopRequested,
+        textOf(stdout.bytes),
+        loads,
+        state.kind,
+      ]
     },
   },
   {

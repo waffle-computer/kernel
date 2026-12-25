@@ -1,7 +1,9 @@
 /** Installing packages, all or nothing, and what goes on around their loads and their removal. */
 import { afterEach, expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../../kernel/page/api/catalog.ts"
+import { Places } from "../../../kernel/page/api/catalog/places.ts"
 import { ProgramConflictError, type ProgramPackage } from "../../../kernel/page/types/programs.ts"
+import { type Files, ROOT_INO } from "../../kernel/core.ts"
 import {
   endWorlds,
   failureOf,
@@ -151,7 +153,7 @@ test.each(["kill", "deadline"])(
     const command = runtime.spawn("/bin/tool", [], { terminal, stdin, ...deadline })
     await until(() => tool.loads > 0)
     const { exit, stopRequested } = await (how === "kill" ? command.kill() : command.result)
-    expect(exit === null || exit.kind === "signaled").toBe(true)
+    expect(exit).toEqual({ kind: "signaled", code: 9, status: 137 })
     expect([stopRequested, world.started]).toEqual([how, []])
     expect([cancels.length, stdin.locked]).toEqual([1, true])
     // The terminal would be busy if the first command still had it.
@@ -162,27 +164,46 @@ test.each(["kill", "deadline"])(
     expect(tool.loads).toBe(1)
   },
 )
+/** The files, where another one is moved to `path` just before the call number `turn` that names this path. */
+function movedBefore(files: Files, path: string, turn: number) {
+  const seen = { calls: 0, isMoved: false }
+  const get = (_: Files, key: string | symbol): unknown => {
+    const value: unknown = Reflect.get(files, key)
+    if (typeof value !== "function") return value
+    return (...given: unknown[]): unknown => {
+      if (given.includes(path) && seen.calls++ === turn)
+        seen.isMoved = files.rename(ROOT_INO, "/tmp/mine", ROOT_INO, path) === 0
+      return Reflect.apply(value, files, given)
+    }
+  }
+  return { files: new Proxy(files, { get }), seen }
+}
+/** What is at a program's path after its removal, for each moment of it at which somebody can put a file there. */
+async function leftAfterRemovals(): Promise<unknown[]> {
+  const { files, image, runtime } = new World()
+  const left: unknown[] = []
+  for (;;) {
+    const name = `tool${left.length}`
+    const path = `/bin/${name}`
+    await installPrograms(runtime, [one(name)])
+    await runtime.filesystem.writeFile("/tmp/mine", "mine")
+    const moved = movedBefore(files, path, left.length)
+    await new Places(moved.files, image).leave(path)
+    // The removal was over before that moment came.
+    if (!moved.seen.isMoved) return left
+    left.push(await runtime.filesystem.readText(path))
+  }
+}
+test("a file that somebody puts in a program's place before its removal looks at it stays", async () => {
+  expect((await leftAfterRemovals())[0]).toBe("mine")
+})
 // The page looks whose file it is and removes it in two steps, so it takes away what somebody puts there in between.
 test.failing(
   "a file that somebody puts in a program's place just as it is removed stays",
   async () => {
-    const world = new World()
-    const { files, runtime } = world
-    const installation = await installPrograms(runtime, [one("tool")])
-    await runtime.filesystem.writeFile("/tmp/mine", "mine")
-    const { unlink } = files
-    let isMoved = false
-    files.unlink = (from, path) => {
-      if (path === "/bin/tool" && !isMoved) {
-        isMoved = true
-        files.rename(from, "/tmp/mine", from, path)
-      }
-      return unlink.call(files, from, path)
-    }
-    await installation.dispose()
-    files.unlink = unlink
-    // Otherwise this says nothing, and must not count as the failure that is known.
-    if (!isMoved) return
-    expect(await runtime.filesystem.readText("/bin/tool")).toBe("mine")
+    const left = await leftAfterRemovals()
+    // Without a file that was moved this would say nothing.
+    expect(left.length).toBeGreaterThan(0)
+    expect(left).toEqual(left.map(() => "mine"))
   },
 )

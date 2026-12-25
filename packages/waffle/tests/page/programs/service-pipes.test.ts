@@ -30,6 +30,8 @@ async function codeOf(work: Promise<unknown>): Promise<string> {
 }
 async function listen(runtime: Runtime, name: string): Promise<RuntimeLocalListener> {
   const network = await runtime.network()
+  // As in a real system. The service isn't root, and makes its socket there.
+  await runtime.filesystem.chmod("/tmp", 0o777)
   const directory = await runtime.filesystem.directoryHandle("/tmp")
   try {
     const credentials = { pid: 0, uid: 1000, gid: 1000 }
@@ -111,7 +113,9 @@ test.failing.each(["release", "close", "dispose"])(
       codeOf(listener.writePipe(full.write, BYTE)),
     ]
     const ends: Record<string, () => Promise<unknown>> = {
-      release: () => Promise.all([listener.release(empty.read), listener.release(full.write)]),
+      // Both ends of the empty one at once.
+      release: () =>
+        Promise.all([empty.read, empty.write, full.write].map((end) => listener.release(end))),
       close: () => listener.close(),
       dispose: () => runtime.dispose(),
     }

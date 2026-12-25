@@ -2,7 +2,11 @@
  * The example `examples/program-session.ts`, which `docs/guides/configure-program-loading.md` tells apps to copy: one page that
  * opens, reloads and closes its runtime. It runs here as it is, on the real runtime.
  */
-import { ProgramSession, type ProgramSessionSnapshot } from "../../../examples/program-session.ts"
+import {
+  ProgramSession,
+  type ProgramSessionSnapshot,
+  type SessionResult,
+} from "../../../examples/program-session.ts"
 import type { ProgramPackage } from "../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import { type PageCase, type Place, textOf } from "../../kernel/page/api/case.ts"
@@ -58,6 +62,24 @@ function shown(view: ProgramSessionSnapshot): unknown {
 async function printed(runtime: Runtime, path: string): Promise<string> {
   const { exit, stdout } = await runtime.run(path)
   return textOf(stdout.bytes) || JSON.stringify(exit)
+}
+/** Opens the session again when `old` is loaded, for which `work` of the session waits, but before the session goes on with it. */
+async function openedAsItIsDone(
+  session: ProgramSession,
+  old: Held,
+  work: Promise<SessionResult>,
+): Promise<unknown> {
+  let isOver = false
+  const end = work.finally(() => (isOver = true))
+  await old.asked.promise
+  const tool = session.runtime()!.programs.get("old")!
+  // The same load, but with fewer steps behind it than the session has.
+  const loaded = tool.preload()
+  old.letGo()
+  await loaded
+  const seen: unknown[] = [tool.state.kind, isOver]
+  const replacement = session.open(MEMORY)
+  return seen.concat(await end, await replacement, [shown(session.snapshot())])
 }
 /** A session instead of the case's own runtime, because a page has one at a time. */
 const withSession =
@@ -176,6 +198,24 @@ export const sessionCases: readonly PageCase[] = [
         seen.push([await opening, await replacement, shown(session.snapshot())])
       }
       return seen
+    }),
+  },
+  {
+    name: "a load that is done just as its session opens again is superseded, not completed",
+    right: ["loaded", false, "superseded", "completed", ["known", [], "idle"]],
+    got: withSession(async (session) => {
+      const old = new Held("old")
+      await session.open({ ...MEMORY, programs: { onDemand: [old.pkg] } })
+      return openedAsItIsDone(session, old, session.preload("old"))
+    }),
+  },
+  {
+    name: "a start that is done just as its session opens again is superseded, not completed",
+    right: ["loaded", false, "superseded", "completed", ["known", [], "idle"]],
+    got: withSession((session) => {
+      const old = new Held("old")
+      const opening = session.open({ ...MEMORY, programs: { preload: [old.pkg] } })
+      return openedAsItIsDone(session, old, opening)
     }),
   },
   {
