@@ -145,11 +145,17 @@ const inPage = {
     channel.postMessage({ kind: Say.Probe, rev: REVISION })
     return promise.finally(() => channel.close())
   },
-  /** Every tab of the volume hears this, also this one. */
-  tellAll(volume: string, message: JsonValue): void {
-    const channel = new BroadcastChannel(channelName(volume))
-    channel.postMessage(message)
-    channel.close()
+  /** Says this to every tab of the volume, also to this one, and waits until this one has heard it. */
+  async tellAll(volume: string, message: JsonValue): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const mouth = new BroadcastChannel(channelName(volume))
+    const ear = new BroadcastChannel(channelName(volume))
+    // Those who listened before hear it first.
+    ear.onmessage = () => resolve()
+    mouth.postMessage(message)
+    await promise
+    mouth.close()
+    ear.close()
   },
   publish: (state: JsonValue): void => joined().lease!.publish(state),
   leave: (): Promise<string | undefined> => codeOf(joined().leave()),
