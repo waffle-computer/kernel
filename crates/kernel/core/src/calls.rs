@@ -95,8 +95,10 @@ impl Caller {
             self.descriptor(directory).map(Descriptor::file)
         };
         let open = file.ok_or(Errno::EBADF)?.row();
-        if !is_stored(open.kind().get()) {
-            return Err(Errno::ENOTDIR.into());
+        let kind = open.kind().get();
+        if !is_stored(kind) {
+            // One of a kind that a module adds can be a directory whose files are not in the tables.
+            return Err(kind.map_or(Refusal::NotHere, |_| Errno::ENOTDIR.into()));
         }
         let handle = open.handle().get().ok_or(Refusal::NotHere)?;
         match handle.row().inode().get() {

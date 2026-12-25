@@ -1,6 +1,7 @@
 /** Calls on files, names and descriptors. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../core.ts"
+import { FOLDER, mountOutside, openInFolder, withKind } from "../core/outside.ts"
 import { LONG } from "../world.ts"
 import {
   type Cases,
@@ -21,6 +22,7 @@ import {
 const FAR = 0xffff_fff0
 const NOBODY_HAS = 60
 const MOST_FDS = 1024
+withKind()
 
 export const FILE_CASES: Cases = {
   "open a file": { call: (p) => open(p.as(OWNER), "/home/u/file") },
@@ -55,6 +57,26 @@ export const FILE_CASES: Cases = {
     call: (p) => p.call("path_open_mode", CWD, FOLLOW, "/etc", 0, 2, 0, 0, 0, { at: FAR }),
   },
   "make a file": { call: (p) => open(p.as(OWNER), "/home/u/fresh", CREATE) },
+  "look at a directory whose files are elsewhere": {
+    notInRust: true,
+    prepare: (p) => mountOutside(p.world.files),
+    call: (p) => stat(p, FOLDER),
+  },
+  "open a file that is elsewhere, through a link": {
+    notInRust: true,
+    prepare: (p) => mountOutside(p.world.files),
+    call: (p) => open(p, "/up/../../open/d/a"),
+  },
+  "make a file elsewhere": {
+    notInRust: true,
+    prepare: (p) => mountOutside(p.world.files),
+    call: (p) => open(p, `${FOLDER}/new`, CREATE),
+  },
+  "open from a directory that is elsewhere": {
+    notInRust: true,
+    prepare: (p) => openInFolder(p.world, mountOutside(p.world.files), 0),
+    call: (p) => open(p, "../a", { dir: 0 }),
+  },
   "make a file through a link": { call: (p) => open(p.as(OWNER), "/open/new", CREATE) },
   "make a file with a long name": { call: (p) => open(p.as(OWNER), `/open/${LONG}2`, CREATE) },
   "make a file that is there": {
@@ -146,6 +168,24 @@ export const FILE_CASES: Cases = {
     notInRust: true,
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => p.call("fd_read", 0, FAR, 1, 0),
+  },
+  "read at a place in a file": {
+    notInRust: true,
+    prepare: (p) => open(p, "/etc/passwd"),
+    call: (p) => p.readAt(0, 3, 10, 5000),
+  },
+  "read at a place in a pipe": {
+    notInRust: true,
+    prepare: (p) => {
+      pipe(p)
+      p.write(1, 101)
+    },
+    call: (p) => p.readAt(0, 3, 10),
+  },
+  "read at a place in a file that is elsewhere": {
+    notInRust: true,
+    prepare: (p) => openInFolder(p.world, mountOutside(p.world.files), 0),
+    call: (p) => p.readAt(0, 3, 10),
   },
   "write a file": {
     notInRust: true,

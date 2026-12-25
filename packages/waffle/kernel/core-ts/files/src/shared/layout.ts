@@ -273,6 +273,8 @@ export enum ModeFlag {
   NAMES_COMPUTED = 0x4000,
   /** On a file: the page made it for a program of its own, and nobody has written to it since. So the page may change it, whether its contents are here or not. */
   OF_IMAGE = 0x2000,
+  /** On a directory: the tables know nothing of what is in it, and a path that gets there goes on elsewhere, see `Outside`. Only the root of such a volume is an inode. */
+  OUTSIDE = 0x1000,
 }
 /** From this number on a file is computed and has no inode. */
 export const COMPUTED = 2 ** 30

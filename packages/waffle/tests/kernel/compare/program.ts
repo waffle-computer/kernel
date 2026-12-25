@@ -120,6 +120,9 @@ export class Program {
   read(fd: number, ...lengths: readonly number[]): Answer {
     return this.move("fd_read", fd, lengths)
   }
+  readAt(fd: number, position: number, ...lengths: readonly number[]): Answer {
+    return this.move("fd_pread", fd, lengths, [position])
+  }
   /** Each byte says where it is. */
   write(fd: number, ...lengths: readonly number[]): Answer {
     const { bytes } = this
@@ -145,7 +148,12 @@ export class Program {
     return child
   }
 
-  private move(name: string, fd: number, lengths: readonly number[]): Answer {
+  private move(
+    name: string,
+    fd: number,
+    lengths: readonly number[],
+    more: readonly number[] = [],
+  ): Answer {
     const list = new Uint32Array(lengths.flatMap((length) => [BUFFER, length]))
     let at = BUFFER
     lengths.forEach((length, i) => {
@@ -154,7 +162,7 @@ export class Program {
     })
     const pieces = this.put(new Uint8Array(list.buffer))
     const out = this.room(PIECE_BYTES)
-    const answer = this.call(name, fd, pieces, lengths.length, out)
+    const answer = this.call(name, fd, pieces, lengths.length, ...more, out)
     this.out = out
     return answer
   }

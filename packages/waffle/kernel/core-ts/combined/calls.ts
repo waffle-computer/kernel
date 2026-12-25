@@ -109,6 +109,8 @@ export interface FileCalls {
   /** The Preview 1 file type. */
   readonly type: number
   read(p: Task, file: number, into: Uint8Array, nonblocking: boolean): number
+  /** For a kind that has places: reads there and leaves the position of the open file as it is. Without it `pread` answers `ESPIPE`. */
+  readAt?(p: Task, file: number, into: Uint8Array, position: number): number
   /** `goesOn` when the program's call has more to write than `from`. */
   write(p: Task, file: number, from: Uint8Array, nonblocking: boolean, goesOn: boolean): number
   ioctl?(p: Task, file: number, request: number, arg: number, view: DataView): number
@@ -300,8 +302,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return files.end()
   }
   chdir(p: Task, path: string): number {
-    this.mayWait(p)
-    return this.files.waited(this.enter(p.home, this.cwd(p), path))
+    const dir = this.base(p, AT_CWD, path)
+    return this.files.waited(dir < 0 ? dir : this.enter(p.home, dir, path))
   }
   getcwd(p: Task): string | number {
     return this.files.pathOf(this.cwd(p))
@@ -326,11 +328,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const { paths } = this.files
     const length = paths.put(path)
     return length < 0 ? length : this.fast.openPath(home, paths.text, TEXT_LIMIT, dir, 0, length, follow ? 1 : 0, oflags, access, fdflags, mode, fdBits)
-  }
-  /** `open` is what the process calls, and it found that something has to come first. */
-  openWaiting(p: Task, open: () => number): number {
-    this.mayWait(p)
-    return this.files.waited(this.untilThere(open))
   }
   /**
    * The call of the thread `slot` keeps the program that its Worker has open as `opened`, so that another Worker can read that
@@ -561,7 +558,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if ((this.kernel.fileWord(file, F.Kind) as FileKind) === FileKind.Computed) this.actFor(p.home)
     return this.statRow(file, out)
   }
-  private statRow(file: number, out: Stat): number {
+  /** What `fstat` says of a row, whoever has it open. */
+  statRow(file: number, out: Stat): number {
     const { kernel, files } = this
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     const object = kernel.fileWord(file, F.Target)
@@ -771,7 +769,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const file = this.fileOf(p, fd)
     return file < 0 ? -EBADF : this.roomOfRow(file, out)
   }
-  private roomOfRow(file: number, out: Room): number {
+  roomOfRow(file: number, out: Room): number {
     const { kernel, files } = this
     const handle = kernel.handleOf(file)
     if (handle === 0) {

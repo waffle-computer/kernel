@@ -175,7 +175,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     const file = dirfd === AT_CWD ? w[row + P.Cwd]! : held || openFile(row, dirfd)
     if (file === 0) return -Errno.BADF
     const at = FILES + (file - 1) * F.WORDS
-    if (!isStored(w[at + F.Kind]!)) return -ENOTDIR
+    if (!isStored(w[at + F.Kind]!)) return files.outsideFrom(file - 1, kernel.handleOf(file - 1)) || -ENOTDIR
     return w[HANDLES + w[at + F.Target]! * H.WORDS + H.INODE]!
   }
 

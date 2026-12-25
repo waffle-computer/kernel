@@ -12,6 +12,8 @@ export enum Kind {
   FIFO = 23,
   /** Hears of changes to files. */
   INOTIFY = 24,
+  /** In a folder of the computer, see `kernel/node/folder`. */
+  FOLDER = 25,
 }
 /** `fdflags` of an open file. */
 export const NONBLOCK = 4

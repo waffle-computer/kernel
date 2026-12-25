@@ -3,6 +3,7 @@
  * the name of the directory that it hides, so a lookup never asks whether something is mounted.
  */
 import { COMPUTED, DentryField as D, FIRST_VOLUME, HandleField as H, Head, InodeField as I, MAX_VOLUMES, MEMORY_SHARE, ModeFlag, MountField as M, MountState } from "../files/src/shared/layout.ts"
+import { OUTSIDE } from "../files/src/shared/lookup.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import type { SharedStore } from "../files/src/shared/shared-store.ts"
 import { Errno, FileType, ROOT_INO } from "../files/src/store.ts"
@@ -13,6 +14,8 @@ export interface MountOptions {
   readonly mode?: number
   /** Names in it are computed: `/proc`. */
   readonly computed?: boolean
+  /** Files in it are not in the store: a path that leads there gets the answer `OUTSIDE`. */
+  readonly outside?: boolean
 }
 const DEFAULT_SHARE = 0.25
 const DIRECTORY_MODE = 0o755
@@ -49,10 +52,11 @@ export class Volumes {
     this.sweep()
     return this.store.withRoom(0, () => this.mountStep(path, options), undefined)
   }
-  private mountStep(path: string, { pages, mode = DIRECTORY_MODE, computed = false }: MountOptions): number {
+  private mountStep(path: string, { pages, mode = DIRECTORY_MODE, computed = false, outside = false }: MountOptions): number {
     const { inside, store } = this
     const { w, at } = store
-    const limit = computed ? 0 : (pages ?? this.usualLimit())
+    const limit = computed || outside ? 0 : (pages ?? this.usualLimit())
+    const flags = (computed ? ModeFlag.NAMES_COMPUTED : 0) | (outside ? ModeFlag.OUTSIDE : 0)
     inside.begin()
     const covered = this.directory(path)
     if (covered < 0) return inside.abort(covered)
@@ -66,7 +70,7 @@ export class Volumes {
     inside.takeTime()
     // Whoever has the directory has what hides it.
     store.actFor(w[inside.inode(covered) + I.UID]!, w[inside.inode(covered) + I.GID]!)
-    const root = inside.newInode(FileType.DIR, mode | (computed ? ModeFlag.NAMES_COMPUTED : 0), volume)
+    const root = inside.newInode(FileType.DIR, mode | flags, volume)
     if (root === 0) return inside.abort(-Errno.NOSPC)
     inside.set(inside.inode(root) + I.PARENT, above)
     this.hold(root, 1)
@@ -118,9 +122,15 @@ export class Volumes {
   private directory(path: string): number {
     const { inside, store } = this
     const ino = store.find(ROOT_INO, path, true)
+    if (ino === OUTSIDE) return this.outsideAt()
     if (ino < 0) return ino
     if (ino >= COMPUTED) return NOT_POSSIBLE
     return store.w[inside.inode(ino) + I.MODE]! >>> 16 === FileType.DIR ? ino : -Errno.NOTDIR
+  }
+  /** The directory itself is in the tables, and nothing can be mounted in it. */
+  private outsideAt(): number {
+    const { directory, rest } = this.store.paths.outside
+    return /^\/*$/.test(rest) ? directory : NOT_POSSIBLE
   }
   private isMounted(root: number): boolean {
     const volume = this.store.volumeOf(root)

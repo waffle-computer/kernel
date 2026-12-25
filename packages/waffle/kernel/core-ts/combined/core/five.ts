@@ -14,7 +14,7 @@
 import { GONE } from "../../abi/calls.ts"
 import { resultOf } from "../../abi/imports.ts"
 import type { Seat } from "../../abi/placement.ts"
-import type { Guest } from "../../abi/wire.ts"
+import { Access, accessOf, type Guest, Open } from "../../abi/wire.ts"
 import { isUnfinished } from "../../files/src/shared/shared-store.ts"
 import type { CombinedCalls } from "../calls.ts"
 import type { Task } from "../task.ts"
@@ -69,10 +69,15 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
     if (guest.isShared) return over(length >>> 0, fast.openShared(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
     return over(length >>> 0, fast.open(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
   }
-  // Apart from the quick ones, so that only a call that is made in the general way makes a function or a string.
-  const openWaiting: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
-    resultOf(calls.openWaiting(seat.proc, () => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)))
-  // The quick one has looked whether the path is inside the memory, and a memory never becomes smaller.
+  // Apart from the quick ones, so that only a call that is made in the general way makes a string. The quick one has looked
+  // whether the path is inside the memory, and a memory never becomes smaller.
+  const openWaiting: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) => {
+    const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
+    const fd = calls.open(seat.proc, dirfd, guest.path(path, length)!, (dirflags & FOLLOW) !== 0, oflags, access, fdflags, mode)
+    if (fd < 0) return resultOf(fd)
+    guest.view.setInt32(out >>> 0, fd, true)
+    return 0
+  }
   const statWaiting = (dirfd: number, flags: number, path: number, length: number, out: number): number =>
     resultOf(calls.statTo(seat.proc, dirfd, guest.path(path, length)!, (flags & FOLLOW) !== 0, guest.view, out))
   return {
