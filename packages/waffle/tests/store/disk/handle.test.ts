@@ -1543,27 +1543,31 @@ test.each(["before", "after"])(
 )
 
 test.each([SiteState.KEPT, SiteState.CLEARED])(
-  "a last save counts only once the page knows what a sign of a clear meant, and until then this thread hears of it. Site: %i",
+  "a last save that is refused, and tried again after a sign of a clear, waits until this thread hears what the sign meant. Site: %i",
   async (site) => {
+    const isKept = site === SiteState.KEPT
     const file = new EndingFile(new MemoryFile())
     const program: Program = function* ({ store, w }) {
       put(store, "/a", 1)
-      tellSite(w, SiteState.UNSURE)
+      let whenTold: FileState | undefined
+      spyOn(file, "write").mockImplementationOnce(() => {
+        tellSite(w, SiteState.UNSURE)
+        // Only a pause lets this timer run, and in a browser the messages of a clear.
+        setTimeout(() => {
+          whenTold = fileState(w)
+          tellSite(w, site)
+        }, PAGE_LOOKS_MS)
+        throw new DOMException("no room for now", "QuotaExceededError")
+      })
       letGoOnceSaved(w)
-      let isTold = false
-      // Only a pause lets this timer run, and in a browser the messages of a clear.
-      setTimeout(() => {
-        isTold = true
-        tellSite(w, site)
-      }, PAGE_LOOKS_MS)
       while (fileState(w) === FileState.OPEN) yield
-      const isKept = site === SiteState.KEPT
-      expect([isTold, isAllKept({ w, at: layoutOf(SIZES) })]).toEqual([true, isKept])
+      expect(whenTold).toBe(FileState.OPEN)
+      expect(isAllKept({ w, at: layoutOf(SIZES) })).toBe(isKept)
       expect(fileState(w)).toBe(isKept ? FileState.CLOSED : FileState.CLEARED)
       expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
     }
     const how = await run(file, program, undefined, { unsureMostMs: 20 * PAGE_LOOKS_MS })
-    expect(how).toContain(site === SiteState.KEPT ? FINISHED : "cleared")
+    expect(how).toContain(isKept ? FINISHED : "cleared")
   },
 )
 
