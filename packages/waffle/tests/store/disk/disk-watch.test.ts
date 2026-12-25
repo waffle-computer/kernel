@@ -23,13 +23,19 @@ test("a page that ends before the browser has opened its database leaves none op
   expect([databases.opens, databases.connected]).toEqual([1, 0])
 })
 
-test("each time that the browser ends the page's connection the disk Worker hears of it at once, and there is a new one", async () => {
+test("the disk Worker hears once that the page looks from now on, and then each time that the browser ends its connection", async () => {
   const databases = new PlayedDatabases()
   const page = new AbortController()
   const w = tables()
-  await watchSite(w, page.signal, databases)
-  expect([databases.connected, doubts(w)]).toEqual([1, 0])
-  for (const count of [1, 2]) {
+  const late = Promise.withResolvers<void>()
+  databases.ready = late.promise
+  const watching = watchSite(w, page.signal, databases)
+  // Only a look after the page's first one covers all that came before.
+  expect(doubts(w)).toBe(0)
+  late.resolve()
+  await watching
+  expect([databases.connected, doubts(w)]).toEqual([1, 1])
+  for (const count of [2, 3]) {
     databases.failures = 2
     databases.ends()
     expect(doubts(w)).toBe(count)
@@ -40,13 +46,27 @@ test("each time that the browser ends the page's connection the disk Worker hear
   expect(databases.connected).toBe(0)
 })
 
-test("a first look that fails is a sign too, and the next one works", async () => {
+test("a first look that fails is a sign too, and there is another once the next one works", async () => {
   const databases = new PlayedDatabases()
   const page = new AbortController()
   const w = tables()
   databases.failures = 2
   await watchSite(w, page.signal, databases)
-  expect([databases.connected, doubts(w)]).toEqual([1, 1])
+  expect([databases.connected, doubts(w)]).toEqual([1, 2])
+  page.abort()
+})
+
+test("while a clear keeps the page from its database, the disk Worker is woken up once", async () => {
+  const databases = new PlayedDatabases()
+  const page = new AbortController()
+  const w = tables()
+  const cleared = Promise.withResolvers<void>()
+  databases.ready = cleared.promise
+  const watching = watchSite(w, page.signal, databases)
+  while (doubts(w) === 0) await Bun.sleep(10)
+  cleared.resolve()
+  await watching
+  expect([databases.connected, doubts(w)]).toEqual([1, 2])
   page.abort()
 })
 

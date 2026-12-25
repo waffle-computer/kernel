@@ -94,6 +94,17 @@ test.each([
   },
 )
 
+test("when a connection stays silent, nobody waits for another one as well", async () => {
+  let opens = 0
+  const book: SignBook = { read: () => NEVER, close: () => {} }
+  const open = async (): Promise<SignBook> => {
+    opens++
+    return book
+  }
+  expect(await new SiteSign(open, book, "text", MOST_MS).isKept()).toBe(true)
+  expect(opens).toBe(0)
+})
+
 test("when the text is another one although nothing has ended, there is still only one connection", async () => {
   const databases = new PlayedDatabases()
   const sign = await found(databases)

@@ -31,6 +31,9 @@ export async function heldLocks(): Promise<string[]> {
     .filter((name) => /^(page|start|disk|volume)[-:]/.test(name))
 }
 
+/** All browsers but Firefox have cleared a site by then. */
+const CLEAR_MS = 1000
+
 interface Beside {
   readonly life: LifeOfPage
   readonly close: () => void
@@ -64,6 +67,29 @@ const inPage = {
     runtime = createRuntime(options)
     return codeOf(runtime.filesystem.ready())
   },
+  /**
+   * The same, and everything that the site has is deleted between the opening of the volume and the moment when the page hears of
+   * that. Firefox finishes this only when the page does something about it.
+   */
+  beginAcrossClear(options: RuntimeOptions, path: string): Promise<string | undefined> {
+    const disk = (): Worker => {
+      const worker = new Worker("/disk-worker.js", { type: "module" })
+      const holdBack = (event: MessageEvent<object>): void => {
+        if (!("ready" in event.data)) return
+        event.stopImmediatePropagation()
+        worker.removeEventListener("message", holdBack)
+        const { data } = event
+        void Promise.race([fetch(path), sleep(CLEAR_MS)]).then(() =>
+          worker.dispatchEvent(new MessageEvent("message", { data })),
+        )
+      }
+      worker.addEventListener("message", holdBack)
+      return worker
+    }
+    return inPage.begin({ ...options, workers: { disk } })
+  },
+  /** The browser has taken its volume away. */
+  isLost: (): boolean => live().filesystem.ownershipLost,
   sh: (script: string): Promise<string> => sh(live(), script),
   /** Kills it once it has a process, whether a Worker has that yet or not. */
   async killed(script: string): Promise<unknown> {

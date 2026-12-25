@@ -5,6 +5,7 @@ import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import { Site } from "../runner/sites.ts"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
+import { SITE_SIGN } from "../../../store/disk/site-sign.ts"
 import { untilObserved } from "../../../testing/page-wait.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
@@ -68,6 +69,12 @@ interface Bench {
 /** These run in the page. */
 const begin = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.begin(options)
+const beginAcrossClear = ([options, path]: readonly [
+  Parameters<LifeOfPage["begin"]>[0],
+  string,
+]): Promise<string | undefined> =>
+  (globalThis as unknown as InPage).life.beginAcrossClear(options, path)
+const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
 const say = (script: string): Promise<string> => (globalThis as unknown as InPage).life.sh(script)
 const end = (): Promise<string | undefined> => (globalThis as unknown as InPage).life.end()
 const locks = (): Promise<string[]> => (globalThis as unknown as InPage).life.heldLocks()
@@ -94,6 +101,13 @@ const lateFileBesideOther = ([path, options]: readonly [
   Parameters<LifeOfPage["begin"]>[0],
 ]): ReturnType<LifeOfPage["lateFileBesideOther"]> =>
   (globalThis as unknown as InPage).life.lateFileBesideOther(path, options)
+
+const forget = (database: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const deleting = indexedDB.deleteDatabase(database)
+    deleting.onsuccess = () => resolve()
+    deleting.onerror = () => reject(deleting.error)
+  })
 
 const unlike = (got: unknown, right: unknown): string | undefined =>
   JSON.stringify(got) === JSON.stringify(right)
@@ -273,6 +287,28 @@ async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(clear, `/${CLEAR}`)
   return unlike(await startAgain(tab), undefined)
 }
+/** Nobody tells a page of what came before its first look at the site's data. */
+async function clearBeforeLook({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file; sync")
+  await tab.reload()
+  await tab.evaluate(beginAcrossClear, [SAVED, `/${CLEAR}`] as const)
+  await untilObserved(() => tab.evaluate(isLost, undefined), "a page that knows of the clear")
+  return unlike(await startAgain(tab), undefined)
+}
+/** Versions up to 0.0.212 never made that database, and a browser can throw away a site's databases alone. */
+async function startWithoutSign({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file")
+  await tab.evaluate(end, undefined)
+  await tab.evaluate(forget, SITE_SIGN)
+  const failure = await tab.evaluate(begin, SAVED)
+  const said = await tab.evaluate(say, "cat /work/file; echo new >/work/file; sync; echo synced")
+  return unlike(
+    [failure, said, await tab.evaluate(isLost, undefined), await tab.evaluate(end, undefined)],
+    [undefined, "old\nsynced\n", false, undefined],
+  )
+}
 /** A page that has no time doesn't hear of the clear. Meanwhile its disk Worker, which saves all the time, has asked for the file. */
 async function clearWhileBusy({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
@@ -330,6 +366,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: "a start after a clear while the volume was open",
       work: clearWhileOpen,
     },
+    {
+      name: "a clear before the page has looked for the first time",
+      work: clearBeforeLook,
+    },
+    { name: "a volume without the site's sign", work: startWithoutSign },
     {
       name: "a start after a clear while the page was busy and a program saved",
       work: clearWhileBusy,

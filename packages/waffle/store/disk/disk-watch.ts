@@ -61,10 +61,13 @@ export function watchDisk(
   )
 }
 
+/** A database is there within milliseconds, unless a clear is under way. */
+const LATE_MS = 500
 /**
  * For the page: tell the disk Worker when the site's data may have been cleared. The browser ends the connections to databases
  * then, and their holders hear of it within milliseconds. The disk Worker has a connection too, but hears nothing while it sleeps.
  * What the sign meant it finds out itself, see `SiteSign`. Firefox doesn't even finish a clear before that Worker has woken up.
+ * The page begins with this only once the volume is open. What came before that, nobody has told the Worker, so it looks once then.
  *
  * Nobody may ask for the site's folder here. Fails if databases fail. Ends with the signal.
  */
@@ -74,7 +77,9 @@ export async function watchSite(
   databases: Databases = indexedDB,
 ): Promise<void> {
   const open = async (): Promise<void> => {
-    const database = await openSign(databases)
+    // Firefox opens none while it clears, and goes on with that only once the disk Worker has woken up.
+    const late = setTimeout(doubtFile, LATE_MS, w)
+    const database = await openSign(databases).finally(() => clearTimeout(late))
     const end = (): void => database.close()
     database.onclose = () => {
       signal.removeEventListener("abort", end)
@@ -89,6 +94,7 @@ export async function watchSite(
     doubtFile(w)
     return patiently(open, { limitMs, isAnswer: () => signal.aborted })
   }
-  // A clear ends a look that is under way, so a first one that fails is a sign as well.
+  // A clear ends a look that is under way.
   await open().catch(() => openAgain())
+  doubtFile(w)
 }
