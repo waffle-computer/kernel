@@ -1,11 +1,7 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
 import { addedTo } from "../../../../../kernel/core-install.ts"
-import {
-  installImage,
-  loadImage,
-  type ProgramRow,
-  SystemImage,
-} from "../../../../../kernel/late/system-image.ts"
+import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
+import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"

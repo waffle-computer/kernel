@@ -90,7 +90,7 @@ export function openInMemory(
 
 /**
  * The same for a file that the browser can end meanwhile. Nobody uses `memory` before a volume is open, so all of it is done
- * again from the start.
+ * again from the start. `check` can still refuse the volume.
  */
 export async function openWithRetries(
   memory: SharedArrayBuffer,
@@ -98,10 +98,13 @@ export async function openWithRetries(
   owner: number,
   file: OpenFile,
   places = 0,
+  check: (disk: SharedDisk) => void = () => {},
 ): Promise<SharedDisk> {
   for (let losses = 1; ; losses++) {
     try {
-      return openVolume(memory, at, owner, file, places)
+      const disk = openVolume(memory, at, owner, file, places)
+      check(disk)
+      return disk
     } catch (error) {
       if (!(error instanceof HandleLost) || losses > LOSSES_MOST) throw error
     }

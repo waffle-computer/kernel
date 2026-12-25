@@ -139,18 +139,27 @@ const fresh = createRuntime({ filesystem: { storage: "opfs", name: "project" } }
 ```
 
 `eraseCorrupt` takes the workspace lock without waiting and fails `EBUSY` while any owner holds it.
-Holding the lock, it opens the volume the way a boot does and deletes
-the volume's OPFS directory only if that open fails `CORRUPT_DISK`. That verdict comes only
-from what the volume holds: a superblock, record or page that fails its checks, an extent file
-that is missing or too short for a committed block, or extent files with no `meta`. A failed read
-keeps its own error, so a file still held by a closing page (`STORAGE_HANDOFF_TIMEOUT`), an I/O
-failure (`EIO`) or denied storage (`STORAGE_UNAVAILABLE`) propagates and nothing is deleted. A
-newer build's volume fails `UNSUPPORTED_FORMAT` and is never deleted. A volume that opens fails
-`EINVAL`; like any boot, the open first finishes the volume's crash recovery. A catalog id fails
-`EINVAL`: catalog workspaces are removed with `remove`, which never deletes a corrupt volume. A
-name with no volume resolves without doing anything. Before each attempt to delete, it checks the
-OPFS root: if the root has changed, the call fails with `OWNER_LOST`, and the page needs a reload.
-`createWorkspacesApi` without OPFS fails `ENOTSUP`.
+Holding the lock, it opens the volume the way a start does, without writing to it, and deletes the
+volume's file only if that open fails `CORRUPT_DISK`:
+
+| What it finds                                                     | What it does                                |
+| ----------------------------------------------------------------- | ------------------------------------------- |
+| Damage in the volume's records, or in names that a start needs    | Deletes the volume                          |
+| A volume that opens                                               | Fails `EINVAL`                              |
+| A volume of a newer build, or a file that is no volume            | Fails `UNSUPPORTED_FORMAT`                  |
+| A read that fails, even when the volume is damaged too            | Fails `EIO`                                 |
+| A file that a closing page still holds after 20 seconds           | Fails `STORAGE_HANDOFF_TIMEOUT`             |
+| Storage that the browser denies                                   | Fails `STORAGE_UNAVAILABLE`                 |
+| Another OPFS root than before it took the lock                    | Fails `OWNER_LOST`, and needs a page reload |
+| No volume of that name                                            | Resolves                                    |
+
+Only the first row deletes anything. A start needs the home folder, `/tmp`, `/work` and the folders
+that your programs go into. Damage elsewhere, such as in `/etc` or in one file's contents, doesn't stop a
+start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
+start, and rejects when it can't. A page without Workers, Web Locks or OPFS gets `ENOTSUP`.
+
+The call starts a disk Worker for as long as it takes. If your app passes `workers.disk` to
+`createRuntime()`, pass the same here: `workspaces.eraseCorrupt(name, { workers })`.
 
 ## Dispose a runtime
 
@@ -318,7 +327,8 @@ With `storage: "memory"`, all files of a runtime are in the page's memory and en
 - **If the Worker can't start,** for example because its script doesn't load, nothing is lost. Files
   then have only the room of the shared memory, 16 MiB, and calls that need more fail with `ENOSPC`.
   The runtime's `onError` hears why. As long as files need the Worker, the page tries again after a
-  pause, which grows from a quarter of a second to 10 seconds.
+  pause, which grows from a quarter of a second to 10 seconds. Of these tries `onError` hears once for
+  each longest pause.
 - **If that Worker ends,** for example because the browser runs out of memory, its files are lost.
   Reading one fails with `EIO`, and so does every call that adds something, until the page starts a
   new runtime. Contents that were still in the shared memory can be read. The runtime's `onError` hears

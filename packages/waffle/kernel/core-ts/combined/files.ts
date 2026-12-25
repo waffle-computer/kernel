@@ -545,12 +545,30 @@ export class Files extends SharedStore implements Handles {
     // From the first step on its contents are elsewhere, so nobody takes a part of the old ones for the program.
     if (!this.putSource(ino, source)) return this.abort(-Errno.NOSPC)
     // The old contents may be here: main's kernel has read them, or somebody has begun to copy them in.
-    const errno = this.shorten(ino, 0)
-    if (errno < 0 && errno !== MORE) return this.abort(errno)
+    if (this.dropContents(ino) === MORE) return this.imageFileRest(ino, source, size)
+    this.setFloat(this.inode(ino) + I.SIZE, size)
+    return this.end()
+  }
+  /** One step of it. `shorten` takes the file for changed by somebody, and it would be no program of the system image any more. */
+  private dropContents(ino: number): number {
+    const result = this.shorten(ino, 0)
     const mode = this.inode(ino) + I.MODE
     this.set(mode, this.w[mode]! | ModeFlag.OF_IMAGE)
-    if (errno === MORE) return this.pauseStep()
-    this.setFloat(this.inode(ino) + I.SIZE, size)
+    return result
+  }
+  /** The other steps for one that has many pages. A handle keeps the file, because its name can mean another one by now. */
+  private imageFileRest(ino: number, source: Int32Array, size: number): number {
+    const kept = this.keep(ino)
+    if (kept === 0) return this.abort(-Errno.NFILE)
+    let result = MORE
+    while (result === MORE) {
+      this.nextStep()
+      // Otherwise somebody has written to it, or made it yet another program, and that counts.
+      const isOurs = this.isOfImage(ino) && this.hasSource(ino, source)
+      result = isOurs ? this.dropContents(ino) : -Errno.AGAIN
+    }
+    if (result === 0) this.setFloat(this.inode(ino) + I.SIZE, size)
+    this.release(kept)
     return this.end()
   }
   /** Take a name away, when it is a program of the system image and `isKnown` does not know its contents any more. One that has them here stays, because nothing says which they are. */

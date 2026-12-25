@@ -8,6 +8,7 @@ import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script-error.ts"
 import type {
   DiskTrouble,
+  EraseSetup,
   FromDisk,
   GoAhead,
   MemorySetup,
@@ -60,8 +61,11 @@ export class OwnDisk {
     worker.onerror = (event) =>
       this.opened.reject(new Error(`disk Worker: ${reasonOf(hooks.source, event)}`))
   }
-  /** Settled when the volume is mounted. Rejects with why it can't be, or with `OTHER_LOCKS`, once the Worker is ended. */
-  static async start(setup: OwnDiskSetup | MemorySetup, hooks: DiskHooks): Promise<OwnDisk> {
+  /** Settled when the volume is mounted, or erased. Rejects with why it can't be, or with `OTHER_LOCKS`, once the Worker is ended. */
+  static async start(
+    setup: OwnDiskSetup | MemorySetup | EraseSetup,
+    hooks: DiskHooks,
+  ): Promise<OwnDisk> {
     const { signal } = hooks
     signal?.throwIfAborted()
     const { stuck = setup.name === undefined ? NEVER_STUCK : stuckVolume(setup) } = hooks
@@ -101,6 +105,7 @@ export class OwnDisk {
     else if ("moved" in data) this.movedAt = performance.now()
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
     else if ("trouble" in data) this.fail(data.trouble)
+    else if ("erased" in data) this.opened.resolve()
     else this.open(data.lostSince)
   }
   private open(lostSince: number | undefined): void {

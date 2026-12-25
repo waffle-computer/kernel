@@ -22,9 +22,8 @@ import { changeOrLook } from "../events/page-waits.ts"
 
 /** WebKit loses some wake-ups. The first one comes long before the last page is gone, so this need not be often. */
 const LOOK_MS = 1000
-/** After a Worker that could not begin, as when its script did not load. That may be over in a moment. */
-const FIRST_PAUSE_MS = 250
-const MOST_PAUSE_MS = 10_000
+/** Whether a pause after a Worker that could not begin is over. */
+const PAUSE_LOOK_MS = 100
 
 /** Makes an empty file system. Its mounted volumes may have `pages` pages altogether. Before anybody else sees the memory. */
 export function formatInMemory(memory: SharedArrayBuffer, at: Layout, pages: number): void {
@@ -40,8 +39,8 @@ export function formatInMemory(memory: SharedArrayBuffer, at: Layout, pages: num
 export interface Starter<T> {
   /** `undefined` when none could begin. Then nothing is lost: all files are still in shared memory. */
   start(): Promise<T | undefined>
-  /** No Worker can be started any more. */
-  isOver(): boolean
+  /** Not in the pause after one that could not begin, as when its script did not load. */
+  isPossible(): boolean
   /** Tells programs to look at the answers that they wait for. */
   wake(): Promise<void>
 }
@@ -57,21 +56,15 @@ export async function startWhenNeeded<T>(
   starter: Starter<T>,
 ): Promise<T> {
   signal.addEventListener("abort", () => letGo(w), { once: true })
-  for (let pauseMs = FIRST_PAUSE_MS; ; pauseMs = Math.min(2 * pauseMs, MOST_PAUSE_MS)) {
+  for (;;) {
     await untilNeeded(w, at, signal)
     signal.throwIfAborted()
     const started = await starter.start()
     if (started) return started
-    const end = performance.now() + pauseMs
-    while (!signal.aborted && (performance.now() < end || starter.isOver())) {
+    while (!signal.aborted && !starter.isPossible()) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (refuseRoom(w, at)) await starter.wake()
-      await changeOrLook(
-        w,
-        Head.DISK_WAKE,
-        wake,
-        Math.max(1, Math.min(LOOK_MS, end - performance.now())),
-      )
+      await changeOrLook(w, Head.DISK_WAKE, wake, PAUSE_LOOK_MS)
     }
   }
 }

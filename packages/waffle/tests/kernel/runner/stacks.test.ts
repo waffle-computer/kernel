@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
-import { mappedIn, shorten, stacksOf } from "./stacks.ts"
+import { readFile, realpath } from "node:fs/promises"
+import { basename } from "node:path"
+import { mappedIn, placesOf, shorten, stacksOf } from "./stacks.ts"
 
 const MAPPED = mappedIn(
   [
@@ -77,12 +79,45 @@ test("both debuggers' stacks name libraries and places that are the same in each
 test("a debugger that says nothing of threads gives no stacks", () => {
   expect(shorten("ptrace: Operation not permitted.\nNo threads.", MAPPED)).toEqual([])
 })
+const ofProcess = (pid: number, what: string): Promise<string> =>
+  readFile(`/proc/${pid}/${what}`, "latin1")
+test.skipIf(process.platform !== "linux")(
+  "a file that a process gets only while the debugger starts has a name in its stacks",
+  async () => {
+    const child = Bun.spawn(["sh", "-c", "read go; exec sleep 60"], { stdin: "pipe" })
+    const program = basename(await realpath(Bun.which("sleep")!))
+    /** What a debugger says that comes when the shell has become the other program. */
+    const debug = async (): Promise<string> => {
+      // Whoever reads the map while the debugger starts has the shell's.
+      await ofProcess(child.pid, "maps")
+      await child.stdin.write("\n")
+      await child.stdin.flush()
+      const start = new RegExp(`^([0-9a-f]+)-.*/${program}$`, "m")
+      let from: string | undefined
+      while (!from) from = start.exec(await ofProcess(child.pid, "maps"))?.[1]
+      return `Thread 1 (LWP 1 "sleep"):\n#0  0x${from} in main ()`
+    }
+    try {
+      expect(await placesOf(child.pid, debug())).toEqual([
+        `  1 at this place: sleep\n    ${program}+0 main ()`,
+      ])
+    } finally {
+      child.kill("SIGKILL")
+      await child.exited
+    }
+  },
+)
+/** Until then it may still load its libraries, and a debugger would see it do that. */
+async function whenAsleep(pid: number): Promise<void> {
+  while (!(await ofProcess(pid, "stat")).includes(") S ")) await Bun.sleep(1)
+}
 // Only there is it known that a debugger is installed and may look into another process.
 test.skipIf(process.platform !== "linux" || !process.env.GITHUB_ACTIONS)(
   "in CI there is a debugger that sees where another process waits, and lets it go on",
   async () => {
     const child = Bun.spawn(["sleep", "60"])
     try {
+      await whenAsleep(child.pid)
       expect(await stacksOf(child.pid)).toMatch(
         /^stacks of \d+\n  1 at this place: sleep\n    libc\S*\+[0-9a-f]+ \S*nanosleep.*\n    \S/,
       )

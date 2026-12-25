@@ -31,8 +31,8 @@ const COLD = -100_001
 const NAME_TRIES = 4096
 /** A step of a longer change is done, and the lock is free. Go on with the next one. Never an errno. */
 export const MORE = -100_005
-/** A change that has to be made again, as `withRoom` does: it needs names or room from the disk, or stopped at a step. */
-export const isUnfinished = (result: number): boolean => result === -Errno.NOSPC || result === NAMELESS || result === MORE
+/** A change that has to be made again, as `withRoom` does: it needs names or room from the disk. */
+export const isUnfinished = (result: number): boolean => result === -Errno.NOSPC || result === NAMELESS
 /** A change needs at most three cold pages. When they do not come together, unsaved pages leave them no room. */
 const COLD_TRIES = 8
 /** Links that lead one to the next, on the way to a file that is made. */
@@ -853,17 +853,20 @@ export class SharedStore implements Store {
     const { paths } = this
     const length = paths.put(path)
     const ino = length < 0 ? length : this.opened(paths.text, TEXT_LIMIT, dir, 0, length, flags, mode)
-    if (ino === MORE) return this.pauseStep()
     if (ino < 0) return this.abort(ino)
     const handle = this.newHandle(ino, flags, this.owner)
     if (handle === 0) return this.abort(-Errno.NFILE)
+    if (this.isHalfEmptied) this.emptyRest(ino)
     this.tellOpened(handle, this.created, paths.text, TEXT_LIMIT, dir, 0, paths.put(path))
     this.end()
     return handle
   }
-  /** The inode that a path opens, made or emptied as asked, or -errno. Inside a change. `MORE` has made the file shorter, which stays. */
+  /** `opened` has only made the file shorter. Whoever called it has to do the rest, see `emptyRest`. */
+  isHalfEmptied = false
+  /** The inode that a path opens, made or emptied as asked, or -errno. Inside a change. */
   opened(view: DataView, limit: number, dir: number, at: number, length: number, flags: number, mode: number): number {
     this.created = false
+    this.isHalfEmptied = false
     const ino = (flags & OpenFlag.CREAT) !== 0
       ? this.foundOrMade(view, limit, dir, at, length, flags, mode)
       : this.paths.find(view, limit, dir, at, length, (flags & OpenFlag.NOFOLLOW) === 0 ? 1 : 0)
@@ -871,8 +874,21 @@ export class SharedStore implements Store {
     if (ino < 0 || this.created) return ino
     const refused = this.refusal(ino, flags)
     if (refused !== 0 || ino >= COMPUTED) return refused || ino
-    if ((flags & OpenFlag.TRUNC) !== 0 && this.hasContents(ino) && this.cut(ino, 0) === MORE) return MORE
+    this.isHalfEmptied = (flags & OpenFlag.TRUNC) !== 0 && this.hasContents(ino) && this.cut(ino, 0) === MORE
     return ino
+  }
+  /**
+   * The other steps of emptying a long file. Begins and ends inside a change, and after the last one the file is empty. The
+   * caller needs a handle of the file, also if that is only from `keep`: between two steps others can give its name to another
+   * file, so the path must not be looked up again.
+   */
+  emptyRest(ino: number): void {
+    do this.nextStep()
+    while (this.cut(ino, 0) === MORE)
+  }
+  /** A handle that keeps a file for the rest of a call. Nobody hears of it. 0 when the table is full. Inside a change. */
+  keep(ino: number): number {
+    return this.newHandle(ino, OpenFlag.PATH | OpenFlag.QUIET, this.owner)
   }
   /** One without a byte can still say that its contents are somewhere else. */
   hasContents(ino: number): boolean {
@@ -1211,6 +1227,16 @@ export class SharedStore implements Store {
     this.end()
     this.lock.stepAside()
     return MORE
+  }
+
+  /**
+   * End one of several steps, and begin the next one. A page keeps the lock: if it found it taken here, it would have to make the
+   * whole call again, and look the path up again.
+   */
+  protected nextStep(): void {
+    if (!this.lock.mayPark) return this.finish()
+    this.pauseStep()
+    this.begin()
   }
 
   /** Take what the first dying file has, or as much of it as one step may, and then the file. */

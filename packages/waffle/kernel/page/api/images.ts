@@ -1,5 +1,9 @@
-/** Whole system images: change one in one step, go back, and erase a volume that nobody can read any more. */
+/** Whole volumes of a page. What works on them is loaded with the first call. */
 import type { ImagesApi } from "../types/images.ts"
-import { notBuiltLater } from "./not-built.ts"
 
-export const images: ImagesApi = { eraseCorrupt: notBuiltLater("eraseCorrupt") }
+export const images: ImagesApi = {
+  async eraseCorrupt(...given) {
+    const { eraseCorrupt } = await import("../own/images/erase.ts")
+    return eraseCorrupt(...given)
+  },
+}

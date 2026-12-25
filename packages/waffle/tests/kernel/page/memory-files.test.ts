@@ -4,6 +4,7 @@ import { askLoad, runDisk } from "../../../store/disk/disk-loop.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
 import { formatInMemory, type Starter, startWhenNeeded } from "../../../kernel/page/memory-files.ts"
+import { WorkerStarts } from "../../../kernel/page/worker-starts.ts"
 import {
   check,
   Files,
@@ -282,7 +283,7 @@ test("nothing waits for a save, and nothing is called saved", () => {
 const needed = (w: Int32Array, at: Layout, signal = new AbortController().signal): Promise<true> =>
   startWhenNeeded<true>(w, at, signal, {
     start: () => Promise.resolve(true),
-    isOver: () => false,
+    isPossible: () => true,
     wake: () => Promise.resolve(),
   })
 
@@ -332,9 +333,15 @@ async function failingStarts(failures: number, isOver = false) {
   }
   const answers: number[] = []
   let starts = 0
+  const pauses = new WorkerStarts()
+  if (isOver) pauses.giveUp()
   const starter: Starter<true> = {
-    start: async () => (++starts > failures ? true : undefined),
-    isOver: () => isOver,
+    async start() {
+      if (++starts > failures) return true
+      pauses.failed(new Error("no Worker"))
+      return undefined
+    },
+    isPossible: () => pauses.isPossible,
     async wake() {
       expect(Atomics.load(w, state)).toBe(LoadState.DONE)
       answers.push(w[state - LoadField.STATE + LoadField.ERRNO]!)

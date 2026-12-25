@@ -1,48 +1,56 @@
-/** Whether and when the page can start another Worker for programs, after one could not be started. */
-import { isFailedAllocation } from "../../proc/intrinsics/host.ts"
+/** Whether and when the page can start another Worker, after one was lost or could not be started. */
 
 const FIRST_PAUSE_MS = 250
-const MOST_PAUSE_MS = 30_000
-/** The browser tells the page only the text of what went wrong in a Worker. */
-const NO_MEMORY = /RangeError|out of memory/i
-/** Something in a Worker that the page only has the text of. */
-export class WorkerFailure extends Error {}
-
-const isLackOfMemory = (error: unknown): boolean =>
-  isFailedAllocation(error) || (error instanceof WorkerFailure && NO_MEMORY.test(error.message))
+const MOST_PAUSE_MS = 10_000
 
 /**
- * Programs share the Workers that there are for as long as another one can't come. A lack of memory lasts until a Worker ends. Any
- * other failure, such as a script that did not load, may be over in a moment, so the page tries again, later each time.
+ * The next Worker could end the same way, so it comes after a pause, and that doubles each time. It is short again once a Worker has
+ * lived for longer than the longest one. A page never stops trying: what was missing, such as memory or a script, may be there again.
  */
 export class WorkerStarts {
-  /** No Worker can be started any more. */
-  isOver = false
-  private isFull = false
-  /** Since the last one that could be started. */
+  private isOver = false
+  /** Starts that have failed since the last one that didn't. */
   failures = 0
+  /** Workers that were lost or could not be started, without one in between that has lived for long. */
+  private row = 0
+  private pauseMs = 0
   private nextAt = -Infinity
+  /** Since when a Worker lives that came after the last one of the row. */
+  private livesSince = Infinity
 
   get isPossible(): boolean {
-    return !this.isOver && !this.isFull && performance.now() >= this.nextAt
+    return !this.isOver && performance.now() >= this.nextAt
   }
+  /** That alone doesn't end a row: it may be gone in a moment. */
   succeeded(): void {
     this.failures = 0
-    this.nextAt = -Infinity
+    this.livesSince = Math.min(this.livesSince, performance.now())
   }
-  failed(error: unknown): void {
-    if (isLackOfMemory(error)) {
-      this.isFull = true
-      return
-    }
-    this.nextAt = performance.now() + Math.min(MOST_PAUSE_MS, FIRST_PAUSE_MS * 2 ** this.failures++)
+  /** What to tell of a start that failed, as `lost` does. */
+  failed(error: unknown): unknown {
+    this.failures++
+    return this.lost(error)
+  }
+  /** Begins the pause after a Worker was lost. Answers what to tell of it: of a row the first one, and then one for each longest pause. */
+  lost(error: unknown): unknown {
+    const now = performance.now()
+    if (now - this.livesSince > MOST_PAUSE_MS) this.row = this.pauseMs = 0
+    this.livesSince = Infinity
+    this.row++
+    // None is started in a pause, so this one is older, and has ended with the one before it.
+    if (now < this.nextAt) return undefined
+    this.pauseMs = Math.min(MOST_PAUSE_MS, this.pauseMs * 2 || FIRST_PAUSE_MS)
+    this.nextAt = now + this.pauseMs
+    if (this.row === 1) return error
+    if (this.pauseMs < MOST_PAUSE_MS) return undefined
+    const reason = error instanceof Error ? error.message : String(error)
+    return new Error(
+      `${this.row} Workers in a row have ended or could not be started. The last one: ${reason}`,
+      { cause: error },
+    )
   }
   /** No Worker can be started any more. */
   giveUp(): void {
     this.isOver = true
-  }
-  /** A Worker has ended, and its memory is free. */
-  freed(): void {
-    this.isFull = false
   }
 }

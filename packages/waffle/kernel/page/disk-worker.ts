@@ -8,10 +8,19 @@ import { lostSince } from "../../store/disk/disk-hold.ts"
 import { runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
 import { FileInMemory } from "../../store/disk/memory-file.ts"
-import { openInMemory, openWithRetries } from "../../store/disk/volume.ts"
+import { openInMemory } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Kernel } from "../core.ts"
-import type { FromDisk, GoAhead, MemorySetup, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import { eraseVolume } from "./disk-erase.ts"
+import type {
+  EraseSetup,
+  FromDisk,
+  GoAhead,
+  MemorySetup,
+  OwnDiskSetup,
+  TellStage,
+} from "./disk-messages.ts"
+import { mountVolume } from "./disk-mount.ts"
 import { openOwn, takeAgain } from "./disk-open.ts"
 import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
@@ -24,8 +33,9 @@ const tellStage: TellStage = (stage, detail) => post({ stage, detail })
 
 type Setup = OwnDiskSetup | MemorySetup
 const going = Promise.withResolvers<void>()
-addEventListener("message", ({ data }: MessageEvent<Setup | GoAhead>) => {
+addEventListener("message", ({ data }: MessageEvent<Setup | EraseSetup | GoAhead>) => {
   if ("goAhead" in data) going.resolve()
+  else if ("erase" in data) void erase(data)
   else void serve(data)
 })
 async function serve(setup: Setup): Promise<void> {
@@ -45,14 +55,14 @@ async function serve(setup: Setup): Promise<void> {
   }
 }
 async function serveVolume(setup: OwnDiskSetup, kernel: Kernel): Promise<void> {
-  const { memory, at, name, checkpointAt, places, patience } = setup
+  const { memory, at, name, checkpointAt, places, patience, programs } = setup
   const { file: opened, giveBack } = await openOwn(name, patience, tellStage)
   await going.promise
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const tellMoved = progressTeller(w, () => post({ moved: true }))
   const file = new ToldFile(opened, tellMoved)
   const started = performance.now()
-  const disk = await openWithRetries(memory, at, STORE_OWNER, file, places)
+  const disk = await mountVolume(memory, at, file, programs, places)
   if (checkpointAt) disk.checkpointAt = checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
@@ -74,4 +84,18 @@ async function serveMemory({ memory, at, places }: MemorySetup, kernel: Kernel):
   const takeLock = (): Promise<void> => Promise.resolve()
   const sleep = diskSleep(w, kernel)
   await runDisk({ w, at, owner: STORE_OWNER, disk, file, sleep, takeLock, giveLockBack })
+}
+async function erase(setup: EraseSetup): Promise<void> {
+  const { name, life, pageLock, handoffTimeoutMs, programs } = setup
+  try {
+    if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
+    await holdLife(life)
+    post({ here: true })
+    // A page that has given this Worker up may have a runtime on the volume by now.
+    await going.promise
+    await eraseVolume(name, programs, handoffTimeoutMs)
+    post({ erased: true })
+  } catch (error) {
+    post({ trouble: troubleOf(error) })
+  }
 }
