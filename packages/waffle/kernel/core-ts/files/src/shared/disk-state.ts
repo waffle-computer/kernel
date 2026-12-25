@@ -10,7 +10,7 @@ export function isDirty(w: Int32Array): boolean {
 }
 /**
  * Everything that was changed is on the disk. A name that the last save could not write is in no list any more, and then
- * only the error says so. Whoever asks while others may change something has the lock.
+ * only `COMMITTING` says so. Whoever asks while others may change something has the lock.
  */
 export function isSaved(w: Int32Array): boolean {
   return Atomics.load(w, Head.SYNC_ERRNO) === 0 && Atomics.load(w, Head.COMMITTING) === 0 && !isDirty(w)

@@ -263,6 +263,7 @@ test("a private package made public fails", () => {
 
 const runnerSources = [
   "program-wasi-command.ts",
+  "program-wasi-ask.ts",
   "program-wasi-clock.ts",
   "program-wasi-locks.ts",
   "program-wasi-lock-table.ts",

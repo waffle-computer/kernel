@@ -19,7 +19,7 @@ import {
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { fileState, setFileState } from "./disk-hold.ts"
-import { Flag, NO_ERROR } from "./head-values.ts"
+import { Flag } from "./head-values.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -116,10 +116,9 @@ class DiskLoop {
     this.sleep(wake, limitMs)
   }
   private tellUnsaved(): void {
-    const { w, onUnsaved } = this.job
-    const errno = Atomics.load(w, Head.SYNC_ERRNO)
+    const { w, disk, onUnsaved } = this.job
     const isLate = fileState(w) === FileState.CLOSED && isDirty(w)
-    const refusal = errno !== NO_ERROR || isLate ? errno : undefined
+    const refusal = disk.isRefused || isLate ? disk.refusal : undefined
     const hasFailed = Atomics.load(w, Head.FAILED) !== Flag.DOWN
     if (refusal === this.refusal && hasFailed === this.hadFailed) return
     this.refusal = refusal
@@ -208,10 +207,7 @@ class DiskLoop {
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
   private isCrowded(): boolean {
     const { w, disk } = this.job
-    return (
-      Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR &&
-      w[Head.DIRTY_PAGE_COUNT]! > disk.at.pages >> 2
-    )
+    return !disk.isRefused && w[Head.DIRTY_PAGE_COUNT]! > disk.at.pages >> 2
   }
 
   /**
@@ -266,7 +262,7 @@ class DiskLoop {
     this.syncedAt = performance.now()
     this.tellUnsaved()
     // What did not work, or took too long, is tried again once the browser has answered. So is a save in which a doubt came.
-    if (file.isLost || w[Head.SYNC_ERRNO] !== NO_ERROR || this.syncedAt > trustedUntil) return
+    if (file.isLost || disk.isRefused || this.syncedAt > trustedUntil) return
     if (isInDoubt(w)) return
     disk.answer(want)
     this.calm.reset()
@@ -322,7 +318,7 @@ class DiskLoop {
     // first, whoever waits goes on waiting until it is back.
     const isSure =
       !disk.isRefusing || file.isLost || (!isLast && (await this.workUntil(this.ask())))
-    if (file.isLost || (!isSure && w[Head.SYNC_ERRNO] !== NO_ERROR) || isInDoubt(w)) return
+    if (file.isLost || (!isSure && disk.isRefused) || isInDoubt(w)) return
     disk.answer(want)
     this.calm.reset()
   }
@@ -345,7 +341,7 @@ class DiskLoop {
    * the disk did not take the last save: another tab may be the one in which somebody makes room.
    */
   private async letGo(): Promise<void> {
-    const { w, file, giveLockBack } = this.job
+    const { w, disk, file, giveLockBack } = this.job
     await this.commit(true)
     if (file.isLost) return
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
@@ -364,7 +360,7 @@ class DiskLoop {
     await this.takeFileBack()
     Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
     // What the disk did not take before is tried at once, not only when the next try would be due.
-    if (w[Head.SYNC_ERRNO] !== NO_ERROR) await this.commit()
+    if (disk.isRefused) await this.commit()
   }
   /** The first change from here on wakes this Worker, because somebody has to hear of it. No later one does. */
   private listenForChange(): void {
@@ -437,11 +433,11 @@ class Calm {
 
   left(dirty: boolean): number {
     if (this.w[Head.FAILED] !== 0) return Infinity
-    const { retries, isRefusing } = this.disk
+    const { retries, isRefusing, isRefused } = this.disk
     const now = performance.now()
     const retry = isRefusing ? retries.at - now : Infinity
     // What the disk did not take waits for the next try, and everything after it too, unless that can give a full disk room.
-    if (!dirty || (this.w[Head.SYNC_ERRNO] !== NO_ERROR && !retries.hasNews)) {
+    if (!dirty || (isRefused && !retries.hasNews)) {
       this.first = 0
       return retry
     }

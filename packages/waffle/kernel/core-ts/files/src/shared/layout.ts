@@ -28,10 +28,13 @@ export enum Head {
   DYING = 18,
   /** A `Durable`. */
   DURABLE = 19,
-  /** `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is how the last commit went. Unless `FAILED` is set, it is tried again. */
+  /**
+   * `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is how the last commit went that a sync waited for, or 0 after any that went well.
+   * Unless `FAILED` is set, it is tried again.
+   */
   DISK_IDLE = 20, DISK_WAKE = 21, SYNC_WANT = 22, SYNC_DONE = 23, SYNC_ERRNO = 24,
   RECOVERIES = 27,
-  /** 1 from the first change that is written until the flush after it has returned. */
+  /** 1 from the first change that is written until the flush after it has returned. It stays when the disk refused something. */
   COMMITTING = 28, COMMITS = 29,
   /** Finished changes that the disk has to hear of, so that the disk Worker can tell when programs have gone quiet. */
   CHANGES = 30,

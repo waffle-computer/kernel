@@ -103,6 +103,8 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
     return store.waitSync(ticket)
   }
   function* program(): Generator<void> {
+    // The first save after an opening makes more flushes. These tests are about a later one.
+    expect(store.chmod(ROOT_INO, `/old${DELETED + 1}`, 0o600)).toBe(0)
     expect(yield* sync()).toBe(0)
     put(store, "/new", SIZES.pages)
     // Its blocks are free only some flushes later, and the last save doesn't wait for that.
