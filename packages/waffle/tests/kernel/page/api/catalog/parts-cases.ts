@@ -1,13 +1,18 @@
 /** Programs whose libraries are files of their own. The page joins them when somebody first runs one. */
-import { linkedSource } from "../../../../../kernel/linking/linked-source.ts"
-import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
-import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
+import {
+  installPrograms,
+  linkedSource,
+  type ProgramPackage,
+} from "../../../../../programs/index.ts"
 import { describeProgram } from "../../../runner/linked-members.ts"
 import { type PageCase, textOf } from "../case.ts"
 
 /** As the test's build leaves them. Nobody has prepared either for the kernel. */
 const CORE_URL = "/parts.raw"
 const LIBRARY_URL = "/parts.side"
+const PARTS = "/usr/bin/parts"
+const bytesOf = async (url: string, signal: AbortSignal): Promise<Uint8Array> =>
+  new Uint8Array(await (await fetch(url, { signal })).arrayBuffer())
 
 /** The program, and which of its files the page has asked for. */
 function program(isBroken = false) {
@@ -16,12 +21,12 @@ function program(isBroken = false) {
     const isFirst = !seen.includes(url)
     seen.push(url)
     if (isBroken && isFirst && url === LIBRARY_URL) throw new Error("the first load fails")
-    return new Uint8Array(await (await fetch(url, { signal })).arrayBuffer())
+    return bytesOf(url, signal)
   }
   const source = linkedSource(
     describeProgram(get(CORE_URL), [{ id: "library", source: get(LIBRARY_URL) }]),
   )
-  const pkg: ProgramPackage = { name: "parts", programs: [{ path: "/usr/bin/parts", source }] }
+  const pkg: ProgramPackage = { name: "parts", programs: [{ path: PARTS, source }] }
   return { pkg, seen }
 }
 
@@ -33,7 +38,7 @@ export const partsCases: readonly PageCase[] = [
       const { pkg, seen } = program()
       await installPrograms(place.runtime, [pkg])
       const before = seen.slice()
-      const { stdout } = await place.runtime.run("/usr/bin/parts")
+      const { stdout } = await place.runtime.run(PARTS)
       const many = "for i in 1 2 3 4 5 6 7 8; do parts & done | sort | uniq -c | tr -s ' '; wait"
       return [before, textOf(stdout.bytes), (await place.sh(many)).out, seen.toSorted()]
     },
@@ -46,6 +51,26 @@ export const partsCases: readonly PageCase[] = [
       await installPrograms(place.runtime, [pkg])
       const { out } = await place.sh("parts 2>/dev/null || echo failed; parts")
       return [out, seen.length]
+    },
+  },
+  {
+    name: "a library that is no module ends each start, and the page hears which part it is",
+    right: [["start-failed 8", "start-failed 8"], 2, true],
+    async got({ runtime }) {
+      const html = async () => new TextEncoder().encode("<!doctype html>")
+      const core = (signal: AbortSignal) => bytesOf(CORE_URL, signal)
+      const source = linkedSource(describeProgram(core, [{ id: "library", source: html }]))
+      const heard: string[] = []
+      await installPrograms(runtime, [{ name: "parts", programs: [{ path: PARTS, source }] }], {
+        onLoad: (_, state) => void ("error" in state && heard.push(String(state.error))),
+      })
+      const ends: string[] = []
+      while (ends.length < 2) {
+        const { exit } = await runtime.run(PARTS)
+        ends.push(`${exit!.kind} ${exit!.code}`)
+      }
+      const isNamed = heard.every((error) => error.includes("link library: "))
+      return [ends, heard.length, isNamed]
     },
   },
   {

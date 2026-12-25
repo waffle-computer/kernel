@@ -49,6 +49,8 @@ const pkg = defineProgramPackage({
 });
 ```
 
+For a program whose libraries are files of their own, [`linkedSource`](link-libraries.md) makes the `source`.
+
 ## Install into a runtime
 
 The simplest way is passing packages directly to `createRuntime()` or `runtime.programs.onDemand()`:
