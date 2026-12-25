@@ -1,4 +1,5 @@
 /** Writes small Wasm modules by hand: valid ones that no compiler makes, and some that are not valid. */
+import type { Prepared } from "../../../kernel/worker/first-memory.ts"
 import {
   Cursor,
   FUNCREF,
@@ -76,6 +77,15 @@ export const wide = (value: bigint): number[] => {
     if (done) return bytes
   }
 }
+/** An instance of a prepared program, which has a memory of the size that it asks for. */
+export const withMemory = (
+  { bytes, outside }: Prepared,
+  imports: WebAssembly.Imports = {},
+): WebAssembly.Instance =>
+  new WebAssembly.Instance(new WebAssembly.Module(bytes), {
+    ...imports,
+    env: { memory: new WebAssembly.Memory(outside!) },
+  })
 export const call = (func: number): number[] => [Op.CALL].concat(u32(func))
 
 export function build(shape: Shape): Uint8Array<ArrayBuffer> {

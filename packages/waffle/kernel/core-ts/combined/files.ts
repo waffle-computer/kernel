@@ -7,11 +7,12 @@ import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
 import {
-  COMPUTED, DentryField as D, DentryFlag, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, PAGE, ROOM_TRIES,
+  COMPUTED, DentryField as D, DentryFlag, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField,
+  NAME_REMOVED, PAGE, ROOM_TRIES,
 } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
-import { UNKNOWN, Who } from "../files/src/shared/lookup.ts"
+import { May, UNKNOWN, Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, isUnfinished, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Askings, Waiter } from "../late/askings.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
@@ -20,12 +21,13 @@ import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, USER } from "./kernel/layout.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "./kernel/memory.ts"
 
-/** Who may execute a file, in its mode. */
-enum Exec {
-  OWNER = 0o100,
-  GROUP = 0o010,
-  OTHERS = 0o001,
-  ANYBODY = OWNER | GROUP | OTHERS,
+/** Set in a mode when anybody may start the file. */
+const STARTABLE = 0o111
+/** Where a mode has the rights of each class. */
+enum Rights {
+  OWNER = 6,
+  GROUP = 3,
+  OTHERS = 0,
 }
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
@@ -229,7 +231,7 @@ export class Files extends SharedStore implements Handles {
   }
   private lastPatient: Promise<void> = Promise.resolve()
   /** How often anybody here has asked for pages or names. */
-  private asked = 0
+  protected asked = 0
 
   // ---- Waiting for the page ----
 
@@ -254,7 +256,9 @@ export class Files extends SharedStore implements Handles {
     if (waiter === Waiter.NOBODY) return result
     const answer = result < LOWEST_ERRNO ? this.meant(waiter, result) : result
     this.waiter = Waiter.NOBODY
-    if (answer !== BLOCK && this.askings.any[who] === 1) this.settleAsking(waiter)
+    if (answer === BLOCK) return answer
+    this.questions.goesOn()
+    if (this.askings.any[who] === 1) this.settleAsking(waiter)
     return answer
   }
   private meant(waiter: number, result: number): number {
@@ -322,6 +326,10 @@ export class Files extends SharedStore implements Handles {
   override end(): number {
     this.isReleasing = false
     return super.end()
+  }
+  forgetChange(): void {
+    this.isReleasing = false
+    this.fresh()
   }
   /** What the holder of the lock left half done is undone or finished, and a file that was being freed is freed. */
   mend(): number {
@@ -482,15 +490,18 @@ export class Files extends SharedStore implements Handles {
   typeOf(ino: number): number {
     return this.typeAt(ino)
   }
+  /** Whether the program in the file that `stat` describes may be started. That takes no right to read it. */
+  mayRun(stat: Stat): boolean {
+    return stat.type === FileType.FILE && stat.row < COMPUTED && this.mayUse(stat, May.SEARCH)
+  }
   /**
-   * Whether the program in the file that `stat` describes may be started. That takes no right to read it. Root may do it when
-   * anybody may. It is asked of the look itself: the row can be another file's by now.
+   * Whether the caller has all the rights in `wanted` to what has this mode and owner. Root has them, but can only start a
+   * program that anybody may start. It is asked of the look itself: the row can be another file's by now.
    */
-  mayRun({ type, row, mode, uid, gid }: Stat): boolean {
-    if (type !== FileType.FILE || row >= COMPUTED || (mode & Exec.ANYBODY) === 0) return false
-    if (this.uid === 0) return true
-    if (uid === this.uid) return (mode & Exec.OWNER) !== 0
-    return (mode & (gid === this.paths.who[Who.GID] ? Exec.GROUP : Exec.OTHERS)) !== 0
+  mayUse({ type, mode, uid, gid }: Pick<Stat, "type" | "mode" | "uid" | "gid">, wanted: number): boolean {
+    if (this.uid === 0) return !(wanted & May.SEARCH) || type === FileType.DIR || (mode & STARTABLE) !== 0
+    const others = gid === this.paths.who[Who.GID] ? Rights.GROUP : Rights.OTHERS
+    return ((mode >> (uid === this.uid ? Rights.OWNER : others)) & wanted) === wanted
   }
   /**
    * A change of other tables that looks up a path. It is made again when names of the way had to come from the disk. When
@@ -714,28 +725,43 @@ export class Files extends SharedStore implements Handles {
     return this.end()
   }
   /** 0, or why it could not be made. A new directory belongs to the owner of the one that it is in, for whom the caller acts from then on. */
-  makeDirs(path: string): number {
+  makeDirs(path: string, isNeeded = false): number {
     this.actForSystem()
     for (let end = path.indexOf("/", 1); end >= 0; end = path.indexOf("/", end + 1)) {
-      const errno = this.makeDir(path.slice(0, end))
+      const errno = this.makeDir(path.slice(0, end), isNeeded)
       if (errno < 0) return errno
     }
-    return this.makeDir(path)
+    return this.makeDir(path, isNeeded)
   }
-  private makeDir(path: string): number {
+  private makeDir(path: string, isNeeded: boolean): number {
     const { found } = this
     const made = this.mkdir(ROOT_INO, path, 0o755)
     if (made < 0 && made !== -Errno.EXIST) return made
     const errno = this.stat(ROOT_INO, path, true, found)
+    if (isNeeded && errno === -Errno.NOENT && made === -Errno.EXIST) return this.makeTarget(path)
     if (errno === 0) this.actFor(found.uid, found.gid)
     return errno
   }
-  /** A directory in which programs can write. */
+  /** What a link names is gone, such as a directory in a `/tmp` that was emptied. A volume that needs it could not start any more. */
+  private makeTarget(link: string): number {
+    const target = this.readlink(ROOT_INO, link)
+    if (typeof target === "number") return target
+    return this.makeDirs(target.startsWith("/") ? target : `${link.slice(0, link.lastIndexOf("/"))}/${target}`, true)
+  }
+  /** A directory in which programs can write. A link stays, and what it names is made. */
   giveDir(path: string): number {
-    const errno = this.makeDirs(path)
+    const errno = this.makeDirs(path, true)
     if (errno < 0 || this.uid === USER) return errno
     this.actForSystem()
     return this.chown(ROOT_INO, path, USER, USER)
+  }
+  /** Nothing is written when it has that mode. */
+  giveMode(path: string, mode: number): number {
+    const { found } = this
+    const errno = this.stat(ROOT_INO, path, true, found)
+    if (errno < 0 || found.mode === mode) return errno
+    this.actForSystem()
+    return this.chmod(ROOT_INO, path, mode)
   }
   /** Create or replace a whole file. An error names what went wrong. */
   async put(path: string, bytes: Uint8Array, mode = 0o644): Promise<void> {
@@ -798,17 +824,34 @@ export class Files extends SharedStore implements Handles {
     const errno = this.consistent(Head.NAMES, this.anyName, ino)
     return errno < 0 ? errno : this.said
   }
+  /** The same for an open file, by the name that it was opened by, or `-ENOENT` when that is gone. */
+  pathOfOpen(ino: number, handle: number): string | number {
+    if (ino >= COMPUTED || this.typeOf(ino) === FileType.DIR) return this.pathOf(ino)
+    const errno = this.consistent(Head.NAMES, this.openedName, ino, handle)
+    return errno < 0 ? errno : this.said
+  }
+  /** Any name will do for a file that was opened here, because only the core in Rust notes by which one it opens. */
+  private openedName(ino: number, handle: number): number {
+    const entry = this.w[this.at.handle + handle * H.WORDS + H.DIR_AT]!
+    if ((entry & NAME_REMOVED) !== 0) return -Errno.NOENT
+    return this.isNameOf(entry, ino) ? this.nameText(entry) : this.anyName(ino)
+  }
   private anyName(ino: number): number {
-    const { w, at } = this
-    for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++) {
-      const r = at.dentry + d * D.WORDS
-      if (w[r + D.PARENT] === 0 || w[r + D.CHILD] !== ino || (w[r + D.LENGTH]! & DentryFlag.GONE) !== 0) continue
-      const errno = this.pathText(w[r + D.PARENT]!)
-      if (errno < 0) return errno
-      this.said = `${this.said === "/" ? "" : this.said}/${this.nameOf(d)}`
-      return 0
-    }
+    const high = this.w[Head.DENTRY_HIGH]!
+    for (let d = 1; d < high; d++) if (this.isNameOf(d, ino)) return this.nameText(d)
     return -Errno.NOENT
+  }
+  private isNameOf(entry: number, ino: number): boolean {
+    const { w, at } = this
+    if (entry <= 0 || entry >= at.dentries) return false
+    const r = at.dentry + entry * D.WORDS
+    return w[r + D.PARENT] !== 0 && w[r + D.CHILD] === ino && (w[r + D.LENGTH]! & DentryFlag.GONE) === 0
+  }
+  private nameText(entry: number): number {
+    const errno = this.pathText(this.w[this.at.dentry + entry * D.WORDS + D.PARENT]!)
+    if (errno < 0) return errno
+    this.said = `${this.said === "/" ? "" : this.said}/${this.nameOf(entry)}`
+    return 0
   }
   private entryOf(parent: number, child: number): number {
     const { w, at } = this

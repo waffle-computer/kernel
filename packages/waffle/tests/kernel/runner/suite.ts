@@ -1,6 +1,6 @@
 /** What a suite is. Each has a file in `../suites/`, and a line in `suites.ts`. */
 import type { Guest } from "./guests.ts"
-import { Engine, Kernel, PLAYWRIGHT_ENGINES, type When } from "./names.ts"
+import { Engine, Kernel, PLAYWRIGHT_ENGINES, When } from "./names.ts"
 import type { Site } from "./sites.ts"
 import type { TestRun } from "./test-run.ts"
 
@@ -14,12 +14,19 @@ export interface Suite {
   /** How long one part may take before it is ended. */
   readonly limitMs: number
   readonly when: When
+  /** For a suite of `When.Change` that CI doesn't run whole: its parts for each engine. An engine that isn't here has none. */
+  readonly onChange?: Partial<Record<Engine, readonly string[]>>
   /** Neither in the list of suites nor in `all`. */
   readonly isHidden?: boolean
   /** It is about the new kernel, and uses the programs of the new C library when somebody has them. */
   readonly usesNewLibrary?: boolean
   /** It runs the files that the package gives to Node. They are made anew before anything else is built. */
   readonly usesPackage?: boolean
+  /**
+   * It makes thousands of small Wasm memories, one after the other. From the fifth on Bun collects all garbage before it makes one,
+   * and that takes longer than a whole try. `MANY_MEMORIES` keeps it from that.
+   */
+  readonly makesManyMemories?: boolean
   /** The page that it opens in browsers, unless it builds that itself. */
   site?(kernel: Kernel): Site
   /** The C programs that it needs, when only cases with one of these words are wanted. */
@@ -28,7 +35,20 @@ export interface Suite {
   build?(folder: string): Promise<void>
   run(run: TestRun): Promise<void>
 }
+/** The parts that run in this engine when `asked` stood for the suite: a word for several suites, or nothing for its own name. */
+export function partsFor(
+  { parts, onChange }: Pick<Suite, "parts" | "onChange">,
+  engine: Engine,
+  asked: string | undefined,
+): readonly string[] {
+  return asked === When.Change && onChange ? (onChange[engine] ?? []) : parts
+}
 export const MINUTE_MS = 60_000
+/**
+ * Bun has only few places of 4 GiB, in which a Wasm memory needs no look at each address. Without them it looks, and has as many
+ * memories as there is room for.
+ */
+export const MANY_MEMORIES = { BUN_JSC_useWasmFastMemory: "0" } as const
 /** Only what hangs takes so long, also on a computer that has too much to do. */
 const HANG_MS = 90_000
 const KNOWN_HANG_MS = 30_000
@@ -58,11 +78,28 @@ export function withThreads<T extends { readonly needsThreads: boolean }>(
 export const shares = (count: number): string[] =>
   Array.from({ length: count }, (_, at) => `${at + 1}/${count}`)
 
+/** The part of a suite that has its cases which fill much memory. The runner has only one such part at a time. */
+export const LARGE = "large"
+/** Which cases a part has. Its name can have another word behind that, for what else it does. */
+const whichOf = (part: string): string => part.split(" ")[0]!
+export const isLargePart = (part: string): boolean => whichOf(part) === LARGE
 /** So few cases are not worth more than one browser. */
 const FEW = 8
 /** Every fourth case for one of four parts, so that the slow ones are not all in the same. */
 export function shareOf<T>({ plan }: TestRun, all: readonly T[]): T[] {
-  const [share, of] = plan.part.split("/").map(Number) as [number, number]
+  const [share, of] = whichOf(plan.part).split("/").map(Number) as [number, number]
   if (all.length <= FEW) return share === 1 ? Array.from(all) : []
   return all.filter((_, at) => at % of === share - 1)
+}
+/** The same for a suite that also has the part `LARGE`. */
+export function partOf<T>(
+  run: TestRun,
+  all: readonly T[],
+  isLarge: (one: T) => boolean | undefined,
+): T[] {
+  if (isLargePart(run.plan.part)) return all.filter((one) => isLarge(one))
+  return shareOf(
+    run,
+    all.filter((one) => !isLarge(one)),
+  )
 }

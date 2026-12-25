@@ -117,9 +117,11 @@ export function readRoots(file: DiskFile): readonly Int32Array[] {
   if (whole.length > 0) return whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!)
   // The second record is written with the first commit. Without a trace of it, the first one never got as far as being saved.
   const isNew = slots[0]!.state === Slot.BLANK && isBlank(file, 0)
-  // Our file has whole segments only. Without any record, those of the first commits are missing, although others came.
+  // Without any record, those of the first commits are missing, although others came. The file's new length can be missing with them.
+  // Then it ends where a write of ours ends, and we write only whole words.
   const hasLostBoth =
-    slots.every(({ state }) => state === Slot.BLANK) && file.getSize() % SEGMENT === 0
+    slots.every(({ state }) => state === Slot.BLANK) &&
+    file.getSize() % Int32Array.BYTES_PER_ELEMENT === 0
   if (isNew || hasLostBoth) {
     // The first flush brings a record, and each group begins only after one more flush. A power cut undoes no more than the last
     // few of them, so with a later group in the file, a record was there for good. What took it away is not known.

@@ -26,12 +26,13 @@ import { DiskLoads } from "./disk-loads.ts"
 import { APART } from "./flushes.ts"
 import { Flag } from "./head-values.ts"
 import type { Held } from "./held.ts"
-import type { Index } from "./index.ts"
+import type { BlockChanges, Index } from "./index.ts"
 import { type Kept, type Loss, writeLoss } from "./loss.ts"
 import { Retries } from "./retries.ts"
 import type { Root } from "./root.ts"
 import type { SegmentLog } from "./segment-log.ts"
 import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
+import { Sweep } from "./sweep.ts"
 import { Trees } from "./trees.ts"
 
 /** Nodes of the tree that stay in memory: 4 MiB. */
@@ -41,6 +42,11 @@ const GATHERED_BLOCKS = 4096
 const GATHERED_WORDS = SEGMENT / 8
 /** Blocks that may wait to be free again: what the last few of the largest commits can have written over. After more, flush at once. */
 const HELD_MOST = APART * GATHERED_BLOCKS
+/** Names that go away in one step while nobody waits, and in one when programs wait for room. */
+const SWEEP_NAMES = 256
+const SWEEP_FOR_ROOM = 8192
+/** Words of the records that a name and its file go away with. */
+const NAME_RECORDS = 5
 /** Wait this long before the file is asked to grow again, or a flush is made ahead, after that did not work. */
 const PAUSE_MS = 1000
 /** A commit of files in memory looks for questions after so many pages, and not after each short run. */
@@ -56,8 +62,10 @@ export interface Volume {
   readonly root: Root
   /** Blocks of the map that the root record names. */
   readonly mapBlocks: readonly number[]
-  /** Records that go with the first commit: what a crash left behind. */
+  /** Records that go with the first commit: what the mount has changed. */
   readonly leftovers: Int32Array
+  /** Files and folders that no name leads to, with all that is in them. They go in steps, see `Sweep`. */
+  readonly nameless: readonly number[]
   readonly isNew: boolean
   /** What is missing, and what is kept of the commits after that. */
   readonly loss: Loss | undefined
@@ -94,6 +102,7 @@ export class SharedDisk {
   readonly memory: MemoryPages
   readonly names: NameCache
   private readonly changes: Changes
+  private readonly sweep: Sweep
   private readonly answers: Answers
   private readonly loads: DiskLoads
   private readonly trees: Trees
@@ -137,6 +146,7 @@ export class SharedDisk {
       this.index,
       () => this.applied === this.unlogged.length,
     )
+    this.sweep = new Sweep(this.index, Array.from(volume.nameless), this.names)
     this.changes = new Changes(this.w, at, this.locked, this.names)
     this.memory = new MemoryPages(this.w, at, this.locked, new MemoryPlaces(places))
     this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index, this.memory)
@@ -269,6 +279,12 @@ export class SharedDisk {
         this.flushForRoom(() => !this.isWaitingForRoom)
         this.saveAll(isSync)
       })
+    while (this.canSweepForRoom(isSync))
+      this.guarded(() => {
+        if (!this.takeOver()) return
+        this.sweepNames(SWEEP_FOR_ROOM)
+        this.saveAll(isSync)
+      })
     this.retries.end(this.isRefusing)
     this.settle()
   }
@@ -302,10 +318,10 @@ export class SharedDisk {
   /** What a flush would have to do first, or too much would hang on the next one. The mount reads all contents of the last group. */
   private mustFlush(): boolean {
     if (!this.isProven || !this.isOurs || !this.hasTakenOver || this.lacksSegments) return true
-    return (
-      this.gatheredBlocks > GATHERED_BLOCKS ||
-      this.unlogged.reduce((sum, { length }) => sum + length, 0) > GATHERED_WORDS
-    )
+    return this.gatheredBlocks > GATHERED_BLOCKS || this.hasManyRecords
+  }
+  private get hasManyRecords(): boolean {
+    return this.unlogged.reduce((sum, { length }) => sum + length, 0) > GATHERED_WORDS
   }
   private gatheredBlocks = 0
 
@@ -373,6 +389,15 @@ export class SharedDisk {
   }
   private get canHaveRoom(): boolean {
     return this.w[Head.FULL] === Errno.NOSPC && this.isProven && this.isWaitingForRoom
+  }
+  /**
+   * The device is full, and folders that nobody can reach still have something. Not in the last save, which a page waits for.
+   * Nor for whoever only reads: a program that wants to write there asks with a sync.
+   */
+  private canSweepForRoom(isSync: boolean): boolean {
+    const isFull = this.isRefusing && this.w[Head.FULL] === Errno.NOSPC
+    const canWrite = this.isProven && !this.isRefused && (isSync || this.hasTakenOver)
+    return isFull && canWrite && this.space.mayGrow && this.sweep.isBusy
   }
   /** Some blocks are free only after a few more flushes: those of the last commits, or of the tree before this one. */
   private get isWaitingForRoom(): boolean {
@@ -453,21 +478,56 @@ export class SharedDisk {
     if (!isCommit) this.gatheredBlocks += copies.length
     if (!isCommit || !this.flush()) return
     this.commits++
+    this.sweep.committed()
     Atomics.add(this.w, Head.COMMITS, 1)
     this.answers.saved()
   }
 
-  private apply(): void {
-    const { space } = this
-    const blocks = {
-      placed: (_: number, count: number) => void (space.files += count),
-      freed: (block: number) => {
-        space.files--
-        this.freed.push(block)
-      },
+  private hasLeftovers = true
+  /** What the mount has changed comes before everything else. Then the files that nobody has open any more give their room back. */
+  private applyLeftovers(): void {
+    if (!this.hasLeftovers) return
+    const plain = this.sweep.dropPlain(SWEEP_NAMES)
+    this.unlogged.unshift(...[this.leftovers, plain].filter(({ length }) => length > 0))
+    this.leftovers = this.leftovers.subarray(0, 0)
+    this.hasLeftovers = false
+  }
+  /** Take some names away in folders that nobody can reach. The next commit saves that. */
+  private sweepNames(most: number): void {
+    this.applyLeftovers()
+    this.apply()
+    for (let left = most; left > 0 && this.sweep.isBusy;) {
+      const records = this.sweep.step(left)
+      if (records.length > 0) this.unlogged.push(records)
+      this.apply()
+      // About what a name takes with the file behind it. One without any counts too.
+      left -= Math.max(1, Math.floor(records.length / NAME_RECORDS))
     }
+  }
+  /**
+   * Go on with the old folders, but only after a save of our own. Whoever only reads writes nothing, or a hidden page that had
+   * this volume before could not go on with it. False when there is nothing to do.
+   */
+  private sweepSome(): boolean {
+    if (!this.isOurs || !this.hasTakenOver || !this.sweep.isBusy) return false
+    if (this.hasManyRecords) {
+      this.save()
+      return true
+    }
+    this.guarded(() => this.sweepNames(SWEEP_NAMES))
+    return true
+  }
+
+  private readonly freeing: BlockChanges = {
+    placed: (_: number, count: number) => this.space.countFiles(count),
+    freed: (block: number) => {
+      this.space.countFiles(-1)
+      this.freed.push(block)
+    },
+  }
+  private apply(): void {
     for (; this.applied < this.unlogged.length; this.applied++)
-      this.index.apply(this.unlogged[this.applied]!, blocks)
+      this.index.apply(this.unlogged[this.applied]!, this.freeing)
     this.index.tree.trim(NODES_KEPT)
   }
 
@@ -564,7 +624,7 @@ export class SharedDisk {
   }
 
   private refuse(errno: number): void {
-    this.answers.refuse(errno, this.isWaitingForRoom)
+    this.answers.refuse(errno, this.isWaitingForRoom || this.sweep.isBusy)
   }
 
   /**
@@ -591,8 +651,7 @@ export class SharedDisk {
     const pause = this.space.isInMemory ? SERVE_PAGES : 1
     try {
       // Because a program may need a map of its file made from the tree meanwhile. What was cut off must be gone there.
-      if (this.leftovers.length > 0) this.unlogged.unshift(this.leftovers)
-      this.leftovers = this.leftovers.subarray(0, 0)
+      this.applyLeftovers()
       this.apply()
       while (done < copies.length) {
         const run = this.space.take(copies.length - done)
@@ -778,7 +837,8 @@ export class SharedDisk {
     this.cache.makeRoom()
     if (this.memory.step()) return true
     if (w[Head.FAILED] !== 0 || this.isRefused || this.trees.isPaused) return false
-    if (this.isProven) return this.advance()
+    // The tree first, or the log would grow for as long as there is something to take away.
+    if (this.isProven) return this.advance() || this.sweepSome()
     this.guarded(() => void this.prove())
     this.tellClean()
     return true

@@ -208,9 +208,12 @@ class LateHistory {
     return result
   }
   private save(): void {
-    const { disk } = this.at
+    const { store, disk } = this.at
+    // As a program hears it.
+    const ticket = store.askSync()
     disk.save(true)
-    const errno = disk.refusal
+    disk.answer(ticket)
+    const errno = store.waitSync(ticket)
     if (errno === 0) {
       this.saved()
       return

@@ -70,7 +70,7 @@ function consoleFor(actor: ActorHost): object {
 }
 
 /** Compiling off the thread would finish at a time the host picks. */
-function webAssembly(): object {
+export function webAssembly(): object {
   return withOverrides(WebAssembly, {
     compile: notSimulated("WebAssembly.compile"),
     compileStreaming: notSimulated("WebAssembly.compileStreaming"),
@@ -174,6 +174,11 @@ export function globalsFor(
     crypto: cryptoFor(actor),
     navigator: { hardwareConcurrency: LOGICAL_CORES, ...browser.navigator },
     performance: performanceFor(actor),
+    // Nobody listens for the event that it makes in a browser.
+    reportError: (error: unknown) => {
+      actor.enter("reportError")
+      actor.failed(error)
+    },
     setInterval: timers.setRepeating,
     setTimeout: timers.set,
     structuredClone: structuredCloneFor(actor),

@@ -119,8 +119,8 @@ browser refuses one. These rules replace those below about the liveness lock, th
   freeze a hidden page and still grant it the lock, and then nobody else could have the workspace.
 - A page no longer listens for 1 second before the first start, nor waits for a page from before a
   clear. Each volume made after a clear has a new file name, which an old page doesn't know, and a
-  leader ends its disk Worker as soon as it notices the clear. The leader keeps an empty IndexedDB
-  database open for that, whose connection browsers close at a clear.
+  leader ends its disk Worker as soon as it notices the clear. The leader and that Worker keep a small
+  IndexedDB database open for that, whose connections browsers close at a clear.
 - One case got worse for Chromium before version 161. If the old leader is frozen or busy during the
   clear, the browser deletes the new page's files once the old page closes its own. The second of
   listening caught this for pages whose tasks were shorter than half a second. Now the new page

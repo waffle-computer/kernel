@@ -56,7 +56,7 @@ test("a runtime ends while the first lock of a folder waits for the kernel's loc
   const [file] = (await openAll(root, 1)) as [OpenFile]
   keepLock(all)
   expect(await atEnd(all, [file.lock(WHOLE)])).toEqual([Errno.ECANCELED])
-}, 30_000)
+})
 test("a runtime ends while locks and files with locks wait for the kernel's lock", async () => {
   const { all, root } = await begin(Disk.NONE)
   const files = (await openAll(root, 5)) as [OpenFile, OpenFile, OpenFile, OpenFile, OpenFile]
@@ -77,7 +77,7 @@ test("a runtime ends while locks and files with locks wait for the kernel's lock
     closes.close(),
   ]
   expect(await atEnd(all, calls)).toEqual(calls.map(() => Errno.ECANCELED))
-}, 30_000)
+})
 test("a runtime ends while a folder waits for a disk that never answers", async () => {
   const { all, root } = await begin(Disk.CALM)
   const { files } = all
@@ -94,4 +94,4 @@ test("a runtime ends while a folder waits for a disk that never answers", async 
     file.read(new Uint8Array(1), { offset: 0n }),
   ]
   expect(await atEnd(all, calls)).toEqual(calls.map(() => Errno.ECANCELED))
-}, 30_000)
+})

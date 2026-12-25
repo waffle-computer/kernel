@@ -1,7 +1,7 @@
 /** Tabs that are left, hidden or ended in the middle of something. None keeps the files from the others, and what is lost is told. */
 import { waitForPageCondition } from "../../../testing/page-wait.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
-import type { Left, State, Tab, Tabs } from "../runner/tabs.ts"
+import type { Left, LeftOnDevice, State, Tab, Tabs } from "../runner/tabs.ts"
 
 /** The disk Worker asks the browser about its file once a second. */
 const BUSY_MS = 1300
@@ -26,19 +26,19 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
   {
     /**
      * In WebKit a Worker gets no answer from the browser while its page is busy. By then it may have asked whether the file is
-     * still there. Only a slow disk is a reason to give up: then the programs end, and what a sync has confirmed is there.
+     * still there. Only a slow device is a reason to give up: then the programs end, and what a sync has confirmed is there. It can be
+     * slow for a moment only, so it is watched all the time.
      */
     async "left while the page is busy"(t, volume) {
       const tab = await t.open(volume)
       await t.record(tab)
-      const isSlow = await t.hasSlowDisk(tab)
       const before = await t.said(tab)
-      const left = await t.inTime("leave", tab.call<Left>("leaveBusy", BUSY_MS))
+      const left = await t.inTime("leave", tab.call<LeftOnDevice>("leaveBusyOnDevice", BUSY_MS))
       await t.until(tab, "away")
       await tab.call("hidden", false)
       await t.until(tab, "leading")
       const { story } = await t.state(tab)
-      const hasEnded = isSlow && t.gaveUp(left, story)
+      const hasEnded = t.wasSlow(left) && t.gaveUp(left, story)
       const after = hasEnded ? await t.verify(tab) : await t.more(tab, before)
       const isRight = hasEnded ? after >= before : after > before && story.length === 0
       // While the program goes on, `isSaved` can be either.
@@ -46,7 +46,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       t.check(
         "a page that is left does not wait for a Worker that waits for the page",
         isRight && isGone,
-        { ...left, isSlow, before, after, story, isGone },
+        { ...left, before, after, story, isGone },
       )
       await tab.page.close()
     },

@@ -208,6 +208,15 @@ export const fixedMutants: readonly FixedMutant[] = [
     foundIn: FixedSearch.BIG_FIRST_SAVE,
   },
   {
+    // It can lie in the last one too, when the file is full.
+    name: "last-segment-does-not-tell-of-a-lost-first-save",
+    file: ROOT,
+    find: "segment * SEGMENT < file.getSize(); segment++)\n    if (!isBlank(",
+    replace: "(segment + 1) * SEGMENT < file.getSize(); segment++)\n    if (!isBlank(",
+    caughtBy: FixedCheck.TOLD,
+    foundIn: FixedSearch.BIG_FIRST_SAVE,
+  },
+  {
     // The log still ends at the gap then, and the next mount leaves out what comes after that.
     name: "change-goes-behind-the-gap",
     file: DISK,

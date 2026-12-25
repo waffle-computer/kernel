@@ -217,17 +217,24 @@ test("a runtime that ends does not take its volume back, and nobody listens afte
   await ending
   expect(eyes.listening).toBe(0)
 })
-test("while a runtime ends, only a page that is left hurries its disk Worker", async () => {
-  const eyes = new Eyes()
-  const { runtime, w, isAway } = await running(eyes, saved("hidden"))
-  setFileState(w, FileState.CLOSING)
-  const ending = runtime.dispose()
-  eyes.see(Sight.Hidden)
-  expect(isAway()).toBe(false)
-  eyes.see(Sight.Left)
-  expect(isAway()).toBe(true)
-  await ending
-})
+test.each([
+  { sight: Sight.Hidden, park: "hidden", gives: true },
+  { sight: Sight.Hidden, park: "never", gives: false },
+  { sight: Sight.Left, park: "never", gives: true },
+] as const)(
+  "while a runtime with %p ends, a page gives its volume to others as before, and doesn't take it back",
+  async ({ sight, park, gives }) => {
+    const eyes = new Eyes()
+    const { runtime, w, isAway } = await running(eyes, saved(park))
+    setFileState(w, FileState.CLOSING)
+    const ending = runtime.dispose()
+    eyes.see(sight)
+    expect(isAway()).toBe(gives)
+    eyes.see(Sight.Visible)
+    expect(isAway()).toBe(gives)
+    await ending
+  },
+)
 
 function news(): string[] {
   const story: string[] = []

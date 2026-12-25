@@ -1,13 +1,15 @@
-import { loseDisk, type Layout, SiteState } from "../../kernel/core.ts"
-import { answerOf } from "../database.ts"
-import { patiently } from "../patience.ts"
-import { tellSite } from "./disk-hold.ts"
+import { loseDisk, type Layout } from "../../kernel/core.ts"
+import { type Databases, isThere } from "../database.ts"
+import { LIMIT_MS, patiently } from "../patience.ts"
+import { doubtFile } from "./disk-hold.ts"
+import { openSign, readSign, type Sign, SITE_SIGN, youthLeft } from "./site-sign.ts"
 import {
   type GiveBack,
   haveSameHolder,
   holdLock,
   insist,
   isTaken,
+  mayHaveLock,
   whenReleased,
 } from "./web-locks.ts"
 
@@ -33,6 +35,12 @@ export const isVolumeWith = (
   life: string,
   locks: Pick<LockManager, "query"> = navigator.locks,
 ): Promise<boolean> => insist(() => haveSameHolder(locks, volumeLock(volume), lifeLock(life)))
+/** Whether the disk Worker with this `life` has the volume, or can still get it. Fails when the browser doesn't say. */
+export const mayHaveVolume = (
+  volume: string,
+  life: string,
+  locks: Pick<LockManager, "query">,
+): Promise<boolean> => mayHaveLock(locks, volumeLock(volume), lifeLock(life))
 /** Resolves when nobody has the volume. Whoever waits stands in line for it, and holds up those behind while its page is frozen. */
 export const whenVolumeFree = (volume: string, signal: AbortSignal): Promise<void> =>
   whenReleased(navigator.locks, volumeLock(volume), signal)
@@ -70,73 +78,68 @@ export function watchDisk(
   )
 }
 
-/** A database of its own with a random text in it. After a clear there is none, or a new one with another text. */
-export const SITE_SIGN = "site-sign"
-/** A page whose databases always fail waits this long for its first look, and so does its first sync. */
-const FIRST_LOOK_MS = 1000
-interface Sign {
-  readonly database: IDBDatabase
-  readonly text: unknown
-}
-type Databases = Pick<IDBFactory, "open">
-async function findOrMakeSign(databases: Databases): Promise<Sign> {
-  const opening = databases.open(SITE_SIGN)
-  opening.onupgradeneeded = () =>
-    void opening.result.createObjectStore(SITE_SIGN).put(crypto.randomUUID(), SITE_SIGN)
-  const database = await answerOf(opening)
-  try {
-    const text = await answerOf(
-      database.transaction(SITE_SIGN).objectStore(SITE_SIGN).get(SITE_SIGN),
-    )
-    return { database, text }
-  } catch (error) {
-    database.close()
-    throw error
-  }
-}
 /**
- * For the page: no browser wakes the holder of an open file when the site's data is cleared, but all of them end the
- * connections to databases, and tell their holders within milliseconds. They also do so when only their process for storage
- * starts again. So look for the same database, which goes with the files, and tell the disk Worker what became of it.
+ * Has the disk Worker look now, and once more when a clear that may have been under way as the site's sign was made is over. Gives back
+ * what ends the wait for that.
+ */
+export function doubtUntilOld(w: Int32Array, sign: Pick<Sign, "madeAt">): () => void {
+  doubtFile(w)
+  const ms = youthLeft(sign)
+  const later = ms > 0 ? setTimeout(doubtFile, ms, w) : undefined
+  return () => clearTimeout(later)
+}
+/** The page has its sign within milliseconds, unless a clear is under way. */
+const LATE_MS = 500
+/**
+ * For the page: tell the disk Worker when the site's data may have been cleared. The browser ends the connections to databases
+ * then, and their holders hear of it within milliseconds. The disk Worker has a connection too, but hears nothing while it sleeps.
+ * What the sign meant it finds out itself, see `SiteSign`. Firefox doesn't even finish a clear before that Worker has woken up.
+ * The page begins with this only once the volume is open. What came before that, nobody has told the Worker, so it looks once then,
+ * and once more when the sign is old enough to be trusted, see `youthLeft`.
  *
- * Nobody may ask for the site's folder instead. If somebody does after a clear, whoever it is, and the open file from before is
- * closed only then, some versions of Chromium (159 is one) refuse the site's files to all pages until the browser is started
- * again. Ends with the signal.
+ * Nobody may ask for the site's folder here. Fails if databases fail. Ends with the signal.
  */
 export async function watchSite(
   w: Int32Array,
   signal: AbortSignal,
   databases: Databases = indexedDB,
-  firstLookMs = FIRST_LOOK_MS,
 ): Promise<void> {
-  const open = async (): Promise<unknown> => {
-    const { database, text } = await findOrMakeSign(databases)
+  /** Firefox answers nothing of this while it clears, and goes on with that only once the disk Worker has woken up. */
+  const wakingDisk = <T>(answer: Promise<T>): Promise<T> => {
+    const late = setTimeout(doubtFile, LATE_MS, w)
+    return answer.finally(() => clearTimeout(late))
+  }
+  const isAnswer = (): boolean => signal.aborted
+  const open = async (): Promise<Sign> => {
+    const database = await wakingDisk(openSign(databases))
     const end = (): void => database.close()
+    // If this connection ends already now, that is a sign like any other.
+    const sign = await readSign(database).catch((error: unknown) => {
+      end()
+      doubtFile(w)
+      throw error
+    })
     database.onclose = () => {
       signal.removeEventListener("abort", end)
+      doubtFile(w)
       // It fails only once the page has ended.
-      void lookAgain().catch(() => undefined)
+      void patiently(openIfThere, { limitMs: Infinity, isAnswer }).catch(() => undefined)
     }
     // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
     if (signal.aborted) end()
     else signal.addEventListener("abort", end)
-    return text
+    return sign
   }
-  const openAgain = (limitMs: number): Promise<unknown> => {
-    tellSite(w, SiteState.UNSURE)
-    return patiently(open, { limitMs, isAnswer: () => signal.aborted })
+  /** After a clear the disk Worker ends the mount, and nothing is left to watch. */
+  const openIfThere = async (): Promise<void> => {
+    if (await wakingDisk(isThere(SITE_SIGN, LIMIT_MS, databases))) await open()
   }
-  const lookAgain = async (): Promise<void> => {
-    const text = await openAgain(Infinity)
-    tellSite(w, text === first ? SiteState.KEPT : SiteState.CLEARED)
+  const openAgain = (): Promise<Sign> => {
+    doubtFile(w)
+    return patiently(open, { isAnswer })
   }
-  /** A clear ends a look that is under way. Then this page has no text from before, and only the file itself can tell. */
-  const firstLookFailed = async (): Promise<unknown> => {
-    try {
-      return await openAgain(firstLookMs)
-    } finally {
-      tellSite(w, SiteState.KEPT)
-    }
-  }
-  const first = await open().catch(firstLookFailed)
+  // A clear ends a look that is under way.
+  const stop = doubtUntilOld(w, await open().catch(() => openAgain()))
+  if (signal.aborted) stop()
+  else signal.addEventListener("abort", stop)
 }
