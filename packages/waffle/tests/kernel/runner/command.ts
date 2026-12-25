@@ -17,6 +17,8 @@ export interface Command {
   readonly sideBySide: number
   /** For the whole run. */
   readonly limitMs: number
+  /** For each case that is known to fail. */
+  readonly knownLimitMs?: number | undefined
   readonly json?: string | undefined
 }
 export class UsageError extends Error {}
@@ -26,11 +28,12 @@ const BOTH = "both"
 /** Every engine that needs a browser and that this computer has through Playwright. */
 const BROWSERS = "browsers"
 const MINUTE_MS = 60_000
+const SECOND_MS = 1000
 const DEFAULT_MINUTES = 30
 /** A browser with a kernel keeps about four processors busy. */
 const PROCESSORS_EACH = 4
 
-export const USAGE = `Usage: bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE]... [--times N] [--side-by-side N] [--minutes N] [--json FILE]
+export const USAGE = `Usage: bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE]... [--times N] [--side-by-side N] [--minutes N] [--known-seconds N] [--json FILE]
 
   SUITE    one of the suites below, several with commas, or all.
            change is those that CI runs on every change, night the others
@@ -38,6 +41,9 @@ export const USAGE = `Usage: bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE
   KERNEL   new (when nothing is said), today for the one before it, or both
   CASE     words from the names of the wanted cases
   --times  runs all of it so often, each time in new browsers
+  --known-seconds
+           ends each case that is known to fail after so long, as CI does. To see whether such a case is
+           right now, leave it out
 
 `
 export function listSuites(): string {
@@ -59,6 +65,7 @@ const optionsOf = (argv: readonly string[]) =>
       times: { type: "string" },
       "side-by-side": { type: "string" },
       minutes: { type: "string" },
+      "known-seconds": { type: "string" },
       json: { type: "string" },
     },
   })
@@ -81,6 +88,7 @@ export function readCommand(argv: readonly string[]): Command {
     wanted,
     sideBySide: numberOf(values["side-by-side"], usualSideBySide()),
     limitMs: numberOf(values.minutes, DEFAULT_MINUTES) * MINUTE_MS,
+    knownLimitMs: knownLimitOf(values["known-seconds"]),
     json: values.json,
   }
 }
@@ -98,6 +106,8 @@ function numberOf(text: string | undefined, usual: number): number {
   if (!(value > 0)) throw new UsageError(`${text} is not a number above 0`)
   return value
 }
+const knownLimitOf = (seconds: string | undefined): number | undefined =>
+  seconds === undefined ? undefined : numberOf(seconds, 0) * SECOND_MS
 function kernelsOf(word: string): readonly Kernel[] {
   return word === BOTH ? Object.values(Kernel) : [word as Kernel]
 }

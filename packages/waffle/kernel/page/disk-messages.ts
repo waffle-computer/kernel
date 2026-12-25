@@ -5,20 +5,26 @@ import type { VfsErrorCode } from "../../vfs/shared/error-code.ts"
 import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
 import type { BellOf, KernelLayout } from "../core.ts"
 
-/** Whoever gives a system its disk Worker gets this for it. */
-export interface DiskSetup {
+interface Setup {
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
   /** A Web Lock that the page has. */
   readonly pageLock: string
-  /** The volume, which is one file. */
-  readonly name: string
   /** A random text. This Worker holds the Web Lock of that name as long as it lives, and the page waits for it. */
   readonly life: string
-  readonly checkpointAt?: number
   /** Pages of volumes in memory that this Worker keeps when the cache has no room. */
   readonly places: number
   readonly bell?: BellOf | undefined
+}
+/** Whoever gives a system its disk Worker gets this for it. */
+export interface DiskSetup extends Setup {
+  /** The volume, which is one file. */
+  readonly name: string
+  readonly checkpointAt?: number
+}
+/** For a page without a volume. The Worker makes one in its own memory then. */
+export interface MemorySetup extends Setup {
+  readonly name?: undefined
 }
 
 /** What to do when somebody else has the volume. */

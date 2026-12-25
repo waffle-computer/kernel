@@ -34,9 +34,10 @@ export class Saving {
   keeps(volume: number): boolean {
     return this.isDurable && volume === FIRST_VOLUME
   }
-  /** `sync`, and what it stands for. Files in memory are as safe as they get at once. */
+  /** `sync`, and what it stands for. Files in memory are as safe as they get at once, unless they are lost already. */
   async all(): Promise<Saved> {
     const { files, isDurable } = this
+    if (!isDurable && files.isLost) throw failure(StoreErrno.IO, "/")
     const through = Atomics.load(files.w, Head.CHANGES) >>> 0
     const commits = isDurable ? await this.sync() : 0
     const others = volumesOf(files.w).length

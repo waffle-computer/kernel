@@ -23,7 +23,7 @@ import {
 import { Sight } from "../life/parking.ts"
 import { Fate, type VolumeNews } from "../life/volume-news.ts"
 import { LeaderView } from "./leader-view.ts"
-import { type Here, Phase, readMessage, Say } from "./messages.ts"
+import { type Here, type Message, Phase, readMessage, Say } from "./messages.ts"
 import type { Channel, Surroundings } from "./surroundings.ts"
 import { Turn } from "./turn.ts"
 
@@ -45,7 +45,7 @@ export class Presence implements WorkspacePresence {
   private current: PresenceState = { role: Role.Joining }
   /** One who changes something while it listens hears of that afterwards. */
   private readonly listeners = new Listeners<[PresenceState]>()
-  private readonly channel: Channel
+  private readonly channel: Channel<Message>
   private readonly stopListening: readonly (() => void)[]
   private isSeen: boolean
   private question: Question | undefined
@@ -127,6 +127,8 @@ export class Presence implements WorkspacePresence {
     const message = readMessage(data, this.around.revision)
     if (message?.kind === Say.Probe) this.sayHere()
     if (message?.kind === Say.Here) void this.hearLeader(message)
+    if (message?.kind === Say.Show && message.leaderId === this.around.id)
+      this.turn?.lease?.show(message.viewer)
   }
   private sayHere(): void {
     const { turn, around } = this
@@ -137,6 +139,7 @@ export class Presence implements WorkspacePresence {
       leaderId: around.id,
       phase: turn.runtime ? Phase.Ready : Phase.Starting,
       published: turn.lease.published,
+      isServing: turn.lease.isServing,
     })
   }
   /**
@@ -168,13 +171,22 @@ export class Presence implements WorkspacePresence {
     // First, because the app may leave when it hears the rest. Nobody would take this tab out of the line afterwards.
     this.standInLine()
     if (this.leader?.leaderId !== leaderId) this.forgetLeader()
-    if (isSame) this.leader ??= new LeaderView(leaderId)
-    this.leader?.hear(here.published)
+    // The terminals of the last leader end here, and the app may leave when it hears of that.
+    if (this.ending) return
+    if (isSame) this.leader ??= this.viewOf(leaderId)
+    this.leader?.hear(here)
     this.update({ role: Role.Follower, leaderId, ...waitFor(here, isSame) })
   }
+  private viewOf(leaderId: string): LeaderView {
+    const { links, newId, revision: rev } = this.around
+    const ask = (viewer: string): void =>
+      this.channel.post({ kind: Say.Show, rev, leaderId, viewer })
+    return new LeaderView(leaderId, this.isSeen, { links, newId, ask })
+  }
   private forgetLeader(): void {
-    this.leader?.disconnect()
+    const { leader } = this
     this.leader = undefined
+    leader?.disconnect()
   }
   /**
    * Only while somebody looks at the tab. A browser may stop one that is hidden, and would still give it the lock when its turn comes.
@@ -205,6 +217,7 @@ export class Presence implements WorkspacePresence {
   private see(sight: Sight): void {
     if (sight === Sight.Focused) return
     this.isSeen = sight !== Sight.Hidden && sight !== Sight.Left && !this.around.view?.isHidden()
+    this.leader?.see(this.isSeen)
     if (this.isSeen) this.isShown()
     else this.isHidden()
   }
@@ -228,7 +241,7 @@ export class Presence implements WorkspacePresence {
   // This page's own runtime
 
   private start(): void {
-    const turn = new Turn(() => this.sayHere())
+    const turn = new Turn(this.around.links, () => this.sayHere())
     this.turn = turn
     this.starts = this.starts.then(() => this.run(turn))
     this.update({ role: Role.Starting })
@@ -355,9 +368,12 @@ export class Presence implements WorkspacePresence {
     const { role, wait, leaderId } = this.current
     if (role === Role.Ended) return
     if (role === next.role && wait === next.wait && leaderId === next.leaderId) return
-    if (next.role !== Role.Follower) this.forgetLeader()
+    const { leader } = this
+    if (next.role !== Role.Follower) this.leader = undefined
     this.current = next
     this.listeners.tell(next)
+    // Last, because the app may leave when it hears that its terminals end.
+    if (!this.leader) leader?.disconnect()
   }
 }
 
