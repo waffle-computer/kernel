@@ -16,6 +16,8 @@ import { Kind } from "./kernel/kinds.ts"
 import { type Address, Domain, newAddress, newReceived, Option, type Sockets, SocketState, SocketType } from "./kernel/sockets.ts"
 import { Socket as K } from "./kernel/rows.ts"
 
+/** Of one without a name. */
+const SOCKET_MODE = 0o777
 const NONBLOCK_FILE = 4
 const LOOPBACK4 = 127
 const SLASH = 47
@@ -107,6 +109,11 @@ export function addSocketCalls(calls: CombinedCalls, sockets: Sockets): void {
     type: FileType.SOCKET,
     isWhole: true,
     unread: (file) => sockets.unread(file),
+    describe(file, out) {
+      out.mode = SOCKET_MODE
+      out.uid = calls.kernel.fileWord(file, F.Uid)
+      out.gid = calls.kernel.fileWord(file, F.Gid)
+    },
     read(p, file, into, nonblock) {
       if (wasHandled(p)) return -EINTR
       return limited(p, sockets.read(p.slot, file, !nonblock && mayWait(p, sockets, file, K.ReceiveLimit), into, false))

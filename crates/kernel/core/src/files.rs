@@ -459,7 +459,7 @@ pub fn free_descriptor(_: Quiet, me: Caller, from: u32) -> Option<Fd> {
         .find(|&fd| me.place(fd).is(None))
 }
 
-/// An open file that nobody has yet. `open_on` puts in what it is open on, such as a pipe.
+/// An open file on a pipe or a socket, which belongs to whoever makes it. Nobody has it yet. `open_on` puts in what it is open on.
 #[inline(always)]
 pub fn new_file(
     me: Locked,
@@ -473,7 +473,8 @@ pub fn new_file(
     me.fill(new.field(File::refs), 0);
     me.fill(new.field(File::flags), flags);
     open_on(new);
-    me.fill(new.field(File::aux), 0);
+    me.fill(new.field(File::uid), caller.process.uid().get());
+    me.fill(new.field(File::gid), caller.process.gid().get());
     me.fill(new.field(File::mark), 0);
     me.set(file.row().kind(), kind);
     me.fill(global::file_hint(), file.next());

@@ -21,7 +21,7 @@ import {
   Shut,
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, P, Signal } from "../core.ts"
+import { Errno, F, P, Signal } from "../core.ts"
 import { answering, newWorker, OTHER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -29,7 +29,7 @@ import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
 import { childOf } from "./relatives.ts"
 import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
-import { Asleep, BUFFER } from "./program.ts"
+import { Asleep, BUFFER, OUT } from "./program.ts"
 import {
   ADDRESS,
   FLAGS,
@@ -118,6 +118,40 @@ const cases: Readonly<Record<string, Case>> = {
     const { pid } = client.program.by!
     f.equal("the process", server.option(server.told, SocketOption.PEERCRED), pid)
     f.isWhole(h)
+  },
+  "a pipe and a socket belong to whoever makes them, and a connection to whoever accepts it"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const server = new Talker(f, h)
+    const listener = server.listener(inet(PORT))
+    const client = anotherProcess(server)
+    const users = [
+      [server, h.task, 1000, 100],
+      [client, client.program.by!, 1001, 200],
+    ] as const
+    for (const [, { home }, uid, gid] of users) {
+      kernel.setProc(home, P.Uid, uid)
+      kernel.setProc(home, P.Gid, gid)
+    }
+    const accepts = (): number => {
+      f.equal("connect", client.connect(client.socket(), inet(PORT)), 0)
+      f.equal("accept", server.accept(listener), 0)
+      return server.told
+    }
+    const accepted = accepts()
+    for (const [talker, { slot }, uid, gid] of users) {
+      const { program } = talker
+      f.equal("pipe", program.pipe(), 0)
+      const ends = [OUT, OUT + 4].map((at) => program.view.getUint32(at, true))
+      const fds = ends.concat(talker.pair(), talker.socket(), talker === server ? accepted : [])
+      const makers = fds.map((fd) => {
+        const file = kernel.file(slot, fd)
+        return `${kernel.fileWord(file, F.Uid)}:${kernel.fileWord(file, F.Gid)}`
+      })
+      f.equal(`the makers for ${uid}`, makers.join(), fds.map(() => `${uid}:${gid}`).join())
+    }
+    f.isWhole(h)
+    isInRust(f, h, "socket", "socketpair", "accept4")
   },
   "accept gives up after its time limit"(f) {
     const h = new Hand(false)

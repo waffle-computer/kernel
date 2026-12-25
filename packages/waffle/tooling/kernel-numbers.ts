@@ -182,7 +182,10 @@ const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
 const processes: readonly Numbers[] = [
   fields("global", kernel.G),
   fields("proc", kernel.P),
-  fields("file", kernel.F),
+  fields("file", kernel.F, [
+    ["Aux", "Uid"],
+    ["Own", "Gid"],
+  ]),
   fields("pipe", kernel.I),
   fields("worker", kernel.W),
   fields("memory", kernel.M),

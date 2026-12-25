@@ -65,6 +65,8 @@ fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
             let bytes = held(pipe.row());
             // Both ends are the same file.
             tell_nameless(out, pipe.index(), file_system::PIPES, FileType::Fifo);
+            out.uid().put(row.uid().get());
+            out.gid().put(row.gid().get());
             out.size().put(bytes as i64);
         }
         Behind::Terminal => {
@@ -81,7 +83,7 @@ fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
     }
     Ok(Some(out))
 }
-/// A file that has no name anywhere. Its number is that of the row at `index`, and it has no times.
+/// A file that has no name anywhere. Its number is that of the row at `index`, it has no times, and it belongs to root.
 #[inline(always)]
 fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
     const PRIVATE: u32 = 0o600;

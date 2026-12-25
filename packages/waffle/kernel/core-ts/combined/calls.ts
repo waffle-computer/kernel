@@ -573,7 +573,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
     out.fifo = pipe
     out.mode = 0o600
     out.nlink = 1
-    out.uid = out.gid = 0
+    out.uid = pipe ? kernel.fileWord(file, F.Uid) : 0
+    out.gid = pipe ? kernel.fileWord(file, F.Gid) : 0
     out.size = pipe ? kernel.held(object) : 0
     out.blocks = 0
     out.rdev = pipe || added ? 0 : TERMINAL_RDEV + object

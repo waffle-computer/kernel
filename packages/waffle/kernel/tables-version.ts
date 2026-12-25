@@ -1,3 +1,3 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /** Of all numbers that the core shares with TypeScript. The module has to say the same one. */
-export const TABLES_VERSION = -765332630
+export const TABLES_VERSION = -275463859
