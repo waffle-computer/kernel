@@ -14,7 +14,14 @@ import { openVolume } from "../../../../store/disk/volume.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { FakeStorage } from "../../../store/fake-storage.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
-import { DISK_OWNER, Files, kernelLayout, newMemory, SOURCE_WORDS } from "../../core.ts"
+import {
+  begin as beginSystem,
+  DISK_OWNER,
+  Files,
+  kernelLayout,
+  newMemory,
+  SOURCE_WORDS,
+} from "../../core.ts"
 
 const AT = kernelLayout({ pages: 512, processes: 32 })
 export const PAGE = 4096
@@ -105,17 +112,27 @@ export const said = (work: Promise<unknown>): Promise<string> =>
 const nameOf = (errno: number): string | undefined =>
   Object.entries(Errno).find(([, number]) => number === errno)?.[0]
 
-/** All that a start does with a volume and can't do without. */
+/**
+ * Every start has the first one, so a new start ends the one before it. The second one is for starts without a look at the names,
+ * which a test compares with the others. Each has 15 MB, and the tests start a volume for every block that is damaged and every
+ * read that fails. A memory for each would be gigabytes of garbage.
+ */
+const [looked, unlooked] = [newMemory(AT), newMemory(AT)]
+function cleared(memory: SharedArrayBuffer): SharedArrayBuffer {
+  new Uint8Array(memory).fill(0)
+  return beginSystem(memory)
+}
+/** All that a start does with a volume and can't do without. What the one before it answered can't be used any more. */
 export async function start(file: MemoryFile, image: SystemImage): Promise<Files> {
-  const memory = newMemory(AT)
+  const memory = cleared(looked)
   const storage = new Site(file)
   const opened = await VolumeFile.open("one", await VolumeFile.root(storage), storage)
   const told = new ToldFile(opened, () => {})
   return installed(memory, await mountVolume(memory, AT, told, programsOf(image)), image)
 }
-/** The same without a look at the names before. */
+/** The same without a look at the names before. It has a memory of its own, so `start` leaves it alone. */
 export async function startUnchecked(file: MemoryFile, image: SystemImage): Promise<Files> {
-  const memory = newMemory(AT)
+  const memory = cleared(unlooked)
   return installed(memory, openVolume(memory, AT, STORE_OWNER, file), image)
 }
 function installed(memory: SharedArrayBuffer, disk: SharedDisk, image: SystemImage): Files {
