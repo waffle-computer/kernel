@@ -77,6 +77,8 @@ interface Plan {
   readonly adapters?: readonly NumberedAdapter[]
   readonly isSlow?: boolean
   readonly wanted: (page: Told, number: number, init: RunnerInit) => void
+  /** A program waits for a port. */
+  readonly starting?: () => void
 }
 interface Told {
   send(message: ToLane): void
@@ -94,7 +96,7 @@ const NEVER: Plan = { wanted: () => {} }
 
 /** `early` is a program that this Worker is given before it exists, and `between` is done meanwhile. */
 async function open(
-  { adapters = [ADAPTER], isSlow, wanted, Files: OwnFiles }: Plan,
+  { adapters = [ADAPTER], isSlow, wanted, starting = () => {}, Files: OwnFiles }: Plan,
   early?: string,
   between?: (host: SuspendHost) => void,
 ) {
@@ -121,13 +123,16 @@ async function open(
   const up = Promise.withResolvers<void>()
   const refused: RefusedStart[] = []
   /** Programs that wait for a port, and Workers that nobody needs any more, in their order. */
-  const seen: (Starting | number)[] = []
+  const news: (Starting | number)[] = []
   lane.onerror = ({ message }) => broken.reject(new Error(message))
   lane.onmessage = ({ data }: MessageEvent<FromLane>) => {
     if ("failed" in data) return broken.reject(new Error(data.failed))
     if ("refused" in data) return void refused.push(data.refused)
-    if ("starting" in data) return void seen.push(data.starting)
-    if ("spent" in data) return void seen.push(data.spent)
+    if ("starting" in data) {
+      news.push(data.starting)
+      return starting()
+    }
+    if ("spent" in data) return void news.push(data.spent)
     up.resolve()
     wanted(told, data.wanted, data.init)
   }
@@ -144,7 +149,11 @@ async function open(
     ...told,
     pid,
     refused,
-    seen,
+    /** All of them until this Worker is not needed any more. */
+    async newsUntil(runner: number): Promise<readonly (Starting | number)[]> {
+      while (!news.includes(runner)) await Promise.race([Bun.sleep(1), broken.promise])
+      return news.splice(0)
+    },
     ended: () => Promise.race([page.ended(), broken.promise]),
   }
 }
@@ -174,7 +183,7 @@ test(
   "the Worker of a program gets the address of its adapter, and the path that it was started by",
   async () => {
     const seen: RunnerStart[] = []
-    const { start, ended, refused, host } = await open({
+    const { start, ended, refused, host, newsUntil } = await open({
       wanted: played((caller, given) => {
         seen.push(given)
         caller.begins()
@@ -186,6 +195,8 @@ test(
     expect(await ended()).toEqual([pid, exited(SEVEN)])
     expect(seen.map(({ name, adapter }) => [name, adapter])).toEqual([["/link", ADAPTER]])
     expect(refused).toEqual([])
+    // It asks for no port.
+    expect(await newsUntil(0)).toEqual([0])
   },
   HANG_MS,
 )
@@ -319,14 +330,14 @@ test.each([
 ])(
   "a command says that it could not begin when its Worker is lost and %s",
   async (_, plan) => {
-    const { start, ended, kernel, seen } = await open(plan)
+    const { start, ended, kernel, newsUntil } = await open(plan)
     const pid = start(LANE)
     const [who, status] = await ended()
     expect([who, startErrnoOf(status)]).toEqual([pid, Errno.AGAIN])
     expect(appCount(kernel, pid)).toBe(0)
     expect(kernel.audit()).toEqual([])
     // It may only have had an error, and is still there.
-    expect(seen).toContain(0)
+    expect(await newsUntil(0)).toContain(0)
   },
   HANG_MS,
 )
@@ -346,7 +357,7 @@ test.each([
 test(
   "the page hears which process waits for a port, and of a program that an `exec` starts there too",
   async () => {
-    const { start, ended, seen, kernel, self } = await open({
+    const { start, ended, newsUntil, kernel, self } = await open({
       adapters: [CONNECTED],
       wanted: played((caller) => {
         caller.begins()
@@ -358,7 +369,7 @@ test(
       await ended()
       const parentPid = kernel.proc(self, P.Pid)
       const starting = { runner, adapter: CONNECTED.number, pid, parentPid }
-      expect(seen.splice(0)).toEqual([starting, runner])
+      expect(await newsUntil(runner)).toEqual([starting, runner])
     }
   },
   HANG_MS,
@@ -366,12 +377,17 @@ test(
 test(
   "a program that is killed while it waits for its port ends at once, and so does its Worker",
   async () => {
-    const { start, ended, seen, kernel } = await open({ ...NEVER, adapters: [CONNECTED] })
+    const asked = Promise.withResolvers<void>()
+    const { start, ended, newsUntil, kernel } = await open({
+      ...NEVER,
+      adapters: [CONNECTED],
+      starting: asked.resolve,
+    })
     const pid = start(LANE)
-    while (seen.length === 0) await Bun.sleep(1)
+    await asked.promise
     kernel.kill(pid, Signal.KILL)
     expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
-    expect(seen.slice(1)).toEqual([0])
+    expect(await newsUntil(0)).toEqual([expect.objectContaining({ pid }), 0])
     expect(kernel.audit()).toEqual([])
   },
   HANG_MS,
