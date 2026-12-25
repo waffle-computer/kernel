@@ -187,9 +187,15 @@ class Looks extends OwnPage {
     return { ...stat, times: stat.times.slice(), source }
   }
   stat(path: string): StoreStat {
+    return this.there(path, true)
+  }
+  link(path: string): StoreStat {
+    return this.there(path, false)
+  }
+  private there(path: string, follow: boolean): StoreStat {
     const stat = newStat()
     this.files.actFor(0, 0)
-    if (this.files.stat(ROOT_INO, path, false, stat) !== 0) throw new Error(`${path} isn't there`)
+    if (this.files.stat(ROOT_INO, path, follow, stat) !== 0) throw new Error(`${path} isn't there`)
     return stat
   }
   /** From the root of everything on, as a program follows a path. */
@@ -452,6 +458,18 @@ const cases: Cases = {
       same(f, looks, `${path} in both`, looks.everywhere(path))
     }
     f.isWhole(h)
+  },
+  "a link that is broken tells no name that an earlier path has missed"(f) {
+    const looks = new Looks(new Hand(false).world)
+    const { files } = looks
+    files.actFor(0, 0)
+    files.symlink("/etc", ROOT_INO, "/broken")
+    const { row } = looks.link("/broken")
+    const missed = looks.inRust(looks.everywhere("/none/x"))
+    f.isTrue("a name is missing", typeof missed === "object" && missed.isShort)
+    // Its size is no number then.
+    files.w[files.at.inode + row * InodeField.WORDS + InodeField.SIZE + 1] = -1
+    f.equal("the link", looks.inRust(looks.everywhere("/broken/x")), -Errno.NOENT)
   },
   "what only the disk has is asked for first"(f) {
     const disks: NearDisk[] = []
