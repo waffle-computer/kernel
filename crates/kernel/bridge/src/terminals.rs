@@ -60,7 +60,7 @@ fn control(fd: i32, asked: u32, arg: i32) -> Here<u32> {
     };
     // The kernel says what is wrong with a call in the order in which it looks, and the address is not the first of that.
     let known = if told > 0 { from.is_some() as i32 } else { arg };
-    let answered = Tries::new(Handled::Restarts).until_over(|how| {
+    let answered = Tries::new(Handled::Restarts).until_over_on(fd, |how| {
         // Others use the stage while this one waits, so the bytes go there each time.
         if let Some(from) = from {
             put(0, from);

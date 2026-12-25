@@ -26,6 +26,7 @@ export function thread(h: Hand, task: Task, runs: boolean): number {
 /** The same thread as somebody who makes calls. */
 export function secondThread(h: Hand, first = h.task): Task {
   const slot = thread(h, first, true)
-  first.threaded = true
-  return new Task(slot, first.pid, first.slot, h.world.kernel.proc(slot, P.Thread))
+  const second = new Task(slot, first.pid, first.slot, h.world.kernel.proc(slot, P.Thread))
+  first.threaded = second.threaded = true
+  return second
 }

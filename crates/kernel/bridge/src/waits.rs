@@ -148,7 +148,21 @@ impl Tries {
     }
     /// Makes a call of one step until it is over. When it is not for here after all, the import that was there before begins anew.
     #[inline(always)]
-    pub fn until_over(mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
+    pub fn until_over(mut self, make: impl FnMut(u32) -> Reply) -> Here<u32> {
+        self.over(make)
+    }
+    /// The same for a call on the open file of `fd`. Once it has waited, `fd` may mean another file, so the import that was there
+    /// before gets the one that this call has kept.
+    #[inline(always)]
+    pub fn until_over_on(mut self, fd: i32, make: impl FnMut(u32) -> Reply) -> Here<u32> {
+        let over = self.over(make);
+        if over.is_none() {
+            self.hand_over(0, fd);
+        }
+        over
+    }
+    #[inline(always)]
+    fn over(&mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
         loop {
             match self.after(make(self.how())) {
                 Tried::Done(value) => return Some(Ok(value)),
