@@ -15,7 +15,13 @@ A start gives up on what stays silent, and `ready()` then rejects. The limits do
 - **A Worker.** A browser that is short of memory can end one without telling the page. So a Worker that says nothing for 20 seconds is ended, and another one gets 40 seconds. If that one is silent too, or the first one can't be ended in that time, the start fails.
 - **The disk.** It has 20 seconds to answer once the workspace is open. How long a start waits for a workspace that another page holds is up to `onBusy`, `reloadGraceMs` and `handoffTimeoutMs`.
 
-A Worker that programs ask for later has the same limit. They share the others until another one comes, and `onError` hears of it.
+A Worker that programs ask for later has the same limit. They share the others until another one comes.
+
+A browser can also end a Worker later, while its programs run. The runtime notices that, and starts another one. The programs of the lost Worker end as if somebody had killed them, so a command ends with the status 137. Programs in other Workers go on, and files keep what was written.
+
+The next Worker comes after a pause, because it could end the same way. The pause is the same after a Worker that could not be started. It is a quarter of a second at first and doubles each time, up to ten seconds. Once a Worker has lived for longer than that, the pause is short again. The runtime never stops trying while programs need a Worker. If there is no other one, commands wait until it is there.
+
+`onError` gets an error that says which Worker was lost or why it could not be started. When several follow each other like this, it hears of the first one, and then once for each pause of ten seconds, with their number.
 
 ## Files that fail to load later
 
@@ -55,4 +61,4 @@ The runtime asks again once after a failed connection or a 5xx response, and rep
 
 The 45 seconds are a timer of the page. When the page is too busy to run it, or the computer or the tab sleeps, the `fork` waits for longer. A program that waits can be killed at any time.
 
-`onError` also receives start failures, cleanup errors and a fault that stopped the process service, with whatever error the browser gave. Only two of them say that the runtime keeps running: a `RuntimeFileError`, and an error named `CompanionRefusedError`. The second one means that the browser refused the rewind code the runtime built for a program that forks. Its message includes the browser's, and a retry gives the same error, so please report it as a bug. A JavaScript module of the runtime that does not load after `boot()` arrives this way as the browser's import error, without a `RuntimeFileError`. The operation that needed the module fails, a `fork` with [`EIO`](host-abi.md#continuation-fork), and the next one loads the module again. What `onError` throws or rejects with is ignored. Without `onError`, all of these errors go to `console.error`.
+`onError` also receives start failures, cleanup errors, an error that nobody caught in a Worker, and the loss of a Worker, with whatever error the browser gave. The runtime goes on after the last two. It also goes on after the two that a page can tell by their type or name: a `RuntimeFileError`, and an error named `CompanionRefusedError`. The second one means that the browser refused the rewind code the runtime built for a program that forks. Its message includes the browser's, and a retry gives the same error, so please report it as a bug. A JavaScript module of the runtime that does not load after `boot()` arrives this way as the browser's import error, without a `RuntimeFileError`. The operation that needed the module fails, a `fork` with [`EIO`](host-abi.md#continuation-fork), and the next one loads the module again. What `onError` throws or rejects with is ignored. Without `onError`, all of these errors go to `console.error`.
