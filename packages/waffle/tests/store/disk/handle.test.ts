@@ -1615,6 +1615,26 @@ test("a clear while the file is given up ends the mount at once, and nobody asks
   expect(how).toContain("cleared")
 })
 
+test("a doubt that comes while the sign is asked, with the file given up, is another question", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* ({ w }) {
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    spyOn(file, "isSiteKept").mockImplementationOnce(async () => {
+      // The sign was still there, and right after that everything is cleared.
+      file.isCleared = true
+      doubtFile(w)
+      return true
+    })
+    doubtFile(w)
+    // In a browser the first sleep would end at once.
+    yield
+    yield
+    expect(fileState(w)).toBe(FileState.CLEARED)
+  })
+  expect(how).toContain("cleared")
+})
+
 test("taking a volume back that somebody else wrote to ends the mount, and theirs stays whole", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* (system) {
