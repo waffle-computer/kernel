@@ -164,3 +164,67 @@ test("a page that gives up its connections breaks them for both sides", async ()
   await until(() => read() !== -Errno.AGAIN)
   expect(write("more")).toBe(-Errno.PIPE)
 })
+
+const PIECE = new Uint8Array(65_536)
+/** Far more than any socket holds. */
+const MOST = 32 * 1024 * 1024
+/** Sums what `take` answers until nothing has moved for a while. */
+async function settled(take: () => number): Promise<number> {
+  let [all, still] = [0, 0]
+  while (still < 40 && all < MOST) {
+    const now = take()
+    still = now > 0 ? 0 : still + 1
+    all += now
+    await Bun.sleep(5)
+  }
+  return all
+}
+
+test("a program that reads nothing holds up the other computer", async () => {
+  const { peer, read } = await begun()
+  let [given, seen] = [0, 0]
+  const readable = new ReadableStream<Uint8Array>(
+    {
+      async pull(to) {
+        // Other work gets its turn, also when nothing holds this up.
+        await Bun.sleep(0)
+        given += PIECE.length
+        to.enqueue(PIECE.slice())
+        if (given >= MOST) to.close()
+      },
+    },
+    { highWaterMark: 0 },
+  )
+  peer.opening.resolve({ ...peer.stream, readable })
+  await until(() => given > 0)
+  await settled(() => {
+    const more = given - seen
+    seen = given
+    return more
+  })
+  expect(given).toBeLessThan(MOST)
+  const before = given
+  // And it goes on when the program reads.
+  await until(() => {
+    while (read() > 0);
+    return given > before
+  })
+})
+
+test("another computer that takes nothing holds up the program", async () => {
+  const { peer, sockets, program, file } = await begun()
+  const go = Promise.withResolvers<void>()
+  let taken = 0
+  const writable = new WritableStream<Uint8Array>({
+    write: (bytes) => go.promise.then(() => void (taken += bytes.length)),
+  })
+  peer.opening.resolve({ ...peer.stream, writable })
+  const write = (): number => Math.max(0, sockets.write(program, file, false, PIECE))
+  let first = 0
+  await until(() => (first = write()) > 0)
+  const sent = first + (await settled(write))
+  expect(sent).toBeLessThan(MOST)
+  go.resolve()
+  await until(() => taken === sent)
+  expect(write()).toBeGreaterThan(0)
+})

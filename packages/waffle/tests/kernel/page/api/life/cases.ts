@@ -4,7 +4,7 @@ import { Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, sleep, textOf } from "../case.ts"
-import { codeOf, openBeside, sh, STARTED_MS } from "./in-page.ts"
+import { codeOf, openBeside, ownVolume, sh, STARTED_MS } from "./in-page.ts"
 import {
   encoder,
   Eyes,
@@ -13,7 +13,6 @@ import {
   isVolumeFree,
   leftBy,
   MARK,
-  ownVolume,
   reserved,
   SETTLE_MS,
   TICKS,

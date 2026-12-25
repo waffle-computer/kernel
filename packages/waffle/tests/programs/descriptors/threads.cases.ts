@@ -131,5 +131,20 @@ const cases: readonly Case[] = [
     ),
     fails: { new: "a link that was opened path-only can not be read" },
   },
+  {
+    name: "a handler closes and copies descriptors while its thread does the same",
+    script: "closing signals",
+    out: lines("handled 200, wrong 0"),
+  },
+  {
+    name: "a child closes and copies descriptors when another thread did so at the fork",
+    script: "closing forks",
+    out: lines("children that end well: 40, wrong 0"),
+  },
+  {
+    name: "a thread that is canceled in `close` keeps nobody else from it",
+    script: "closing cancels",
+    out: lines("canceled 60, wrong 0"),
+  },
 ]
 export default cases

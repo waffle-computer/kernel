@@ -8,6 +8,8 @@
 
 ## What a start waits for
 
+`createRuntime()` starts the disk Worker, if files are saved, and the first Worker for programs at once. Their scripts load while the page loads the rest of the runtime. A start that has to wait for another page's workspace ends the Worker for programs, and starts one again when it goes on. If one of these scripts fails to load before the start speaks to its Worker, the start asks for it once more. If it fails later, the start rejects.
+
 A start gives up on what stays silent, and `ready()` then rejects. The limits don't count time in which the browser has stopped the page.
 
 - **The server.** If it sends nothing for 20 seconds, for none of the programs, the error is a `RuntimeFileError` with the `reason` `UNREACHABLE` and the `url` of a file that is missing. A large file on a slow line may take longer, as long as pieces of it come.
