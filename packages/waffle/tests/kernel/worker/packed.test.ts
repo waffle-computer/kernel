@@ -154,23 +154,18 @@ testReleased(
   "a refused stranger that a build has packed says what a person can do, in words of its own",
   async () => {
     const { bytes } = await packed("dash", await released("dash"))
-    const error = new WebAssembly.CompileError("refused")
     const old = markedAs(bytes, "version", PACK_VERSION + 1)
-    expect(strangerProblem(old, error)).toContain("another version")
-    expect(strangerProblem(bytes, error)).toContain("no receipt")
-    for (const text of [old, bytes].map((source) => strangerProblem(source, error)))
-      expect(text).not.toContain("dash")
-    // It may work the next time.
-    expect(strangerProblem(bytes, new RangeError("no memory"))).toBeUndefined()
+    expect(strangerProblem(old)).toContain("another version")
+    expect(strangerProblem(bytes)).toContain("no receipt")
+    for (const text of [old, bytes].map(strangerProblem)) expect(text).not.toContain("dash")
   },
 )
 test("a refused file that only ends like a packed one, or doesn't, has no such reason", () => {
-  const error = new WebAssembly.CompileError("refused")
   const last = new TextEncoder().encode('{"waffle":"prepared"}')
   const files = [last, joined([EMPTY, last]), withSection(EMPTY, "other", last), EMPTY]
-  for (const file of files) expect(strangerProblem(file, error)).toBeUndefined()
+  for (const file of files) expect(strangerProblem(file)).toBeUndefined()
   const nothing = withSection(EMPTY, "waffle.start", last)
-  expect(strangerProblem(nothing, error)).toContain("another version")
+  expect(strangerProblem(nothing)).toContain("another version")
 })
 test("the copies inside a program are no file beside it", () => {
   const fork = { files: 1, stackPointer: 0, started: 0, setMode: 0 }

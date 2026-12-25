@@ -110,6 +110,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
     placeCopies: () => {},
+    remember: () => {},
     packedProblem: () => undefined,
     stop: () => {
       disk?.stop()

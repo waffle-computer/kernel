@@ -354,11 +354,15 @@ export abstract class Host implements Lifecycle {
   ): Promise<Made> {
     const is = await this.numbered(program, source)
     if (is.module) return { is, compiled: undefined }
+    // Before the bytes go to another Worker, which leaves none here.
+    const problem = is.id === NONE ? strangerProblem(source) : undefined
     const compiled = await this.options
       .compile(is.id, source, this.options.checked, signal)
       .catch((error: unknown) => {
-        const problem = is.id === NONE ? strangerProblem(source, error) : undefined
-        throw problem ? new PackedError(problem) : error
+        // When there was no memory or no Worker for it, it may work the next time.
+        throw problem && error instanceof WebAssembly.CompileError
+          ? new PackedError(problem)
+          : error
       })
     // The image has the bytes of its own programs, and other files may have changed when the first fork comes.
     const isKept = compiled.fork !== undefined && is.id >= this.image.entries.length

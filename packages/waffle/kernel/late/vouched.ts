@@ -13,9 +13,10 @@ import { isSameSource, sourceOf } from "./source.ts"
 export const FOREIGN = MAX_PROGRAMS - 1
 
 const COUNT = 0
-/** 1 while the page still asks the browser which programs earlier pages have vouched for. */
 const LOOKING = 1
 const ROWS = 2
+/** Whether the page still asks the browser which programs earlier pages have vouched for. */
+const Looking = { OVER: 0, ON: 1 } as const
 /** Some browsers lose a wake-up now and then. */
 const LOOK_MS = 50
 /** What a row has: the size of the program, and what stands for its bytes. */
@@ -55,10 +56,10 @@ export class Vouched {
   }
   /** Whether more may come in a moment. The page ends that soon, whatever happens. */
   get isLooking(): boolean {
-    return Atomics.load(this.words, LOOKING) !== 0
+    return Atomics.load(this.words, LOOKING) === Looking.ON
   }
   set isLooking(is: boolean) {
-    Atomics.store(this.words, LOOKING, Number(is))
+    Atomics.store(this.words, LOOKING, is ? Looking.ON : Looking.OVER)
     Atomics.notify(this.words, LOOKING)
   }
   /** The number of the program that has exactly these bytes, or `NONE`. Only a stranger waits for what the page still looks for. */
@@ -67,7 +68,7 @@ export class Vouched {
     const { isLooking } = this
     const number = await this.lookFor(bytes)
     if (number !== NONE || !isLooking) return number
-    while (this.isLooking) await changeOrLook(this.words, LOOKING, 1, LOOK_MS)
+    while (this.isLooking) await changeOrLook(this.words, LOOKING, Looking.ON, LOOK_MS)
     return this.lookFor(bytes)
   }
   /** Hashing takes a while, and most bytes show by their number that they are none. */

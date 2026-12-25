@@ -9,7 +9,7 @@ import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { FOREIGN } from "../../../../../kernel/late/vouched.ts"
 import { NONE } from "../../../core.ts"
-import { bytesOf, endWorlds, failureOf, one, receiptFor, World } from "./world.ts"
+import { bytesOf, endWorlds, failureOf, one, receiptFor, wasmOf, World } from "./world.ts"
 
 const FIRST = bytesOf("first")
 const SECOND = bytesOf("second one")
@@ -48,17 +48,15 @@ test("a receipt that is no good fails the call, before anything starts", async (
   for (const [receipts, message] of refused) expect(() => start(receipts)).toThrow(message)
 })
 test("later pages will know the programs of receipts, and no others", async () => {
-  const [first, second] = await Promise.all([FIRST, SECOND].map(receiptFor))
-  const world = start([first])
-  const { runtime, remembered } = world
+  const [bytes, others] = [wasmOf(100), wasmOf(200)] as const
+  const [first, second] = [await receiptFor(FIRST), await receiptFor(bytes)] as const
+  const { runtime, remembered } = start([first])
   await runtime.programs.ready
-  expect(remembered).toEqual([first!.output.sha256])
-  const strange = one("strange", { source: async () => bytesOf("strange") })
-  const known = one("second", { source: async () => SECOND, prepared: second })
-  await runtime.programs.preload(strange).catch(() => {})
-  expect(remembered).toEqual([first!.output.sha256])
-  await runtime.programs.preload(known)
-  expect(remembered).toEqual([first, second].map((receipt) => receipt!.output.sha256))
+  expect(remembered).toEqual([first.output.sha256])
+  await runtime.programs.preload(one("strange", { source: async () => others }))
+  expect(remembered).toEqual([first.output.sha256])
+  await runtime.programs.preload(one("second", { source: async () => bytes, prepared: second }))
+  expect(remembered).toEqual([first, second].map(({ output }) => output.sha256))
   // Whatever the page writes into a file by itself is not its word for that.
   await runtime.filesystem.writeFile("/tmp/copy", bytesOf("copy"), { mode: 0o755 })
   expect(remembered).toHaveLength(2)

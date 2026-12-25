@@ -34,11 +34,11 @@ afterEach(() => {
 })
 interface Answers {
   /** What it says when it is asked, or never. */
-  readonly rows?: Promise<readonly unknown[]>
+  readonly read?: () => Promise<readonly unknown[]>
   readonly write?: () => Promise<void>
 }
 /** A page whose system has the program `system`. */
-async function pageWith({ rows = Promise.resolve([]), write = async () => {} }: Answers = {}) {
+async function pageWith({ read = async () => [], write = async () => {} }: Answers = {}) {
   const system = await contentsOf("system")
   const image = new SystemImage({
     entries: [{ name: "system", paths: ["/bin/system"], at: 0, ...system }],
@@ -48,7 +48,7 @@ async function pageWith({ rows = Promise.resolve([]), write = async () => {} }: 
   const written: Row[] = []
   const errors: unknown[] = []
   const book: Book = {
-    read: () => rows,
+    read,
     write: (more) => {
       written.push(...more)
       return write()
@@ -71,7 +71,7 @@ test("programs of earlier pages are known, and those for another kernel are not"
     rowOf("other version", { version: PACK_VERSION + 1 }),
     rowOf("two"),
   ])
-  const { numberOf, written } = await pageWith({ rows: Promise.resolve(rows) })
+  const { numberOf, written } = await pageWith({ read: async () => rows })
   const names = ["one", "two", "other tool", "other version", "stranger"]
   expect(await Promise.all(names.map(numberOf))).toEqual([1, 2, NONE, NONE, NONE])
   // To know a program is no reason to write it down again.
@@ -80,7 +80,7 @@ test("programs of earlier pages are known, and those for another kernel are not"
 test("a row names a program by the hash of all its bytes, and nothing else in it helps", async () => {
   const { sha256 } = await rowOf("one")
   const rows = [await rowOf("two", { sha256 }), await rowOf("three", { size: 5, sha256 })]
-  const { numberOf } = await pageWith({ rows: Promise.resolve(rows) })
+  const { numberOf } = await pageWith({ read: async () => rows })
   expect(await Promise.all(["two", "three"].map(numberOf))).toEqual([NONE, NONE])
 })
 test("whatever else is in the database counts for nothing", async () => {
@@ -95,33 +95,33 @@ test("whatever else is in the database counts for nothing", async () => {
     { ...good, sha256: 1 },
     { ...good, size: "3" },
   ]
-  const { numberOf, vouched } = await pageWith({ rows: Promise.resolve(wrong.concat(good)) })
+  const { numberOf, vouched } = await pageWith({ read: async () => wrong.concat(good) })
   expect(await numberOf("one")).toBe(1)
   expect(vouched.count).toBe(1)
 })
 test("a program of the system keeps its own number", async () => {
   const { vouched, numberOf } = await pageWith({
-    rows: Promise.resolve([await rowOf("system"), await rowOf("one")]),
+    read: () => Promise.all([rowOf("system"), rowOf("one")]),
   })
   expect(await numberOf("one")).toBe(1)
   expect(vouched.count).toBe(1)
 })
 test("a page writes down what it vouches for, once a day", async () => {
   const rows = [await rowOf("today"), await rowOf("before", { day: TODAY - 1 })]
-  const { note, written } = await pageWith({ rows: Promise.resolve(rows) })
+  const { note, written } = await pageWith({ read: async () => rows })
   await note("today", "before", "new")
   await note("before", "new")
   expect(written).toEqual([await rowOf("before"), await rowOf("new")])
 })
 test("a program that was for another kernel is for this one from when a page vouches for it", async () => {
   const rows = [await rowOf("one", { tool: WAFFLIFY_REVISION - 1 })]
-  const { note, written } = await pageWith({ rows: Promise.resolve(rows) })
+  const { note, written } = await pageWith({ read: async () => rows })
   await note("one")
   expect(written).toEqual([await rowOf("one")])
 })
 test("a database that answers late holds up nobody for long, and its rows count from then on", async () => {
   const late = Promise.withResolvers<readonly unknown[]>()
-  const { vouched, note, numberOf, written } = await pageWith({ rows: late.promise })
+  const { vouched, note, numberOf, written } = await pageWith({ read: () => late.promise })
   await note("new")
   expect(vouched.isLooking).toBe(true)
   // It never answers here, and still the wait ends.
@@ -134,14 +134,14 @@ test("a database that answers late holds up nobody for long, and its rows count 
 })
 test("without a database nothing is known or written, and nobody hears of it again", async () => {
   const { note, numberOf, written, errors } = await pageWith({
-    rows: Promise.reject(new DOMException("no database", "SecurityError")),
+    read: () => Promise.reject(new DOMException("no database", "SecurityError")),
   })
   expect(await numberOf("one")).toBe(NONE)
   await note("one")
   expect([written, errors]).toEqual([[], []])
 })
 test("a system that ends in the meantime leaves no Worker waiting", async () => {
-  const { vouched, numberOf } = await pageWith({ rows: new Promise(() => {}) })
+  const { vouched, numberOf } = await pageWith({ read: () => new Promise(() => {}) })
   const asked = numberOf("one")
   ended.abort()
   expect(vouched.isLooking).toBe(false)

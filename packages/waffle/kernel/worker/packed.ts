@@ -68,11 +68,11 @@ const UNKNOWN_STRANGER =
   "A prepared program in the workspace can't run, because this page has no receipt for it. " +
   "Install it again, or give its receipt to the page in `preparedReceipts`."
 /**
- * What a person has to know about a refused file that no page has vouched for, when it says that a build has packed it. Such a
- * file can say what it likes. So nothing else depends on this, and no words of the file are in the text.
+ * What a person has to know when the kernel refuses this file, which no page has vouched for, and which says that a build has
+ * packed it. Such a file can say what it likes. So nothing else depends on this, and no words of the file are in the text.
  */
-export function strangerProblem(source: Uint8Array, error: unknown): string | undefined {
-  if (!(error instanceof WebAssembly.CompileError) || !isPacked(source)) return undefined
+export function strangerProblem(source: Uint8Array): string | undefined {
+  if (!isPacked(source)) return undefined
   try {
     return versionProblem(packedIn(source)) ? OLD_STRANGER : UNKNOWN_STRANGER
   } catch {
