@@ -5,6 +5,7 @@
 import * as fs from "node:fs"
 import { createServer } from "node:net"
 import { USER } from "../../../../core.ts"
+import { MOST_LINKS } from "../../../../../../kernel/node/folder/walk.ts"
 import type { PageCase } from "../../case.ts"
 import { asCase, type FolderCase } from "./mounted.ts"
 import type { Tree } from "./tree.ts"
@@ -33,6 +34,10 @@ const READ_ONLY = "Read-only file system"
 const LOOP = "Symbolic link loop"
 const DENIED = "Permission denied"
 const NOT_OPEN = "Bad file descriptor"
+/** Two chains of so many links are more than one path may follow. */
+const CHAIN = MOST_LINKS / 2
+/** To leave the folder counts as one more. */
+const TWICE_OUT = 2
 
 const CASES: readonly FolderCase[] = [
   {
@@ -251,6 +256,19 @@ const CASES: readonly FolderCase[] = [
     prepare: (tree) => tree.link("/work/round", "round"),
     got: ({ asks }) =>
       asks("symlink /host/round /work/round open /host/round . open /work/round ."),
+  },
+  {
+    name: "a path may follow so many links in all, however often it leaves the folder",
+    right: ["open: 4", "read: inside", `open: ${LOOP}`],
+    prepare(tree) {
+      for (const [chain, end] of Object.entries({ first: `second${CHAIN}`, second: "file" })) {
+        // Each link stays in the folder but for the first one, which says a path of the system.
+        tree.link(`/host/${end}`, `${chain}1`)
+        for (let i = 2; i <= CHAIN; i++) tree.link(`${chain}${i - 1}`, `${chain}${i}`)
+      }
+    },
+    got: ({ asks }) =>
+      asks(`open /host/first${CHAIN - TWICE_OUT} . read 9 open /host/first${CHAIN} .`),
   },
   {
     name: "a working directory that was deleted has no name",

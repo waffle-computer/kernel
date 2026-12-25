@@ -7,6 +7,7 @@ import { join } from "node:path"
 import {
   EACCES,
   EINVAL,
+  EIO,
   ELOOP,
   ENAMETOOLONG,
   ENOENT,
@@ -68,13 +69,16 @@ const MOUNT = 1_000_000
 const DEVICE = 1_000_000n
 interface Pretended {
   readonly names: readonly string[]
-  readonly system?: bigint
+  /** Its kind, or why the computer doesn't say it. */
+  readonly system?: bigint | number
+  /** The same for the number of the mount. */
+  readonly mount?: number
   /** Without another device it is as if a directory of the same disk were mounted. */
   readonly hasDevice?: boolean
 }
 function mounted(
   tree: Tree,
-  { names, system = System.EXT4, hasDevice = true }: Pretended,
+  { names, system = System.EXT4, mount = MOUNT, hasDevice = true }: Pretended,
 ): Partial<Computer> {
   const inodes = new Set(names.map((name) => fs.lstatSync(tree.at(name), { bigint: true }).ino))
   const isThere = (file: number): boolean => {
@@ -82,7 +86,7 @@ function mounted(
     return typeof seen !== "number" && inodes.has(seen.ino)
   }
   return {
-    mountOf: (file) => (isThere(file) ? MOUNT : computer.mountOf(file)),
+    mountOf: (file) => (isThere(file) ? mount : computer.mountOf(file)),
     systemOf: (file) => (isThere(file) ? system : computer.systemOf(file)),
     look(file) {
       const seen = computer.look(file)
@@ -123,6 +127,13 @@ const IN_SUB = [
   "bound/x",
   "bound-link",
 ]
+
+/** What the computer answers for a file system that has no files for programs. */
+const NO_STORAGE = {
+  "/proc": System.PROC,
+  "/sys": 0x62656572n,
+  "a system that it can't name": -EIO,
+}
 
 const DEEP = 200
 /** After so many names a walk lets go of the directories behind it. */
@@ -256,6 +267,14 @@ const WALKS: readonly WalkCase[] = [
         walk.close()
         return text
       }),
+  },
+  {
+    name: "what can be opened but not looked at is an error, and is closed again",
+    right: [-EIO, -EIO, "/top/a"],
+    calls: (tree) => ({
+      look: (file) => (pathOf(file) === tree.at("a/b") ? -EIO : computer.look(file)),
+    }),
+    got: (walked) => all(walked, "a/b", "a/b/file", "a"),
   },
 
   // What changes meanwhile
@@ -497,6 +516,12 @@ const WALKS: readonly WalkCase[] = [
       }),
   },
   {
+    name: "nobody gets where the computer doesn't say which mount it is",
+    right: [-EIO, -EIO, -EIO, "/top/a/file"],
+    calls: pretends({ mount: -EIO }),
+    got: (walked) => all(walked, "sub", "sub/file", "bound", "a/file"),
+  },
+  {
     name: "an error of another mount is as if nothing were there",
     right: [-ENOENT, -ENOENT, -ENOENT, -ENAMETOOLONG],
     calls: pretends(),
@@ -567,8 +592,8 @@ const WALKS: readonly WalkCase[] = [
       return answers
     },
   },
-  ...[System.PROC, 0x62656572n].map((system): WalkCase => ({
-    name: `also with crossMounts nobody gets into ${system === System.PROC ? "/proc" : "/sys"}`,
+  ...Object.entries(NO_STORAGE).map(([what, system]): WalkCase => ({
+    name: `also with crossMounts nobody gets into ${what}`,
     right: ["/top/sub (shut)", -ENOENT, -ENOENT, -EACCES, -EACCES],
     crossMounts: true,
     calls: pretends({ system }),
@@ -581,8 +606,7 @@ const WALKS: readonly WalkCase[] = [
     calls(tree) {
       // `a/b` looks like the folder, and has another mount.
       const top = fs.statSync(tree.top, { bigint: true })
-      const isInner = (file: number): boolean =>
-        fs.readlinkSync(`/proc/self/fd/${file}`) === tree.at("a/b")
+      const isInner = (file: number): boolean => pathOf(file) === tree.at("a/b")
       return {
         mountOf: (file) => (isInner(file) ? MOUNT : computer.mountOf(file)),
         look: (file) => (isInner(file) ? top : computer.look(file)),
@@ -600,7 +624,30 @@ const WALKS: readonly WalkCase[] = [
       return answers
     },
   },
+  {
+    name: "a directory mounted once more in itself is not the root of the computer",
+    right: ["/top/a/b/c", "/top/a/b"],
+    crossMounts: true,
+    calls(tree) {
+      fs.mkdirSync(tree.at("a/b/c/d"))
+      // Above `c` there is `b`, which looks the same. Only at the root that is the end.
+      const outer = fs.statSync(tree.at("a/b"), { bigint: true })
+      const isInner = (file: number): boolean => pathOf(file) === tree.at("a/b/c")
+      return {
+        mountOf: (file) => (isInner(file) ? MOUNT : computer.mountOf(file)),
+        look: (file) => (isInner(file) ? outer : computer.look(file)),
+      }
+    },
+    got(walked) {
+      const start = walked.held("a/b/c/d")
+      const answers = ["..", "../.."].map((path) => walked.to(path, { start }))
+      walked.calls.close(start.file)
+      return answers
+    },
+  },
 ]
+/** Where a file that is open lies now. */
+const pathOf = (file: number): string => fs.readlinkSync(`/proc/self/fd/${file}`)
 const inodeOf = ({ calls, tree }: Walked, path: string): bigint => {
   const file = calls.openTop(tree.at(path))
   const { ino } = lookedAt(calls, file)

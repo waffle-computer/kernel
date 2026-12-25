@@ -2,14 +2,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { openSync } from "node:fs"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
-import { Folders } from "../../../../../../kernel/node/folder/folders.ts"
+import type { Folders } from "../../../../../../kernel/node/folder/folders.ts"
 import type { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
-import { folderOnPage } from "../../../../../../kernel/node/folder/install.ts"
 import { TOP } from "../../../../../../kernel/node/folder/table.ts"
 import { Said, Word } from "../../../../../../kernel/node/folder/turn.ts"
-import { MountKind } from "../../../../../../kernel/page/api/mounts/options.ts"
-import { makeWorld } from "../../../../world.ts"
 import { sleep } from "../../case.ts"
+import { foldersWith, orderOf } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
 
 const THREAD = 1
@@ -21,20 +19,8 @@ let threads: ForThreads
 
 beforeEach(() => {
   tree = new Tree()
-  const { kernel } = makeWorld()
-  folderOnPage.tables!(kernel)
-  const memory = { make: (bytes: number) => new SharedArrayBuffer(bytes) }
-  folders = new Folders(kernel, memory, { share: (shared) => void (threads = shared) })
-  folders.open({
-    type: MountKind.Host,
-    place: "/host",
-    isMade: false,
-    hostPath: tree.top,
-    readOnly: true,
-    noexec: false,
-    crossMounts: false,
-    owner: { uid: 0, gid: 0 },
-  })
+  folders = foldersWith((shared) => void (threads = shared))
+  folders.open(orderOf(tree))
   threads.begin(THREAD)
 })
 afterEach(() => {
