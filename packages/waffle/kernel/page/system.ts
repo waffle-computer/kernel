@@ -27,7 +27,8 @@ import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { Runners } from "../lane/runners.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
-import type { KnownMemory } from "../worker/shared-images.ts"
+import { reservedFor } from "../worker/settled.ts"
+import { type KnownMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { ForkTool } from "./fork-tool.ts"
@@ -153,8 +154,6 @@ const REST_MS = 10_000
 /** More have not made anything faster: programs then share the caches and the memory of the computer. */
 const MOST_WORKERS = 8
 export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwareConcurrency || 1)
-/** What a memory of a program with threads may grow to. The released programs ask for that. */
-const MOST_PAGES = 4096
 const GIVEN_UP = "this system was given up"
 
 async function loadPrograms(load: Load, guests: readonly string[]): Promise<ImageData> {
@@ -511,7 +510,7 @@ export class System {
   }
   private shareMemory(shared: KnownMemory, from: number): void {
     this.memories.push(shared)
-    this.countPages(this.host.mostPages)
+    this.countPages(reservedFor(this.host.mostPages))
     for (const remote of this.remotes.values()) {
       if (remote.number === from) continue
       this.send(remote, { shared })
