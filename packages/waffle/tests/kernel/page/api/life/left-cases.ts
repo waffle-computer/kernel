@@ -1,0 +1,109 @@
+/** How a page gives its volume to others when somebody leaves it, or comes back, before it is done with the last step. */
+import { Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import type { RuntimeStartupStage } from "../../../../../vfs/shared/startup-stage.ts"
+import type { PageCase } from "../case.ts"
+import { sh } from "./in-page.ts"
+import {
+  encoder,
+  Eyes,
+  inVolume,
+  isInLine,
+  isVolumeFree,
+  leftBy,
+  MARK,
+  ownVolume,
+  slowDisk,
+  until,
+  volumeLock,
+  whenDiskHangs,
+  withRuntime,
+} from "./tools.ts"
+
+const HIDDEN = "Error: The page was hidden while its persistent filesystem was opening"
+
+/** Why the start is over, and whether others can have the volume then. */
+async function leaveAt(moment: RuntimeStartupStage): Promise<unknown[]> {
+  const volume = "life-left-early"
+  const eyes = new Eyes()
+  const options = inVolume(volume, {
+    workspaceOwnership: { park: "never" },
+    onStartupStage: (stage) => {
+      if (stage === moment) setTimeout(() => eyes.see(Sight.Left))
+    },
+  })
+  const work = async ({ filesystem }: { filesystem: { ready(): Promise<void> } }) => {
+    const how = await filesystem.ready().then(() => "ready", String)
+    return [how, await until(() => isVolumeFree(volume))]
+  }
+  return withRuntime(options, work, undefined, eyes)
+}
+
+export const leftCases: readonly PageCase[] = [
+  {
+    name: "a page that is left while its runtime starts gives its volume away, also if it keeps it when hidden",
+    right: [HIDDEN, true, HIDDEN, true, {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const said: unknown[] = []
+      const left = await leftBy(async () => {
+        said.push(...(await leaveAt("lock-acquired")), ...(await leaveAt("storage-ready")))
+      })
+      return said.concat(left)
+    },
+  },
+  {
+    name: "a page that is hidden once more before it has its volume back leaves the line for it",
+    right: [true, true, "before\nafter\n"],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-hidden-twice"
+      const eyes = new Eyes()
+      return withRuntime(
+        inVolume(volume),
+        async (runtime) => {
+          await sh(runtime, "echo before >/work/file")
+          eyes.see(Sight.Hidden)
+          const giveBack = await ownVolume(volume)
+          eyes.see(Sight.Visible)
+          const wasInLine = await until(() => isInLine(volume))
+          eyes.see(Sight.Hidden)
+          const hasLeft = await until(async () => !(await isInLine(volume)))
+          giveBack()
+          eyes.see(Sight.Visible)
+          const text = await sh(runtime, "echo after >>/work/file; sync; cat /work/file")
+          return [wasInLine, hasLeft, text]
+        },
+        undefined,
+        eyes,
+      )
+    },
+  },
+  {
+    name: "a page that is seen again during its last save keeps its volume, although another one waits for it",
+    right: [false, "before\nafter\n", true],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-last-save"
+      const eyes = new Eyes()
+      let hasOther = false
+      const said = await withRuntime(
+        inVolume(volume, { workers: { disk: slowDisk } }),
+        async (runtime) => {
+          await sh(runtime, "echo before >/work/file; sync")
+          void navigator.locks.request(volumeLock(volume), () => void (hasOther = true))
+          await until(() => isInLine(volume))
+          const saving = whenDiskHangs()
+          await runtime.filesystem.writeFile("/work/marked", encoder.encode(MARK))
+          eyes.see(Sight.Hidden)
+          await saving
+          eyes.see(Sight.Visible)
+          const text = await sh(runtime, "echo after >>/work/file; sync; cat /work/file")
+          return [hasOther, text]
+        },
+        undefined,
+        eyes,
+      )
+      return said.concat(await until(() => hasOther))
+    },
+  },
+]
