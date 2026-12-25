@@ -187,6 +187,19 @@ export const body = (code: readonly number[]): Uint8Array =>
   new Uint8Array(u32(code.length).concat(code))
 export const get = (local: number): number[] => [Op.LOCAL_GET, local]
 
+/** How large a memory or a table is at first and at most. */
+export interface Limits {
+  readonly flags: number
+  readonly initial: number
+  readonly most: number | undefined
+}
+export const HAS_MAXIMUM = 1
+export function limits(cursor: Cursor): Limits {
+  const flags = cursor.byte()
+  const initial = cursor.u32()
+  return { flags, initial, most: flags & HAS_MAXIMUM ? cursor.u32() : undefined }
+}
+
 export interface Part {
   readonly id: Section
   readonly from: number

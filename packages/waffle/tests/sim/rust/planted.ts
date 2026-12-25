@@ -86,14 +86,13 @@ const lives = [
     "    let settled = settle();\n",
     "    let settled = 0;\n",
   ),
-  // The core in TypeScript gives it back right after that, so only a look between the two finds it. The next fault has a part of
-  // the same text, so this one comes first.
+  // The core in TypeScript gives it back right after that, so only a look between the two finds it.
   fault(
     "broken-call-keeps-the-lock",
     FREE,
     LOCK,
-    "        settle();\n        unlock();\n",
-    "        { settle(); }\n",
+    "        tell_disk();\n        unlock();\n",
+    "        tell_disk();\n",
   ),
   fault(
     "broken-call-left-half-done",

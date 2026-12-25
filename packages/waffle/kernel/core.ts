@@ -174,18 +174,22 @@ export {
   Time,
   newStat,
 } from "./core-ts/files/src/store.ts"
-export { type Around, type Beside, type CoreModules, RustCore } from "./core/core.ts"
-export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
-export { PageCore } from "./core/page.ts"
-export { type FileFacts, FilesInRust } from "./core/files-in-rust.ts"
+export type { Around, Beside, CoreModules, RustCore } from "./core/core.ts"
+export { coreFrom, LaneCore } from "./core/core-from.ts"
+export { type BytesOf, type CoreSource, wordsOf } from "./core/source.ts"
+export type { PageInRust } from "./core/page-in-rust.ts"
+export type { LaneCore as LanesInRust } from "./core/lane-core.ts"
+export type { FileFacts, FilesInRust } from "./core/files-in-rust.ts"
+export type { WatchesInRust } from "./core/watches-in-rust.ts"
+export type { EventsInRust } from "./core/events-in-rust.ts"
+export type { QuestionsInRust } from "./core/questions-in-rust.ts"
 export { ActsAs, PathHow } from "./core/shared-numbers.ts"
 export type { AskedPath, Beside as SaidBeside } from "./core/page.ts"
 export { LONGEST_PATH } from "./core/area.ts"
-export { PipesInRust } from "./core/pipes-in-rust.ts"
+export type { PipesInRust } from "./core/pipes-in-rust.ts"
 export type { PipePair } from "./core/host-calls.ts"
-export { LocksInRust, type RangeRequest } from "./core/locks-in-rust.ts"
-export { type Limits, memoryOutside } from "./core/memory-outside.ts"
-export { waitsOf } from "./core/waits.ts"
+export type { LocksInRust, RangeRequest } from "./core/locks-in-rust.ts"
+export type { TerminalsInRust } from "./core/terminals-in-rust.ts"
 export { Waiter } from "./core-ts/late/askings.ts"
 export { Proc } from "./core-ts/late/proc.ts"
 export { processors } from "./core-ts/late/processors.ts"
@@ -215,7 +219,6 @@ export {
   newAddress,
   newReceived,
 } from "./core-ts/terminals/kernel/sockets.ts"
-export { Lflag, Oflag, TermiosWord } from "./core-ts/terminals/kernel/termios.ts"
 export {
   Master,
   PTY_MAJOR,

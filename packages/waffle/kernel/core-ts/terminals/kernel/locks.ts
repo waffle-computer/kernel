@@ -98,7 +98,7 @@ export class Locks implements DescriptorLocks {
     if (this.dropAll((row) => this.isRow(row, LockKind.FLOCK, file) || this.isRow(row, LockKind.FILE, file))) this.wake(this.placeOf(file, inode))
   }
   /** Rust also locks what isn't in the store, such as a pipe, and gives it this number below 0: `LockPlace` in `ground/src/tables/locks.rs`. */
-  private placeOf(file: number, inode: number): number {
+  placeOf(file: number, inode: number): number {
     // The page closes a file of the store that no process has open.
     if (file === NONE) return inode
     const kind: FileKind = this.kernel.fileWord(file, F.Kind)
