@@ -203,10 +203,10 @@ testInRust("none are made while a program waits for room, or after it has found 
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
   expect(await afterwards(host)).toEqual({ ahead: 2, held: 4 })
   host.slots.makeRoom()
-  // Others have left just enough for empty ones.
+  // Others have left enough for empty ones, but not for `bash`.
   const others = memory.pages - 4
   host.kernel.countMemory(others)
-  expect((await sh(host, "", { argv: ["/usr/bin/clear"] })).status).not.toBe(0)
+  expect((await sh(host, "", { argv: ["/usr/bin/bash", "-c", ":"] })).status).not.toBe(0)
   expect(host.counters.starved).toBeGreaterThan(0)
   expect(await afterwards(host)).toEqual({ ahead: 2, held: 0 })
   host.kernel.countMemory(-others)
