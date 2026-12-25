@@ -120,6 +120,34 @@ export const CASES: Readonly<Record<string, Case>> = {
     equal("room for a program", play.settle(TWO, 1), -NOMEM)
     equal("its runner", play.workers.of(TWO, MemberField.Runner), 0)
   },
+  /** Areas are not counted, so they still find room when a program doesn't. */
+  "all members together have so many pages, and no more"(play, equal) {
+    play.workers.words[GroupsHead.MostMemberPages] = 20
+    group(play, ONE, TWO)
+    equal("some", play.grow(ONE, 14) >= 0, true)
+    equal("more than is left", play.grow(TWO, 5), -NOMEM)
+    equal("just as many as are left", play.grow(TWO, 4) >= 0, true)
+    equal("one more", play.grow(ONE, 1), -NOMEM)
+    equal("an area", play.create(ONE, 30 * 64 * KIB) > 0, true)
+    play.join(ONE, THREE)
+    equal("room for a program", play.settle(THREE, 1), -NOMEM)
+    equal("its runner", play.workers.of(THREE, MemberField.Runner), 0)
+    group(play, FAR)
+    equal("another group", play.grow(FAR, 19) >= 0, true)
+    play.over(TWO)
+    equal("while its runner is there", play.grow(ONE, 1), -NOMEM)
+    play.runnerGone(TWO)
+    equal("what it had", play.grow(ONE, 5) >= 0, true)
+    equal("and no more", play.grow(ONE, 1), -NOMEM)
+  },
+  "a page says how many pages members may have"(_, equal, code) {
+    const most = (memberPages?: number): number =>
+      new Workers(code, { rows: ROWS, members: MEMBERS, memberPages }).words[
+        GroupsHead.MostMemberPages
+      ]!
+    equal("so many", most(16), 16)
+    equal("all that there are", most(), 65536)
+  },
   "one group gets half of the rows, and no rows are left"(play, equal) {
     group(play, ONE)
     const area = play.create(ONE, 8)

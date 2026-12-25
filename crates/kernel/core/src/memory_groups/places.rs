@@ -8,6 +8,7 @@ use ground::free::Fresh;
 use ground::ids::{GroupRowId, MemoryId, Slot};
 use ground::lock::{self, Locked, Quiet};
 use ground::packed::Packed;
+use ground::tables::global;
 use ground::tables::memory_groups::{GroupRow, RunnerId, Units};
 use ground::word::Named;
 
@@ -108,6 +109,19 @@ fn bytes_of(pages: u32) -> Result<u32, Errno> {
     }
     pages.checked_mul(PAGE_BYTES).ok_or(Errno::ENOMEM)
 }
+/// `ENOMEM` when all members together would have more for themselves than the page allows. What was theirs counts until they are
+/// gone. Areas don't count, so this leaves room for them.
+fn may_have(quiet: Quiet, memory: MemoryId, more: u32) -> Result<(), Errno> {
+    let own = parts(quiet, memory)
+        .filter(|&part| kind_in(memory, part) == Some(GroupRowKind::Pages))
+        .fold(more / PAGE_BYTES, |sum, part| {
+            sum.saturating_add(part.row().length().get() / PAGE_BYTES)
+        });
+    if own > global::most_member_pages().get() {
+        return Err(Errno::ENOMEM);
+    }
+    Ok(())
+}
 /// Pages for what the program of the caller brings along. From here on the Worker `runner` may write for the process. So it hears
 /// of the memory only after this. Answers their place.
 #[unsafe(no_mangle)]
@@ -120,8 +134,10 @@ pub extern "C" fn place_pages(caller: u32, runner: u32, pages: u32) -> Answer {
         if !me.process.runner().is(None) {
             return Err(Errno::EBUSY.into());
         }
+        let bytes = bytes_of(pages)?;
+        may_have(locked.quiet(), memory, bytes)?;
         locked.set(me.process.runner(), Some(runner));
-        add_pages(locked, home, memory, bytes_of(pages)?)
+        add_pages(locked, home, memory, bytes)
     })
     .into()
 }
@@ -132,6 +148,7 @@ pub extern "C" fn grow_pages(caller: u32, pages: u32) -> Answer {
     lock::with(&mut outside, me.worker, |locked| {
         let (home, memory) = member(me)?;
         let bytes = bytes_of(pages)?;
+        may_have(locked.quiet(), memory, bytes)?;
         let room = place_behind_own(locked.quiet(), home, memory, bytes);
         let Some(Place { after, at }) = room else {
             return add_pages(locked, home, memory, bytes);

@@ -72,6 +72,8 @@ globals! {
     proc_high: Word<u32> = PROC_HIGH;
     /// So many processes may share one memory, and so many of them were lost.
     most_members: Word<u32> = MOST_MEMBERS;
+    /// So many pages may they have for themselves together.
+    most_member_pages: Word<u32> = MOST_MEMBER_PAGES;
     losses: Word<Loss> = LOSSES;
     /// The last one that got a number.
     runners: Word<OrZero<RunnerId>> = RUNNERS;

@@ -21,6 +21,8 @@ export enum GroupsHead {
   GroupRowHint = 43,
   /** From this row on, none was ever used. */
   GroupRowHigh = 46,
+  /** So many pages may all members of a group have for themselves together. Areas don't count. */
+  MostMemberPages = 47,
   /** How many members were lost. After `MOST_LOSSES` it begins again, see `renumber` in `members.rs`. */
   Losses = 44,
   /** How many runners there were, so that no two have one number. After 2³² they repeat, when the first is long gone. */
@@ -104,7 +106,7 @@ export const MOST_TIMES = 2 ** (32 - GROUP_ROW_BITS) - 1
 export const MOST_LOSSES = 2 ** 31 - 1
 /** Whoever finds no place beside its own begins at a multiple of this, so that what grows by turns stays in few pieces. */
 export const STRIDE_BYTES = 4 * 1024 * 1024
-if (P.Fds <= MemberField.LostAt || G.Deaths <= GroupsHead.GroupRowHigh)
+if (P.Fds <= MemberField.LostAt || G.Deaths <= GroupsHead.MostMemberPages)
   throw new RangeError("the words of groups are somebody else's")
 
 /** What a page asks for. */
@@ -112,7 +114,14 @@ export interface GroupTable {
   /** A power of two, at most `MOST_GROUP_ROWS`. One group may use half of them. */
   readonly rows: number
   readonly members: number
+  /**
+   * How many of Wasm's pages all members of one group may have for themselves together. The rest of the memory is for areas then.
+   * Without it, only the memory's own maximum counts.
+   */
+  readonly memberPages?: number
 }
+/** More than any memory has. */
+const ALL_PAGES = 65536
 /** As many as any page needs. */
 export const USUAL_GROUPS: GroupTable = { rows: MOST_GROUP_ROWS, members: 16 }
 export const groupTableBytes = ({ rows }: GroupTable): number => rows * GroupRow.WORDS * WORD_BYTES
@@ -120,13 +129,14 @@ export const groupTableBytes = ({ rows }: GroupTable): number => rows * GroupRow
 export function formatGroups(
   words: Int32Array,
   place: number,
-  { rows, members }: GroupTable,
+  { rows, members, memberPages = ALL_PAGES }: GroupTable,
 ): void {
   if (rows > MOST_GROUP_ROWS || rows <= MAX_MEMORIES || !Number.isInteger(Math.log2(rows)))
     throw new RangeError(`a table for memory groups can't have ${rows} rows`)
   words[GroupsHead.GroupRows] = place
   words[GroupsHead.GroupRowCount] = rows
   words[GroupsHead.MostMembers] = members
+  words[GroupsHead.MostMemberPages] = memberPages
   words[GroupsHead.GroupRowHint] = MAX_MEMORIES
   words[GroupsHead.GroupRowHigh] = MAX_MEMORIES
   for (let memory = 0; memory < MAX_MEMORIES; memory++) {

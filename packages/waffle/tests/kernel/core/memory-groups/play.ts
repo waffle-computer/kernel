@@ -126,7 +126,10 @@ export class Play {
   }
   private pagesRefused(slot: number, pages: number): number {
     if (!this.books.isMember(slot)) return -Errno.SRCH
-    return this.refusal(this.memory(slot), pages * PAGE_BYTES, PAGE_BYTES, 1) ?? 0
+    const memory = this.memory(slot)
+    const own = this.books.ownIn(memory).reduce((sum, { bytes }) => sum + bytes / PAGE_BYTES, pages)
+    if (own > this.workers.words[GroupsHead.MostMemberPages]!) return -Errno.NOMEM
+    return this.refusal(memory, pages * PAGE_BYTES, PAGE_BYTES, 1) ?? 0
   }
   private addPages(slot: number, units: number, pages: number): void {
     const range = { at: units * UNIT_BYTES, bytes: pages * PAGE_BYTES }

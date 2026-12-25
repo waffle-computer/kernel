@@ -1,7 +1,7 @@
 /** Two Workers with the module on one set of small tables. Each can be stopped before any of its stores. */
 import { Answer, Caller } from "../../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables } from "../../../../kernel/core/tables.ts"
-import { GroupRow, GroupsHead } from "../../../../kernel/core/memory-groups.ts"
+import { GroupRow, GroupsHead, type GroupTable } from "../../../../kernel/core/memory-groups.ts"
 import { MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   G,
@@ -62,7 +62,7 @@ export class Workers {
   /** How many more stores the Worker makes before it stops. */
   left = Infinity
   private readonly parts: readonly Int32Array[]
-  constructor(module: WebAssembly.Module, groups = { rows: ROWS, members: MEMBERS }) {
+  constructor(module: WebAssembly.Module, groups: GroupTable = { rows: ROWS, members: MEMBERS }) {
     const tables = newTables(this.at, groups.rows > 0 ? groups : undefined)
     this.words = new Int32Array(tables.buffer)
     this.calls = new Map(

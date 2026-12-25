@@ -54,12 +54,15 @@ export class Books {
     this.memoryOf.set(slot, memory)
     this.pages.set(slot, [])
   }
-  /** All that is in use in a memory. */
-  rangesIn(memory: number): Range[] {
-    const pages = Array.from(this.memoryOf)
+  /** What processes have for themselves in a memory, also those that are over and may still write. */
+  ownIn(memory: number): Range[] {
+    return Array.from(this.memoryOf)
       .filter(([, of]) => of === memory)
       .flatMap(([slot]) => this.pages.get(slot)!)
-    return pages.concat(this.areasIn(memory))
+  }
+  /** All that is in use in a memory. */
+  rangesIn(memory: number): Range[] {
+    return this.ownIn(memory).concat(this.areasIn(memory))
   }
   areasIn(memory: number): Area[] {
     return Array.from(this.areas.values()).filter((area) => area.memory === memory)

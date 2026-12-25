@@ -24,6 +24,8 @@ function numbersFrom(seed: number): (below: number) => number {
 }
 const LARGEST_AREA = 40 * 65536
 const LARGEST_PAGES = 40
+/** In half of the runs all members of a group may have so many pages together, and up to twice as many. */
+const FEWEST_MEMBER_PAGES = 50
 /** Near the last numbers, so that rows are used up and losses begin again. */
 const FEW_LEFT = 6
 
@@ -83,6 +85,8 @@ export function randomRun(
   const play = new Play(new Workers(code))
   const { words } = play.workers
   if (any(2) === 0) words[GroupsHead.Losses] = MOST_LOSSES - any(FEW_LEFT)
+  if (any(2) === 0)
+    words[GroupsHead.MostMemberPages] = FEWEST_MEMBER_PAGES + any(FEWEST_MEMBER_PAGES)
   for (let row = MAX_MEMORIES; row < ROWS; row++)
     if (any(3) === 0) words[rowWord(words, row, GroupRow.Times)] = MOST_TIMES - any(FEW_LEFT)
   for (let step = 0; step < steps && play.wrong.length === 0; step++)
