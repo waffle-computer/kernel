@@ -8,7 +8,7 @@ use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, Node, PageId, Slot, WorkerId};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, Node, Owner, PageId, Slot};
 use crate::rows::{Cut, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Hint, Named, OrZero, Word};
@@ -328,7 +328,7 @@ row! {
         /// How many pages of files in memory it still keeps although nobody needs them.
         places_lost: Word<i32> = PLACES_LOST;
         /// The first page that each Worker has taken for a long write, see `held_pages`.
-        held: [Word<OrZero<PageId>>; WorkerId::MOST as usize] = HELD;
+        held: [Word<OrZero<PageId>>; Owner::MOST.next_power_of_two() as usize] = HELD;
         mounts: [Mount; store::MAX_VOLUMES as usize] = MOUNTS;
         next_file: Word<i32> = NEXT_FILE;
         /// The number of the last question to the page.

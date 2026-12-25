@@ -1,10 +1,10 @@
 //! Pages that a Worker has taken for a long write. The program's bytes go into them without the lock, and a later change puts them
 //! into the file. Until then no file has them, so only a [`HeldPage`] leads there, and that is no [`PageId`] yet.
 //!
-//! They follow each other by the word `again`, from a word per Worker in the head. A Worker that ends in between leaves them
-//! there, and whoever buries it gives them back.
+//! They follow each other by the word `again`, from a word in the head for each Worker and for the page itself. A Worker that ends in
+//! between leaves them there, and whoever buries it gives them back.
 use crate::bytes::Bytes;
-use crate::ids::{InodeId, PageId, WorkerId};
+use crate::ids::{InodeId, Owner, PageId};
 use crate::layout::page_state;
 use crate::lock::{Locked, Outside};
 use crate::rows::Cut;
@@ -61,29 +61,29 @@ impl HeldPage {
     }
 }
 
-/// Where the pages of a Worker begin.
+/// Where the pages of a Worker or of the page itself begin.
 #[inline(always)]
-fn first_of(worker: WorkerId) -> &'static Word<OrZero<PageId>> {
+fn first_of(worker: Owner) -> &'static Word<OrZero<PageId>> {
     head().held().at(worker.index())
 }
 /// Whether this Worker has any. No other one changes that.
 #[inline(always)]
-pub fn has_held(worker: WorkerId) -> bool {
+pub fn has_held(worker: Owner) -> bool {
     first_of(worker).get().is_some()
 }
 #[inline(always)]
 pub fn first_held(locked: Locked) -> Option<HeldPage> {
-    first_of(locked.worker().as_worker()).get().map(HeldPage)
+    first_of(locked.worker()).get().map(HeldPage)
 }
 /// The same without the lock. No other Worker changes this as long as this one lives.
 #[inline(always)]
-pub fn my_first(_: &mut Outside, worker: WorkerId) -> Option<HeldPage> {
+pub fn my_first(_: &mut Outside, worker: Owner) -> Option<HeldPage> {
     first_of(worker).get().map(HeldPage)
 }
 /// All of them have gone to a file or were given back.
 #[inline(always)]
 pub fn hold_none(locked: Locked) {
-    locked.set(first_of(locked.worker().as_worker()), None);
+    locked.set(first_of(locked.worker()), None);
 }
 
 /// Which pages to take.
@@ -195,7 +195,7 @@ impl Chain {
     }
     #[inline(always)]
     fn end(self, locked: Locked) {
-        locked.set(first_of(locked.worker().as_worker()), self.first);
+        locked.set(first_of(locked.worker()), self.first);
     }
 }
 
