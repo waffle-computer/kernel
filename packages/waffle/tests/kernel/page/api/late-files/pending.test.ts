@@ -1,10 +1,16 @@
 /** Files whose contents come when a program opens them, as a product brings them. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { Pending } from "../../../../../kernel/late/pending.ts"
+import { serve } from "../../../../../kernel/page/own/late/serving.ts"
 import type { PendingFile } from "../../../../../kernel/page/types/pending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
+import { newStat, OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
 import { endAll, fill, forever, optionsFor, type Reader, soon, start } from "./reader.ts"
 
-afterEach(endAll)
+afterEach(async () => {
+  await endAll()
+  mock.restore()
+})
 
 const TEXT = "the contents"
 const PENDING = { code: "CONTENT_PENDING" }
@@ -162,6 +168,43 @@ test("a file that is emptied or loses its name keeps nobody waiting", async () =
   expect(await replaced).toBe("new")
 })
 
+test("whoever holds a file without a name waits for one download, however long it takes", async () => {
+  const { filesystem, files, pending, program, root } = await withTool()
+  const go = Promise.withResolvers<void>()
+  const signals: AbortSignal[] = []
+  filesystem.servePending(async (_, signal) => {
+    signals.push(signal)
+    await go.promise
+  })
+  const stat = newStat()
+  files.stat(ROOT_INO, "/tool", false, stat)
+  const looks = spyOn(pending, "look")
+  const reading = program("hold", "/tool")
+  await soon(() => files.handles().some(({ ino }) => ino === stat.row))
+  await root.unlink("tool")
+  await soon(() => signals.length === 1)
+  const before = looks.mock.calls.length
+  await soon(() => looks.mock.calls.length > before + 5)
+  expect(signals.map(({ aborted }) => aborted)).toEqual([false])
+  go.resolve()
+  // Nobody can fill it by a name, so this handler had nothing for it.
+  expect(await reading).toBe("IO")
+  expect(signals.length).toBe(1)
+})
+
+test("a handler that is gone by the time its code is there isn't asked", async () => {
+  const { pageFiles } = await withTool()
+  pageFiles.actFor(0, 0)
+  const handle = pageFiles.open(ROOT_INO, "/tool", OpenFlag.PATH, 0)
+  const handler = mock(forever)
+  const [here, gone] = [new AbortController().signal, AbortSignal.abort()]
+  await expect(serve(pageFiles, handler, handle, here, gone)).rejects.toMatchObject({
+    errno: StoreErrno.IO,
+  })
+  expect(handler).not.toHaveBeenCalled()
+  pageFiles.close(handle)
+})
+
 test("there is one handler, and whoever waits for it hears that it is gone", async () => {
   const { filesystem, program } = await withTool()
   expect(() => filesystem.servePending(undefined as never)).toThrow(TypeError)
@@ -183,6 +226,24 @@ test("there is one handler, and whoever waits for it hears that it is gone", asy
   serving.dispose()
   expect(() => filesystem.servePending(forever)).toThrow()
   next.dispose()
+})
+
+test("contents that the page has wait for no Worker once the runtime has ended", async () => {
+  const { pageFiles, worker } = await withTool()
+  const stat = newStat()
+  pageFiles.actFor(0, 0)
+  pageFiles.stat(ROOT_INO, "/tool", false, stat)
+  const gone = new Error("there is no Worker now")
+  const fills = mock(() => Promise.reject(gone))
+  const pending = new Pending(worker, pageFiles, {}, fills)
+  const bytes = new TextEncoder().encode(TEXT)
+  const filling = pending.bringContents(stat.row, stat.source, new AbortController().signal, {
+    bytes,
+  })
+  await soon(() => fills.mock.calls.length > 1)
+  pending.stop()
+  await expect(filling).rejects.toBe(gone)
+  expect(fills.mock.calls.length).toBeLessThan(5)
 })
 
 test("a runtime ends while a handler never answers", async () => {

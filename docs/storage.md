@@ -139,18 +139,27 @@ const fresh = createRuntime({ filesystem: { storage: "opfs", name: "project" } }
 ```
 
 `eraseCorrupt` takes the workspace lock without waiting and fails `EBUSY` while any owner holds it.
-Holding the lock, it opens the volume the way a boot does and deletes
-the volume's OPFS directory only if that open fails `CORRUPT_DISK`. That verdict comes only
-from what the volume holds: a superblock, record or page that fails its checks, an extent file
-that is missing or too short for a committed block, or extent files with no `meta`. A failed read
-keeps its own error, so a file still held by a closing page (`STORAGE_HANDOFF_TIMEOUT`), an I/O
-failure (`EIO`) or denied storage (`STORAGE_UNAVAILABLE`) propagates and nothing is deleted. A
-newer build's volume fails `UNSUPPORTED_FORMAT` and is never deleted. A volume that opens fails
-`EINVAL`; like any boot, the open first finishes the volume's crash recovery. A catalog id fails
-`EINVAL`: catalog workspaces are removed with `remove`, which never deletes a corrupt volume. A
-name with no volume resolves without doing anything. Before each attempt to delete, it checks the
-OPFS root: if the root has changed, the call fails with `OWNER_LOST`, and the page needs a reload.
-`createWorkspacesApi` without OPFS fails `ENOTSUP`.
+Holding the lock, it opens the volume the way a start does, without writing to it, and deletes the
+volume's file only if that open fails `CORRUPT_DISK`:
+
+| What it finds                                                     | What it does                                |
+| ----------------------------------------------------------------- | ------------------------------------------- |
+| Damage in the volume's records, or in names that a start needs    | Deletes the volume                          |
+| A volume that opens                                               | Fails `EINVAL`                              |
+| A volume of a newer build, or a file that is no volume            | Fails `UNSUPPORTED_FORMAT`                  |
+| A read that fails, even when the volume is damaged too            | Fails `EIO`                                 |
+| A file that a closing page still holds after 20 seconds           | Fails `STORAGE_HANDOFF_TIMEOUT`             |
+| Storage that the browser denies                                   | Fails `STORAGE_UNAVAILABLE`                 |
+| Another OPFS root than before it took the lock                    | Fails `OWNER_LOST`, and needs a page reload |
+| No volume of that name                                            | Resolves                                    |
+
+Only the first row deletes anything. A start needs the home folder, `/tmp`, `/work` and the folders
+that your programs go into. Damage elsewhere, such as in `/etc` or in one file's contents, doesn't stop a
+start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
+start, and rejects when it can't. A page without Workers, Web Locks or OPFS gets `ENOTSUP`.
+
+The call starts a disk Worker for as long as it takes. If your app passes `workers.disk` to
+`createRuntime()`, pass the same here: `workspaces.eraseCorrupt(name, { workers })`.
 
 ## Dispose a runtime
 
@@ -180,26 +189,16 @@ Storage calls that disposal does not wait for must not hide a stuck volume for e
 begins, the filesystem of every runtime view is revoked, and a volume whose background save failed
 retries it once more. A volume with unsaved writes starts saving at once, without the usual short
 delay. Neither waits for other volumes. Then every volume's final sync runs at once and saves what is
-left, or `dispose()` reports it. That includes a volume unmounted with `{ detach: true }` that
-something still holds open. So a stuck disk does not keep a file that was just written to another
-volume from being saved.
+left, or `dispose()` reports it. So a stuck disk does not keep a file that was just written to
+another volume from being saved.
 
 After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
 and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing
 the handles a moment later, so the next owner's opens and removals wait for them within the handoff
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
-`dispose()` rejects when it could not save a volume, whether the volume is still mounted or was
-detached first, and the message names each workspace. `unmount(id, { detach: true })` returns while
-a file or root still uses the volume, and the close that ends that use may belong to a program with
-no way to hear of a failed commit. So `dispose()` rejects even if a page's own `close()` already
-rejected with the same failure. It does not repeat what `unmount()` reported as the volume closed.
-An `unmount()` whose own commit fails leaves the volume mounted, so `dispose()` still reports that
-one. To learn of a failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. That
-covers detached volumes too. Called while the last close is still saving one, it waits for that
-commit. If the last close of a volume lost writes, the syncs that run meanwhile fail, or else the
-next one does. After that, syncs no longer report it. An `unmount()`, a `close()` or an earlier sync
-that already failed with the same cause does not count, so you can hear of one failure twice.
+`dispose()` rejects when it could not save the workspace. To learn of a failure sooner, call `sync()`
+on a root or file, or `filesystem.sync()`.
 
 ### Start another runtime on the same page
 
@@ -609,28 +608,11 @@ const info = await workspaces.create({ name: "notes", metadata: { title: "Notes"
 await workspaces.setMetadata(info.id, { title: "Notes", starred: true }, { ifVersion: 1 })
 ```
 
-## Mounting catalog workspaces
+## One workspace for each runtime
 
-A diskfs entry in `mounts`, or one passed to `runtime.mounts.mount()`, names a workspace id the
-catalog issued. The kernel worker takes the workspace's lock, the same lock `open` and `remove`
-take, and reads the OPFS catalog row while holding it. It mounts the existing OPFS volume and never
-formats one: only `create` and `import` format storage. A removed id, an id the catalog never
-issued, and an id still being created fail with `ENOENT`, so a stale route cannot bring a deleted
-workspace back empty. A named root (`filesystem.name`) outside the catalog is formatted on first
-use, unless its name is a removed catalog id. A catalog that cannot be read fails the mount with
-`EIO`, `STORAGE_UNAVAILABLE` where the browser denies OPFS or Web Locks, or `CORRUPT_DISK` when
-both catalog slots are damaged, never `ENOENT`. The page starts its OPFS I/O Worker from the shared
-`OpfsIoHost` pool before the catalog is read, so the two load in parallel, and reports Worker loss
-or storage unavailability to the kernel.
-
-`runtime.mounts.list()` returns the kernel's mount table. Once the page detects owner loss or a
-filesystem worker failure, `list()` throws the same error that mount operations reject with.
-
-```ts
-const { id } = await workspaces.create({ name: "project" })
-const runtime = createRuntime({ mounts: [{ at: "/", type: "diskfs", workspace: id }] })
-await runtime.filesystem.ready()
-```
+A runtime has one saved workspace. It is the root, and `filesystem.name` says which one. Another workspace can't be mounted
+beside it: a `diskfs` mount anywhere but at `/` fails with `ENOTSUP`. File systems in memory can be mounted at any
+directory, see [Mounts](vfs.md#mounts).
 
 ## Archives
 

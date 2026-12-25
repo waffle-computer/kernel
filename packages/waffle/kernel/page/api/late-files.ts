@@ -1,9 +1,9 @@
 /** Files whose names or contents come later, and watching files. */
+import { memoizeLoad } from "../../../core/control/memoize-load.ts"
 import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
 import type { PageWatches } from "../page-watch.ts"
 import { type WatchBatch, WatchBatchKind } from "../watch-batch.ts"
-import { tell } from "../own/callbacks.ts"
-import type { LateNames } from "../own/late/names.ts"
+import { reportLater, tell } from "../own/callbacks.ts"
 import { Registration } from "../own/late/registration.ts"
 import type { Fetch } from "../own/supplies.ts"
 import type {
@@ -24,7 +24,7 @@ export function lateFilesOf(page: Page): LateFilesApi {
     return watches
   }
   return {
-    registerLazyPaths: registering(page),
+    registerLazyPaths: lazyPathsOf(page),
     servePending: serving(page),
     watch: (path, options = {}) => new Watch(page, watchesOf, path, options),
   }
@@ -53,20 +53,39 @@ const serving =
     }
   }
 
-function registering(page: Page): LateFilesApi["registerLazyPaths"] {
+type NamesCode = typeof import("../own/late/names.ts")
+/** What lazy names need of a page. */
+interface NamesPage extends Pick<Page, "ending" | "supplies" | "installed"> {
+  readonly started: Promise<Pick<Started, "files">>
+}
+
+export function lazyPathsOf(
+  page: NamesPage,
+  download = (): Promise<NamesCode> => import("../own/late/names.ts"),
+): LateFilesApi["registerLazyPaths"] {
   const { ending, started, supplies } = page
   const registrations = new Set<Registration>()
-  let names: Promise<LateNames> | undefined
-  const load = async (): Promise<LateNames> => {
-    const [{ files }, { LateNames: All }] = await Promise.all([
-      started,
-      import("../own/late/names.ts"),
-    ])
-    const all = new All(files, registrations)
-    supplies.names = all
-    return all
+  // A download that failed is asked for again.
+  const load = memoizeLoad(async () => {
+    const [{ files }, { LateNames }] = await Promise.all([started, download()])
+    const names = new LateNames(files, registrations)
+    supplies.names = names
+    return names
+  })
+  /** Every command waits for this, so it never fails. What a look could not do, the next one tries again. */
+  const ready = async (): Promise<void> => {
+    try {
+      const names = await load()
+      await names.ready()
+    } catch (error) {
+      const hasStarted = await started.then(
+        () => true,
+        () => false,
+      )
+      // That a runtime has not started, or is over, its calls say themselves.
+      if (hasStarted && !ending.hasBegun) reportLater(error)
+    }
   }
-  const ready = async (): Promise<void> => (await (names ??= load())).ready()
   return (spec, materialize) => {
     if (typeof materialize !== "function")
       throw new TypeError("Lazy path materializer must be a function")
@@ -76,7 +95,6 @@ function registering(page: Page): LateFilesApi["registerLazyPaths"] {
     registrations.add(registration)
     // The next command waits until programs ask for these names.
     page.installed = Promise.all([page.installed, ready()])
-    page.installed.catch(() => {})
     return {
       markMaterialized: ({ prefixes = [] }) => registration.done(prefixes),
       dispose: () => {

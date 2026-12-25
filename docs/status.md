@@ -25,7 +25,7 @@ runtime no longer has.
 The process and file code of release 0.0.212 has been removed, and `createRuntime()` starts the
 kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. The other
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
-`mounts.mount is not built yet`.
+`mounts.bind is not built yet`.
 
 | Works now                                                                                                                                    | Not built yet                                                                               |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -33,11 +33,12 @@ pages here still describe the release. Install it from npm to use what they show
 | Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                               |
 | `run()` and commands with input, output and error streams                                                                                    | `boot()`, `joinWorkspace()` and `shareTerminal()`                                           |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                             |
-| Whole files by path: every `filesystem` call except those on the right                                                                       | Every `mounts` call                                                                         |
+| Whole files by path: every `filesystem` call except those on the right                                                                       | Sharing a workspace between tabs                                                            |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks, replaced files and files that wait for their contents          | `replaceContent` and `watch` of a rooted folder                                             |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
-| Files in memory or OPFS                                                                                                                      | Sharing a workspace between tabs                                                            |
-|                                                                                                                                              | `runtime.network()`, windows, graphics and sound                                            |
+| Files in memory or OPFS, `runtime.mounts` and `workspaces.eraseCorrupt()`                                                                    | `mounts.bind()`, `noexec`, `maxBytes` of the root, and `detach` of a mount in use           |
+| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `generation` of a local listener, every other `network()` call |
+|                                                                                                                                              | Windows, graphics and sound                                                                 |
 | Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
 | `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told    |
 
@@ -58,15 +59,16 @@ with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript 
 Worker: `program`, `disk`, `lanes` or `runner`. No package entry has the Workers yet, and the
 Vite plugin doesn't build them. In a clone of this repository, bundle each source for the browser.
 
-| File                                                  | Made from                                                                                              |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `/worker.js`                                          | `packages/waffle/kernel/worker/worker.ts`                                                              |
-| `/disk-worker.js`                                     | `packages/waffle/kernel/page/disk-worker.ts`                                                           |
-| `/admission-worker.js`                                | `packages/waffle/kernel/worker/admission-worker.ts`, which checks large programs                       |
-| `/lane-worker.js`                                     | `packages/waffle/kernel/lane/worker.ts`, only for programs that run JavaScript in their Worker         |
-| `/runner.js`                                          | `packages/waffle/kernel/lane/runner.ts`, one for each such program                                     |
-| `/wafflify.wasm`                                      | `packages/waffle/interrupt/wafflify.wasm`, which programs need for `fork`                              |
-| `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }` |
+| File                                                  | Made from                                                                                                                                                |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/worker.js`                                          | `packages/waffle/kernel/worker/worker.ts`                                                                                                                |
+| `/disk-worker.js`                                     | `packages/waffle/kernel/page/disk-worker.ts`                                                                                                             |
+| `/admission-worker.js`                                | `packages/waffle/kernel/worker/admission-worker.ts`, which checks large programs                                                                         |
+| `/lane-worker.js`                                     | `packages/waffle/kernel/lane/worker.ts`, only for programs that run JavaScript in their Worker                                                           |
+| `/runner.js`                                          | `packages/waffle/kernel/lane/runner.ts`, one for each such program                                                                                       |
+| `/wafflify.wasm`                                      | `packages/waffle/interrupt/wafflify.wasm`, which programs need for `fork`                                                                                |
+| `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }`                                                   |
+| `/programs/<name>.fork.wasm` and `.fork-rest.wasm`    | The copies of functions that the program needs for `fork`, if its [build made them](contributor/program-builds.md#make-the-copies-for-fork-in-the-build) |
 
 The site of the test suite `package` in
 [`sites.ts`](../packages/waffle/tests/kernel/runner/sites.ts) serves them this way.

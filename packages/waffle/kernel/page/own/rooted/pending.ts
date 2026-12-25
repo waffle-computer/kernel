@@ -59,6 +59,7 @@ export async function createPending(
   )
   // The store gives it to the owner of its directory. In a folder it belongs to whom the page acts for, like all that is made there.
   const isOurs: Look = (walk) => {
+    isOwn = false
     const { found, isThere, user } = walk
     if (!isThere || found.type !== FileType.FILE || !isSameSource(found.source, source)) return 0
     isOwn = found.nlink === 1 && found.uid !== user
@@ -129,7 +130,7 @@ class Search {
   private async inMemory(): Promise<Held | undefined> {
     const { files, folder, ino } = this
     const number = folder.volume === FIRST_VOLUME ? ino : -ino
-    // A row that has become free still has the old number, so there may be more than one.
+    // A change that was undone leaves its number in a free row, and the file that gets the number then can have another row.
     for (let row = 1; row < files.w[Head.INODE_HIGH]!; row++) {
       if (files.identityOf(row) !== number) continue
       const held = await this.hold(row)

@@ -19,7 +19,8 @@ const LIMIT_MS = 15_000
 export async function until(what: string | (() => string), isTrue: () => boolean): Promise<void> {
   const end = performance.now() + LIMIT_MS
   while (!isTrue()) {
-    if (performance.now() > end) throw new Error(`waited in vain for ${typeof what === "string" ? what : what()}`)
+    if (performance.now() > end)
+      throw new Error(`waited in vain for ${typeof what === "string" ? what : what()}`)
     await sleep(LOOK_MS)
   }
 }
@@ -91,7 +92,10 @@ export class Watched {
   }
   send = (signal: Signal): Promise<void> => this.running.signal(signal)
   whenSaid = (text: string): Promise<void> =>
-    until(() => `"${text.trim()}" after "${this.said}"`, () => this.said.includes(text))
+    until(
+      () => `"${text.trim()}" after "${this.said}"`,
+      () => this.said.includes(text),
+    )
   /** Everything that it printed, and how it ended. */
   async ended(): Promise<readonly unknown[]> {
     const { exit } = await this.running.result

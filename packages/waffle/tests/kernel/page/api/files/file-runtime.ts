@@ -1,13 +1,9 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
 import { watchesFor } from "../../../../../kernel/core-install.ts"
-import { Pending } from "../../../../../kernel/late/pending.ts"
-import {
-  installImage,
-  loadImage,
-  type ProgramRow,
-  SystemImage,
-} from "../../../../../kernel/late/system-image.ts"
 import type { FileWatches } from "../../../../../kernel/core.ts"
+import { Pending } from "../../../../../kernel/late/pending.ts"
+import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
+import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {

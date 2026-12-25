@@ -1,8 +1,8 @@
 /** `createPending` and `fillPending` of a folder, with files in memory, on a disk, and on one that forgets what it can. */
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import type { PathStat, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { ROOT_INO, USER } from "../../../core.ts"
+import { newStat, ROOT_INO, USER } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import {
@@ -196,6 +196,29 @@ test("a file with the contents of a program of the system needs nobody, and can 
   expect(await read(root, "read")).toBe(TEXT)
   await fill(root, await root.stat("filled"), TEXT)
   expect(await read(root, "filled")).toBe(TEXT)
+})
+
+test("a free row that still has the number of a pending file is passed over", async () => {
+  const { files, filesystem } = await start()
+  const root = await filesystem.root("/work")
+  const rowOf = async (path: string): Promise<number> => {
+    const stat = newStat()
+    await asRoot(files, () => files.stat(ROOT_INO, path, false, stat))
+    return stat.row
+  }
+  await root.createPending("first", await optionsFor(TEXT))
+  await root.createPending("tool", await optionsFor(TEXT))
+  const [free, row] = [await rowOf("/work/first"), await rowOf("/work/tool")]
+  expect(free).toBeLessThan(row)
+  await root.unlink("first")
+  expect(files.sourceOf(free)).toBeUndefined()
+  // As after a change that was undone, whose number the next file gets in another row.
+  const identityOf = files.identityOf.bind(files)
+  const numbers = spyOn(files, "identityOf")
+  numbers.mockImplementation((each) => identityOf(each === free ? row : each))
+  await fill(root, await root.stat("tool"), TEXT)
+  expect(numbers.mock.calls.flat()).toContain(free)
+  expect(await read(root, "tool")).toBe(TEXT)
 })
 
 test("behind a program's link the page creates what the program could, in its name", async () => {

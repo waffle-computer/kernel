@@ -7,6 +7,7 @@ import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { Busy, type Patience } from "../../disk-messages.ts"
 import { receiptsOf } from "../catalog/receipts.ts"
+import { type MountPlan, readMounts } from "../mounts/options.ts"
 
 type FileOptions = NonNullable<RuntimeOptions["filesystem"]>
 type Ownership = NonNullable<RuntimeOptions["workspaceOwnership"]>
@@ -28,13 +29,15 @@ export interface LifePlan extends Patience {
   readonly timezone: string
   /** Programs that the page vouches for although it doesn't install them. */
   readonly receipts: readonly PreparedReceipt[]
+  readonly mounts: MountPlan
 }
 
 const Storage = Object.freeze({ Saved: "opfs", Memory: "memory" } as const)
 const NAME = "waffle-workspace"
 /** File systems have names of at most 255 bytes. */
 const LONGEST_NAME = 200
-const HANDOFF_MS = 20_000
+/** So long a volume may stay open after its owner has gone. */
+export const HANDOFF_MS = 20_000
 const SHUTDOWN_MS = 10_000
 /** Browsers end a longer timer at once. */
 const LONGEST_MS = 2 ** 31 - 1
@@ -53,6 +56,7 @@ export function readLife(options: RuntimeOptions): LifePlan {
     machineId: machineIdOf(files.machineId, volume),
     timezone: timezoneOf(options.timezone ?? files.timezone),
     receipts: receiptsOf(options.preparedReceipts),
+    mounts: readMounts(options, volume !== undefined),
   }
 }
 function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): string | undefined {
@@ -65,7 +69,7 @@ function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): strin
   )
 }
 /** A volume is a file, whose name goes on with a dot and a random part. So `my` must not begin like the file of `my.app`. */
-function fileNameOf(name: string): string {
+export function fileNameOf(name: string): string {
   const file = encodeURIComponent(name).replaceAll(".", "%2E")
   if (file.length > 0 && file.length <= LONGEST_NAME) return file
   throw new VfsErrnoError(

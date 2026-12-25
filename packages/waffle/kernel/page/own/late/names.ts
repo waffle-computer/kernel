@@ -44,23 +44,25 @@ export class LateNames implements Names {
 
   /** Asks one after the other until the name is there. Whoever has nothing for it returns without it, or says `ENOENT`. */
   readonly name = async (path: string, signal: AbortSignal): Promise<void> => {
-    for (const wanted of this.whoHas(path, await this.places.look())) {
+    const places = await this.places.look()
+    // The last answer may have brought it already, or a program has made it.
+    if (await this.places.isThere(path)) return
+    for (const wanted of this.whoHas(path, places)) {
       signal.throwIfAborted()
       await this.ask(wanted, signal)
       // What has come with it may have directories too. The program looks into them next.
       await this.places.look()
       if (await this.places.isThere(path)) return
     }
-  }
-  private whoHas(path: string, places: ReadonlyMap<string, Place>): Wanted[] {
-    const all: Wanted[] = []
-    for (const registration of this.registrations)
+  };
+  /** One at a time, because a registration that ends meanwhile has no prefixes any more. */
+  private *whoHas(path: string, places: ReadonlyMap<string, Place>): Generator<Wanted> {
+    for (const registration of Array.from(this.registrations))
       for (const prefix of registration.prefixes) {
         const place = places.get(prefix)
         const asked = place && askedFor(prefix, place, path)
-        if (asked) all.push({ registration, path: asked })
+        if (asked) yield { registration, path: asked }
       }
-    return all
   }
   private async ask({ registration, path }: Wanted, signal: AbortSignal): Promise<void> {
     const stop = new AbortController()

@@ -19,9 +19,15 @@ const BROUGHT: readonly Guest[] = [
   guestOf(join(API, "catalog/counting-threads.c")),
 ].map((guest) => ({ ...guest, isApart: true }))
 const GUESTS = BROUGHT.concat(
-  ["commands/tree.c", "rooted/rival.c", "streams/yes.c", "terminals/glass.c"].map((file) =>
-    guestOf(join(API, file)),
-  ),
+  [
+    "commands/tree.c",
+    "life/ticking-threads.c",
+    "mounts/service.c",
+    "network/dials.c",
+    "rooted/rival.c",
+    "streams/yes.c",
+    "terminals/glass.c",
+  ].map((file) => guestOf(join(API, file))),
   ["exec-waits.c", "open-waits.c"].map((file) =>
     guestOf(join(API, "../../../page/page-life", file)),
   ),

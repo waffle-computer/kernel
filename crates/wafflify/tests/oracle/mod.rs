@@ -1656,7 +1656,8 @@ pub struct Targets {
     /// Those with a body over a limit other than zero: a zero limit asks for every cut there is,
     /// and no body meets it.
     pub missed: std::collections::BTreeSet<u32>,
-    /// Bodies that landed exactly on their limits.
+    /// Bodies that came to exactly their limits as the transform counts them, with a check at every
+    /// entry.
     pub on_limit: u32,
     /// Bodies with an index operand sized at its widest.
     pub widest: u32,
@@ -1751,7 +1752,7 @@ pub fn check_targets(
                 targets.missed.insert(target.position);
             }
         }
-        targets.on_limit += u32::from(size == limit);
+        targets.on_limit += u32::from(size + missing[body] == limit);
         targets.widest += u32::from(target.widest > 0);
         targets.over_counted += u32::from(size < sized);
     }

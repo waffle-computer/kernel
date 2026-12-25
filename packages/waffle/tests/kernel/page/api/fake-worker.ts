@@ -246,7 +246,7 @@ function linesOf({ bytes, count }: StringBlock): string[] {
 
 export interface Made {
   readonly runtime: Runtime
-  readonly files: Files
+  readonly files: PageFiles
   /** The tables as the programs see them. */
   readonly worker: Kernel
   /** What the Workers would know about programs. */

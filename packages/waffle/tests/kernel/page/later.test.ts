@@ -5,7 +5,7 @@ import type { BunPlugin } from "bun"
 import { expect, test } from "bun:test"
 
 const PACKAGE = fileURLToPath(new URL("../../../", import.meta.url))
-const START = `${PACKAGE}kernel/page/api/start.ts`
+const ENTRY = `${PACKAGE}kernel/page/api/index.ts`
 /** Of each a text that nobody else has. */
 const LATE: Readonly<Record<string, string>> = {
   "what starts and ends Workers": "endResting() {",
@@ -19,7 +19,11 @@ const LATE: Readonly<Record<string, string>> = {
   "how they replace files": "class Replacing ",
   "names that come later": "class LateNames",
   "where those may be": "directoriesIn(",
-  "directories it keeps open": "class DirectoryHandles",
+  "what erases a volume": "This page has no OPFS volumes",
+  "what mounts other file systems": "class Mounts ",
+  "directories that are held open": "class Directories ",
+  "its end of connections": "class Outside ",
+  "its services for programs": "class LocalService ",
 }
 const AT_ONCE = "import-statement"
 
@@ -53,7 +57,7 @@ async function codeOf(entry: string): Promise<{ atOnce: string; later: string }>
 }
 
 test("a page loads what only a runtime needs when one starts", async () => {
-  const { atOnce, later } = await codeOf(START)
+  const { atOnce, later } = await codeOf(ENTRY)
   expect(atOnce).toContain("function createRuntime(")
   const isIn = (code: string) => Object.keys(LATE).filter((what) => code.includes(LATE[what]!))
   expect(isIn(later)).toEqual(Object.keys(LATE))
