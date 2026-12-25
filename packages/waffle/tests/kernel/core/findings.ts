@@ -33,11 +33,6 @@ export class Findings {
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
 
-/** Somebody wants to hear of `changes` from now on, as far as a call can see. Nobody is there to read of them. */
-export function hearOf({ world: { files } }: Hand, changes: number): void {
-  files.w[Head.WATCHED] = changes
-}
-
 /** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
 export class ColdFile {
   private readonly w: Int32Array
@@ -69,6 +64,13 @@ export class ColdFile {
     this.w[this.question + LoadField.STATE] = LoadState.DONE
     this.h.world.kernel.wakeDiskWaiters()
   }
+}
+
+/** Somebody wants to hear of `changes` from now on, and nobody listens. For calls that go other ways then. */
+export function hearOf({ world: { files } }: Hand, changes: number): void {
+  const tell = (): void => {}
+  files.witness = { tell, tellOpen: tell, tellGone: tell, spread: tell }
+  files.w[Head.WATCHED] = changes
 }
 
 /** That no call of these names needed the TypeScript core. */

@@ -468,8 +468,8 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     const wasStopped = isStopped(calls, seat)
     if (waits.left?.isLeft || isFutile(seat, waits) || !calls.deliverable(proc)) {
       const looks = await sleep(proc, wasStopped)
+      // After every sleep, also when handlers run first now: with this mark the call would sleep over the next signal.
       if (waits.left) waits.left.isLeft = false
-      // As above, it looks again first.
       if (looks) return BLOCK
     }
     try {
@@ -725,6 +725,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const wasStopped = isStopped(calls, seat)
     if (waits.left?.isLeft || isFutile(seat, waits) || !calls.deliverable(proc)) {
       const looks = sleep(proc, wasStopped)
+      // After every sleep, also when handlers run first now: with this mark the call would sleep over the next signal.
       if (waits.left) waits.left.isLeft = false
       if (looks) return BLOCK
     }

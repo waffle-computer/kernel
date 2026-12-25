@@ -20,7 +20,7 @@ import { chooseCore } from "./version.ts"
 
 const PIPE_BYTES = 65536
 const PAGE_BYTES = 4096
-/** So many watches may be on one epoll. */
+/** So often an epoll can itself be watched. How many files it watches is not limited by this. */
 const MOST_ON_ONE = 32
 /** More than one poll takes in these cases on any computer, and less than one that looks at everything again and again. */
 const HANG_MS = 10_000
