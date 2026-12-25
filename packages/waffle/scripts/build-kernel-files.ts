@@ -20,7 +20,7 @@ export const PRODUCER: Producer = {
       "crates/kernel/.cargo/config.toml",
       "crates/kernel/Cargo.toml",
       "crates/kernel/Cargo.lock",
-      "packages/waffle/kernel/core/module-shape.ts",
+      "packages/waffle/kernel/abi/module-shape.ts",
       "packages/waffle/kernel/core/source.ts",
       "packages/waffle/memory/wasm-format.ts",
       "packages/waffle/scripts/build-kernel-files.ts",

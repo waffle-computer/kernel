@@ -1,4 +1,4 @@
-import { guarded } from "../core/module-shape.ts"
+import { guarded } from "./module-shape.ts"
 import { BLOCK } from "./calls.ts"
 
 /** What the plain part of an import answers when the part that may wait has to go on. */

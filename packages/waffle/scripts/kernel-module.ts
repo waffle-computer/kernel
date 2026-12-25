@@ -4,7 +4,7 @@
  * instances would write over each other's. The compiler decides whether there is any and not the source, so each build is
  * looked at. What this does not know, it refuses.
  */
-import { CUT_OFF, guarded, LIMITS_BYTES, THROWN } from "../kernel/core/module-shape.ts"
+import { CUT_OFF, guarded, LIMITS_BYTES, THROWN } from "../kernel/abi/module-shape.ts"
 import {
   WASM_FUNC_TYPE,
   WasmAtomic,
@@ -366,7 +366,7 @@ function skipLocals(body: Reader): number {
 }
 /**
  * Puts a net under each function that a program calls: an exception of JavaScript that comes out of it goes to `CUT_OFF`, which
- * traps, see `guarded` in `kernel/core/module-shape.ts`. The compiler cannot be asked for this. It is done after everything was looked at,
+ * traps, see `guarded` in `kernel/abi/module-shape.ts`. The compiler cannot be asked for this. It is done after everything was looked at,
  * so the module itself still catches nothing.
  */
 export function withNet(module: Uint8Array): Uint8Array {

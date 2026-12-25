@@ -1,7 +1,7 @@
 /** Gets the modules of the core ready for a kernel of a certain size. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import type { CoreModules } from "./core.ts"
-import { ALONE, BRIDGE_SECTION } from "./module-shape.ts"
+import { ALONE, BRIDGE_SECTION } from "../abi/module-shape.ts"
 import { type BytesOf, CORE_FILE, LANES_FILE } from "./source.ts"
 import { newTables } from "./tables.ts"
 
