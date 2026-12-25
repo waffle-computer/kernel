@@ -19,7 +19,6 @@ import {
   Kernel,
   type KernelLayout,
   kernelLayout,
-  newMemory,
   newStat,
   NONE,
   notStarted,
@@ -33,6 +32,7 @@ import {
   WOULD_BLOCK,
 } from "../../core.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
+import { memoryFor, pageCore } from "./memory.ts"
 import { startLater } from "./start-later.ts"
 
 const WORKER = 1
@@ -107,7 +107,7 @@ class FakeWorker {
       hasBegun(kernel, slot)
       const program = this.programOf(slot, found, linesOf(request.environ))
       const path = found[0]!
-      kernel.commands.runs(slot, path, encoder.encode(`${found.join("\0")}\0`))
+      kernel.runs(slot, { path, args: encoder.encode(`${found.join("\0")}\0`), name: path })
       this.started.push(path)
       return exited(await this.programs[path]!(program))
     })
@@ -275,11 +275,12 @@ export function makeRuntime(
   later: Readonly<Record<string, Behaviour>> = {},
 ): Made {
   const at = kernelLayout(SIZES)
-  const memory = newMemory(at)
+  const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options)
-  const files = new PageFiles(memory, at, lastCalls)
+  const core = pageCore(kernel, modules)
+  const files = new PageFiles(memory, at, lastCalls, core?.files)
   for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
@@ -291,10 +292,16 @@ export function makeRuntime(
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, ownFiles, { ...programs, ...later })
   const sent: number[] = []
-  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) => {
-    sent.push(bytes.buffer.byteLength)
-    return files.patient(() => files.fillContents(ino, source, bytes))
-  })
+  const pending = new Pending(
+    kernel,
+    files,
+    supplies,
+    (ino, source, bytes) => {
+      sent.push(bytes.buffer.byteLength)
+      return files.patient(() => files.fillContents(ino, source, bytes))
+    },
+    core?.questions,
+  )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const compiled: string[] = []
@@ -302,6 +309,7 @@ export function makeRuntime(
   const machine: Machine = {
     kernel,
     files,
+    core,
     image,
     watches: () => addedTo(kernel).watches,
     bring,

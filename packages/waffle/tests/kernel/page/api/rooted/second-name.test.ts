@@ -1,4 +1,4 @@
-/** A program can give a file of the system a second name in a directory of its own. That gives it no power over the file. */
+/** A file of the system can have a second name in a program's directory. That gives the program no power over the file. */
 import { afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
@@ -23,8 +23,9 @@ for (const [what, call] of Object.entries(CASES))
     const { filesystem, files, others } = await start()
     files.putNow(GIT, bytesOf("the real git"), 0o700)
     await filesystem.mkdirp("/work/dir")
-    others.actFor(USER, USER)
+    others.actFor(0, 0)
     expect(others.link(ROOT_INO, GIT, ROOT_INO, "/work/dir/second")).toBe(0)
+    others.actFor(USER, USER)
     const top = await filesystem.root("/")
     const before = await top.stat(GIT)
     const root = await filesystem.root("/work/dir")

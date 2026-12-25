@@ -3,28 +3,19 @@
  * at which millisecond something is saved, and minutes pass at once.
  */
 import { expect, spyOn } from "bun:test"
-import {
-  Head,
-  layoutOf,
-  newStat,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  SharedStore,
-  type StoreSizes,
-} from "../kernel/core.ts"
+import { Head, layoutOf, ROOT_INO, SharedStore, type StoreSizes } from "../kernel/core.ts"
 import { type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { mounted } from "./mounted.ts"
+
+export { put, sizeOf, valueOf } from "./one-value.ts"
 
 const DISK = 9
 const PROGRAM = 1
 export const SIZES: StoreSizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 /** `performance.now()` is 0 in no Worker that has started. */
 const STARTED_AT = 1000
-const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-const NEW_MODE = 0o644
 
 /** A `MemoryFile` as the loop wants it: it can be closed and opened again. */
 export class LoopFile extends MemoryFile implements OpenFile {
@@ -128,30 +119,6 @@ export function* synced({ store }: Day, ticket = store.askSync()): Generator<num
   return store.waitSync(ticket)
 }
 
-/** Writes a file of so many pages with one value in every byte. Answers the number of bytes, or the error below 0. */
-export function put(store: SharedStore, path: string, value: number, pages = 1): number {
-  const handle = store.open(ROOT_INO, path, NEW, NEW_MODE)
-  if (handle < 0) return handle
-  const wrote = store.write(handle, new Uint8Array(pages * PAGE).fill(value), 0)
-  store.close(handle)
-  return wrote
-}
-/** The value in every byte, the error below 0, or `NaN` when the bytes differ. */
-export function valueOf(store: SharedStore, path: string): number {
-  const handle = store.open(ROOT_INO, path, OpenFlag.READ, 0)
-  if (handle < 0) return handle
-  const into = new Uint8Array(store.size(handle))
-  const count = store.read(handle, into, 0)
-  store.close(handle)
-  const [first = NaN] = into
-  return count === into.length && into.every((byte) => byte === first) ? first : NaN
-}
-/** The size of a file, or the error below 0. */
-export function sizeOf(store: SharedStore, path: string): number {
-  const stat = newStat()
-  const errno = store.stat(ROOT_INO, path, true, stat)
-  return errno < 0 ? errno : stat.size
-}
 /** What a new page finds when the power fails now, and nothing is kept that was not flushed. */
 export const afterPowerCut = (file: MemoryFile): SharedStore =>
   mounted(

@@ -1,6 +1,7 @@
 /** Where names may come later: what the page looks at, and when it needs its code for that. */
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { lazyPathsOf } from "../../../../../kernel/page/api/late-files.ts"
+import type { Started } from "../../../../../kernel/page/api/page.ts"
 import { Ending, type LastSteps } from "../../../../../kernel/page/own/ending.ts"
 import { type Place, Places } from "../../../../../kernel/page/own/late/places.ts"
 import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
@@ -27,6 +28,7 @@ function pageOf(started: Promise<{ readonly files: PageFiles }>) {
   const reported = spyOn(globalThis, "reportError").mockImplementation(() => {})
   const page = {
     started,
+    afterFileCalls: () => started as Promise<Started>,
     ending: new Ending(),
     supplies: new Supplies(),
     installed: Promise.resolve() as Promise<unknown>,
@@ -56,6 +58,20 @@ test("code that couldn't be loaded once stops no command, and the next registrat
   await page.supplies.name("/work/one/file", new AbortController().signal)
   expect(asked).toEqual(["/work/one/file"])
   expect((await errors()).length).toBe(1)
+})
+
+test("a command waits until lazy names were looked for, and that comes after the page's earlier file calls", async () => {
+  const { files } = await start()
+  const { promise, resolve } = Promise.withResolvers<Started>()
+  const { page } = pageOf(Promise.resolve({ files }))
+  page.afterFileCalls = () => promise
+  lazyPathsOf(page)({ prefixes: ["/lib"] }, nothing)
+  let isReady = false
+  const installed = page.installed.then(() => void (isReady = true))
+  await Bun.sleep(20)
+  expect(isReady).toBe(false)
+  resolve({ files } as Started)
+  await installed
 })
 
 test("a runtime that didn't start, or ends meanwhile, reports nothing about lazy names", async () => {

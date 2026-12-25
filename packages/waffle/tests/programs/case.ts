@@ -6,14 +6,27 @@ interface Known {
   readonly name: string
   /**
    * Why one of the kernels fails it, or why it can't run on Linux. The case still runs there, and the run fails once it
-   * passes, so that the note goes.
+   * passes, so that the note goes. `typescript` is for the new kernel as long as its calls run in TypeScript: a fault that is
+   * repaired in Rust alone.
    */
-  readonly fails?: { readonly today?: string; readonly new?: string; readonly linux?: string }
+  readonly fails?: {
+    readonly today?: string
+    readonly new?: string
+    readonly typescript?: string
+    readonly linux?: string
+  }
+  /**
+   * Why the new kernel runs it only with its core in Rust. For a race that the core in TypeScript loses now and then: a
+   * reason in `fails` would be wrong whenever it wins.
+   */
+  readonly onlyInRust?: string
   /**
    * It needs threads, which the new kernel has only in a page. Nobody has to say so when a C program of its folder
    * includes the headers for them.
    */
   readonly threads?: boolean
+  /** It fills a GiB of memory. Of such cases a run has only one at a time, in all engines together. */
+  readonly isLarge?: boolean
   /** It needs Python's modules. */
   readonly python?: boolean
   readonly env?: Readonly<Record<string, string>>

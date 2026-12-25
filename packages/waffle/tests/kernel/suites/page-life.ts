@@ -1,6 +1,7 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
 import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
 import type { Over } from "../page/api/life/over.ts"
+import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
@@ -21,15 +22,19 @@ const DISK = "/disk-worker.js"
 const MANIFEST = "/programs/manifest.json"
 /** What starts the Workers. The page asks for it when a runtime starts. */
 const MACHINE = "/machine.js"
-/** Has asked for it. The browser doesn't say which file it waits for. */
+/** What the page's calls about files need. The page asks for it when a program has first said something, or with the first such call. */
+const FILE_CALLS = "/code.js"
+/** Has asked for them. The browser doesn't say which file it waits for. */
 const PAGE = "/page.js"
 const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
-type Answer = () => Response | Promise<Response>
+/** With nothing, the page gets the file. */
+type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
   readonly life: LifeOfPage
+  readonly clearedEnd: ClearedEnd
   kept?: string
 }
 
@@ -93,6 +98,7 @@ const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<strin
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
 const say = (script: string): Promise<string> => (globalThis as unknown as InPage).life.sh(script)
 const end = (): Promise<string | undefined> => (globalThis as unknown as InPage).life.end()
+const signOpens = (): Promise<boolean> => (globalThis as unknown as InPage).life.signOpens()
 const locks = (): Promise<string[]> => (globalThis as unknown as InPage).life.heldLocks()
 const type = (text: string): void => void ((globalThis as unknown as InPage).kept = text)
 const typed = (): string | undefined => (globalThis as unknown as InPage).kept
@@ -121,6 +127,8 @@ const lateFileBesideOther = ([path, options]: readonly [
   Parameters<LifeOfPage["begin"]>[0],
 ]): ReturnType<LifeOfPage["lateFileBesideOther"]> =>
   (globalThis as unknown as InPage).life.lateFileBesideOther(path, options)
+const clearedEnd = (path: string): ReturnType<ClearedEnd> =>
+  (globalThis as unknown as InPage).clearedEnd(path)
 
 const forget = (database: string): Promise<void> =>
   new Promise((resolve, reject) => {
@@ -128,6 +136,10 @@ const forget = (database: string): Promise<void> =>
     deleting.onsuccess = () => resolve()
     deleting.onerror = () => reject(deleting.error)
   })
+
+const found = (kind: string): Promise<unknown> => (globalThis as unknown as InPage).life.found(kind)
+const write = (path: string): Promise<readonly string[] | undefined> =>
+  (globalThis as unknown as InPage).life.write(path)
 
 const unlike = (got: unknown, right: unknown): string | undefined =>
   JSON.stringify(got) === JSON.stringify(right)
@@ -392,6 +404,15 @@ async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(clear, `/${CLEAR}`)
   return unlike(await startAgain(tab), undefined)
 }
+/** A database that a disk Worker opened once more just then, Chromium 159 opened for nobody after that. */
+async function leaveInClear({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file; sync")
+  await tab.evaluate(clear, `/${CLEAR}`)
+  await tab.reload()
+  const opens = await tab.evaluate(signOpens, undefined)
+  return unlike([opens, await startAgain(tab)], [true, undefined])
+}
 /** Nobody tells a page of what came before its first look at the site's data. */
 async function clearBeforeLook({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
@@ -459,6 +480,79 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
+/** The page that ends has to give its file back at once. Else Chromium before 161 deletes what others have saved since the clear. */
+async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
+  const seen = await tab.evaluate(clearedEnd, `/${CLEAR}`)
+  const { refused, wasEnding, stillEnding, said, started, ended, again, found } = seen
+  return unlike(
+    [refused, wasEnding, stillEnding, said, started, ended, again, found],
+    ["ENOSPC", true, false, "OWNER_LOST", undefined, undefined, undefined, "new\n"],
+  )
+}
+
+const RELOAD = "Load the page again"
+/** The script never comes while `answer` is what the server says. Only a page that is older than the server has to be loaded again. */
+const fileCallsFail =
+  (answer: Answer, reason: string) =>
+  async ({ tab, server }: Bench): Promise<string | undefined> => {
+    server.answer(FILE_CALLS, answer)
+    await tab.evaluate(begin, {})
+    const [name, why, message] = (await tab.evaluate(write, "/tmp/file")) ?? []
+    server.behave()
+    const again = await tab.evaluate(write, "/tmp/file")
+    const said = await tab.evaluate(say, "cat /tmp/file")
+    return unlike(
+      [name, why, message?.includes(RELOAD), again, said],
+      ["RuntimeFileError", reason, reason === "other-version", undefined, "text"],
+    )
+  }
+const CUT_AFTER_MS = 50
+/** What goes wrong once with a script that the server has all the time. */
+const ONCE: Readonly<Record<string, Answer>> = {
+  "that the server refuses once": () => new Response("", { status: 503 }),
+  "that breaks off once": () => {
+    const body = new ReadableStream<Uint8Array>({
+      async start(out) {
+        out.enqueue(new TextEncoder().encode("export const a = 1;\n"))
+        await Bun.sleep(CUT_AFTER_MS)
+        out.error(new Error("the line broke"))
+      },
+    })
+    return new Response(body, { headers: { "content-type": "text/javascript" } })
+  },
+}
+/** No reason to load the page again: it may have something that nobody has saved. */
+const fileCallsFailOnce =
+  (answer: Answer) =>
+  async ({ tab, server }: Bench): Promise<string | undefined> => {
+    server.answer(FILE_CALLS, (asked) => (asked === 1 ? answer() : undefined))
+    await tab.evaluate(begin, {})
+    const failure = await tab.evaluate(write, "/tmp/file")
+    const said = await tab.evaluate(say, "cat /tmp/file")
+    return unlike(
+      [failure, said, await tab.evaluate(end, undefined)],
+      [undefined, "text", undefined],
+    )
+  }
+const LINE_MS = 300
+/** What each kind of call says that comes right after a write, while the code for that is on its way. */
+const RIGHT_AFTER = {
+  command: "just written",
+  terminal: 0,
+  root: "found",
+  handle: "found",
+  install: "Cannot install program at /tmp/a/b/file: another entry already exists",
+} as const
+type Kind = keyof typeof RIGHT_AFTER
+const KINDS = Object.keys(RIGHT_AFTER) as readonly Kind[]
+const fileCallsAreSlow =
+  (kind: Kind) =>
+  async ({ tab, server }: Bench): Promise<string | undefined> => {
+    server.answer(FILE_CALLS, () => Bun.sleep(LINE_MS).then(() => undefined))
+    await tab.evaluate(begin, {})
+    const got = await tab.evaluate(found, kind)
+    return unlike([got, await tab.evaluate(end, undefined)], [RIGHT_AFTER[kind], undefined])
+  }
 
 interface LifeCase {
   readonly name: string
@@ -491,6 +585,26 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     { name: "a disk Worker that stays silent", work: firstIsSilent(DISK) },
     { name: "a server that never answers", work: neverComes(MANIFEST) },
     { name: "a server that never sends what starts the Workers", work: neverComes(MACHINE, PAGE) },
+    {
+      name: "the server has no script for calls about files any more",
+      work: fileCallsFail(GONE["is gone"]!, "other-version"),
+    },
+    {
+      name: "the server has something else in place of the script for calls about files",
+      work: fileCallsFail(GONE["is another file"]!, "other-version"),
+    },
+    {
+      name: "the server refuses the script for calls about files each time",
+      work: fileCallsFail(GONE["fails on the server"]!, "refused"),
+    },
+    {
+      name: "the script for calls about files breaks off each time",
+      work: fileCallsFail(ONCE["that breaks off once"]!, "unreachable"),
+    },
+    ...Object.entries(ONCE).map(([what, answer]) => ({
+      name: `a script for calls about files ${what} is asked for again`,
+      work: fileCallsFailOnce(answer),
+    })),
     { name: "a server that needs longer than it may be silent", work: serverIsSlow },
     { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
     ...WHAT_ENDS.map((what) => ({
@@ -504,6 +618,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a start after a clear while the volume was open",
       work: clearWhileOpen,
+    },
+    {
+      name: "the site's databases after a page that was left right after a clear",
+      work: leaveInClear,
     },
     {
       name: "a clear before the page has looked for the first time",
@@ -537,6 +655,14 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       work: lateFileOfOldPage,
     },
     ...stepCases,
+    ...KINDS.map((kind) => ({
+      name: `what the page has just written is found by its next call, over a slow line: ${kind}`,
+      work: fileCallsAreSlow(kind),
+    })),
+    {
+      name: "a clear while the end of a runtime asks a full disk again",
+      work: clearWhileEnding,
+    },
   )
 
 async function pageLife(run: TestRun): Promise<void> {

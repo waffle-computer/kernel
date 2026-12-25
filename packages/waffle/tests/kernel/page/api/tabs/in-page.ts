@@ -69,6 +69,10 @@ const startIn =
       onStartupStage,
     })
     const made = view ? createRuntime(options, undefined, view) : createRuntime(options)
+    // An app may do so as soon as it hears of a loss. This tab has to follow the next leader all the same, or say that it can't.
+    made.filesystem.onStateChange = ({ status }) => {
+      if (status === "failed") void made.dispose().catch(() => {})
+    }
     try {
       await made.filesystem.ready()
     } catch (error) {

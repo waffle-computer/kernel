@@ -7,8 +7,8 @@
  * before is closed only then, some versions of Chromium (159 is one) refuse the site's files to all pages until the browser is
  * started again. The Worker looks itself, because its page can be busy.
  */
-import { answerOf, readKey } from "../database.ts"
-import { patiently } from "../patience.ts"
+import { answerOf, type Databases, isThere, readKey } from "../database.ts"
+import { patiently, within } from "../patience.ts"
 
 /** A start waits this long for the first answer. A page whose databases fail or stay silent starts this much later. */
 const FIRST_LOOK_MS = 500
@@ -38,11 +38,11 @@ export interface SignBook {
   read(): Promise<Sign | undefined>
   close(): void
 }
-export type OpenBook = () => Promise<SignBook>
+/** Nothing if there is none any more. After a clear nobody may make a new one here, see `isThere`. */
+export type OpenBook = () => Promise<SignBook | undefined>
 
 /** A database of its own. */
 export const SITE_SIGN = "site-sign"
-export type Databases = Pick<IDBFactory, "open">
 /** Makes it where there is none. */
 export function openSign(databases: Databases): Promise<IDBDatabase> {
   const opening = databases.open(SITE_SIGN)
@@ -54,12 +54,10 @@ export function openSign(databases: Databases): Promise<IDBDatabase> {
 }
 export const readSign = async (database: IDBDatabase): Promise<Sign> =>
   (await readKey(database, SITE_SIGN, SITE_SIGN)) as Sign
-const bookIn =
-  (databases: Databases): OpenBook =>
-  async () => {
-    const database = await openSign(databases)
-    return { read: () => readSign(database), close: () => database.close() }
-  }
+async function bookIn(databases: Databases): Promise<SignBook> {
+  const database = await openSign(databases)
+  return { read: () => readSign(database), close: () => database.close() }
+}
 
 /** What a book said before the volume's file was opened, so that no clear can come between. Or later, see `wasOldAt`. */
 export interface KnownSign {
@@ -78,6 +76,7 @@ export class SiteSign {
   looking: Promise<void> | undefined
   private waitsUntil = 0
   private listensUntil = 0
+  /** `open` is for another look, once the browser has ended the connection. */
   constructor(
     private readonly open: OpenBook,
     private known?: KnownSign,
@@ -92,15 +91,17 @@ export class SiteSign {
     mostMs?: number,
   ): Promise<SiteSign | undefined> {
     if (!databases) return undefined
-    const sign = new SiteSign(bookIn(databases), undefined, mostMs)
-    sign.looking = sign.lookFirst()
+    const open: OpenBook = async () =>
+      (await isThere(SITE_SIGN, mostMs, databases)) ? bookIn(databases) : undefined
+    const sign = new SiteSign(open, undefined, mostMs)
+    sign.looking = sign.lookFirst(() => bookIn(databases))
     await within(FIRST_LOOK_MS, sign.looking)
     return sign
   }
-  private async lookFirst(): Promise<void> {
+  private async lookFirst(open: OpenBook): Promise<void> {
     this.waitsUntil = performance.now() + FIRST_LOOK_MS + LATE_MS
-    const finding = readPatiently(this.mostMs, this.open).then(({ book, sign }) => {
-      if (sign) this.known = { book, sign }
+    const finding = readPatiently(this.mostMs, open).then(({ book, sign }) => {
+      if (book && sign) this.known = { book, sign }
     })
     // An answer that comes even later still counts.
     await within(this.mostMs, finding)
@@ -164,17 +165,19 @@ export class SiteSign {
     this.lookingAgain = undefined
     this.isBlind = found === undefined
     if (!found) return undefined
+    if (!found.book) return false
     book.close()
     this.known = { book: found.book, sign }
     return found.sign?.text === sign.text
   }
 }
 interface Found {
-  readonly book: SignBook
-  readonly sign: Sign | undefined
+  readonly book?: SignBook
+  readonly sign?: Sign | undefined
 }
 async function readBook(open: OpenBook): Promise<Found> {
   const book = await open()
+  if (!book) return {}
   try {
     return { book, sign: await book.read() }
   } catch (error) {
@@ -186,15 +189,3 @@ const readPatiently = (limitMs: number, open: OpenBook): Promise<Found> =>
   patiently(() => readBook(open), { limitMs })
 const readWithin = (limitMs: number, open: OpenBook): Promise<Found | undefined> =>
   within(limitMs, readPatiently(limitMs, open))
-/** Nothing if it fails, or if the browser gives no answer at all. */
-async function within<T>(limitMs: number, work: Promise<T>): Promise<T | undefined> {
-  const late = Promise.withResolvers<undefined>()
-  const timer = setTimeout(late.resolve, limitMs)
-  try {
-    return await Promise.race([work, late.promise])
-  } catch {
-    return undefined
-  } finally {
-    clearTimeout(timer)
-  }
-}

@@ -45,8 +45,9 @@ export const gate: ThreadSuite<GatePlan> = {
     defect(
       "throw",
       ThreadProperty.NO_ERROR,
-      ENTER,
-      `${ENTER}\n    if (me === 2) throw new Error("no place")`,
+      "      enter(words, me)\n",
+      // A case with fewer actors goes wrong in another way, so that is no smaller case of the same mistake.
+      `      enter(words, me)\n      if (me === 2) throw new Error(\`no place among \${plan.adds.length}\`)\n`,
     ),
     defect(
       "leave-a-rejection",
@@ -54,7 +55,7 @@ export const gate: ThreadSuite<GatePlan> = {
       THROUGH,
       `    void Promise.reject(new Error("nobody waits for this"))\n${THROUGH}`,
     ),
-    defect("copy", ThreadProperty.NO_ERROR, ADD, `${ADD}\n      new Int32Array(4).set(words)`),
+    defect("go-past", ThreadProperty.NO_ERROR, ADD, `${ADD}\n      Array.from(words)`),
     // Takes the thread and never gives it back, so no check of the run itself can name it.
     defect("stand-still", ThreadProperty.PROGRESS, ENTER, `${ENTER}\n    for (;;);`),
   ],

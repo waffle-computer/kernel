@@ -7,17 +7,74 @@
 #![no_std]
 #![feature(asm_experimental_arch)]
 
+mod alarms;
+mod apps;
+mod asks;
+mod attributes;
+mod burial;
 mod calls;
+mod commands;
 mod create;
+mod descriptors;
 mod ends;
+mod entries;
+mod epoll;
+mod events;
+mod exec;
+mod fifos;
 mod files;
+mod first;
+mod folder;
+mod futexes;
+mod groups;
+mod handlers;
 mod held;
+mod inodes;
+mod jobs;
+mod kill;
+mod leaf;
+mod limits;
+mod listing;
+mod loads;
+mod locks;
+mod long_times;
+mod long_writes;
+mod masks;
+mod memories;
+mod memory_groups;
+mod mounts;
+mod names;
+mod needs;
+mod notices;
+mod objects;
+mod pages;
 mod path;
 mod pipes;
+mod polls;
+mod positions;
+mod proc;
+mod process_files;
 mod processes;
+mod programs;
 mod reads;
+mod ready;
+mod rights;
+mod rooted;
+mod saves;
+mod shares;
+mod signal_files;
 mod signals;
+mod sockets;
+mod spawns;
 mod stat;
+mod terminals;
+mod threads;
+mod timers;
+mod waits;
+mod watches;
+mod whole_path;
+mod workers;
+mod writes;
 
 /// A panic is a trap. The host then treats this Worker as lost.
 #[panic_handler]
@@ -25,8 +82,48 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
-// Rust has no way to return more than one value, so this small function loads what `stat_into` found: inode, mode, user, group,
-// links and device in three pairs, then the size and the three times in nanoseconds. After an error they mean nothing.
+// Rust has no way to return more than one value, so two small functions load what `stat_into` and `fstat_into` found: inode, mode,
+// user, group, links and device in three pairs, then the size and the three times in nanoseconds. After an error they mean nothing.
+
+/// From the result on the operand stack to all of that. `$local` is an i32 to keep the place in.
+macro_rules! load_found {
+    ($local:literal) => {
+        concat!(
+            "local.tee ",
+            $local,
+            "\ni32.const 0\nlocal.get ",
+            $local,
+            "\ni32.const 0\ni32.lt_s\ni32.select\n",
+            // Any place with enough bytes behind it will do then.
+            "local.get ",
+            $local,
+            "\ni32.const 0\nlocal.get ",
+            $local,
+            "\ni32.const 0\ni32.gt_s\ni32.select\n",
+            "local.tee ",
+            $local,
+            "\ni64.load 0\n",
+            "local.get ",
+            $local,
+            "\ni64.load 8\n",
+            "local.get ",
+            $local,
+            "\ni64.load 16\n",
+            "local.get ",
+            $local,
+            "\ni64.load 24\n",
+            "local.get ",
+            $local,
+            "\ni64.load 32\n",
+            "local.get ",
+            $local,
+            "\ni64.load 40\n",
+            "local.get ",
+            $local,
+            "\ni64.load 48",
+        )
+    };
+}
 core::arch::global_asm!(
     ".functype stat_into (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".globl stat",
@@ -43,35 +140,56 @@ core::arch::global_asm!(
     "local.get 6",
     "local.get 7",
     "call stat_into",
-    "local.tee 8",
+    load_found!("8"),
+    "end_function",
+    ".export_name stat, stat",
+);
+core::arch::global_asm!(
+    ".functype fstat_into (i32, i32) -> (i32)",
+    ".globl fstat",
+    ".type fstat, @function",
+    "fstat:",
+    ".functype fstat (i32, i32) -> (i32, i64, i64, i64, i64, i64, i64, i64)",
+    "local.get 0",
+    "local.get 1",
+    "call fstat_into",
+    load_found!("0"),
+    "end_function",
+    ".export_name fstat, fstat",
+);
+
+// The same for `prlimit`, which answers two numbers of 64 bits, see `limits.rs`.
+core::arch::global_asm!(
+    ".functype prlimit_into (i32, i32, i32, i32, i64, i64) -> (i32)",
+    ".globl prlimit",
+    ".type prlimit, @function",
+    "prlimit:",
+    ".functype prlimit (i32, i32, i32, i32, i64, i64) -> (i32, i64, i64)",
+    "local.get 0",
+    "local.get 1",
+    "local.get 2",
+    "local.get 3",
+    "local.get 4",
+    "local.get 5",
+    "call prlimit_into",
+    "local.tee 0",
     "i32.const 0",
-    "local.get 8",
+    "local.get 0",
     "i32.const 0",
     "i32.lt_s",
     "i32.select",
-    // Any place with enough bytes behind it will do then.
-    "local.get 8",
+    "local.get 0",
     "i32.const 0",
-    "local.get 8",
+    "local.get 0",
     "i32.const 0",
     "i32.gt_s",
     "i32.select",
-    "local.tee 8",
+    "local.tee 0",
     "i64.load 0",
-    "local.get 8",
+    "local.get 0",
     "i64.load 8",
-    "local.get 8",
-    "i64.load 16",
-    "local.get 8",
-    "i64.load 24",
-    "local.get 8",
-    "i64.load 32",
-    "local.get 8",
-    "i64.load 40",
-    "local.get 8",
-    "i64.load 48",
     "end_function",
-    ".export_name stat, stat",
+    ".export_name prlimit, prlimit",
 );
 
 // 64 bytes from the stage, see `Area::staged`.
@@ -95,13 +213,13 @@ core::arch::global_asm!(
     "end_function",
     ".export_name take, take",
 );
-// `wait` answers three numbers, see `ends.rs`.
+// `wait` answers four numbers, see `ends.rs`. The last one is a long one.
 core::arch::global_asm!(
     ".functype wait_into (i32, i32, i32, i32) -> (i32)",
     ".globl wait",
     ".type wait, @function",
     "wait:",
-    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i64)",
     "local.get 0",
     "local.get 1",
     "local.get 2",
@@ -113,6 +231,52 @@ core::arch::global_asm!(
     "i32.load 4",
     "local.get 0",
     "i32.load 8",
+    "local.get 0",
+    "i64.load 16",
     "end_function",
     ".export_name wait, wait",
+);
+// So does `open_publication`, see `memory_groups/areas.rs`.
+core::arch::global_asm!(
+    ".functype open_publication_into (i32, i32, i32) -> (i32)",
+    ".globl open_publication",
+    ".type open_publication, @function",
+    "open_publication:",
+    ".functype open_publication (i32, i32, i32) -> (i32, i32, i32, i32)",
+    "local.get 0",
+    "local.get 1",
+    "local.get 2",
+    "call open_publication_into",
+    "local.tee 0",
+    "i32.load 0",
+    "local.get 0",
+    "i32.load 4",
+    "local.get 0",
+    "i32.load 8",
+    "local.get 0",
+    "i32.load 12",
+    "end_function",
+    ".export_name open_publication, open_publication",
+);
+// So does `take_signal`, see `masks.rs`.
+core::arch::global_asm!(
+    ".functype take_signal_into (i32, i32, i32) -> (i32)",
+    ".globl take_signal",
+    ".type take_signal, @function",
+    "take_signal:",
+    ".functype take_signal (i32, i32, i32) -> (i32, i32, i32, i32)",
+    "local.get 0",
+    "local.get 1",
+    "local.get 2",
+    "call take_signal_into",
+    "local.tee 0",
+    "i32.load 0",
+    "local.get 0",
+    "i32.load 4",
+    "local.get 0",
+    "i32.load 8",
+    "local.get 0",
+    "i32.load 12",
+    "end_function",
+    ".export_name take_signal, take_signal",
 );

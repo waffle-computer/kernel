@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { Head, layoutOf } from "../../kernel/core.ts"
 import { freeVolume, isVolumeWith, watchSite } from "../../../store/disk/disk-watch.ts"
 import { oldSign, PlayedDatabases } from "./played-databases.ts"
@@ -8,6 +8,10 @@ const tables = (): Int32Array =>
     new SharedArrayBuffer(layoutOf({ inodes: 16, dentries: 32, handles: 4, pages: 4 }).bytes),
   )
 
+/** Shorter than any pause between two looks that follow each other for long. */
+const LOOK_MS = 100
+/** More than an answer of the played databases needs. */
+const ANSWER_TURNS = 50
 /** So often the page has told the disk Worker to look whether the file is still the site's. */
 const doubts = (w: Int32Array): number => w[Head.FILE_DOUBTS]!
 
@@ -44,6 +48,20 @@ test("the disk Worker hears once that the page looks from now on, and then each 
   }
   page.abort()
   expect(databases.connected).toBe(0)
+})
+
+test("after a clear the page makes no database again, and has told the disk Worker", async () => {
+  const databases = new PlayedDatabases()
+  const page = new AbortController()
+  const w = tables()
+  await watchSite(w, page.signal, databases)
+  databases.lost = 1
+  databases.clears()
+  expect(doubts(w)).toBe(2)
+  while (databases.answered === 0) await Bun.sleep(1)
+  await Bun.sleep(LOOK_MS)
+  expect([databases.opens, databases.connected, databases.sign]).toEqual([1, 0, undefined])
+  page.abort()
 })
 
 test("a connection that ends before the page has read what is in it is a sign too", async () => {
@@ -136,6 +154,36 @@ test("a page that ends while it looks for its database stops looking", async () 
   const { opens } = databases
   await Bun.sleep(100)
   expect(databases.opens).toBe(opens)
+})
+
+test("a page goes on looking for its database for as long as a clear or other trouble keeps it away", async () => {
+  const databases = new PlayedDatabases()
+  const page = new AbortController()
+  const w = tables()
+  await watchSite(w, page.signal, databases)
+  jest.useFakeTimers()
+  try {
+    const pass = async (ms: number): Promise<void> => {
+      for (let at = 0; at < ms; at += LOOK_MS) {
+        jest.advanceTimersByTime(LOOK_MS)
+        for (let i = 0; i < ANSWER_TURNS; i++) await Promise.resolve()
+      }
+    }
+    databases.failures = Infinity
+    databases.ends()
+    await pass(60_000)
+    expect(databases.connected).toBe(0)
+    databases.failures = 0
+    const before = doubts(w)
+    await pass(1000)
+    expect([databases.connected, doubts(w) - before]).toEqual([1, 0])
+    // It hears of the next clear too.
+    databases.ends()
+    expect(doubts(w) - before).toBe(1)
+  } finally {
+    page.abort()
+    jest.useRealTimers()
+  }
 })
 
 test("where a page has no databases there is no such sign, and whoever starts it hears that like any other failure", async () => {

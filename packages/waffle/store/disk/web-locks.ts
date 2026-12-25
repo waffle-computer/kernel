@@ -101,6 +101,21 @@ export const haveSameHolder = async (
 ): Promise<boolean> => (await locksBeside(locks, one)).includes(other)
 
 /**
+ * Whether the page or Worker that holds the lock `life` has the lock `name` too, or waits for it. The browser may give it that one
+ * even when it has been told that nobody wants it any more.
+ */
+export async function mayHaveLock(
+  locks: Pick<LockManager, "query">,
+  name: string,
+  life: string,
+): Promise<boolean> {
+  const { held = [], pending = [] } = await locks.query()
+  const client = held.find((lock) => lock.name === life)?.clientId
+  if (client === undefined) return false
+  return held.concat(pending).some((lock) => lock.name === name && lock.clientId === client)
+}
+
+/**
  * A lock that a page always has, except for a moment after the browser took it away. A Worker that finds it free has
  * other Web Locks than the page, unless the page lost it just then.
  */

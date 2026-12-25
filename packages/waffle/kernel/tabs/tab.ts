@@ -61,14 +61,17 @@ export interface TabSystem {
 export interface TabBrowser<S extends TabSystem> extends DiskStarter {
   /** `onLost` is called when the browser ends the connection. */
   openRecords(onLost: () => void): Promise<RecordBook>
+  /** Whether there are still any. Asking makes none. */
+  hasRecords(): Promise<boolean>
   root(): Promise<FileSystemDirectoryHandle>
   boot(options: SystemOptions): Promise<S>
   readonly notes: NoteStore
 }
 const browserOfPage = ({ sources }: TabOptions): TabBrowser<System> => ({
   openRecords: (onLost) => Records.open(onLost),
+  hasRecords: Records.areThere,
   root: () => navigator.storage.getDirectory(),
-  startDisk: () => createModuleWorker(sourcesOf(sources).disk),
+  startDisk: () => createModuleWorker(sources?.disk ?? sourcesOf("/").disk),
   whenGone: (life) => whenReleased(navigator.locks, lifeLock(life)),
   boot: (options) => System.boot(options),
   notes: sessionStorage,
@@ -489,6 +492,7 @@ export class Tab<S extends TabSystem = System> {
   /** Whether the volume still has this tab's file. Nobody asks any more once the tab is closed. */
   private async findAgain(): Promise<boolean> {
     if (this.isDone) return true
+    if (!(await this.browser.hasRecords())) return false
     const records = await this.browser.openRecords(() => void this.lookAgain())
     this.records.close()
     this.records = records

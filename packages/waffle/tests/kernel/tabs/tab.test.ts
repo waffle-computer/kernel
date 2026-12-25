@@ -409,6 +409,14 @@ test("a clear is heard also when it comes before there is a tab", async () => {
   expect(browser.disk.isEnded).toBe(true)
 })
 
+test("a tab that lost its records in a clear makes no new ones", async () => {
+  const tab = await browser.lead()
+  browser.record = undefined
+  browser.loseRecords()
+  await tab.until(TabState.CLEARED)
+  expect(browser.opens).toBe(1)
+})
+
 test("a disk Worker that ends before it has mounted is replaced", async () => {
   const tab = await browser.open()
   const { disk } = browser
