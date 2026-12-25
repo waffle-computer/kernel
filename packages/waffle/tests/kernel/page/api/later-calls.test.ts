@@ -10,11 +10,12 @@ import {
   ProgramRollbackError,
 } from "../../../../kernel/page/types/programs.ts"
 import { Errno } from "../../../../vfs/errno.ts"
-import { exited, newStat, NONE, ROOT_INO } from "../../core.ts"
+import { exited, Kernel, newStat, NONE, ROOT_INO } from "../../core.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
 import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled, source } from "./later-page.ts"
 
 const encoder = new TextEncoder()
+const WORKER = 0
 
 afterEach(endPages)
 
@@ -46,10 +47,12 @@ test("a program that ends without a word is enough too", async () => {
   await process.start({ ...plan, descriptors }, new AbortController().signal)
   await settled()
   expect(download).toHaveBeenCalledTimes(0)
-  const slot = kernel.nextJob()
-  kernel.takeJob(slot)
-  kernel.finishJob(slot)
-  kernel.end(slot, exited(0))
+  const worker = new Kernel(kernel.memory, kernel.at, WORKER)
+  worker.begin()
+  const slot = worker.nextJob()
+  worker.takeJob(slot)
+  worker.finishJob(slot)
+  worker.end(slot, exited(0))
   await until(() => download.mock.calls.length > 0)
 })
 test("nothing asks for it once the runtime ends", async () => {
