@@ -14,6 +14,7 @@ import { pageWithoutTime } from "./busy-page.ts"
 import { FixedCheck } from "./checks.ts"
 import { dismissedLoss } from "./dismissed-loss.ts"
 import { type FixedInput, FixedSearch } from "./fixed-input.ts"
+import { aheadWithoutMark, flushesAhead } from "./flushes-ahead.ts"
 import {
   changeDuringSync,
   idleFlushes,
@@ -25,6 +26,7 @@ import { Gap } from "./left-out-input.ts"
 import type { Mounted } from "./mounted.ts"
 import {
   firstLoose,
+  flushAhead,
   lastStep,
   look,
   replayed,
@@ -65,11 +67,15 @@ function wipedCommit(): void {
   const first = storeOn(whole)
   if (look(first, "/old") !== 1) throw new Error("the first mount does not leave the commit out")
   save(first, "/new", 30)
-  for (let end = 1; end <= lastStep(whole); end++) wipedUpTo(whole, end)
+  for (let end = 1; end <= lastStep(whole); end++)
+    for (const ahead of [0, APART - 1]) wipedUpTo(whole, end, ahead)
 }
-function wipedUpTo(whole: Recorder, end: number): void {
+function wipedUpTo(whole: Recorder, end: number, ahead: number): void {
   const file = replayed(whole, whole.steps.slice(0, end))
-  const store = storeOn(file)
+  const tab = tabOn(file)
+  const { store } = tab
+  while (ahead > 0 && tab.disk.step());
+  flushAhead(tab, ahead)
   save(store, "/new", 40)
   save(store, "/new", 41)
   const sure = firstLoose(lastStep(file))
@@ -353,6 +359,11 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
   [FixedSearch.YOUNG_FIRST_RECORD]: { checks: [FixedCheck.SAVED], run: youngFirstRecord },
   [FixedSearch.TORN_MARK]: { checks: [FixedCheck.SAVED], run: tornMark },
   [FixedSearch.DISMISSED_LOSS]: { checks: [FixedCheck.SAVED], run: dismissedLoss },
+  [FixedSearch.FLUSHES_AHEAD]: { checks: [FixedCheck.SAVED], run: flushesAhead },
+  [FixedSearch.AHEAD_WITHOUT_MARK]: {
+    checks: [FixedCheck.LOOKS, FixedCheck.SOON],
+    run: aheadWithoutMark,
+  },
   [FixedSearch.CHANGE_DURING_SYNC]: {
     checks: [FixedCheck.SAVED, FixedCheck.ROOM],
     run: changeDuringSync,

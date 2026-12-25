@@ -155,9 +155,8 @@ export const fixedMutants: readonly FixedMutant[] = [
     // As if a power cut had been here only where the mount itself finds a gap. A wiped commit leaves nothing to find.
     name: "wiped-commit-comes-back",
     file: DISK,
-    find: "    if (!this.flushUntil(() => this.root.isNewestSafe)) return false\n",
-    replace:
-      "    if (this.volume.hasGap && !this.flushUntil(() => this.root.isNewestSafe)) return false\n",
+    find: "    if (this.canSettle && !this.flushUntil(() => this.root.isSettled)) return false\n",
+    replace: "    if (this.canSettle) this.hasTakenOver = true\n",
     caughtBy: FixedCheck.GONE,
     foundIn: FixedSearch.WIPED_COMMIT,
   },
@@ -275,7 +274,7 @@ export const fixedMutants: readonly FixedMutant[] = [
     file: DISK,
     find: IDLE_FLUSH,
     replace:
-      "        this.flushAgain()\n        this.freeAt = performance.now() + 3_600_000\n      } catch (error) {\n",
+      "        this.flushAgain()\n        this.aheadAt = performance.now() + 3_600_000\n      } catch (error) {\n",
     caughtBy: FixedCheck.SOON,
     foundIn: FixedSearch.IDLE_FLUSHES,
   },
@@ -322,8 +321,8 @@ export const fixedMutants: readonly FixedMutant[] = [
   {
     name: "nobody-flushes-while-idle",
     file: DISK,
-    find: "    return this.held.count > this.space.unused &&",
-    replace: "    return this.held.count < 0 &&",
+    find: "    return this.canFlushAhead && this.held.count > this.space.unused\n",
+    replace: "    return false\n",
     caughtBy: FixedCheck.SOON,
     foundIn: FixedSearch.IDLE_FLUSHES,
   },
@@ -427,6 +426,25 @@ export const fixedMutants: readonly FixedMutant[] = [
     replace: "    const isThere = older ? isRecordThereFrom(1) : isThereFrom(1)\n",
     caughtBy: FixedCheck.SAVED,
     foundIn: FixedSearch.TORN_MARK,
+  },
+  {
+    // A commit that was wiped just now can come back after a power cut, and what comes after it is there.
+    name: "first-save-does-not-wait-for-its-flushes",
+    file: ROOT,
+    find: "      this.isAgreed &&\n      this.isNewestSafe &&\n",
+    replace: "      this.isAgreed &&\n",
+    caughtBy: FixedCheck.GONE,
+    foundIn: FixedSearch.WIPED_COMMIT,
+  },
+  {
+    // Also a tab that only looks would write its mark.
+    name: "flushes-ahead-write-the-mark",
+    file: DISK,
+    find: "        this.flushAgain()\n      } catch (error) {\n        if (!(error instanceof NotWritten)) throw error\n        this.aheadAt",
+    replace:
+      "        this.claim()\n        this.flushAgain()\n      } catch (error) {\n        if (!(error instanceof NotWritten)) throw error\n        this.aheadAt",
+    caughtBy: FixedCheck.LOOKS,
+    foundIn: FixedSearch.AHEAD_WITHOUT_MARK,
   },
   {
     // The checksum fits, because it is made of what is written.

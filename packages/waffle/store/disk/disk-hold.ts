@@ -1,5 +1,6 @@
 import { msAt } from "../time.ts"
 import { DiskHold, FileState, Head, LossState, type SiteState } from "../../kernel/core.ts"
+import { Flag } from "./head-values.ts"
 
 /**
  * A tab that is hidden has to let go of the volume's file, so that another one can have it. Its programs live on. For
@@ -20,6 +21,10 @@ function tell(w: Int32Array, hold: number): void {
 export function doubtFile(w: Int32Array): void {
   Atomics.add(w, Head.FILE_DOUBTS, 1)
   wake(w)
+}
+/** Somebody looks at the page. From now on the disk Worker makes the flushes ahead that the first save needs. */
+export function tellSeen(w: Int32Array): void {
+  if (Atomics.exchange(w, Head.SEEN, Flag.UP) === Flag.DOWN) wake(w)
 }
 /** What the page knows of the site's data. Whatever it is, the file is worth a look as soon as one is allowed. */
 export function tellSite(w: Int32Array, state: SiteState): void {

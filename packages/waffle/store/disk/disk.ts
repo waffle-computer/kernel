@@ -183,21 +183,27 @@ export class SharedDisk {
     this.tellLoss()
   }
 
-  /** Our record leads to this volume, and nothing that this mount has found can go away or come back any more. */
+  /** Our record is in the file, and nothing that this mount has found can go away or come back any more. */
   private hasTakenOver: boolean
   /**
    * What a mount goes by can be from the last few flushes before it, and so can a commit or a root record that it leaves
    * out. If a power cut takes that back, or brings it back, and leaves what is written from now on, the two do not fit
-   * together. Nobody can tell for sure whether the power was cut. So the first save of every mount puts our record in
-   * its place, and writes nothing else until as many flushes have returned as can be missing. Whoever only reads does
-   * none of this.
+   * together. Nobody can tell for sure whether the power was cut. So before the first save of every mount as many flushes have
+   * to return as can be missing. When both records lead here, they stay as they are meanwhile, and `flushAhead` can have made
+   * these flushes before. Otherwise our record goes to its place first, and nothing else is written until then.
    */
   private takeOver(): boolean {
+    if (this.canSettle && !this.flushUntil(() => this.root.isSettled)) return false
     if (!this.claim()) return false
     if (this.hasTakenOver) return true
     if (!this.flushUntil(() => this.root.isNewestSafe)) return false
     this.hasTakenOver = !this.volume.hasGap || this.startOver()
     return this.hasTakenOver
+  }
+
+  /** Flushes alone make everything last that this mount has found. */
+  private get canSettle(): boolean {
+    return !this.hasTakenOver && !this.volume.hasGap && this.root.isAgreed
   }
 
   /**
@@ -488,8 +494,10 @@ export class SharedDisk {
     const { root, volume } = this
     const mustStay = volume.hasGap && root.isNewestInUse
     if (!this.flushUntil(() => (mustStay ? root.isNewestSafe : root.isReady))) return false
+    const { isSettled } = root
     this.root.claim(this.savedGroup)
     this.isOurs = true
+    if (!volume.hasGap && isSettled) this.hasTakenOver = true
     return true
   }
   /** The root record carries the mark of this opening of the file. */
@@ -776,18 +784,25 @@ export class SharedDisk {
   }
   /** More blocks wait for some flushes than are free. Whoever fills the disk next would have to wait for those. */
   get isShortOfFree(): boolean {
-    if (!this.isProven || this.isRefused || this.w[Head.FAILED] !== 0) return false
-    return this.held.count > this.space.unused && performance.now() >= this.freeAt
+    return this.canFlushAhead && this.held.count > this.space.unused
   }
-  private freeAt = 0
+  /** The first save would wait for some flushes that can be made before it. They change nothing in the file, so they need no mark. */
+  get isUnsettled(): boolean {
+    return this.canFlushAhead && !this.hasChanges && this.canSettle && !this.root.isSettled
+  }
+  private get canFlushAhead(): boolean {
+    if (!this.isProven || this.isRefused || this.w[Head.FAILED] !== 0) return false
+    return performance.now() >= this.aheadAt
+  }
+  private aheadAt = 0
   /** One of those flushes, while nobody waits. */
-  freeSome(): void {
+  flushAhead(): void {
     this.guarded(() => {
       try {
         this.flushAgain()
       } catch (error) {
         if (!(error instanceof NotWritten)) throw error
-        this.freeAt = performance.now() + PAUSE_MS
+        this.aheadAt = performance.now() + PAUSE_MS
       }
     })
     // The blocks of an old tree may be free with it.

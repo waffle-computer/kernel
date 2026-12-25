@@ -17,6 +17,8 @@ export const FixedSearch = {
   YOUNG_FIRST_RECORD: "young first record",
   TORN_MARK: "torn mark",
   DISMISSED_LOSS: "dismissed loss",
+  FLUSHES_AHEAD: "flushes ahead",
+  AHEAD_WITHOUT_MARK: "ahead without a mark",
 } as const
 export type FixedSearch = (typeof FixedSearch)[keyof typeof FixedSearch]
 export interface FixedInput {

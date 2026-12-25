@@ -635,7 +635,7 @@ export const cases = {
   "tree-takes-a-block-held-back-before": packed(
     FIREFOX,
     turn([twoBlocks, sync]),
-    turn([chmod, sync, later(write, 17), meanwhile(sync), later(chmod, 6), meanwhile(sync)], {
+    turn([chmod, sync, later(write, 11), meanwhile(sync), later(chmod, 6), meanwhile(sync)], {
       ...ONE_NEW_TREE,
       faults: [commitFault({ call: IoCall.WRITE, nth: 4, kind: FaultKind.FULL })],
     }),

@@ -25,6 +25,8 @@ import { isAllKept } from "./unsaved.ts"
 const QUIET_MS = 40
 /** And at the latest this long after the first change, as today. */
 const LATEST_MS = 5000
+/** The flushes that a first save needs are made ahead when no program has needed the disk for this long. */
+const AHEAD_AFTER_MS = 100
 /** Ask the browser this often, while something is saved, whether the file is still the site's. An answer takes about half a millisecond. */
 const ASK_EVERY_MS = 1000
 /** While the browser has not answered yet, look this often whether it has, and whether the file is to be given up. */
@@ -114,6 +116,8 @@ class DiskLoop {
   private losses = 0
   /** When the last commit was made that a program waited for. */
   private syncedAt = 0
+  /** When a program last got something from the disk, or this began. */
+  private readAt = performance.now()
   /** What `onUnsaved` heard last, and whether the store had failed by then. */
   private refusal: number | undefined
   private hadFailed = false
@@ -193,7 +197,7 @@ class DiskLoop {
     // needed or too many changed pages should. But on a full disk the next change can give room.
     const isGathering = unsaved && !disk.retries.waitsForNews
     Atomics.store(w, Head.DISK_IDLE, isGathering ? DiskState.GATHERING : DiskState.IDLE)
-    disk.serveLoads()
+    if (disk.serveLoads()) this.readAt = performance.now()
     if (Atomics.load(w, Head.LOSS) === LossState.SEEN) disk.forgetLoss()
     const left = timeLeft(w, unsaved, this.calm)
     if (left > 0 && this.isCrowded()) return disk.putDown()
@@ -207,14 +211,22 @@ class DiskLoop {
   private async idle(wake: number, leftMs: number): Promise<void> {
     const { disk } = this.job
     if (disk.step()) return
-    const now = performance.now()
-    // Whoever has just synced may do so again, and would wait for this too.
-    const calmMs = disk.isShortOfFree ? this.syncedAt + QUIET_MS - now : Infinity
-    if (calmMs <= 0) return disk.freeSome()
+    const calmMs = this.aheadAt() - performance.now()
+    if (calmMs <= 0) return disk.flushAhead()
     const limitMs = Math.min(leftMs, calmMs)
     if (!this.asking) return this.rest(wake, limitMs)
     this.tellUnsaved()
     await Promise.race([this.asking, this.wokenOrLate(wake, limitMs)])
+  }
+
+  /** When a flush can be made that nobody waits for yet, or never. */
+  private aheadAt(): number {
+    const { w, disk } = this.job
+    // Whoever has just synced may do so again, and would wait for this too.
+    if (disk.isShortOfFree) return this.syncedAt + QUIET_MS
+    // Most tabs that open in the background are never looked at.
+    const isSeen = Atomics.load(w, Head.SEEN) !== Flag.DOWN
+    return isSeen && disk.isUnsettled ? this.readAt + AHEAD_AFTER_MS : Infinity
   }
 
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */

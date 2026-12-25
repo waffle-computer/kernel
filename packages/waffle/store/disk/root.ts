@@ -224,6 +224,25 @@ export class Root {
   get isNewestSafe(): boolean {
     return !this.isWritten && this.isSafe(this.place)
   }
+  /**
+   * Both records lead to what this goes by, or there has only ever been one. So whatever a power cut takes back, a mount finds the
+   * same, and flushes with the records as they are bring them to the disk for good.
+   */
+  get isAgreed(): boolean {
+    if (this.left > 0 || this.attempt || !this.isNewestInUse) return false
+    return this.isOtherBlank || this.safeFrom[otherThan(this.place)] !== NEVER
+  }
+  /** That is done, so the next record can go to either place. */
+  get isSettled(): boolean {
+    return (
+      this.isAgreed &&
+      this.isNewestSafe &&
+      (this.isOtherBlank || this.isSafe(otherThan(this.place)))
+    )
+  }
+  private get isOtherBlank(): boolean {
+    return this.there[otherThan(this.place)]!.every((word) => word === 0)
+  }
   /** It leads to what this goes by, so once it is old enough it can be left as the only one. */
   get isNewestInUse(): boolean {
     return this.safeFrom[this.place] !== NEVER

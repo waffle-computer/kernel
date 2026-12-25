@@ -24,6 +24,10 @@ export function tabOn(file: DiskFile, sizes: StoreSizes = SIZES): Mounted {
   tab.store.onSync = () => tab.disk.commit()
   return tab
 }
+/** As the disk Worker's loop makes them while nobody needs it. */
+export function flushAhead({ disk }: Mounted, most = Infinity): void {
+  for (let left = most; left > 0 && disk.isUnsettled; left--) disk.flushAhead()
+}
 export const storeOn = (file: DiskFile): SharedStore => tabOn(file).store
 
 export function write(store: SharedStore, path: string, value: number): void {
