@@ -22,7 +22,7 @@ export class AtWork {
     // The page takes the lock over from one that is gone, and only then puts its own name here.
     this.rules.always(
       LockProperty.ALONE,
-      name === has || owners.isNameOfGone(name),
+      name === has || owners.isWithPageAfter(name),
       "somebody is at work and has lost the lock",
       `${name} is at work, and ${has} has the lock, after what actor ${actor} did at step ${step}`,
     )
