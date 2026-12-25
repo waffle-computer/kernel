@@ -133,7 +133,7 @@ export class Slots {
   }
   private dropEmpty(): void {
     this.dead += this.empty.length
-    for (const _ of this.empty.splice(0)) this.budget.gone(1)
+    while (this.empty.pop()) this.budget.gone(1)
   }
   /** A new instance has begun in such a memory. Its globals are new. */
   begun(image: Image): void {

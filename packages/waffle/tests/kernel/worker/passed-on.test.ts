@@ -2,11 +2,13 @@
  * A Worker with nothing to do makes empty memories for the next new programs. Once the programs of a page have seven, that of
  * one that has run only once goes to the next new one. Only when memories come from outside.
  */
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { MEMORY } from "../../../kernel/worker/memory-budget.ts"
+import type { Program } from "../../../kernel/worker/program.ts"
+import { Slots } from "../../../kernel/worker/slots.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
 import { Kernel } from "../core.ts"
@@ -134,8 +136,22 @@ testReleased("the memories of all Workers count", async () => {
   expect(await memories(host, "seq 1; wc /dev/null")).toEqual({ made: 1, passedOn: 1 })
   expect(await afterwards(host)).toEqual({ ahead: 1, held: 7 })
 })
-testReleased("there are none for programs that make their memories themselves", async () => {
-  const host = await bootReleased({ checked: true })
-  expect(await memories(host, "clear; seq 1")).toEqual({ made: 3, passedOn: 0 })
-  expect(await afterwards(host)).toEqual({ ahead: 0, held: 3 })
+test("there are none for programs that make their memories themselves", () => {
+  const asked: number[] = []
+  const empty = (maximum: number) => {
+    asked.push(maximum)
+    return new WebAssembly.Memory({ initial: 1, maximum })
+  }
+  const slots = new Slots({ empty, gone: () => {}, memories: 0 })
+  const program = { runs: 1, first: { pages: 2 } }
+  const takeFor = (outside: Program["outside"]) =>
+    slots.takeMemory({ ...program, outside } as Program)
+  expect(takeFor(undefined)).toBeUndefined()
+  slots.tidy()
+  expect(asked).toEqual([])
+  expect(takeFor({ initial: 2, maximum: 64 })).toBeUndefined()
+  slots.tidy()
+  expect(asked).toEqual([64, 64])
+  expect(takeFor(undefined)).toBeUndefined()
+  expect(takeFor({ initial: 2, maximum: 64 })).toBeInstanceOf(WebAssembly.Memory)
 })
