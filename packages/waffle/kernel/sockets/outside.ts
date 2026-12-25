@@ -202,13 +202,15 @@ export class Outside {
     { load = loadNames, patience = endless, core }: OutsideOptions = {},
   ): Promise<Outside> {
     const { sockets, epolls } = addedTo(kernel)
-    const slot = await changed(kernel, patience, () => kernel.createHost(kernel.worker))
+    const slot = await answered(whenFree(kernel, patience, () => kernel.createHost(kernel.worker)))
     if (slot < 0) throw new SocketError(-slot)
-    const epoll = await changed(kernel, patience, () => {
-      const made = epolls.create(slot, true)
-      if (made < 0) kernel.end(slot, 0)
-      return made
-    })
+    const epoll = await answered(
+      whenFree(kernel, patience, () => {
+        const made = epolls.create(slot, true)
+        if (made < 0) kernel.end(slot, 0)
+        return made
+      }),
+    )
     if (epoll < 0) throw new SocketError(-epoll)
     const rust = core && new SocketsInRust(core, slot)
     return new Outside(kernel, sockets, epolls, slot, epoll, load, patience, rust)
@@ -230,19 +232,42 @@ export class Outside {
 
   /** Makes a call that takes the lock by itself, and makes it again as long as somebody else has the lock. */
   private call<T>(work: UnderLock<T>): Promise<T> {
-    return changed(this.kernel, this.patience, () => {
+    return answered(whenFree(this.kernel, this.patience, this.unlessStopped(work)))
+  }
+  private unlessStopped<T>(work: UnderLock<T>): UnderLock<T> {
+    return () => {
       if (this.isStopped) throw new SocketError(Errno.BADF)
       return work()
-    })
+    }
   }
   /** The same for a connection, as long as it is open. Its descriptor may belong to another one later. */
-  private on<T>(connection: Connection, inRust: InRust<T>, work: InTypeScript<T>): Promise<T> {
-    const { kernel, rust, slot } = this
-    const inTypeScript = (): Settled<T> => work(kernel.file(slot, connection.fd))
-    return this.call(() => {
-      if (this.open.get(connection.fd) !== connection) throw new SocketError(Errno.BADF)
-      return ((rust && inRust(rust)) ?? kernel.update(inTypeScript)) as Settled<T>
+  private async on<T>(
+    connection: Connection,
+    inRust: InRust<T>,
+    work: InTypeScript<T>,
+  ): Promise<T> {
+    const { kernel, patience, rust, slot } = this
+    const answer = rust && (await this.call(() => this.asked(connection, rust, inRust)))
+    if (answer) return answer.answer
+    // In TypeScript, a call may look first and make its change then. So it has the lock from the beginning.
+    const whole = this.unlessStopped(() => {
+      this.mustBeOpen(connection)
+      return { answer: work(kernel.file(slot, connection.fd)) }
     })
+    return (await answered(kernel.whenTaken(whole, undefined, patience()))) as T
+  }
+  /** Nothing when TypeScript has to make the call. */
+  private asked<T>(
+    connection: Connection,
+    rust: SocketsInRust,
+    inRust: InRust<T>,
+  ): { readonly answer: T } | undefined {
+    this.mustBeOpen(connection)
+    const answer = inRust(rust)
+    return answer === undefined ? undefined : { answer }
+  }
+  private mustBeOpen(connection: Connection): void {
+    if (this.open.get(connection.fd) !== connection) throw new SocketError(Errno.BADF)
   }
   /** The same for a call that answers an errno, which is thrown. */
   private async must(
@@ -314,7 +339,7 @@ export class Outside {
   async watch(connection: Connection, how: Ctl, events: number): Promise<void> {
     const { fd } = connection
     const errno = await this.call(() => {
-      if (this.open.get(fd) !== connection) throw new SocketError(Errno.BADF)
+      this.mustBeOpen(connection)
       return this.epolls.control(this.slot, this.epoll, how, fd, events | EpollBit.ET, fd, 0)
     })
     // Nobody would ever hear of one that found no room in there.
@@ -364,11 +389,11 @@ export class Outside {
   }
   /** Its calls answer at once when it `isListener`, and otherwise those that send wait for room. */
   private async made(type: SocketType, domain: Domain, isListener: boolean): Promise<Connection> {
-    const { kernel, rust, slot, sockets } = this
+    const { rust, slot, sockets } = this
     const fd = await this.call(
       () =>
         rust?.open({ domain, type }, isListener) ??
-        kernel.update(() => sockets.open(slot, domain, type, isListener, true)),
+        sockets.open(slot, domain, type, isListener, true),
     )
     if (fd < 0) throw new SocketError(-fd)
     return this.hold(fd)
@@ -684,9 +709,9 @@ function whenFree<T>(
 ): Promise<{ readonly answer: T } | undefined> {
   return kernel.whenFree(() => ({ answer: work() }), undefined, patience())
 }
-/** The same for a caller who needs the answer. */
-async function changed<T>(kernel: Kernel, patience: Patience, work: UnderLock<T>): Promise<T> {
-  const done = await whenFree(kernel, patience, work)
+/** For a caller who needs the answer. */
+async function answered<T>(change: Promise<{ readonly answer: T } | undefined>): Promise<T> {
+  const done = await change
   if (!done) throw new SocketError(ECANCELED)
   return done.answer
 }
