@@ -7,7 +7,8 @@ import { OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
 import type { ToldFile } from "./disk-progress.ts"
 import { STORE_OWNER } from "./disk-sleep.ts"
 
-const EMPTIED = { name: TEMPORARY.path.slice(1), mode: TEMPORARY.mode, owner: USER }
+/** What a start gives away of a saved volume. */
+export const EMPTIED = { name: TEMPORARY.path.slice(1), mode: TEMPORARY.mode, owner: USER }
 
 /**
  * Rejects with a `VolumeError` when the volume is damaged where a start of this page needs it, and with the device's own error when that

@@ -87,6 +87,48 @@ export const mountCases: readonly PageCase[] = [
     },
   },
   {
+    name: "/tmp is on the saved disk, and empty at each start",
+    right: ["old\n", 0o1777, "", "none", "old\n", "moved"],
+    async got({ runtime }) {
+      await runtime.dispose()
+      const options = saved()
+      const first = await inOwn(options, async (own) => {
+        const { filesystem } = own.runtime
+        await own.sh("mkdir /tmp/dir && echo old > /tmp/dir/file && ln /tmp/dir/file /work/also")
+        await filesystem.writeFile("/tmp/plain", "moved")
+        await filesystem.move("/tmp/plain", "/work/plain")
+        await filesystem.writeFileDurable("/tmp/last", "x")
+        return (await own.sh("cat /tmp/dir/file")).out
+      })
+      return inOwn(options, async (own) => {
+        const { filesystem } = own.runtime
+        const mode = (await filesystem.stat("/tmp"))?.mode
+        const old = (await filesystem.readText("/tmp/last")) ?? "none"
+        const names = (await own.sh("ls -A /tmp")).out
+        const also = (await own.sh("cat /work/also")).out
+        return [first, mode, names, old, also, await filesystem.readText("/work/plain")]
+      })
+    },
+  },
+  {
+    name: "a tab that takes a volume over finds an empty /tmp",
+    right: ["there", "none"],
+    async got({ runtime }) {
+      await runtime.dispose()
+      const options = saved()
+      const other = await openBeside()
+      const theirs = other.life.createRuntime(options)
+      await theirs.filesystem.writeFileDurable("/tmp/theirs", "there")
+      const before = await theirs.filesystem.readText("/tmp/theirs")
+      other.close()
+      const next: RuntimeOptions = { ...options, workspaceOwnership: { onBusy: "wait" } }
+      return withRuntime(next, async ({ filesystem }) => [
+        before,
+        (await filesystem.readText("/tmp/theirs")) ?? "none",
+      ])
+    },
+  },
+  {
     // The socket on the disk shows that the first page has saved what its service made.
     name: "a service listens again in /run after its page was closed without an end",
     right: [true, "/run/service.sock: listens\n/work/service.sock: Address in use\n"],

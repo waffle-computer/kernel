@@ -53,9 +53,11 @@ A `tmpfs` is only in memory, also when the root is saved. `filesystem.move()` fr
 directory fails with `EXDEV`, as between any two mounts. If a saved file has the name of one of these
 directories, the runtime starts without that mount, and `onError` hears of it.
 
-`/tmp` is an ordinary directory of the root, so it is saved with it, and a file can be renamed from there into any other
-directory of the root. A page can mount a `tmpfs` at `/tmp`. What is in it is then gone with the runtime, and the limits
-below count for it.
+`/tmp` is a directory of the root with mode `01777`, so its files can leave memory, and a file can be renamed from there into
+any other directory of the root. It is empty at each start, also when the root is saved and when another tab takes the
+workspace over. A file that also has a name elsewhere keeps that one. The start doesn't wait until the old files are
+deleted: their space becomes free little by little while the runtime runs, and the next start goes on with the rest. A page can
+mount a `tmpfs` at `/tmp`. Its files stay in memory, and the limits below count for it.
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.

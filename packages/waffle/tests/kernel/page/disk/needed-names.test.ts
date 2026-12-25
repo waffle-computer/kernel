@@ -1,12 +1,14 @@
 /** A start asks a volume only for the names that it can't do without, and an erase asks for the same ones. */
 import { expect, test } from "bun:test"
-import { ROOT_INO, StoreErrno, type Files } from "../../core.ts"
+import { type Files, newStat, ROOT_INO, StoreErrno, USER } from "../../core.ts"
+import type { MemoryFile } from "../../../store/memory-file.ts"
 import {
   blocksInUse,
   contentsOf,
   CORRUPT,
   damagedAt,
   DONE,
+  filesIn,
   imageOf,
   said,
   Site,
@@ -84,6 +86,7 @@ const SPARED: Readonly<Record<string, Volume>> = {
     link: ["/bin/sh", "/home/user/tools/sh"],
   },
   "/bin, where the page puts nothing": { folder: "/bin", programs: ["/usr/bin/sh"] },
+  "a folder into which /tmp leads": { folder: "/srv", link: ["/tmp", "/srv/tmp"] },
   "/usr/bin, for a page without programs": { folder: "/usr/bin", programs: [] },
 }
 test.each(Object.entries(SPARED))(
@@ -101,7 +104,6 @@ const NEEDED: Readonly<Record<string, Volume>> = {
     link: ["/bin", "/home/user/tools"],
   },
   "/home": { folder: "/home" },
-  "a folder on the way to /tmp": { folder: "/srv", link: ["/tmp", "/srv/tmp"] },
   "a folder on the way to /work": { folder: "/srv", link: ["/work", "/srv/work"] },
 }
 test.each(Object.entries(NEEDED))(
@@ -110,3 +112,37 @@ test.each(Object.entries(NEEDED))(
     expect(await damageEach(volume)).toEqual(["fails"])
   },
 )
+
+test("a volume with damage in /tmp starts, with nothing in it, and has its files", async () => {
+  const { image, whole } = volumeOf({ folder: "/tmp" })
+  let hits = 0
+  for (const at of blocksInUse(whole)) {
+    const damaged = damagedAt(whole, at)
+    if (inspect(damaged) !== -StoreErrno.IO) continue
+    hits++
+    const files = await start(damaged, image)
+    expect(files.namesIn("/tmp")).toEqual([".", ".."])
+    expect(await hasMine(files)).toBe(true)
+  }
+  expect(hits).toBeGreaterThan(0)
+})
+/** What is in the old `/tmp`, or an errno. A volume that can't be opened at all says nothing about that. */
+function inspect(file: MemoryFile): string[] | number | undefined {
+  try {
+    return filesIn(file).namesIn("/tmp")
+  } catch {
+    return undefined
+  }
+}
+
+test("a volume begins with an empty /tmp for everybody, and with what the page has put there since", async () => {
+  const image = imageOf(["/tmp/tool"])
+  const whole = usedVolume(image, (files) => files.putNow("/tmp/old/file", contentsOf("old")))
+  for (let i = 0; i < 2; i++) {
+    const files = await start(whole, image)
+    expect(files.namesIn("/tmp")).toEqual([".", "..", "tool"])
+    const stat = newStat()
+    expect(files.stat(ROOT_INO, "/tmp", false, stat)).toBe(0)
+    expect(stat).toMatchObject({ mode: 0o1777, uid: USER, gid: USER })
+  }
+})
