@@ -11,6 +11,7 @@ import {
   fiveCalls,
   type FiveCalls,
   Head,
+  type KernelLayout,
   SIGNATURES,
   type Task,
 } from "../core.ts"
@@ -87,11 +88,12 @@ const NO_WAITS: Omit<Waits, "pause"> = {
 
 /** A test may look at every pause, see `store-check.ts`. */
 export const watch: {
-  stores?: (
-    tables: WebAssembly.Memory,
-    calls: CombinedCalls,
-  ) => (site: number, address: number) => void
+  stores?: (tables: WebAssembly.Memory, calls: InWorker) => (site: number, address: number) => void
 } = {}
+/** Which Worker makes the calls, and how large its tables are. */
+export interface InWorker {
+  readonly kernel: { readonly at: KernelLayout; readonly worker: number }
+}
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
 function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => void): Sim {
   const { files, kernel } = calls

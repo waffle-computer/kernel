@@ -3,9 +3,12 @@
 use crate::abi::layout::{FileKind, MemoryState, ProcessState};
 use crate::abi::stored::Stored;
 use crate::at;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, MemoryId, PageId, PipeId, Slot, WatchId};
+use crate::ids::{
+    EntryId, FileId, GroupRowId, HandleId, InodeId, MemoryId, PageId, PipeId, Slot, WatchId,
+};
 use crate::lock::{Locked, Quiet};
 use crate::tables::files::{File, Pipe};
+use crate::tables::memory_groups::{GroupRow, UsedFor};
 use crate::tables::processes::{Memory, Process};
 use crate::tables::store::{Entry, Handle, Inode, PageRow, head};
 use crate::undo::{Marked, Noted, Notes};
@@ -40,6 +43,7 @@ tables! {
     EntryId: Entry;
     HandleId: Handle;
     PageId: PageRow;
+    GroupRowId: GroupRow;
 }
 impl HasState for Slot {
     /// A Worker that was told to stop may still write where its last process was.
@@ -65,6 +69,12 @@ impl HasState for MemoryId {
     #[inline(always)]
     fn is_free(self) -> bool {
         self.row().state().is(MemoryState::None)
+    }
+}
+impl HasState for GroupRowId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().used_for().is(UsedFor::NOTHING)
     }
 }
 

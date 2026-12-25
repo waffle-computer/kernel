@@ -1,0 +1,304 @@
+/** What the calls for memory groups do, case by case. `Play` looks at the whole table after each of them. */
+import {
+  GroupRow,
+  GroupRowKind,
+  GroupsHead,
+  MemberField,
+  MOST_LOSSES,
+  MOST_TIMES,
+} from "../../../../kernel/core/memory-groups.ts"
+import { Errno } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
+import { M, MAX_MEMORIES, P } from "../../core.ts"
+import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
+import { memoryWord, rowAt, rowsOf, rowWord } from "./table.ts"
+import { halvesOf, MEMBERS, ROWS, Workers } from "./workers.ts"
+
+type Equal = (what: string, got: unknown, want: unknown) => void
+type Case = (play: Play, equal: Equal, code: WebAssembly.Module) => void
+/** Processes of the first Worker, and one of the second. */
+export const [ONE, TWO, THREE, FAR] = [0, 1, 2, 4] as const
+const KIB = 1024
+const { SRCH, INVAL, BADF, NOMEM, AGAIN, EXIST, BUSY, NOSYS } = Errno
+
+/** A group of these processes, each with pages and a Worker. */
+export function group(play: Play, first: number, ...others: readonly number[]): void {
+  play.begin(first)
+  for (const child of others) play.join(first, child)
+  for (const slot of [first].concat(others)) play.settle(slot, 1)
+}
+const kept = (play: Play): number =>
+  rowsOf(play.workers.words).filter(({ kind }) => kind === GroupRowKind.Kept).length
+
+export const CASES: Readonly<Record<string, Case>> = {
+  "a page without groups"(_, equal, code) {
+    const play = new Play(new Workers(code, { rows: 0, members: 0 }))
+    const [calls, caller] = play.workers.by(ONE)
+    calls.add_memory(caller, MEMORY_PAGES)
+    equal("open_group", calls.open_group(caller), -NOSYS)
+    equal("grow_pages", calls.grow_pages(caller, 1), -SRCH)
+    equal("attach_area", calls.attach_area(caller, 40), -SRCH)
+    equal("leave_group", calls.leave_group(caller, ONE), 0)
+  },
+  "a process without a memory, and one that begins twice"(play, equal) {
+    const [calls, caller] = play.workers.by(ONE)
+    equal("without a memory", calls.open_group(caller), -INVAL)
+    play.begin(ONE)
+    equal("a second time", calls.open_group(caller), -INVAL)
+  },
+  /** It has a memory with threads, and an end that is none of a group. */
+  "a program with threads is in no group"(play, equal) {
+    const [calls, caller] = play.workers.by(ONE)
+    const memory = calls.add_memory(caller, MEMORY_PAGES)
+    equal("grow_pages", calls.grow_pages(caller, 1), -SRCH)
+    equal("join_group", calls.join_group(caller, TWO), -SRCH)
+    calls.leave_group(caller, ONE)
+    equal("its memory", play.workers.of(ONE, P.Memory), memory)
+    equal("lost", play.workers.of(ONE, MemberField.LostAt), 0)
+  },
+  "so many members and no more"(play, equal) {
+    play.begin(ONE)
+    for (let child = 1; child < MEMBERS; child++) equal("joins", play.join(ONE, child), 0)
+    equal("one too many", play.join(ONE, MEMBERS), -AGAIN)
+    play.over(TWO)
+    equal("in the place of another", play.join(ONE, MEMBERS), 0)
+  },
+  "a runner has a number, and there is one at a time"(play, equal) {
+    play.begin(ONE)
+    const [calls, caller] = play.workers.by(ONE)
+    equal("no number", calls.place_pages(caller, 0, 1), -INVAL)
+    equal("no pages", calls.place_pages(caller, 1, 0), -INVAL)
+    equal("more than there can be", calls.place_pages(caller, 1, 65536), -NOMEM)
+    equal("nobody has it then", play.workers.of(ONE, MemberField.Runner), 0)
+    play.settle(ONE, 1)
+    equal("a second one", calls.place_pages(caller, 77, 1), -BUSY)
+    equal("one that nobody has", calls.runner_gone(caller, 77), 0)
+    equal("no number at all", calls.runner_gone(caller, 0), 0)
+  },
+  "the numbers of runners begin again"(play, equal) {
+    play.workers.words[GroupsHead.Runners] = -2
+    const [calls, caller] = play.workers.by(ONE)
+    const numbers = [0, 1, 2].map(() => halvesOf(calls.new_runner(caller))[1])
+    equal("they are", numbers.join(), [2 ** 32 - 1, 1, 2].join())
+  },
+  "pages go behind the own ones, and others begin elsewhere"(play, equal) {
+    group(play, ONE, TWO)
+    for (const slot of [ONE, TWO, ONE, TWO]) play.grow(slot, 3)
+    const places = `Pages ${STRIDE_PAGES} 7, Pages ${2 * STRIDE_PAGES} 7`
+    equal("the parts", play.placesOf(ONE), places)
+    // The first stride is still free, but for the first page.
+    play.grow(ONE, STRIDE_PAGES)
+    equal("no room behind", play.placesOf(ONE), places.replace(" 7,", " 7,"))
+  },
+  "small areas share a page"(play, equal) {
+    group(play, ONE)
+    const [first, second, third] = [100, 64, 1].map((bytes) => play.create(ONE, bytes))
+    const at = (handle?: number): number => play.books.areas.get(handle!)!.at
+    equal("the second", at(second) - at(first), 128)
+    equal("the third", at(third) - at(second), 64)
+    const aligned = play.create(ONE, 10, 4 * KIB)
+    equal("one with a place of its own", at(aligned) - at(first), 4 * KIB)
+    play.detach(ONE, second!)
+    equal("in a gap", at(play.create(ONE, 60)), at(first) + 128)
+  },
+  "the length and the step of an area"(play, equal) {
+    group(play, ONE)
+    for (const bytes of [0, 2 ** 31, 2 ** 32 - 1])
+      equal(`${bytes} bytes`, play.create(ONE, bytes), -INVAL)
+    for (const align of [0, 3, 48, 128 * KIB])
+      equal(`at ${align}`, play.create(ONE, 8, align), -INVAL)
+    equal("too long", play.create(ONE, 2 ** 31 - 1), -NOMEM)
+  },
+  "a memory that is full"(play, equal) {
+    group(play, ONE)
+    while (play.grow(ONE, 16) >= 0);
+    while (play.grow(ONE, 1) >= 0);
+    equal("an area", play.create(ONE, 1), -NOMEM)
+    equal("one more page", play.grow(ONE, 1), -NOMEM)
+    play.join(ONE, TWO)
+    equal("room for a program", play.settle(TWO, 1), -NOMEM)
+    equal("its runner", play.workers.of(TWO, MemberField.Runner), 0)
+  },
+  "one group gets half of the rows, and no rows are left"(play, equal) {
+    group(play, ONE)
+    const area = play.create(ONE, 8)
+    let count = 0
+    while (play.publish(ONE, area) >= 0) count++
+    equal("publications", count, ROWS / 2 - 3)
+    equal("another area", play.create(ONE, 8), -AGAIN)
+    equal("the same once more", play.attach(ONE, area) > 0, true)
+    play.join(ONE, TWO)
+    equal("for another process", play.attach(TWO, area), -AGAIN)
+    play.begin(FAR)
+    equal("another group", play.settle(FAR, 1), -AGAIN)
+  },
+  "holds are counted"(play, equal) {
+    group(play, ONE, TWO)
+    const area = play.create(ONE, 8)
+    play.attach(ONE, area)
+    play.attach(TWO, area)
+    equal("the first of two", play.detach(ONE, area), 0)
+    equal("the last", play.detach(ONE, area), 0)
+    equal("one too many", play.detach(ONE, area), -BADF)
+    equal("somebody else's", play.detach(TWO, area), 0)
+    equal("when it is gone", play.attach(TWO, area), -BADF)
+  },
+  "a pin keeps an area for all"(play, equal) {
+    group(play, ONE, TWO)
+    const area = play.create(ONE, 8)
+    equal("without a hold", play.pin(TWO, area), -BADF)
+    equal("a pin", play.pin(ONE, area), 0)
+    equal("a second one", play.pin(ONE, area), -EXIST)
+    play.detach(ONE, area)
+    play.over(ONE)
+    equal("for whoever is left", play.attach(TWO, area) > 0, true)
+    play.detach(TWO, area)
+    equal("the end of it", play.unpin(TWO, area), 0)
+    equal("a second time", play.unpin(TWO, area), -BADF)
+  },
+  "a publication outlives whoever made it"(play, equal) {
+    group(play, ONE, TWO, FAR)
+    const area = play.create(ONE, 1000)
+    const [calls, caller] = play.workers.by(ONE)
+    equal("without a topic", halvesOf(calls.publish_area(caller, area, 0, 0))[0], -INVAL)
+    equal("without a hold", play.publish(TWO, area), -BADF)
+    const token = play.publish(ONE, area, 0xffff_fff0, 0xffff_ffff)
+    const other = play.publish(ONE, area, 7)
+    equal("somebody else's", play.withdraw(TWO, other), -BADF)
+    equal("one's own", play.withdraw(ONE, other), 0)
+    equal("twice", play.withdraw(ONE, other), -BADF)
+    play.over(ONE)
+    equal("another topic", play.open(TWO, token, 7), -BADF)
+    equal("its number is no area", play.attach(TWO, token), -BADF)
+    equal("and an area no publication", play.open(TWO, area, 0xffff_fff0), -BADF)
+    equal("the right one", play.open(TWO, token, 0xffff_fff0) > 0, true)
+    equal("nobody can withdraw it", play.withdraw(TWO, token), -BADF)
+    play.runnerGone(ONE)
+    play.over(TWO)
+    play.over(FAR)
+    equal("with the last member it ends", rowsOf(play.workers.words)[MAX_MEMORIES + 6]!.kind, 0)
+  },
+  "nobody reaches another group"(play, equal) {
+    group(play, ONE)
+    group(play, FAR)
+    const area = play.create(ONE, 8)
+    const token = play.publish(ONE, area)
+    equal("attach", play.attach(FAR, area), -BADF)
+    equal("open", play.open(FAR, token), -BADF)
+    equal("detach", play.detach(FAR, area), -BADF)
+    equal("unpin", play.unpin(FAR, area), -BADF)
+    equal("withdraw", play.withdraw(FAR, token), -BADF)
+    for (const row of [0, 1, MAX_MEMORIES, ROWS, ROWS * 2 + 40, 2 ** 32 - 1])
+      equal(`row ${row}`, play.attach(ONE, row), -BADF)
+  },
+  /** The runner of the first may write until it is gone, so what it knows is not for others. */
+  "pages of a member are free when nobody can write for it"(play, equal) {
+    group(play, ONE, TWO)
+    const before = play.placesOf(TWO)
+    play.over(ONE)
+    equal("while its runner is there", play.placesOf(TWO), before)
+    equal("it asks for nothing more", play.grow(ONE, 1), -SRCH)
+    play.holdRow(ONE)
+    play.runnerGone(ONE)
+    equal("while its Worker is there", play.placesOf(TWO), before)
+    play.holderGone(ONE)
+    equal("then", play.placesOf(TWO), `Pages ${2 * STRIDE_PAGES} 1`)
+  },
+  "what a lost member knows is kept, and what came later is not"(play, equal) {
+    group(play, ONE, TWO)
+    const old = play.create(TWO, 100 * KIB)
+    play.over(ONE)
+    play.detach(TWO, old)
+    equal("kept", kept(play), 1)
+    const later = play.create(TWO, 100 * KIB)
+    const { at } = play.books.areas.get(later)!
+    play.detach(TWO, later)
+    equal("nothing more", kept(play), 1)
+    equal("the same place", play.books.areas.get(play.create(TWO, 100 * KIB))!.at, at)
+    play.runnerGone(ONE)
+    equal("in the end", kept(play), 0)
+  },
+  "a lost member hears of every pin"(play, equal) {
+    group(play, ONE, TWO)
+    play.over(ONE)
+    const later = play.create(TWO, 8)
+    play.pin(TWO, later)
+    play.unpin(TWO, later)
+    play.detach(TWO, later)
+    equal("kept", kept(play), 1)
+    play.runnerGone(ONE)
+    equal("in the end", kept(play), 0)
+  },
+  "of several lost members the last loss counts"(play, equal) {
+    group(play, ONE, TWO, THREE)
+    play.over(TWO)
+    const between = play.create(THREE, 8)
+    play.over(ONE)
+    play.detach(THREE, between)
+    equal("only the second one knows it", kept(play), 1)
+    play.runnerGone(TWO)
+    equal("the first one is of no use", kept(play), 1)
+    play.runnerGone(ONE)
+    equal("in the end", kept(play), 0)
+  },
+  "a memory waits for all that were in it"(play, equal) {
+    group(play, ONE, TWO)
+    const memory = play.books.memoryOf.get(ONE)!
+    play.over(ONE)
+    play.over(TWO)
+    play.begin(FAR)
+    equal("a group meanwhile", play.books.memoryOf.get(FAR) === memory, false)
+    play.runnerGone(ONE)
+    play.runnerGone(TWO)
+    play.begin(THREE)
+    equal("a group after them", play.books.memoryOf.get(THREE), memory)
+  },
+  "a row whose numbers are used up"(play, equal) {
+    group(play, ONE)
+    const { words } = play.workers
+    const free = rowsOf(words).find(({ kind }) => kind === GroupRowKind.Free)!.row
+    words[rowWord(words, free, GroupRow.Times)] = MOST_TIMES
+    const last = play.create(ONE, 8)
+    equal("its last handle", last, ((MOST_TIMES << 14) | free) >>> 0)
+    play.detach(ONE, last)
+    equal("the row", rowAt(words, free).kind, GroupRowKind.Retired)
+    equal("nobody gets it", (play.create(ONE, 8) & 0x3fff) === free, false)
+  },
+  "the count of losses begins again"(play, equal) {
+    group(play, ONE, TWO, THREE)
+    play.losses = MOST_LOSSES - 1
+    const old = play.create(THREE, 8)
+    play.over(ONE)
+    equal("the last number", play.workers.of(ONE, MemberField.LostAt), MOST_LOSSES)
+    const between = play.create(THREE, 8)
+    play.over(TWO)
+    equal("the first of the new ones", play.workers.of(TWO, MemberField.LostAt), 2)
+    equal("the one before", play.workers.of(ONE, MemberField.LostAt), 1)
+    const later = play.create(THREE, 8)
+    for (const area of [old, between, later]) play.detach(THREE, area)
+    equal("kept", kept(play), 2)
+  },
+  "how much of a memory there can be"(play, equal) {
+    const [calls, caller] = play.workers.by(ONE)
+    const memory = calls.add_memory(caller, 65536) - 1
+    calls.open_group(caller)
+    equal("nearly all", calls.place_pages(caller, 1, 65535), KIB)
+    equal("no more", calls.grow_pages(caller, 1), -NOMEM)
+    equal("its length", rowAt(play.workers.words, MAX_MEMORIES).bytes, 65535 * 65536)
+    equal("the end", play.workers.words[memoryWord(memory, M.Maximum)], 65536)
+    calls.leave_group(caller, ONE)
+    calls.runner_gone(caller, 1)
+  },
+}
+/** Answers what is wrong. */
+export function fixedCases(code: WebAssembly.Module): string[] {
+  return Object.entries(CASES).flatMap(([name, act]) => {
+    const play = new Play(new Workers(code))
+    const wrong: string[] = []
+    const equal: Equal = (what, got, want) => {
+      if (got !== want) wrong.push(`${what}: ${String(got)} instead of ${String(want)}`)
+    }
+    act(play, equal, code)
+    play.endAll(ONE)
+    return wrong.concat(play.wrong).map((line) => `${name}: ${line}`)
+  })
+}

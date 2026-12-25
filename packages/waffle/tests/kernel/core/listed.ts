@@ -9,6 +9,7 @@
 import { readdirSync } from "node:fs"
 import { STOPS } from "../../../../../lab/combined/core/stops.ts"
 import { coreFile } from "./files.ts"
+import { STOPS as GROUP_STOPS } from "./memory-groups/stops.ts"
 import { STOPPED } from "./stopped.ts"
 import { isStore, ownerOf, readSites } from "./store-check.ts"
 
@@ -141,6 +142,35 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   reboot: ["turn a system off"],
   force_stop: ["stop a system"],
   end_everybody: ["end all programs"],
+  open_group: ["begin a memory group"],
+  join_group: ["join a memory group"],
+  new_runner: ["a number for a runner"],
+  place_pages: ["the first pages of a program"],
+  grow_pages: [
+    "more pages behind the own ones",
+    "more pages elsewhere",
+    "pages for a member while others are lost",
+  ],
+  create_area: ["make an area"],
+  attach_area: ["attach an area", "attach an area once more"],
+  detach_area: [
+    "give an area back",
+    "give an area back that a lost member knows",
+    "a row that comes back for the last time",
+  ],
+  pin_area: ["pin an area"],
+  unpin_area: ["take a pin away"],
+  publish_area: ["publish an area"],
+  open_publication: ["open a publication"],
+  open_publication_into: ["open a publication"],
+  withdraw_area: ["withdraw a publication"],
+  leave_group: [
+    "leave a memory group",
+    "leave a memory group as the last one",
+    "leave when the numbers of losses are used up",
+  ],
+  runner_gone: ["a runner is gone"],
+  holder_gone: ["the last who can write is gone"],
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
@@ -209,7 +239,7 @@ async function missedLines(directory: string): Promise<ReadonlyMap<string, reado
 }
 
 const wrong: string[] = []
-const known = new Set(STOPS.concat(STOPPED))
+const known = new Set(STOPS.concat(STOPPED, Object.keys(GROUP_STOPS)))
 for (const [name, cases] of Object.entries(STOPPED_IN))
   for (const one of cases)
     if (!known.has(one)) wrong.push(`${name}: there is no stop test "${one}"`)
