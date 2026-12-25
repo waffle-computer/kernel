@@ -440,6 +440,37 @@ test("nor does it wait for good for a first command that says nothing", async ()
   await until(() => world.compiled.includes("/bin/early"))
   await silent.kill()
 })
+/** A page whose first command says nothing, and a program that waits for it with its load. */
+async function silentWorld() {
+  const world = new World({ "/bin/silent": ({ sleep }) => sleep() })
+  const heard: string[] = []
+  register(world, "/bin/silent", { source: WASM })
+  const silent = world.runtime.spawn("/bin/silent")
+  register(world, "/bin/early", {
+    source: async () => (heard.push("asked for"), WASM),
+    preload: true,
+    onLoad: ({ kind }) => void heard.push(kind),
+  })
+  await until(() => world.started.length > 0)
+  await settle()
+  expect(heard).toEqual([])
+  return { world, silent, heard }
+}
+test("the end of the runtime doesn't begin a load that still waited for the first command", async () => {
+  const { world, silent, heard } = await silentWorld()
+  const ended = failureOf(silent.result)
+  await world.runtime.dispose()
+  await ended
+  await settle()
+  expect([heard, world.compiled]).toEqual([[], []])
+})
+test("nor does a first command that ends because the workspace is lost", async () => {
+  const { world, silent, heard } = await silentWorld()
+  world.loseWorkspace()
+  await silent.kill()
+  await settle()
+  expect([heard, world.compiled]).toEqual([[], []])
+})
 test("in a page that has started nothing, what is loaded ahead waits for nothing", async () => {
   const world = new World()
   register(world, "/bin/early", { source: WASM, preload: true })
