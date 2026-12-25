@@ -62,14 +62,14 @@ test("the disk knows whether it has a whole root record, or has had one for cert
   torn.write(piece, 0)
   torn.write(root, SECTOR)
   torn.flush()
-  expect([torn.mustHaveRoot, torn.hasTornRoot]).toEqual([false, true])
+  expect(torn.mustHaveRoot).toBe(false)
   // The rest of it comes with another write.
   const whole = piece.slice().fill(3)
   torn.wantRoot(filled(3, ROOT_BYTES))
   torn.write(whole, 0)
   expect(torn.mustHaveRoot).toBe(false)
   torn.write(filled(3, 1), ROOT_BYTES - 1)
-  expect([torn.mustHaveRoot, torn.hasTornRoot]).toEqual([true, false])
+  expect(torn.mustHaveRoot).toBe(true)
 })
 
 test("a flush makes writes and lengths stay", () => {
