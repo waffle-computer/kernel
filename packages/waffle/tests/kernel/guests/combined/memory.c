@@ -9,7 +9,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { PAGE = 65536, DIRT = 0xa5, NEAR = 4096, TOO_MANY = 60000, WORDS = 1024, MANY = 20, LINES = 100 };
+enum { PAGE = 65536, DIRT = 0xa5, NEAR = 4096, TOO_MANY = 60000, WORDS = 1024, LINES = 100 };
+/* A parent without room waits three seconds before it ends, and its child can only fork again after that. */
+enum { FORKS = 3 };
 enum { ENTER_VFORK = 0x406, EXIT_VFORK = 7 };
 extern unsigned char __stack_high, __data_end;
 _Noreturn void leave(int) __attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit")));
@@ -111,7 +113,7 @@ static int handle(void) {
 }
 /* Each child goes on for its parent. It rests a moment, so the parent needs a memory of its own. The last one sees a file `stop`. */
 static int chain(void) {
-  for (int forks = 0; forks < MANY || access("stop", F_OK);) {
+  for (int forks = 0; forks < FORKS || access("stop", F_OK);) {
     pid_t child = fork();
     if (child > 0) return waitpid(child, NULL, 0) != child;
     if (child == 0) {

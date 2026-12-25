@@ -169,7 +169,7 @@ const INSISTS: Readonly<Record<string, Insisting>> = {
   },
   "a program that is too large": {
     script: "while :; do ./x; done 2>said",
-    says: "Killed",
+    says: "/usr/bin/dash: 1: ./x: Out of memory",
     rests: MORE_RESTS,
   },
 }
