@@ -64,6 +64,8 @@ export interface Named {
   readonly name: string
   readonly ino: number
   readonly type: number
+  /** Where a listing goes on behind it. */
+  readonly cookie: number
 }
 const textOf = (bytes: Uint8Array): string => String.fromCharCode(...bytes)
 /** A call is over before the next one begins, so all of them can have the same memory. */
@@ -71,11 +73,15 @@ let shared: WebAssembly.Memory | undefined
 
 /** The calls of any process. Each gets who makes it, and else what the libc call of that name gets. */
 export class Callers {
-  private made: Program<InWorld> | undefined
-  constructor(private readonly world: InWorld) {}
+  constructor(
+    private readonly world: InWorld,
+    /** Without one it is made for the first call. */
+    private made?: Program<InWorld>,
+  ) {}
 
   private get program(): Program<InWorld> {
-    this.made ??= new Program(this.world, false, shared)
+    if (this.made) return this.made
+    this.made = new Program(this.world, false, shared)
     shared = this.made.memory
     return this.made
   }
@@ -204,10 +210,10 @@ export class Callers {
   umask(by: Task, mask: number): number {
     return this.told(this.call(by, "umask", mask))
   }
-  /** All that is in an open directory. It is read from its start on, so its position moves. */
-  list(by: Task, fd: number): readonly Named[] | number {
+  /** All that is in an open directory from `cookie` on, which moves its position. */
+  list(by: Task, fd: number, cookie = 0): readonly Named[] | number {
     const found: Named[] = []
-    for (let cookie = 0; ;) {
+    for (;;) {
       const errno = this.call(by, "fd_readdir", fd, LIST_BYTES, cookie)
       if (errno < 0) return errno
       const bytes = this.results()
@@ -217,12 +223,13 @@ export class Callers {
         const name = at + ENTRY.BYTES
         const end = name + view.getUint32(at + ENTRY.NAME_BYTES, true)
         if (end > bytes.length) break
+        cookie = Number(view.getBigUint64(at, true))
         found.push({
           name: textOf(bytes.subarray(name, end)),
           ino: Number(view.getBigUint64(at + ENTRY.INO, true)),
           type: view.getUint8(at + ENTRY.TYPE),
+          cookie,
         })
-        cookie = Number(view.getBigUint64(at, true))
         at = end
       }
       if (bytes.length < LIST_BYTES) return found
