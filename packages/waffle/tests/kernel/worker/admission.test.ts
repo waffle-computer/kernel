@@ -1,6 +1,7 @@
 /** A large program that nobody vouches for is prepared in a Worker of its own. */
 import { expect, test } from "bun:test"
 import { AdmissionOffice } from "../../../kernel/worker/admission-office.ts"
+import { admitted } from "../../../kernel/worker/admission.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
@@ -12,6 +13,13 @@ const start = (): Worker =>
   new Worker(new URL("../../../kernel/worker/admission-worker.ts", import.meta.url).href, {
     type: "module",
   })
+const thrownBy = (work: () => unknown): unknown => {
+  try {
+    return work()
+  } catch (error) {
+    return error
+  }
+}
 const broken = (bytes: number): Uint8Array => large(bytes).fill(0xff, bytes >> 1)
 
 testReleased(
@@ -96,3 +104,20 @@ testReleased(
   },
   60_000,
 )
+
+test("without memory to prepare it, a program is not called wrong", () => {
+  const source = large(1000)
+  const failing = (error: unknown) => () =>
+    admitted(
+      source,
+      () => {
+        throw error
+      },
+      false,
+    )
+  const full = new RangeError("Array buffer allocation failed")
+  expect(thrownBy(failing(full))).toBe(full)
+  // Firefox throws nothing but this text.
+  expect(thrownBy(failing("out of memory"))).toBe("out of memory")
+  expect(thrownBy(failing(new Error("no such number")))).toBeInstanceOf(WebAssembly.CompileError)
+})
