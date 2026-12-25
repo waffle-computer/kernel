@@ -11,6 +11,7 @@ import { LockTable } from "../../../../../../kernel/node/locks.ts"
 import { PROGRAM } from "../../../../../../kernel/node/places.ts"
 import { HostWorker } from "../../../../../../kernel/node/thread.ts"
 import { type PageCase, sleep, textOf } from "../../case.ts"
+import { until } from "../../life/tools.ts"
 import { moduleOf } from "../thread-cases.ts"
 import { inTree, INSIDE, openIn, type Tree } from "./tree.ts"
 
@@ -30,12 +31,21 @@ const threadWith = (path: string, work: string): string => `
   const from = () => openSync(${JSON.stringify(path)}, "r")
   ${work}`
 
-/** Moves on by one until the end, and answers how often. It is in the code of the thread too, so it may use nothing from here. */
-function moves(open: OpenFiles, ticket: number): number {
-  const end = 200_000
-  let count = 0
-  for (let at = 0; at < end; count++) at = open.move(ticket, (_, position) => position + 1)!
-  return count
+/** What the two threads of a case tell each other, as the mark of their file. */
+const Step = { READY: 1, IS_IN: 2, COMES: 3 } as const
+/** Enough for a thread that nothing holds up. */
+const SOON_MS = 20
+/** Moves on by one, and begins while another thread is about to do that. It runs in the thread, so it may use nothing from here. */
+function moveSecond(open: OpenFiles, ticket: number, step: typeof Step): number | undefined {
+  const mark = (said: number) => open.using(ticket, (row) => open.mark(row, said))
+  mark(step.READY)
+  while (open.using(ticket, (row) => open.markOf(row)) !== step.IS_IN) continue
+  mark(step.COMES)
+  return open.move(ticket, (_, position) => position + 1)
+}
+function computeFor(ms: number): void {
+  const end = performance.now() + ms
+  while (performance.now() < end) continue
 }
 
 const newTable = (): Table => new Table(new SharedArrayBuffer(TABLE_BYTES))
@@ -134,22 +144,26 @@ export const endingCases: readonly PageCase[] = [
   },
   {
     name: "ending: threads that move on in one open file do so one after the other",
-    right: 0,
+    right: 2,
     got: () =>
       inTree(async (tree) => {
         const path = tree.at("file")
         const table = newTable()
         const open = filesOf(table)
         const ticket = open.openOwn(() => openSync(path, "r"))
-        const scene = new Scene(threadWith(path, `postMessage((${moves})(open, ${ticket}))`), table)
-        const now = (): number => open.move(ticket, (_, position) => position)!
-        while (now() === 0) await sleep(1)
-        const own = moves(open, ticket)
-        // The thread may move once more after the last one here.
-        const others = (await scene.over()) as number
-        const lost = now() - own - others
+        const work = `postMessage((${moveSecond})(open, ${ticket}, ${JSON.stringify(Step)}))`
+        const scene = new Scene(threadWith(path, work), table)
+        const step = (): unknown => open.using(ticket, (row) => open.markOf(row))
+        await until(() => step() === Step.READY)
+        open.move(ticket, (_, position) => {
+          open.using(ticket, (row) => open.mark(row, Step.IS_IN))
+          while (step() !== Step.COMES) continue
+          computeFor(SOON_MS)
+          return position + 1
+        })
+        const second = await scene.over()
         open.close(ticket)
-        return lost
+        return second
       }),
   },
   {

@@ -1,8 +1,11 @@
 /** Mounting a folder of the computer, and what is left of it when its programs end in the middle of something. */
 import * as fs from "node:fs"
 import { VfsErrnoError } from "../../../../../../vfs/errno.ts"
-import { type PageCase, Place, sleep } from "../../case.ts"
+import { DASH, ENV, type PageCase, Place, sleep } from "../../case.ts"
 import { errnoOf } from "../../files/cases.ts"
+import { sh } from "../../life/in-page.ts"
+import { endOf, Order, withBreakable } from "../../life/lost-cases.ts"
+import { until } from "../../life/tools.ts"
 import { inSecondThread } from "../cases.ts"
 import { asCase, folder, type FolderCase, type FolderOptions, HOST, hostMounts } from "./mounted.ts"
 import { INSIDE, inTree, openIn, type Tree } from "./tree.ts"
@@ -20,6 +23,10 @@ const ROUNDS = 12
 const BEGUN_MS = 50
 const STEP_MS = 7
 const LARGE_BYTES = 1 << 24
+/** How a program ends whose thread is gone. */
+const KILLED = 137
+/** Has a file open and computes. */
+const HOLDS = "exec 3</host/a/b/file; while :; do :; done"
 /** Each does nothing but calls of one kind. */
 const BUSY: Readonly<Record<string, string>> = {
   open: "while :; do for i in 1 2 3 4 5 6 7 8; do : < /host/a/b/file; done; done",
@@ -109,6 +116,25 @@ const APART: readonly PageCase[] = [
         for (const options of orders)
           said.push(await saysOf(place.runtime.mounts.mount(folder(tree, options)), tree))
         return said.concat([openIn(tree)])
+      }),
+  },
+  {
+    name: "when a thread ends by itself, the files that its program had open are closed, and the next program reads",
+    right: [KILLED, true, INSIDE, 1, []],
+    got: (place) =>
+      inTree(async (tree) => {
+        await place.runtime.dispose()
+        return withBreakable(async (runtime, { failures, tell, runsIn }) => {
+          const { id } = await runtime.mounts.mount(folder(tree))
+          const isHeld = (): boolean => openIn(tree).includes(tree.at("a/b/file"))
+          const { result } = runtime.spawn(DASH, ["-c", HOLDS], { env: ENV })
+          await until(isHeld)
+          tell(runsIn(0) > 0 ? 0 : 1, Order.Close)
+          const said: unknown[] = [await endOf(result), await until(() => !isHeld())]
+          said.push(await sh(runtime, "cat /host/file"), failures.length)
+          await runtime.mounts.unmount(id)
+          return said.concat([openIn(tree)])
+        })
       }),
   },
 ]
