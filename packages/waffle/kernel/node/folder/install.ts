@@ -1,0 +1,44 @@
+/** Adds the folder to the kernel. The page and each thread have the same tables, and only threads make calls for programs. */
+import type { Feature } from "../../feature.ts"
+import { type Kernel, Kind } from "../../core.ts"
+import { addChanges } from "./changes.ts"
+import { addFiles, kindFor } from "./files.ts"
+import { addNames } from "./names.ts"
+import { OpenFiles, type Shared } from "./open-files.ts"
+import { addOpening } from "./opening.ts"
+import { Paths } from "./paths.ts"
+
+const known = new WeakMap<Kernel, OpenFiles>()
+/** The folder as the page or this thread has it. */
+export const folderOf = (kernel: Kernel): OpenFiles => known.get(kernel)!
+
+const tablesWith =
+  (find: () => Shared): NonNullable<Feature["tables"]> =>
+  (kernel) => {
+    const open = new OpenFiles(find)
+    known.set(kernel, open)
+    kernel.types[Kind.FOLDER] = kindFor(kernel, open)
+    const { mutex } = kernel
+    const before = mutex.onDropped
+    mutex.onDropped = () => {
+      before?.()
+      open.closeNow()
+    }
+  }
+const notYet = (): never => {
+  throw new Error("no folder of the computer was mounted")
+}
+/** The page says itself what is shared, once it has mounted a folder. */
+export const folderOnPage: Feature = { tables: tablesWith(notYet) }
+/** `find` answers that when a program has come to the folder. */
+export const folderInThread = (find: () => Shared): Feature => ({
+  tables: tablesWith(find),
+  calls(calls) {
+    const open = folderOf(calls.kernel)
+    const paths = new Paths(calls, open)
+    addNames(calls, paths, open)
+    addOpening(calls, paths, open)
+    addFiles(calls, paths, open)
+    addChanges(calls, paths)
+  },
+})

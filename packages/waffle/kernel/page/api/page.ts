@@ -17,8 +17,16 @@ import type { PageWatches } from "../page-watch.ts"
 import type { LifePlan } from "./life/options.ts"
 import type { Ownership } from "./life/ownership.ts"
 import type { Stages } from "./life/stages.ts"
+import type { FolderOrder } from "./mounts/options.ts"
 import type { Use } from "./use.ts"
 
+/** What mounts a folder of the computer. */
+export interface HostFolders {
+  /** Opens it, so that it can be mounted. Throws when it can't be. */
+  open(order: FolderOrder): void
+  /** It is not mounted any more, or wasn't in the end. */
+  close(): void
+}
 /** A system with its Workers. A test may give one without any. */
 export interface Machine {
   readonly kernel: Kernel
@@ -36,6 +44,8 @@ export interface Machine {
     program: Uint8Array,
     addresses: readonly string[] | undefined,
   ) => string | undefined
+  /** A page has none. */
+  readonly folders?: HostFolders | undefined
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }

@@ -23,8 +23,11 @@ import { SystemImage } from "../late/system-image.ts"
 
 export type { FromWorker, ToWorker }
 
-/** How this Worker compiles. A test may put something around it before the setup comes. */
-export const own: { compile: HostOptions["compile"] } = {
+/**
+ * How this Worker compiles, and where it finds programs beside the store. A test may put something around the first before the setup
+ * comes, and whoever loads this module sets the second.
+ */
+export const own: { compile: HostOptions["compile"]; elsewhere?: HostOptions["elsewhere"] } = {
   compile: (id, source, checked, signal) =>
     compile(id, source, { ...admission, outside: host.core !== undefined }, checked, signal),
 }

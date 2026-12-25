@@ -1,7 +1,8 @@
 /** A Worker as a browser has it, on a thread of Node or Bun. Both hosts have `node:worker_threads`, and its threads end the same way in both. */
-import { MessageChannel, Worker as Thread } from "node:worker_threads"
+import { MessageChannel, type MessagePort, Worker as Thread } from "node:worker_threads"
 import { Handler } from "./handler.ts"
 import type { Ask } from "./locks.ts"
+import type { TableMessage } from "./folder/for-threads.ts"
 import { type FromThread, Proxy, type ThreadSetup } from "./messages.ts"
 
 const START = new URL("./entry.ts", import.meta.url)
@@ -25,13 +26,28 @@ export class HostWorker extends EventTarget implements Worker {
   private readonly onError = new Handler<ErrorEvent>(this, "error")
   /** Nothing is heard of it any more, also not what it has said before. */
   private isOver = false
+  private readonly folder: MessagePort
 
-  constructor(entry: string | URL, ask: Ask) {
+  constructor(
+    entry: string | URL,
+    ask: Ask,
+    /** Asked before the thread is ended. Undefined says that this can be done at once, and otherwise it has to wait so long. */
+    private readonly stop: () => Promise<void> | undefined = () => undefined,
+  ) {
     super()
     const { port1: control, port2 } = new MessageChannel()
-    const workerData: ThreadSetup = { entry: String(entry), control: port2 }
-    // The flags of the process are not for these modules. With `--input-type` a thread would not even start.
-    this.thread = new Thread(START, { workerData, transferList: [port2], execArgv: [] })
+    const { port1: folder, port2: toFolder } = new MessageChannel()
+    const workerData: ThreadSetup = { entry: String(entry), control: port2, folder: toFolder }
+    this.thread = new Thread(START, {
+      workerData,
+      transferList: [port2, toFolder],
+      // The flags of the process are not for these modules. With `--input-type` a thread would not even start.
+      execArgv: [],
+      // Files of the computer that this one has opened are open for the others too.
+      trackUnmanagedFds: false,
+    })
+    this.folder = folder
+    folder.unref()
     const locks = new Proxy(ask, (answer) => control.postMessage(answer))
     control.on("message", (message: FromThread) =>
       "uncaught" in message ? this.fail(message.uncaught) : locks.hear(message),
@@ -45,6 +61,7 @@ export class HostWorker extends EventTarget implements Worker {
       this.thread.once("exit", (code) => {
         const hadLocks = locks.endAll()
         control.close()
+        folder.close()
         // The kernel sees the end of a Worker by its lock, as in a browser. Of a thread without one nobody else would tell.
         if (!hadLocks) this.fail(`the thread has ended with status ${code}`)
         this.isOver = true
@@ -60,7 +77,12 @@ export class HostWorker extends EventTarget implements Worker {
   }
   terminate(): void {
     this.isOver = true
-    void this.thread.terminate()
+    const isOut = this.stop()
+    if (isOut) void isOut.then(() => this.thread.terminate())
+    else void this.thread.terminate()
+  }
+  tellOfFolder(message: TableMessage): void {
+    this.folder.postMessage(message)
   }
 
   get onmessage(): Worker["onmessage"] {

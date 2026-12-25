@@ -5,6 +5,7 @@
  */
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
 import {
+  type CombinedCalls,
   type Files,
   FileType,
   newStat,
@@ -46,30 +47,82 @@ export interface Lent extends Held {
   readonly bytes: Uint8Array<ArrayBuffer>
 }
 
-export class ProgramFile {
+/** A program's file while it is open, wherever that is. */
+export interface Contents {
   /** Which contents it had when it was opened, or when they came. */
   readonly key: string
+  readonly size: number
   /** Its contents are still to come. Until then the page may not know which they are, or how many bytes. */
-  readonly isPending: boolean
-  /** Where the store has it, for as long as it is open. */
+  readonly pending?: Pending | undefined
+  /** Answers how many bytes it has read. `BLOCK` when that has to be asked again, for the same call of `waiter`. */
+  read(into: Uint8Array, at: number, waiter: number): number
+  /** 0, or `ETXTBSY` when somebody has written to the file since it was opened. */
+  check(): number
+  /** The call of the thread `slot` keeps it too, so that another Worker can read that very file. Answers 0, or why it can't be. */
+  keep(slot: number): number
+  close(): void
+}
+/** Where the store has a file, for as long as it is open. */
+export interface Pending {
+  readonly handle: number
   readonly row: number
-  private readonly size: number
+}
+/** One of the store. */
+export class StoredContents implements Contents {
+  readonly key: string
+  readonly size: number
+  readonly pending: Pending | undefined
+  /** `stat` is what the open file was then. */
+  constructor(
+    private readonly calls: CombinedCalls,
+    private readonly handle: number,
+    stat: Stat,
+  ) {
+    this.key = keyOf(stat)
+    this.size = stat.size
+    this.pending = stat.aux === 0 ? undefined : { handle, row: stat.row }
+  }
+  read(into: Uint8Array, at: number, waiter: number): number {
+    const { files } = this.calls
+    files.waiter = waiter
+    return files.waited(files.readAt(this.handle, into, at))
+  }
+  check(): number {
+    const now = newStat()
+    const errno = this.calls.files.fstat(this.handle, now)
+    if (errno < 0) return errno
+    return keyOf(now) === this.key ? 0 : -ETXTBSY
+  }
+  keep(slot: number): number {
+    return this.calls.keepProgram(slot, this.handle)
+  }
+  close(): void {
+    this.calls.files.close(this.handle)
+  }
+}
+/** Programs in files that are not in the store, such as those in a folder of the computer in Node. */
+export interface ProgramsElsewhere {
+  /**
+   * The file to which `path` leads for the process `slot`. `look` finds what is in the store, and gets another path when this one comes
+   * out of there again. What it answers is the answer when the path ends in the store.
+   */
+  find(slot: number, path: string, look: (path: string) => number): Contents | number
+  /** The one in this row, which a call has kept, or why it can't be read. Undefined when it is one of the store. */
+  kept(row: number): Contents | number | undefined
+}
+
+export class ProgramFile {
   private bytes = new Uint8Array(0)
   private held: Held | undefined
   /** So many of them are there. */
   private at = 0
 
-  /** `stat` is what the open file was then. */
   constructor(
-    private readonly files: Files,
-    readonly handle: number,
-    stat: Stat,
+    readonly contents: Contents,
     private readonly budget: MemoryBudget,
-  ) {
-    this.key = keyOf(stat)
-    this.isPending = stat.aux !== 0
-    this.row = stat.row
-    this.size = stat.size
+  ) {}
+  get key(): string {
+    return this.contents.key
   }
 
   /**
@@ -78,23 +131,19 @@ export class ProgramFile {
    * when they are still to come: whoever found the program has waited for that, so this is another one by now.
    */
   readAll(waiter: number): Uint8Array | number {
-    if (this.isPending) return -ETXTBSY
-    const bytes = this.read(this.size, waiter)
-    if (typeof bytes === "number") return bytes
-    const now = newStat()
-    const errno = this.files.fstat(this.handle, now)
-    if (errno < 0) return errno
-    return keyOf(now) === this.key ? bytes : -ETXTBSY
+    const { contents } = this
+    if (contents.pending) return -ETXTBSY
+    const bytes = this.read(contents.size, waiter)
+    return typeof bytes === "number" ? bytes : contents.check() || bytes
   }
   /** The same for the first `length` bytes, or for all when there are fewer, whatever they are by now. */
   read(length: number, waiter: number): Uint8Array | number {
-    const { files, handle } = this
-    const end = Math.min(length, this.size)
+    const { contents } = this
+    const end = Math.min(length, contents.size)
     if (!this.hasRoom(end)) return -ENOMEM
     for (let n = 1; n > 0 && this.at < end; this.at += n) {
-      files.waiter = waiter
       const into = this.bytes.subarray(this.at, Math.min(end, this.at + READ_BYTES))
-      n = files.waited(files.readAt(handle, into, this.at))
+      n = contents.read(into, this.at, waiter)
       if (n < 0) return n
     }
     return this.bytes.subarray(0, Math.min(end, this.at))
@@ -130,7 +179,7 @@ export class ProgramFile {
   }
   close(): void {
     this.forget()
-    this.files.close(this.handle)
+    this.contents.close()
   }
 }
 /** `undefined` when the engine has no array that is so long. */

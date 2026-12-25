@@ -57,6 +57,7 @@
     "./kernel/lane/runner.ts",
     "./kernel/lane/worker.ts",
     "./kernel/node/entry.ts",
+    "./kernel/node/program.ts",
     "./kernel/page/disk-worker.ts",
     "./kernel/tabs/disk-worker.ts",
     "./kernel/worker/admission/worker.ts",

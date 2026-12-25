@@ -9,6 +9,7 @@ import {
   FileType,
   newStat,
   OpenFlag,
+  OUTSIDE,
   ROOT_INO,
   StoreErrno,
   type StoreStat,
@@ -41,6 +42,8 @@ const FAILURES: ReadonlyMap<number, readonly [ErrnoCode, string]> = new Map([
   [StoreErrno.NOTSUP, [Errno.ENOTSUP, "Not supported"]],
   [StoreErrno.PERM, [Errno.EPERM, "Operation not permitted"]],
   [StoreErrno.XDEV, [Errno.EXDEV, "On another file system"]],
+  // No page can have such a folder, and in Node and Bun only programs get into it so far.
+  [-OUTSIDE, [Errno.ENOTSUP, "In a folder of the computer, which only programs can use"]],
 ] as const)
 /** The error of the page for one of the store. `name` is the path as the store has it. */
 export function failure(errno: number, name: string): VfsErrnoError {
