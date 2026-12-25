@@ -64,7 +64,6 @@ const PIECE_BYTES = 8
 const BYTES_OF_COUNT = 4
 const PIECE_LENGTH = 4
 const [BYTES, MODE] = [100, 0o666]
-const RIGHT = [BUFFER, BYTES] as const
 /** The first piece of a long call, whose first step ends in the second piece. */
 const LONG_PIECE = AREA.STAGE_BYTES - 50
 /** Parts of that step that end in the second piece too. A long write into a file gets pages for the longer one, and all but the last ten bytes go out. */
@@ -79,17 +78,26 @@ const PAIRS: readonly Kind[] = [Kind.Input, Kind.Output, Kind.Partial]
 /** Those that have a list of pieces. */
 const MOVES = ["fd_read", "fd_write", "fd_pread", "fd_pwrite"].map((name) => `${WASI}.${name}`)
 const WRITES = ["fd_write", "fd_pwrite"].map((name) => `${WASI}.${name}`)
-/** How a call goes that has two pieces: how long the first is, and whether there are pages for a long write. */
+/** How a call goes that has two pieces. */
 interface Way {
   readonly first: number
+  readonly second: number
+  /** Whether there are pages for a long write into a file. */
   readonly hasPages?: boolean
+  /** A long write is over after one step. */
+  readonly isWhole?: boolean
 }
-const SHORT_WAY: Way = { first: BYTES }
-/** Nothing in the first piece, or as much as one step moves: then the next one is looked at in another place. */
-const WAYS: readonly Way[] = [SHORT_WAY, { first: 0 }].concat(
-  [LONG_PIECE, AREA.STAGE_BYTES].flatMap((first) =>
-    [true, false].map((hasPages) => ({ first, hasPages })),
-  ),
+const SHORT_WAY: Way = { first: BYTES, second: BYTES }
+/** A first piece that is empty, or as long as one step: then the module looks at the second one in another place. */
+const LONG_WAYS: readonly Way[] = [
+  { first: LONG_PIECE, second: BYTES },
+  { first: AREA.STAGE_BYTES, second: BYTES },
+  { first: 0, second: AREA.STAGE_BYTES + BYTES },
+]
+const WAYS: readonly Way[] = [SHORT_WAY, { first: 0, second: BYTES }].concat(
+  LONG_WAYS,
+  LONG_WAYS.map((way) => ({ ...way, hasPages: true })),
+  { first: LONG_PIECE, second: BYTES, hasPages: true, isWhole: true },
 )
 /** As in `crates/kernel/abi/src/lib.rs`. */
 const TO_SAVE = 1 << 31
@@ -222,7 +230,7 @@ class Room {
   }
   /**
    * The kernel's, but a call that may have several steps gets only a part of each one out, as into a pipe that is nearly full or a
-   * file on a full disk.
+   * file on a full disk. Without the limit a list may have gigabytes, and all of those go at once.
    */
   private writes(): Imports[string] {
     type Made = (...args: Args) => bigint
@@ -230,13 +238,15 @@ class Room {
       readonly write: Made
       readonly rest: Made
     }
+    const some = (bytes: number): number =>
+      this.way.isWhole || bytes > LONG_BYTES ? bytes : Math.min(bytes, SHORT)
     const calls = {
       write: (caller: number, fd: number, at: number, bytes: number, how: number) =>
-        how & Step.MORE ? BigInt(Math.min(bytes, SHORT)) : write(caller, fd, at, bytes, how),
+        how & Step.MORE ? BigInt(some(bytes)) : write(caller, fd, at, bytes, how),
       take_pages: (_caller: number, _fd: number, _at: number, bytes: number) =>
-        this.way.hasPages ? BigInt(Math.min(bytes, IN_PAGES)) : NOT_HERE,
+        this.way.hasPages ? BigInt(Math.max(some(bytes), Math.min(bytes, IN_PAGES))) : NOT_HERE,
       write_pages: (_caller: number, _fd: number, _at: number, bytes: number) => {
-        const gone = Math.min(bytes, SHORT)
+        const gone = some(bytes)
         this.left = bytes - gone
         return BigInt(gone)
       },
@@ -439,7 +449,7 @@ class Room {
   private make(
     call: string,
     args: Args,
-    second: readonly [at: number, bytes: number] = RIGHT,
+    second: readonly [at: number, bytes: number] = [BUFFER, this.way.second],
   ): number | undefined {
     const { before } = this.rights[call]!
     for (const at of [START, START + WINDOW_BYTES - END_BYTES])

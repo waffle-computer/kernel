@@ -66,14 +66,17 @@ impl Moved {
     fn has_begun(&self) -> bool {
         self.bytes > 0 || self.end.is_some()
     }
-    /// What a call has moved is its answer, also when the rest is not for here.
+    /// What a call has moved is its answer, also when the rest is not for here. Whoever has taken a place in a file has moved
+    /// something. Should there be nothing after all, the program must not take that for the end of the file.
     #[inline(always)]
     fn over_with_a_part(self) -> Moved {
-        if self.bytes == 0 {
-            return self;
-        }
+        let otherwise = if self.bytes > 0 {
+            Ok(())
+        } else {
+            Err(Errno::EIO.into())
+        };
         Moved {
-            end: Some(self.end.unwrap_or(Ok(()))),
+            end: Some(self.end.unwrap_or(otherwise)),
             ..self
         }
     }
