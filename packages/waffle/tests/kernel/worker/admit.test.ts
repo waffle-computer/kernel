@@ -1,7 +1,7 @@
 /** A program that nobody vouches for may import all that the kernel has. One that couldn't work is refused before it starts. */
 import { expect, test } from "bun:test"
 import { SHAPES } from "../../../kernel/lane/shapes.ts"
-import { admit } from "../../../kernel/worker/admit.ts"
+import { admit } from "../../../kernel/worker/admission/admit.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { WASM_FATAL_IMPORT } from "../../../memory/wasm-format.ts"
 import { build, type Func, I64, type Import, type Shape } from "./module.ts"

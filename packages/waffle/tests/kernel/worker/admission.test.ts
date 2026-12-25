@@ -1,7 +1,7 @@
 /** A large program that nobody vouches for is prepared in a Worker of its own. */
 import { expect, test } from "bun:test"
-import { AdmissionOffice } from "../../../kernel/worker/admission-office.ts"
-import { admitted } from "../../../kernel/worker/admission.ts"
+import { AdmissionOffice } from "../../../kernel/worker/admission/office.ts"
+import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
@@ -10,7 +10,7 @@ import { large } from "./hog-programs.ts"
 /** The store in memory takes 16 MiB, for both of them. */
 const LARGE = 5 << 20
 const start = (): Worker =>
-  new Worker(new URL("../../../kernel/worker/admission-worker.ts", import.meta.url).href, {
+  new Worker(new URL("../../../kernel/worker/admission/worker.ts", import.meta.url).href, {
     type: "module",
   })
 const thrownBy = (work: () => unknown): unknown => {

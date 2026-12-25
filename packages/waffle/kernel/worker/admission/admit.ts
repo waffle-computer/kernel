@@ -1,6 +1,6 @@
 /** What a program that nobody vouches for goes through before the kernel prepares it. It is loaded with the first of them. */
-import { inspectDefaultLauncherAbi } from "../../core/preview1-abi.ts"
-import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
+import { inspectDefaultLauncherAbi } from "../../../core/preview1-abi.ts"
+import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 
 /**
  * Refuses one that could begin but not work: with an import that nobody has or that has another type, or without a `_start`

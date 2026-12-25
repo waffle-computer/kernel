@@ -303,7 +303,7 @@
           // For work on what the suites of the disk try.
           "tests/sim/disk/{case,rates,sweep,torn-pairs}.ts",
           // The kernel's Workers are started by path.
-          "kernel/worker/{worker,admission-worker}.ts",
+          "kernel/worker/{worker,admission/worker}.ts",
           "kernel/lane/{runner,worker}.ts",
           "kernel/page/disk-worker.ts",
           // What a thread of Node or Bun loads first, and what `#host` names there and in a page.

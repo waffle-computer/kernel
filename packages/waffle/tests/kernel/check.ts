@@ -18,8 +18,8 @@ import { coreNamed, Core, modulesFor } from "./core/builds.ts"
 import { CheckedCore } from "./core/checked.ts"
 import { coreFile } from "./core/files.ts"
 import { CASES } from "./cases/shell-cases.ts"
-import type { Admit } from "../../kernel/worker/admission.ts"
-import { admit } from "../../kernel/worker/admit.ts"
+import type { Admit } from "../../kernel/worker/admission/admitted.ts"
+import { admit } from "../../kernel/worker/admission/admit.ts"
 import {
   type Admission,
   companionOf,

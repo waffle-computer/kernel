@@ -1,7 +1,7 @@
-import type { FromAdmission, ToAdmission } from "./messages.ts"
-import type { Admission } from "./compile.ts"
-import type { Prepared } from "./prepare.ts"
-import { reasonOf } from "./script-error.ts"
+import type { FromAdmission, ToAdmission } from "../messages.ts"
+import type { Admission } from "../compile.ts"
+import type { Prepared } from "../prepare.ts"
+import { reasonOf } from "../script-error.ts"
 
 const SCRIPT = "/admission-worker.js"
 /** The Worker is ended when nobody asked it for this long. */

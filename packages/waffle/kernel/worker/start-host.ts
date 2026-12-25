@@ -116,7 +116,7 @@ async function compileOther(
   source: Uint8Array<ArrayBuffer>,
   checked: boolean | undefined,
 ): Promise<Compiled> {
-  const { admission }: { admission: Admission } = await import("./admission-office.ts")
+  const { admission }: { admission: Admission } = await import("./admission/office.ts")
   return compile(NONE, source, admission, checked)
 }
 
