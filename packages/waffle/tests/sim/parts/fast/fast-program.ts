@@ -60,8 +60,10 @@ function cutRound(
   } catch (error) {
     if (!wasCutOff(error) || wasEnded(error)) throw error
     if (again !== undefined) cutOff(again)
-    // If this breaks down too, the next call finds the lock still taken by this very Worker.
-    tidy(kernel, context)
+    const isTidy = tidy(kernel, context)
+    cutOff(Infinity)
+    // The host ends the process then. That finds the lock still taken by this very Worker, and repairs what is left.
+    if (!isTidy) kernel.awaitLock()
   } finally {
     cutOff(Infinity)
   }

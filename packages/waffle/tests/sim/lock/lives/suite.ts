@@ -26,20 +26,24 @@ function withCuts(dice: Dice, lives: LivesPlan["lives"]): LivesPlan["lives"] {
     own.map((life) => (dice.chance(0.4) ? { ...life, cut: cutOf(dice, life.times) } : life)),
   )
 }
+/** Each change that lets go of files makes hundreds of accesses. */
+const MOST_FREES = 6
 /** Some let go of files, and bring a program from a file meanwhile. */
-const filesOf = (dice: Dice): Pick<Life, "frees" | "loads"> =>
-  dice.chance(0.3)
-    ? { frees: dice.chance(0.8), loads: dice.chance(0.8) ? dice.pick([2, 6, 20]) : undefined }
-    : {}
-const lifeOf = (dice: Dice, isLast: boolean): Life => ({
-  times: dice.between(1, 8),
-  restMs: dice.pick(RESTS_MS),
-  end: isLast ? End.NEVER : dice.pick([End.MARKED, End.MARKED, End.UNMARKED, End.ALONE]),
-  afterMs: dice.pick([0, 1, 1, 2, 4]),
-  afterSteps: dice.between(1, 200),
-  goesOn: goesOnOf(dice),
-  ...filesOf(dice),
-})
+function withFiles(dice: Dice, life: Life): Life {
+  if (!dice.chance(0.3)) return life
+  const frees = dice.chance(0.8)
+  const loads = dice.chance(0.8) ? dice.pick([2, 6, 20]) : undefined
+  return { ...life, times: Math.min(life.times, MOST_FREES), frees, loads }
+}
+const lifeOf = (dice: Dice, isLast: boolean): Life =>
+  withFiles(dice, {
+    times: dice.between(1, 8),
+    restMs: dice.pick(RESTS_MS),
+    end: isLast ? End.NEVER : dice.pick([End.MARKED, End.MARKED, End.UNMARKED, End.ALONE]),
+    afterMs: dice.pick([0, 1, 1, 2, 4]),
+    afterSteps: dice.between(1, 200),
+    goesOn: goesOnOf(dice),
+  })
 function anyLives(dice: Dice): readonly (readonly Life[])[] {
   const lives = Array.from({ length: dice.between(FEWEST_NUMBERS, MOST_NUMBERS) }, () => [
     lifeOf(dice, true),
@@ -49,15 +53,15 @@ function anyLives(dice: Dice): readonly (readonly Life[])[] {
     dice.pick(lives).unshift(lifeOf(dice, false))
   return lives
 }
-const busyLife = (dice: Dice, isLast: boolean): Life => ({
-  times: dice.pick([6, 12, 20]),
-  restMs: 0,
-  end: isLast ? End.NEVER : End.MARKED,
-  afterMs: dice.pick([0, 1, 1, 2]),
-  afterSteps: 0,
-  goesOn: goesOnOf(dice),
-  ...filesOf(dice),
-})
+const busyLife = (dice: Dice, isLast: boolean): Life =>
+  withFiles(dice, {
+    times: dice.pick([6, 12, 20]),
+    restMs: 0,
+    end: isLast ? End.NEVER : End.MARKED,
+    afterMs: dice.pick([0, 1, 1, 2]),
+    afterSteps: 0,
+    goesOn: goesOnOf(dice),
+  })
 /**
  * Everybody wants the lock all the time, and the page marks one Worker after the other. Only so it happens often enough that
  * one wins the lock after its mark and ends with it, while others are about to take it.

@@ -95,15 +95,18 @@ export class TidiesAfterLastWin extends GoesOn {
 /** `abandon` makes about so many accesses. */
 const MOST_AGAIN = 8
 
-/** It closes files in its last change before it hears that it has to stop, and it brings a program at the same time. */
-const frees: Partial<Life> = { frees: true, loads: 20 }
+/** It closes files in each change, so also in the last one before it hears that it has to stop, and it brings a program meanwhile. */
+const frees: Partial<Life> = { times: 12, restMs: 0, frees: true, loads: 20 }
+/** The heir still wants the lock when the page is ready. */
+const busyHeir: Life = { ...heir, times: 200 }
 /**
  * The victim has let go of two files. After its change it frees the second one, and only there it hears that it has to stop. What
  * brings a program wants to free that file too, because the host goes on for a while: a call that says "stop" has broken down for it.
  */
 export class FreesAfterStop extends GoesOn {
   constructor(runner: ThreadRunner<LivesPlan>, whole: LivesPlan) {
-    super(runner, { ...whole, lives: whole.lives.with(0, [{ ...whole.lives[0]![0]!, ...frees }]) })
+    const lives = whole.lives.with(0, [{ ...whole.lives[0]![0]!, ...frees }]).with(1, [busyHeir])
+    super(runner, { ...whole, lives })
   }
   /** The page comes as soon as the victim has given the lock back after its second change. */
   protected override pageComes(): Script {

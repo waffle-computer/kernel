@@ -20,6 +20,7 @@ import {
   OpenFlag,
   PAGE_OWNER,
   ROOT_INO,
+  StoreErrno,
   W,
   WORD_BYTES,
   WORKER_BASE,
@@ -101,14 +102,20 @@ class Halfway extends Error {}
 /** Two open files without a name, as a program has them that nobody else shall find. Each has a page, which is free again after it. */
 const NAMELESS = 2
 const CONTENTS = new Uint8Array(100).fill(7)
+/** Those of ended Workers stay open, because no process has them here. So there may be no room for more, and that is no fault. */
 function openNameless(files: Files, me: number): readonly number[] {
-  return Array.from({ length: NAMELESS }, (_, i) => {
+  const handles: number[] = []
+  for (let i = 0; i < NAMELESS; i++) {
     const path = `/${me}-${i}`
     const handle = files.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o600)
+    if (handle === -StoreErrno.NOSPC) break
     if (handle <= 0 || files.unlink(ROOT_INO, path) !== 0) throw new Error(`no file: ${handle}`)
-    if (files.write(handle, CONTENTS, 0) !== CONTENTS.length) throw new Error("no room")
-    return handle
-  })
+    handles.push(handle)
+    const written = files.write(handle, CONTENTS, 0)
+    if (written !== CONTENTS.length && written !== -StoreErrno.NOSPC)
+      throw new Error(`wrote ${written}`)
+  }
+  return handles
 }
 /** Each of its changes, which may close files that nobody names. */
 function nextChange({ kernel, files }: Tables, context: Context<LivesPlan>, frees = false): void {
