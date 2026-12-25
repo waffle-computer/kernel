@@ -83,6 +83,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a sleep for a time that is none",
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
+  "a call that waits for a lock puts that aside for a handler",
   // What Linux does, and the TypeScript core never did.
   "an exception ends a read that waits, and an open of a FIFO follows",
   "a FIFO that a handler finds isn't open",
@@ -2051,6 +2052,25 @@ const cases: Readonly<Record<string, Case>> = {
     })
     f.equal("the first gets on", one.lock(0, Command.SET_WAIT, WRITE, 1, 1), 0)
     f.equal("handlers that ran", handled(), 1)
+    f.isWhole(h)
+    isInRust(f, h, "fd_lock")
+  },
+  "a call that waits for a lock puts that aside for a handler"(f) {
+    const h = new Hand(false)
+    const [one, two] = lockers(h, 2) as [Program, Program]
+    f.equal("a byte of the first", one.lock(0, Command.SET, WRITE, 0, 1), 0)
+    f.equal("one of the other", two.lock(0, Command.SET, WRITE, 1, 1), 0)
+    let last: number | undefined = 0
+    // What is done before a handler runs whose signal comes after the call has looked, and before it sleeps.
+    onFirstWait(one, () => {
+      // TypeScript's own note of a lock does the same. Only the last one is asked, which is for the calls in Rust.
+      const restore = one.place.seat.notes.at(-1)!.putAside()
+      last = two.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+      restore()
+      f.equal("unlock", two.lock(0, Command.SET, NONE_THERE), 0)
+    })
+    f.equal("the first gets on", one.lock(0, Command.SET_WAIT, WRITE, 1, 1), 0)
+    f.equal("the other one waits, and closes no circle", last, undefined)
     f.isWhole(h)
     isInRust(f, h, "fd_lock")
   },
