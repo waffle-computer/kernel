@@ -1,5 +1,5 @@
 /** Everything behind `filesystem.root()`. The page loads it with the first folder that it opens. */
-import { NONE } from "../../../core.ts"
+import { LocksInRust, NONE } from "../../../core.ts"
 import { Folder } from "../../own/rooted/folder.ts"
 import { FileLocks } from "../../own/rooted/locks.ts"
 import { Replacing } from "../../own/rooted/replacing.ts"
@@ -19,9 +19,9 @@ export interface Rooted {
   end(): Promise<void>
 }
 
-export function startRooted({ files, image, kernel, notices }: Started): Rooted {
+export function startRooted({ core, files, image, kernel, notices }: Started): Rooted {
   const session = new Session(files)
-  const locks = new FileLocks(kernel, files, notices)
+  const locks = new FileLocks(kernel, files, notices, core && new LocksInRust(core))
   const imageBytes = (source: Int32Array): Uint8Array => {
     const index = image.find(source)
     return index === NONE ? notBuilt("an open file that comes later")() : image.bytesOf(index)

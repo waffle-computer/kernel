@@ -1,4 +1,5 @@
 //! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
+use crate::fifos;
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
@@ -165,9 +166,11 @@ impl Wanted {
             return makes_directory(self.flags).then_some(Err(Errno::EINVAL.into()));
         };
         let how = self.how();
-        let opened = once_free(|| {
-            path.send();
-            registers::open(self.directory, self.flags, how, self.mode, path)
+        let opened = fifos::whole(|| {
+            once_free(|| {
+                path.send();
+                registers::open(self.directory, self.flags, how, self.mode, path)
+            })
         })?;
         Some(opened.map(|fd| out.put_word::<0>(fd)))
     }

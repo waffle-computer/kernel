@@ -327,7 +327,7 @@ const EXEC: Cases = {
     call: (p) => p.kernel.prepareExec(p.task.slot),
   },
   "begin a program in a system that has file locks": {
-    notInRust: true,
+    isInPieces: true,
     prepare: (p) => {
       open(p, "/open/a")
       p.call("fd_cloexec", 0, 1)

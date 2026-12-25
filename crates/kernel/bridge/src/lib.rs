@@ -14,12 +14,14 @@
 mod attributes;
 mod children;
 mod descriptors;
+mod fifos;
 mod futexes;
 mod groups;
 mod host;
 mod kill;
 mod limits;
 mod listing;
+mod locks;
 mod names;
 mod paths;
 mod positions;

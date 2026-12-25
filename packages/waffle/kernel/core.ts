@@ -125,7 +125,12 @@ export {
   PAGE_WORDS,
   ROOM_TRIES,
 } from "./core-ts/files/src/shared/layout.ts"
-export { type Settled, SharedLock, type UnderLock } from "./core-ts/files/src/shared/lock.ts"
+export {
+  LockTaken,
+  type Settled,
+  SharedLock,
+  type UnderLock,
+} from "./core-ts/files/src/shared/lock.ts"
 export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"
 export { MemoryPlaces } from "./core-ts/files/src/shared/memory-places.ts"
 export { mountRow, volumesOf } from "./core-ts/files/src/shared/mounts.ts"
@@ -162,6 +167,7 @@ export { PageCore } from "./core/page.ts"
 export { type FileFacts, FilesInRust } from "./core/files-in-rust.ts"
 export { PipesInRust } from "./core/pipes-in-rust.ts"
 export type { PipePair } from "./core/host-calls.ts"
+export { LocksInRust, type RangeRequest } from "./core/locks-in-rust.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
 export { Proc } from "./core-ts/late/proc.ts"

@@ -20,6 +20,7 @@ import {
   LOCK_NUMBER,
   UNDO_PAIRS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Fifo, FIFO_BASE, MAX_FIFOS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type CombinedCalls, Head, type KernelLayout } from "../core.ts"
@@ -133,6 +134,7 @@ const ROWS: readonly Rows[] = [
   { first: PROC_BASE, words: P.WORDS, count: MOST_PROCS, state: P.State },
   { first: FILE_BASE, words: F.WORDS, count: MAX_FILES, state: F.Kind },
   { first: PIPE_BASE, words: Pipe.WORDS, count: MOST_PIPES, state: Pipe.State },
+  { first: FIFO_BASE, words: Fifo.WORDS, count: MAX_FIFOS, state: Fifo.Inode },
 ]
 /** Where the row with this word says whether it is free. */
 function stateOf(word: number): number | undefined {

@@ -206,6 +206,9 @@ pub enum Call {
     TakeSignal = 63,
     ClaimSignal = 64,
     Limit = 65,
+    Flock = 66,
+    Lock = 67,
+    MakeFifo = 68,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

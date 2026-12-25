@@ -49,7 +49,7 @@ fn next_position(
     match Behind::of(file.kind().get()) {
         Behind::Store if file.kind().is(FileKind::Device) => return Ok(None),
         Behind::Store => {}
-        Behind::Pipe(_) | Behind::Terminal => return Err(Errno::ESPIPE.into()),
+        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::ESPIPE.into()),
         Behind::Elsewhere => return Err(Refusal::NotHere),
     }
     let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();

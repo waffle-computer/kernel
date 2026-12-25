@@ -11,12 +11,13 @@ use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::InodeId;
+use ground::ids::{HandleId, InodeId};
 use ground::lock::{self, Outside};
 use ground::tables::area::{Found, Loaded};
 use ground::tables::files::File;
 use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::Inode;
+use ground::word::{OrZero, Word};
 
 /// As `stat_into`, for an open file.
 #[unsafe(no_mangle)]
@@ -47,6 +48,12 @@ fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
             let inode = inode_behind(row)?;
             let before = inode.row().seq().load();
             if !read_row(me.area(), out, inode, before) {
+                return Ok(None);
+            }
+        }
+        Behind::Fifo => {
+            let inode = inode_of(row.name())?;
+            if !read_row(me.area(), out, inode, inode.row().seq().load()) {
                 return Ok(None);
             }
         }
@@ -87,7 +94,11 @@ fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
 /// The inode of the store that a file is open on. `NotHere` for one of `/proc`.
 #[inline(always)]
 pub fn inode_behind(file: &File) -> Result<InodeId, Refusal> {
-    let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
+    inode_of(file.handle())
+}
+#[inline(always)]
+fn inode_of(handle: &Word<OrZero<HandleId>>) -> Result<InodeId, Refusal> {
+    let handle = handle.get().ok_or(Refusal::NotHere)?.row();
     let inode = handle.inode().get();
     inode
         .filter(|inode| !inode.is_computed())
@@ -132,7 +143,7 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
         let file = me.file(fd)?;
         match Behind::of(file.kind().get()) {
             Behind::Store => {}
-            Behind::Pipe(_) | Behind::Terminal => return Err(Errno::ESPIPE.into()),
+            Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::ESPIPE.into()),
             Behind::Elsewhere => return Err(Refusal::NotHere),
         }
         set_mode(edit, Who::of(me.process), inode_behind(file)?, mode, ms)
@@ -226,7 +237,7 @@ pub extern "C" fn set_times(
         let file = me.file(fd)?;
         match Behind::of(file.kind().get()) {
             Behind::Store => {}
-            Behind::Pipe(_) | Behind::Terminal => return Err(Errno::EBADF.into()),
+            Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::EBADF.into()),
             Behind::Elsewhere => return Err(Refusal::NotHere),
         }
         give_times(edit, Who::of(me.process), inode_behind(file)?, new, ms)

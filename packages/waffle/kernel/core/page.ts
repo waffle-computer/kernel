@@ -40,8 +40,19 @@ export interface PageCalls {
       out: number,
       outBytes: number,
     ): number
+    fd_flock(fd: number, operation: number): number
+    fd_lock(
+      fd: number,
+      command: number,
+      mode: number,
+      whence: number,
+      start: bigint,
+      length: bigint,
+      out: number,
+    ): number
   }
   readonly wasi_snapshot_preview1: {
+    fd_close(fd: number): number
     fd_read(fd: number, pieces: number, count: number, out: number): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
   }

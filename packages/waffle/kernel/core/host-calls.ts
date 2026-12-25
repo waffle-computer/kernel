@@ -78,6 +78,7 @@ export interface KernelExports {
   prepare_exec(caller: number): number
   close_program(caller: number): number
   let_go(caller: number): number
+  unlock_ranges(caller: number, inode: number): number
   close(caller: number, fd: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   pipes(caller: number, count: number): number
@@ -226,6 +227,10 @@ export abstract class HostCalls {
   releaseFiles(slot: number): true | undefined {
     return this.call("let_go", this.caller(slot)) === undefined ? undefined : true
   }
+  /** The process loses its locks on ranges of this file, as with a descriptor that it closes. */
+  unlockRanges(slot: number, inode: number): true {
+    return this.do("unlock_ranges", this.caller(slot), inode)
+  }
 
   /** 0 or a negative errno, or `undefined` when TypeScript has to do it. */
   close(slot: number, fd: number): number | undefined {
@@ -237,7 +242,9 @@ export abstract class HostCalls {
     path: string,
     { flags, access, follow, fdFlags, mode }: Opens,
   ): number | undefined {
-    const how = access | (follow ? OpenHow.FOLLOW : 0) | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
+    // Nobody here could wait until somebody opens the other end of a FIFO.
+    const whole = OpenHow.WHOLE | (follow ? OpenHow.FOLLOW : 0)
+    const how = access | whole | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
     return this.call("open_staged", this.caller(slot), flags, how, mode, this.stagePath(path))
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */
