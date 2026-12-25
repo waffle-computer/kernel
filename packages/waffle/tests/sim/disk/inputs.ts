@@ -137,13 +137,20 @@ const ops = fc.oneof(
 
 /**
  * One of the first calls after some flush. All that matters lies between two of them: an owner proves the last commit,
- * then sets its mark, writes contents, a chunk, and the nodes and the map of a tree.
+ * then sets its mark, waits for some flushes more, writes contents, a chunk, and the nodes and the map of a tree.
  */
 const aroundFlush: fc.Arbitrary<IoPoint> = fc.record({
   call: fc.constant(IoCall.FLUSH),
   flush: fc.constantFrom(0, 1, 1, 2, 2, 3, 3, 4, 5, 6),
   nth: fc.constantFrom(0, 1, 2, 3, 4),
   mounting: calm,
+})
+/** One of the first writes and flushes for commits. Most owners make so many flushes before that few of the others get there. */
+const inCommits: fc.Arbitrary<IoPoint> = fc.record({
+  call: fc.constantFrom(IoCall.WRITE, IoCall.WRITE, IoCall.FLUSH),
+  nth: fc.constantFrom(0, 0, 1, 1, 2, 3, 4, 6, 9),
+  mounting: calm,
+  inCommits: busy,
 })
 const whileMounting: fc.Arbitrary<IoPoint> = fc.record({
   call: fc.constantFrom(...Object.values(IoCall)),
@@ -159,8 +166,11 @@ const atFlush: fc.Arbitrary<IoPoint> = fc.record({
 const moment = fc.oneof(
   { weight: 4, arbitrary: aroundFlush },
   { weight: 3, arbitrary: atFlush },
+  { weight: 5, arbitrary: inCommits },
   { weight: 1, arbitrary: whileMounting },
 )
+/** When a tab is told to hide. */
+const hiding = fc.oneof({ weight: 2, arbitrary: aroundFlush }, { weight: 1, arbitrary: inCommits })
 const anyRead: fc.Arbitrary<IoPoint> = fc.record({
   call: fc.constant(IoCall.READ),
   nth: fc.nat({ max: 6 }),
@@ -231,7 +241,7 @@ const turnFields = {
   beside: fc.array(request(changeBeside, busy), { maxLength: 2 }),
   hidden: fc.array(request(fc.oneof(change, only(SYNC)), calm), { maxLength: 2 }),
   // Half of them have none: `freq` says that one of so many is nothing.
-  hideAt: fc.option(aroundFlush, { freq: 2 }),
+  hideAt: fc.option(hiding, { freq: 2 }),
   stop: fc.option(moment, { freq: 2 }),
   sectors: fc.nat({ max: 9 }),
   refusals: fc.constantFrom(0, 0, 0, 1, 20),
@@ -315,7 +325,7 @@ const tornFields = {
   ),
   end: fc.constantFrom(End.HIDE, End.HIDE, End.HIDE, End.HIDE, End.POWER, End.KILL),
   stop: fc.option(moment, { freq: 5 }),
-  hideAt: fc.option(aroundFlush, { freq: 3 }),
+  hideAt: fc.option(hiding, { freq: 3 }),
   refusals: fc.constantFrom(0, 0, 0, 1),
   faults: fc.oneof(
     { weight: 2, arbitrary: fc.array(tornRoot, { maxLength: 0 }) },
