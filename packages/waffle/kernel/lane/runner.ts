@@ -10,7 +10,7 @@ import { takePageClock } from "../worker/page-clock.ts"
 import { type Adapter, adapterOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
-import { FAULT } from "./layout.ts"
+import { FAULT, Handled } from "./layout.ts"
 import type { RunnerLives, RunnerSetup } from "./messages.ts"
 import { closeRealm, report } from "./realm.ts"
 import { ALWAYS } from "./shapes.ts"
@@ -54,7 +54,8 @@ async function run(
       Ask.GROW,
       wrapped("i", ((missing: number) => larger(memory, missing)) as WebAssembly.ImportValue),
     )
-    caller.dispatch = adapter?.dispatch ?? __waffle_signal_dispatch
+    caller.dispatch =
+      adapter?.dispatch ?? __waffle_signal_dispatch ?? ((): number => Handled.NOBODY)
     adapter?.start?.(instance.exports)
     _start()
     const exit = imports.wasi_snapshot_preview1!.proc_exit as (status: number) => never
