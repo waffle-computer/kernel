@@ -2,7 +2,7 @@
  * Signals for a program that waits for the file of the next one. Linux has no such wait, so what is right stands in
  * `docs/host-abi.md` under "Signals during a download".
  */
-import { ProcessSignal } from "../../../proc/types.ts"
+import { Signal } from "../../../proc/types.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { ENV, type PageCase, type Place, sleep, textOf } from "../../kernel/page/api/case.ts"
 import {
@@ -20,18 +20,18 @@ import {
 } from "./late-tools.ts"
 
 const { SIGALRM, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGKILL, SIGQUIT, SIGSTOP, SIGTERM, SIGUSR1 } =
-  ProcessSignal
+  Signal
 /** They ask a program to end. */
 const ENDING = [SIGINT, SIGTERM, SIGHUP, SIGQUIT] as const
 const OTHERS = [SIGCHLD, SIGALRM, SIGUSR1] as const
 const HANDLED = "handled\n"
 const INTERRUPTED = "interrupted\n"
 const DONE = "tool done\n"
-const word = (signal: ProcessSignal): string => (signal === SIGINT ? INTERRUPTED : HANDLED)
+const word = (signal: Signal): string => (signal === SIGINT ? INTERRUPTED : HANDLED)
 /** A wait status of somebody that a signal has ended, as `wait` of a shell has it. */
 const EXITED = 5
-const nameOf = (signal: ProcessSignal): string =>
-  Object.entries(ProcessSignal).find(([, number]) => number === signal)![0]
+const nameOf = (signal: Signal): string =>
+  Object.entries(Signal).find(([, number]) => number === signal)![0]
 
 interface Scene {
   readonly downloads: Downloads

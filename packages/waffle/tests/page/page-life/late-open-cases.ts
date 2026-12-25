@@ -1,5 +1,5 @@
 /** An open that waits for its file while something happens to its directory or to the program. A lookup keeps the directory that it began in, as on Linux. */
-import { ProcessSignal } from "../../../proc/types.ts"
+import { Signal } from "../../../proc/types.ts"
 import { type PageCase, type Place, sleep } from "../../kernel/page/api/case.ts"
 import { Downloads, Fate, LATE, SETTLE_MS, Watched } from "./late-tools.ts"
 
@@ -11,7 +11,7 @@ const HANDLED = "handled\n"
 const MOVED = "moved\n"
 const encoder = new TextEncoder()
 const TEXT = "brought\n"
-const { SIGCONT, SIGSTOP, SIGUSR1 } = ProcessSignal
+const { SIGCONT, SIGSTOP, SIGUSR1 } = Signal
 
 async function opening({ runtime }: Place, way: string) {
   const downloads = await Downloads.of(runtime)

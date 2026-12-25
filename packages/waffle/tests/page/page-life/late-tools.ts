@@ -1,5 +1,5 @@
 /** Programs below `/late` that the page brings only when the test says so, and a program that waits for them. */
-import { ProcessSignal } from "../../../proc/types.ts"
+import { Signal } from "../../../proc/types.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { type ErrnoCode, VfsErrnoError } from "../../../vfs/errno.ts"
 import { ENV, sleep, textOf } from "../../kernel/page/api/case.ts"
@@ -89,7 +89,7 @@ export class Watched {
     })
     void this.running.result.then(() => (this.isOver = true))
   }
-  send = (signal: ProcessSignal): Promise<void> => this.running.signal(signal)
+  send = (signal: Signal): Promise<void> => this.running.signal(signal)
   whenSaid = (text: string): Promise<void> =>
     until(`"${text.trim()}" after "${this.said}"`, () => this.said.includes(text))
   /** Everything that it printed, and how it ended. */
@@ -112,7 +112,7 @@ export const Act = {
 } as const
 export type Act = (typeof Act)[keyof typeof Act]
 export interface Handling {
-  readonly signals: readonly ProcessSignal[]
+  readonly signals: readonly Signal[]
   readonly restarts?: boolean
   readonly act?: Act
 }
@@ -123,6 +123,6 @@ export function waiterIn(
   runtime: Runtime,
   { signals, restarts = false, act = Act.NOTHING }: Handling,
 ): Watched {
-  const numbers = signals.length > 0 ? signals.join(",") : String(ProcessSignal.SIGWINCH)
+  const numbers = signals.length > 0 ? signals.join(",") : String(Signal.SIGWINCH)
   return new Watched(runtime, WAITS, [numbers, restarts ? "restart" : "plain", act, TOOL, OTHER])
 }
