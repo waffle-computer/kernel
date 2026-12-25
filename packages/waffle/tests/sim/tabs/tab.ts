@@ -47,6 +47,8 @@ export class Tab {
   /** It has said that something was not saved. */
   hasReported = false
   /** It left the workspace with a runtime, and without the volume. Then it has to say what it could not save. */
+  leftWithout = false
+  /** The same for one that was left in a hurry. See `Known.TWO_LEAD`. */
   mustReport = false
   /** Asked to leave the workspace. */
   hasLeft = false
@@ -64,8 +66,9 @@ export class Tab {
   hiding: Promise<void> = Promise.resolve()
   /** Its disk Worker is at work on a save. */
   isSaving = false
-  /** Its disk Worker has opened the workspace's file. */
+  /** Its disk Worker has opened the workspace's file, now or before. */
   hasFile = false
+  isFileOpen = false
   /** So many of its changes are in the workspace's file. */
   savedChanges = 0
   /** When it was last seen again although its disk Worker still had the volume, in ms. See `Known.TWO_LEAD`. */
@@ -74,8 +77,9 @@ export class Tab {
   hasHurried = false
   /** It lost the volume while its page could do nothing. See `Known.FOLLOWS_THE_LAST`. */
   lostUnaware = false
-  /** When it last had the volume, in ms. */
+  /** When it last had the volume, in ms, and which of the browser's locks that was. */
   heldAt = -Infinity
+  private heldIn: FakeLocks | undefined
   /**
    * When the browser stopped it, its disk Worker was at work on a save, or was waiting to have the volume again. See
    * `Known.STOPPED_IN_LINE`.
@@ -84,7 +88,7 @@ export class Tab {
   stoppedInLine = false
   /** It was left while its runtime was starting. See `Known.KEPT_WHILE_STARTING`. */
   leftStarting = false
-  /** The site's data went after the app's start was called, and before it had opened the volume. See `Known.CLEARED_WHILE_OPENING`. */
+  /** The site's data went while it was opening the volume's file, for the first time or once more. See `Known.CLEARED_WHILE_OPENING`. */
   clearedOpening = false
   /** When its runtime has opened its files, in ms. */
   openedAt = 0
@@ -98,10 +102,14 @@ export class Tab {
   ) {
     this.isSeen = !isHidden
   }
+  hasOpened(): void {
+    this.hasFile = this.isFileOpen = true
+  }
   /** The site's data is gone, and with it the files that its runtime has open. `hasHeard`: its page was told before. */
   isCleared(hasHeard: boolean): void {
     this.clears++
-    this.clearedOpening ||= this.isStarting && !this.words
+    const opensAgain = this.holder !== undefined && !this.isFileOpen
+    this.clearedOpening ||= opensAgain || (this.isStarting && !this.words)
     if (!this.hasFile) return
     this.runtimeClears++
     this.clearedUnheard ||= !hasHeard
@@ -126,6 +134,16 @@ export class Tab {
   /** The disk Worker that has the volume's lock. */
   get holder(): Worker | undefined {
     return this.page.workers.find(({ actor, locks }) => holderIn(locks) === actor.name)
+  }
+  lookAtLock(now: number): void {
+    const { holder } = this
+    if (!holder) return
+    this.heldAt = now
+    this.heldIn = holder.locks
+  }
+  /** Whether it has the volume by these locks, or had it at this time or later. */
+  hadLockIn(locks: FakeLocks, since: number): boolean {
+    return this.holder?.locks === locks || (this.heldIn === locks && this.heldAt >= since)
   }
   /** Whether the browser's lock is with the page itself, or with a disk Worker that nobody has ended. */
   get hasVolume(): boolean {

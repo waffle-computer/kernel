@@ -54,7 +54,8 @@ export class Site {
   ) {
     this.rules = new Rules(world, this)
     this.browser = new Browser(world, engine, {
-      opened: (client) => (this.ownerOf(client).hasFile = true),
+      opened: (client) => this.ownerOf(client).hasOpened(),
+      closed: (client) => void (this.ownerOf(client).isFileOpen = false),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
     })
     this.look()
@@ -114,7 +115,7 @@ export class Site {
     this.world.note({ tab: tab.name, role, wait, leaderId })
     tab.state = state
     if (role === Role.Leader || role === Role.Parked) tab.id = leaderId
-    if (tab.holder) tab.heldAt = this.now
+    tab.lookAtLock(this.now)
     if (before === Role.Parked && role === Role.Leader) {
       this.world.sometimes(Witness.CAME_BACK)
       // Its programs go on where they were.
@@ -165,7 +166,7 @@ export class Site {
       workMs: () => this.one("work", WORK_MS),
       saving: (isSaving) => void (tab.isSaving = isSaving),
     }
-    tab.isSaving = tab.hasFile = false
+    tab.isSaving = tab.hasFile = tab.isFileOpen = false
     tab.savedChanges = 0
     void this.run(worker.actor, "serve", (program) =>
       program.serve(far as unknown as MessagePort, device),
@@ -248,6 +249,8 @@ export class Site {
   private async stopLater(tab: Tab): Promise<void> {
     const { timesShown } = tab
     await this.pause(this.one("stop", STOP_MS))
+    // Only between two tasks, so that the page has heard that it is hidden.
+    if (tab.isOpen && tab.page.isBusy) return this.stopLater(tab)
     if (!tab.isSeen && tab.timesShown === timesShown) this.stop(tab)
   }
   private stop(tab: Tab): void {
@@ -322,19 +325,21 @@ export class Site {
     })
   }
 
-  async leave(tab: Tab): Promise<void> {
+  /** `isWriting`: a program changes a file as its last thing. */
+  async leave(tab: Tab, isWriting: boolean): Promise<void> {
     if (tab.hasLeft || !tab.isRunning) return
     tab.hasLeft = tab.isLeaving = true
     let changes = 0
+    let leftAt = 0
     const leaving = this.runPage(tab, "leave", (program) => {
-      // A program does this as its last thing.
-      program.write()
+      if (isWriting) program.write()
       if (tab.leads && tab.hasVolume) changes = tab.changes
-      tab.mustReport = program.hasRuntime() && !tab.holder
+      leftAt = this.now
+      tab.leftWithout = program.hasRuntime() && !tab.holder
       return program.leave()
     })
     await this.world.within(`${tab.kind.name} leaves`, LEAVE_MS, leaving)
-    this.rules.saves(tab, changes)
+    this.rules.saves(tab, changes, leftAt)
     tab.isLeaving = false
   }
   /** Everything that was stopped goes on, and somebody changes a file in every tab. */
@@ -349,7 +354,7 @@ export class Site {
   /** Each tab leaves, and then has nothing left. */
   async end(): Promise<void> {
     const tabs = this.open
-    await Promise.all(tabs.map((tab) => this.leave(tab)))
+    await Promise.all(tabs.map((tab, at) => this.leave(tab, at % 2 === 0)))
     await this.pause(REST_MS)
     for (const tab of tabs) {
       this.checkLeft(tab)

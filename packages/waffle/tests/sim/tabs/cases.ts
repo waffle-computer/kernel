@@ -62,6 +62,36 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
     tabs: [PHONE, PHONE],
     steps: [step(Act.PUBLISH, 1, 80), step(Act.HIDE, 0), step(Act.CRASH_DISK, 0, REST_MS)],
   },
+  // The first tab answers the second one late. That one's page is busy by then, and its Worker gets the volume when the first is hidden.
+  [Known.TAKES_OWN_LOCK]: {
+    engine: Engine.Chromium,
+    tabs: [PHONE],
+    steps: [
+      step(Act.PUBLISH, 0, REST_MS),
+      step(Act.STALL, 0),
+      step(Act.OPEN, 0, 290, 1),
+      step(Act.STALL, 1, 1000, 1),
+      step(Act.HIDE, 0, 2 * REST_MS),
+    ],
+  },
+  // The second tab has the volume. The first one wants it back, is refused after a second, and leaves just then.
+  [Known.REPORTS_NO_LOSS]: {
+    engine: Engine.WebKit,
+    tabs: [PHONE],
+    steps: [
+      step(Act.PUBLISH, 0, REST_MS),
+      step(Act.HIDE, 0),
+      step(Act.OPEN, 0, REST_MS, 1),
+      step(Act.SHOW, 0, 1200),
+      step(Act.LEAVE, 0, REST_MS),
+    ],
+  },
+  // The site is loaded anew after the clear.
+  [Known.OLD_TAB_HAS_NEW_FILE]: {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [step(Act.CLEAR, 0, 2 * REST_MS, 2)],
+  },
   // The first tab has given its volume to the second one. It asks for it, and is hidden and stopped before it has it.
   [Known.STOPPED_IN_LINE]: phone(
     step(Act.HIDE, 0, 1500),

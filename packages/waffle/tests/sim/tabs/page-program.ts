@@ -19,7 +19,7 @@ import { lifeLock, watchSite } from "../../../store/disk/disk-watch.ts"
 import { KeptLock, whenReleased } from "../../../store/disk/web-locks.ts"
 import { OPFS_VFS, OwnerLossReason, VfsError, VfsErrorCode } from "../../../vfs/runtime-error.ts"
 import { change, format } from "./light-tables.ts"
-import { AT, Over, type PageSetup, WORKSPACE } from "./protocol.ts"
+import { AT, HANDOFF_MS, Over, type PageSetup, WORKSPACE } from "./protocol.ts"
 
 let presence: ReturnType<typeof joinWorkspace> | undefined
 /** The words of the runtime that the page has now. */
@@ -65,6 +65,7 @@ async function start(setup: PageSetup, startup: PresenceStartup): Promise<Leader
       onBusy: Busy.Wait,
       park: parks ? "hidden" : "never",
       signal: startup.signal,
+      handoffTimeoutMs: HANDOFF_MS,
     },
     onStartupStage: startup.onStartupStage,
   } as const

@@ -70,6 +70,7 @@ export interface PageOptions {
 /** What a Worker does with the site's own file. */
 export interface FileNews {
   opened(client: string): void
+  closed(client: string): void
   writes(client: string, bytes: Uint8Array, before: Uint8Array): void
 }
 
@@ -114,6 +115,7 @@ export class Browser {
         client: files,
         answer: () => new Promise((resolve) => this.post(name, resolve)),
         opened: () => this.news.opened(name),
+        closed: () => this.news.closed(name),
         writes: (bytes, before) => this.news.writes(name, bytes, before),
       }),
     }

@@ -32,13 +32,14 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {
-    // `Known.TWO_LEAD` lasts for about a second, and this one for good.
-    name: "leads-after-another-tab-went-on",
-    file: PRESENCE,
-    find: "    if (loss.reason !== OwnerLossReason.Superseded) return void this.end(errorOf(loss))\n",
-    replace: `    if (loss.reason !== OwnerLossReason.Superseded) return void this.end(errorOf(loss))
-    if (this.turn?.lease) return
+    // Beside a tab that is seen again during its last save: this one has given its volume away long ago.
+    name: "leads-before-it-has-its-volume-back",
+    file: PARKING,
+    find: `    while (isComingBack(w) && !isGone())
+      await changeOrLook(w, Head.FILE_STATE, fileState(w), LOOK_MS)
+    if (this.isAway || this.isEnding || fileState(w) !== FileState.OPEN) return
 `,
+    replace: "    if (this.isAway || this.isEnding || isGone()) return\n",
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {
@@ -114,6 +115,14 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.HIDDEN_LEAVES_LINE,
   },
   {
+    // Beside a tab that waits for a file that an older tab has.
+    name: "waits-for-a-taken-file-without-end",
+    file: DISK_OPEN,
+    find: "        if (performance.now() >= end)\n",
+    replace: "        if (end < 0)\n",
+    caughtBy: Rule.SETTLES,
+  },
+  {
     // Neither in the last save nor in line, which would be excused.
     name: "parks-with-the-volume",
     file: PARKING,
@@ -136,6 +145,14 @@ export const mutants: readonly SuiteMutant[] = [
     find: "    this.place?.abort()\n",
     replace: "",
     caughtBy: Rule.STOPS_WITHOUT,
+  },
+  {
+    // Beside a tab that finds the lock taken by its own disk Worker. This word is from a tab with other locks.
+    name: "believes-an-old-word-of-its-leader",
+    file: PRESENCE,
+    find: "    if (!this.isSeeking || !(await this.isTaken())) return\n",
+    replace: "    if (!this.isSeeking) return\n",
+    caughtBy: Rule.TELLS_WHY,
   },
   {
     name: "lease-ends-for-another-reason",
@@ -188,6 +205,14 @@ export const mutants: readonly SuiteMutant[] = [
     file: pageFile("own-disk.ts"),
     find: "return wasSaved && !hasUnsaved(store)\n",
     replace: "return wasSaved || !hasUnsaved(store)\n",
+    caughtBy: Rule.SAVES_ALL,
+  },
+  {
+    // Beside a tab that leaves without the volume, and with everything saved.
+    name: "reports-a-loss-at-every-end",
+    file: pageFile("own-disk.ts"),
+    find: "    this.hasLetGo = isAway(store.w)\n    return isKept\n",
+    replace: "    this.hasLetGo = isAway(store.w)\n    return false\n",
     caughtBy: Rule.SAVES_ALL,
   },
   {

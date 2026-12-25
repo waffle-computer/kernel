@@ -9,6 +9,7 @@ export interface Reach {
   answer(): Promise<void>
   /** The client has the site's own file open now. */
   opened(): void
+  closed(): void
   /** The client is about to write this to the site's own file. */
   writes(bytes: Uint8Array, before: Uint8Array): void
 }
@@ -64,7 +65,10 @@ class SiteDirectory implements Directory {
       flush: () => handle.flush(),
       getSize: () => handle.getSize(),
       truncate: (size) => handle.truncate(size),
-      close: () => handle.close(),
+      close() {
+        handle.close()
+        reach.closed()
+      },
     }
   }
 }

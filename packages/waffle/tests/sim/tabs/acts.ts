@@ -16,15 +16,16 @@ export const Act = {
   BLINK: "blink",
   /** Somebody goes from this tab to another one, or to a new one. */
   SWITCH: "switch",
-  /** Somebody changes something here, looks at another tab or a new one, and is back in a moment. */
+  /** Somebody changes something, looks at another tab or a new one, and is back in a moment. */
   GLANCE: "glance",
-  /** Hidden, and some time later stopped. */
+  /** Hidden just after a change, and some time later stopped. */
   SUSPEND: "suspend",
   /** The browser keeps the page for the way back. */
   KEEP: "keep",
   /** One long task keeps the page busy. */
   STALL: "stall",
   LEAVE: "leave",
+  /** The site's data goes. Often somebody loads the site anew then. */
   CLEAR: "clear",
   PUBLISH: "publish",
   WRITE: "write",
@@ -49,6 +50,7 @@ export interface TabsInput {
 const MOST_TABS = 4
 const GLANCES_MS = [30, 350, 350] as const
 const STALLS_MS = [300, 7000, 7000] as const
+const RELOAD_MS = 500
 const NAMES = ["a", "b", "c", "d"] as const
 
 const often = <T>(usual: T, other: T, weight: number): fc.Arbitrary<T> =>
@@ -94,12 +96,18 @@ export const tabsInput: fc.Arbitrary<TabsInput> = fc.record({
   steps: fc.array(step, { minLength: 1, maxLength: 16 }),
 })
 
+/** Half of the time these are about a tab that somebody works in, if there is one. */
+const AT_WORK: readonly Act[] = [Act.GLANCE, Act.SUSPEND]
+
 /** A step that makes no sense for the tab as it is does nothing. What it begins can go on beside the next steps. */
 export function perform(site: Site, { tabs }: TabsInput, { act, tab: at, detail }: Step): void {
   const { open } = site
-  if (act === Act.CLEAR) return site.clear()
+  if (act === Act.CLEAR) return void clear(site, tabs, at, detail)
   if (act === Act.OPEN) return void openTab(site, tabs, at, detail === 0)
-  const tab = open[at % Math.max(1, open.length)]
+  const isAtWork = (tab: Tab): boolean => tab.isSeen && tab.kind.parks && tab.hasVolume
+  const chosen = open[at % Math.max(1, open.length)]
+  const isMeant = AT_WORK.includes(act) && detail >= 3
+  const tab = isMeant ? (open.find(isAtWork) ?? chosen) : chosen
   if (tab) ACTS[act](site, tab, detail, tabs)
 }
 export function openTab(
@@ -123,12 +131,23 @@ const ACTS: Readonly<Record<Exclude<Act, typeof Act.CLEAR | typeof Act.OPEN>, Do
   [Act.BLINK]: blink,
   [Act.SWITCH]: switchFrom,
   [Act.GLANCE]: glance,
-  [Act.SUSPEND]: (site, tab) => site.suspend(tab),
+  [Act.SUSPEND]: (site, tab) => (site.write(tab), site.suspend(tab)),
   [Act.KEEP]: (site, tab) => site.keep(tab),
   [Act.STALL]: (site, tab, detail) => site.stall(tab, STALLS_MS[detail % STALLS_MS.length]!),
-  [Act.LEAVE]: (site, tab) => site.leave(tab),
+  [Act.LEAVE]: (site, tab, detail) => site.leave(tab, detail % 2 === 1),
   [Act.PUBLISH]: (site, tab) => site.publish(tab),
   [Act.WRITE]: (site, tab) => site.write(tab),
+}
+async function clear(
+  site: Site,
+  tabs: TabsInput["tabs"],
+  at: number,
+  detail: number,
+): Promise<void> {
+  site.clear()
+  if (detail < 2) return
+  await site.pause(RELOAD_MS)
+  openTab(site, tabs, at, false)
 }
 function blink(site: Site, tab: Tab): void {
   if (!tab.isSeen) {
@@ -162,6 +181,7 @@ async function glance(
   if (tab.isSeen) void site.hide(tab)
   const other = openTab(site, tabs, detail, false) ?? switchFrom(site, tab, detail, tabs)
   await site.pause(GLANCES_MS[detail % GLANCES_MS.length]!)
-  if (other?.isSeen) void site.hide(other)
+  // Or both are seen, side by side.
+  if (detail < 3 && other?.isSeen) void site.hide(other)
   if (tab.isOpen) await site.show(tab)
 }

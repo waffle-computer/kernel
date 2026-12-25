@@ -11,6 +11,8 @@ const INODES = 2
 const ALL_WORDS = WORDS + INODES * InodeField.WORDS
 /** So many pages that no save is ever hurried because too many of them have changed. */
 const PAGES = 1 << 20
+/** So long a page waits for a file that somebody else still has open, in ms. */
+export const HANDOFF_MS = 5000
 export const AT = {
   base: 0,
   undo: WORDS,
