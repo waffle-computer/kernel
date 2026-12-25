@@ -62,7 +62,7 @@ export const accesses = {
   $set: set,
   /** `a?.[i]`. */
   $maybe: (target: Elements | null | undefined, index: () => number) =>
-    target ? get(target, index()) : undefined,
+    target === null || target === undefined ? undefined : get(target, index()),
   /** `a[i] ??= b`. */
   $default: (target: Elements, index: number, make: () => number) =>
     get(target, index) ?? set(target, index, make()),
@@ -249,8 +249,11 @@ const simple =
     atomic(Op.CHANGE, view, index, () => Atomics[name](view, index, value))
 
 export const atomics = {
-  load: (view: Whole, index: number) =>
-    atomic(Op.LOAD, view, index, () => Atomics.load(view, index)),
+  load: (view: Whole, index: number) => {
+    const value = atomic(Op.LOAD, view, index, () => Atomics.load(view, index))
+    if (view.$id !== undefined) realm.loaded(view.$id, addressOf(view, index), wordOf(value))
+    return value
+  },
   store: (view: Whole, index: number, value: number) =>
     atomic(Op.STORE, view, index, () => Atomics.store(view, index, value)),
   add: simple("add"),

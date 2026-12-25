@@ -82,6 +82,10 @@ export interface Watch {
   changed(address: number, old: number, now: number): void
   /** After a plain store that changed a word. Copies of many words are not told. */
   stored?(address: number, old: number, now: number): void
+  /** After `Atomics.load`. */
+  loaded?(address: number, value: number): void
+  /** After `Atomics.wait` has found that the word had changed, so this actor goes on at once. */
+  staysAwake?(address: number): void
   /** Before this actor falls asleep until somebody wakes it for this word, or until its time limit. */
   sleeps(address: number, limitMs: number): void
   /** After this actor has woken these, which slept for this word. */

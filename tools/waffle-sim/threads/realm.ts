@@ -120,6 +120,7 @@ export class Realm {
     baton.step(C.ATOMIC_ODDS)
     const isEqual = isExpected()
     this.saw(Op.WAIT, id, address, Number(isEqual))
+    if (id === WATCHED && !isEqual) this.watch?.staysAwake?.(address)
     if (!isEqual) return Wake.NOT_EQUAL
     if (id === WATCHED) this.watch?.sleeps(address, ms)
     return baton.sleep(id, address, ms) === Result.OK ? Wake.OK : Wake.TIMED_OUT
@@ -140,6 +141,10 @@ export class Realm {
   /** The same for a plain store. */
   stored(id: number, address: number, old: number, now: number): void {
     if (id === WATCHED && old !== now) this.watch?.stored?.(address, old, now)
+  }
+  /** Tells it of every `Atomics.load`. */
+  loaded(id: number, address: number, value: number): void {
+    if (id === WATCHED) this.watch?.loaded?.(address, value)
   }
 }
 
