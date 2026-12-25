@@ -4,6 +4,7 @@ import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import { Site } from "../runner/sites.ts"
+import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import { untilObserved } from "../../../testing/page-wait.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
@@ -282,7 +283,7 @@ async function clearWhileBusy({ tab }: Bench): Promise<string | undefined> {
   await untilObserved(saved, "a program that saves")
   const other = await tab.context.newPage()
   const isFree = tab.evaluate(beBusy, BUSY_MS)
-  await other.goto(`${tab.url}${CLEAR}`)
+  await navigateTestPage(other, `${tab.url}${CLEAR}`)
   await isFree
   await other.close()
   return unlike(await startAgain(tab), undefined)
