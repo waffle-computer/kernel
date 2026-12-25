@@ -580,7 +580,7 @@ function largeProgram(size: number): void {
   })
   const bytes = new Uint8Array(LARGE_PAGES * PAGE).fill(7)
   makeAll(coreOf(world), [program(1, bytes.length)])
-  const filled = files.fillContents(rowOf(world, "/bin/large"), sourceOf(1), bytes)
+  const filled = files.fillContents(world.rowOf("/bin/large"), sourceOf(1), bytes)
   if (filled !== 0) wrong.push(`${what}: ${filled} for its bytes`)
   const live = tablesOf(world)
   const [old, before] = [timesIn(world), copyOf(live)]
@@ -593,26 +593,17 @@ function largeProgram(size: number): void {
   const other = unlike(wanted, treeOf(world, old)).concat(broken(world))
   wrong.push(...other.slice(0, 8).map((text) => `${what}: ${text}`))
 }
-function rowOf({ files }: World, path: string): number {
-  const found = newStat()
-  files.actFor(0, 0)
-  if (files.stat(ROOT_INO, path, false, found) !== 0) throw new Error(`${path} isn't there`)
-  return found.row
-}
-
 /** A link that says nothing misses no name. The one that the order before it has missed is none of this order. */
 function brokenLink(): void {
   const { world } = new Hand(false)
-  const { files } = world
-  files.actFor(0, 0)
-  files.symlink("/etc", ROOT_INO, "/broken")
+  world.root.symlink("/etc", "/broken")
   // Its size is no number then.
-  files.w[files.at.inode + rowOf(world, "/broken") * InodeField.WORDS + InodeField.SIZE + 1] = -1
+  world.store[world.at.inode + world.rowOf("/broken") * InodeField.WORDS + InodeField.SIZE + 1] = -1
   const { answer, at } = makeAll(coreOf(world), [
     { kind: Making.DIRECTORY, path: "/none/x" },
     { kind: Making.DIRECTORY, path: "/broken/x", isNeeded: true },
   ])
-  const names = String(files.namesIn("/none"))
+  const names = String(world.files.namesIn("/none"))
   if (answer !== -StoreErrno.NOENT || at !== 1 || names !== ".,..,x")
     wrong.push(`behind a broken link: ${answer} at ${at}, and /none has ${names}`)
 }
