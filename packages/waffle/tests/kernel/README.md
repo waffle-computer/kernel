@@ -14,6 +14,7 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 - `new` is the kernel in this package, and what runs when you name none. `today` is the one before it. See [The kernel before this one](#the-kernel-before-this-one).
 - A case runs when its name has one of your words in it.
 - `--times 10` runs everything ten times, to find cases that are only right most of the time.
+- `--known-seconds 5` ends each case that is known to fail after five seconds, as a whole, and names those that it ended. CI runs so. When you repair something slow, leave it out: then such a case has as long as before, and you see that it is right now.
 - `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
 - Without arguments the command lists all suites, with their engines.
 - It prints what was wrong and what was expected. It ends with 0 only if everything was right.
@@ -68,6 +69,7 @@ export default cases
 
 **A C program** goes beside it, as `NAME.c`. It is the command `NAME` for the scripts of this folder. With a file `NAME.expected` it is a case by itself, which prints exactly that and ends with 0. See `tests/programs/pipes/pipe-ends.c`.
 
+- `NAME.WHAT.library.c` is a library of the program `NAME`. Both become one module, as the kernel joins them, and on Linux the library is a shared object. See `tests/programs/linking/`.
 - Every case begins with an empty `/work` and an empty `/tmp`, as an ordinary user.
 - Print facts, not times, process numbers or addresses.
 - In Bun the new kernel has one thread. Cases with threads run on it only in browsers. The runner sees that by the headers of the C program that a command starts, also behind `command`, `exec`, `env` and `watch`. For another program, such as Python, or one that a program starts, say `threads: true`.
@@ -79,7 +81,7 @@ export default cases
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
 2. Run it in `bun`, and at the end in `browsers`, with `--times 3`.
-3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. With `typescript` in place of `new` it fails only with the core in TypeScript, because Rust does it.
+3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary. With `typescript` in place of `new` it fails only with the core in TypeScript, because Rust does it.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
 ## A call in both versions of the core
@@ -135,7 +137,7 @@ When the TypeScript core goes, `compare/`, `hosts/compare.ts`, `suites/compare.t
 ## In CI
 
 - **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox have a job each, WebKit and Bun share a third.
-- **Not in CI yet:** `night`, which is `late`, `takeover`, `contract`, `core-scripts`, `compare` and `forks`, and `change` with `--times 3`.
+- **Not in CI yet:** `night`, which is `late`, `takeover`, `contract`, `core-scripts`, `compare`, `forks` and `foreign-long`, and `change` with `--times 3`.
 - **When something of the core changes:** `contract`, `core-scripts` and `compare` in Bun, as many parts at a time as there are processors, and the unit tests with real programs on the Rust core. In Bun a part keeps one processor busy, and no result depends on how fast it is.
 - **What no test comes to:** in Bun, `core-scripts` and the parts of `contract` that stop or count look at each store of the Rust core. With `LAB_REACHED` they write down which lines they came to, and `core/listed.ts` then names the lines that change the tables and that nobody came to.
 - **Never on `today`.** Linux says what is right.

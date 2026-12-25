@@ -1,5 +1,6 @@
 /** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
 import { sharedNow } from "../../store/clock.ts"
+import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { ring } from "../lane/layout.ts"
@@ -22,6 +23,9 @@ export interface CoreModules {
   readonly sharedBridge: WebAssembly.Module
   readonly tables: WebAssembly.Memory
 }
+/** What the module beside a program has for a call that broke down, and the import that says what an exception is. */
+export const CUT_OFF = "cut_off"
+export const THROWN = ["turns", "thrown"] as const
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">
@@ -195,13 +199,15 @@ export class RustCore extends HostCalls {
   }
   /**
    * Put the fast calls into the imports of a program with this memory. The ones that were there take over when a call cannot be
-   * fast, and when `budget` says that it is time to look at the clock. `waits` is how the program waits.
+   * fast, and when `budget` says that it is time to look at the clock. `waits` is how the program waits, and `broken` gets what
+   * went wrong in a call.
    */
   beside(
     memory: WebAssembly.Memory,
     imports: WebAssembly.Imports,
     budget: WebAssembly.Global,
     waits: Waits,
+    broken: Broken,
   ): Beside {
     this.budget = budget
     const own = imports as Imports
@@ -222,7 +228,7 @@ export class RustCore extends HostCalls {
         stage: this.copies(memory),
         host: waits,
         slow,
-        turns: { budget },
+        turns: { budget, broken, [THROWN[1]]: JS_TAG },
         ...this.test(memory),
       },
     )

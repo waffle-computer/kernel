@@ -96,7 +96,12 @@ export {
   truncatePath,
 } from "./core-ts/combined/more-calls.ts"
 export { type Preparing, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
-export { type ProgramFacts, ProgramFiles } from "./core-ts/combined/program-files.ts"
+export {
+  keyOf,
+  type ProgramFacts,
+  ProgramFiles,
+  versionOf,
+} from "./core-ts/combined/program-files.ts"
 export { Unfinished } from "./core-ts/combined/unfinished.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
@@ -111,9 +116,12 @@ export {
 export {
   DiskHold,
   DiskState,
+  END,
+  Durable,
   FIRST_VOLUME,
   FileState,
   Head,
+  InodeField,
   LOAD_NAMES,
   LOAD_ROOM,
   type Layout,
@@ -121,11 +129,14 @@ export {
   LoadState,
   LossState,
   MEMORY_PLACES,
+  MEMORY_SHARE,
   MountField,
+  MountState,
   NO_CUT,
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
+  SiteState,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,
@@ -175,6 +186,7 @@ export type { PipePair } from "./core/host-calls.ts"
 export { LocksInRust, type RangeRequest } from "./core/locks-in-rust.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
+export { Waiter } from "./core-ts/late/askings.ts"
 export { Proc } from "./core-ts/late/proc.ts"
 export { processors } from "./core-ts/late/processors.ts"
 export { type Question } from "./core-ts/late/questions.ts"

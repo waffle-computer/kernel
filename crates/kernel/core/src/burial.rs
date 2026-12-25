@@ -167,7 +167,7 @@ fn end_programs(me: Locked, gone: WorkerId, stops: bool, now: Moment) {
         let row = slot.row();
         if stops {
             me.set(row.held_by(), Some(gone));
-            lose_memory(me, row.home().get().row(), gone);
+            lose_memory(me, row, gone);
         }
         let keeper = if stops {
             Some(BlockOwner::from(gone))

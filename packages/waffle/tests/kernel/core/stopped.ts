@@ -1,6 +1,7 @@
 /**
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
- * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
+ * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
+ * of a Worker that goes on after such a call, as when a stack is full.
  */
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
@@ -40,7 +41,14 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
+import {
+  abandonCall,
+  Fate,
+  type Stop,
+  stopEverywhere,
+  STOPS,
+  tryAll,
+} from "../../../../../lab/combined/core/stops.ts"
 import {
   BLOCK_BYTES,
   Device,
@@ -67,11 +75,11 @@ import {
   copyOf,
   differences,
   GONE,
-  keepProgram,
   LONG,
   newWorker,
   OTHER,
   restore,
+  runsFile,
   type Tables,
   tablesOf,
   WORKER,
@@ -1138,13 +1146,7 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.kernel.releaseFiles(h.task.slot),
   },
   "close the program that was read": {
-    prepare: (h) => {
-      const { kernel } = h.world
-      const { slot } = h.task
-      if (keepProgram(h.world, slot) !== 0) throw new Error("no program")
-      kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
-      kernel.setProc(slot, P.Uses, 0)
-    },
+    prepare: (h) => runsFile(h.world, h.task.slot),
     call: (h) => h.world.kernel.closeProgram(h.task.slot),
   },
   "close a file at exec": { prepare: (h) => void h.open("/etc"), call: (h) => closeAtExec(h, 0) },
@@ -1239,6 +1241,14 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "give a process to another Worker": {
     prepare: aChild,
+    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    wakes: true,
+  },
+  "give a process whose program was a file to another Worker": {
+    prepare: (h) => {
+      aChild(h)
+      runsFile(h.world, LAST.at)
+    },
     call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
@@ -1713,6 +1723,7 @@ function comparable(live: Tables): Tables {
 async function tryEnd(
   name: string,
   { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS }: End,
+  fate: Fate,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
   const hand = new Hand(false)
@@ -1758,7 +1769,10 @@ async function tryEnd(
       return false
     } catch (error) {
       if (!(error instanceof Stopped) || !isLeft) throw error
-      copyInto(live, relic)
+      if (fate === Fate.GOES_ON) {
+        left = Infinity
+        abandonCall(doomed)
+      } else copyInto(live, relic)
       return true
     }
   }
@@ -1779,8 +1793,9 @@ async function tryEnd(
   const count = { old: 0, done: 0 }
   let steps = 0
   for (; bad.length === 0 && (await run(steps)); steps++) {
-    const now = await lost()
     const say = (text: string): void => void bad.push(`${name}, stopped at step ${steps}: ${text}`)
+    if (fate === Fate.GOES_ON && kernel.mutex.holder !== 0) say("nobody else gets the lock")
+    const now = await lost()
     for (const text of broken(judge).concat(auditAdded(judge.kernel))) say(text)
     const [notOld, notDone] = [differences(now, old, true), differences(now, done, true)]
     if (notOld.length === 0) count.old++
@@ -1836,7 +1851,12 @@ const IN_NO_STEP = new Set(["list"])
 const ONLY_IN_RUST = new Set(["the page's process begins in the root directory"])
 
 /** Every `of`-th case, or the one that is named. */
-export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
+export async function stopped(
+  share: number,
+  of: number,
+  only = "",
+  fate: Fate = Fate.ENDS,
+): Promise<PartResult> {
   let total = 0
   const said: string[] = []
   const bad: string[] = []
@@ -1849,7 +1869,7 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
     const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, { ...stop, several, quiet }, durable, ({ kernel }) =>
+      const tried = tryAll(name, { ...stop, several, quiet }, durable, fate, ({ kernel }) =>
         epollsOf(kernel).audit().concat(auditAdded(kernel)),
       )
       said.push(
@@ -1860,10 +1880,23 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
     }
   }
   for (const name of Object.keys(ends).filter(isMine)) {
-    const tried = await tryEnd(name, ends[name]!)
+    const tried = await tryEnd(name, ends[name]!, fate)
     said.push(`${name}: ${tried.each}`)
     total += tried.steps
     bad.push(...tried.bad)
   }
   return { text: `stopped ${total} times\n${said.join("\n")}`, bad }
+}
+
+/**
+ * The same calls and those on files, in a Worker that goes on. Another Worker gets the lock at once, and whoever a finished change
+ * was going to wake is woken.
+ */
+export async function cutOff(share: number, of: number, only = ""): Promise<PartResult> {
+  const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
+  const files = stopEverywhere(STOPS.filter(isMine), Fate.GOES_ON)
+  const text = `cut off ${files.steps} times in calls on files`
+  if (STOPS.includes(only)) return { text, bad: files.bad }
+  const others = await stopped(share, of, only, Fate.GOES_ON)
+  return { text: `${text}\n${others.text}`, bad: files.bad.concat(others.bad) }
 }

@@ -28,7 +28,7 @@ pub enum Names {
 /// The bits of `Area::at_end`.
 mod at_end {
     /// The disk Worker has something to save.
-    pub const DISK: u32 = 1;
+    pub const TO_SAVE: u32 = 1;
     /// It has to make room.
     pub const ROOM: u32 = 2;
     /// Readers of names wait, and those who remember where a path led.
@@ -128,7 +128,7 @@ impl Edit<'_> {
     /// The disk Worker has something to save.
     #[inline(always)]
     pub fn is_for_disk(self) {
-        self.at_the_end(at_end::DISK);
+        self.at_the_end(at_end::TO_SAVE);
     }
     /// The disk Worker has to make room, or to look at places that files in memory don't need any more.
     #[inline(always)]
@@ -209,14 +209,14 @@ impl Edit<'_> {
     #[inline(always)]
     fn end(self) {
         let what = self.area().at_end().get();
-        if what & at_end::DISK != 0 {
+        if what & at_end::TO_SAVE != 0 {
             count_change();
         }
         if self.has_readers() {
             self.let_readers_in(what);
         }
         self.0.savepoint();
-        if what & at_end::DISK != 0 {
+        if what & at_end::TO_SAVE != 0 {
             tell_disk();
         }
         if what & at_end::ROOM != 0 {

@@ -2,8 +2,9 @@
 //! when the call began, whatever file that is in. A file that is only in memory has nothing to wait for, as on Linux.
 use crate::calls::{Behind, Caller, begin};
 use crate::waits::wait_on;
-use abi::layout::{DiskState, Errno, store};
+use abi::layout::{DiskState, Durable, Errno, SiteState, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
+use ground::edit::Edit;
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::global;
 use ground::tables::store::head;
@@ -56,7 +57,8 @@ fn ask_disk(outside: &mut Outside, me: Caller) -> Result<u64, Refusal> {
     if head.is_disk_gone().load() {
         return Err(Errno::EIO.into());
     }
-    if !head.is_durable().get() {
+    // Without a disk nothing can be saved, so nobody waits for it, as on Linux.
+    if !head.durable().is(Durable::Disk) {
         return Ok(NOTHING);
     }
     let is_saved = lock::with(outside, me.worker, |locked| {
@@ -77,16 +79,38 @@ pub fn ask_for_save() -> i32 {
     head.disk_wake().without_lock().wake();
     ticket
 }
-/// A name that the last save could not write is in no list any more, and then only the error says so.
+/// What the last save could not write may be in no list any more. Then `is_committing` stays true until a save has worked. While the
+/// site's data may be gone, only the disk Worker can say it.
 #[inline(always)]
 fn is_all_saved(_: Quiet) -> bool {
     let head = head();
     head.sync_errno().is(0)
         && head.is_committing().is(false)
         && head.is_marked().get()
-        && head.dirty_inodes().is(store::END)
-        && head.dirty_entries().is(store::END)
-        && head.dirty_pages().is(store::END)
+        && head.site().is(SiteState::Kept)
+        && !has_changes()
+}
+/// Whether the disk Worker had something to do before this change began: something to save, or files to give back. What the change
+/// itself has put on these lists is no reason to wait, because nobody saves that before it is over.
+#[inline(always)]
+pub fn had_changes(edit: Edit) -> bool {
+    let head = head();
+    let lists = [
+        head.dirty_inodes(),
+        head.dirty_entries(),
+        head.dirty_pages(),
+    ];
+    lists.iter().any(|list| edit.before(list) != store::END)
+        || edit.before(head.dying().raw()) != 0
+        || head.is_committing().load()
+}
+/// Whether anything was changed since the disk Worker has begun to save the last time.
+#[inline(always)]
+pub fn has_changes() -> bool {
+    let head = head();
+    !head.dirty_inodes().is(store::END)
+        || !head.dirty_entries().is(store::END)
+        || !head.dirty_pages().is(store::END)
 }
 #[inline(always)]
 fn wait_for(outside: &mut Outside, me: Caller, ticket: i32) -> Result<u32, Stop> {

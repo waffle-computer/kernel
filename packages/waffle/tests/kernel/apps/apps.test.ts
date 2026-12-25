@@ -70,6 +70,7 @@ const REQUEST: StartRequest = {
   uid: 1000,
   gid: 100,
   descriptors: [input, output, NONE],
+  gateway: 77,
 }
 const start = (more: Partial<StartRequest> = {}): number =>
   startFor(page, self, packStart({ ...REQUEST, ...more }))
@@ -97,7 +98,7 @@ test("a start gives the program all that it finds, in one step", () => {
   page.lock = lock
   expect(locks).toBe(1)
   const slot = page.find(pid)
-  const fields = [P.Parent, P.Group, P.Session, P.Uid, P.Gid, P.Terminal, P.Job]
+  const fields = [P.Parent, P.Group, P.Session, P.Uid, P.Gid, P.Terminal, P.Gateway, P.Job]
   expect(fields.map((field) => page.proc(slot, field))).toEqual([
     self,
     pid,
@@ -105,6 +106,7 @@ test("a start gives the program all that it finds, in one step", () => {
     1000,
     100,
     0,
+    77,
     Job.Begin,
   ])
   expect(page.proc(slot, P.State)).toBe(ProcState.Ready)
@@ -143,7 +145,11 @@ test.each<[string, () => number, number]>([
     Errno.BADF,
   ],
   ["a terminal that nobody has made", () => start({ terminal: 2 }), Errno.NOTTY],
-  ["a request without a program", () => startFor(page, self, new Uint8Array(24)), Errno.INVAL],
+  [
+    "a request without a program",
+    () => startFor(page, self, new Uint8Array(START_BYTES)),
+    Errno.INVAL,
+  ],
   ["no row for another process", () => many(100, () => start()), Errno.AGAIN],
   [
     "the system is over",

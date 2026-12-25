@@ -17,6 +17,7 @@ import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import "../scripts/wafflify-ci.test.ts"
 import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
+import { recordName } from "../../../tools/ci-same-tree.ts"
 import { RUST_SDK_SUITES } from "../../../tools/rust-sdk/install.ts"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -160,7 +161,9 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server, waffl
   expect(gate.if).toBe("always()")
   const readyGuard = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
   expect(classify.if).toBe(readyGuard)
-  expect(sharedArtifacts.if).toBe(`(${readyGuard}) && needs.classify.outputs.fast_path != 'true'`)
+  expect(sharedArtifacts.if).toBe(
+    `(${readyGuard}) && needs.classify.outputs.fast_path != 'true' && needs.classify.outputs.tested_by == ''`,
+  )
   expect(core.if).toBe(readyGuard)
   expect(programSmokeJob.if).toBe(
     `(${readyGuard}) && needs.artifacts.outputs.program_sdk == 'true'`,
@@ -183,6 +186,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server, waffl
   expect(gateCheck?.env).toMatchObject({
     CLASSIFY: "${{ needs.classify.result }}",
     FAST_PATH: "${{ needs.classify.outputs.fast_path }}",
+    TESTED_BY: "${{ needs.classify.outputs.tested_by }}",
     RELEASE_SMOKE: "${{ needs.release-smoke.result }}",
   })
   const config = record(
@@ -195,7 +199,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server, waffl
   expect(policy.fullRunStep).toBe(fullMarker)
   expect(gateSteps.at(-1)).toMatchObject({
     name: policy.fullRunStep,
-    if: "needs.classify.outputs.fast_path != 'true' && success() && steps.required.outcome == 'success'",
+    if: "needs.classify.outputs.fast_path != 'true' && needs.classify.outputs.tested_by == '' && success() && steps.required.outcome == 'success'",
   })
   const gateCommand = ["bash", "-eo", "pipefail", "-c", String(gateCheck?.run)]
   const allFalseFlags: Record<string, string> = {
@@ -218,6 +222,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server, waffl
         ...process.env,
         CLASSIFY: "success",
         FAST_PATH: "false",
+        TESTED_BY: "",
         RELEASE_SMOKE: "skipped",
         ARTIFACTS: "success",
         PATHS_OUTCOME: "success",
@@ -400,6 +405,47 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server, waffl
     const match = String(value).match(/steps\.paths\.outputs\.([a-z0-9_]+)/)
     if (match) expect(filters[match[1]!], match[1]!).toBeDefined()
   }
+})
+
+test("a run that relies on an earlier one runs nothing else, names it and leaves no record", () => {
+  const url = "https://github.com/waffle-computer/kernel/actions/runs/7"
+  const required = gateSteps.find((step) => step.id === "required")
+  const jobs = Object.entries(record(required?.env))
+    .filter(([, value]) => String(value).endsWith(".result }}"))
+    .map(([name]) => name)
+  const command = ["bash", "-eo", "pipefail", "-c", String(required?.run)]
+  const gateFor = (overrides: Record<string, string>) => {
+    const env = Object.fromEntries(jobs.map((name) => [name, "skipped"]))
+    const event = { GITHUB_REPOSITORY: "waffle-computer/kernel", GITHUB_STEP_SUMMARY: "/dev/null" }
+    return Bun.spawnSync(command, {
+      env: {
+        ...process.env,
+        ...env,
+        ...event,
+        CLASSIFY: "success",
+        FAST_PATH: "false",
+        TESTED_BY: url,
+        ...overrides,
+      },
+    })
+  }
+  const passed = gateFor({})
+  expect(passed.exitCode, passed.stdout.toString()).toBe(0)
+  expect(passed.stdout.toString()).toContain(url)
+  expect(jobs).toHaveLength(11)
+  for (const job of jobs) expect(gateFor({ [job]: "failure" }).exitCode, job).toBe(1)
+  for (const bad of ["7", url.replace("waffle-computer", "somebody"), `${url}/x`])
+    expect(gateFor({ TESTED_BY: bad }).exitCode, bad).toBe(1)
+
+  // Only a run that has tested leaves the record that another one may rely on.
+  const tested = gateSteps.findIndex((step) => step.id === "tested")
+  expect(gateSteps[tested]?.if).toBe(
+    `github.event_name == 'pull_request' && ${String(gateSteps.at(-1)?.if)}`,
+  )
+  expect(gateSteps[tested + 1]).toMatchObject({
+    if: "steps.tested.outcome == 'success'",
+    with: { name: `${recordName}\${{ github.sha }}` },
+  })
 })
 
 test("browser shards prepare Playwright and gate compiled fixtures on the selected workloads", () => {
@@ -1102,7 +1148,7 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
     },
   })
   for (const [label, steps, engines] of kernelRuns) {
-    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side 2`
+    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side 2 --known-seconds 5`
     const at = steps.findIndex((step) => step.run === command)
     const step = record(steps[at])
     expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")
@@ -1993,6 +2039,7 @@ test("every path filter is read by the CI selection", () => {
 })
 
 import "../../../tools/ci-main-base.test.ts"
+import "../../../tools/ci-same-tree.test.ts"
 import "../../../tools/ci-release-coverage.test.ts"
 import "../../../tools/ci-release-download.test.ts"
 import "../../../tools/ci-cache-save.test.ts"
@@ -2537,6 +2584,7 @@ test("publish-report install step rejects tampered tarballs and runs the verifie
         GITHUB_RUN_ATTEMPT: "3",
         STANDARDS_CLI: extractedCli,
         STANDARDS_REPORT_DIR: realReportDir,
+        TESTED_BY: "https://github.com/waffle-computer/kernel/actions/runs/7",
         CLASSIFY_RESULT: "success",
         RELEASE_SMOKE_RESULT: "skipped",
         ARTIFACTS_RESULT: "success",
@@ -2561,6 +2609,7 @@ test("publish-report install step rejects tampered tarballs and runs the verifie
     )
     expect(writtenRecords.get("classify")?.producerJob).toBe("classify")
     expect(writtenRecords.has("release-smoke")).toBe(false)
+    expect(writtenRecords.get("tested-before")?.summary).toEndWith("/kernel/actions/runs/7")
     expect(writtenRecords.get("artifacts")?.producerJob).toBe("artifacts")
     expect(writtenRecords.get("artifacts")?.producerAttempt).toBeUndefined()
     expect(writtenRecords.get("core")?.producerJob).toBe("core")

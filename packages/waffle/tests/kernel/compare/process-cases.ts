@@ -644,6 +644,10 @@ const GROUPS: Cases = {
 
 const PROCESSES: Cases = {
   fork: { call: forked },
+  "fork in a process that has begun a program": {
+    prepare: (p) => p.kernel.prepareExec(p.task.slot),
+    call: forked,
+  },
   "fork with open files": {
     prepare: (p) => {
       pipe(p)

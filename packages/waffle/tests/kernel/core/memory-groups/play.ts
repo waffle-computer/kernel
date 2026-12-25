@@ -499,7 +499,7 @@ export class Play {
 
   // Waiting
 
-  /** It may still wait for another word when an exception cut that off. */
+  /** It has to `goesOn` before it waits again. A program whose wait breaks down in any other way ends. */
   waits(slot: number, address: number): void {
     const [calls, caller] = this.workers.by(slot)
     const answer = calls.enter_wait(caller, address)

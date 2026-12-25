@@ -229,6 +229,14 @@ const APPS: Cases = {
     },
     call: (p) => start(p),
   },
+  "start a program with another gateway than the page's": {
+    isInPieces: true,
+    prepare: (p) => {
+      page(p)
+      p.kernel.setProc(p.task.slot, P.Gateway, 5)
+    },
+    call: (p) => start(p, { gateway: 77 }),
+  },
   "start a program with nothing": {
     isInPieces: true,
     call: (p) => start(p, { descriptors: [NONE, NONE, NONE] }),

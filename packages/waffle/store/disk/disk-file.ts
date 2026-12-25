@@ -20,6 +20,8 @@ export interface DiskFile {
   getSize(): number
   truncate(size: number): void
   close(): void
+  /** Nothing in the segment at this byte counts any more, until it is written again. */
+  vacate?(at: number): void
 }
 
 /** The browser has ended this open file, but perhaps not the file itself: WebKit does so when its network process restarts. */
@@ -182,19 +184,22 @@ export class VolumeFile implements DiskFile {
    */
   async isCurrent(): Promise<boolean> {
     const { handle } = this
+    let isSame: boolean
     try {
-      if (await isSameRoot(this.storage, this.root)) return true
+      isSame = await isSameRoot(this.storage, this.root)
     } catch {
       return this.askClosed(handle)
     }
     if (this.handle !== handle) return true
-    // Another root, and the handle has ended with it: that is a restart of the browser's storage, or a clear. `reopen` finds out.
+    // The handle has ended: that is a restart of the browser's storage, or a clear. `reopen` finds out. The handle has to be asked
+    // also when the root is the same: in Firefox it is after a clear too.
     try {
       this.getSize()
     } catch (error) {
       if (!(error instanceof HandleLost)) throw error
+      return false
     }
-    return false
+    return isSame
   }
 
   /** How much more the browser would let this site store, or `undefined` when it does not say. */

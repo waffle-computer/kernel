@@ -30,6 +30,8 @@ row! {
         /// Results that do not fit into one register, for the function in front of the call to load and return.
         out: Found = OUT;
         reply: [Own<i32>; 4] = OUT;
+        /// Behind the words of a reply: how long a child has run, in hundredths of a millisecond.
+        child_time: Own<u64> = CHILD_TIME;
         pair: [Own<u64>; 2] = OUT;
         times: [Own<Milliseconds>; 2] = OUT;
         /// See `settle_loads`.
@@ -47,6 +49,9 @@ row! {
         need_of: Own<OrZero<InodeId>> = NEED_OF;
         need_first: Own<i32> = NEED_FIRST;
         need_count: Own<u32> = NEED_COUNT;
+        /// How often a call of the page has asked for that, and the ticket of the save that it waits for, see `ask_disk` in the core.
+        asked_before: Own<u32> = ASKED_BEFORE;
+        asked_save: Own<i32> = ASKED_SAVE;
         /// For whom the page acts in its next call, and what it says about the paths, see `rights` in the core.
         acts_as: Own<ActsAs> = ACTS_AS;
         asked: [Asked; area::ASKED_ROOM as usize] = ASKED;

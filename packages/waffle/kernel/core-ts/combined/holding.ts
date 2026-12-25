@@ -1,5 +1,4 @@
 import type { BlockingImport, Placement, Seat, SystemCall } from "../abi/placement.ts"
-import { LEAVE } from "../../abi/trap.ts"
 import type { CombinedCalls } from "./calls.ts"
 import type { Task } from "./task.ts"
 
@@ -9,7 +8,11 @@ import type { Task } from "./task.ts"
  * thread that is ended in the middle of a call leaves that to the tables, see `Kernel.releaseLocked`.
  */
 export function holding(placement: Placement<Task>, seat: Seat<Task>, calls: CombinedCalls): Placement<Task> {
-  seat.notes.push({ putAside: () => calls.putDown(seat.proc, seat.progress > 0), forget: () => void calls.letGo(seat.proc, 0) })
+  seat.notes.push({
+    putAside: () => calls.putDown(seat.proc, seat.progress > 0),
+    forget: () => void calls.letGo(seat.proc, 0),
+    leave: () => calls.letGoOfKept(seat.proc.slot),
+  })
   const over = (call: SystemCall): SystemCall => (a, b, c, d, e) => calls.letGo(seat.proc, call(a, b, c, d, e))
   return {
     ...placement,
@@ -22,15 +25,7 @@ export function holding(placement: Placement<Task>, seat: Seat<Task>, calls: Com
     },
     plain(seat, call, signature, waits) {
       const work = call as (...args: unknown[]) => unknown
-      const held = ((...args: unknown[]) => {
-        try {
-          return calls.letGo(seat.proc, work(...args))
-        } catch (error) {
-          // A program can catch it and go on. A blocking call forgets its notes then by itself.
-          if (error !== LEAVE) calls.letGo(seat.proc, 0)
-          throw error
-        }
-      }) as WebAssembly.ImportValue
+      const held = ((...args: unknown[]) => calls.letGo(seat.proc, work(...args))) as WebAssembly.ImportValue
       return placement.plain(seat, held, signature, waits)
     },
   }

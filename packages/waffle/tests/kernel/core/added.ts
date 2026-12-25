@@ -5,7 +5,7 @@
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { modules } from "../../../kernel/core.ts"
 import { LOCK_WAIT_BASE, LockWait } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { P, PROC_BASE, ProcState } from "../core.ts"
+import { P, PROC_BASE } from "../core.ts"
 import { FileType, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { addFifoCalls, fifoImports } from "../../../kernel/core-ts/terminals/fifo-calls.ts"
 import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
@@ -37,15 +37,14 @@ export function auditAdded(kernel: World["kernel"]): readonly string[] {
 
 /**
  * Takes the notes that nobody reads any more out of a copy of the tables. Once a wait for a lock is over, only the first word of its
- * note says so. And TypeScript, which also ends the processes of a lost Worker, leaves the note of a process that ended while it
- * waited. Rust doesn't. The next process in the same row has another number, so the note is nothing to it.
+ * note says so. And only Rust notes who waits with the lock of an open file.
  */
 export function dropOldNotes(words: Int32Array, processes: number): void {
   for (let slot = 0; slot < processes; slot++) {
     const note = LOCK_WAIT_BASE + slot * LockWait.WORDS
     const row = PROC_BASE + slot * P.WORDS
     const pid = words[PROC_BASE + words[row + P.Home]! * P.WORDS + P.Pid]
-    const waits = words[row + P.State] === ProcState.Running && words[note + LockWait.Pid] === pid
+    const waits = pid !== 0 && words[note + LockWait.Pid] === pid
     if (!waits) words.fill(0, note, note + LockWait.WORDS)
   }
 }

@@ -1,14 +1,15 @@
 //! A new file, directory or link under a name.
-use crate::entries::{NewEntry, may_add, put_pieces};
+use crate::entries::{NewEntry, may_add, pieces, put_pieces};
 use crate::inodes::{Times, dirty_inode, lacks_room, no_room, touch_directory};
 use crate::path::{Name, Who};
 use crate::rights::owner_of_new;
+use crate::shares::{count_rows, may_have};
 use abi::Refusal;
 use abi::layout::{Errno, FileType, mode_bit, store};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names};
 use ground::free::{Free, Fresh};
-use ground::ids::InodeId;
+use ground::ids::{EntryId, InodeId};
 use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::{Inode, Mode, head};
 use ground::word::Word;
@@ -74,9 +75,13 @@ impl NewFile {
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
         }
+        // Waiting for the disk wouldn't help.
+        if !may_have::<InodeId>(volume, 1, 0) {
+            return Err(Errno::ENOSPC.into());
+        }
         Ok(NewFile {
             parent,
-            entry: NewEntry::plan(edit, parent, name, text)?,
+            entry: NewEntry::plan(edit, parent, name, text, 0)?,
             inode: Free::find(edit.quiet()).ok_or_else(|| no_room(edit, volume, 0))?,
             number: Number::next(volume).ok_or(Errno::ENOSPC)?,
         })
@@ -136,6 +141,7 @@ impl NewFile {
         } else {
             marked.fill(new.field(Inode::contents), times.latest);
         }
+        count_rows::<InodeId>(edit, directory.volume().get(), 1);
         dirty_inode(edit, inode.id);
         entry.give(edit, inode.id);
         if is_directory {
@@ -185,4 +191,6 @@ pub fn put_link_text(edit: Edit, new: Fresh<InodeId>, text: &Bytes) {
     let marked = notes.mark();
     marked.fill(new.field(Inode::size), text.len() as f64);
     put_pieces(edit, new.field(Inode::text), text);
+    let volume = new.id().row().volume().get();
+    count_rows::<EntryId>(edit, volume, pieces(text.len()) as i32);
 }

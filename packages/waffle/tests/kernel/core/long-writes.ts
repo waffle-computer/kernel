@@ -23,6 +23,7 @@ import { Change, DIRECT_PAGES as DIRECT, Errno, Head, newStat, ROOT_INO } from "
 import {
   AT_CWD,
   copyOf,
+  keepInMemory,
   makeWorld,
   newWorker,
   OTHER,
@@ -406,6 +407,65 @@ const cases: Cases = {
       team.compare(`room for ${room} pages`)
     }
   },
+  // All files have a limit together there, and what isn't saved yet counts with what is.
+  "on a page without storage a file gets the part that fits, once everything is saved"(f) {
+    const LENGTH = 5
+    interface Try {
+      readonly room: number
+      /** So many pages of the file are there and saved. */
+      readonly before?: number
+      /** Something else is not saved yet, and so many pages come free when it is. */
+      readonly leaves?: number
+      /** How long the file is each time it waits. */
+      readonly waits: readonly number[]
+      readonly fits: number
+      /** The file is in a volume that is only in memory, and may have so many pages itself. */
+      readonly own?: number
+    }
+    const tries: Readonly<Record<string, Try>> = {
+      "everything is saved": { room: 3, waits: [3], fits: 3 },
+      "something isn't saved, and makes room": { room: 3, leaves: 2, waits: [0], fits: 5 },
+      "something isn't saved, and makes none": { room: 3, leaves: 0, waits: [0, 3], fits: 3 },
+      "over pages that are saved": { room: 3, before: 2, waits: [3], fits: 5 },
+      "in a volume in memory": { room: 3, own: 9, waits: [], fits: 3 },
+      "beside something that isn't saved": { room: 3, own: 9, leaves: 2, waits: [0], fits: 5 },
+      "in a volume that is full itself": { room: 3, own: 3, leaves: 2, waits: [], fits: 3 },
+    }
+    for (const [what, { room, before = 0, leaves, waits, fits, own }] of Object.entries(tries)) {
+      const h = new Hand(true)
+      const disk = new Disk(f, h)
+      const elsewhere = h.open("/tmp-file", { flags: Open.CREAT, write: true })
+      f.isTrue(`${what}: another file: ${elsewhere}`, elsewhere >= 0)
+      if (own !== undefined) mountHere(f, h, own)
+      const team = new Team(f, h)
+      const { one, position, model } = team
+      if (before > 0) team.byOne(long(Way.POSITION, before * PAGE, 0, OLD))
+      team.seek(0)
+      disk.take()
+      disk.finish()
+      if (leaves !== undefined) f.equal("a change elsewhere", one.resize(elsewhere, 1), 0)
+      const { w } = h.world.files
+      keepInMemory(h.world, room)
+      const sizes: number[] = []
+      one.onPark = () => {
+        const found = newStat()
+        h.other.files.stat(ROOT_INO, PATH, true, found)
+        sizes.push(found.size / PAGE)
+        disk.take()
+        disk.finish()
+        // A save also finds out what others have left, and what was replaced.
+        if (sizes.length === 1) w[Head.DISK_FREE]! += before + (leaves ?? 0)
+      }
+      one.fill(NEW, LENGTH * PAGE)
+      one.list([BUFFER, LENGTH * PAGE])
+      f.equal(`${what}: the answer`, one.write(position), 0)
+      f.equal(`${what}: pages that were written`, (one.moved ?? 0) / PAGE, fits)
+      f.equal(`${what}: how long the file was at each wait`, String(sizes), String(waits))
+      model.put(0, bytesOf(NEW, fits * PAGE))
+      model.position = fits * PAGE
+      team.compare(what)
+    }
+  },
   "a file in a volume in memory gets no page that the disk still looks at"(f) {
     const h = new Hand(true)
     soil({ h, one: new Program(h, MEMORY) })
@@ -612,6 +672,29 @@ const cases: Cases = {
       )
     }
   },
+  // The pages that it had taken go back, and were never among those that the volume counts.
+  "a Worker that is lost at any step leaves the pages of a volume in memory counted rightly"(f) {
+    const h = new Hand(false)
+    mountHere(f, h)
+    const team = new Team(f, h)
+    team.byOne(long(Way.POSITION, 30_000, 0, OLD))
+    loseAt(f, team, long(Way.PLACE, 20_000, 50_000), (steps) =>
+      Array.from({ length: steps }, (_, at) => at),
+    )
+  },
+  // The file ends within a page that the disk Worker is at. So the write takes a page from the list of those to take again, clears the
+  // rest of it, and puts it back there when its own pages take the place. An undo needs to know what followed it.
+  "a Worker that is lost at any step leaves each page once among those to take again"(f) {
+    const team = new Team(f, new Hand(true))
+    const disk = new Disk(f, team.h)
+    team.byOne(long(Way.POSITION, 5000, 0, OLD))
+    disk.take()
+    soil(team)
+    team.seek(5100)
+    loseAt(f, team, long(Way.POSITION, 20_000), (steps) =>
+      Array.from({ length: steps }, (_, at) => at),
+    )
+  },
   // Up to here, the list of what an undo puts back has to have room for all of it.
   "the longest step can be taken back everywhere, with all of its pages"(f) {
     const PAGES = 16_384
@@ -774,6 +857,8 @@ const cases: Cases = {
 /** Only the build for tests can be stopped at each store, or let others come before it takes the lock. */
 const NEEDS_CHECKS: ReadonlySet<string> = new Set([
   "a Worker that is lost at any step has put in all of its bytes, or none",
+  "a Worker that is lost at any step leaves the pages of a volume in memory counted rightly",
+  "a Worker that is lost at any step leaves each page once among those to take again",
   "the longest step can be taken back everywhere, with all of its pages",
   "two Workers that take pages at the same moment leave as many as one",
   "whoever reads the file during a write gets all of it or nothing",

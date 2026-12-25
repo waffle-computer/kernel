@@ -30,6 +30,8 @@ unsafe extern "C" {
     pub safe fn pause(bytes: u32) -> i32;
     /// The kernel's module cannot let go of the open file that this call kept.
     pub safe fn let_go();
+    /// The program has taken this signal, and runs its handler next.
+    pub safe fn handles(signal: i32);
     #[link_name = "broken_pipe"]
     safe fn tell_broken_pipe() -> i32;
     /// The `read` or `write` with `fd` that is made next has moved so many bytes already. It goes on in the open file that this

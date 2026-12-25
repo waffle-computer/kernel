@@ -10,7 +10,7 @@ use ground::ids::{MemoryId, Slot, WorkerId};
 use ground::lock::{self, Locked};
 use ground::tables::global;
 use ground::tables::processes::{Memory, Process};
-use ground::word::Word;
+use ground::word::{OrZero, Word};
 
 /// This Worker has so many pages more, or fewer. Answers how many it has then. Only it writes the word, so it needs no lock. It is there until the Worker has
 /// provably stopped, because its memory is in use until then.
@@ -76,20 +76,27 @@ pub fn put_bit<const WORDS: usize>(me: Locked, words: &[Word<u32>; WORDS], numbe
 pub fn has_memory(worker: WorkerId, memory: Option<MemoryId>) -> bool {
     memory.is_none_or(|memory| has_bit(memory.row().known(), worker.index()))
 }
+/// The word that says in which shared memory a thread runs. All threads of a process share one, so it is in the row of the process.
+/// Everybody asks here for it, so that this is the place where a thread could get a memory of its own.
+#[inline(always)]
+pub fn memory_of(thread: &Process) -> &'static Word<OrZero<MemoryId>> {
+    thread.home().get().row().memory()
+}
 /// The program of a process no longer runs in its memory. One that it shares is free when all others have left it too.
 pub fn free_memory(me: Locked, home: Slot) {
     let process = home.row();
     if group_of(process).is_some() {
         return leave_group(me, home);
     }
-    if let Some(memory) = process.memory().get() {
+    let own = memory_of(process);
+    if let Some(memory) = own.get() {
         me.set(memory.row().state(), MemoryState::Free);
-        me.set(process.memory(), None);
+        me.set(own, None);
     }
 }
-/// The Worker may still write into the memory of this process, so no other program gets it yet.
-pub fn lose_memory(me: Locked, process: &Process, gone: WorkerId) {
-    if let Some(memory) = process.memory().get() {
+/// The Worker may still write into the memory of this thread, so no other program gets it yet.
+pub fn lose_memory(me: Locked, thread: &Process, gone: WorkerId) {
+    if let Some(memory) = memory_of(thread).get() {
         put_bit(me, memory.row().lost(), gone.index(), true);
     }
 }
@@ -136,7 +143,7 @@ pub extern "C" fn take_memory(caller: u32, preferred: u32) -> Answer {
             .or(first);
         if let Some(memory) = found {
             locked.set(memory.row().state(), MemoryState::Used);
-            locked.set(me.process.memory(), Some(memory));
+            locked.set(memory_of(me.thread), Some(memory));
         }
         Ok::<_, Refusal>(found)
     })
@@ -162,7 +169,7 @@ pub extern "C" fn add_memory(caller: u32, maximum: u32) -> Answer {
             true,
         );
         locked.set(memory.row().state(), MemoryState::Used);
-        locked.set(me.process.memory(), Some(memory));
+        locked.set(memory_of(me.thread), Some(memory));
         Ok(Some(memory))
     })
     .into()
@@ -183,8 +190,8 @@ pub extern "C" fn learn_memory(caller: u32, memory: u32) -> Answer {
 pub extern "C" fn pass_memory(caller: u32, to: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let own = me.thread.memory();
-        locked.set(Slot::at(to).row().memory(), own.get());
+        let own = memory_of(me.thread);
+        locked.set(memory_of(Slot::at(to).row()), own.get());
         locked.set(own, None);
         Ok::<_, Refusal>(())
     })

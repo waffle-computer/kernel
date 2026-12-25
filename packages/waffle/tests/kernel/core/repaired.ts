@@ -7,7 +7,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { MaskChange, WaitFor } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -38,6 +38,10 @@ const [FIRST, OWNER, STRANGER] = [0, 1, 3]
 const EVERYBODY = -1
 /** Where `waitid` writes the time of the child, in nanoseconds. */
 const TIME_IN_INFO = 24
+const NS_PER_UNIT = 10_000n
+/** An hour in the units of 0.01 ms in which the kernel counts. A word of 32 bits has room for 12 of them. */
+const HOUR = 360_000_000
+const ENDED = WaitOption.EXITED | WaitOption.WUSAGE
 /** Signals that the list for programs doesn't have. */
 const Rare = { TSTP: 20, XCPU: 24, SYS: 31 } as const
 /** Limits that are only remembered: how large a core dump may be, and all memory of a program. */
@@ -238,6 +242,31 @@ const cases: Cases = {
     f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
     f.isWhole(h)
   },
+  "a program that has computed for days leaves all of its time to its parent"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    const child = childOf(h, h.task)
+    const below = childOf(h, child)
+    kernel.setTime(below.slot, 50 * HOUR + 1)
+    kernel.end(below.slot, 0)
+    f.equal("its own child", kernel.wait(child.slot, WaitFor.Any, 0, false, new Int32Array(2)), 0)
+    f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
+    const second = thread(h, child, true)
+    kernel.setTime(child.slot, 20 * HOUR + 2)
+    kernel.setTime(second, 30 * HOUR + 3)
+    kernel.replace(second, START, NEXT)
+    for (const slot of [child.slot, second]) kernel.end(slot, kernel.exitOf(slot))
+    f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
+    f.equal("the process", kernel.timeOf(child.slot, true), 50 * HOUR + 5)
+    kill(h, child.pid, Signal.KILL)
+    kernel.end(child.slot, kernel.exitOf(child.slot))
+    f.equal("the wait", program.waitid(WaitId.PID, child.pid, ENDED), 0)
+    const nanoseconds = program.view.getBigUint64(OUT + TIME_IN_INFO, true)
+    f.equal("what it tells", Number(nanoseconds / NS_PER_UNIT), 100 * HOUR + 6)
+    f.equal("what the parent has", kernel.childrenTime(h.task.slot), 100 * HOUR + 6)
+    f.isWhole(h)
+  },
   "a wait takes a thread's own signal before one of the process, and tells who sent it"(f) {
     const h = new Hand(false)
     const { task, world } = h
@@ -370,6 +399,9 @@ const cases: Cases = {
     f.equal("of nobody", limitsOf(h, CORE, nobody), -Errno.SRCH)
     f.equal("of a negative number", limitsOf(h, CORE, -1), -Errno.SRCH)
     f.equal("of nobody, and of nothing", limitsOf(h, 16, nobody), -Errno.SRCH)
+    // To a program it seems to be there, and to be root's.
+    f.isTrue("nobody has number 1", h.world.kernel.find(1) < 0)
+    f.equal("of number 1", limitsOf(h, CORE, 1), -Errno.PERM)
     f.equal("of nothing", limitsOf(h, 16), -Errno.INVAL)
     h.as(STRANGER)
     f.equal("of another user", limitsOf(h, CORE, owner.pid), -Errno.PERM)

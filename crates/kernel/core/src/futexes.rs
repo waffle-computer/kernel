@@ -43,8 +43,6 @@ pub extern "C" fn enter_wait(caller: u32, address: u32) -> Answer {
     lock::with_hot(&mut outside, me.worker, |locked| {
         let row = me.thread;
         let Counts { waiters, turns } = Counts::of(me.process);
-        // An exception may have cut off the wait before, and a thread waits in one place.
-        stop_waiting(locked, row);
         locked.add_hot(turns, 1);
         locked.set_hot(row.futex_turn(), turns.get());
         locked.set_hot(row.futex_at(), address);

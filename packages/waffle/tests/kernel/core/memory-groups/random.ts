@@ -64,14 +64,15 @@ function leave(play: Play, slot: number): void {
 const wordFor = (any: (below: number) => number): number =>
   WORDS_TO_WAIT_FOR[any(WORDS_TO_WAIT_FOR.length)]!
 function waits(play: Play, slot: number, any: (below: number) => number): void {
-  if (play.books.isMember(slot)) play.waits(slot, wordFor(any))
+  if (play.books.isMember(slot) && !play.books.waits.has(slot)) play.waits(slot, wordFor(any))
 }
 /** One that was woken, and seldom one that wasn't. */
 function goesOn(play: Play, slot: number, any: (below: number) => number): void {
   const wait = play.books.waits.get(slot)
   if (!wait || !isServed(play, slot)) return
-  if (!wait.isWoken && any(20) === 0) return waits(play, slot, any)
-  if (wait.isWoken || any(6) === 0) play.goesOn(slot)
+  if (!wait.isWoken && any(6) !== 0) return
+  play.goesOn(slot)
+  if (any(20) === 0) waits(play, slot, any)
 }
 /** What programs do that can make a call. */
 const CALLS: readonly (readonly [number, Act])[] = [

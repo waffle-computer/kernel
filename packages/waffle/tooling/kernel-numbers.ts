@@ -11,6 +11,7 @@
  */
 import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, ASKED, KEPT, PROGRAM } from "../kernel/core/area.ts"
+import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
 import * as groups from "../kernel/core/memory-groups.ts"
 import {
   ActsAs,
@@ -177,7 +178,10 @@ const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
 const processes: readonly Numbers[] = [
   fields("global", { ...kernel.G, ...groups.GroupsHead }),
   fields("proc", { ...kernel.P, ...groups.MemberField }),
-  fields("file", kernel.F),
+  fields("file", kernel.F, [
+    ["Aux", "Uid"],
+    ["Own", "Gid"],
+  ]),
   fields("pipe", kernel.I),
   fields("worker", kernel.W),
   fields("memory", kernel.M),
@@ -196,6 +200,8 @@ const processes: readonly Numbers[] = [
   states("MaskChange", MaskChange),
   states("Disposition", Disposition),
   states("Over", Over),
+  states("LongTime", LongTime),
+  unsigned("long_time", LONG_TIME),
   unsigned("reboot_command", RebootCommand),
   states("FileKind", kindsOfFiles()),
   values("access", kernel.Access),
@@ -229,6 +235,8 @@ const files: readonly Numbers[] = [
   values("map_page", store.MapPage),
   values("dentry_flag", store.DentryFlag),
   states("DiskState", store.DiskState),
+  states("Durable", store.Durable),
+  states("SiteState", store.SiteState),
   states("FileType", FileType),
   values("open_flag", OpenFlag),
   values("mode_flag", store.ModeFlag),

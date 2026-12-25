@@ -1,6 +1,6 @@
 /** A program without code. What it passes to the kernel is put into its memory, and its imports are called one by one. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
@@ -115,11 +115,20 @@ export class Program {
       ...args: readonly (number | bigint)[]
     ) => number
     try {
-      return call(...args)
+      return this.withCause(place, () => call(...args))
     } catch (error) {
-      this.cutOff(place)
       if (error === LEAVE) return Ended.LEFT
       if (error instanceof MustWait) return Ended.WAITS
+      throw error
+    }
+  }
+  /** What breaks off a call in Rust reaches its caller as a trap. */
+  private withCause(place: Place, call: () => number): number {
+    try {
+      return call()
+    } catch (thrown) {
+      const error = causeOf(place.seat, thrown)
+      this.cutOff(place)
       throw error
     }
   }
@@ -139,8 +148,9 @@ export class Program {
   }
   /** Wakes up to `count` threads that wait there. */
   wakeAt(address: number, count: number): number {
-    const { beside, wake } = this.enter(PROC, WAIT)
-    return (beside?.wake ?? wake)(address, count, 0)
+    const place = this.enter(PROC, WAIT)
+    const { beside, wake } = place
+    return this.withCause(place, () => (beside?.wake ?? wake)(address, count, 0))
   }
   read(fd: number, ...lengths: readonly number[]): Answer {
     return this.move("fd_read", fd, lengths)

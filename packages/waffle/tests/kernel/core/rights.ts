@@ -73,6 +73,11 @@ class Both extends OwnPage {
       files.abort(0)
     }
   }
+  modeOf(path: string): number {
+    const stat = newStat()
+    const errno = this.files.stat(ROOT_INO, path, false, stat)
+    return errno < 0 ? errno : stat.mode & 0o7777
+  }
   inRust(name: string, beside: Beside): string {
     const { core } = this
     const bytes = core.putPath(name)
@@ -141,6 +146,22 @@ const cases: Cases = {
       for (const who of ["root", "the user"])
         f.isTrue(`${acts} is hardly ever for ${who}`, (said.get(`${acts}: ${who}`) ?? 0) > 100)
   },
+  "a second name for a file of the system counts only where nobody but root can have made it"(f) {
+    const h = new Hand(false)
+    const both = new Both(h.world)
+    const { files, rust } = both
+    files.actFor(0, 0)
+    for (const path of ["/keep", "/drop"]) files.mkdir(ROOT_INO, path, 0o755)
+    files.putNow("/keep/file", Uint8Array.of(1))
+    for (const path of ["/keep/second", "/drop/planted"])
+      f.equal(path, files.link(ROOT_INO, "/keep/file", ROOT_INO, path), 0)
+    files.chmod(ROOT_INO, "/drop", 0o777)
+    const beside = { acts: ActsAs.File }
+    f.equal("root's second name", rust.chmod("/keep/second", 0o644, beside), 0)
+    f.equal("a planted one", rust.chmod("/drop/planted", 0o666, beside), -Errno.PERM)
+    f.equal("its mode", both.modeOf("/keep/file"), 0o644)
+    f.isWhole(h)
+  },
   "a change where the page isn't root is made as the programs' user"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
@@ -180,6 +201,11 @@ const cases: Cases = {
     f.equal(
       "removal of another one",
       rust.rmdir("/keep/old", { acts, expected: { volume: made.volume, ino: made.ino + 1 } }),
+      -Errno.NOENT,
+    )
+    f.equal(
+      "removal of one with that number in another volume",
+      rust.rmdir("/keep/old", { acts, expected: { volume: made.volume + 1, ino: made.ino } }),
       -Errno.NOENT,
     )
     f.equal("removal", rust.rmdir("/keep/old", { acts, expected: made }), 0)
@@ -251,7 +277,9 @@ const cases: Cases = {
     const handles: number[] = []
     const open = (): number | undefined =>
       rust.open("/one", OpenFlag.READ, 0, { acts: ActsAs.Itself })
-    for (let handle = open(); handle !== undefined; handle = open()) handles.push(handle)
+    let handle = open()
+    for (; handle !== undefined && handle > 0; handle = open()) handles.push(handle)
+    f.equal("one more", handle, undefined)
     f.equal("so many", handles.length, MAX_FDS)
     f.equal("each has a handle of its own", new Set(handles).size, handles.length)
     for (const handle of handles) f.equal("close", rust.close(handle), 0)
@@ -332,6 +360,8 @@ const cases: Cases = {
     const from = keep.row
     f.equal("a new directory", rust.mkdir("new", 0o755, { acts: ActsAs.Itself, from }), 0)
     f.equal("a look at it", files.stat(ROOT_INO, "/keep/new", false, newStat()), 0)
+    f.equal("a look at it from there", rust.stat("new", false, newStat(), from), 0)
+    f.equal("a look from the root", rust.stat("/new", false, newStat()), -Errno.NOENT)
     f.equal("removal as the user", rust.rmdir("new", { acts: ActsAs.User, from }), -Errno.ACCES)
     f.equal("removal", rust.rmdir("new", { acts: ActsAs.Itself, from }), 0)
     f.equal("the next call without it", rust.rmdir("new", { acts: ActsAs.Itself }), -Errno.BADF)
@@ -342,8 +372,12 @@ const cases: Cases = {
     const core = h.world.kernel.core as RustCore
     const area = areaOf(core.modules.tables, h.world.at, WORKER)
     const words = new Int32Array(area.buffer, area.byteOffset, area.length / 4)
+    const { files } = h.world
+    const elsewhere = newStat()
+    f.equal("a directory elsewhere", files.mkdir(ROOT_INO, "/elsewhere", 0o755), 0)
+    f.equal("a look at it", files.stat(ROOT_INO, "/elsewhere", false, elsewhere), 0)
     words[AREA.ASKED / 4 + ASKED.INO] = 12345
-    words[AREA.ASKED / 4 + ASKED.FROM] = ROOT_INO
+    words[AREA.ASKED / 4 + ASKED.FROM] = elsewhere.row
     for (const acts of [ActsAs.User, ActsAs.Owned]) {
       words[AREA.ACTS_AS / 4] = acts
       const name = `/etc/of-root-${acts}`
@@ -352,6 +386,8 @@ const cases: Cases = {
     }
     f.equal("a directory from where it is", mkdir(h, "here"), 0)
     f.equal("its type", h.look("here").type, FileType.DIR)
+    const there = files.stat(ROOT_INO, "/elsewhere/here", false, newStat())
+    f.equal("nothing is made elsewhere", there, -Errno.NOENT)
   },
   "a removal is over, also when somebody takes the lock before its file is freed"(f) {
     const h = new Hand(false).with(makeWorld(false, PAGES))

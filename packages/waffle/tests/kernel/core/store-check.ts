@@ -80,6 +80,7 @@ const WITHOUT_LOCK: Reasons = {
 const NOT_WRITTEN_DOWN: Reasons = {
   "undo::undo": "puts back what the list says",
   "undo::undo_with_readers": "the same",
+  "lock::abandon": "the word that says who is at work under the lock",
   "lock::take_over": "nobody is at work any more, whether or not the rest is put back",
   "lock::retire": "a Worker that was told to stop is never told to go on",
   "lock::admit": "a number that is counted once too often does no harm",
@@ -103,10 +104,9 @@ const FILLS: Reasons = {
   "loads::put_question": "the question for the disk Worker, which is the thread's own",
   "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
   "inodes::take": "a time that nobody may get again, even if the change is undone",
-  "held_pages::add": "the row of a page that no file has, or the word in one that nobody looks at",
+  "held_pages::add": "the row of a page that no file has",
   "held_pages::take_again": "which file had a page that no file has now",
   "held_pages::give_to": "the place in a file of a page that no file names yet",
-  "held_pages::end": "the word that leads on from a page, which nobody looks at before",
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {

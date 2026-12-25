@@ -479,6 +479,7 @@ export const CASES: Readonly<Record<string, Case>> = {
   "a member waits for one word at a time"(play, equal) {
     group(play, ONE, TWO)
     play.waits(TWO, WORD)
+    play.goesOn(TWO)
     play.waits(TWO, OTHER_WORD)
     equal("the first", play.wakes(ONE, WORD), 0)
     play.goesOn(TWO)

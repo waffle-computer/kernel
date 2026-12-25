@@ -6,7 +6,7 @@ import { RELEASE, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { companionOf } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import type { HostOptions } from "../../../kernel/worker/options.ts"
+import type { Copies, Forking, HostOptions } from "../../../kernel/worker/options.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
 type MakeCompanion = HostOptions["companion"]
@@ -16,10 +16,14 @@ const KILLED = 128 + 9
 const REFUSED = new Uint8Array([
   0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 10, 6, 1, 4, 0, 0x41, 0, 0x0b,
 ])
-const refuses: MakeCompanion = () => WebAssembly.compile(REFUSED)
-async function makes(source: Uint8Array<ArrayBuffer>): Promise<WebAssembly.Module> {
+const refuses: MakeCompanion = async () => ({
+  module: await WebAssembly.compile(REFUSED),
+  hasAll: true,
+})
+async function makes({ bytes }: Forking): Promise<Copies> {
   const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
-  return WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes))
+  const copies = companionOf(bytes(), (from) => synthesize(from).bytes)
+  return { module: await WebAssembly.compile(copies), hasAll: true }
 }
 
 /** A machine with `dash`, and all that it says about programs that can't fork. */
@@ -69,7 +73,7 @@ testReleased("a program can fork as soon as the module for its child is right", 
 })
 testReleased("nobody hears of a refusal once the program that forked is killed", async () => {
   const begun = Promise.withResolvers<void>()
-  const refused = Promise.withResolvers<WebAssembly.Module>()
+  const refused = Promise.withResolvers<Copies>()
   const { host, said } = await start(() => {
     begun.resolve()
     return refused.promise

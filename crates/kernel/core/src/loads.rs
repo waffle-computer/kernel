@@ -128,7 +128,11 @@ pub fn is_disk_gone() -> bool {
 /// A call that waited for the disk is over, whatever ended it. What the disk has answered was for it alone.
 #[unsafe(no_mangle)]
 pub extern "C" fn file_over(caller: u32) {
-    let state = Caller::of(caller).slot.load().state();
+    let me = Caller::of(caller);
+    let area = me.area();
+    area.asked_before().put(0);
+    area.asked_save().put(0);
+    let state = me.slot.load().state();
     state
         .without_lock()
         .replace(LoadState::Done, LoadState::None);

@@ -4,6 +4,7 @@ import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
+import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { AREA, PROGRAM } from "./area.ts"
@@ -39,12 +40,24 @@ export interface StartedWith {
   readonly uid: number
   readonly gid: number
   readonly terminal: number
+  readonly gateway: number
   readonly descriptors: readonly [number, number, number]
   /** It is process number 1 of its system. */
   readonly isFirst: boolean
 }
-/** Block, bytes, user, group, terminal, the three descriptors and whether it is the first one. */
-type StartWords = readonly [number, number, number, number, number, number, number, number, number]
+/** Block, bytes, user, group, terminal, gateway, the three descriptors and whether it is the first one. */
+type StartWords = readonly [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+]
 /** Bits of `SpawnHow`, the group, the mask and the signals without a handler. */
 type ChildWords = readonly [number, number, number, number]
 /** What an `open` asks for. */
@@ -73,7 +86,14 @@ export interface KernelExports {
   end(caller: number, status: number, now: number): number
   give_pages_back(caller: number): number
   forget_child(caller: number): number
-  spawn_thread(caller: number, program: number, argument: number, now: number): number
+  spawn_thread(
+    caller: number,
+    program: number,
+    argument: number,
+    versionLow: number,
+    versionHigh: number,
+    now: number,
+  ): number
   hold_threads(caller: number): number
   release_threads(caller: number): number
   send_job(caller: number, to: number, now: number, ...job: JobWords): number
@@ -139,6 +159,7 @@ export interface KernelExports {
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
+  abandon(caller: number): undefined
   count_memory(caller: number, pages: number): number
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
@@ -231,11 +252,13 @@ export abstract class HostCalls {
     return answer
   }
   private replied(call: () => bigint): bigint {
-    for (;;) {
-      const reply = call()
-      if (answerOf(reply) !== Answer.BUSY) return reply
-      this.around.awaitLock()
-    }
+    return this.whole(() => {
+      for (;;) {
+        const reply = call()
+        if (answerOf(reply) !== Answer.BUSY) return reply
+        this.around.awaitLock()
+      }
+    })
   }
   /** Makes a call again until it has got the lock. */
   protected locked<Name extends keyof KernelExports>(
@@ -243,11 +266,30 @@ export abstract class HostCalls {
     ...given: Parameters<KernelExports[Name]>
   ): number {
     const call: (...given: number[]) => number = this.calls[name]
-    for (;;) {
-      const answer = call(...given)
-      if (answer !== Answer.BUSY) return answer
-      this.around.awaitLock()
+    return this.whole(() => {
+      for (;;) {
+        const answer = call(...given)
+        if (answer !== Answer.BUSY) return answer
+        this.around.awaitLock()
+      }
+    })
+  }
+  /** Whoever catches what goes wrong in `work` finds the tables as they were before, and the lock free. */
+  whole<T>(work: () => T): T {
+    try {
+      return work()
+    } catch (error) {
+      this.abandon()
+      throw error
     }
+  }
+  /**
+   * Comes after each call that was cut off, as by a full stack: takes back what it left half done, and gives the lock back, for
+   * which others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
+   */
+  abandon(): void {
+    // Whose call it was makes no difference.
+    this.withoutLock("abandon", this.caller(0))
   }
   /** Makes a call that takes no lock. */
   protected withoutLock<Name extends keyof WithoutLock>(
@@ -275,7 +317,7 @@ export abstract class HostCalls {
   }
   /** Only for a Worker that has stopped for good. How many words it left half done, or `undefined` when it didn't have the lock. */
   takeOver(gone: number): number | undefined {
-    const settled = this.calls.take_over(this.caller(0), gone)
+    const settled = this.whole(() => this.calls.take_over(this.caller(0), gone))
     return settled === TakenOver.NOT_THEIRS ? undefined : settled
   }
   /** The same once nobody has the lock because of it: others get what it had. `undefined` when TypeScript has to do it. */
@@ -374,13 +416,14 @@ export abstract class HostCalls {
     const at = address / WORD_BYTES
     const [size] = new Float64Array(words.buffer, address + PROGRAM.LENGTH * WORD_BYTES, 1)
     const isElsewhere = words[at + PROGRAM.IS_ELSEWHERE] !== 0
+    const contents = {
+      volume: words[at + PROGRAM.VOLUME]!,
+      ino: words[at + PROGRAM.INO]!,
+      version: nsAt(words, at + PROGRAM.CONTENTS),
+    }
     return {
-      key: keyOf(
-        words[at + PROGRAM.VOLUME]!,
-        words[at + PROGRAM.INO]!,
-        words,
-        at + PROGRAM.CONTENTS,
-      ),
+      ...contents,
+      key: keyOf(contents),
       row: words[at + PROGRAM.ROW]!,
       size: size!,
       source: isElsewhere ? words.slice(at + PROGRAM.SOURCE, at + PROGRAM.WORDS) : undefined,
@@ -471,8 +514,9 @@ export abstract class HostCalls {
     return this.ask("spawn_child", this.caller(slot), sharedNow(), ...start)
   }
   /** Another thread for the process of `slot`. Answers its number or a negative errno. */
-  spawnThread(slot: number, program: number, argument: number): number {
-    return this.ask("spawn_thread", this.caller(slot), program, argument, sharedNow())
+  spawnThread(slot: number, program: number, argument: number, version: bigint): number {
+    const [low, high] = [Number(BigInt.asIntN(32, version)), Number(version >> 32n)]
+    return this.ask("spawn_thread", this.caller(slot), program, argument, low, high, sharedNow())
   }
   holdThreads(slot: number): boolean {
     return this.ask("hold_threads", this.caller(slot)) !== 0
@@ -528,14 +572,16 @@ export abstract class HostCalls {
   }
   /** Collects a child, see `Kernel.wait`. `undefined` when TypeScript has to do it. */
   wait(slot: number, which: number, id: number, how: number): Waited | undefined {
-    for (;;) {
-      const at = this.calls.wait_into(this.caller(slot), which, id, how) / WORD_BYTES
-      const [answer, value, status] = [this.words[at]!, this.words[at + 1]!, this.words[at + 2]!]
-      if (answer === Answer.NOT_HERE) return undefined
-      if (answer === Answer.NEEDS) throw needsDisk("wait_into")
-      if (answer !== Answer.BUSY) return { answer, value, status }
-      this.around.awaitLock()
-    }
+    return this.whole(() => {
+      for (;;) {
+        const at = this.calls.wait_into(this.caller(slot), which, id, how) / WORD_BYTES
+        const [answer, value, status] = [this.words[at]!, this.words[at + 1]!, this.words[at + 2]!]
+        if (answer === Answer.NOT_HERE) return undefined
+        if (answer === Answer.NEEDS) throw needsDisk("wait_into")
+        if (answer !== Answer.BUSY) return { answer, value, status }
+        this.around.awaitLock()
+      }
+    })
   }
 
   // Signals
@@ -602,8 +648,17 @@ export abstract class HostCalls {
 
   /** What the program finds is in blocks that `page` has reserved. They are still its own when this answers an errno. */
   startFor(page: number, block: number, bytes: number, how: StartedWith): number | undefined {
-    const { uid, gid, terminal, descriptors, isFirst } = how
-    const words = [block, bytes, uid, gid, terminal, ...descriptors, Number(isFirst)] as const
+    const { uid, gid, terminal, gateway, descriptors, isFirst } = how
+    const words = [
+      block,
+      bytes,
+      uid,
+      gid,
+      terminal,
+      gateway,
+      ...descriptors,
+      Number(isFirst),
+    ] as const
     return this.call("start_for", this.caller(page), sharedNow(), ...words)
   }
   endApp(app: number, signal: number): number | undefined {

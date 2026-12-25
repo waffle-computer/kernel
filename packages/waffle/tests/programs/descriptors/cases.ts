@@ -313,6 +313,34 @@ const first: readonly Case[] = [
     ),
   },
   {
+    name: "a pipe belongs to whoever made it",
+    script: "owners pipes",
+    out: lines(
+      "the end for reading: the user mine, the group mine, mode 600",
+      "the end for writing: the user mine, the group mine, mode 600",
+      "a copy: the user mine, the group mine, mode 600",
+      "in a child: the user mine, the group mine, mode 600",
+    ),
+  },
+  {
+    name: "a socket belongs to whoever made it",
+    script: "owners sockets",
+    out: lines(
+      "one of a pair: the user mine, the group mine, mode 777",
+      "the other: the user mine, the group mine, mode 777",
+      "a new one: the user mine, the group mine, mode 777",
+      "one for datagrams: the user mine, the group mine, mode 777",
+    ),
+  },
+  {
+    name: "what no program made belongs to root",
+    script: "owners others",
+    out: lines(
+      "eventfd: the user root's, the group root's, mode 600",
+      "epoll: the user root's, the group root's, mode 600",
+    ),
+  },
+  {
     name: "`access` asks the file that a path-only descriptor names",
     script: "path-only access",
     out: lines(
@@ -436,6 +464,21 @@ const cases: readonly Case[] = first.concat(
   ],
   redirects,
   [
+    {
+      name: "a read or write of nothing may name any address, and one of a byte may not",
+      script: "nowhere",
+      out: lines(
+        "write nothing: 0",
+        "read nothing: 0",
+        "no pieces for readv: 0",
+        "no pieces for writev: 0",
+        "an empty piece between two others for writev: 2",
+        "and for readv: 2",
+        "it has read ab",
+        "write one byte: EFAULT",
+        "one piece for readv: EFAULT",
+      ),
+    },
     {
       name: "the links of pipes, sockets and events say what they are",
       script: "fd-links kinds",

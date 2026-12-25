@@ -34,12 +34,16 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["rights", Core.RUST],
   ["file-rules", Core.CHECKED],
   ["file-rules", Core.RUST],
+  ["shares", Core.CHECKED],
+  ["shares", Core.RUST],
+  ["shares", Core.TYPESCRIPT],
   ["repaired", Core.CHECKED],
   ["repaired", Core.RUST],
   // Here each case has to fail, which shows that it sees its fault.
   ["repaired", Core.TYPESCRIPT],
   ["times", Core.RUST],
   ["readers", Core.CHECKED],
+  ["mid-look", Core.LOADS],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
 ]

@@ -4,7 +4,7 @@
 //! A start may take long, and a handler of the program may run meanwhile. So the Worker has the file open for itself, and the
 //! thread gets it with [`keep_program`] only when another Worker shall read it.
 use crate::calls::{AT_CWD, Caller, Given, begin, staged_path};
-use crate::ends::{can_drop, drop_use, release_handle};
+use crate::ends::release_handle;
 use crate::files::{fill_handle, find, is_leaving, is_watched};
 use crate::folder::open_again;
 use crate::path::{Who, charge_links};
@@ -144,12 +144,6 @@ pub extern "C" fn keep_program(caller: u32, handle: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
         let (_, inode) = opened(handle)?;
-        let kept = me.thread.uses();
-        // An exception has ended an earlier call of the thread.
-        if !can_drop(edit.quiet(), kept.get()) {
-            return Err(Refusal::NotHere);
-        }
-        drop_use(*edit, me.thread, kept);
         let file = open_again(
             edit,
             me,
@@ -158,7 +152,7 @@ pub extern "C" fn keep_program(caller: u32, handle: i32) -> Answer {
             FileKind::Regular,
             FileFlags::TO_RUN,
         )?;
-        edit.set(kept, Some(file));
+        edit.set(me.thread.uses(), Some(file));
         Ok(())
     })
     .into()

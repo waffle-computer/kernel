@@ -6,8 +6,6 @@ import type { Unfinished } from "../core.ts"
 import type { Program } from "./program.ts"
 import type { ProgramFile } from "./program-file.ts"
 
-/** Of a file, enough to tell what is in it, and the longest line that names an interpreter. */
-export const SCRIPT_LINE = 256
 /** How often one script may name another as its interpreter, as on Linux. */
 const MAX_SCRIPTS = 5
 
