@@ -13,7 +13,8 @@ pub fn check_cutoff(breaches: u32, largest: &str) -> Result<(), String> {
     }
     Err(format!(
         "{breaches} bodies over the {OPTIMIZING_TIER_MAX_BODY_BYTES}-byte optimizing-tier \
-         cutoff break its rules ({largest})"
+         cutoff break its rules ({largest}); if wasm-opt has inlined large functions there, \
+         give it --one-caller-inline-max-function-size"
     ))
 }
 

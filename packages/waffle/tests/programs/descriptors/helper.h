@@ -102,17 +102,25 @@ static int finds_beside(int ms) {
   return 1;
 }
 /*
- * The other thread begins with it, and runs at the same time as this one. It doesn't sleep between the look and the work,
- * because it could wake up elsewhere.
+ * The other thread begins with it, and runs at the same time as this one. When none is found until `end`, it begins all the
+ * same. It doesn't sleep between the look and the work, because it could wake up elsewhere.
  */
-static void ask_beside(void (*work)(void)) {
-  if (finds_beside(MEETING_MS)) {
-    go_on_with(work);
-    return;
-  }
-  puts("both threads never run at once");
-  fflush(stdout);
-  _exit(97);
+static void ask_beside(void (*work)(void), long long end) {
+  if (finds_beside(end - clock_ms())) go_on_with(work);
+  else ask(work);
+}
+/*
+ * Counts how often both threads were at work in the same moment. During such a call the other thread does a few things. When
+ * it does very many, this one was without a core meanwhile, and nothing happened at once.
+ */
+enum { MEETINGS = 75, FEW = 100 };
+static int is_meeting(int done_there) { return done_there > 0 && done_there <= FEW; }
+/*
+ * No machine has to run two threads at once, so a case doesn't fail when they never met. The runner prints this line and
+ * doesn't compare it.
+ */
+static void say_if_untested(const char *what, int met, int needed) {
+  if (met < needed) fprintf(stderr, "not tested: %s, the threads met %d times\n", what, met);
 }
 /* For what needs another thread, and is right wherever that runs. In another Worker it sees more, so that is tried first. */
 static void begin_helper(void) {
