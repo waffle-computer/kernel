@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -2015712050;
+pub const VERSION: i32 = 464230477;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1718,6 +1718,39 @@ pub mod path_how {
     pub const AS_USER: u32 = 32;
     pub const KEEPS_NAME: u32 = 64;
     pub const IS_NEW: u32 = 128;
+    pub const TAKES_NAME: u32 = 256;
+}
+crate::numbered! { Making
+    Directory = 1,
+    Attributes = 2,
+    Device = 3,
+    Link = 4,
+    Later = 5,
+    Text = 6,
+    Mount = 7,
+}
+pub mod making_how {
+    pub const GIVES_OWNER: u32 = 1;
+    pub const GIVES_MODE: u32 = 2;
+    pub const IS_NEEDED: u32 = 4;
+    pub const NAMES_COME: u32 = 8;
+    pub const NAMES_COMPUTED: u32 = 16;
+    pub const IF_EMPTY: u32 = 32;
+    pub const IS_OURS: u32 = 64;
+    pub const OF_IMAGE: u32 = 128;
+    pub const REPLACES: u32 = 256;
+}
+pub mod order {
+    pub const KIND: u32 = 0;
+    pub const HOW: u32 = 4;
+    pub const MODE: u32 = 8;
+    pub const PATH_BYTES: u32 = 12;
+    pub const TEXT_BYTES: u32 = 16;
+    pub const VALUE: u32 = 20;
+    pub const SIZE: u32 = 24;
+    pub const UID: u32 = 24;
+    pub const GID: u32 = 28;
+    pub const WORDS: u32 = 32;
 }
 pub mod area {
     pub const STAGE: u32 = 64;
@@ -1825,4 +1858,35 @@ pub mod program {
     pub const IS_ELSEWHERE: u32 = 32;
     pub const SOURCE: u32 = 40;
     pub const WORDS: u32 = 72;
+}
+pub mod facts {
+    pub const FOUND: u32 = 0;
+    pub const CONTENTS: u32 = 56;
+    pub const VOLUME: u32 = 64;
+    pub const ROW: u32 = 68;
+    pub const HAVE: u32 = 72;
+    pub const DIRECTORY: u32 = 76;
+    pub const PARENT: u32 = 80;
+    pub const USER: u32 = 84;
+    pub const OWNER: u32 = 88;
+    pub const KEPT_BY: u32 = 92;
+    pub const MOVED: u32 = 96;
+    pub const NAME_BYTES: u32 = 100;
+    pub const NAME_AT: u32 = 104;
+    pub const TEXT_BYTES: u32 = 108;
+    pub const SOURCE: u32 = 112;
+    pub const NAME: u32 = 144;
+    pub const WORDS: u32 = 400;
+}
+pub mod facts_have {
+    pub const OF_IMAGE: u32 = 1;
+    pub const SOURCE: u32 = 2;
+    pub const SLASH: u32 = 4;
+    pub const OWN_NAME: u32 = 8;
+    pub const SHORT: u32 = 16;
+    pub const NAMES_COME: u32 = 32;
+}
+crate::numbered! { FactsText
+    Link = 0,
+    Path = 1,
 }
