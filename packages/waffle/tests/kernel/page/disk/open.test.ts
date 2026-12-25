@@ -118,6 +118,10 @@ class Site implements SiteStorage, Directory {
     if (!this.names.includes(name)) this.names.push(name)
     return Promise.resolve({ createSyncAccessHandle: () => this.openFile() })
   }
+  removeEntry(name: string): Promise<void> {
+    this.names.splice(this.names.indexOf(name), 1)
+    return Promise.resolve()
+  }
   private openFile(): Promise<DiskFile> {
     const refusal = this.refusals.shift()
     if (refusal !== undefined) return Promise.reject(new Named(refusal))
