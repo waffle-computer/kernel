@@ -30,6 +30,7 @@ const suite: Suite = {
   parts: shares(15),
   /** Far more than a part takes, also on a busy machine. */
   limitMs: 15 * MINUTE_MS,
+  makesManyMemories: true,
   when: When.Night,
   site: () => Site.Core,
   build: buildCorePage,
