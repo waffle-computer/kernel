@@ -79,8 +79,8 @@ pub fn ask_for_save() -> i32 {
     head.disk_wake().without_lock().wake();
     ticket
 }
-/// A name that the last save could not write is in no list any more, and then only the error says so. While the site's data may be
-/// gone, only the disk Worker can say it.
+/// What the last save could not write may be in no list any more. Then `is_committing` stays true until a save has worked. While the
+/// site's data may be gone, only the disk Worker can say it.
 #[inline(always)]
 fn is_all_saved(_: Quiet) -> bool {
     let head = head();
