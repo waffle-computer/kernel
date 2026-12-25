@@ -229,7 +229,7 @@ export class Files extends SharedStore implements Handles {
   }
   private lastPatient: Promise<void> = Promise.resolve()
   /** How often anybody here has asked for pages or names. */
-  private asked = 0
+  protected asked = 0
 
   // ---- Waiting for the page ----
 

@@ -123,10 +123,11 @@ interface Argument {
 }
 /**
  * One letter for each argument of a program's import. JavaScript gets an `I` as a BigInt, of an `n` only the low half, as
- * a number, an `f` as the nearest number, and an `x` not at all.
+ * a number, an `f` as the nearest number, and an `x` not at all. A `d` is a number with a fraction.
  */
 const ARGUMENTS: Readonly<Record<string, Argument>> = {
   i: { type: I32, inner: [I32], change: [] },
+  d: { type: F64, inner: [F64], change: [] },
   I: { type: I64, inner: [I64], change: [] },
   n: { type: I64, inner: [I32], change: [WRAP] },
   f: { type: I64, inner: [F64], change: [TO_F64] },

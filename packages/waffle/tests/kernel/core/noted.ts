@@ -34,6 +34,7 @@ const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand)
     },
     (h) => read(h, 0, 100),
   ],
+  "write into a file": [(h) => void h.open("/open/a", { write: true }), (h) => write(h, 0, 5000)],
   "read at the end": [
     (h) => {
       pipe(h)

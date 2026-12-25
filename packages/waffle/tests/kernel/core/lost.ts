@@ -1,0 +1,74 @@
+/** A Worker is lost in the middle of a change, and another one takes that back. Import it before the core, see `between-stores.ts`. */
+import { beforeStores } from "./between-stores.ts"
+import { addressesOf } from "../../../kernel/core/tables.ts"
+import { clock, copyOf, type Tables, type World } from "../world.ts"
+import { coreFile } from "./files.ts"
+import { transparent } from "./sim.ts"
+import { memories } from "./version.ts"
+
+const nothing = (): void => {}
+class Stopped extends Error {}
+
+export class Doomed {
+  private left = Infinity
+  private taken = 0
+  private relic: Tables | undefined
+  /** `make` makes the Worker, which says each of its steps to `step`. */
+  constructor(
+    private readonly live: Tables,
+    private readonly make: (step: () => void) => World,
+  ) {}
+  /** Makes a change up to the step `stop`. Answers false when it was over before that. */
+  isLostAt(stop: number, change: (world: World) => number): boolean {
+    this.relic = undefined
+    const world = this.make(this.step)
+    this.left = stop
+    this.taken = 0
+    try {
+      const errno = change(world)
+      if (errno !== 0) throw new Error(`the change fails with ${errno}`)
+      return false
+    } catch (error) {
+      if (!(error instanceof Stopped)) throw error
+      this.live.kernel.set(this.relic!.kernel)
+      this.live.store.set(this.relic!.store)
+      return true
+    } finally {
+      this.left = Infinity
+    }
+  }
+  /** Makes the whole change, and answers how many steps that takes. */
+  stepsOf(change: (world: World) => number): number {
+    if (this.isLostAt(Infinity, change)) throw new Error("the change has no end")
+    return this.taken
+  }
+  private readonly step = (): void => {
+    this.taken++
+    if (this.left-- > 0) return
+    this.relic ??= copyOf(this.live)
+    throw new Stopped()
+  }
+}
+
+/** Takes over from the Worker `gone`, and its change back. Answers how many words that were. `before` runs before each store. */
+export type TakeOver = (taker: World, gone: number, before?: () => void) => number
+const paused = await WebAssembly.compile(await coreFile("checked/checks.wasm"))
+export const inRust: TakeOver = ({ kernel, at }, gone, before = nothing) => {
+  const tables = memories.get(kernel.memory)!
+  const { exports } = new WebAssembly.Instance(paused, {
+    kernel: { memory: tables },
+    at: addressesOf(tables, at),
+    host: { now: () => clock.now, woken: nothing, ring: nothing, notes: nothing, spend: nothing },
+    sim: { ...transparent(tables, before) },
+  })
+  const { take_over: take } = exports as unknown as {
+    take_over(worker: number, gone: number): number
+  }
+  return take(kernel.worker, gone)
+}
+export const inTypeScript: TakeOver = ({ files }, gone, before = nothing) => {
+  if (!files.lock.takeOver(gone + 1)) return 0
+  const undone = beforeStores(before, () => files.mend())
+  files.lock.drop()
+  return undone
+}

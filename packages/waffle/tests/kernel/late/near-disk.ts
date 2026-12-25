@@ -18,7 +18,8 @@ import { join } from "node:path"
 import { Kernel, DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PAGES } from "../core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../store/disk/disk-file.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
+import { openInMemory, openVolume } from "../../../store/disk/volume.ts"
+import { formatInMemory } from "../../../kernel/page/memory-files.ts"
 
 /** It forgets after this many answers, or a number between the two, so that every call gets on. */
 const FORGETS_AFTER = [12, 60] as const
@@ -87,10 +88,17 @@ export class NearDisk {
     private readonly at: KernelLayout,
     private readonly forgets = true,
     file: DiskFile = new RealFile(process.env.LAB_VOLUME),
+    /** All files in memory together may have so many pages. */
     memoryPages = MEMORY_PAGES,
+    /** Nothing is saved, as on a page without storage. */
+    isInMemory = false,
   ) {
     this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    this.disk = openVolume(memory, at, DISK_OWNER + 1, file, memoryPages)
+    const owner = DISK_OWNER + 1
+    if (isInMemory) formatInMemory(memory, at, memoryPages)
+    this.disk = isInMemory
+      ? openInMemory(memory, at, owner, file, memoryPages)
+      : openVolume(memory, at, owner, file, memoryPages)
     const kernel = new Kernel(memory, at, DISK_OWNER)
     this.disk.onAnswered = () => kernel.wakeDiskWaiters()
     this.disk.lock.onDropped = kernel.mutex.onDropped

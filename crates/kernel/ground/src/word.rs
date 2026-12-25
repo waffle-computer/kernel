@@ -2,6 +2,7 @@
 //! the memory, so reading it is always right. Changing one takes a [`Locked`](crate::lock::Locked) or a
 //! [`Marked`](crate::undo::Marked), and everything else says so with [`Word::without_lock`].
 use crate::abi::stored::Stored;
+use crate::abi::times::Moment;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicI32, Ordering::SeqCst};
 
@@ -36,6 +37,12 @@ impl<T: Stored> Word<T> {
     fn put_bits(&self, bits: T::Bits) {
         // SAFETY: as in `bits`. The cell allows a change through a shared reference, and nobody has another kind.
         unsafe { self.0.get().write_volatile(bits) }
+    }
+    /// The same word as the number that it holds, so that one function will do for all types.
+    #[inline(always)]
+    pub(crate) fn plain(&self) -> &Word<T::Bits> {
+        // SAFETY: both types are the same `UnsafeCell<T::Bits>`, and each reads any bits.
+        unsafe { &*core::ptr::from_ref(self).cast() }
     }
     /// Its place in the memory, in bytes from the start.
     #[inline(always)]
@@ -91,15 +98,20 @@ impl Word<u32> {
     pub(crate) fn set_bits(&self, bits: u32) {
         self.atomic().fetch_or(bits as i32, SeqCst);
     }
+    #[inline(always)]
+    pub(crate) fn clear_bits(&self, bits: u32) {
+        self.atomic().fetch_and(!bits as i32, SeqCst);
+    }
 }
 impl Word<i32> {
     #[inline(always)]
     pub(crate) fn swap(&self, value: i32) -> i32 {
         self.atomic().swap(value, SeqCst)
     }
+    /// Answers what it says then.
     #[inline(always)]
-    pub(crate) fn add_one(&self) {
-        self.atomic().fetch_add(1, SeqCst);
+    pub(crate) fn add_one(&self) -> i32 {
+        self.atomic().fetch_add(1, SeqCst).wrapping_add(1)
     }
     /// Wakes up to `count` of those who sleep on it.
     #[inline(always)]
@@ -141,6 +153,11 @@ impl<T: Stored> Hint<T> {
     pub fn get(&self) -> T::Read {
         self.0.get()
     }
+    /// Anybody may change it at any time.
+    #[inline(always)]
+    pub fn put(&self, value: T::Written) {
+        self.0.put(value);
+    }
 }
 impl<T: Stored> sealed::Sealed for &'static Hint<T> {}
 impl<T: Stored> Unnoted for &'static Hint<T> {
@@ -165,16 +182,25 @@ impl<T: Stored<Bits = i32>> WithoutLock<'_, T> {
     pub fn store(self, value: T::Written) {
         self.0.store(value);
     }
-    /// Stores `to` if it is `from`.
+    /// Stores `to` if it is `from`, and says whether it was.
     #[inline(always)]
-    pub fn replace(self, from: T::Written, to: T::Written) {
-        self.0.exchange(from, to);
+    pub fn replace(self, from: T::Written, to: T::Written) -> bool {
+        self.0.exchange(from, to)
+    }
+}
+impl<T: Count> WithoutLock<'_, T> {
+    /// Adds so many, and answers what it says then.
+    #[inline(always)]
+    pub fn count(self, more: i32) -> i32 {
+        let before = self.0.raw().atomic().fetch_add(more, SeqCst);
+        before.wrapping_add(more)
     }
 }
 impl WithoutLock<'_, i32> {
+    /// Answers what it says then.
     #[inline(always)]
-    pub fn add_one(self) {
-        self.0.add_one();
+    pub fn add_one(self) -> i32 {
+        self.0.add_one()
     }
     #[inline(always)]
     pub fn wake(self) {
@@ -260,5 +286,24 @@ impl<T: Stored<Bits = i32, Read = T, Written = T>> Stored for OneMore<T> {
     #[inline(always)]
     fn bits(value: Option<T>) -> i32 {
         value.map_or(0, |value| T::bits(value).wrapping_add(1))
+    }
+}
+/// A moment that is 0 when there is none.
+pub struct OrNever;
+impl Stored for OrNever {
+    type Bits = f64;
+    type Read = Option<Moment>;
+    type Written = Option<Moment>;
+    #[inline(always)]
+    fn read(bits: f64) -> Option<Moment> {
+        if bits == 0.0 {
+            None
+        } else {
+            Some(Moment(bits))
+        }
+    }
+    #[inline(always)]
+    fn bits(moment: Option<Moment>) -> f64 {
+        moment.map_or(0.0, |Moment(moment)| moment)
     }
 }

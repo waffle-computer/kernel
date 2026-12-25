@@ -14,6 +14,7 @@ const imported = (module: string, name: string, ...params: readonly number[]): I
 const OPEN = imported(WASI, "path_open", I32, I32, I32, I32, I32, I64, I64, I32, I32)
 const CLOSE = imported(WASI, "fd_close", I32)
 const WRITE = imported(WASI, "fd_write", I32, I32, I32, I32)
+const READ = imported(WASI, "fd_read", I32, I32, I32, I32)
 const DUP = imported(PROC, "dup", I32)
 const MKDIR = imported(WASI, "path_create_directory", I32, I32, I32)
 const RMDIR = imported(WASI, "path_remove_directory", I32, I32, I32)
@@ -26,9 +27,9 @@ const CATCHES_ALL = [Op.TRY_TABLE, VOID, 1, CATCH_ALL, 0]
 /** The ends of that code and of the block, in the loop. */
 const AGAIN = [Op.BR, 2, Op.END, Op.END]
 const ROOT = 3
-const STDOUT = 1
-/** Where the program has a name, a list of one piece, and what a call answers. */
-const [NAME, LIST, OUT] = [0, 16, 32]
+const [STDIN, STDOUT] = [0, 1]
+/** Where the program has a name, two lists of one piece, what a call answers, and the piece that it reads. */
+const [NAME, LIST, READ_LIST, OUT, READ_PIECE] = [0, 16, 24, 32, 48]
 const DEVICE = "dev/null"
 export const FRESH = "work/caught"
 const SECOND_NAME = 64
@@ -56,20 +57,10 @@ const opening = (at: number, name: string, how: number, access: number): readonl
   )
 const opens = opening(NAME, DEVICE, 0, Access.READ)
 const makes = constant(ROOT).concat(constant(SECOND_NAME), constant(FRESH.length))
-/** Calls that a test can cut off at each of their steps. */
-export const ROUNDS: Readonly<Record<string, Round>> = {
-  "opens and closes": {
-    imports: [OPEN, CLOSE],
-    code: opens.concat(call(0), DROP, ANSWER, call(1), DROP),
-  },
-  duplicates: {
-    imports: [DUP, CLOSE],
-    code: constant(ROOT).concat(call(0), call(1), DROP),
-  },
-}
 const REQUEST = 256
-const START = `{"executable":"/usr/bin/dash","argv":["dash"],"env":{},"cwd":"/","exactDescriptors":true,"signalMask":"0","fileActions":[{"kind":"chdir","path":"/tmp"}]}`
-/** Starts a program. Unlike the others, that is a call that can wait. */
+export const QUIET = "/work/quiet"
+const START = `{"executable":"${QUIET}","argv":["quiet"],"env":{},"cwd":"/","exactDescriptors":true,"signalMask":"0","fileActions":[{"kind":"chdir","path":"/tmp"}]}`
+/** Starts `QUIET`. Unlike the others, that is a call that can wait. */
 export const STARTS: Round = {
   imports: [SPAWN],
   code: constant(REQUEST).concat(constant(START.length), call(0), DROP),
@@ -90,23 +81,44 @@ export const EMPTIES: Round = {
     DROP,
   ),
 }
+/** Calls that a test can cut off at each of their steps on every core. */
+export const ROUNDS: Readonly<Record<string, Round>> = {
+  "opens and closes": {
+    imports: [OPEN, CLOSE],
+    code: opens.concat(call(0), DROP, ANSWER, call(1), DROP),
+  },
+  duplicates: {
+    imports: [DUP, CLOSE],
+    code: constant(ROOT).concat(call(0), call(1), DROP),
+  },
+}
+/** Those that only the core in Rust says each step of. */
+export const ROUNDS_IN_RUST: Readonly<Record<string, Round>> = {
+  "makes and removes a directory": MAKES,
+  "starts programs": STARTS,
+}
+/** Ends at once and makes no call, so that nothing which goes wrong in one is its own. */
+export const quiet = (): Uint8Array => build({ functions: [{ export: "_start", code: [] }] })
 /** The status of a program that has caught something, when it does not go on for ever. */
 export const CAUGHT = 77
 /**
- * Says `ready`, and then makes the calls of a round until something comes out of one. It catches that, and goes on without
- * calls `forever`, or ends with `CAUGHT`.
+ * Says `ready` and waits for its input, or for the end of that. Then it makes the calls of a round until something comes out of
+ * one. It catches that, and goes on without calls `forever`, or ends with `CAUGHT`.
  */
 export function catching({ imports, code }: Round, forever: boolean): Uint8Array {
   const own = imports.length
-  const says = constant(STDOUT).concat(constant(LIST), constant(1), constant(OUT), call(own), DROP)
+  const onList = (fd: number, list: number, which: number): readonly number[] =>
+    constant(fd).concat(constant(list), constant(1), constant(OUT), call(own + which), DROP)
+  const says = onList(STDOUT, LIST, 0).concat(onList(STDIN, READ_LIST, 1))
   const rounds = [Op.LOOP, VOID, Op.BLOCK, VOID].concat(CATCHES_ALL, code, AGAIN)
-  const after = forever ? [Op.LOOP, VOID, Op.BR, 0, Op.END] : constant(CAUGHT).concat(call(own + 1))
+  const after = forever ? [Op.LOOP, VOID, Op.BR, 0, Op.END] : constant(CAUGHT).concat(call(own + 2))
   return build({
-    imports: imports.concat(WRITE, EXIT),
+    imports: imports.concat(WRITE, READ, EXIT),
     functions: [{ export: "_start", code: says.concat(rounds, after, Op.END) }],
     data: [
       { at: NAME, bytes: text(DEVICE) },
       { at: LIST, bytes: words(PIECE, 6) },
+      { at: READ_LIST, bytes: words(READ_PIECE, 1) },
       { at: SECOND_NAME, bytes: text(FRESH) },
       { at: PIECE, bytes: text("ready\n") },
       { at: REQUEST, bytes: text(START) },

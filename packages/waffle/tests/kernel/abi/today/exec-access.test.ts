@@ -12,7 +12,7 @@ const MAY_RUN = 0o755
 /** What the C library answers for a handler without SA_RESTART. */
 const RAN = 1
 
-/** The file is there at the second look. In between a signal comes that asks the program to end, or another one. */
+/** The file is there at the third look. Before that a signal comes that asks the program to end, or another one. */
 async function ask(asksToEnd: boolean): Promise<unknown> {
   let looks = 0
   let isDue = false
@@ -23,7 +23,7 @@ async function ask(asksToEnd: boolean): Promise<unknown> {
     deliverable: () => isDue,
     handling: () => () => asksToEnd,
     stat(_p: Nobody, _dirfd: number, _path: string, _follow: boolean, out: Stat) {
-      if (++looks === 1) return BLOCK
+      if (++looks < 3) return BLOCK
       Object.assign(out, { type: FT_FILE, mode: MAY_RUN })
       return 0
     },

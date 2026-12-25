@@ -1,12 +1,9 @@
 /** The start of process number 1. */
-import { Errno, G, startFor, type Kernel } from "../../core.ts"
-
-/** The first number after it. */
-const NEXT_PID = 2
+import { Errno, G, type Kernel, startLocked } from "../../core.ts"
 
 /**
  * Starts a program as process number 1 of its system, in one step: nobody finds it there under another number. Its page, group,
- * session and app have the number too. It is part of a change of the tables, and ends that.
+ * session and app have the number too. It is part of a change of the tables, and a start that is refused changes nothing.
  */
 export function startFirst(kernel: Kernel, page: number, request: Uint8Array): number {
   if (kernel.words[G.First] !== 0) return -Errno.EXIST
@@ -14,12 +11,7 @@ export function startFirst(kernel: Kernel, page: number, request: Uint8Array): n
   // The page has a number already, so the next ones have to be looked for.
   kernel.set(G.PidsAgain, 1)
   kernel.set(G.First, kernel.freeSlot(true) + 1)
-  // The start is a change of its own, which would take these back.
-  kernel.savepoint()
-  return startFor(kernel, page, request)
-}
-/** After a start that was refused, in a change of its own. */
-export function forgetFirst(kernel: Kernel): void {
-  kernel.set(G.First, 0)
-  kernel.set(G.NextPid, NEXT_PID)
+  const pid = startLocked(kernel, page, request)
+  if (pid < 0) kernel.undoAll()
+  return pid
 }

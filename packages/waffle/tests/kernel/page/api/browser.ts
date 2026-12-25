@@ -106,7 +106,7 @@ const pageCases = {
   },
   /** No runtime has the page, so the next case can have one. */
   isFree: (): boolean => runtimeAvailability().state === "free",
-  describe: (): string => JSON.stringify(place?.counts()),
+  describe: (): string => JSON.stringify(place?.describe()),
 }
 export type PageCases = typeof pageCases
 Object.assign(globalThis, { pageCases })

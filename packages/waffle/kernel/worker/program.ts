@@ -221,7 +221,8 @@ export interface Compiled {
 /** Which file has a compiled program. Its key also says which contents, so nobody has to read them to know. */
 export interface CompiledFile {
   readonly key: string
-  readonly compiled: Compiled
+  /** Without `source`: whoever hears of a program with a number here has heard of it as `Compiled` before. */
+  readonly compiled: Compiled & { readonly source?: undefined }
 }
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
@@ -251,6 +252,19 @@ export function compiledOf(program: Program): Compiled {
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
 export const guests = { make: (): Guest => new Guest() }
+/**
+ * A long read or write of a file that Rust has begun goes on with the second one in TypeScript, also in a program that never asks
+ * for that.
+ */
+const GOES_ON = [
+  ["fd_read", "fd_pread"],
+  ["fd_write", "fd_pwrite"],
+] as const
+function withPlaces(wanted: readonly GuestImport[]): readonly GuestImport[] {
+  const has = (which: string): boolean => wanted.some(({ name }) => name === which)
+  const missing = GOES_ON.filter(([first, second]) => has(first) && !has(second))
+  return wanted.concat(missing.map(([, name]) => ({ module: "wasi_snapshot_preview1", name })))
+}
 /** `given` is the memory of a program with threads, or one that another program has left. Without `core` TypeScript answers all calls. */
 export function makePlace(
   program: Pick<Program, "wanted"> & Partial<Pick<Program, "outside">>,
@@ -264,7 +278,8 @@ export function makePlace(
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number =>
     host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
-  const imports = makeGuestImports(program.wanted, seat, guest, calls, placement)
+  const wanted = core ? withPlaces(program.wanted) : program.wanted
+  const imports = makeGuestImports(wanted, seat, guest, calls, placement)
   const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =
     memory &&
@@ -340,11 +355,16 @@ function connect(
     wrapped("", () => size.value, broken),
   )
   calls.set(SizeCall.GROW, wrapped("i", more as WebAssembly.ImportValue, broken))
-  calls.set(SizeCall.WAKE, wrapped("iii", place.wake as WebAssembly.ImportValue, broken))
+  const own = wrapped("iii", place.wake as WebAssembly.ImportValue, broken)
+  calls.set(SizeCall.WAKE, place.beside?.wake ?? own)
   if (long) calls.set(SizeCall.PAUSE, place.pause())
 }
-/** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
-export const fillMemory = ({ exports }: Image): void => direct(() => exports.__waffle_start?.())
+/** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. The process is about to run it. */
+export function fillMemory({ exports, place }: Image, { slot }: Task): void {
+  // The start function wakes whoever waits for it, and a kept instance still calls for the process that had it.
+  place.beside?.enter(slot)
+  direct(() => exports.__waffle_start?.())
+}
 
 /** Fork copies of a program's functions live in modules of their own. This adds those that `image` does not have yet. */
 export function makeForkable(image: Image): void {

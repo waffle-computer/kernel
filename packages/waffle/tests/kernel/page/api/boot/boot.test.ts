@@ -34,7 +34,8 @@ test("a start that the kernel refuses leaves no process number 1", async () => {
   const refused = await runtime.boot(INIT, { args: [TOO_LONG] }).catch((error: unknown) => error)
   expect(refused).toMatchObject({ errno: Errno.NOMEM })
   expect(worker.words[G.First]).toBe(0)
-  expect(worker.words[G.NextPid]).toBe(2)
+  // Number 1 stays for the next one that asks.
+  expect(worker.words[G.NextPid]).toBeGreaterThan(1)
   expect(worker.audit()).toEqual([])
   await runtime.dispose()
 })

@@ -29,11 +29,11 @@ pub extern "C" fn planted(i: u32) -> u32 { ${body} }
 /** Wrong uses of what a feature gets. All of it is safe code, so only the types can refuse it. */
 const locked = (body: string): string =>
   call(
-    `let mut outside = Outside::at_the_start(); lock::with(&mut outside, WorkerId::at(i), |locked| { ${body} Ok::<_, Refusal>(()) }).is_ok() as u32`,
+    `let mut outside = Outside::at_the_start(); ground::lock::with(&mut outside, Owner::at(i), |locked| { ${body} Ok::<_, Refusal>(()) }).is_ok() as u32`,
   )
 const committed = (body: string): string =>
   call(
-    `let mut outside = Outside::at_the_start(); ground::change::commit(&mut outside, WorkerId::at(i), |_| Ok(()), |change, ()| { ${body} }).is_ok() as u32`,
+    `let mut outside = Outside::at_the_start(); ground::change::commit(&mut outside, Owner::at(i), |_| Ok(()), |change, ()| { ${body} }).is_ok() as u32`,
   )
 const cases: Readonly<Record<string, Planted>> = {
   nothing: { rust: "" },
@@ -53,20 +53,22 @@ const cases: Readonly<Record<string, Planted>> = {
   },
   "an array on a stack": {
     rust: call(
-      "let words = WorkerId::at(i).area().stage(); let mut a = [0u32; 64]; for k in 0..64 { a[k] = words.word(k as u32 * 4); } a[(i & 63) as usize]",
+      "let words = Owner::at(i).area().stage(); let mut a = [0u32; 64]; for k in 0..64 { a[k] = words.word(k as u32 * 4); } a[(i & 63) as usize]",
     ),
     refusal: HAS_STACK,
   },
   // Outside of `ground` that is all there is of a lock, and it is over with the closure.
   "a proof of the lock that outlives it": {
     rust: call(
-      "let mut outside = Outside::at_the_start(); let kept = lock::with(&mut outside, WorkerId::at(i), |locked| Ok::<_, Refusal>(locked)); kept.is_ok() as u32",
+      "let mut outside = Outside::at_the_start(); let kept = ground::lock::with(&mut outside, Owner::at(i), |locked| Ok::<_, Refusal>(locked)); kept.is_ok() as u32",
     ),
     refusal: /lifetime may not live long enough/,
   },
   "the right use of a lock": { rust: locked("locked.add(ground::tables::global::stopped(), 1);") },
   "a lock within the lock": {
-    rust: locked("let _ = lock::with(&mut outside, WorkerId::at(i), |_| Ok::<_, Refusal>(()));"),
+    rust: locked(
+      "let _ = ground::lock::with(&mut outside, Owner::at(i), |_| Ok::<_, Refusal>(()));",
+    ),
     refusal: /E0499|E0524/,
   },
   "a call into JavaScript under the lock": {
@@ -99,14 +101,14 @@ const cases: Readonly<Record<string, Planted>> = {
   "a path that forgets the lock": {
     file: LOCK,
     rust: call(
-      "let Some(held) = Held::take(&mut Outside(()), WorkerId::at(i)) else { return 0 }; if head().undo().is(7) { return 1 } held.finish(); 2",
+      "let Some(held) = Held::take(&mut Outside(()), Owner::at(i)) else { return 0 }; if head().undo().is(7) { return 1 } held.finish(); 2",
     ),
     refusal: /the lock is not given back/,
   },
   "a lock that is given back on every path": {
     file: LOCK,
     rust: call(
-      "let Some(held) = Held::take(&mut Outside(()), WorkerId::at(i)) else { return 0 }; if head().undo().is(7) { held.give_up(); return 1 } held.finish(); 2",
+      "let Some(held) = Held::take(&mut Outside(()), Owner::at(i)) else { return 0 }; if head().undo().is(7) { held.give_up(); return 1 } held.finish(); 2",
     ),
   },
   // Ordinary Rust that a compiler likes to turn into a table.
