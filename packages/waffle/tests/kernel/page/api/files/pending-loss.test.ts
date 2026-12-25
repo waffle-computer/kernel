@@ -128,6 +128,8 @@ test("a start that has lost its workspace never says that it is ready", async ()
     image,
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
+    placeCopies: () => {},
+    packedProblem: () => undefined,
     stop: () => Promise.resolve(true),
   })
   expect(await errnoOf(runtime.filesystem.ready())).toMatchObject(LOST)
