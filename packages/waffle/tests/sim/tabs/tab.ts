@@ -56,6 +56,8 @@ export class Tab {
   isLeaving = false
   /** The disk Worker of its last start was ended by the browser. */
   hasCrashed = false
+  /** The browser has begun to clear the site's data since its page was opened, or was at it then. */
+  hasClearBegun = false
   /** Clears of the site's data that its page has lived through. */
   clears = 0
   /** The same since it began its last runtime. */

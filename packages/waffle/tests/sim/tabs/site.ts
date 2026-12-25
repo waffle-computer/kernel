@@ -212,6 +212,7 @@ export class Site {
       reportError: (error) => this.hearReport(tab, error),
     })
     const tab: Tab = new Tab(page, kind, isHidden)
+    tab.hasClearBegun = this.browser.isClearing
     this.tabs.push(tab)
     const setup = this.setupOf(tab)
     void this.runPage(tab, "join", (program) => {
@@ -311,6 +312,8 @@ export class Site {
     if (tab.isOpen) this.browser.setBusy(tab.page, false)
   }
   clear(): void {
+    if (this.browser.isClearing) return
+    for (const tab of this.open) tab.hasClearBegun = true
     this.browser.clear(() => {
       this.world.note("the files are gone")
       for (const tab of this.open) tab.isCleared()

@@ -323,6 +323,10 @@ export class Browser {
   get isBroken(): boolean {
     return this.origin.opfs.originBroken
   }
+  /** It has begun to clear the site's data. Pages can hear of that before the files are gone. */
+  get isClearing(): boolean {
+    return this.databases.isClearing
+  }
   /** The browser gives a sign first. `onGone`: the files are gone now. */
   clear(onGone: () => void): void {
     if (this.databases.isClearing) return

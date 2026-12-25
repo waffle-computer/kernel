@@ -62,7 +62,7 @@ const RIVAL = /Another page leads/
 const waitFor = ({ isReady }: Tab): Wait | undefined => (isReady ? undefined : Wait.Leader)
 /** Its runtime is from before a clear of the site's data. */
 const isOld = ({ runtimeClears }: Tab): boolean => runtimeClears > 0
-const isHarmed = (tab: Tab): boolean => tab.clears > 0 || tab.hasCrashed
+const isHarmed = (tab: Tab): boolean => tab.hasClearBegun || tab.hasCrashed
 const LEFT = [/left the workspace/, (tab: Tab) => tab.hasLeft || isHarmed(tab)] as const
 const ENDED = [
   /no longer holds/,
@@ -127,7 +127,7 @@ export class Rules {
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
     if (this.isBroken && RESTART.test(error.message)) return this.reach(Excuse.BROKEN_FILES)
     const isTold =
-      (tab.clears > 0 && CLEARED.test(error.message)) ||
+      (tab.hasClearBegun && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))
     this.check(Rule.TELLS_WHY, isTold, `a presence ends with "${error.message}"`, tab)
   }
