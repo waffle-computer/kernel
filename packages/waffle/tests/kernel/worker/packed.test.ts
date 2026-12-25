@@ -12,7 +12,7 @@ import {
   versionProblem,
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
-import { joined, u32 } from "../../../kernel/worker/wasm-code.ts"
+import { Cursor, joined, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { NONE } from "../core.ts"
 import { APART, sha256Of, type ForkList, packed } from "../packed.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
@@ -82,6 +82,33 @@ for (const cut of [1, 2, 3])
   test(`a real list without its last ${cut} bytes is refused`, () => {
     expect(() => undone(withList(LIST.slice(0, -cut)))).toThrow("is broken")
   })
+test("bytes that are no program end with an error, wherever they stop", () => {
+  const header = new Uint8Array(1000)
+  header.set(EMPTY)
+  // A section without an end: its size is one.
+  const open = new Uint8Array(1000).fill(0xff, EMPTY.length)
+  open.set(EMPTY)
+  for (const bytes of [new Uint8Array(1000), new Uint8Array(1001), header, open])
+    expect(() => undone(bytes)).toThrow()
+  for (const cut of [1, 4, EMPTY.length + 2]) expect(() => undone(EMPTY.slice(0, cut))).toThrow()
+})
+test("a number that its bytes don't end is no number, however it is read", () => {
+  for (const read of ["u32", "i32", "skip", "name"] as const)
+    for (const bytes of [[], [0x80], [0xff, 0xff]]) {
+      const cursor = new Cursor(new Uint8Array(bytes))
+      expect(() => cursor[read](), `${read} of ${bytes}`).toThrow("a number without an end")
+    }
+  const long = new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0])
+  for (const read of ["u32", "i32"] as const)
+    expect(() => new Cursor(long)[read](), read).toThrow("a number without an end")
+  // One of 64 bits has more bytes.
+  const cursor = new Cursor(long)
+  cursor.skip()
+  expect(cursor.at).toBe(long.length)
+  expect(new Cursor(new Uint8Array(u32(0xffff_ffff))).u32()).toBe(0xffff_ffff)
+  const lowest = new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x78])
+  expect(new Cursor(lowest).i32()).toBe(-(2 ** 31))
+})
 testReleased("copies that a page makes of a packed program are those of the build", async () => {
   const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
   const copiesOf = (program: Uint8Array): string =>
