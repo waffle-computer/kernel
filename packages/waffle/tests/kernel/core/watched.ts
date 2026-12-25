@@ -32,7 +32,7 @@ import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
 import { Errno, P } from "../core.ts"
 import { LONG } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { coreNamed } from "./builds.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
@@ -66,7 +66,7 @@ const LONG_MS = 100_000
 const BLOCK_BYTES = 65536
 const PAGE = 65536
 /** One change looks at so many places of the maps of a file. When it is longer, cutting it takes several. */
-const FAR = STEP_LOOKS * STORE_PAGE
+const FAR = (STEP_LOOKS + PAGE_WORDS) * STORE_PAGE
 const OVERFLOW = `-1:${Bit.OVERFLOW.toString(16)}`
 const CALLS = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch", "fd_read"] as const
 
@@ -381,12 +381,29 @@ const cases: Readonly<Record<string, Case>> = {
   "a cut in several steps"(f) {
     const [h, program] = programOf()
     const fd = program.inotify(Flag.NONBLOCK)!
-    const file = h.open("/open/big", { write: true, flags: Open.CREAT })
-    for (let place = 0; place <= FAR; place += PAGE_WORDS * STORE_PAGE)
-      works(f, `a byte at ${place}`, fillAt(h, file, place, 1))
+    const file = longFile(f, h)
     program.observe(fd, "/open", Change.WRITTEN)
     works(f, "ftruncate", resize(h, file, 1))
     tells(f, program, fd, "told once", "1:2 big")
+    isGood(f, h, "fd_filestat_set_size")
+  },
+  "another file is written after the first step of a cut"(f) {
+    const [h, program] = programOf()
+    const { files } = h.world
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const file = longFile(f, h)
+    program.observe(fd, "/open", Change.WRITTEN)
+    let locks = 0
+    const write = (): void => {
+      files.meanwhile = ++locks < 2 ? write : undefined
+      if (locks === 2) files.putNow("/open/b", new Uint8Array(3))
+    }
+    files.meanwhile = write
+    works(f, "ftruncate", resize(h, file, 1))
+    files.meanwhile = undefined
+    f.equal("steps before the other file", locks, 2)
+    // The same news twice in a row would be one, so only this shows how often it is told.
+    tells(f, program, fd, "told once, at the end", "1:2 b, 1:2 big")
     isGood(f, h, "fd_filestat_set_size")
   },
   "a read in several steps"(f) {
@@ -711,6 +728,13 @@ function toldOf(f: Findings, program: WatchProgram, fd: number): string {
   f.equal("moves", new Set(pairs).size, pairs.length / 2)
   return news.replaceAll(/#\d+/g, "#")
 }
+/** `/open/big`, with a byte here and there. Its end is `FAR` from its start. */
+function longFile(f: Findings, h: Hand): number {
+  const file = h.open("/open/big", { write: true, flags: Open.CREAT })
+  for (let place = 0; place <= FAR; place += PAGE_WORDS * STORE_PAGE)
+    works(f, `a byte at ${place}`, fillAt(h, file, place, 1))
+  return file
+}
 /** Another file in a directory that has no short path. */
 function putIn({ world: { files } }: Hand, directory: number, name: string): number {
   const handle = files.open(directory, name, 0x40 | 0x1, 0o644)
@@ -719,5 +743,8 @@ function putIn({ world: { files } }: Hand, directory: number, name: string): num
   return files.close(handle)
 }
 
-await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
-await runCases(cases, () => false)
+/** This one acts between two steps of the module, which only the build for tests lets it do. */
+const NEEDS_STEPS = "another file is written after the first step of a cut"
+const chosen = coreNamed(process.env.LAB_CORE)
+await chooseCore(chosen, coreFile)
+await runCases(cases, (name) => name === NEEDS_STEPS && chosen !== Core.CHECKED)
