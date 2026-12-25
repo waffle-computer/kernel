@@ -13,8 +13,9 @@ import {
   STAT_BYTES,
   STEP_PAGES,
 } from "../core.ts"
-import { allWritten, LONG } from "../world.ts"
+import { LONG } from "../world.ts"
 import {
+  allSaved,
   type Cases,
   close,
   CREATE,
@@ -98,12 +99,6 @@ function fullDirectory(p: Program): void {
     p.call("path_create_directory", CWD, `/open/e/${name}`)
   }
   open(p, "/open/e", { flags: Open.DIRECTORY })
-}
-/** As right after the disk Worker has saved everything. */
-function allSaved(p: Program): void {
-  freezePages(p)
-  allWritten(p.world)
-  p.world.files.w[Head.MARKED] = 1
 }
 /** Whoever changes something says that then. */
 function witnessed({ world: { files } }: Program): void {

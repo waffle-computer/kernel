@@ -2,7 +2,7 @@
 //! when the call began, whatever file that is in. A file that is only in memory has nothing to wait for, as on Linux.
 use crate::calls::{Behind, Caller, begin};
 use crate::waits::wait_on;
-use abi::layout::{DiskState, Errno, SiteState, store};
+use abi::layout::{DiskState, Durable, Errno, SiteState, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::global;
@@ -56,7 +56,7 @@ fn ask_disk(outside: &mut Outside, me: Caller) -> Result<u64, Refusal> {
     if head.is_disk_gone().load() {
         return Err(Errno::EIO.into());
     }
-    if !head.is_durable().get() {
+    if head.durable().is(Durable::No) {
         return Ok(NOTHING);
     }
     let is_saved = lock::with(outside, me.worker, |locked| {
@@ -86,9 +86,15 @@ fn is_all_saved(_: Quiet) -> bool {
         && head.is_committing().is(false)
         && head.is_marked().get()
         && head.site().is(SiteState::Kept)
-        && head.dirty_inodes().is(store::END)
-        && head.dirty_entries().is(store::END)
-        && head.dirty_pages().is(store::END)
+        && !has_changes()
+}
+/// Whether anything was changed since the disk Worker has begun to save the last time.
+#[inline(always)]
+pub fn has_changes() -> bool {
+    let head = head();
+    !head.dirty_inodes().is(store::END)
+        || !head.dirty_entries().is(store::END)
+        || !head.dirty_pages().is(store::END)
 }
 #[inline(always)]
 fn wait_for(outside: &mut Outside, me: Caller, ticket: i32) -> Result<u32, Stop> {

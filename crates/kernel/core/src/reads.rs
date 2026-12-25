@@ -9,6 +9,7 @@
 //! For a page that is only on disk a read waits.
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
+use crate::inodes::has_disk_worker;
 use crate::loads::ask_for;
 use crate::needs::Need;
 use crate::pages::{Halt, page_index, page_offset, place_of};
@@ -274,7 +275,7 @@ impl Reader {
         } else {
             most
         };
-        let is_durable = head().is_durable().get();
+        let can_leave = has_disk_worker();
         let mut index = page_index(from);
         let mut offset = page_offset(from, index);
         let mut done = 0;
@@ -286,7 +287,7 @@ impl Reader {
                 Place::Hole => to.clear(),
                 Place::In(page) => {
                     to.take(page.bytes().part(offset, part));
-                    if is_durable {
+                    if can_leave {
                         mark_used(page);
                     }
                 }

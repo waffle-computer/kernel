@@ -1,7 +1,7 @@
 //! What every change of a file does to its inode: its times, and that the disk Worker has to save it.
 use crate::needs::Need;
 use abi::Refusal;
-use abi::layout::{Errno, mode_flag, store};
+use abi::layout::{Durable, Errno, mode_flag, store};
 use ground::edit::Edit;
 use ground::ids::InodeId;
 use ground::lock::Quiet;
@@ -33,10 +33,15 @@ impl Times {
     }
 }
 
-/// Whether the disk has the files of this volume.
+/// Whether a disk Worker takes changes out of the shared memory, onto a disk or into its own. Without one nothing ever leaves it.
+#[inline(always)]
+pub fn has_disk_worker() -> bool {
+    !head().durable().is(Durable::No)
+}
+/// Whether the disk Worker has the files of this volume.
 #[inline(always)]
 pub fn is_kept(volume: i32) -> bool {
-    volume == store::FIRST_VOLUME && head().is_durable().get()
+    volume == store::FIRST_VOLUME && has_disk_worker()
 }
 /// The disk has no room for more than what is unsaved now, and that is where files of this volume are.
 #[inline(always)]
@@ -47,7 +52,7 @@ pub fn lacks_room(volume: i32) -> bool {
 /// room.
 #[inline(always)]
 pub fn no_room(edit: Edit, volume: i32, pages: u32) -> Refusal {
-    if !head().is_durable().get() {
+    if !has_disk_worker() {
         return Errno::ENOSPC.into();
     }
     let need = if lacks_room(volume) {

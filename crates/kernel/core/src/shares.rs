@@ -1,6 +1,7 @@
 //! How much of a table files in memory may take. Nobody can take their rows from them, while what the disk has can always leave
 //! memory. So beside a saved volume, all volumes in memory together get only a part of the rows, and find `ENOSPC` after that.
 //! Without a disk all files are in memory, and there is no limit.
+use crate::inodes::has_disk_worker;
 use abi::layout::store;
 use ground::edit::Edit;
 use ground::free::Listed;
@@ -30,7 +31,7 @@ impl Shared for EntryId {
 /// Whether the files of this volume may have `more` rows, when `leaving` rows go in the same change.
 #[inline(always)]
 pub fn may_have<Id: Shared>(volume: i32, more: u32, leaving: u32) -> bool {
-    if volume == store::FIRST_VOLUME || !head().is_durable().get() {
+    if volume == store::FIRST_VOLUME || !has_disk_worker() {
         return true;
     }
     let most = Id::count() / store::MEMORY_PARTS as u32;
