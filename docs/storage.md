@@ -218,6 +218,26 @@ Both occupied states offer `snapshot.released(signal?)`. Capture the snapshot be
 to release a resource when that particular owner leaves, even if a later stop attempt succeeds.
 Aborting either wait rejects it with the signal's reason and leaves shutdown running.
 
+### Cleanup functions
+
+An app can add its own cleanup with `runtime.onDispose(cleanup)`, and a program package has a `dispose`
+hook. They run after all programs have ended: the packages' hooks first, side by side, then the
+`onDispose` functions one after the other, the last registered first. They may use files, and what
+they write is saved.
+
+`dispose()` waits for each of them, however long it takes. `shutdownTimeoutMs` doesn't end that wait.
+Until the last one has ended, the storage and the page stay taken: no other tab can open the
+workspace, and the page can't create another runtime. So a cleanup that waits for something outside,
+such as a server, needs a time limit of its own:
+
+```ts
+runtime.onDispose(async () => {
+  await fetch("/session/end", { method: "POST", signal: AbortSignal.timeout(5000) });
+});
+```
+
+One that never ends keeps everything until the tab is closed.
+
 ## Room on the disk
 
 For a file in a saved volume, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` count in blocks of 4 KiB:
@@ -229,6 +249,9 @@ For a file in a saved volume, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` coun
   deleted file come back with the commit that saves its end.
 - `f_bavail` is what programs can still fill. It leaves out what the volume keeps for deletions, for its
   own records and for pages that are changed in memory. Writes fail with `ENOSPC` when it is used up.
+
+For files [without storage](#without-storage), the same calls say `TMPFS_MAGIC`. `f_blocks` is then the
+limit, 512 MiB or what `filesystemBudget.tmpfsBytes` says, and `f_bfree` and `f_bavail` are what is left of it.
 
 The browser's answer is an estimate, and other storage of the site counts too. So a write or a sync can
 fail with `ENOSPC` before `f_bavail` is 0, and the counts are smaller after that.
@@ -277,6 +300,32 @@ try again. Every later write and sync on the volume fails until it is mounted ag
 In Firefox before 163, a site can't open its files for writing any more once its page was left while the
 whole device was full ([bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609)). The files are
 still there, and Firefox 163 opens them again.
+
+## Without storage
+
+With `storage: "memory"`, all files of a runtime are in the page's memory and end with it.
+
+- **Limit.** All files together can have 512 MiB, or what `filesystemBudget.tmpfsBytes` says. Those of
+  [mounts](vfs.md#mounts) in memory, such as `/run`, are among them. Each file takes whole pages of
+  4 KiB. In `/` the number of files has no limit of its own.
+- **At the limit,** a call that adds a page fails with `ENOSPC`. Reading, deleting, shortening and
+  replacing bytes that are there still work, and what is deleted makes room again. When the browser has
+  no more memory to give, a call that only replaces bytes fails too.
+- **Memory** is taken as files grow, in parts of 1 MiB, and given back when they go. A page with few
+  small files keeps them in the shared memory that it has anyway. For more, it starts the disk
+  Worker from `/disk-worker.js`, so the app has to serve that file. The Worker opens no storage. In
+  Node and Bun it is one more thread, and the file is the package's own.
+- **If the Worker can't start,** for example because its script doesn't load, nothing is lost. Files
+  then have only the room of the shared memory, 16 MiB, and calls that need more fail with `ENOSPC`.
+  The runtime's `onError` hears why. As long as files need the Worker, the page tries again after a
+  pause, which grows from a quarter of a second to 10 seconds. Of these tries `onError` hears once for
+  each longest pause.
+- **If that Worker ends,** for example because the browser runs out of memory, its files are lost.
+  Reading one fails with `EIO`, and so does every call that adds something, until the page starts a
+  new runtime. Contents that were still in the shared memory can be read. The runtime's `onError` hears
+  of it.
+- **Nothing is saved.** `sync()` and `fsync` have nothing to wait for and succeed at once. After the
+  loss of the Worker they fail with `EIO`. Each tab has files of its own, and a hidden page keeps them.
 
 ## Park a hidden page
 

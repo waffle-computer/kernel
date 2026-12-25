@@ -108,6 +108,7 @@ export {
   DiskHold,
   DiskState,
   END,
+  Durable,
   FIRST_VOLUME,
   FileState,
   Head,
