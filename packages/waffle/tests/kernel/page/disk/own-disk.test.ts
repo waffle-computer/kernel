@@ -28,6 +28,7 @@ import {
   SharedStore,
   StoreErrno as Errno,
 } from "../../core.ts"
+import { LoopFile } from "../../../store/disk-day.ts"
 import { mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-worker.ts"
 
 const NEVER = 60_000
@@ -443,4 +444,17 @@ test("a lost volume says how it was lost", () => {
   // The Worker ended without a word.
   expect(lossAt(FileState.OPEN)).toBe("fault")
   expect(lossOf(words(), DEVICE).message).toBe("device")
+})
+test("a disk that refuses a call has finished it, so it does not hang", () => {
+  class FullFile extends LoopFile {
+    override write(): never {
+      throw new DOMException("no room", "QuotaExceededError")
+    }
+  }
+  let moved = 0
+  const file = new ToldFile(new FullFile(), () => void moved++)
+  expect(() => file.write(new Uint8Array(1), { at: 0 })).toThrow("no room")
+  expect(moved).toBe(1)
+  file.flush()
+  expect(moved).toBe(2)
 })
