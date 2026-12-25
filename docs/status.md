@@ -83,6 +83,9 @@ Vite plugin doesn't build them. In a clone of this repository, bundle each sourc
 | `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }`                                                   |
 | `/programs/<name>.fork.wasm` and `.fork-rest.wasm`    | The copies of functions that the program needs for `fork`, if its [build made them](contributor/program-builds.md#make-the-copies-for-fork-in-the-build) |
 
+Your server has to send [a header of its own](guides/program-adapters.md#send-this-header-with-the-runner) with
+`/runner.js`. Without it, a program's own JavaScript can make requests as the page's user.
+
 The site of the test suite `package` in
 [`sites.ts`](../packages/waffle/tests/kernel/runner/sites.ts) serves them this way.
 

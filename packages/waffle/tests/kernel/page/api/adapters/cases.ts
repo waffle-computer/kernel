@@ -1,8 +1,8 @@
 /** Programs that bring JavaScript along, in a real browser: what gets their adapter, and what never does. */
 import { ROOT_INO } from "../../../core.ts"
-import { ADAPTERS } from "../../../adapters/folder.ts"
 import { type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { builtProgram, until, Watch, withOptions } from "../catalog/cases.ts"
+import { ASKED, GUARDED_RUNNER, SCRIPTS } from "./asked.ts"
 
 const TOOL_URL = "/tool.wasm"
 const TOOL = "/usr/bin/tool"
@@ -34,7 +34,7 @@ function mark({ runtime }: Place, path = TOOL, url = moduleOf(MARKING)): () => v
 /** Registers `jsguest`, which runs scripts, as another name. */
 async function addScripts({ runtime }: Place, path: string): Promise<() => void> {
   const { bytes, receipt } = await builtProgram("jsguest")
-  runtime.registerAdapter("scripts", new URL(`/${ADAPTERS}/scripts.js`, location.href))
+  runtime.registerAdapter("scripts", new URL(SCRIPTS, location.href))
   return runtime.registerProgram(path, { adapter: "scripts", source: bytes, prepared: receipt })
 }
 async function endOf({ runtime }: Place, path: string): Promise<string> {
@@ -42,6 +42,38 @@ async function endOf({ runtime }: Place, path: string): Promise<string> {
   return `${exit!.kind} ${exit!.code}`
 }
 const outOf = async (place: Place, script: string): Promise<string> => (await place.sh(script)).out
+
+/** What a script gets without asking a server, and what it has to ask one for. */
+const OWN = ["a module from text", "WebAssembly"]
+const FROM_SITES = ["a module", "another site's module", "JSON", "text", "another site's text"]
+/** Names what of these it can load. */
+const loading = (origin: string): string => `
+  const here = "${origin}"
+  const there = here.replace("127.0.0.1", "localhost")
+  const [module, data] = ${JSON.stringify([ASKED.module, ASKED.data])}
+  const text = new Blob(["export default 1"], { type: "text/javascript" })
+  const empty = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
+  const loads = {
+    "a module from text": () => import(URL.createObjectURL(text)),
+    WebAssembly: () => WebAssembly.compile(empty),
+    "a module": () => import(here + module),
+    "another site's module": () => import(there + module),
+    JSON: () => import(here + data, { with: { type: "json" } }),
+    text: () => import(here + data, { with: { type: "text" } }),
+    "another site's text": () => import(there + data, { with: { type: "text" } }),
+  }
+  const tryAll = async () => {
+    const loaded = []
+    for (const [name, load] of Object.entries(loads))
+      await load().then(() => loaded.push(name), () => {})
+    os.write(loaded.join())
+  }
+  return tryAll()`
+async function loadsOf(place: Place): Promise<string> {
+  await addScripts(place, "/usr/bin/js")
+  const { stdout } = await place.runtime.run("/usr/bin/js", ["-e", loading(location.origin)])
+  return textOf(stdout.bytes)
+}
 
 const startCases: readonly PageCase[] = [
   {
@@ -118,6 +150,17 @@ const startCases: readonly PageCase[] = [
     },
   },
 ]
+const headerCases: readonly PageCase[] = [
+  {
+    name: "with the guide's header a program runs its scripts, and they can load nothing from any site",
+    right: [OWN.concat(FROM_SITES).join(), OWN.join()],
+    async got(place) {
+      const open = await loadsOf(place)
+      const guarded = { workers: { runner: GUARDED_RUNNER } }
+      return [open, await withOptions(place, guarded, loadsOf)]
+    },
+  },
+]
 const swapCases: readonly PageCase[] = [
   {
     name: "whoever takes the place of a program doesn't get its adapter",
@@ -179,7 +222,7 @@ const endCases: readonly PageCase[] = [
     async got(place) {
       const { runtime } = place
       const { bytes, receipt } = await builtProgram("jsguest")
-      const freeName = runtime.registerAdapter("scripts", `/${ADAPTERS}/scripts.js`)
+      const freeName = runtime.registerAdapter("scripts", SCRIPTS)
       const release = runtime.registerProgram("/usr/bin/js", {
         adapter: "scripts",
         source: bytes,
@@ -275,4 +318,4 @@ const endCases: readonly PageCase[] = [
     },
   },
 ]
-export const adapterCases = startCases.concat(swapCases, endCases)
+export const adapterCases = startCases.concat(headerCases, swapCases, endCases)

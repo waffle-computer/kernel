@@ -23,6 +23,36 @@ registered already. Both calls return a function that takes the registration bac
 adapter still belongs to the programs that were registered with it, and without its registration a
 program that runs goes on.
 
+## Send this header with the runner
+
+**Without this header, a program's own JavaScript can make requests as the page's user.** `import()` is part
+of the language, so the runtime can't take it away. A script can read with it what your site answers to
+that user, login included, and send it to any other site.
+
+Only the server can close this. Whoever serves `/runner.js` has to send this header with it:
+
+```http
+Content-Security-Policy: script-src https://example.com/scripts.js blob: 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'none'
+```
+
+It belongs to this one file, also when yours has another name (`workers.runner` of `createRuntime()`), and
+not to the page.
+
+- **Put the full addresses of your adapter's files in place of `https://example.com/scripts.js`.** Name the
+  module and every file that it imports, with spaces between them. `'self'` isn't enough: scripts could
+  then load every module of your site, and in WebKit they could still read its JSON.
+- **Leave `connect-src` at `'none'`.** Browsers treat `import(url, { with: { type: "text" } })` as a request
+  and not as a script, so `script-src` alone doesn't stop it. If the adapter makes requests itself, name
+  their addresses there. The program's scripts can then ask at these addresses too.
+- **Leave the rest as it is.** It lets the adapter and its scripts run code from text, WebAssembly, and
+  modules from `blob:` addresses. None of these sends a request.
+- **Give neither the adapter nor the runner a `blob:` address.** A runner from such an address has no header
+  of its own. And a script can take the address back with `URL.revokeObjectURL()`, after which no program
+  with this adapter starts.
+
+[What the program's scripts can reach](#what-the-programs-scripts-can-reach) says what the runtime closes by
+itself.
+
 ## Write an adapter
 
 The default export of the module gets the program's memory and its connection to the kernel, and answers
@@ -84,13 +114,12 @@ everything that the adapter keeps as something that they can reach.
 
 Once the adapter is loaded, that Worker keeps only the globals on a list. The browser's storage, Workers
 and network, such as `fetch`, `XMLHttpRequest` and `WebSocket`, are closed for the program's scripts. The
-adapter's module runs before that and may keep a function for itself. What it hands to scripts is then its
-own responsibility: a `fetch` that they can call has the page's origin, and the kernel's network knows
-nothing of it.
+adapter's module runs before that and may keep a function for itself. Globals that it sets while it loads
+stay, also under a name that is closed otherwise. What it hands to scripts is then its own responsibility:
+a `fetch` that they can call has the page's origin, and the kernel's network knows nothing of it.
 
-`import()` is part of the language and no global, so scripts can still load modules from any address, and
-an address can carry data away. To close that too, serve `/runner.js` with a `Content-Security-Policy` whose
-`script-src` names only what the adapter loads.
+`import()` stays open, as it is no global. Only [the runner's header](#send-this-header-with-the-runner)
+closes it.
 
 A page can't limit the JavaScript memory of a Worker. A script that fills it can end the whole tab.
 
