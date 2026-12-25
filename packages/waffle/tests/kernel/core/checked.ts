@@ -169,6 +169,8 @@ export class Tally {
 
 export class CheckedCore extends RustCore {
   readonly tally = new Tally()
+  /** JavaScript itself has taken the lock, and makes a call that needs none. */
+  private isOurs = false
   /** What the module hears when it asks for the time. A test may let something happen meanwhile. */
   readMoment: () => number = () => super.moment()
   /** `before` runs before every store and every atomic access. It may throw, and nothing in the module can catch that. */
@@ -187,11 +189,13 @@ export class CheckedCore extends RustCore {
     }
     return { test: { tell } }
   }
+  private get hasLock(): boolean {
+    return this.around.mutex.holder === this.worker + 1
+  }
   /** No JavaScript runs while the module has the lock, unless a call before trapped with it. */
   private mustBeFree(what: string): void {
-    if (ownWork.traps > 0) return
-    if (this.around.mutex.holder === this.worker + 1)
-      throw new Error(`${what} calls JavaScript with the lock held`)
+    if (ownWork.traps > 0 || this.isOurs) return
+    if (this.hasLock) throw new Error(`${what} calls JavaScript with the lock held`)
   }
   protected override now(): number {
     this.mustBeFree("now")
@@ -252,8 +256,14 @@ export class CheckedCore extends RustCore {
     name: Name,
     ...given: Parameters<WithoutLock[Name]>
   ): number | undefined {
-    const answer = this.byHost(() => super.withoutLock(name, ...given))
-    this.tally.count(name, true)
-    return answer
+    const before = this.isOurs
+    this.isOurs = this.hasLock
+    try {
+      const answer = this.byHost(() => super.withoutLock(name, ...given))
+      this.tally.count(name, true)
+      return answer
+    } finally {
+      this.isOurs = before
+    }
   }
 }
