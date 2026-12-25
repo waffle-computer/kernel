@@ -296,6 +296,16 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     if (calls.gone(p)) throw LEAVE
   }
   /**
+   * Sleeps, unless a signal is due that this call doesn't ignore. Answers whether the call looks again now. If not, handlers run
+   * first.
+   */
+  async function looksAgain(p: P, ignoresSignals: boolean): Promise<boolean> {
+    if (!ignoresSignals && calls.deliverable(p)) return false
+    const runsFirst = endsWait(calls, p)
+    await rest(p)
+    return !runsFirst || !calls.deliverable(p)
+  }
+  /**
    * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can leave the
    * signal where it is, whatever it says, so it is asked each time whether its turn is over.
    */
@@ -356,14 +366,8 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        const sleeps = isLeft || !calls.deliverable(seat.proc)
-        const runsFirst = sleeps && endsWait(calls, seat.proc)
-        if (sleeps) {
-          await rest(seat.proc)
+        if (await looksAgain(seat.proc, isLeft)) {
           isLeft = false
-        }
-        // A call that was woken looks again before any handler runs, as on Linux. So it gets what it was woken for.
-        if (sleeps && (!runsFirst || !calls.deliverable(seat.proc))) {
           result = spec.call(a, b, c, d, e)
           continue
         }
@@ -409,13 +413,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    const isDeaf = isFutile(seat, waits)
-    if (isDeaf || !calls.deliverable(proc)) {
-      const runsFirst = endsWait(calls, proc)
-      await rest(proc)
-      // As above, it looks again first.
-      if (isDeaf || !runsFirst || !calls.deliverable(proc)) return BLOCK
-    }
+    if (await looksAgain(proc, isFutile(seat, waits))) return BLOCK
     return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
   }
   return { rest, finish, whole, again }
@@ -559,6 +557,13 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     calls.spent(p)
     if (calls.gone(p)) throw LEAVE
   }
+  /** As above. */
+  function looksAgain(p: P, ignoresSignals: boolean): boolean {
+    if (!ignoresSignals && calls.deliverable(p)) return false
+    const runsFirst = endsWait(calls, p)
+    sleep(p)
+    return !runsFirst || !calls.deliverable(p)
+  }
   function handlers(seat: Seat<P>): number {
     const { progress, deadline, request } = seat
     const restores = seat.notes.map((note) => note.putAside())
@@ -615,14 +620,8 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        const sleeps = isLeft || !calls.deliverable(seat.proc)
-        const runsFirst = sleeps && endsWait(calls, seat.proc)
-        if (sleeps) {
-          sleep(seat.proc)
+        if (looksAgain(seat.proc, isLeft)) {
           isLeft = false
-        }
-        // A call that was woken looks again before any handler runs, as on Linux. So it gets what it was woken for.
-        if (sleeps && (!runsFirst || !calls.deliverable(seat.proc))) {
           result = spec.call(a, b, c, d, e)
           continue
         }
@@ -648,13 +647,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    const isDeaf = isFutile(seat, waits)
-    if (isDeaf || !calls.deliverable(proc)) {
-      const runsFirst = endsWait(calls, proc)
-      sleep(proc)
-      // As above, it looks again first.
-      if (isDeaf || !runsFirst || !calls.deliverable(proc)) return BLOCK
-    }
+    if (looksAgain(proc, isFutile(seat, waits))) return BLOCK
     return repeats(waits.restart, handlers(seat)) ? BLOCK : endSeldom(seat, waits)
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
