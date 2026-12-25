@@ -17,6 +17,7 @@ export const finished = (transaction: IDBTransaction): Promise<void> =>
 export async function readKey(database: IDBDatabase, store: string, key: string): Promise<unknown> {
   const transaction = database.transaction(store)
   const reading = transaction.objectStore(store).get(key)
+  // The browser would end it too, but then this takes a quarter longer.
   transaction.commit()
   // Firefox never says how a transaction ends that was begun while it ended the connection, only that this is over.
   const ended = Promise.withResolvers<never>()
