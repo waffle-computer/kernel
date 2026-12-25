@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { readCommand } from "./command.ts"
+import { join } from "node:path"
+import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "../../subprocess-caps.ts"
 import type { Guest } from "./guests.ts"
 import { When } from "./names.ts"
-import { guestsOf } from "./prepare.ts"
 import { eachOnce } from "./programs.ts"
 
 const threads: Guest = { name: "threads", source: "/one/threads.c" }
@@ -24,9 +24,19 @@ test("two programs with one name are refused, with the places of both", () => {
   expect(() => both(threads, { ...threads, isUnprepared: true })).toThrow("are called threads")
 })
 /** CI builds the programs of all these suites together, and one suite alone doesn't see those of the others. */
-test("no two programs of the suites that run on every change share a name", async () => {
-  const { jobs, wanted } = readCommand([When.Change, "browsers,bun"])
-  const guests = await guestsOf(jobs, wanted)
-  expect(guests.get("page-calls")?.length).toBeGreaterThan(0)
-  expect(() => eachOnce(guests)).not.toThrow()
-})
+test(
+  "no two programs of the suites that run on every change share a name",
+  async () => {
+    const script = join(import.meta.dir, "check-names.ts")
+    const child = Bun.spawn([process.execPath, script, When.Change, "browsers,bun"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: CHILD_LIMIT_MS,
+    })
+    const [count, errors] = await Promise.all([child.stdout.text(), child.stderr.text()])
+    expect(errors).toBe("")
+    expect(await child.exited).toBe(0)
+    expect(Number(count)).toBeGreaterThan(0)
+  },
+  SUBPROCESS_TEST_MS,
+)
