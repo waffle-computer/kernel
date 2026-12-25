@@ -3,7 +3,7 @@ import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import { LibcOpen, MAX_FDS, Unfinished } from "../core.ts"
 import { LONG } from "../world.ts"
-import { type Cases, CREATE, fillFarApart, open, pipe, STRANGER } from "./case.ts"
+import { type Cases, CREATE, open, pipe, STRANGER } from "./case.ts"
 import type { Program } from "./program.ts"
 
 const LONGEST = 4095
@@ -57,10 +57,6 @@ export const START_CASES: Cases = {
   },
   "empty a file for a child and append to it": {
     call: opens("/open/a", { oflags: LibcOpen.WRITE | flags(Open.TRUNC) | FdFlag.APPEND }),
-  },
-  "empty a file for a child in several steps": {
-    prepare: (p) => fillFarApart(p, "/open/file"),
-    call: opens("/open/file", { oflags: LibcOpen.WRITE | flags(Open.TRUNC) }),
   },
   "open only the name of a file for a child": {
     call: opens("/open/a", { oflags: LibcOpen.PATH }),

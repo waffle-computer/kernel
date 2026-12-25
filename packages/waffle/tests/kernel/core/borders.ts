@@ -3,6 +3,7 @@
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
 import { Worker } from "node:worker_threads"
+import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import {
   ENXIO,
@@ -46,7 +47,9 @@ import {
   I as Pipe,
   IS_RETIRED,
   Job,
+  LibcOpen,
   MaskChange,
+  NONE,
   ONE_TURN,
   P,
   PIPE_BASE,
@@ -57,6 +60,7 @@ import {
   Signal,
   Task,
   THREAD_OVER,
+  Unfinished,
   WaitResult,
   WOULD_BLOCK,
 } from "../core.ts"
@@ -1197,6 +1201,21 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "another file gets the name of the one that open empties in several steps"(f) {
     for (let when = 1; when <= 4; when++) renamedMeanwhile(f, when, 0, emptied)
+  },
+  // Not in the comparison: TypeScript keeps the file by a second handle meanwhile, so the rows have other numbers after it.
+  "a file is emptied in several steps for a child"(f) {
+    const [fd, path] = [1, "/open/own"]
+    const h = new Hand(false)
+    const { calls, five, kernel } = h.world
+    five.close(longFile(f, h, path))
+    const child = childOf(h, h.task)
+    const oflags = LibcOpen.WRITE | (Open.TRUNC << LibcOpen.OFLAGS_SHIFT)
+    const opens: FileAction = { kind: FileActionKind.OPEN, fd, path, oflags, mode: 0 }
+    f.equal("the descriptor", calls.act(child, opens, new Unfinished(h.task.slot)), fd)
+    f.equal("the size", h.look(path).size, 0)
+    f.isTrue("the child has it open", kernel.file(child.slot, fd) >= 0)
+    f.equal("what the parent has there", kernel.file(h.task.slot, fd), NONE)
+    f.isWhole(h)
   },
   "a file that is cut in several steps gets another name"(f) {
     for (const [cut, size] of [
