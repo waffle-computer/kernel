@@ -1,5 +1,6 @@
 /** Whether anything would be lost if a store's memory went now. */
-import { END, Head, InodeField, type Layout } from "../../kernel/core.ts"
+import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/core.ts"
+import { settledNsAt } from "../time.ts"
 import { Flag, NO_ERROR } from "./head-values.ts"
 
 /** The memory of a store, and where its tables are. */
@@ -31,3 +32,31 @@ export function hasUnsaved({ w, at }: StoreWords): boolean {
 /** Nothing is unsaved, and the disk has refused nothing. A name that the last save could not write is in no list any more. */
 export const isAllKept = (store: StoreWords): boolean =>
   Atomics.load(store.w, Head.SYNC_ERRNO) === NO_ERROR && !hasUnsaved(store)
+
+export interface LastChange {
+  /** In nanoseconds since 1970, and 0 when there is none. No two changes have the same. */
+  readonly time: bigint
+  /** A save that goes on, or that the disk has refused, may have it or not. */
+  readonly isUnsaved: boolean
+}
+/**
+ * The latest change of a file or directory that has a name in the saved volume. Each one is later than all before it, whatever the
+ * computer's clock says, and a name that goes away changes its directory. A save takes all changes that there are. So the volume
+ * has all of them exactly when its own latest one is not earlier than this, see `Index.latest`.
+ *
+ * It takes no lock, as `hasUnsaved`. A change that goes on meanwhile may count or not.
+ */
+export function lastChange({ w, at }: StoreWords): LastChange {
+  let time = 0n
+  let isDirty = false
+  for (let ino = 0; ino < at.inodes; ino++) {
+    const inode = at.inode + ino * InodeField.WORDS
+    if (w[inode + InodeField.MODE] === 0 || w[inode + InodeField.NLINK] === 0) continue
+    if (w[inode + InodeField.VOLUME] !== FIRST_VOLUME) continue
+    const changed = settledNsAt(w, inode + InodeField.CTIME)
+    if (changed <= time) continue
+    time = changed
+    isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== 0
+  }
+  return { time, isUnsaved: isDirty || Atomics.load(w, Head.COMMITTING) !== Flag.DOWN }
+}
