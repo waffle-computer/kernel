@@ -4,7 +4,7 @@
 //! within one page is made where it is.
 use crate::inodes::{has_disk_worker, is_kept, no_room};
 use crate::reads::mark_used;
-use crate::saves::has_changes;
+use crate::saves::had_changes;
 use abi::Refusal;
 use abi::layout::{Durable, Errno, map_page, page_state, store};
 use ground::Cut;
@@ -378,13 +378,10 @@ pub fn is_memory_spent(pages: i32) -> bool {
 /// then the call waits for that, and afterwards there is none.
 #[inline(always)]
 pub fn after_a_save(edit: Edit, volume: i32) -> Refusal {
-    let head = head();
-    let has_everything =
-        !has_changes() && head.dying().get().is_none() && !head.is_committing().load();
-    if has_everything {
-        Errno::ENOSPC.into()
-    } else {
+    if had_changes(edit) {
         no_room(edit, volume, 0)
+    } else {
+        Errno::ENOSPC.into()
     }
 }
 #[inline(always)]

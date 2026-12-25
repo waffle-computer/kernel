@@ -12,7 +12,7 @@ use crate::tables::files::mask_words;
 use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::store::head;
-use crate::undo::{Notes, settle, undo, undo_with_readers};
+use crate::undo::{self, Notes, settle, undo_with_readers};
 use crate::word::{Count, Unnoted, Word};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
@@ -209,7 +209,7 @@ impl Held {
     #[inline(always)]
     pub(crate) fn give_up(self) {
         if !head().undo().is(0) {
-            undo();
+            undo::undo();
         }
         self.release();
     }
@@ -316,6 +316,11 @@ impl<'held> Locked<'held> {
     #[inline(always)]
     pub fn notes(self) -> Notes<'held> {
         Notes::so_far(self.quiet)
+    }
+    /// What a word said before this change began, or since the last `savepoint`. For what happens seldom.
+    #[inline(always)]
+    pub fn before(self, word: &Word<i32>) -> i32 {
+        undo::before(word)
     }
     /// The tables are whole here, so what came before need not be undone. The lock stays taken.
     #[inline(always)]

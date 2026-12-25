@@ -4,6 +4,7 @@ use crate::calls::{Behind, Caller, begin};
 use crate::waits::wait_on;
 use abi::layout::{DiskState, Durable, Errno, SiteState, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
+use ground::edit::Edit;
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::global;
 use ground::tables::store::head;
@@ -88,6 +89,20 @@ fn is_all_saved(_: Quiet) -> bool {
         && head.is_marked().get()
         && head.site().is(SiteState::Kept)
         && !has_changes()
+}
+/// Whether the disk Worker had something to do before this change began: something to save, or files to give back. What the change
+/// itself has put on these lists is no reason to wait, because nobody saves that before it is over.
+#[inline(always)]
+pub fn had_changes(edit: Edit) -> bool {
+    let head = head();
+    let lists = [
+        head.dirty_inodes(),
+        head.dirty_entries(),
+        head.dirty_pages(),
+    ];
+    lists.iter().any(|list| edit.before(list) != store::END)
+        || edit.before(head.dying().raw()) != 0
+        || head.is_committing().load()
 }
 /// Whether anything was changed since the disk Worker has begun to save the last time.
 #[inline(always)]
