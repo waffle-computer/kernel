@@ -224,8 +224,8 @@ for (const isSpent of [false, true])
     expect(signal.handled).toBe(1)
   })
 
-/** From the wait `from` on, a signal is due that nobody takes. `dispatch` is the program's dispatcher. After `most` waits the program is gone. */
-function untaken(dispatch?: () => number, from = 0, most = Infinity) {
+/** From the wait `from` on, a signal is due that nobody takes. `dispatch` is the program's dispatcher. After `most` waits the program is gone. In the first `stopped` waits somebody stops it. */
+function untaken(dispatch?: () => number, from = 0, most = Infinity, stopped = 0) {
   const did = { asked: 0, waits: 0, ticks: 0 }
   const seat = newSeat<Proc>({ name: "a" })
   if (dispatch)
@@ -237,6 +237,7 @@ function untaken(dispatch?: () => number, from = 0, most = Infinity) {
     ...quiet,
     deliverable: () => did.waits >= from,
     gone: () => did.waits >= most,
+    stops: () => Math.min(did.waits, stopped),
     tick() {
       did.ticks++
       return 0
@@ -303,6 +304,12 @@ describe.each(["placement", "parked"] as const)("a quiet call that waits, %s", (
   const isQuiet = (): boolean => true
   test("runs no handler, also when one is due", async () => {
     const { did, seat, placements } = untaken(leaves)
+    const spec = twice({ isQuiet })
+    expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
+    expect(did).toEqual({ asked: 0, waits: 2, ticks: 0 })
+  })
+  test("looks for what it waits for as soon as its program goes on after a stop", async () => {
+    const { did, seat, placements } = untaken(leaves, 0, Infinity, 1)
     const spec = twice({ isQuiet })
     expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
     expect(did).toEqual({ asked: 0, waits: 2, ticks: 0 })
