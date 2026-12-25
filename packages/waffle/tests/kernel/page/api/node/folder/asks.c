@@ -1,5 +1,6 @@
 /* Makes the calls that its arguments name, one after the other, and prints what each of them answers. Paths begin at the working
- * directory, or after `at` at the open file with that number. Calls on an open file use the last one, or the one that `use` names. */
+ * directory, or after `at` at the open file with that number. Calls on an open file use the last one, or the one that `use` names.
+ * `mode` and `size` say what later calls give a file. */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -8,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -18,6 +20,9 @@
 static int at = AT_FDCWD;
 static int fd = -1;
 static DIR *listed;
+/* -1 for what each call usually gives. */
+static int mode = -1;
+static off_t size;
 static long told;
 /* What a call says beside its number. */
 static char text[SHOWN];
@@ -56,8 +61,13 @@ static long described(int answer, const struct stat *seen) {
   return 0;
 }
 
+static mode_t mode_or(mode_t usual) { return mode < 0 ? usual : (mode_t)mode; }
+static long do_mode(char **a) { return mode = (int)strtol(a[0], NULL, 8); }
+static long do_umask(char **a) { return (long)umask((mode_t)strtol(a[0], NULL, 8)); }
+static long do_size(char **a) { return (long)(size = atoll(a[0])); }
+
 static long do_open(char **a) {
-  int opened = openat(at, a[0], flags_of(a[1]), 0644);
+  int opened = openat(at, a[0], flags_of(a[1]), mode_or(0644));
   if (opened >= 0) fd = opened;
   return opened;
 }
@@ -74,6 +84,8 @@ static long do_flags(char **a) {
            flags & O_APPEND ? "a" : "");
   return 0;
 }
+/* Whether later writes go to the end, `a`, or not. */
+static long do_append(char **a) { return fcntl(fd, F_SETFL, (fcntl(fd, F_GETFL) & ~O_APPEND) | (*a[0] == 'a' ? O_APPEND : 0)); }
 static long do_dup(char **a) { return dup(atoi(a[0])); }
 static long do_read(char **a) { return shown(read(fd, text, (size_t)atoi(a[0]))); }
 static long do_pread(char **a) { return shown(pread(fd, text, (size_t)atoi(a[0]), atoll(a[1]))); }
@@ -127,7 +139,9 @@ static long do_same(char **a) {
 static long do_room(char **a) {
   struct statvfs room;
   if (statvfs(a[0], &room)) return -1;
-  return room.f_blocks > 0 && room.f_bavail <= room.f_bfree && room.f_bfree <= room.f_blocks;
+  int is_right = room.f_blocks > 0 && room.f_bavail <= room.f_bfree && room.f_bfree <= room.f_blocks;
+  snprintf(text, sizeof text, "%s, forbids %lu", is_right ? "right" : "wrong", room.f_flag & (ST_RDONLY | ST_NOEXEC));
+  return 0;
 }
 static long do_access(char **a) {
   int mode = (strchr(a[1], 'r') ? R_OK : 0) | (strchr(a[1], 'w') ? W_OK : 0) | (strchr(a[1], 'x') ? X_OK : 0);
@@ -143,20 +157,51 @@ static long do_cwd(char **a) {
   (void)a;
   return getcwd(text, sizeof text) ? 0 : -1;
 }
-static long do_mkdir(char **a) { return mkdirat(at, a[0], 0755); }
-static long do_mkfifo(char **a) { return mkfifoat(at, a[0], 0644); }
+static long do_mkdir(char **a) { return mkdirat(at, a[0], mode_or(0755)); }
+static long do_mkfifo(char **a) { return mkfifoat(at, a[0], mode_or(0644)); }
 static long do_rmdir(char **a) { return unlinkat(at, a[0], AT_REMOVEDIR); }
 static long do_unlink(char **a) { return unlinkat(at, a[0], 0); }
 static long do_symlink(char **a) { return symlinkat(a[0], at, a[1]); }
 static long do_link(char **a) { return linkat(at, a[0], at, a[1], 0); }
 static long do_rename(char **a) { return renameat(at, a[0], at, a[1]); }
-static long do_chmod(char **a) { return fchmodat(at, a[0], 0600, 0); }
-static long do_truncate(char **a) { return truncate(a[0], 0); }
+static long do_chmod(char **a) { return fchmodat(at, a[0], mode_or(0600), 0); }
+/* Of a link itself. */
+static long do_lchmod(char **a) { return fchmodat(at, a[0], mode_or(0600), AT_SYMLINK_NOFOLLOW); }
+static long do_fchmod(char **a) {
+  (void)a;
+  return fchmod(fd, mode_or(0600));
+}
+static long do_truncate(char **a) { return truncate(a[0], size); }
 static long do_ftruncate(char **a) {
   (void)a;
-  return ftruncate(fd, 0);
+  return ftruncate(fd, size);
 }
 static long do_times(char **a) { return utimensat(at, a[0], NULL, 0); }
+/* The date of the contents, in seconds and nanoseconds. The other date stays. A link is not followed. */
+static long do_date(char **a) {
+  struct timespec times[2] = {{.tv_nsec = UTIME_OMIT}, {.tv_sec = atoll(a[1]), .tv_nsec = atol(a[2])}};
+  return utimensat(at, a[0], times, AT_SYMLINK_NOFOLLOW);
+}
+/* `s`, `x` or `u`. Nobody waits. */
+static long do_flock(char **a) { return flock(fd, (*a[0] == 's' ? LOCK_SH : *a[0] == 'x' ? LOCK_EX : LOCK_UN) | LOCK_NB); }
+static struct flock range_of(char **a) {
+  struct flock range = {.l_type = *a[0] == 'r' ? F_RDLCK : *a[0] == 'w' ? F_WRLCK : F_UNLCK, .l_start = atoll(a[2]), .l_len = atoll(a[3])};
+  range.l_whence = *a[1] == 's' ? SEEK_SET : *a[1] == 'c' ? SEEK_CUR : SEEK_END;
+  return range;
+}
+/* `r`, `w` or `u`, from where the place is counted, the place and a length. */
+static long do_lock(char **a) {
+  struct flock range = range_of(a);
+  return fcntl(fd, F_SETLK, &range);
+}
+/* The lock that is in the way of such a one. */
+static long do_locked(char **a) {
+  struct flock range = range_of(a);
+  if (fcntl(fd, F_GETLK, &range)) return -1;
+  if (range.l_type == F_UNLCK) return snprintf(text, sizeof text, "free"), 0;
+  snprintf(text, sizeof text, "%s %lld %lld", range.l_type == F_RDLCK ? "read" : "write", (long long)range.l_start, (long long)range.l_len);
+  return 0;
+}
 static long do_futimes(char **a) {
   (void)a;
   return futimens(fd, NULL);
@@ -254,8 +299,10 @@ static const struct {
     {"rename", 2, do_rename},     {"chmod", 1, do_chmod},     {"truncate", 1, do_truncate}, {"ftruncate", 0, do_ftruncate},
     {"times", 1, do_times},       {"futimes", 0, do_futimes}, {"fsync", 0, do_fsync},     {"dir", 0, do_dir},
     {"names", 1, do_names},       {"count", 0, do_count},     {"fork", 0, do_fork},       {"wait", 0, do_wait},
-    {"exec", 0, do_exec},         {"flags", 0, do_flags},     {"epoll", 0, do_epoll},     {"skip", 1, do_skip},
-    {"tell", 0, do_tell},         {"back", 0, do_back},
+    {"exec", 0, do_exec},         {"flags", 0, do_flags},     {"mode", 1, do_mode},       {"umask", 1, do_umask},
+    {"size", 1, do_size},         {"append", 1, do_append},   {"lchmod", 1, do_lchmod},   {"fchmod", 0, do_fchmod},
+    {"date", 3, do_date},         {"flock", 1, do_flock},     {"lock", 4, do_lock},       {"locked", 4, do_locked},
+    {"epoll", 0, do_epoll},     {"skip", 1, do_skip},         {"tell", 0, do_tell},         {"back", 0, do_back},
 };
 
 int main(int count, char **given) {

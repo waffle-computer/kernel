@@ -128,7 +128,7 @@ await mounts.unmount(cache.id)
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
   their room. Deleting files makes room again. `statfs` tells how many still fit.
 - **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs` and
-  `zoneinfofs` fail with `ENOTSUP`. `host` is a [directory of the computer](guides/node-host.md#read-a-linux-directory) in Node
+  `zoneinfofs` fail with `ENOTSUP`. `host` is a [directory of the computer](guides/node-host.md#use-a-linux-directory) in Node
   and Bun on Linux, and fails with `ENOTSUP` on a page.
 
 `mounts.bind()`, `noexec` of a `tmpfs`, `maxBytes` of the root, and `unmount()` with `detach: true` while the mount is in use aren't built
@@ -404,7 +404,7 @@ when it comes to it: up to 16,384 are kept, and then `"overflow"` says that some
 call, also when they fail. `watch.close()` and the end of the runtime drop what was not told
 yet. Call `sync()` before that if you need it. Filling a pending file is no change.
 
-On a [Linux host directory mount](guides/node-host.md#read-a-linux-directory), watches report
+On a [Linux host directory mount](guides/node-host.md#use-a-linux-directory), watches report
 changes committed through this Waffle runtime. If an editor or another process writes directly
 to the host directory, refresh your view explicitly. Reread the file or list the directory
 again, even if the watch is still open and has reported no overflow.

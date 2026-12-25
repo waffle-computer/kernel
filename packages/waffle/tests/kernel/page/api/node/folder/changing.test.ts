@@ -1,0 +1,409 @@
+/** What a program's change of the folder does when the computer refuses it, or when somebody else changes the same thing meanwhile. */
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
+import * as fs from "node:fs"
+import { EFBIG } from "../../../../../../core/control/errno.ts"
+import {
+  EACCES,
+  EBADF,
+  EBUSY,
+  EEXIST,
+  EINVAL,
+  EIO,
+  EISDIR,
+  EMFILE,
+  ENOENT,
+  ENOSPC,
+  ENOTEMPTY,
+  ENOTSUP,
+  EPERM,
+  FdFlag,
+  Open,
+  Whence,
+} from "../../../../../../kernel/abi/wire.ts"
+import { type Computer, computer, For } from "../../../../../../kernel/node/folder/computer.ts"
+import { Program } from "../../../../compare/program.ts"
+import { FOLDER, saysWhenClosed } from "../../../../core/outside.ts"
+import { Access, P } from "../../../../core.ts"
+import { chooseForFile } from "../../../../scene.ts"
+import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
+import { mountIn } from "./in-world.ts"
+import { INSIDE, openIn, SECRET, Tree } from "./tree.ts"
+
+const testClosing = saysWhenClosed(await chooseForFile(afterAll)) ? test : test.failing
+const BOTH = Access.Read | Access.Write
+const NEW = Open.CREAT | Open.EXCL
+/** Everything is taken away from what the user of this process makes. */
+const WHOLE_MASK = 0o777
+const SHORT = 3
+/** Where a program has what it writes. */
+const PIECES = 32768
+/** Nobody whom the mount's owner knows. */
+const STRANGER = 1002
+let tree: Tree
+let world: World
+/** Another Worker with a thread of the same process, for what happens in the middle of a call. */
+let other: World
+/** What the computer does instead, by the names of its calls. */
+let own: Partial<Computer>
+let opened: readonly string[]
+/** Asks `own` anew for each call. */
+const changeable = Object.fromEntries(
+  Object.keys(computer).map((name) => [name, (...given: unknown[]) => callOf(name)(...given)]),
+) as Partial<Computer>
+const callOf = (name: string): ((...given: unknown[]) => unknown) =>
+  ({ ...computer, ...own })[name as keyof Computer] as (...given: unknown[]) => unknown
+const mask = process.umask()
+
+beforeEach(() => {
+  tree = new Tree()
+  world = makeWorld()
+  other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
+  own = {}
+  mountIn([world, other], tree, changeable)
+  opened = openIn(tree)
+})
+afterEach(() => {
+  process.umask(mask)
+  tree.remove()
+})
+
+interface Asked {
+  readonly oflags?: number
+  readonly access?: number
+  readonly fdflags?: number
+  readonly mode?: number
+}
+const openFile = (
+  path: string,
+  { oflags = 0, access = BOTH, fdflags = 0, mode = 0o666 }: Asked = {},
+  { by, seat } = world,
+): number => by.open(seat.proc, AT_CWD, `${FOLDER}/${path}`, true, oflags, access, fdflags, mode)
+const write = (fd: number, text: string, { by, seat } = world): number =>
+  by.write(seat.proc, fd, Buffer.from(text))
+const placeOf = (fd: number, { by, seat } = world): number => by.seek(seat.proc, fd, 0, Whence.CUR)
+const close = (fd: number, { by, seat } = world): number => by.close(seat.proc, fd)
+const mkdir = (path: string, mode: number): number =>
+  world.by.mkdir(world.seat.proc, AT_CWD, `${FOLDER}/${path}`, mode)
+/** `writev`, as a program makes it. */
+function writePieces(fd: number, pieces: readonly string[]): unknown {
+  const program = new Program(world, false)
+  const list: number[] = []
+  let from = PIECES
+  for (const piece of pieces) {
+    const bytes = Buffer.from(piece)
+    program.bytes.set(bytes, from)
+    list.push(from, bytes.length)
+    from += bytes.length
+  }
+  return program.call("fd_write", fd, new Uint8Array(Uint32Array.from(list).buffer))
+}
+const textAt = (path: string): string => fs.readFileSync(tree.at(path), "utf8")
+const modeAt = (path: string): number => fs.statSync(tree.at(path)).mode & 0o7777
+/** Does `first` once, right before the computer makes the call. */
+function before<Name extends keyof Computer>(name: Name, first: () => void): void {
+  const call = computer[name] as (...given: unknown[]) => unknown
+  const instead = (...given: unknown[]): unknown => {
+    own = {}
+    first()
+    return call(...given)
+  }
+  own = { [name]: instead }
+}
+
+test("a new file has the mode that its program wants, whatever the mask of this process's user", () => {
+  process.umask(WHOLE_MASK)
+  const file = openFile("new", { oflags: NEW })
+  const directory = mkdir("all", 0o1777)
+  process.umask(mask)
+  expect([file >= 0, directory]).toEqual([true, 0])
+  expect([modeAt("new"), modeAt("all")]).toEqual([0o644, 0o1755])
+})
+test("whoever makes a file nobody may use can use it", () => {
+  const file = openFile("new", { oflags: NEW, fdflags: FdFlag.APPEND, mode: 0 })
+  expect(write(file, "text")).toBe(4)
+  expect([modeAt("new"), openFile("a/file", { mode: 0 }) >= 0]).toEqual([0, true])
+  fs.chmodSync(tree.at("new"), 0o600)
+  expect(textAt("new")).toBe("text")
+})
+test("what a directory's own rules take away from everything new in it stays away", () => {
+  process.umask(0o022)
+  // As with a default ACL that lets in nobody but the owner.
+  own = {
+    create: (directory, name, flags, mode) => computer.create(directory, name, flags, mode & 0o700),
+    mkdir: (directory, name, mode) => computer.mkdir(directory, name, mode & 0o700),
+  }
+  expect([openFile("new", { oflags: NEW }) >= 0, mkdir("dir", 0o777)]).toEqual([true, 0])
+  expect([modeAt("new"), modeAt("dir")]).toEqual([0o600, 0o700])
+})
+test("a file system without modes keeps nobody from making files", () => {
+  own = { setMode: () => -EPERM }
+  process.umask(WHOLE_MASK)
+  const file = openFile("new", { oflags: NEW })
+  const directory = mkdir("dir", 0o777)
+  process.umask(mask)
+  expect([write(file, "text"), directory]).toEqual([4, 0])
+  // Otherwise nobody can remove it.
+  fs.chmodSync(tree.at("dir"), 0o700)
+})
+test("a link that somebody puts where a file is about to be made leads nobody to what it means", () => {
+  const plant = (): void => tree.link(`${tree.outside}/file`, "new")
+  before("create", plant)
+  expect(openFile("new", { oflags: NEW })).toBe(-EEXIST)
+  fs.unlinkSync(tree.at("new"))
+  before("create", plant)
+  // It is looked for again, and the program has no such file of its own.
+  expect(openFile("new", { oflags: Open.CREAT | Open.TRUNC })).toBe(-ENOENT)
+  expect(fs.readFileSync(`${tree.outside}/file`, "utf8")).toBe(SECRET)
+  expect(openIn(tree)).toEqual(opened)
+})
+test("a file that somebody else makes at the same moment is opened, unless it has to be new", () => {
+  const plant = (): void => fs.writeFileSync(tree.at("new"), "theirs")
+  before("create", plant)
+  expect(openFile("new", { oflags: NEW })).toBe(-EEXIST)
+  fs.unlinkSync(tree.at("new"))
+  before("create", plant)
+  const file = openFile("new", { oflags: Open.CREAT })
+  expect(write(file, "own")).toBe(3)
+  expect(textAt("new")).toBe("ownirs")
+})
+test("what somebody puts in the place of a new directory gets nothing of its mode", () => {
+  const madeAnd = (plant: () => void): Partial<Computer> => ({
+    mkdir(directory, name, mode) {
+      const errno = computer.mkdir(directory, name, mode)
+      fs.rmdirSync(tree.at(name))
+      plant()
+      return errno
+    },
+  })
+  fs.chmodSync(tree.outside, 0o700)
+  own = madeAnd(() => tree.link(tree.outside, "link"))
+  expect(mkdir("link", 0o777)).toBe(0)
+  own = madeAnd(() => fs.writeFileSync(tree.at("text"), "", { mode: 0o600 }))
+  // Under this mask a new directory would have just the mode of that file.
+  process.umask(0o177)
+  expect(mkdir("text", 0o777)).toBe(0)
+  process.umask(mask)
+  expect([fs.statSync(tree.outside).mode & 0o777, modeAt("text")]).toEqual([0o700, 0o600])
+  expect(openIn(tree)).toEqual(opened)
+})
+test("a new directory passes on the group that it has from the one above", () => {
+  fs.chmodSync(tree.top, 0o2755)
+  process.umask(WHOLE_MASK)
+  const made = mkdir("new", 0o755)
+  process.umask(mask)
+  expect([made, modeAt("new")]).toEqual([0, 0o2755])
+})
+test("nobody asks the computer to change a link's mode, which some systems take for its file's", () => {
+  let asked = 0
+  own = { setMode: () => asked++ }
+  tree.link(`${tree.outside}/file`, "link")
+  const { by, seat } = world
+  const given = [AT_CWD, `${FOLDER}/link`, 0, 0o600] as const
+  const answer = by.call(seat.proc, "path_filestat_set_mode", ...given)
+  expect([answer, asked]).toEqual([-ENOTSUP, 0])
+})
+test("somebody who may not write a file can't empty it, nor learn names where he may not look", () => {
+  const { by, kernel, seat } = world
+  const { proc } = seat
+  fs.chmodSync(tree.at("file"), 0o644)
+  fs.chmodSync(tree.at("a"), 0o766)
+  kernel.setProc(proc.home, P.Uid, STRANGER)
+  kernel.setProc(proc.home, P.Gid, STRANGER)
+  expect(openFile("file", { oflags: Open.TRUNC, access: Access.Read })).toBe(-EACCES)
+  expect(textAt("file")).toBe(INSIDE)
+  const unlink = (path: string): number => by.unlink(proc, AT_CWD, `${FOLDER}/${path}`)
+  expect([mkdir("a/b", 0o777), unlink("a/none")]).toEqual([-EACCES, -EACCES])
+  // Dots are no name that anybody could take away, so nobody is asked for a right.
+  fs.chmodSync(tree.at("a"), 0o755)
+  expect(unlink("a/..")).toBe(-EISDIR)
+})
+test("no name of a directory that has another one ever reaches the computer", () => {
+  const reached: string[] = []
+  const isDots = (given: unknown): boolean => typeof given === "string" && /^\.\.?\/*$/.test(given)
+  own = Object.fromEntries(
+    Object.entries(computer).map(([name, call]) => [
+      name,
+      (...given: unknown[]) => {
+        if (given.some(isDots)) reached.push(name)
+        return (call as (...given: unknown[]) => unknown)(...given)
+      },
+    ]),
+  ) as Partial<Computer>
+  const { by, seat } = world
+  const { proc } = seat
+  const at = (path: string): string => `${FOLDER}/${path}`
+  const link = (from: string, to: string): number =>
+    by.link(proc, AT_CWD, at(from), false, AT_CWD, at(to))
+  const rename = (from: string, to: string): number =>
+    by.rename(proc, AT_CWD, at(from), AT_CWD, at(to))
+  const answers = (path: string): readonly number[] => [
+    mkdir(path, 0o777),
+    by.symlink(proc, "text", AT_CWD, at(path)),
+    link("file", path),
+    link(path, "new"),
+    by.rmdir(proc, AT_CWD, at(path)),
+    by.unlink(proc, AT_CWD, at(path)),
+    rename(path, "new"),
+    rename("file", path),
+  ]
+  const right = (removed: number): readonly number[] =>
+    [EEXIST, EEXIST, EEXIST, EPERM, removed, EISDIR, EBUSY, EBUSY].map((errno) => -errno)
+  for (const path of ["a/.", "a/./", "."]) expect(answers(path)).toEqual(right(EINVAL))
+  for (const path of ["a/..", "a/../", ".."]) expect(answers(path)).toEqual(right(ENOTEMPTY))
+  expect(reached).toEqual([])
+})
+test("a slash behind a name counts also when the path leads out of the folder again", () => {
+  const { by, seat } = world
+  const symlink = (path: string): number => by.symlink(seat.proc, "text", AT_CWD, path)
+  const answers = ["/open/not-yet/", `${FOLDER}/../not-yet/`, `${FOLDER}/../not-yet`].map(symlink)
+  expect(answers).toEqual([-ENOENT, -ENOENT, 0])
+})
+test("a file that is open for neither reading nor writing can't be cut, as in the kernel's files", () => {
+  const { by, seat } = world
+  const cut = (dir: string): number => {
+    const oflags = Open.CREAT
+    const fd = by.open(seat.proc, AT_CWD, `${dir}/file`, true, oflags, 0, 0, 0o666)
+    return by.truncate(seat.proc, fd, 1)
+  }
+  expect([cut(FOLDER), cut("/open")]).toEqual([-EINVAL, -EINVAL])
+  expect(textAt("file")).toBe(INSIDE)
+})
+test("a process that can have no more descriptors makes no file and empties none", () => {
+  const { kernel, seat } = world
+  const first = openFile("file")
+  const held = openIn(tree)
+  kernel.setProc(seat.proc.home, P.FileLimit, first + 1)
+  expect(openFile("new", { oflags: Open.CREAT })).toBe(-EMFILE)
+  expect(openFile("a/file", { oflags: Open.TRUNC })).toBe(-EMFILE)
+  expect([fs.existsSync(tree.at("new")), textAt("a/file")]).toEqual([false, INSIDE])
+  expect(openIn(tree)).toEqual(held)
+})
+test("a file that the computer refuses to make or to open leaves no descriptor", () => {
+  const next = openFile("a/file")
+  expect(close(next)).toBe(0)
+  const held = openIn(tree)
+  own = { create: () => -ENOSPC, openData: () => -EIO }
+  expect(openFile("new", { oflags: Open.CREAT })).toBe(-ENOSPC)
+  expect(openFile("file")).toBe(-EIO)
+  expect(openIn(tree)).toEqual(held)
+  own = {}
+  expect(openFile("file")).toBe(next)
+})
+test("a folder that can't be looked at answers with the computer's error", () => {
+  own = { look: () => -EIO }
+  expect([openFile("file"), mkdir("new", 0o777)]).toEqual([-EIO, -EIO])
+  own = {}
+  expect(openFile("file")).toBeGreaterThanOrEqual(0)
+})
+test("a file is written where it was when the computer doesn't open it once more for the end", () => {
+  const { by, seat } = world
+  const file = openFile("file")
+  own = { openData: () => -EACCES }
+  expect(by.setFlags(seat.proc, file, FdFlag.APPEND)).toBe(-EACCES)
+  own = {}
+  expect([write(file, "X"), textAt("file")]).toEqual([1, "Xnside"])
+})
+test("a descriptor that a program guesses is of no use before its file is open", () => {
+  const next = openFile("file")
+  expect(close(next)).toBe(0)
+  const answers: number[] = []
+  before("create", () =>
+    answers.push(write(next, "x", other), placeOf(next, other), close(next, other)),
+  )
+  expect(openFile("new", { oflags: NEW })).toBe(next)
+  expect(answers).toEqual([-EBADF, -EBADF, 0])
+  // Whoever closes it means it.
+  expect(write(next, "x")).toBe(-EBADF)
+  expect(textAt("new")).toBe("")
+})
+testClosing("what a program has closed is closed on the computer, also before it was open", () => {
+  const next = openFile("file")
+  expect(close(next)).toBe(0)
+  expect(openIn(tree)).toEqual(opened)
+  before("create", () => close(next, other))
+  expect(openFile("new", { oflags: NEW })).toBe(next)
+  expect(openIn(tree)).toEqual(opened)
+})
+test("a file that isn't opened after all takes nothing from whoever has its descriptor by then", () => {
+  const next = openFile("file")
+  expect(close(next)).toBe(0)
+  let theirs = -1
+  own = {
+    create() {
+      close(next, other)
+      theirs = openFile("a/file", {}, other)
+      return -ENOSPC
+    },
+  }
+  expect(openFile("new", { oflags: NEW })).toBe(-ENOSPC)
+  expect(theirs).toBe(next)
+  expect(write(theirs, "own")).toBe(3)
+  expect(textAt("a/file")).toBe("ownide")
+})
+test("a write that the computer makes only in part moves on by that part, and one that fails doesn't", () => {
+  const file = openFile("file")
+  let isFull = false
+  own = {
+    write(to, from, position) {
+      if (isFull) return -ENOSPC
+      isFull = true
+      return computer.write(to, from.subarray(0, SHORT), position)
+    },
+  }
+  expect([write(file, "abcdef"), placeOf(file)]).toEqual([SHORT, SHORT])
+  expect([write(file, "abcdef"), placeOf(file)]).toEqual([-ENOSPC, SHORT])
+  expect(textAt("file")).toBe("abcide")
+})
+test("nothing is written at a place that is too far for a number, and least of all at the start", () => {
+  const file = openFile("file")
+  const { by, seat } = world
+  const last = Number.MAX_SAFE_INTEGER
+  expect(by.call(seat.proc, "fd_seek", file, last, Whence.SET)).toBe(0)
+  // So a file system answers that has room for such a file.
+  own = { write: (_, from) => from.length }
+  expect(write(file, "a")).toBe(1)
+  own = {}
+  expect([write(file, "b"), textAt("file")]).toEqual([-EFBIG, INSIDE])
+})
+test("what is written at the end goes behind what somebody else has written there meanwhile", () => {
+  const file = openFile("file", { fdflags: FdFlag.APPEND })
+  before("write", () => fs.appendFileSync(tree.at("file"), "-theirs"))
+  expect(write(file, "-own")).toBe(4)
+  const text = `${INSIDE}-theirs-own`
+  expect([textAt("file"), placeOf(file)]).toEqual([text, text.length])
+})
+test("a short line in several pieces goes to the computer in one write", () => {
+  const lengths: number[] = []
+  own = {
+    write: (to, from, position) => (lengths.push(from.length), computer.write(to, from, position)),
+  }
+  const file = openFile("file", { fdflags: FdFlag.APPEND })
+  expect(writePieces(file, ["one", " line", "\n"])).toBe(0)
+  expect([lengths, textAt("file")]).toEqual([[9], `${INSIDE}one line\n`])
+})
+test("a date from before 1970 stays when a program changes the other one", () => {
+  const before = new Date(-4750)
+  fs.utimesSync(tree.at("file"), before, before)
+  const { by, seat } = world
+  const file = openFile("file")
+  expect(by.setReadTime(seat.proc, file, 1_600_000_000_000_000_000n)).toBe(0)
+  const { atimeMs, mtimeMs } = fs.statSync(tree.at("file"))
+  expect([atimeMs, mtimeMs]).toEqual([1_600_000_000_000, before.getTime()])
+})
+test("a program that wants its writes to be on the disk gets that from the computer", () => {
+  const asked: number[] = []
+  own = {
+    openData: (file, flags) => (asked.push(flags), computer.openData(file, flags)),
+    save: () => -EIO,
+  }
+  const { by, seat } = world
+  const file = openFile("file", { access: Access.Write, fdflags: FdFlag.SYNC })
+  openFile("file", { fdflags: FdFlag.DSYNC })
+  expect(by.setFlags(seat.proc, file, FdFlag.APPEND)).toBe(0)
+  expect(asked).toEqual([
+    For.WRITING | For.SAVING,
+    For.BOTH | For.SAVING_CONTENTS,
+    For.WRITING | For.SAVING | For.APPENDING,
+  ])
+  expect(by.call(seat.proc, "fd_sync", file)).toBe(-EIO)
+})

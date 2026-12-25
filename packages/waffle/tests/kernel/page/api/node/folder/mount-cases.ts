@@ -27,12 +27,15 @@ const LARGE_BYTES = 1 << 24
 const KILLED = 137
 /** Has a file open and computes. */
 const HOLDS = "exec 3</host/a/b/file; while :; do :; done"
-/** Each does nothing but calls of one kind. */
+/** Each does nothing but calls of one kind. Two of them run at a time. */
 const BUSY: Readonly<Record<string, string>> = {
   open: "while :; do for i in 1 2 3 4 5 6 7 8; do : < /host/a/b/file; done; done",
   read: "while :; do cat /host/large; done > /dev/null",
   list: "while :; do echo /host/*/*; done > /dev/null",
   start: "while :; do /host/script; done > /dev/null",
+  write: "while :; do cat /host/large > /host/$$; done",
+  append: "while :; do for i in 1 2 3 4 5 6 7 8; do echo $i >> /host/log; done; done",
+  rename: "cd /host; mkdir $$; while :; do mv $$ $$.new; mv $$.new $$; done",
 }
 
 const MOUNTED: readonly FolderCase[] = [
@@ -131,9 +134,8 @@ const APART: readonly PageCase[] = [
       }),
   },
   {
-    name: "what is no folder of a disk, or would be written, is refused in words",
+    name: "what is no folder of a disk is refused in words",
     right: [
-      "Programs can't write in a folder of the computer yet. Mount it with readOnly",
       "No such file or directory: /top/none",
       "Not a directory: /top/file",
       "/proc is on a file system of the kind 0x9fa0, which programs may not use",
@@ -143,7 +145,6 @@ const APART: readonly PageCase[] = [
     got: (place) =>
       inTree(async (tree) => {
         const orders: readonly FolderOptions[] = [
-          { readOnly: false },
           { hostPath: tree.at("none") },
           { hostPath: tree.at("file") },
           { hostPath: "/proc" },
@@ -179,7 +180,7 @@ const APART: readonly PageCase[] = [
 async function endAfter(ms: number, script: string, tree: Tree): Promise<void> {
   const own = new Place()
   const { runtime } = own
-  await runtime.mounts.mount(folder(tree))
+  await runtime.mounts.mount(folder(tree, { readOnly: false }))
   const running = Promise.allSettled([own.sh(script), own.sh(script)])
   await sleep(ms)
   await runtime.dispose()

@@ -13,6 +13,7 @@ import { folderOf } from "./install.ts"
 import { isStorage, nameOf, System } from "./systems.ts"
 import { Table, TABLE_BYTES, TOP } from "./table.ts"
 import { Turn, TURN_WORDS } from "./turn.ts"
+import type { Entry } from "./walk.ts"
 
 const LINUX = "linux"
 const refused = (why: string): VfsErrnoError => new VfsErrnoError(Errno.ENOTSUP, why)
@@ -30,23 +31,22 @@ export class Folders implements HostFolders {
   open(order: FolderOrder): void {
     if (process.platform !== LINUX)
       throw refused(`A folder of the computer needs Linux, and this is ${process.platform}`)
-    if (!order.readOnly)
-      throw refused("Programs can't write in a folder of the computer yet. Mount it with readOnly")
     const { computer } = this
     const name = toStore(order.hostPath)
     const top = must(computer.openTop(order.hostPath), name)
     try {
-      this.mustBeFit(top, order.hostPath)
-      this.enter(top, must(computer.mountOf(top), name), order)
+      const seen = computer.look(top)
+      if (typeof seen === "number") throw failure(-seen, name)
+      this.mustBeFit(top, seen, order.hostPath)
+      this.enter({ file: top, seen, isShut: false }, must(computer.mountOf(top), name), order)
     } catch (error) {
       computer.close(top)
       throw error
     }
   }
   /** Files can only be found by their descriptors in the `/proc` of this very process, and only storage has files for programs. */
-  private mustBeFit(top: number, hostPath: string): void {
+  private mustBeFit(top: number, seen: Seen, hostPath: string): void {
     const { computer } = this
-    const seen = this.look(top, hostPath)
     const byName = computer.systemOfNames() === System.PROC ? computer.lookByName(top) : undefined
     if (typeof byName !== "object" || !isSame(byName, seen))
       throw refused("A folder of the computer needs /proc of this process")
@@ -57,12 +57,7 @@ export class Folders implements HostFolders {
         `${hostPath} is on a file system of the kind ${nameOf(system)}, which programs may not use`,
       )
   }
-  private look(top: number, hostPath: string): Seen {
-    const seen = this.computer.look(top)
-    if (typeof seen === "number") throw failure(-seen, toStore(hostPath))
-    return seen
-  }
-  private enter(top: number, mount: number, order: FolderOrder): void {
+  private enter(top: Entry, mount: number, order: FolderOrder): void {
     const { table } = (this.shared ??= this.newTable())
     // Also when a program is still in a call with the last one.
     if (!table.takeRow(TOP))
@@ -72,7 +67,7 @@ export class Folders implements HostFolders {
       )
     const { readOnly, noexec, crossMounts, owner } = order
     table.mounted({ mount, readOnly, noexec, crossMounts, owner })
-    table.set(TOP, top, false)
+    table.set(TOP, top)
     table.leave(TOP)
   }
   private newTable(): ForThreads {
@@ -91,8 +86,7 @@ export class Folders implements HostFolders {
     // is a Worker of Node, that closes at its end each descriptor that it has opened and not closed, by its number.
     table.dropFor(table.ticketOf(TOP), PAGE_TURN)
     await shared.whenClosed()
-    const top = table.leaveDropped(TOP)
-    if (top >= 0) this.computer.close(top)
+    for (const top of table.leaveDropped(TOP)) this.computer.close(top)
   }
   /** All threads have ended, and nobody uses anything any more. */
   end(): void {
