@@ -1931,6 +1931,12 @@ test("the job for the kernel's core runs the cases of programs in Rust, in Bun a
   expect(step.if).toBe(isHere)
   expect(step["working-directory"]).toBe("packages/waffle")
   expect(step["continue-on-error"]).toBeUndefined()
+  // Some of the notes about the older C programs are of one core alone.
+  expect(record(kernelCoreSteps[at + 1])).toEqual({
+    ...step,
+    name: "Run the older C programs with the core in Rust",
+    run: "bun tests/kernel/run.ts c-programs chromium new --side-by-side 3 --known-seconds 5",
+  })
   const before = kernelCoreSteps.slice(0, at)
   const sdk = record(before.find((item) => item.id === "sdk"))
   // Without `LAB_CORE` all of them would run in TypeScript, and be right.
@@ -2003,7 +2009,9 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     "packages/waffle/scripts/build-wasi-libc.sh",
     "packages/waffle/scripts/wasi-libc.json",
     "packages/waffle/tests/kernel/guests/threads/threads.c",
-    Array.from(new Glob("packages/waffle/tests/programs/**/*").scanSync(repositoryRoot)),
+    ["programs/**/*", "fixtures/*.{c,expected}", "pthread-conformance/vendor/**/*"].flatMap(
+      (files) => Array.from(new Glob(`packages/waffle/tests/${files}`).scanSync(repositoryRoot)),
+    ),
   )
   for (const path of inputs) expect(existsSync(join(repositoryRoot, path)), path).toBe(true)
   expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])

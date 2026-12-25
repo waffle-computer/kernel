@@ -30,7 +30,7 @@ export interface Producer {
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes)
 
 /** One `sha256sum` line per module, so none can be replaced or left out alone. */
-export function checksumsOf(root: string, { folder, modules }: BuiltWasm): string {
+function checksumsOf(root: string, { folder, modules }: BuiltWasm): string {
   const line = (module: string): string =>
     `${sha256(readFileSync(join(root, folder, module))).digest("hex")}  ${module}\n`
   return modules.map(line).join("")

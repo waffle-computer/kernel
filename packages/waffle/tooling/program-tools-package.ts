@@ -171,7 +171,7 @@ export const WAFFLIFY: BuiltWasm = {
 }
 
 /** The kernel's core. The archive has it when the runtime does, and until then only this repository builds it. */
-export const KERNEL_ASSETS = {
+const KERNEL_ASSETS = {
   /** `CORE_FILE` in `kernel/core/source.ts`. */
   core: "kernel.wasm",
   /** `LANES_FILE` there. */
