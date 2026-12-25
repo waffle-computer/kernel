@@ -2,15 +2,15 @@ import { canonical, sha256 } from "./canonical.ts"
 import type { Counts } from "./properties.ts"
 import { formatSeed, type Seed } from "./random.ts"
 import { JobKind, type FailureSummary, type RunSummary, type Usage } from "./shard.ts"
+import type { AnySuite } from "./runner.ts"
 import { MAX_SHRINK_RUNS } from "./shrink.ts"
-import type { Suite } from "./suite.ts"
 import { Verdict } from "./trace.ts"
 import { runInWorker, type WorkerResult } from "./worker-process.ts"
 
 export interface CampaignOptions {
   /** The program that workers run: it calls `main` with the same suites. */
   readonly main: string
-  readonly suite: Suite
+  readonly suite: AnySuite
   readonly mutant?: string
   readonly seeds: readonly Seed[]
   /** How many processes share the seeds. It never changes a result. */
@@ -51,7 +51,7 @@ function firstWitness(runs: readonly RunSummary[], property: string): string | u
 }
 
 function unaskedStates(
-  { sometimes }: Suite,
+  { sometimes }: AnySuite,
   runs: readonly RunSummary[],
 ): ReadonlyMap<string, number> {
   const seeds = new Map<string, number>()

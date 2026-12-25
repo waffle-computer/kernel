@@ -1,6 +1,6 @@
 import { PAGE } from "../../../kernel/core.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
-import { APART } from "../../../../store/disk/root.ts"
+import { APART } from "../../../../store/disk/flushes.ts"
 import type { SegmentLog } from "../../../../store/disk/segment-log.ts"
 import { SEGMENT } from "../../../../store/disk/space.ts"
 import { LateCheck } from "./checks.ts"

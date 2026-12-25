@@ -4,7 +4,7 @@
  */
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
 import type { Machine, StartMachine } from "../../../../kernel/page/api/page.ts"
-import { createRuntime } from "../../../../kernel/page/api/start.ts"
+import { createRuntime, startWith } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import type { Kernel } from "../../core.ts"
 
@@ -26,7 +26,7 @@ export interface PageCase {
 /** One runtime, and what it holds. */
 export class Place {
   /** Without a page there is another one. */
-  static start: StartMachine = startMachine
+  static start: StartMachine = startWith(async () => ({ startMachine }))
   private machine: Machine | undefined
   readonly runtime: Runtime
   constructor(options: RuntimeOptions = {}) {

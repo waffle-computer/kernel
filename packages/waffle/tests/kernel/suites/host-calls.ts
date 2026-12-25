@@ -14,7 +14,7 @@ import { Engine, When } from "../runner/names.ts"
 import { PACKAGE } from "../runner/places.ts"
 import { programFile } from "../runner/programs.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
-import type { TestRun } from "../runner/test-run.ts"
+import { answerOf, type TestRun } from "../runner/test-run.ts"
 import { checkOutput, OF_CASES, olderPrograms } from "./page-calls.ts"
 
 const Host = { Bun: "bun", Node: "node" } as const
@@ -233,8 +233,9 @@ async function hostCalls(run: TestRun): Promise<void> {
   }))
   const cases = calls.concat(programs, alone)
   const last = { name: "the process ends by itself after all runtimes", work: () => host.leave() }
+  const describe = () => answerOf(host.ask<string>("describe"))
   for (const { name, work } of run.choose(cases.concat(last)))
-    if (!(await run.test(name, work, { limitMs: HANG_MS, describe: () => host.ask("describe") })))
+    if (!(await run.test(name, work, { limitMs: HANG_MS, describe })))
       // It may still have its runtime.
       await again()
 }
