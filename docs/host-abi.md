@@ -2842,6 +2842,10 @@ the program's own fd 2 before anybody hears of the end: the engine's text for a 
 file, a pipe or the terminal. The program ends with status 1. A stack that runs out ends it with
 `SIGSEGV` and without a message, as on Linux.
 
+A system call that breaks down halfway ends the program in the same way, and the message names the
+error that broke the call. The kernel first takes back what the call had begun, so no other program
+waits for it while the message is written.
+
 An earlier exit or signal leaves nothing to say. When several threads break down, the first one
 speaks, and the others stand still until the process is over. A signal that comes while the
 message is being written ends the program as a signal does.
