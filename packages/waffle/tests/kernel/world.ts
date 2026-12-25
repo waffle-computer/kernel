@@ -143,6 +143,7 @@ export const answering: Answering = {
 export const idle: Lifecycle = {
   exec: () => 0,
   spawn: () => 0,
+  leaveSpawn: () => {},
   forkReserve: () => 0,
   willFork: () => {},
   spawnThread: () => 0,

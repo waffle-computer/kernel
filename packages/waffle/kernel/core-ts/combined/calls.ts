@@ -125,6 +125,8 @@ export interface FileCalls {
 export interface Lifecycle {
   exec(p: Task, request: ExecRequest): number
   spawn(p: Task, request: SpawnRequest): number
+  /** A signal has ended the `spawn` that this process waited in. */
+  leaveSpawn(p: Task): void
   forkReserve(p: Task): number
   /** It controls a terminal, as a shell with a prompt does, so it will fork for the first command. */
   willFork(p: Task): void
@@ -1179,6 +1181,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
       p.handled = outer
       return (ENDING >> signal & 1) !== 0
     }
+  }
+  takeAskedPage({ slot }: Task): boolean {
+    return this.files.questions.takeAsker(slot)
+  }
+  leaveSpawn(p: Task): void {
+    this.lifecycle.leaveSpawn(p)
   }
   /** The program has taken this one. When a handler's call takes several, the first counts. */
   handles(p: Task, signal: number): void {
