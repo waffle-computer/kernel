@@ -308,7 +308,13 @@ const cases: Cases = {
     const file = new OpenFile(f, h.world)
     file.write(bytesOf(OLD, PAGE), 0)
     const cold = new ColdFile(h, NAME)
-    const read = (): number | undefined => file.page.rust.read(file.handle, new Uint8Array(PAGE), 0)
+    const { rust } = file.page
+    /** One that need not wait is a step of the page, which is over then. */
+    const read = (): number | undefined => {
+      const count = rust.read(file.handle, new Uint8Array(PAGE), 0)
+      if (count !== BLOCK) rust.over()
+      return count
+    }
     f.equal("the first read", read(), BLOCK)
     answerAll(h, -Errno.IO)
     f.equal("the disk could not", read(), -Errno.IO)

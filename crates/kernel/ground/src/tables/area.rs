@@ -47,8 +47,9 @@ row! {
         need_of: Own<OrZero<InodeId>> = NEED_OF;
         need_first: Own<i32> = NEED_FIRST;
         need_count: Own<u32> = NEED_COUNT;
-        /// How often a call of the page has asked for that, see `ask_disk` in the core.
+        /// How often a call of the page has asked for that, and the ticket of the save that it waits for, see `ask_disk` in the core.
         asked_before: Own<u32> = ASKED_BEFORE;
+        asked_save: Own<i32> = ASKED_SAVE;
         /// For whom the page acts in its next call, and what it says about the paths, see `rights` in the core.
         acts_as: Own<ActsAs> = ACTS_AS;
         asked: [Asked; area::ASKED_ROOM as usize] = ASKED;

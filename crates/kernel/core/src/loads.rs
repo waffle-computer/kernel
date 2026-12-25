@@ -129,7 +129,9 @@ pub fn is_disk_gone() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn file_over(caller: u32) {
     let me = Caller::of(caller);
-    me.area().asked_before().put(0);
+    let area = me.area();
+    area.asked_before().put(0);
+    area.asked_save().put(0);
     let state = me.slot.load().state();
     state
         .without_lock()

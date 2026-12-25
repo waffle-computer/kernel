@@ -99,6 +99,13 @@ export class FilesInRust {
   get hasMade(): boolean {
     return this.core.hasMade
   }
+  /** See `PageCore.asked`, and `over` for the end of a step that has made calls here. */
+  get asked(): number {
+    return this.core.asked
+  }
+  over(): void {
+    this.core.over()
+  }
   /** `undefined` for a file that TypeScript has opened. */
   close(handle: number): number | undefined {
     const { core, slot, opened } = this
