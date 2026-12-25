@@ -470,9 +470,9 @@ Some limits follow from running in a browser:
 `fd_filestat_set_times` and `path_filestat_set_times` follow `utimensat(2)`. Each time is set
 independently: `ATIM` or `MTIM` takes the given value, `ATIM_NOW` or `MTIM_NOW` takes the
 filesystem clock, and neither leaves that time unchanged. A time with its `NOW` flag, or an
-unknown flag bit, is `EINVAL` (28). With no time selected the call succeeds without looking at
-the file, as on Linux. Any change also sets ctime to the current time. The inode owner or root
-can set times on a file without write permission. A read-only mount still blocks the change.
+unknown flag bit, is `EINVAL` (28). With no time selected the call changes nothing. Any change
+also sets ctime to the current time. The inode owner or root can set times on a file
+without write permission. A read-only mount still blocks the change.
 
 Filestat records report atime, mtime and ctime separately, with the full unsigned 64-bit
 nanosecond value a guest set, including across reloads of OPFS workspaces. The
@@ -3467,7 +3467,7 @@ it, including after a failed exec. A root process starts with `022`.
 operation, so no observer sees another mode and no second call needs the set-mode right:
 
 - the permission bits are `mode & 0777 & ~umask`;
-- a new file takes the set-user-ID, set-group-ID and sticky bits of the request too, as on Linux;
+- a file never gets set-user-ID, set-group-ID or sticky bits from the request;
 - a directory keeps a requested sticky bit, and gets set-group-ID only when its parent has it,
   together with the parent's group.
 
@@ -4157,20 +4157,6 @@ leaves the destination untouched. `fd_pwrite` discards the bytes and reports the
 length of the vectors, including zero for an empty write. Both calls check the same guest
 memory ranges as `fd_read` and `fd_write`. The position stays zero across duplicates and
 sibling threads.
-
-### Long writes
-
-A write to a file is one change for everybody else. Whoever reads, writes or cuts the file
-meanwhile comes before all of it or after it, as on Linux. This holds for up to a sixteenth of the
-page cache, and for at most 4 MiB. A longer write goes in steps of that size, and so does one for
-which too few pages are free:
-
-- The position of the open file is behind all of the bytes after the first step, so two programs
-  that share it never write to the same place.
-- With `O_APPEND` each step goes to the end that the file has then. The bytes of two such writes
-  can mix, a step at a time. On Linux they don't.
-- When somebody cuts the file between two steps, the bytes behind the new end are lost, and the
-  call still answers the full count. It is as if the cut had come after the write.
 
 ## Advisory file locks
 

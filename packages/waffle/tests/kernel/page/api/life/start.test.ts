@@ -6,6 +6,11 @@ import { readLife } from "../../../../../kernel/page/api/life/options.ts"
 import type { PageView } from "../../../../../kernel/page/api/life/parking.ts"
 import { live, type Surroundings } from "../../../../../kernel/page/api/life/run.ts"
 import {
+  Fate,
+  hearOfVolume,
+  type VolumeNews,
+} from "../../../../../kernel/page/api/life/volume-news.ts"
+import {
   createRuntime,
   runtimeAvailability,
   startWith,
@@ -97,6 +102,21 @@ test("a start that fails says why, to each call and as its last stage", async ()
   // The page knows about it, so the end has nothing to tell.
   await runtime.dispose()
   expect(runtimeAvailability().state).toBe("free")
+})
+test("other tabs can know a runtime with a volume by its name, and that is told before it asks for the volume", () => {
+  const told: VolumeNews[] = []
+  const stop = hearOfVolume((news) => told.push(news))
+  const { life } = startLater({ filesystem: { storage: "opfs", name: "notes" } })
+  stop()
+  expect(life.name).not.toBe("")
+  expect(told).toEqual([{ fate: Fate.Starting, life: life.name }])
+})
+test("a runtime without a volume tells nobody of one", () => {
+  const told: VolumeNews[] = []
+  const stop = hearOfVolume((news) => told.push(news))
+  startLater()
+  stop()
+  expect(told).toEqual([])
 })
 /** One that has no process left for the page. */
 function crowdedMachine(stop: Machine["stop"]): Machine {
