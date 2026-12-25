@@ -584,6 +584,8 @@ export class LaneHost extends Host {
   private leave(runner: Runner, error: unknown): void {
     const p = runner.task
     if (!p) return
+    // First, because what follows throws in a Worker that was told to stop, and `work` waits for whoever is moving.
+    runner.moving = false
     this.conclude(p, runner.seat ? causeOf(runner.seat, error) : error)
     runner.task = undefined
     this.waiting.delete(p.slot)
