@@ -509,7 +509,7 @@ const fileCallsFail =
       ["RuntimeFileError", reason, reason === "other-version", undefined, "text"],
     )
   }
-/** Only `onLoad` hears why. To the program that starts it, the file can't be read. */
+/** The page hears why. To the program that starts it, the file can't be read. */
 async function adapterCodeIsGone({ tab, server }: Bench): Promise<string | undefined> {
   server.answer(LANES, GONE["is gone"]!)
   await tab.evaluate(begin, {})
