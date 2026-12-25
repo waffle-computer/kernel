@@ -1,6 +1,10 @@
 /** Wrong mounts are refused before anything starts, and what is right is copied then. */
 import { expect, test } from "bun:test"
-import { mountOrder, readMounts } from "../../../../../kernel/page/api/mounts/options.ts"
+import {
+  type FolderOrder,
+  mountOrder,
+  readMounts,
+} from "../../../../../kernel/page/api/mounts/options.ts"
 import { NotBuiltYet } from "../../../../../kernel/page/api/not-built.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { MountSpec } from "../../../../../kernel/page/types/mounts.ts"
@@ -85,7 +89,7 @@ test.each([
 })
 test("a folder of the computer belongs to the usual user, and what is said of it is copied", () => {
   const spec = { at: "/a", type: "host", hostPath: "/b" } as const
-  const usual = {
+  const usual: FolderOrder = {
     type: "host",
     place: "/a",
     isMade: false,
