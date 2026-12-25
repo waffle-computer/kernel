@@ -563,13 +563,16 @@ const cases: Readonly<Record<string, Case>> = {
   "a file whose last name is gone gets no other one"(f) {
     for (const isDurable of [false, true]) {
       const h = new Hand(isDurable)
+      h.addProc()
       const program = new Program(h)
       h.world.kernel.beFirst(0)
       const [path, name] = ["/open/gone", "/open/back"]
       f.equal("open", program.open(path, Rights.BOTH, 0, Open.CREAT), 0)
       const fd = program.opened!
-      f.equal("unlink", unlink(h, path), 0)
-      f.equal("link", link(h, `/proc/self/fd/${fd}`, name, FOLLOW), Errno.NOENT)
+      const again = (): number => link(h, `/proc/self/fd/${fd}`, name, FOLLOW)
+      f.equal("link while it has a name", again(), 0)
+      for (const each of [path, name]) f.equal(`unlink ${each}`, unlink(h, each), 0)
+      f.equal("link when it has none", again(), Errno.NOENT)
       f.equal("the name", program.stat(name), Errno.NOENT)
       f.equal("close", program.close(fd), 0)
       f.isWhole(h)
