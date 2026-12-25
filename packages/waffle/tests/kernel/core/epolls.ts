@@ -30,15 +30,19 @@ import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import { toRead, toWrite } from "./polling.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
 import { openAs, Rights } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { inet, unix } from "./socket-steps.ts"
-import { Talker } from "./talker.ts"
+import { socketsOf } from "./sockets.ts"
+import { onWakes, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
 const PIPE_BYTES = 65536
 const PORT = 5000
+/** On another computer. */
+const FAR = inet(PORT, [10, 0, 0, 1])
 /** Of the watches of one socket so many move in a change. */
 const MOST_MOVED = 256
 const NO_SUCH_FD = 40
@@ -93,6 +97,30 @@ function sleeps(
   const isSo =
     wanted === Infinity ? sleeps === wanted : sleeps > wanted - 10_000 && sleeps <= wanted
   f.isTrue(`it looks again in ${sleeps} ms instead of ${wanted}`, isSo)
+}
+/** The way to other computers: another thread accepts what connects there, and says what became of it. Answers its end. */
+function gatewayOf(f: Findings, h: Hand): readonly [Talker, (errno: number) => number] {
+  const { kernel } = h.world
+  const { slot } = h.task
+  const gate = new Talker(f, h, secondThread(h))
+  const listener = gate.socket()
+  const sockets = socketsOf(kernel)
+  const number = kernel.core
+    ? kernel.core.openGateway(slot, listener)
+    : sockets.openGateway(kernel.file(slot, listener))
+  kernel.setProc(slot, P.Gateway, number)
+  return [
+    gate,
+    (errno) => {
+      f.equal("accept of the gateway", gate.accept(listener), 0)
+      const end = gate.told
+      const settled = kernel.core
+        ? kernel.core.settle(slot, end, errno)
+        : sockets.settle(kernel.file(slot, end), errno)
+      f.equal("settle", settled, 0)
+      return end
+    },
+  ]
 }
 
 const cases: Readonly<Record<string, Case>> = {
@@ -392,6 +420,99 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("accept", talker.accept(listener), 0)
     f.equal("send", talker.send(talker.told, 1), 0)
     tells(f, program, epoll, "what comes", `${client} in+out`)
+    isGood(f, h)
+    isInRust(f, h, "connect")
+  },
+  "a socket that connects to another computer tells what became of it"(f) {
+    const [h, program] = programOf()
+    const talker = new Talker(f, h)
+    const [gate, settle] = gatewayOf(f, h)
+    const epoll = program.epoll()!
+    const quick = (): number => {
+      const fd = talker.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+      program.watch(epoll, fd, Ready.In | Ready.Out | EDGE)
+      tells(f, program, epoll, "a new socket", `${fd} out+hup`)
+      f.equal("connect", talker.connect(fd, FAR), NetErrno.INPROGRESS)
+      program.wait(epoll, 0)
+      return fd
+    }
+    const refused = quick()
+    f.equal("nothing while it connects", program.told, "")
+    onWakes({ f, h, program }, () => settle(NetErrno.CONNREFUSED))
+    f.equal("a wait for the refusal", program.wait(epoll, LONG_MS), 0)
+    f.equal("the refusal", program.told, `${refused} in+out+err+hup`)
+    f.equal("the second connect", talker.connect(refused, FAR), NetErrno.CONNREFUSED)
+    tells(f, program, epoll, "it is as new", `${refused} out+hup`)
+    const [one, other] = talker.pair()
+    f.equal("send to somebody else", talker.send(one, 1), 0)
+    f.equal("receive", talker.receive(other), 0)
+    tells(f, program, epoll, "others with its old pipes", "")
+    f.equal("the third connect", talker.connect(refused, FAR), NetErrno.INPROGRESS)
+    program.wait(epoll, 0)
+    f.equal("nothing while it connects again", program.told, "")
+    let end = 0
+    onWakes({ f, h, program }, () => (end = settle(0)))
+    f.equal("a wait for the connection", program.wait(epoll, LONG_MS), 0)
+    f.equal("the connection", program.told, `${refused} out`)
+    onWakes({ f, h, program }, () => f.equal("send", gate.send(end, 1), 0))
+    f.equal("a wait for what comes", program.wait(epoll, LONG_MS), 0)
+    f.equal("what comes", program.told, `${refused} in+out`)
+    onWakes({ f, h, program }, () => gate.must("shutdown", end, Shut.WRITE))
+    f.equal("a wait for the end", program.wait(epoll, LONG_MS), 0)
+    f.equal("the end", program.told, `${refused} in+out`)
+    // The end that a gateway holds is the other computer, so a close is a reset.
+    onWakes({ f, h, program }, () => f.equal("close", program.close(end), 0))
+    f.equal("a wait for the reset", program.wait(epoll, LONG_MS), 0)
+    f.equal("the reset", program.told, `${refused} in+out+err+hup`)
+    const closing = quick()
+    f.equal("close while it connects", program.close(closing), 0)
+    tells(f, program, epoll, "one that is closed", "")
+    isGood(f, h)
+    isInRust(f, h, "connect")
+  },
+  "a refusal ends every wait for the socket"(f) {
+    const [h, program] = programOf()
+    const talker = new Talker(f, h)
+    const [, settle] = gatewayOf(f, h)
+    const epoll = program.epoll()!
+    const client = talker.socket()
+    program.watch(epoll, client, Ready.In | EDGE)
+    tells(f, program, epoll, "a new socket", `${client} hup`)
+    // The one that connects sleeps while the `epoll` has a watch.
+    onWakes(talker, () => settle(NetErrno.CONNREFUSED))
+    f.equal("connect", talker.connect(client, FAR), NetErrno.CONNREFUSED)
+    tells(f, program, epoll, "it is as new", `${client} hup`)
+    const quick = talker.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    program.watch(epoll, quick, Ready.In | EDGE)
+    f.equal("connect without a wait", talker.connect(quick, FAR), NetErrno.INPROGRESS)
+    program.wait(epoll, 0)
+    onWakes(talker, () => settle(NetErrno.CONNREFUSED))
+    f.equal("poll", talker.program.poll(toRead(quick), toWrite(quick)), 0)
+    f.equal("what it hears", talker.program.heard, "1 in+err+hup, 2 out+err+hup")
+    tells(f, program, epoll, "the refusal", `${quick} in+err+hup`)
+    f.equal("the error of it", talker.connect(quick, FAR), NetErrno.CONNREFUSED)
+    tells(f, program, epoll, "and it is as new", `${quick} hup`)
+    isGood(f, h)
+    isInRust(f, h, "connect")
+  },
+  "a refused socket takes as many watches along as one that connects"(f) {
+    const [h, program] = programOf()
+    const talker = new Talker(f, h)
+    const [, settle] = gatewayOf(f, h)
+    const epoll = program.epoll()!
+    const client = talker.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    const copies = Array.from({ length: MOST_MOVED - 1 }, () => h.world.five.dup(client, 0, 0))
+    for (const fd of copies.concat(client)) program.watch(epoll, fd, Ready.Out | EDGE)
+    program.wait(epoll, 0, MOST_MOVED)
+    f.equal("all are told of a new socket", program.moved, MOST_MOVED)
+    f.equal("connect", talker.connect(client, FAR), NetErrno.INPROGRESS)
+    tells(f, program, epoll, "nothing while it connects", "")
+    settle(NetErrno.CONNREFUSED)
+    program.wait(epoll, 0, MOST_MOVED)
+    f.equal("all are told of the refusal", program.moved, MOST_MOVED)
+    f.equal("the second connect", talker.connect(client, FAR), NetErrno.CONNREFUSED)
+    program.wait(epoll, 0, MOST_MOVED)
+    f.equal("all are told that it is as new", program.moved, MOST_MOVED)
     isGood(f, h)
     isInRust(f, h, "connect")
   },
