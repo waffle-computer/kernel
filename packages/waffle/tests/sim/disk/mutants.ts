@@ -434,8 +434,8 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     name: "newest-tree-taken-for-whole",
     file: VOLUME,
-    find: "  if (!older || leadsToSame(newest!, older)) return",
-    replace: "  if (newest) return",
+    find: "  if (!older || leadsToSame(newest!, older))\n    return",
+    replace: "  if (newest)\n    return",
     caughtBy: OrderCheck.OPENS,
   },
   {
