@@ -332,7 +332,7 @@ const cases: Cases = {
     }
     const { page } = new OpenFile(f, h.world)
     for (const name of ["/open/list", "/open", "/"]) {
-      const flags = OpenFlag.DIRECTORY
+      const flags = OpenFlag.READ | OpenFlag.DIRECTORY
       const handle = page.rust.open(name, flags, 0, { acts: ActsAs.Itself })!
       const [got, want]: [string[], string[]] = [[], []]
       const errno = page.rust.readdir(handle, (...entry) => void got.push(entry.join()))

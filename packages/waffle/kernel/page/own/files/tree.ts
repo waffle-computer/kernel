@@ -300,7 +300,7 @@ export class Tree {
   private async empty(from: number, name: string, act: Act): Promise<void> {
     const { files, steps } = this
     let user = USER
-    const flags = OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
+    const flags = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
     const handle = await act(
       () => {
         user = files.uid

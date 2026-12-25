@@ -322,7 +322,7 @@ export class Steps {
     use: (handle: number) => Promise<T>,
     follow = false,
   ): Promise<T> {
-    const flags = OpenFlag.DIRECTORY | (follow ? 0 : OpenFlag.NOFOLLOW)
+    const flags = OpenFlag.READ | OpenFlag.DIRECTORY | (follow ? 0 : OpenFlag.NOFOLLOW)
     const work = (): number => this.files.open(from, name, flags, 0)
     const inRust: InRust = (rust, acts) => rust.open(name, flags, 0, { acts, from })
     return this.using(await this.step(name, work, ROOT, inRust), name, use)
