@@ -253,6 +253,44 @@ function twice(more: Partial<BlockingImport> = {}): BlockingImport {
 const CUT = -27
 const NEVER_ENDS = { restart: Restart.NOINTR, interrupted: never }
 const leaves = (): number => 0
+/** What a program does in a call that seldom waits and says when another one begins, one after the other. The call waits twice. */
+function noted(kind: "placement" | "parked", dispatch: (asked: number) => number) {
+  const did: string[] = []
+  const times = (what: string): number => did.filter((each) => each === what).length
+  const signal = {
+    isDue: false,
+    isStopped: false,
+    /** After a look that has found none. */
+    whenNone(_asked: number): void {},
+    whenCalled(_calls: number): void {},
+    whenAsleep(): void {},
+  }
+  const seat = newSeat<Proc>({ name: "a" })
+  seat.dispatch = () => {
+    did.push("asked")
+    return dispatch(times("asked"))
+  }
+  const deliverable = (): boolean => {
+    const { isDue } = signal
+    if (!isDue) signal.whenNone(times("asked"))
+    return isDue
+  }
+  const calls = { ...quiet, deliverable, isStopped: () => signal.isStopped } as Calls<Proc>
+  const sleep = (): void => {
+    did.push("asleep")
+    signal.whenAsleep()
+  }
+  const placement =
+    kind === "placement" ? jspiPlacement(calls, async () => sleep()) : parkPlacement(calls, sleep)
+  const waits = twice().call as () => number
+  const call = (): number => {
+    did.push("call")
+    signal.whenCalled(times("call"))
+    return waits()
+  }
+  const seldom = { ...NEVER_ENDS, left: { isLeft: false } }
+  return { did, signal, make: run(placement.plain(seat, call as never, "", seldom)) }
+}
 /** Far more than any call asks whether its turn is over. */
 const MOST_TICKS = 100
 /** How a program makes a call that may wait, in each placement. */
@@ -291,6 +329,50 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
     const spec = twice({ restart: Restart.SYS })
     expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
     expect(did.waits).toBe(1)
+  })
+  test("lets a call wait that seldom does and says when another one begins, when the dispatcher leaves it", async () => {
+    const { did, seat, placements } = untaken(leaves)
+    const left = { isLeft: false }
+    const { call } = twice()
+    const seldom = placements[kind].plain(seat, call as never, "ii", { ...NEVER_ENDS, left })
+    expect(await run(seldom)(1, 2)).toBe(5)
+    expect(did.waits).toBe(1)
+    expect(left.isLeft).toBe(false)
+  })
+  test("is not taken for one that was left when it comes right after a handler", async () => {
+    const { did, signal, make } = noted(kind, () => {
+      signal.isDue = false
+      return RAN
+    })
+    signal.isDue = true
+    // The next one comes once the program has looked for more, and before anybody notes what it has left.
+    signal.whenNone = (asked) => void (signal.isDue = asked === 1)
+    expect(await make()).toBe(5)
+    expect(did).toEqual(["call", "asked", "call", "asked", "call"])
+  })
+  test("is not taken for one that was left when another thread has had that one", async () => {
+    const { did, signal, make } = noted(kind, (asked) => {
+      signal.isDue = false
+      return asked === 1 ? 0 : RAN
+    })
+    signal.isDue = true
+    // While the call looks once more.
+    signal.whenCalled = (calls) => void (signal.isDue ||= calls === 2)
+    expect(await make()).toBe(5)
+    expect(did).toEqual(["call", "asked", "call", "asked", "call"])
+  })
+  test("is handled before the call looks again when the program was stopped", async () => {
+    const { did, signal, make } = noted(kind, () => {
+      // It leaves the signal for as long as it is stopped.
+      if (signal.isStopped) return 0
+      signal.isDue = false
+      return RAN
+    })
+    signal.isDue = signal.isStopped = true
+    signal.whenAsleep = () => void (signal.isStopped = false)
+    expect(await make()).toBe(5)
+    const leavesIt = ["call", "asked", "asked", "asked"]
+    expect(did).toEqual(leavesIt.concat("call", "asleep", "asked", "call"))
   })
   test("is asked for before a time limit ends the call, and is not in its way once the dispatcher leaves it", async () => {
     const { did, seat, placements } = untaken(leaves)
@@ -352,4 +434,57 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
     expect(await check(0, 0)).toBe(0)
     expect(did).toEqual({ waits: 1, handled: 1 })
   })
+})
+
+describe.each(["placement", "parked"] as const)("a call whose program is stopped, %s", (kind) => {
+  test.each([
+    ["waits", "itself"],
+    ["seldom waits", "itself"],
+    ["waits", "another program"],
+    ["seldom waits", "another program"],
+  ])(
+    "ends for a handler when the program goes on, and isn't made again first, when it %s and %s stops it",
+    async (how, who) => {
+      const did = { calls: 0, handled: 0 }
+      let [isStopped, isDue, stops] = [false, false, 0]
+      const calls = {
+        ...quiet,
+        isStopped: () => isStopped,
+        stops: () => stops,
+        deliverable: () => isDue && !isStopped,
+      } as Calls<Proc>
+      const seat = newSeat<Proc>({ name: "a" })
+      seat.dispatch = () => {
+        isDue = false
+        did.handled++
+        return RAN
+      }
+      const stop = (): void => {
+        isStopped = true
+        stops++
+      }
+      /** SIGCONT, for which there is a handler. Another program may have stopped this one only while it slept. */
+      const goOn = (): void => {
+        if (!isStopped) stop()
+        isStopped = false
+        isDue = true
+      }
+      /** As a read of the terminal does in the background. There would be something to read once it goes on. */
+      const call = (): number => {
+        if (did.calls === 0 && who === "itself") stop()
+        return did.calls++ === 0 ? BLOCK : 5
+      }
+      const placement = {
+        placement: jspiPlacement<Proc>(calls, async () => goOn()),
+        parked: parkPlacement<Proc>(calls, goOn),
+      }[kind]
+      const waits = { restart: Restart.SYS, interrupted: () => CUT }
+      const result =
+        how === "waits"
+          ? begins[kind](placement.blocking(seat, { arity: 2, call, ...waits }))(0, 0)
+          : run(placement.plain(seat, call as never, "ii", waits))(0, 0)
+      expect(await result).toBe(CUT)
+      expect(did).toEqual({ calls: 1, handled: 1 })
+    },
+  )
 })

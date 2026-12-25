@@ -1,7 +1,9 @@
 //! Where a process works: `chdir` and `fchdir`. It has that directory open, so nobody gets the row while it works there.
-use crate::calls::{AT_CWD, Caller, Given, begin, inode_of, staged_path, with_paths};
-use crate::files::{Dropped, fill_handle, find, free_file};
+use crate::calls::{AT_CWD, Caller, Given, begin, node_of, staged_path, with_paths};
+use crate::ends::{can_drop_alone, drop_file};
+use crate::files::{fill, find_node, free_file};
 use crate::path::Who;
+use crate::proc;
 use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, FileType, access, may, open_flag};
 use abi::{Answer, Refusal};
@@ -9,10 +11,11 @@ use core::arch::wasm32::v128;
 use ground::Cut;
 use ground::edit::{Edit, edit};
 use ground::free::Free;
-use ground::ids::{FileId, HandleId, InodeId};
-use ground::tables::files::{Descriptor, File, FileFlags};
+use ground::ids::{FileId, HandleId, Node};
+use ground::lock::Quiet;
+use ground::tables::files::{Descriptor, FileFlags};
 use ground::tables::global;
-use ground::tables::store::HandleOwner;
+use ground::tables::store::OpenedBy;
 
 /// What a directory is open for where a process works.
 const READABLE: FileFlags = FileFlags::new(0, access::READ, false);
@@ -20,7 +23,7 @@ const READABLE: FileFlags = FileFlags::new(0, access::READ, false);
 #[unsafe(no_mangle)]
 pub extern "C" fn chdir(
     caller: u32,
-    _: i32,
+    directory: i32,
     _: i32,
     bytes: u32,
     a: v128,
@@ -28,12 +31,12 @@ pub extern "C" fn chdir(
     c: v128,
     d: v128,
 ) -> Answer {
-    let given = Given::new(AT_CWD, true, bytes, Head64(a, b, c, d));
+    let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
-            let inode = find(edit.quiet(), question)?;
-            work_in(edit, me, inode)
+            let node = find_node(edit.quiet(), question)?;
+            work_in(edit, me, node)
         })
     })
 }
@@ -42,14 +45,14 @@ pub extern "C" fn chdir(
 pub extern "C" fn chdir_staged(caller: u32, bytes: u32) -> Answer {
     const UNUSED: i32 = 0;
     let Head64(a, b, c, d) = staged_path(caller);
-    chdir(caller, UNUSED, UNUSED, bytes, a, b, c, d)
+    chdir(caller, AT_CWD, UNUSED, bytes, a, b, c, d)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn fchdir(caller: u32, fd: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
-        let inode = inode_of(me.directory(fd).ok_or(Errno::EBADF)?)?;
-        work_in(edit, me, inode)
+        let node = node_of(me.directory(fd).ok_or(Errno::EBADF)?)?;
+        work_in(edit, me, node)
     })
     .into()
 }
@@ -60,12 +63,12 @@ pub extern "C" fn settle_in(caller: u32) -> Answer {
     const AFTER_THE_USUAL: u32 = 3;
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
-        work_in(edit, me, InodeId::ROOT)?;
+        work_in(edit, me, Node::ROOT)?;
         let root = open_again(
             edit,
             me,
-            InodeId::ROOT,
-            NAMELESS,
+            Node::ROOT,
+            OpenedBy::UNKNOWN,
             open_flag::READ,
             FileKind::Directory,
             READABLE,
@@ -79,71 +82,70 @@ pub extern "C" fn settle_in(caller: u32) -> Answer {
 }
 /// That takes the right to search the directory, not to list it.
 #[inline(always)]
-fn work_in(edit: Edit, me: Caller, inode: InodeId) -> Result<(), Refusal> {
-    let (row, mode) = (inode.row(), inode.row().mode().get());
-    if !mode.is(FileType::Dir) {
-        return Err(Errno::ENOTDIR.into());
-    }
-    if !Who::of(me.process).may(row, mode, may::SEARCH) {
-        return Err(Errno::EACCES.into());
-    }
+fn work_in(edit: Edit, me: Caller, node: Node) -> Result<(), Refusal> {
+    let quiet = edit.quiet();
+    can_work_in(quiet, me, node)?;
     let cwd = me.process.cwd();
-    let old = cwd
-        .get()
-        .map(|old| Dropped::of(edit.quiet(), old))
-        .transpose()?;
+    let old = cwd.get();
+    if !old.is_none_or(|old| can_drop_alone(quiet, old)) {
+        return Err(Refusal::NotHere);
+    }
     let flags = open_flag::DIRECTORY | open_flag::PATH;
-    let file = open_again(
-        edit,
-        me,
-        inode,
-        NAMELESS,
-        flags,
-        FileKind::Directory,
-        READABLE,
-    )?;
+    let name = OpenedBy::UNKNOWN;
+    let file = open_again(edit, me, node, name, flags, FileKind::Directory, READABLE)?;
     edit.set(cwd, Some(file));
     if let Some(old) = old {
-        old.go(&mut edit.notes());
+        drop_file(*edit, old);
     }
     Ok(())
 }
-/// For [`open_again`]: a directory doesn't say by which name it was opened.
-const NAMELESS: i32 = 0;
-/// Another open file on what somebody has found or open. It is for one place, which the caller fills. `name` is for `Handle::dir_at`,
-/// `flags` are the store's, and `own` those of the open file.
+/// It has to be a directory that this process may search.
+#[inline(always)]
+fn can_work_in(quiet: Quiet, me: Caller, node: Node) -> Result<(), Errno> {
+    let who = Who::of(me.process);
+    let inode = match node {
+        Node::Stored(inode) => inode.row(),
+        Node::Computed(file) => return proc::may_search(quiet, who.uid, file),
+    };
+    let mode = inode.mode().get();
+    if !mode.is(FileType::Dir) {
+        return Err(Errno::ENOTDIR);
+    }
+    if !who.may(inode, mode, may::SEARCH) {
+        return Err(Errno::EACCES);
+    }
+    Ok(())
+}
+/// Another open file on what somebody has found or open. It is for one place, which the caller fills. `flags` are the store's, and
+/// `own` those of the open file.
 #[inline(always)]
 pub fn open_again(
     edit: Edit,
     me: Caller,
-    inode: InodeId,
-    name: i32,
+    node: Node,
+    name: OpenedBy,
     flags: i32,
     kind: FileKind,
     own: FileFlags,
 ) -> Result<FileId, Errno> {
+    const NO_DEVICE: i32 = 0;
     let quiet = edit.quiet();
     let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
     let handle: Free<HandleId> = Free::find(quiet).ok_or(Errno::ENFILE)?;
-    let row = inode.row();
-    let (to, behind) = (file.id(), handle.id.row());
+    let to = file.id();
     let mut notes = edit.notes();
     let taking = handle.note(&mut notes);
-    let opened = notes.note(behind.inode());
-    let opens = notes.note(row.opens());
+    let opened = notes.note(handle.id.row().node());
     let file_kind = notes.note(to.row().kind());
     let marked = notes.mark();
     taking.take(marked);
-    let owner = HandleOwner::File(to);
-    fill_handle(marked, handle.fresh(), flags, owner, name);
-    marked.put(opened, Some(inode));
-    marked.put(opens, opens.get() + 1);
-    marked.fill(file.field(File::refs), 1);
-    marked.fill(file.field(File::flags), own);
-    marked.fill(file.field(File::handle), Some(handle.id));
-    marked.fill(file.field(File::aux), 0);
-    marked.fill(file.field(File::mark), 0);
+    fill(marked, file, handle, name, own, flags, NO_DEVICE);
+    marked.put(opened, Some(node));
     marked.put(file_kind, kind);
     marked.fill(global::file_hint(), to.next());
+    // One of `/proc` has no row that counts.
+    if let Node::Stored(inode) = node {
+        edit.add(inode.row().opens(), 1);
+    }
     Ok(to)
 }

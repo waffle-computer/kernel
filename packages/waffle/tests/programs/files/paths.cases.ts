@@ -138,7 +138,7 @@ const cases: readonly ScriptCase[] = [
     name: "there is nothing below the name of the output",
     script: "file-links below-output",
     out: lines("open out/child O_RDONLY: ENOTDIR", "stat out/child: ENOTDIR"),
-    fails: { new: "the name of a descriptor may have more names behind it" },
+    fails: { typescript: "the name of a descriptor may have more names behind it" },
   },
   {
     name: "forty links are followed and the next is one too many",

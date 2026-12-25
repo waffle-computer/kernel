@@ -1,14 +1,14 @@
 //! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
 //! a number which is cut to them stays inside the memory.
 use crate::abi::layout::{
-    DiskState, Durable, FileType, LoadState, SiteState, dentry, handle, head, inode, load, mount,
-    name_hash, overflow, page, store,
+    DiskState, Durable, FileType, LoadState, SiteState, ask, dentry, handle, head, inode, load,
+    mount, name_hash, overflow, page, store,
 };
 use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, Owner, PageId, Slot};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, Node, Owner, PageId, Slot};
 use crate::rows::{Cut, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Hint, Named, OrZero, Word};
@@ -185,18 +185,53 @@ pub fn bucket(parent: InodeId, hash: u32) -> &'static Word<OrZero<EntryId>> {
 row! {
     /// What the store knows of an open file.
     Handle at handle, handle::WORDS, aligned 8 {
-        inode: Word<OrZero<InodeId>> = INODE;
+        /// The same word, for what may be a file of `/proc`.
+        node: Word<OrZero<Node>> = INODE;
         flags: Word<i32> = FLAGS;
         owner: Word<HandleOwner> = OWNER;
         /// Whether it has a lock on the file.
         flock: Word<i32> = FLOCK;
-        /// Of a directory: the name that its listing was at last, as a hint. Of any other file: the name that it was opened by, which
-        /// a move passes on, with `NAME_REMOVED` once that is gone, and then the rest is only a hint for those who watch. 0 when nobody has
-        /// said.
+        /// Of a directory: the name that its listing was at last, as a hint.
         dir_at: Word<i32> = DIR_AT;
+        /// Of any other file of the store. A move passes it on.
+        opened_by: Word<OpenedBy> = DIR_AT;
+        /// Up to where a file of `/proc` has been read. A read from there goes on with the same text.
+        text_at: Word<u32> = DIR_AT;
         next: Word<OrZero<HandleId>> = NEXT;
         position: Word<f64> = POSITION;
     }
+}
+/// By which name somebody has opened a file. It is nobody's when nothing has noted it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct OpenedBy(i32);
+impl OpenedBy {
+    pub const UNKNOWN: OpenedBy = OpenedBy(0);
+    /// The name is gone, also when the file has others.
+    pub const REMOVED: OpenedBy = OpenedBy(store::NAME_REMOVED);
+    #[inline(always)]
+    pub fn is_removed(self) -> bool {
+        self.0 & store::NAME_REMOVED != 0
+    }
+    /// The name, or only a hint for those who watch when that `is_removed`.
+    #[inline(always)]
+    pub fn name(self) -> Option<EntryId> {
+        EntryId::from_word(self.0 & !store::NAME_REMOVED)
+    }
+    /// With a name that somebody has looked up, which changes nothing about whether the one it was opened by is gone.
+    #[inline(always)]
+    pub fn or_by(self, found: Option<EntryId>) -> OpenedBy {
+        OpenedBy(self.0 & store::NAME_REMOVED | found.map_or(0, EntryId::word))
+    }
+}
+impl From<EntryId> for OpenedBy {
+    #[inline(always)]
+    fn from(name: EntryId) -> OpenedBy {
+        OpenedBy(name.word())
+    }
+}
+stored_as! {
+    OpenedBy: i32, OpenedBy, |by: OpenedBy| by.0;
 }
 /// Whose a handle is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -389,7 +424,24 @@ row! {
         errno: Word<i32> = ERRNO;
     }
 }
+row! {
+    /// A question to the page. It is in the rest of the row for those to the disk.
+    Ask at ask, load::WORDS, aligned 4 {
+        /// Its number while there is no answer. Then 0, or the errno below 0 until the call is over.
+        state: Word<i32> = STATE;
+        /// The directory in which the name is missing, as `Inode::identity` has it.
+        what: Word<i32> = WHAT;
+        /// The hash of the name.
+        name: Word<u32> = NAME;
+    }
+}
 impl Slot {
+    #[inline(always)]
+    pub fn ask(self) -> &'static Ask {
+        let row: *const Load = self.load();
+        // SAFETY: both are the same words, of which any bits are a value, in cells. Both rows have `load::WORDS` and the same alignment.
+        unsafe { &*row.cast() }
+    }
     /// The one question that a process has at a time.
     #[inline(always)]
     pub fn load(self) -> &'static Load {

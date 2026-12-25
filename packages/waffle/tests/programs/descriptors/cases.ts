@@ -354,7 +354,6 @@ const first: readonly Case[] = [
       "a folder without search, for reading: ok",
       "the same, for searching: EACCES",
     ),
-    fails: { new: "it asks for no permission" },
   },
   {
     name: "the name of a path-only descriptor opens its file",
@@ -493,7 +492,9 @@ const cases: readonly Case[] = first.concat(
         "signalfd: anon_inode:[signalfd]",
         "epoll: anon_inode:[eventpoll]",
       ),
-      fails: { new: "they all say `pipe:[N]`, and the ends of a pipe have different inodes" },
+      fails: {
+        typescript: "they all say `pipe:[N]`, and the ends of a pipe have different inodes",
+      },
     },
     {
       name: "the link of a file has the name that the file has now",
@@ -575,7 +576,7 @@ const cases: readonly Case[] = first.concat(
         "with O_CREAT: /work/b/two",
         "when the name is gone: deleted",
       ),
-      fails: { new: "TypeScript opens what `/proc` leads to, and notes no name" },
+      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "a name that a file got after it was opened is not the one it was opened by",
@@ -622,7 +623,7 @@ const cases: readonly Case[] = first.concat(
       script:
         'cp "$(command -v opened-names)" one; ./one names; ./two program; ./one program; ./link program',
       out: lines("the program: /work/two", "the program: /work/one", "the program: /work/two"),
-      fails: { new: "TypeScript answers `/proc`, and says any name of the program" },
+      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "the link of a file in memory has its name",

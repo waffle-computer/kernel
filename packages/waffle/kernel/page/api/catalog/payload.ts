@@ -2,6 +2,7 @@
  * The bytes of one program, for all of its paths. Nobody knows what they are before they are loaded, so each file first awaits
  * a source that stands for nothing. Whoever wants the program asks for that one, and the load gives the files the right one.
  */
+import type { PreparedReceipt } from "../../../../core/wasi/prepared-receipt.ts"
 import { ProgramConflictError, type ProgramLoadState } from "../../types/programs.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { NONE, SOURCE_WORDS } from "../../../core.ts"
@@ -9,11 +10,12 @@ import { CannotBring } from "../../../late/pending.ts"
 import { isSameSource, sourceOf } from "../../../late/source.ts"
 import { tell } from "../../own/callbacks.ts"
 import { KernelError } from "../../own/kernel-error.ts"
-import type { PageStore } from "../../own/store.ts"
 import type { Supplies } from "../../own/supplies.ts"
+import type { Later } from "../later.ts"
 import type { Machine } from "../page.ts"
 import { check, type Load, NotRunnable } from "./loads.ts"
 import type { Contents, Places } from "./places.ts"
+import type { ProgramPlan } from "./plan.ts"
 import { vouchFor } from "./vouching.ts"
 
 export interface PayloadParts extends Pick<
@@ -21,28 +23,21 @@ export interface PayloadParts extends Pick<
   "image" | "bring" | "placeCopies" | "packedProblem"
 > {
   readonly places: Places
-  readonly store: PageStore
+  readonly later: Pick<Later, "files">
 }
-export interface PayloadPlan {
-  /** The first one is the program's own, the others are its aliases. */
-  readonly paths: readonly [string, ...string[]]
+export interface PayloadPlan extends Omit<ProgramPlan, "program" | "origin"> {
   readonly load: Load
-  /** What the build says that the bytes are. */
-  readonly receipt: unknown
   readonly onLoad: ((state: ProgramLoadState) => void) | undefined
 }
 const NOTHING = new Uint8Array(0)
-/** A file that awaits something may not be empty. */
+/** A file that awaits something may not be empty. No program is so small. */
 const UNKNOWN_SIZE = 1
 
 export class Payload {
   /** Stands for the bytes while nobody knows them. */
-  readonly unknown: Contents = {
-    source: crypto.getRandomValues(new Int32Array(SOURCE_WORDS)),
-    size: UNKNOWN_SIZE,
-  }
+  readonly unknown: Contents
   /** What the files await, or have. */
-  private known = this.unknown
+  private known: Contents
   /** Only while a load goes on. Afterwards one of the files has them. */
   private bytes: Uint8Array | undefined
   private loading: Promise<void> | undefined
@@ -57,6 +52,9 @@ export class Payload {
     private readonly supplies: Supplies,
     private readonly parts: Promise<PayloadParts>,
   ) {
+    const source = crypto.getRandomValues(new Int32Array(SOURCE_WORDS))
+    this.unknown = { source, size: sizeIn(plan.receipt) ?? UNKNOWN_SIZE }
+    this.known = this.unknown
     this.answerFor(this.unknown)
   }
 
@@ -152,7 +150,8 @@ export class Payload {
 
   private answerFor(contents: Contents): void {
     if (this.forget.has(contents)) return
-    this.forget.set(contents, this.supplies.add(contents.source, this.bring))
+    const { source, size } = contents
+    this.forget.set(contents, this.supplies.add(source, this.bring, size !== UNKNOWN_SIZE))
   }
   /**
    * To a program, bytes that the page refuses are a file that can't be read. After `ENOEXEC` a shell would read the file as
@@ -182,7 +181,8 @@ export class Payload {
   }
   /** From one of the files. Programs can write to those, also while the page reads, so only the hash says that these are the bytes. */
   private async read(source: Int32Array): Promise<Uint8Array | undefined> {
-    const { places, store } = await this.parts
+    const { places, later } = await this.parts
+    const { store } = await later.files()
     for (const path of this.plan.paths) {
       if (!(await places.isFilled(path))) continue
       const bytes = await store.contents.read(path)
@@ -196,6 +196,12 @@ export class Payload {
     if (this.closing.signal.aborted || !this.plan.onLoad) return
     tell(this.plan.onLoad, Object.freeze(state))
   }
+}
+/** For whoever looks at the files before the bytes are there. A receipt that is no good says so when they come. */
+function sizeIn(receipt: unknown): number | undefined {
+  const { output } = (receipt ?? {}) as Partial<PreparedReceipt>
+  const size = output?.bytes
+  return Number.isSafeInteger(size) && size! > UNKNOWN_SIZE ? size : undefined
 }
 const uninstalled = (): Error => new DOMException("Program is being uninstalled", "AbortError")
 const replaced = (path: string): ProgramConflictError =>

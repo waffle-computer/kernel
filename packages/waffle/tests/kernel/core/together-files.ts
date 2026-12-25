@@ -5,9 +5,9 @@ import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
 import { FILE_PATH_ONLY } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { F, FOLLOW, P, STAT_BYTES } from "../core.ts"
 import { AT_CWD, LONG } from "../world.ts"
+import type { Dice } from "./dice.ts"
 import {
   BUFFER,
-  type Dice,
   FILE_WRITE,
   GUEST_PAGES,
   type Habits,
@@ -434,6 +434,7 @@ const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 4 === 1,
   hasHandlers: false,
   watches: false,
+  talks: false,
   isDurable: seed % 2 === 0,
   ...(seed % 3 === 0 ? { volume: VOLUMES[(seed / 3) % VOLUMES.length] } : {}),
 })

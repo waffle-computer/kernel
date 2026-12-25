@@ -30,7 +30,7 @@ const WORD_BYTES = 4
 export const PAGE_ITSELF = -1
 /** The directory for a path that starts at the root anyway. */
 export const FROM_ROOT = -2
-/** What a `read` or `write` of the page can move, because `data` has no more room. */
+/** What one call of a program can move for the page, because `data` has no more room. */
 export const BYTES_AT_ONCE = AREA.STAGE_BYTES
 
 /** The imports of a program that the page uses, by the names of the contract. All others are there too: whoever needs one adds its line. */
@@ -79,8 +79,51 @@ export interface PageCalls {
       mode: number,
       out: number,
     ): number
+    inotify_init1(flags: number): number
+    inotify_add_watch(fd: number, path: number, pathBytes: number, mask: number): number
+    inotify_rm_watch(fd: number, number: number): number
+  }
+  readonly runtime_proc: {
+    epoll_create1(flags: number): number
+    epoll_ctl(epoll: number, how: number, fd: number, event: number): number
+    epoll_pwait(
+      epoll: number,
+      events: number,
+      most: number,
+      timeout: bigint,
+      mask: number,
+      count: number,
+    ): number
+  }
+  readonly runtime_net: {
+    socket(domain: number, type: number, protocol: number, out: number): number
+    bind(fd: number, address: number, bytes: number): number
+    listen(fd: number, most: number): number
+    accept4(fd: number, address: number, bytes: number, flags: number, out: number): number
+    setsockopt(fd: number, level: number, name: number, value: number, bytes: number): number
+    shutdown(fd: number, how: number): number
+    sendto(
+      fd: number,
+      from: number,
+      bytes: number,
+      flags: number,
+      address: number,
+      addressBytes: number,
+      out: number,
+    ): number
+    recvfrom(
+      fd: number,
+      into: number,
+      most: number,
+      flags: number,
+      address: number,
+      addressBytes: number,
+      out: number,
+      outFlags: number,
+    ): number
   }
   readonly wasi_snapshot_preview1: {
+    poll_oneoff(asked: number, told: number, count: number, out: number): number
     fd_close(fd: number): number
     fd_read(fd: number, pieces: number, count: number, out: number): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
@@ -123,6 +166,8 @@ export interface PageCalls {
     ): number
   }
 }
+/** A call of the page. Those that no program has are methods of `core`, and `slot` is the number of the page's process. */
+export type PageCall = (calls: PageCalls, core: RustCore, slot: number) => number
 /**
  * Calls of the module about the bytes of a file. The part beside a program copies these between its memory and the stage, or into
  * the pages of a long write. The page has them in an array, so it does that itself, and they move once less. The upper half of an
@@ -304,6 +349,7 @@ export class PageCore {
       broken_pipe: (() => Errno.PIPE) as WebAssembly.ImportValue,
       // Only a process with threads keeps a file.
       let_go: never,
+      go_on_from() {},
       handles: never,
       // `enter` gives each call more than it can use up.
       pause: never,
@@ -316,11 +362,7 @@ export class PageCore {
    * would have to wait, and `undefined` when TypeScript has to make it. It throws `LockTaken` when somebody else has the lock. The
    * call has done nothing then. So it belongs into `Files.patient` or `SharedLock.again`.
    */
-  make(
-    slot: number,
-    call: (calls: PageCalls) => number,
-    beside: Beside = AS_ITSELF,
-  ): number | undefined {
+  make(slot: number, call: PageCall, beside: Beside = AS_ITSELF): number | undefined {
     const process = this.prepared(slot, beside)
     return process === undefined ? undefined : this.run(this.instance!, process, call)
   }
@@ -388,7 +430,7 @@ export class PageCore {
     const { ready } = this
     return ready && call(ready)
   }
-  /** For the page's `Kernel`, whose calls ask for it each time. */
+  /** For the page's `Kernel`, and for a call of many steps. Nobody keeps it for the next call. */
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
@@ -396,17 +438,13 @@ export class PageCore {
     if (this.kernel.mutex.held()) return undefined
     return this.instance ?? this.start()
   }
-  private run(
-    instance: Instance,
-    slot: number,
-    call: (calls: PageCalls) => number,
-  ): number | undefined {
+  private run(instance: Instance, slot: number, call: PageCall): number | undefined {
     const { core, calls } = instance
     this.slot = slot
     this.moved = 0
     instance.enter(slot)
     try {
-      const result = call(calls)
+      const result = call(calls, core, slot)
       return result === Answer.NOT_HERE ? this.elsewhere() : result
     } catch (error) {
       // The part beside a program lets no exception out, but notes it and traps.

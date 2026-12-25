@@ -19,6 +19,8 @@ export const Answer = {
   LIMITED: -0x1_0003,
   /** And this one ends with `EINTR` after every signal handler. */
   LIMITED_ONCE: -0x1_0004,
+  /** A name is missing that the page may bring, see `ask` in `asks.rs` of the core. The call has changed nothing. */
+  FROM_PAGE: -0x1_0005,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
   /** The disk Worker has to bring something first. `ask_disk` says for what to wait then. */
@@ -44,7 +46,27 @@ export const Step = {
   LATE: 16,
   /** It takes a signal whose handler begins next, and then it never waits. */
   HANDLES: 32,
+  /** The bytes stay where they are, for the next call that reads. */
+  PEEK: 64,
+  /** The call waits until it has everything, also when it has moved some already. */
+  ALL: 128,
+  /** The eight bytes that a program writes are in several pieces. An `eventfd` takes each piece alone. */
+  SPLIT: 256,
+  /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. No program can say this. */
+  IN_PLACE: 512,
 } as const
+
+/** What a read with `IN_PLACE` puts onto the stage when it has more bytes than that holds, in words. */
+export const Shown = {
+  /** Where they begin in the stream. It is the same as long as nobody has read them. */
+  TAIL: 0,
+  /** Their address, and how many of them are there. The others are at `REST`. */
+  FIRST: 1,
+  FIRST_BYTES: 2,
+  REST: 3,
+} as const
+/** A bit beside the count of a step that has read some bytes, when the call still waits for more of them. */
+export const NEEDS_MORE = 1 << 30
 
 /** How `open` takes a path. The lowest bits are those of its access, and from `FD_FLAGS_SHIFT` on are the flags of the descriptor. */
 export const OpenHow = {
@@ -87,10 +109,31 @@ export const WaitHow = {
 } as const
 
 /** How the child of a `posix_spawn` begins. Without a bit it is there as after `fork`. */
-export const SpawnHow = { BEGINS_SESSION: 1, HAS_GROUP: 2, HAS_MASK: 4 } as const
+export const SpawnHow = { BEGINS_SESSION: 1, HAS_GROUP: 2, HAS_MASK: 4, SHARES_MEMORY: 8 } as const
 
 /** What `take_over` answers besides a count: the Worker that is gone didn't have the lock, or somebody else has it by now. */
 export const TakenOver = { NOT_THEIRS: -(2 ** 31) } as const
+
+/** What `look_at_socket` puts onto the stage about a socket of the page, in words. */
+export const SocketFacts = {
+  /** The number of its row plus one, which the file of its name has. */
+  NUMBER: 0,
+  /** Which directions are over, as in `Shut`. */
+  SHUT: 1,
+  /** 1 when nobody can read any more what it sends. */
+  IS_GONE: 2,
+  /** The process at the other end, or the one that has sent the first datagram that waits. Then its user, its group and its gateway. */
+  PID: 3,
+  UID: 4,
+  GID: 5,
+  GATEWAY: 6,
+  /** Which program the one at the other end ran when it connected, as `P.Executed` counts them. */
+  IMAGE: 7,
+  /** Its own port. For a connection to another computer it is the one there, and the host comes behind it. */
+  PORT: 8,
+  HOST_BYTES: 9,
+  HOST: 10,
+} as const
 
 /**
  * For whom the page acts at the end of a path. It is root, and a program can put a link there that leads to what belongs to the

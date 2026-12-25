@@ -267,6 +267,8 @@ test("files that are made when somebody reads them, devices and programs", async
   const tool = pattern(70_000)
   const { filesystem } = await start({ tool })
   expect(await filesystem.readText("/proc/meminfo")).toStartWith("MemTotal:")
+  // No program has begun yet.
+  expect(await filesystem.readText("/proc/loadavg")).toMatch(/^0\.00 0\.00 0\.00 1\/0 \d+\n$/)
   const { length } = (await filesystem.readText("/proc/cpuinfo"))!
   expect((await filesystem.readText("/proc/cpuinfo", { maxBytes: length }))?.length).toBe(length)
   await expect(

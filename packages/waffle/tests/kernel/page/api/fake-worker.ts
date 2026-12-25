@@ -14,7 +14,6 @@ import {
   exited,
   F,
   Files,
-  FilesInRust,
   FileType,
   hasBegun,
   Kernel,
@@ -255,6 +254,8 @@ export interface Made {
   readonly image: SystemImage
   /** Paths of the programs that the page wanted compiled before anybody started them. */
   readonly compiled: readonly string[]
+  /** How large the buffers were in which contents went to the Workers. */
+  readonly sent: readonly number[]
   /** Whom programs ask for files that come later. */
   readonly pending: Pending
   /** Where the page says that files of copies for `fork` are, by the number of the program. */
@@ -279,7 +280,7 @@ export function makeRuntime(
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options)
   const core = pageCore(kernel, modules)
-  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
+  const files = new PageFiles(memory, at, lastCalls, core?.files)
   for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
@@ -290,8 +291,16 @@ export function makeRuntime(
   own.handles = ownFiles
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, ownFiles, { ...programs, ...later })
-  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
-    files.patient(() => files.fillContents(ino, source, bytes)),
+  const sent: number[] = []
+  const pending = new Pending(
+    kernel,
+    files,
+    supplies,
+    (ino, source, bytes) => {
+      sent.push(bytes.buffer.byteLength)
+      return files.patient(() => files.fillContents(ino, source, bytes))
+    },
+    core?.questions,
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
@@ -323,6 +332,7 @@ export function makeRuntime(
     worker: own,
     image,
     compiled,
+    sent,
     pending,
     placed,
     started: worker.started,

@@ -96,6 +96,7 @@ const LEADER = lines(
   "then it ends: 1",
 )
 const KEEPS = "a signal that waits stays when it becomes ignored"
+const LOWEST = "it takes the lowest, whoever it was sent to"
 const cases: readonly Case[] = fatal.concat(everySignal, [
   {
     name: "of several signals the lowest comes first, and each once",
@@ -113,7 +114,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "what the first thread sent itself comes before what the process got",
     script: "pending own",
     out: lines("the second one to itself: 15 1"),
-    fails: { typescript: "it takes the lowest number, whoever got it" },
+    fails: { today: LOWEST, typescript: LOWEST },
   },
   {
     name: "the same signal waits once for the thread and once for the process",
@@ -154,6 +155,17 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "a handler for one time leaves the second signal to the default",
     script: "pending once",
     out: lines("the first one: 10", "the second one: ended by 10"),
+  },
+  {
+    name: "a handler keeps out of the locals of a function that it interrupts",
+    script: "keeps-locals",
+    out: lines("locals: kept", "locals aligned to 128: kept"),
+    fails: { new: "the C library's dispatcher writes right below the stack pointer" },
+  },
+  {
+    name: "a handler that jumps out leaves the stack as deep as it was",
+    script: "keeps-locals jumps",
+    out: lines("every jump left the stack as deep as before"),
   },
   {
     name: "each change of the mask, and one that isn't there",

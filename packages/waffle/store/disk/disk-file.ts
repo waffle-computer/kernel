@@ -52,25 +52,38 @@ const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStora
 
 const LIMIT_MS = 8000
 const LOOK_AGAIN_MS = 5
-const pause = (): Promise<void> => new Promise((again) => setTimeout(again, LOOK_AGAIN_MS))
+/** Until the time is over, or the signal comes. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const end = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", end)
+      resolve()
+    }
+    const timer = setTimeout(end, ms)
+    signal?.addEventListener("abort", end)
+  })
+}
 /**
  * Try until it works, for a while. A Worker that was just stopped may hold the file a moment longer, and the browser's
- * process for storage may be starting again. Only a file that is not there is an answer.
+ * process for storage may be starting again. Only a file that is not there is an answer. The signal ends it, but not in a try.
  */
-async function insist<T>(work: () => Promise<T>): Promise<T> {
+async function insist<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   const end = performance.now() + LIMIT_MS
   for (;;) {
+    signal?.throwIfAborted()
     try {
       return await work()
     } catch (error) {
       if (performance.now() > end || nameOf(error) === NOT_THERE) throw error
-      await pause()
+      await pause(LOOK_AGAIN_MS, signal)
     }
   }
 }
 const bytesLeft = (file: DiskFile, at: number): number => Math.max(0, file.getSize() - at)
-const openHandle = (entry: unknown): Promise<DiskFile> =>
-  insist(() => (entry as Openable).createSyncAccessHandle())
+const openHandle = (entry: unknown, signal?: AbortSignal): Promise<DiskFile> =>
+  insist(() => (entry as Openable).createSyncAccessHandle(), signal)
 
 /**
  * The root as the browser gives it now, if it is still the same one. Only a `false` that comes twice counts: WebKit also gives
@@ -249,19 +262,19 @@ export class VolumeFile implements DiskFile {
     if (!isRemoved) throw new SiteCleared()
   }
 
-  /** Open the same file again. False when it is not there any more. Never makes one. */
-  async reopen(): Promise<boolean> {
+  /** Open the same file again. False when it is not there any more. Never makes one. After the signal it is open, or this rejects at once. */
+  async reopen(signal?: AbortSignal): Promise<boolean> {
     try {
-      await insist(() => this.openSame())
+      await insist(() => this.openSame(signal), signal)
       return true
     } catch (error) {
       if (nameOf(error) === NOT_THERE) return false
       throw error
     }
   }
-  private async openSame(): Promise<void> {
+  private async openSame(signal: AbortSignal | undefined): Promise<void> {
     const root = await this.storage.getDirectory()
-    this.handle = await openHandle(await root.getFileHandle(this.path))
+    this.handle = await openHandle(await root.getFileHandle(this.path), signal)
     this.root = root
     this.isLost = false
   }

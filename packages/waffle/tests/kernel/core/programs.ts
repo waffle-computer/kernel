@@ -1,8 +1,10 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { causeOf, parkPlacement, type Placement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement, type Placement, type Seat } from "../../../kernel/abi/placement.ts"
+import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
+  Open,
   RIGHT_READ,
   RIGHT_READDIR,
   RIGHT_WRITE,
@@ -12,19 +14,30 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
+import {
+  LockKind,
+  LockMode,
+  Locks,
+  NO_END,
+} from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import type { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { FOLLOW, P, type Signal, STAT_BYTES, type Task } from "../core.ts"
+import { FOLLOW, P, type Signal, STAT_BYTES, STEP_LOOKS, type Task } from "../core.ts"
+import { StillWaits } from "../still-waits.ts"
 import { AT_CWD, type World } from "../world.ts"
 import type { Command } from "./added.ts"
+import { type Asked, putQuestions } from "./polling.ts"
+import { putAddress, SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
+import "./sockets.ts"
+import { putText } from "./put-text.ts"
 
-const GUEST_PAGES = 2
+const GUEST_PAGES = 3
 const MEMORY = { initial: GUEST_PAGES, maximum: GUEST_PAGES } as const
 /** `OUT` has room for what `fstat` tells. */
-const [IOVS, OUT, PATH, BUFFER] = [0, 256, 512, 4096] as const
+const [IOVS, OUT, PATH, QUESTIONS, ANSWERS, BUFFER] = [0, 256, 512, 1024, 2048, 4096] as const
 /** Up to the texts. */
 const BUFFER_BYTES = 61_440
 /** Where the signals are that a call asks for, and a time that is over at once. */
@@ -79,6 +92,11 @@ const WANTED = [
   [WASI, "path_unlink_file"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [WASI, "poll_oneoff"],
+  [WASI, "fd_close"],
+  [PROC, "tty_openpt"],
+  [PROC, "tty_open_peer"],
+  [PROC, "tty_ioctl"],
   [PROC, "kill"],
   [PROC, "kill_group"],
   [PROC, "setpgid"],
@@ -90,6 +108,7 @@ const WANTED = [
   [PROC, "thread_exit"],
   // A program that can have threads keeps the files of its calls.
   ["wasi", "thread-spawn"],
+  ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
 ] as const
 
 /** The process `task` is the only one left of app number `app`, which the process `owner` has started. */
@@ -103,14 +122,12 @@ export function joinApp(
   kernel.setProc(task.slot, P.App, 1)
 }
 
-/** What comes out of a call that would wait. */
-class Waits extends Error {}
-/** What happens where a program would sleep. Its call goes on afterwards. Without it, no call may wait. */
+/** What happens where a program would sleep. Its call goes on afterwards. Without it, the call is over for the test. */
 export const parking: { park?: (() => void) | undefined } = {}
 
-const placementOf = ({ calls }: World): Placement<Task> =>
+const placementOf = ({ calls }: World, seat: () => Seat<Task>): Placement<Task> =>
   parkPlacement(calls as Calls<Task>, () => {
-    if (!parking.park) throw new Waits("nothing has to wait here")
+    if (!parking.park) throw new StillWaits(seat())
     parking.park()
   })
 const places = new WeakMap<World, Place>()
@@ -126,10 +143,10 @@ function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
   const memory = memoryFor(world)
-  const place = makePlace(
+  const place: Place = makePlace(
     { wanted: WANTED.map(([module, name]) => ({ module, name })) },
     world.calls,
-    placementOf(world),
+    placementOf(world, () => place.seat),
     world.kernel.core as RustCore | undefined,
     memory,
   )
@@ -143,10 +160,10 @@ const threadsPlaces = new WeakMap<World, Place>()
 function threadsPlaceOf(world: World): Place {
   const known = threadsPlaces.get(world)
   if (known) return known
-  const place = makePlace(
+  const place: Place = makePlace(
     { wanted: [{ module: PROC, name: WAIT }] },
     world.calls,
-    placementOf(world),
+    placementOf(world, () => place.seat),
     world.kernel.core as RustCore | undefined,
     threadsMemory,
   )
@@ -200,6 +217,17 @@ function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: nu
   put(h, lengths)
   return made(h, WASI, name, fd, IOVS, lengths.length, OUT)
 }
+/** The word at an address of the program. With `value` it becomes that first. */
+export function wordAt(h: Hand, address: number, value?: number): number {
+  const { view } = placeOf(h.world).guest
+  if (value !== undefined) view.setInt32(address, value, true)
+  return view.getInt32(address, true)
+}
+/** Where the next `write` takes its first piece from. Answers its length. */
+export function fillText(h: Hand, text: string): number {
+  const { bytes } = placeOf(h.world).guest
+  return new TextEncoder().encodeInto(text, bytes.subarray(BUFFER)).written
+}
 function movesAt(
   h: Hand,
   name: "fd_pread" | "fd_pwrite",
@@ -228,6 +256,18 @@ export function fill(h: Hand, fd: number, length: number): number {
   someBytes(h, length)
   return write(h, fd, length)
 }
+/** So many pages of a file have their places in one page of its map, and the first of these pages is behind so many others. */
+const [PAGE_BYTES, PAGE_WORDS, FIRST_MAPPED] = [4096, 1024, 7 + 1024]
+/** Makes a file that takes several steps to empty. Nearly all of it is holes. */
+export function makeFarApart(h: Hand, path: string): void {
+  const { calls, five } = h.world
+  for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
+    const fd = h.open(path, { flags: Open.CREAT, write: true })
+    calls.seek(h.task, fd, (FIRST_MAPPED + i * PAGE_WORDS) * PAGE_BYTES, Whence.SET)
+    fill(h, fd, 1)
+    five.close(fd)
+  }
+}
 export function fillAt(h: Hand, fd: number, position: number, length: number): number {
   someBytes(h, length)
   return movesAt(h, "fd_pwrite", fd, position, length)
@@ -252,6 +292,13 @@ export function identityOf(h: Hand): string {
 }
 /** The mode of a file, as `stat` or `fstat` has told it. */
 export const modeOf = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT + 68, true)
+/** Its user and group. */
+export const ownerOf = (h: Hand): string => {
+  const {
+    guest: { view },
+  } = placeOf(h.world)
+  return [OUT + 72, OUT + 76].map((at) => view.getUint32(at, true)).join()
+}
 /** How much room it takes, in units of 512 bytes. */
 export const blocksOf = (h: Hand): number =>
   Number(placeOf(h.world).guest.view.getBigUint64(OUT + 80, true))
@@ -276,9 +323,9 @@ export function openAs(h: Hand, path: string, rights: Rights, fdFlags = 0): numb
   const {
     guest: { view, bytes },
   } = placeOf(h.world)
-  const { written } = new TextEncoder().encodeInto(path, bytes.subarray(PATH))
-  const how = [0, BigInt(rights), 0n, fdFlags, 0] as const
-  const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, PATH, written, ...how, OUT)
+  const length = putText(bytes, PATH, path)
+  const how = [0, BigInt(rights), 0n, fdFlags, 0o666] as const
+  const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, PATH, length, ...how, OUT)
   return errno === 0 ? view.getInt32(OUT, true) : -errno
 }
 export const flock = (h: Hand, fd: number, operation: number): number =>
@@ -306,6 +353,42 @@ export const write = (h: Hand, fd: number, ...lengths: number[]): number =>
   moves(h, "fd_write", fd, ...lengths)
 export const wait = (h: Hand, events: number = WaitOption.EXITED, options = 0): number =>
   made(h, PROC, "waitid", WaitId.ALL, 0, events | options | WaitOption.NOHANG, OUT)
+export function poll(h: Hand, ...asked: readonly Asked[]): number {
+  putQuestions(placeOf(h.world).guest.view, QUESTIONS, asked)
+  return made(h, WASI, "poll_oneoff", QUESTIONS, ANSWERS, asked.length, OUT)
+}
+export const close = (h: Hand, fd: number): number => made(h, WASI, "fd_close", fd)
+/** The two descriptors are the first that are free. With `quick` they close with `exec`, and no call waits for them. */
+export function socketPair(h: Hand, quick = false): number {
+  const ways = quick ? TypeFlag.CLOEXEC | TypeFlag.NONBLOCK : 0
+  return net(h, "socketpair", Domain.UNIX, SocketType.STREAM | ways, 0, OUT)
+}
+/** A call of `runtime_net`, with `address` where `socket-steps.ts` puts one. */
+export function net(h: Hand, name: SocketName, ...args: number[]): number {
+  return made(h, SOCKET_IMPORTS[name][0], name, ...args)
+}
+export function netWith(
+  h: Hand,
+  name: SocketName,
+  fd: number,
+  address: Uint8Array,
+  ...before: number[]
+): number {
+  const there = putAddress(placeOf(h.world).memory!, address)
+  return net(h, name, fd, ...before, ...there, ...(before.length > 0 ? [OUT] : []))
+}
+/** The caller locks all of a file, with a lock of its process and with one of the open file. */
+export function locksAll(h: Hand, fd: number): void {
+  const { files, kernel, seat } = h.world
+  const { slot } = seat.proc
+  const file = kernel.file(slot, fd)
+  const locks = new Locks(kernel)
+  const inode = locks.placeOf(file, files.inoOf(kernel.handleOf(file)))
+  for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
+    const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
+    if (locks.change(slot, file, all, false) !== 0) throw new Error("no lock")
+  }
+}
 export const kill = (h: Hand, pid: number, signal: number): number =>
   made(h, PROC, "kill", pid, signal)
 export const killGroup = (h: Hand, group: number, signal: number): number =>
@@ -358,6 +441,8 @@ export const umask = (h: Hand, mask: number): number => made(h, "runtime_fs", "u
 export const threadExit = (h: Hand): number => made(h, PROC, "thread_exit")
 // ---- Names ----
 
+/** Where the paths of a call start: with descriptors, as those of `openat` and `renameat`. */
+export const startsAt = { from: AT_CWD, to: AT_CWD }
 /** Which text of a call ends where the memory of the program ends, as long as it says one. */
 export const atTheEnd: { text?: 0 | 1 | undefined } = {}
 /** Puts a text into the memory of the program, and answers what a call says of it. */
@@ -370,19 +455,28 @@ function text(h: Hand, place: 0 | 1, value: string): [at: number, bytes: number]
 const withPath =
   (name: "path_create_directory" | "path_remove_directory" | "path_unlink_file") =>
   (h: Hand, path: string): number =>
-    made(h, WASI, name, AT_CWD, ...text(h, 0, path))
+    made(h, WASI, name, startsAt.from, ...text(h, 0, path))
 export const mkdir = withPath("path_create_directory")
 export const rmdir = withPath("path_remove_directory")
 /** The mode has more bits than a FIFO keeps. */
 export const mkfifo = (h: Hand, path: string): number =>
-  made(h, FS, "path_mkfifo", AT_CWD, ...text(h, 0, path), 0o7666)
+  made(h, FS, "path_mkfifo", startsAt.from, ...text(h, 0, path), 0o7666)
 export const unlink = withPath("path_unlink_file")
 export const symlink = (h: Hand, target: string, path: string): number =>
-  made(h, WASI, "path_symlink", ...text(h, 1, target), AT_CWD, ...text(h, 0, path))
+  made(h, WASI, "path_symlink", ...text(h, 1, target), startsAt.from, ...text(h, 0, path))
 export const link = (h: Hand, from: string, to: string, flags = 0): number =>
-  made(h, WASI, "path_link", AT_CWD, flags, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
+  made(
+    h,
+    WASI,
+    "path_link",
+    startsAt.from,
+    flags,
+    ...text(h, 0, from),
+    startsAt.to,
+    ...text(h, 1, to),
+  )
 export const rename = (h: Hand, from: string, to: string): number =>
-  made(h, WASI, "path_rename", AT_CWD, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
+  made(h, WASI, "path_rename", startsAt.from, ...text(h, 0, from), startsAt.to, ...text(h, 1, to))
 
 // ---- With places that are not in the memory ----
 
@@ -409,7 +503,7 @@ export const placeless: Readonly<Record<string, (h: Hand, fd: number) => number>
 // ---- What a file is ----
 
 export const stat = (h: Hand, path: string): number =>
-  made(h, FS, "path_filestat_ext", AT_CWD, FOLLOW, ...text(h, 0, path), OUT, STAT_BYTES)
+  made(h, FS, "path_filestat_ext", startsAt.from, FOLLOW, ...text(h, 0, path), OUT, STAT_BYTES)
 export const fstat = (h: Hand, fd: number): number =>
   made(h, FS, "fd_filestat_ext", fd, OUT, STAT_BYTES)
 /** What a program may do with a file that it opens to read, or for both. */
@@ -418,21 +512,31 @@ const [READS, READS_AND_WRITES] = [0x2n, 0x42n] as const
 export function open(h: Hand, path: string, flags = 0): number {
   const rights = flags === 0 ? READS : READS_AND_WRITES
   const how = [...text(h, 0, path), flags, rights, 0n, 0, 0o666, OUT] as const
-  const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, ...how)
+  const errno = made(h, FS, "path_open_mode", startsAt.from, FOLLOW, ...how)
   return errno === 0 ? placeOf(h.world).guest.view.getUint32(OUT, true) : -errno
 }
 export const chdir = (h: Hand, path: string): number => made(h, FS, "chdir", ...text(h, 0, path))
 export const fchdir = (h: Hand, fd: number): number => made(h, FS, "fchdir", fd)
 export const chmod = (h: Hand, path: string, mode: number, flags: number = FOLLOW): number =>
-  made(h, FS, "path_filestat_set_mode", AT_CWD, ...text(h, 0, path), flags, mode)
+  made(h, FS, "path_filestat_set_mode", startsAt.from, ...text(h, 0, path), flags, mode)
 export const fchmod = (h: Hand, fd: number, mode: number): number =>
   made(h, FS, "fd_filestat_set_mode", fd, mode)
 export const access = (h: Hand, path: string, mode: number): number =>
-  made(h, FS, "path_access", AT_CWD, ...text(h, 0, path), mode, FOLLOW)
+  made(h, FS, "path_access", startsAt.from, ...text(h, 0, path), mode, FOLLOW)
 const TIMES = [1_234_567_890_123n, 9_876_543_210_987n] as const
-const BOTH_TIMES = SetTime.ATIME | SetTime.MTIME
-export const setTimes = (h: Hand, path: string, which: number = BOTH_TIMES): number =>
-  made(h, WASI, "path_filestat_set_times", AT_CWD, FOLLOW, ...text(h, 0, path), ...TIMES, which)
+const BOTH_TIMES: number = SetTime.ATIME | SetTime.MTIME
+/** `which` has the bits of `SetTime`. */
+export const setTimes = (h: Hand, path: string, which = BOTH_TIMES, lookup = FOLLOW): number =>
+  made(
+    h,
+    WASI,
+    "path_filestat_set_times",
+    startsAt.from,
+    lookup,
+    ...text(h, 0, path),
+    ...TIMES,
+    which,
+  )
 export const setTimesOpen = (h: Hand, fd: number, which: number = BOTH_TIMES): number =>
   made(h, WASI, "fd_filestat_set_times", fd, ...TIMES, which)
 export const seek = (h: Hand, fd: number, offset: number, whence: number = Whence.SET): number =>
@@ -440,8 +544,8 @@ export const seek = (h: Hand, fd: number, offset: number, whence: number = Whenc
 export const resize = (h: Hand, fd: number, size: number): number =>
   made(h, WASI, "fd_filestat_set_size", fd, BigInt(size))
 export const truncate = (h: Hand, path: string, size: number): number =>
-  made(h, FS, "path_truncate", AT_CWD, ...text(h, 0, path), BigInt(size))
-export const readlink = (h: Hand, path: string, from: number = AT_CWD): number =>
+  made(h, FS, "path_truncate", startsAt.from, ...text(h, 0, path), BigInt(size))
+export const readlink = (h: Hand, path: string, from: number = startsAt.from): number =>
   made(h, WASI, "path_readlink", from, ...text(h, 0, path), BUFFER, BUFFER_BYTES, OUT)
 export const save = (h: Hand, fd: number): number => made(h, WASI, "fd_sync", fd)
 export const saveAll = (h: Hand): number => made(h, FS, "sync")
@@ -464,8 +568,9 @@ export function waits(call: () => number): void {
   try {
     call()
   } catch (error) {
-    if (error instanceof Waits) return
-    throw error
+    if (!(error instanceof StillWaits)) throw error
+    error.over()
+    return
   }
   throw new Error("it didn't have to wait")
 }

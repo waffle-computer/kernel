@@ -2,6 +2,7 @@
 //! right to such a group there is no child. JavaScript does the file actions, and starts the program.
 use crate::calls::begin;
 use crate::groups::{begin_session, group_from, join};
+use crate::memory_groups::join_group;
 use crate::processes::{be_born, make_child};
 use crate::signals::UNCATCHABLE;
 use abi::layout::spawn_how;
@@ -39,6 +40,9 @@ pub extern "C" fn spawn_child(
         if asks(spawn_how::HAS_GROUP) {
             let session = child.session().get();
             join(locked, child, session, group_from(group)?)?;
+        }
+        if asks(spawn_how::SHARES_MEMORY) {
+            join_group(locked, me, slot)?;
         }
         be_born(Some(me.thread.home().get()), slot, now);
         Ok::<Slot, Refusal>(slot)

@@ -2,27 +2,27 @@
 //! file with two names during a `rename`, or with none.
 use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, with_paths};
-use crate::create::{Maker, NewFile, put_link_text, runs_as_group};
+use crate::create::{make_named, runs_as_group};
 use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
-use crate::files::{find, is_watched};
+use crate::files::find_node;
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
+use crate::notices::{By, keep_last_name, tell, tell_gone};
 use crate::path::{Name, Who, count_links_anew};
 use crate::shares::count_rows;
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
-use abi::layout::{Errno, FileType, may, mode_bit, store};
+use abi::layout::{Errno, FileType, may, mode_bit, store, told};
 use abi::{Answer, MAKE_FIFO, Refusal};
 use core::arch::wasm32::v128;
-use ground::bytes::Bytes;
 use ground::edit::{Edit, Names, edit};
 use ground::free::Listed;
 use ground::host;
-use ground::ids::{EntryId, HandleId, InodeId};
-use ground::lock::{Outside, Quiet};
+use ground::ids::{EntryId, HandleId, InodeId, Node};
+use ground::lock::{Locked, Outside, Quiet};
 use ground::tables::area::{Area, Side};
 use ground::tables::processes::Uid;
-use ground::tables::store::{Mode, head};
+use ground::tables::store::{Mode, OpenedBy, head};
 use ground::word::Named;
 
 /// Makes a directory, or a FIFO when the mode has [`abi::MAKE_FIFO`].
@@ -133,7 +133,7 @@ pub extern "C" fn reap(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
-        Ok::<bool, Refusal>(reap_step(edit, ms))
+        Ok::<bool, Refusal>(reap_apart(edit, ms))
     })
     .into()
 }
@@ -171,16 +171,12 @@ impl Aside {
         self.area.path(Side::First).take(text);
         count_links_anew(self.area);
     }
-    #[inline(always)]
-    fn text(self) -> &'static Bytes {
-        self.area.aside().part(0, self.bytes)
-    }
 }
 
 /// The directory for a new name and the name, which nobody has there yet. The path is laid out already. Only the name of a new
 /// directory may have a slash behind it.
 #[inline(always)]
-fn new_name(
+pub fn new_name(
     edit: Edit,
     question: Question,
     of_directory: bool,
@@ -189,19 +185,11 @@ fn new_name(
     let Last::Name(name) = leaf.last else {
         return Err(Errno::EEXIST.into());
     };
-    match entry_of(edit, leaf.parent, name)? {
+    let parent = leaf.in_store(edit.quiet(), question, Errno::EEXIST)?;
+    match entry_of(edit, parent, name)? {
         Some(_) => Err(Errno::EEXIST.into()),
         None if leaf.has_slash && !of_directory => Err(Errno::ENOENT.into()),
-        None => Ok((leaf.parent, name)),
-    }
-}
-/// `NotHere` when somebody wants to hear of what this changes.
-#[inline(always)]
-pub fn unwatched() -> Result<(), Refusal> {
-    if is_watched() {
-        Err(Refusal::NotHere)
-    } else {
-        Ok(())
+        None => Ok((parent, name)),
     }
 }
 #[inline(always)]
@@ -231,21 +219,22 @@ fn make_node(outside: &mut Outside, me: Caller, given: Given, mode: u32) -> Resu
     };
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        unwatched()?;
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit, question, kind == FileType::Dir)?;
-        let new = NewFile::plan(edit, question.who, parent, name, 0)?;
-        new.make(
+        let mode = mode & from_mode & !me.process.umask().get();
+        make_named(
             edit,
-            Maker {
-                kind,
-                who: question.who,
-                permissions: mode & from_mode & !me.process.umask().get(),
-                ms,
-            },
-        );
-        Ok(())
+            me.number(),
+            question.who,
+            question.start,
+            question.bytes,
+            kind,
+            mode,
+            0,
+            ms,
+        )
+        .unpack()
+        .map(|_| ())
     })
 }
 #[inline(always)]
@@ -256,19 +245,21 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
     }
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        unwatched()?;
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit, question, false)?;
-        let new = NewFile::plan(edit, question.who, parent, name, text.bytes)?;
-        let maker = Maker {
-            kind: FileType::Link,
-            who: question.who,
-            permissions: EVERYTHING,
+        make_named(
+            edit,
+            me.number(),
+            question.who,
+            question.start,
+            question.bytes,
+            FileType::Link,
+            EVERYTHING,
+            text.bytes,
             ms,
-        };
-        put_link_text(edit, new.make(edit, maker), text.text());
-        Ok(())
+        )
+        .unpack()
+        .map(|_| ())
     })
 }
 /// Another name for a file. A link gets one itself.
@@ -276,16 +267,16 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
 fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Result<(), Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        unwatched()?;
         let quiet = edit.quiet();
-        let inode = find(quiet, given.by(quiet, me)?)?;
+        let found = find_node(quiet, given.by(quiet, me)?)?;
         // What is wrong with the first path is told before anything about the second, as on Linux.
         let second = other.by(quiet, me)?;
         other.lay_out(second);
         let (parent, name) = new_name(edit, second, false)?;
-        if !is_same_volume(inode, parent) {
-            return Err(Errno::EXDEV.into());
-        }
+        let inode = match found {
+            Node::Stored(inode) if is_same_volume(inode, parent) => inode,
+            _ => return Err(Errno::EXDEV.into()),
+        };
         if !may_name_again(second.who, inode) {
             return Err(Errno::EPERM.into());
         }
@@ -293,7 +284,7 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
         if is_directory(inode) {
             return Err(Errno::EPERM.into());
         }
-        // An open file whose last name is gone gets no new one, as on Linux.
+        // Somebody has it open, and its last name is gone. Then it gets none any more.
         if inode.row().links().is(0) {
             return Err(Errno::ENOENT.into());
         }
@@ -303,12 +294,14 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
         }
         let entry = NewEntry::plan(edit, parent, name, 0, 0)?;
         edit.open_names(Names::Come, inode, parent);
-        entry.give(edit, inode);
+        let name = entry.give(edit, inode);
         let times = Times::take(quiet, ms);
         edit.add(inode.row().links(), 1);
         edit.set(inode.row().changed(), times.latest);
         dirty_inode(edit, inode);
         touch_directory(edit, parent, times);
+        tell(*edit, told::ATTRIBUTES, inode, By::Alone, 0);
+        tell(*edit, told::CREATED, inode, By::Name(name), 0);
         Ok(())
     })
 }
@@ -338,27 +331,31 @@ fn move_name(
 ) -> Result<bool, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        unwatched()?;
         let quiet = edit.quiet();
         let first = given.by(quiet, me)?;
         first.lay_out();
         let source = Leaf::of(quiet, first)?;
-        let entry = match source.last {
-            Last::Name(name) => match entry_of(edit, source.parent, name) {
-                Ok(entry) => entry.ok_or(Errno::ENOENT),
-                Err(Refusal::Errno(errno)) => Err(errno),
+        let entry = match (source.last, source.parent) {
+            (Last::Nothing | Last::Here | Last::Above, _) => Err(Errno::EBUSY.into()),
+            (Last::Name(name), Node::Stored(from)) => match entry_of(edit, from, name) {
+                Ok(entry) => entry.ok_or(Refusal::Errno(Errno::ENOENT)),
+                Err(Refusal::Errno(errno)) => Err(errno.into()),
                 Err(elsewhere) => return Err(elsewhere),
             },
-            Last::Nothing | Last::Here | Last::Above => Err(Errno::EBUSY),
+            (Last::Name(_), Node::Computed(_)) => Err(source.why_not(quiet, first, Errno::EPERM)),
         };
         // As in `add_name`. What is wrong with the first name comes after both directories.
         let second = other.by(quiet, me)?;
         other.lay_out(second);
+        let Node::Stored(from) = source.parent else {
+            let first = entry.err().unwrap_or(Errno::EPERM.into());
+            return Err(why_not_moved(quiet, second, first));
+        };
         let target = Leaf::of(quiet, second)?;
-        let (from, to) = (source.parent, target.parent);
-        if !is_same_volume(from, to) {
-            return Err(Errno::EXDEV.into());
-        }
+        let to = match target.parent {
+            Node::Stored(to) if is_same_volume(from, to) => to,
+            _ => return Err(Errno::EXDEV.into()),
+        };
         let Last::Name(name) = target.last else {
             return Err(Errno::EBUSY.into());
         };
@@ -409,11 +406,13 @@ fn move_name(
         edit.open_names(Names::Move, from, to);
         edit.open(inode);
         // First, because it may not get the row of a name that goes.
-        new.give(edit, inode);
-        pass_name(edit, inode, entry, new.id().word());
+        let renamed = new.give(edit, inode);
+        tell_of_move(*edit, inode, entry, renamed);
+        pass_name(edit, inode, entry, renamed.into());
         take_away(edit, entry);
         if let Some((there, old)) = over {
-            pass_name(edit, old, there, store::NAME_REMOVED);
+            keep_last_name(*edit, there, old);
+            pass_name(edit, old, there, OpenedBy::REMOVED);
             take_away(edit, there);
         }
         let times = Times::take(quiet, ms);
@@ -428,11 +427,21 @@ fn move_name(
         if to != from {
             touch_directory(edit, to, times);
         }
-        let Some((_, old)) = over else {
-            return Ok(false);
+        let is_gone = match over {
+            Some((_, old)) => lose_name(edit, to, old, times),
+            None => false,
         };
-        Ok(lose_name(edit, to, old, times) && reap_step(edit, ms))
+        tell(*edit, told::MOVED, inode, By::Alone, 0);
+        Ok(is_gone && reap_step(edit, ms))
     })
+}
+/// While it has both names. Apart from `rename`, because hardly anybody watches.
+#[inline(never)]
+fn tell_of_move(me: Locked, inode: InodeId, from: EntryId, to: EntryId) {
+    // No other move has this number before four thousand million others.
+    let pair = head().moved().get();
+    tell(me, told::MOVED_FROM, inode, By::Name(from), pair);
+    tell(me, told::MOVED_TO, inode, By::Name(to), pair);
 }
 /// Whether a directory is another one, or somewhere below it.
 #[inline(never)]
@@ -490,6 +499,27 @@ pub fn may_take(who: Who, directory: InodeId, inode: InodeId) -> Result<(), Errn
     }
 }
 
+/// Why a name in `/proc` doesn't move to where `second` leads, whose path is laid out. `first` says what is wrong with that name
+/// itself: `EPERM` when nothing is.
+#[inline(always)]
+fn why_not_moved(quiet: Quiet, second: Question, first: Refusal) -> Refusal {
+    let target = match Leaf::of(quiet, second) {
+        Ok(target) => target,
+        Err(refusal) => return refusal,
+    };
+    let Node::Computed(_) = target.parent else {
+        return Errno::EXDEV.into();
+    };
+    let Last::Name(_) = target.last else {
+        return Errno::EBUSY.into();
+    };
+    if first == Refusal::Errno(Errno::EPERM) {
+        target.why_not(quiet, second, Errno::EPERM)
+    } else {
+        first
+    }
+}
+
 // Removing
 
 /// Whether something is left for [`reap`].
@@ -502,11 +532,9 @@ fn remove_name(
 ) -> Result<bool, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        unwatched()?;
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         let leaf = Leaf::of(edit.quiet(), question)?;
-        let parent = leaf.parent;
         let name = match leaf.last {
             Last::Name(name) => name,
             _ if !wants_directory => return Err(Errno::EISDIR.into()),
@@ -514,6 +542,7 @@ fn remove_name(
             Last::Here => return Err(Errno::EINVAL.into()),
             Last::Above => return Err(Errno::ENOTEMPTY.into()),
         };
+        let parent = leaf.in_store(edit.quiet(), question, Errno::EPERM)?;
         let entry = entry_of(edit, parent, name)?.ok_or(Errno::ENOENT)?;
         let inode = child_of(entry)?;
         if leaf.has_slash && !wants_directory {
@@ -531,7 +560,9 @@ fn remove_name(
         is_empty(inode)?;
 
         edit.open_names(Names::Move, parent, inode);
-        pass_name(edit, inode, entry, store::NAME_REMOVED);
+        tell(*edit, told::DELETED, inode, By::Name(entry), 0);
+        keep_last_name(*edit, entry, inode);
+        pass_name(edit, inode, entry, OpenedBy::REMOVED);
         take_away(edit, entry);
         let times = Times::take(edit.quiet(), ms);
         let is_gone = lose_name(edit, parent, inode, times);
@@ -539,26 +570,26 @@ fn remove_name(
         Ok(is_gone && reap_step(edit, ms))
     })
 }
-/// Whoever has this file open by the name `from` has it by `to` from now on, or by none with `NAME_REMOVED`. So its name is still known
-/// when it has several. The undo has room for all handles that there can be.
+/// Whoever has this file open by the name `from` has it by `to` from now on. So its name is still known when it has several. The undo
+/// has room for all handles that there can be.
 #[inline(always)]
-fn pass_name(edit: Edit, inode: InodeId, from: EntryId, to: i32) {
+fn pass_name(edit: Edit, inode: InodeId, from: EntryId, to: OpenedBy) {
     if !inode.row().opens().is(0) && !is_directory(inode) {
         pass_to_handles(edit, inode, from, to);
     }
 }
 #[inline(never)]
-fn pass_to_handles(edit: Edit, inode: InodeId, from: EntryId, to: i32) {
+fn pass_to_handles(edit: Edit, inode: InodeId, from: EntryId, to: OpenedBy) {
     let handles = (1..HandleId::high().get() as i32).filter_map(HandleId::from_word);
     for row in handles.map(HandleId::row) {
-        if row.inode().is(Some(inode)) && row.dir_at().is(from.word()) {
-            edit.set(row.dir_at(), to);
+        if row.node().is(Some(Node::Stored(inode))) && row.opened_by().is(from.into()) {
+            edit.set(row.opened_by(), to);
         }
     }
 }
 /// `parent` has lost a name of this one. Answers whether nothing names or holds it any more.
 #[inline(always)]
-fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> bool {
+pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> bool {
     let row = inode.row();
     edit.open(inode);
     if is_directory(inode) {
@@ -567,6 +598,7 @@ fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> bool 
         edit.add(parent.row().links(), -1);
     } else {
         edit.add(row.links(), -1);
+        tell(*edit, told::ATTRIBUTES, inode, By::Alone, 0);
     }
     edit.set(row.changed(), times.latest);
     dirty_inode(edit, inode);
@@ -590,15 +622,18 @@ pub fn let_die(edit: Edit, inode: InodeId) {
 /// whether there is more to do.
 #[inline(always)]
 pub fn reap_step(edit: Edit, ms: f64) -> bool {
-    // Whoever watches one wants to hear that it is gone, and TypeScript tells that.
-    let first = head().dying().get().filter(|_| !is_watched());
-    let Some(inode) = first else {
+    let Some(inode) = head().dying().get() else {
         return false;
     };
     if take_what_it_has(edit, inode, ms) {
         forget(edit, inode);
     }
     !head().dying().is(None)
+}
+/// The same as a function of its own, for those that do nothing else then.
+#[inline(never)]
+pub fn reap_apart(edit: Edit, ms: f64) -> bool {
+    reap_step(edit, ms)
 }
 /// Whether it has nothing any more.
 #[inline(always)]
@@ -631,6 +666,7 @@ fn take_what_it_has(edit: Edit, inode: InodeId, ms: f64) -> bool {
 #[inline(always)]
 fn forget(edit: Edit, inode: InodeId) {
     let row = inode.row();
+    tell_gone(*edit, inode);
     edit.set(row.mode(), Mode::FREE);
     edit.set(head().dying(), row.next_dying().get());
     edit.set(row.next_dying(), None);

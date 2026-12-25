@@ -51,21 +51,22 @@ export enum Event {
 }
 export const EVENT_BYTES = Event.WORDS * 4
 /** Names are filled up with zeros to a multiple of this, with one at least. */
-const NAME_UNIT = 16
+export const NAME_UNIT = 16
 /** An unread block says first which one follows and where its records end. */
-enum BlockHead {
+export enum BlockHead {
   NEXT = 0,
   END = 1,
-  BYTES = 8,
+  WORDS = 2,
 }
+export const BLOCK_HEAD_BYTES = BlockHead.WORDS * 4
 /** About 16,000 events with short names, as many as Linux keeps. */
-const MOST_BLOCKS = 8
-const LONGEST_PATH = 4096
+export const MOST_BLOCKS = 8
+export const LONGEST_PATH = 4096
 const NOBODY = -1
 const ROWS_PER_BLOCK = BLOCK_BYTES / 4 / W.WORDS
 export const MAX_FILE_WATCHES = MAX_WATCH_BLOCKS * ROWS_PER_BLOCK
-const EVENTS_TAG = MODULE_TAG + MAX_TERMINALS
-const ROWS_TAG = EVENTS_TAG + MAX_INOTIFY
+export const EVENTS_TAG = MODULE_TAG + MAX_TERMINALS
+export const ROWS_TAG = EVENTS_TAG + MAX_INOTIFY
 /** Directories whose name a Worker remembers. */
 const NAMES_KEPT = 1024
 
@@ -262,6 +263,11 @@ export class FileWatches implements FileType, Witness {
     // Nobody watches any more, so none of this has to stay.
     this.hearOf(0)
     for (let part = 0; part * ROWS_PER_BLOCK < words[WATCHING_BASE + G.High]!; part++) kernel.free(words[WATCHING_BASE + G.Blocks + part]! - 1, 1)
+    const names = words[WATCHING_BASE + G.Names]!
+    if (names !== 0) {
+      kernel.free(names - 1, 1)
+      kernel.set(WATCHING_BASE + G.Names, 0)
+    }
     kernel.set(WATCHING_BASE + G.Free, 0)
     kernel.set(WATCHING_BASE + G.High, 0)
   }
@@ -316,16 +322,17 @@ export class FileWatches implements FileType, Witness {
     }
   }
 
-  /** Tells all who watch `ino`. */
-  private tellHere(ino: number, change: Change, what: number, pair: number, isNamed: boolean): void {
+  /** Tells all who watch `ino` with all of `bits`. */
+  private tellHere(ino: number, change: Change, what: number, pair: number, isNamed: boolean, bits = 0): void {
     const { words } = this.kernel
     for (let watch = this.follow(words[listOf(ino)]!, ino); watch !== 0; ) {
-      const at = this.watchAt(watch)
-      const next = this.follow(words[at + W.NextHere]!, ino)
+      const told = watch
+      const at = this.watchAt(told)
       const mask = words[at + W.Mask]!
-      if (mask & change) this.note(at, what, pair, isNamed)
-      if (mask & change && mask & Bit.ONESHOT) this.drop(watch)
-      watch = next
+      watch = this.follow(words[at + W.NextHere]!, ino)
+      if (!(mask & change) || (mask & bits) !== bits) continue
+      this.note(at, what, pair, isNamed)
+      if (mask & Bit.ONESHOT) this.drop(told)
     }
   }
   /** Tells those who watch the directory in which this name is, and those who watch a whole tree with it. */
@@ -342,7 +349,7 @@ export class FileWatches implements FileType, Witness {
       const above = w[at.inode + directory * N.WORDS + N.PARENT]!
       this.putName(this.nameOf(directory, true))
       directory = above
-      this.tellTree(directory, change, what, pair)
+      this.tellHere(directory, change, what, pair, true, Bit.RECURSIVE)
     }
   }
   /** The highest directory from `directory` on that somebody watches together with all below it, or 0. */
@@ -362,13 +369,6 @@ export class FileWatches implements FileType, Witness {
       if ((mask & bits) === bits && mask & change) return true
     }
     return false
-  }
-  private tellTree(ino: number, change: Change, what: number, pair: number): void {
-    const { words } = this.kernel
-    for (let watch = this.follow(words[listOf(ino)]!, ino); watch !== 0; watch = this.follow(words[this.watchAt(watch) + W.NextHere]!, ino)) {
-      const at = this.watchAt(watch)
-      if (words[at + W.Mask]! & Bit.RECURSIVE && words[at + W.Mask]! & change) this.note(at, what, pair, true)
-    }
   }
 
   // Names
@@ -474,14 +474,14 @@ export class FileWatches implements FileType, Witness {
     if (block === NONE) return false
     if (last === 0) {
       kernel.set(row + V.First, block + 1)
-      kernel.set(row + V.ReadAt, BlockHead.BYTES)
+      kernel.set(row + V.ReadAt, BLOCK_HEAD_BYTES)
     } else {
       // Nobody looks at these two while it is the last one.
       words[this.wordOf(last - 1) + BlockHead.NEXT] = block + 1
       words[this.wordOf(last - 1) + BlockHead.END] = words[row + V.WriteAt]!
     }
     kernel.set(row + V.Last, block + 1)
-    kernel.set(row + V.WriteAt, BlockHead.BYTES)
+    kernel.set(row + V.WriteAt, BLOCK_HEAD_BYTES)
     kernel.set(row + V.Blocks, count + 1)
     return true
   }
@@ -552,7 +552,7 @@ export class FileWatches implements FileType, Witness {
     const next = isLast ? 0 : kernel.words[this.wordOf(block) + BlockHead.NEXT]!
     kernel.free(block, 1)
     kernel.set(row + V.First, next)
-    kernel.set(row + V.ReadAt, BlockHead.BYTES)
+    kernel.set(row + V.ReadAt, BLOCK_HEAD_BYTES)
     kernel.set(row + V.Blocks, kernel.words[row + V.Blocks]! - 1)
     if (!isLast) return
     kernel.set(row + V.Last, 0)
@@ -564,7 +564,7 @@ export class FileWatches implements FileType, Witness {
     const row = rowOf(this.kernel.fileWord(file, F.Target))
     let sum = words[row + V.Lost] === 0 ? 0 : EVENT_BYTES
     let from = words[row + V.ReadAt]!
-    for (let block = words[row + V.First]!; block !== 0; from = BlockHead.BYTES) {
+    for (let block = words[row + V.First]!; block !== 0; from = BLOCK_HEAD_BYTES) {
       const isLast = block === words[row + V.Last]
       sum += (isLast ? words[row + V.WriteAt]! : words[this.wordOf(block - 1) + BlockHead.END]!) - from
       block = isLast ? 0 : words[this.wordOf(block - 1) + BlockHead.NEXT]!
@@ -598,6 +598,7 @@ export class FileWatches implements FileType, Witness {
         if (!isStaying(this.store.w, this.store.at, ino)) wrong.push(`watch ${watch} is on a file whose row may leave`)
       }
     if (count !== words[WATCHING_BASE + G.Count]) wrong.push(`${words[WATCHING_BASE + G.Count]} watches on files noted, ${count} there`)
+    if (count === 0 && words[WATCHING_BASE + G.Names] !== 0) wrong.push("names of files are kept, and nobody watches")
     const missing = changes & HEARD & ~this.wanted
     if (missing !== 0 || (count === 0 && this.wanted !== 0)) wrong.push(`changes ${this.wanted.toString(16)} noted, ${changes.toString(16)} wanted`)
     for (let inotify = 0; inotify < MAX_INOTIFY; inotify++) {

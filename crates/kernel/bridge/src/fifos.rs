@@ -1,11 +1,10 @@
 //! What an `open` still has to do when it has opened something: on a FIFO it waits until somebody has opened the other end, and
 //! `O_TRUNC` takes a long file away in several steps.
-use crate::positions;
 use crate::turns::caller;
 use crate::waits::{Handled, Tries};
-use crate::{Here, or_negative};
-use abi::layout::step;
-use abi::{Answer, Opened, RefusalOf};
+use crate::{again, or_negative, positions};
+use abi::layout::{Errno, step};
+use abi::{Answer, Failure, Opened, RefusalOf};
 
 mod kernel {
     use abi::Reply;
@@ -16,27 +15,26 @@ mod kernel {
     }
 }
 
-/// The descriptor that the program gets. `open` opens the file, and does so once more when a handler ran while this waited.
+/// The descriptor that the program gets, now that the kernel has `opened` something. `None` when a handler ran while this waited, and
+/// then the call opens it once more.
 #[inline(always)]
-pub fn whole(mut open: impl FnMut() -> Here<u32>) -> Here<u32> {
-    loop {
-        let opened = match open()? {
-            Ok(opened) => Opened::from_small(opened),
-            Err(failure) => return Some(Err(failure)),
-        };
-        let closes_with_exec = match opened {
-            Opened::At(fd) => return Some(Ok(fd)),
-            Opened::TooLong(fd) => {
-                positions::empty(fd as i32);
-                return Some(Ok(fd));
-            }
-            Opened::Half { closes_with_exec } => closes_with_exec,
-        };
-        match finish(closes_with_exec as u32).result() {
-            Ok(fd) => return Some(Ok(fd)),
-            Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
-            Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::Needs) => {}
+pub fn whole(opened: u32) -> Option<Result<u32, Failure>> {
+    let closes_with_exec = match Opened::from_small(opened) {
+        Opened::At(fd) => return Some(Ok(fd)),
+        // Opened twice, others would see an end of the FIFO that is there and goes away again, and the program one descriptor more.
+        _ if again::hands_on(opened) => return Some(Err(Errno::EINTR.into())),
+        Opened::TooLong(fd) => {
+            positions::empty(fd as i32);
+            return Some(Ok(fd));
         }
+        Opened::Half { closes_with_exec } => closes_with_exec,
+    };
+    match finish(closes_with_exec as u32).result() {
+        Ok(fd) => Some(Ok(fd)),
+        Err(RefusalOf::Errno(failure)) => Some(Err(failure)),
+        Err(RefusalOf::NotHere) => None,
+        // `finish` waits for all of these itself.
+        Err(RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => None,
     }
 }
 /// The thread keeps the open file, so it lets go of that when this ends without a descriptor. `NotHere` when a handler already has.

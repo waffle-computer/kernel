@@ -4,7 +4,9 @@ import { getEventListeners } from "node:events"
 import { errorOf, SavesLost } from "../../../../kernel/page/disk-errors.ts"
 import { progressTeller } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
-import { lossOf, OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
+import { lossOf } from "../../../../kernel/page/loss.ts"
+import { OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
+import type { StuckVolume } from "../../../../kernel/page/stuck-volume.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
@@ -33,6 +35,12 @@ const QUIET_MS = 20
 /** Long enough for a test to change something meanwhile. */
 const LIMIT_MS = 1000
 const DEVICE = { errno: PageErrno.EIO, message: "device" } as const
+/** The browser lets others have the volume at once. */
+const FREE: StuckVolume = {
+  isThere: async () => true,
+  isHeld: async () => false,
+  free: async () => {},
+}
 const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
     () => undefined,
@@ -172,27 +180,34 @@ test.each([
   { what: "is looked for in vain", isThere: () => new Promise<boolean>(() => {}) },
 ])("nothing is saved when the file $what by then", async ({ isThere }) => {
   const w = words()
-  const disk = await startMounted({ stuck: { isThere, free: async () => {} } })
+  const disk = await startMounted({ stuck: { ...FREE, isThere } })
   setFileState(w, FileState.CLOSING)
   expect(await disk.close({ w, at }, 20)).toBe(false)
 })
 /** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
-function noteFree(worker: QuietWorker) {
+function noteFree(worker: QuietWorker, isHeld = false) {
   const seen: boolean[] = []
   const free = async (): Promise<void> => void seen.push(worker.isEnded)
-  return { seen, stuck: { isThere: async () => true, free } }
+  return { seen, stuck: { ...FREE, isHeld: async () => isHeld, free } }
 }
 test.each([
   { how: "hangs", last: FileState.OPEN, waits: true },
   { how: "never finishes closing", last: FileState.CLOSING, waits: true },
   { how: "was lost", last: FileState.CLEARED, waits: true },
+  { how: "was on its way back until now", last: FileState.RETURNING, waits: true },
   { how: "has let go of its volume", last: FileState.CLOSED, waits: false },
+  {
+    how: "is closed before it is out of the line",
+    last: FileState.CLOSED,
+    isHeld: true,
+    waits: true,
+  },
 ])(
   "the end of a Worker whose file $how waits only if others can't have the volume yet",
-  async ({ last, waits }) => {
+  async ({ last, isHeld, waits }) => {
     const w = words()
     const worker = new QuietWorker()
-    const { seen, stuck } = noteFree(worker)
+    const { seen, stuck } = noteFree(worker, isHeld)
     const disk = await startMounted({ stuck }, worker)
     letGo(w)
     setFileState(w, last)
@@ -218,7 +233,7 @@ test("a start fails only once others can have the volume", async () => {
   const worker = new QuietWorker()
   let hasFailed = false
   const starting = reasonOf(
-    startQuiet(worker, { stuck: { isThere: async () => true, free: () => freed.promise } }),
+    startQuiet(worker, { stuck: { ...FREE, free: () => freed.promise } }),
   ).finally(() => (hasFailed = true))
   worker.say({ trouble: DEVICE })
   await Bun.sleep(QUIET_MS)
@@ -233,7 +248,7 @@ test.each([
   const w = words()
   let asked = 0
   const isThere = async (): Promise<boolean> => ++asked < 0
-  const disk = await startMounted({ stuck: { isThere, free: async () => {} } })
+  const disk = await startMounted({ stuck: { ...FREE, isThere } })
   const closing = disk.close({ w, at }, LIMIT_MS)
   await Bun.sleep(QUIET_MS)
   setFileState(w, last)
@@ -283,7 +298,7 @@ async function endWhileComingBack(from: FileState, limitMs = NEVER) {
   await Bun.sleep(QUIET_MS)
   return { w, worker, closing }
 }
-test.each([FileState.CLOSED, FileState.CLOSING])(
+test.each([FileState.CLOSED, FileState.CLOSING, FileState.RETURNING])(
   "a volume that is on its way back is waited for, and then saved. It was %p",
   async (from) => {
     const { w, closing } = await endWhileComingBack(from)

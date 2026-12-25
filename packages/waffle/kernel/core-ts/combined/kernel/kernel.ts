@@ -17,6 +17,7 @@ import { afterEnd, beFirst, endEverybody, forceStop, heirOf, isSpared, reboot, s
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
 import {
   Access,
+  asleepAt,
   BLOCK_BASE,
   BLOCK_BYTES,
   ChildNews,
@@ -81,6 +82,7 @@ import {
   T,
   TERMINAL_BASE,
   TERMIOS_WORDS,
+  TEXT_TAG,
   THREAD_OVER,
   W,
   WORKER_BASE,
@@ -89,6 +91,8 @@ import {
   WORD_BYTES,
 } from "./layout.ts"
 import { beganIn, type KernelLayout } from "./memory.ts"
+import { tellOfLife } from "./process-files.ts"
+import { Life } from "../../terminals/kernel/rows.ts"
 import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
 import { LongTime, longTime, stepsOf } from "../../../core/long-times.ts"
 import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
@@ -206,6 +210,8 @@ export interface Handles {
   reapLeft(): Promise<void>
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
+  /** The core in Rust undoes or finishes such a change of this Worker next. What is noted here about it goes. */
+  forgetChange(): void
 }
 /** A kind of open file that a module beside the kernel looks after. The lock is held in all of these. */
 export interface FileType {
@@ -274,6 +280,8 @@ export class Kernel {
   onMoved: ((file: number) => void) | undefined
   /** The earliest moment at which one of the files that were asked for is ready by itself, as `sharedNow` counts. */
   soonest = Infinity
+  /** Counts the changes that ask files whether they are ready. */
+  asking = 0
   /** Adds the ends of pipes that modules hold, for the check of the tables. */
   onAudit: ((readers: Int32Array, writers: Int32Array) => void) | undefined
   /** An update of an ended Worker was taken back. What follows from the tables has to be worked out again. The lock is held. */
@@ -296,8 +304,10 @@ export class Kernel {
   private get isBesideRust(): boolean {
     return (this.ownCore ?? this.pageCore) !== undefined
   }
-  /** Gives the leader of a session this terminal, or says why not. The lock is held. */
-  giveTerminal: ((slot: number, terminal: number) => number) | undefined
+  /** Why a session that begins can't have this terminal, or 0. The lock is held. */
+  refusesTerminal: ((terminal: number) => number) | undefined
+  /** Gives it to the leader of the session. */
+  giveTerminal: ((slot: number, terminal: number) => void) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
   /** Runs before a sleep while another Worker cannot get a Wasm memory. */
@@ -418,6 +428,7 @@ export class Kernel {
   savepoint(): void {
     this.words[this.count] = 0
     this.handles?.settle()
+    this.chaos?.()
   }
 
   /** The last update queued a program, and no Worker was free for it. */
@@ -556,13 +567,17 @@ export class Kernel {
    * ours, and the next call finishes the job. A fast call does not catch what cuts it off, so the host comes here for it.
    */
   abandon(): void {
-    if (this.mutex.held()) {
-      // It may have been cut short before it noted its work.
-      this.mutex.noteWork(this.mutex.owner)
+    // A Worker that was told to stop may have won the lock just before the throw. Then `take` only gives it back.
+    if (this.mutex.held() && this.mutex.take()) {
       this.mend()
       this.mutex.drop()
     }
     this.flush()
+  }
+
+  /** Throws `Condemned` when this Worker was told to stop, as the next change would. */
+  heed(): void {
+    if (this.mutex.isRetired) this.mutex.onRetired()
   }
 
   /** Says what this Worker does now, and answers what it did before. */
@@ -899,6 +914,8 @@ export class Kernel {
   private vacate(slot: number): void {
     const { words } = this
     this.set(rowOf(slot) + P.State, ProcState.Free)
+    // The row of a thread has a number of its own, for which nobody can have a descriptor.
+    tellOfLife(this, words[rowOf(slot) + P.Pid]!, Life.Gone)
     if (words[G.Over]) this.wakes.push(G.OverWake)
     let high = words[G.ProcHigh]!
     if (slot + 1 !== high) return
@@ -1024,7 +1041,7 @@ export class Kernel {
       this.addRef((word & FD_FILE) - 1)
     }
     joinApp(this, parent, slot)
-    this.commands.born(parent, slot)
+    this.commands.born(parent, slot, caller)
     return slot
   }
 
@@ -1171,9 +1188,9 @@ export class Kernel {
     if (!this.core?.setRoom(workers)) Atomics.store(this.words, G.Room, workers)
   }
   /** How long ago the process in `slot` was sent, in milliseconds. */
-  queueTime(slot: number): number {
+  queueTime(slot: number, now = clock()): number {
     // The clock of a computer can be put back. Then the time says nothing, and the process has waited enough.
-    return Math.abs((clock() - this.words[QUEUE_BASE + slot]!) | 0)
+    return Math.abs((now - this.words[QUEUE_BASE + slot]!) | 0)
   }
   /** The same for the one that this Worker would take first, or -1 when there is none. */
   get longestQueueTime(): number {
@@ -1271,17 +1288,21 @@ export class Kernel {
   private givenJob(): number {
     return this.findJob((row) => this.words[row + P.State] === ProcState.Running && this.words[row + P.Worker] === this.worker)
   }
-  /** The one that has waited longest. */
+  /** The one that has waited longest, and the first of those that have waited equally long. */
   private queuedJob(): number {
     const { words } = this
     if (words[G.Queued] === 0) return NONE
+    // For all of them. With a later time for each, the last would seem to have waited longest.
+    const now = clock()
     let best = NONE
     let longest = -1
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = rowOf(slot)
-      if (words[row + P.State] !== ProcState.Ready || !this.canStart(row, this.worker) || this.queueTime(slot) <= longest) continue
+      if (words[row + P.State] !== ProcState.Ready || !this.canStart(row, this.worker)) continue
+      const waited = this.queueTime(slot, now)
+      if (waited <= longest) continue
       best = slot
-      longest = this.queueTime(slot)
+      longest = waited
     }
     return best
   }
@@ -1522,7 +1543,10 @@ export class Kernel {
     this.set(row + P.Worker, NONE)
     const unwanted = words[parentRow + P.NoChildWait] !== 0 || (words[parentRow + P.Ignored]! & bitOf(Signal.CHLD)) !== 0
     if (unwanted) this.vacate(slot)
-    else this.set(row + P.State, ProcState.Zombie)
+    else {
+      this.set(row + P.State, ProcState.Zombie)
+      tellOfLife(this, words[row + P.Pid]!, Life.Ended)
+    }
     this.sendLocked(parent, Signal.CHLD)
     this.wakeThreads(parent)
   }
@@ -2012,6 +2036,7 @@ export class Kernel {
     const threads = words[row + P.Threads]!
     if (slot === NONE || threads === MAX_THREADS || words[own + P.Kill] !== 0 || this.isAtLimit) return -Errno.AGAIN
     this.claim(slot, NONE, 0, ProcState.Running)
+    this.commands.threadBorn(caller, slot)
     const at = rowOf(slot)
     const number = (words[row + P.LastThread]! || MAIN_THREAD) + 1
     words[at + P.Home] = home
@@ -2359,6 +2384,13 @@ export class Kernel {
   /** Says whether a thread runs code of its program. No lock: only the thread's own Worker writes it. */
   setRunning(slot: number, runs: boolean): void {
     if (!this.core?.setRunning(slot, runs)) Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
+  }
+  /** It sleeps from now on until its wake word is another than `seen`. No lock: only its own Worker writes it. */
+  fallsAsleep(slot: number, seen: number): void {
+    this.words[rowOf(slot) + P.Asleep] = asleepAt(seen)
+  }
+  wakesUp(slot: number): void {
+    this.words[rowOf(slot) + P.Asleep] = 0
   }
   /** After `setRunning(…, false)`: the process may be one that was told to stop, and this the last thread that ran. */
   stoodStill(home: number): void {
@@ -2845,6 +2877,7 @@ export class Kernel {
     if (words[G.Locks] !== 0) this.locks!.closed(file, this.inodeOf(file))
     const handle = this.handleOf(file)
     if (kind >= FIRST_ADDED_KIND) this.types[kind]!.closed(file)
+    if (kind === FileKind.Computed && words[row + F.Aux]! > 0) this.free(words[row + F.Aux]! - 1, 1)
     this.set(row + F.Kind, FileKind.Free)
     words[G.FileHint] = file
     if (handle !== 0) this.handles!.release(handle)
@@ -2991,10 +3024,15 @@ export class Kernel {
   poll(slot: number, entries: readonly PollRequest[], now: boolean, hears = false): number {
     return this.change(this, this.pollLocked, slot, entries, now, hears)
   }
+  /** Every change that calls `readiness` begins with this. */
+  beginAsking(): void {
+    this.soonest = Infinity
+    this.asking++
+  }
   private pollLocked(slot: number, entries: readonly PollRequest[], now: boolean, hears: boolean): number {
     const home = this.words[rowOf(slot) + P.Home]!
     let ready = 0
-    this.soonest = Infinity
+    this.beginAsking()
     for (const entry of entries) {
       entry.revents = this.readiness(this.file(home, entry.fd), entry.want, slot)
       if (entry.revents !== 0) ready++
@@ -3257,6 +3295,11 @@ export class Kernel {
     if (this.counts().blocks !== words[G.Blocks]) wrong.push(`${words[G.Blocks]} blocks noted, ${this.counts().blocks} taken`)
     for (let block = 0; block < this.at.blocks; block++) {
       const tag = words[BLOCK_BASE + block]!
+      if (tag >= TEXT_TAG) {
+        const row = FILE_BASE + (tag - TEXT_TAG) * F.WORDS
+        if (words[row + F.Kind] !== FileKind.Computed || words[row + F.Aux] !== block + 1) wrong.push(`block ${block} has the text of a file that is closed`)
+        continue
+      }
       if (tag >= MODULE_TAG) continue
       if (tag >= QUARANTINE_TAG) {
         if (words[WORKER_BASE + (tag - QUARANTINE_TAG) * W.WORDS + W.State] !== WorkerState.Dead) wrong.push(`block ${block} kept for a live Worker`)

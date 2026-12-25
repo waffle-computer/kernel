@@ -8,7 +8,20 @@ import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../..
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, WaitFor } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
+import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
 import {
+  defaultTermios,
+  Ioctl,
+  Lflag,
+  PtyFlag,
+  TermiosWord,
+} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
+import {
+  Disposition,
   Errno,
   F,
   MAX_THREADS,
@@ -20,8 +33,10 @@ import {
   THREAD_OVER,
   Unfinished,
 } from "../core.ts"
-import { stopClock } from "../world.ts"
+import { LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
+import { eventsOf } from "./eventful.ts"
+import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
 import {
@@ -32,8 +47,10 @@ import {
   kill,
   limitsOf,
   link,
+  mkdir,
   pipe,
   rename,
+  rmdir,
   setLimits,
   setpgid,
   signal,
@@ -42,10 +59,13 @@ import {
   threadKill,
   unlink,
 } from "./programs.ts"
-import { OUT, Program } from "./program.ts"
-import { childOf, NEXT, START, thread } from "./relatives.ts"
+import { Asleep, BUFFER, OUT, Program } from "./program.ts"
+import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
+import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
+import "./with-terminals.ts"
 import { chooseCore } from "./version.ts"
+import { WatchProgram } from "./watching-program.ts"
 
 const FIRST_THREAD = 1
 /** Which of the first processes belong to somebody else than root, and the one that is number 1 where there is one. */
@@ -60,7 +80,7 @@ const NS_PER_UNIT = 10_000n
 const HOUR = 360_000_000
 const ENDED = WaitOption.EXITED | WaitOption.WUSAGE
 /** Signals that the list for programs doesn't have. */
-const Rare = { TSTP: 20, XCPU: 24, SYS: 31 } as const
+const Rare = { TSTP: 20, TTIN: 21, XCPU: 24, SYS: 31 } as const
 /** Limits that are only remembered: how large a core dump may be, and all memory of a program. */
 const [CORE, MEMORY] = [4, 9]
 /** Signals in a mask of the tables. */
@@ -74,6 +94,12 @@ function twoThreads(h: Hand, ...held: readonly number[]): Task {
   h.world.kernel.changeMask(child.slot, MaskChange.Block, maskOf(...held))
   thread(h, child, true)
   return child
+}
+/** A process that watches files. */
+function watching(): readonly [h: Hand, program: WatchProgram] {
+  const h = new Hand(false)
+  eventsOf(h.world)
+  return [h, new WatchProgram(h)]
 }
 /** Does something as another process. */
 function as(h: Hand, task: Task, act: () => void): void {
@@ -126,6 +152,22 @@ class Named {
 const waitsFor = (h: Hand, { slot }: Task): number => {
   const { kernel } = h.world
   return kernel.proc(slot, P.Pending) | kernel.proc(slot, P.Shared)
+}
+
+/** What nobody may do from the background of a terminal with `TOSTOP`, and the signal for it. */
+const FROM_BACKGROUND = {
+  read: [Rare.TTIN, (program: Program, fd: number) => program.readText(fd)],
+  write: [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "x")],
+  change: [
+    Signal.TTOU,
+    (program: Program, fd: number) => program.ioctl(fd, Ioctl.TCSETS, toStop()),
+  ],
+} as const
+/** What a new terminal has, and that nobody in the background may print. */
+function toStop(): Uint8Array {
+  const words = defaultTermios()
+  words[TermiosWord.LFLAG]! |= Lflag.TOSTOP
+  return new Uint8Array(words.buffer)
 }
 
 const cases: Cases = {
@@ -329,6 +371,132 @@ const cases: Cases = {
     takes("the one of the process", [Signal.INT, 0, 0, 0])
     f.isWhole(h)
   },
+  "a signalfd has a thread's own signal before one of the process, and tells who sent it"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    eventsOf(world)
+    const program = new EventProgram(h)
+    const both = [Signal.INT, Signal.TERM]
+    world.kernel.changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    thread(h, task, true)
+    threadKill(h, FIRST_THREAD, Signal.TERM)
+    kill(h, task.pid, Signal.INT)
+    const fd = program.signalfd(-1, setOf(...both))!
+    const own = `${Signal.TERM} ${FROM_THREAD} ${task.pid} 0`
+    f.equal("room for one", program.takeSignals(fd, SIGNAL_RECORD), own)
+    f.equal("the one of the process", program.takeSignals(fd), `${Signal.INT} 0 0 0`)
+    f.isWhole(h)
+  },
+  "a watch may name no change at all, but no bit that nobody knows"(f) {
+    const [h, program] = watching()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const [UNMOUNT, UNKNOWN] = [0x2000, 0x1000]
+    const asks = (what: string, mask: number, want: number): void =>
+      f.equal(what, program.observe(fd, "/open", mask), want)
+    asks("a bit that nobody knows", UNKNOWN, -Errno.INVAL)
+    asks("the same with a change", UNKNOWN | Change.CREATED, -Errno.INVAL)
+    asks("nothing", 0, -Errno.INVAL)
+    asks("only once", Bit.ONESHOT, 1)
+    asks("only of directories", Bit.ISDIR, 1)
+    asks("only that nothing is mounted any more", UNMOUNT, 1)
+    asks("only a directory", Bit.ONLYDIR, 1)
+    asks("only all below", Bit.RECURSIVE, 1)
+    f.equal(
+      "only a directory, of a file",
+      program.observe(fd, "/open/a", Bit.ONLYDIR),
+      -Errno.NOTDIR,
+    )
+    const { files } = h.world
+    f.equal("a new directory", files.mkdir(ROOT_INO, "/open/new-one", 0o755), 0)
+    f.equal("a change that nobody asked for", program.news(fd), Errno.AGAIN)
+    f.equal("a watch of it", program.observe(fd, "/open/new-one", Bit.ONLYDIR), 2)
+    f.equal("it goes", files.rmdir(ROOT_INO, "/open/new-one"), 0)
+    f.equal("the watch goes with it", program.news(fd), `2:${Bit.IGNORED.toString(16)}`)
+    f.isWhole(h)
+  },
+  "a file without a name goes on telling the directory where it was"(f) {
+    const [h, program] = watching()
+    const [all, there] = [program.inotify(Flag.NONBLOCK)!, program.inotify(Flag.NONBLOCK)!]
+    const told = (what: string, inAll: string | number, inThere: string | number): void => {
+      f.equal(`${what}, all`, program.news(all), inAll)
+      f.equal(`${what}, only of files that are there`, program.news(there), inThere)
+    }
+    const writes = (fd: number): void => {
+      program.list([BUFFER, 1])
+      f.equal("write", program.write(fd), 0)
+    }
+    const nothing = Errno.AGAIN
+    const [a, b] = [h.open("/open/a", { write: true }), h.open("/open/b", { write: true })]
+    program.observe(all, "/open", ALL_CHANGES)
+    for (const path of ["/open", "/open/a"])
+      program.observe(there, path, ALL_CHANGES | Bit.EXCL_UNLINK)
+    f.equal("a file goes", unlink(h, "/open/a"), 0)
+    told("it goes", "1:200 a", "1:200 a, 2:4")
+    writes(a)
+    told("written", "1:2 a", nothing)
+    f.equal("another one takes the place of b", rename(h, `/open/${LONG}`, "/open/b"), 0)
+    program.news(all)
+    program.news(there)
+    writes(b)
+    told("the old b is written", "1:2 b", nothing)
+    writes(a)
+    writes(b)
+    told("both are written", "1:2 a, 1:2 b", nothing)
+    f.equal("nobody watches a itself", program.forget(there, 2), 0)
+    program.news(there)
+    f.equal("close", program.close(a), 0)
+    // On Linux `all` hears "1:8 a". Here TypeScript closes a file that has no name, and it knows no last names.
+    told("closed", nothing, nothing)
+    f.equal("the tree", program.observe(all, "/", ALL_CHANGES | Bit.RECURSIVE), 2)
+    f.equal("only the tree", program.forget(all, 1), 0)
+    program.news(all)
+    writes(b)
+    told("written below the root", "2:2 open/b", nothing)
+    f.equal("the end of one", program.close(all), 0)
+    f.equal("the end of both", program.close(there), 0)
+    f.equal("what is wrong", eventsOf(h.world).files.audit().join("; "), "")
+    f.isWhole(h)
+  },
+  "a directory in the place of another one hears nothing of its files"(f) {
+    const [h, program] = watching()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const make = (path: string): number => mkdir(h, path)
+    program.observe(fd, "/open", ALL_CHANGES)
+    f.equal("a directory", make("/open/one"), 0)
+    const file = h.open("/open/one/file", { write: true, flags: Open.CREAT })
+    f.equal("the file goes", unlink(h, "/open/one/file"), 0)
+    f.equal("its directory is watched", program.observe(fd, "/open/one", ALL_CHANGES), 2)
+    program.list([BUFFER, 1])
+    f.equal("write", program.write(file), 0)
+    f.isTrue("it is told", String(program.news(fd)).endsWith("2:2 file"))
+    f.equal("the directory goes", rmdir(h, "/open/one"), 0)
+    f.equal("another one", make("/open/two"), 0)
+    f.equal("the new one is watched", program.observe(fd, "/open/two", ALL_CHANGES), 3)
+    program.news(fd)
+    f.equal("write again", program.write(file), 0)
+    f.equal("nothing is told", program.news(fd), Errno.AGAIN)
+    f.isWhole(h)
+  },
+  "a read for no bytes says whether there is something to tell"(f) {
+    const [h, program] = watching()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    program.observe(fd, "/open", Change.CREATED)
+    const reads = (
+      what: string,
+      want: number,
+      ...pieces: readonly (readonly [number, number])[]
+    ): void => {
+      program.list(...pieces)
+      f.equal(what, program.read(fd), want)
+    }
+    reads("nothing is there", Errno.AGAIN, [BUFFER, 0])
+    f.equal("a new directory", h.world.files.mkdir(ROOT_INO, "/open/new-one", 0o755), 0)
+    reads("something is there", Errno.INVAL, [BUFFER, 0])
+    reads("two empty pieces", 0, [BUFFER, 0], [BUFFER, 0])
+    reads("no piece", 0)
+    f.equal("it is still there", program.news(fd), "1:40000100 new-one")
+    f.isWhole(h)
+  },
   "a limit belongs to the process, and a child begins with it"(f) {
     const h = new Hand(false)
     const { task, world } = h
@@ -452,6 +620,53 @@ const cases: Cases = {
     f.equal("a limit for another user", setLimits(h, CORE, [1n, 1n], owner.pid), -Errno.PERM)
     f.isWhole(h)
   },
+  "a thread's call from the background looks again when another thread has taken the signal for it"(
+    f,
+  ) {
+    for (const [name, [signal, call]] of Object.entries(FROM_BACKGROUND)) {
+      const h = new Hand(false)
+      const { calls, kernel } = h.world
+      const [shell, program] = [new Program(h), new Program(h)]
+      kernel.setsid(h.task.slot)
+      const [, slave] = shell.terminal()
+      f.equal("TOSTOP", shell.ioctl(slave, Ioctl.TCSETS, toStop()), 0)
+      const job = childOf(h, h.task, WORKER)
+      kernel.setpgid(h.task.slot, job.slot, job.pid)
+      kernel.dispose(job.slot, signal, Disposition.Handle, false)
+      const caller = (program.by = secondThread(h, job))
+      const seen = { signal: 0, sleeps: true }
+      // The first thread is there before the caller has looked whether a signal waits for it.
+      const gone = calls.gone.bind(calls)
+      calls.gone = (proc) => {
+        seen.signal ||= kernel.claimSignal(job.slot)
+        return gone(proc)
+      }
+      program.onPark = () => {
+        seen.sleeps = kernel.proc(caller.slot, P.Wake) === kernel.parkedAt
+        throw new Asleep("nobody has more for it")
+      }
+      call(program, slave)
+      f.equal(`${name}: what the first thread takes`, seen.signal, signal)
+      f.equal(`${name}: whether the other one sleeps for ever`, seen.sleeps, false)
+      f.isWhole(h)
+    }
+  },
+  "a terminal that is only written to doesn't become the one of a session"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    const terminal = (): number => kernel.proc(h.task.slot, P.Terminal)
+    kernel.setsid(h.task.slot)
+    const [, slave] = program.terminal(PtyFlag.WRONLY)
+    f.equal("after it was opened", terminal(), 0)
+    kernel.setProc(h.task.slot, P.Uid, USERS[OWNER]!.uid)
+    f.equal("TIOCSCTTY", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), -Errno.PERM)
+    f.equal("after that", terminal(), 0)
+    kernel.setProc(h.task.slot, P.Uid, USERS[0]!.uid)
+    f.equal("TIOCSCTTY of root", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
+    f.equal("the terminal of root's session", terminal(), 1)
+    f.isWhole(h)
+  },
   "a signal to everybody is no error, unless there is nobody else"(f) {
     const h = new Hand(false).as(OWNER)
     const { kernel, tasks } = h.world
@@ -541,12 +756,48 @@ const cases: Cases = {
       f.isWhole(h)
     }
   },
+  "the links of `/proc` say the name of an open file and pass it on, also while somebody watches"(
+    f,
+  ) {
+    const linkOf = (fd: number): string => `/proc/self/fd/${fd}`
+    for (const isWatched of [false, true]) {
+      const n = new Named(f, false)
+      const { h } = n
+      eventsOf(h.world)
+      const program = new WatchProgram(h)
+      const says = (what: string, fd: number, name: string): void =>
+        f.equal(what, program.readlink(linkOf(fd)), name)
+      const [first, second] = [n.open(FIRST_NAME), n.open(SECOND_NAME)]
+      if (isWatched) {
+        const watches = program.inotify()!
+        for (const at of ["/open", "/open/d"])
+          f.isTrue(`a watch of ${at}`, program.observe(watches, at, ALL_CHANGES)! > 0)
+      }
+      says("the first", first, FIRST_NAME)
+      says("the second", second, SECOND_NAME)
+      const again = n.open(linkOf(second))
+      const created = n.open(linkOf(second), { flags: Open.CREAT, write: true })
+      says("opened again", again, SECOND_NAME)
+      says("opened again with O_CREAT", created, SECOND_NAME)
+      n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
+      for (const fd of [second, again, created]) says("after a rename", fd, "/open/moved")
+      n.does("write", program.writeText(created, "x")!)
+      n.does("unlink", unlink(h, "/open/moved"))
+      // Whoever watches hears the other name of the file, and nobody else may take that for this one.
+      n.does("write", program.writeText(created, "x")!)
+      for (const fd of [second, again, created]) says("after unlink", fd, "/ (deleted)")
+      says("opened again after that", n.open(linkOf(second)), "/ (deleted)")
+      says("the first still", first, FIRST_NAME)
+      f.isWhole(h)
+    }
+  },
 }
 
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-await runCases(chosen === Core.TYPESCRIPT ? turned(cases) : cases, () => false)
+const all = { ...cases, ...socketCases }
+await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */
 function turned(all: Cases): Cases {
@@ -555,7 +806,11 @@ function turned(all: Cases): Cases {
       name,
       async (f: Findings) => {
         const own = new Findings()
-        await run(own)
+        try {
+          await run(own)
+        } catch (error) {
+          own.isTrue(String(error), false)
+        }
         f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
       },
     ]),

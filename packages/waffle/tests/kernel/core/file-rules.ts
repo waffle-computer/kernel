@@ -6,6 +6,8 @@ import { ENOTSUP, ModeBit, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Change,
@@ -22,8 +24,9 @@ import {
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
+import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, ColdFile, type Findings, hearOf, runCases } from "./findings.ts"
+import { type Cases, ColdFile, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   access,
@@ -67,6 +70,7 @@ import {
 } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
+import { WatchProgram } from "./watching-program.ts"
 
 /** The third has the group of the second. */
 const [ROOT, OWNER, MEMBER, STRANGER] = [0, 1, 2, 3] as const
@@ -109,6 +113,34 @@ function staysInRust(f: Findings, { world }: Hand): void {
   if (!(core instanceof CheckedCore)) return
   for (const [name, { missed }] of Object.entries(core.tally.calls))
     f.equal(`${name}: goes on to TypeScript`, missed, 0)
+}
+
+function showsNamesToReaders(f: Findings, h: Hand): void {
+  const PATH = "/open/closed"
+  const { ACCES, BADF, NOTDIR } = Errno
+  f.equal("mkdir", mkdir(h, PATH), 0)
+  f.equal("mkdir in it", mkdir(h, `${PATH}/secret`), 0)
+  const names = (fd: number): string => {
+    const errno = list(h, fd)
+    if (errno !== 0) return `errno ${errno}`
+    return new TextDecoder().decode(bytesOf(h)).includes("secret") ? "all names" : "some names"
+  }
+  // Who may search it can use it as a place, but is not told what is in it.
+  h.chmod(PATH, 0o711)
+  h.as(STRANGER)
+  const place = openAs(h, PATH, Rights.NONE)
+  f.isTrue(`without a right it opens: ${place}`, place >= 0)
+  f.equal("the names", names(place), `errno ${BADF}`)
+  f.equal("fstat", fstat(h, place), 0)
+  f.equal("to list it", openAs(h, PATH, Rights.LIST), -ACCES)
+  f.equal("to read it", openAs(h, PATH, Rights.READ), -ACCES)
+  h.as(ROOT).chmod(PATH, 0o755)
+  h.as(STRANGER)
+  f.equal("the names, when they may read it since", names(place), `errno ${BADF}`)
+  f.equal("the names, opened to list it", names(openAs(h, PATH, Rights.LIST)), "all names")
+  f.equal("the names, opened to read it", names(openAs(h, PATH, Rights.READ)), "all names")
+  f.equal("those of a file", names(openAs(h, "/open/a", Rights.NONE)), `errno ${NOTDIR}`)
+  f.isWhole(h)
 }
 
 const cases: Cases = {
@@ -710,32 +742,12 @@ const cases: Cases = {
     f.isWhole(h)
   },
   "only who has opened a directory to read it gets its names"(f) {
+    showsNamesToReaders(f, new Hand(false))
+  },
+  "the same while the page watches files"(f) {
     const h = new Hand(false)
-    const PATH = "/open/closed"
-    const { ACCES, BADF, NOTDIR } = Errno
-    f.equal("mkdir", mkdir(h, PATH), 0)
-    f.equal("mkdir in it", mkdir(h, `${PATH}/secret`), 0)
-    const names = (fd: number): string => {
-      const errno = list(h, fd)
-      if (errno !== 0) return `errno ${errno}`
-      return new TextDecoder().decode(bytesOf(h)).includes("secret") ? "all names" : "some names"
-    }
-    // Who may search it can use it as a place, but is not told what is in it.
-    h.chmod(PATH, 0o711)
-    h.as(STRANGER)
-    const place = openAs(h, PATH, Rights.NONE)
-    f.isTrue(`without a right it opens: ${place}`, place >= 0)
-    f.equal("the names", names(place), `errno ${BADF}`)
-    f.equal("fstat", fstat(h, place), 0)
-    f.equal("to list it", openAs(h, PATH, Rights.LIST), -ACCES)
-    f.equal("to read it", openAs(h, PATH, Rights.READ), -ACCES)
-    h.as(ROOT).chmod(PATH, 0o755)
-    h.as(STRANGER)
-    f.equal("the names, when they may read it since", names(place), `errno ${BADF}`)
-    f.equal("the names, opened to list it", names(openAs(h, PATH, Rights.LIST)), "all names")
-    f.equal("the names, opened to read it", names(openAs(h, PATH, Rights.READ)), "all names")
-    f.equal("those of a file", names(openAs(h, "/open/a", Rights.NONE)), `errno ${NOTDIR}`)
-    f.isWhole(h)
+    hearOf(h, Change.READ)
+    showsNamesToReaders(f, h)
   },
   "a directory that is gone has nothing in it, not even itself"(f) {
     const h = new Hand(false)
@@ -849,7 +861,7 @@ const cases: Cases = {
     f.isWhole(h)
   },
   // The other program got bytes from the middle of the read, which then had a gap.
-  "nobody else reads what a long read has not come to yet, whoever goes on with it"(f) {
+  "nobody else reads what a long read has not come to yet"(f) {
     const [WANTED, THEIRS, WORD] = [28_000, 100, 4]
     const { h, reader, child, fd } = longFile()
     const pages = [2, 5].map((index) => new ColdFile(h, "/open/long", index))
@@ -860,7 +872,6 @@ const cases: Cases = {
       f.equal("the child reads", child.read(fd), 0)
       f.equal("from there on", numbersOf(child)[0], (WANTED + parks * THEIRS) / WORD)
       parks++
-      hearOf(h, Change.READ)
     }
     reader.list([BUFFER, WANTED])
     f.equal("read", reader.read(fd), 0)
@@ -872,7 +883,6 @@ const cases: Cases = {
   },
   "a long read of a file that somebody cuts leaves the position where it came to"(f) {
     const STEP = AREA.STAGE_BYTES
-    // With a second wait the call is TypeScript's by then.
     for (const waits of [[2], [2, 5]]) {
       const { h, reader, child, fd } = longFile()
       const pages = waits.map((index) => new ColdFile(h, "/open/long", index))
@@ -880,7 +890,6 @@ const cases: Cases = {
       let parks = 0
       reader.onPark = () => {
         pages[parks++]!.answer()
-        hearOf(h, Change.READ)
         if (parks < waits.length) return
         const { calls } = h.world
         const errno = calls.letGo(child.by!, calls.truncate(child.by!, fd, left))
@@ -917,15 +926,22 @@ const cases: Cases = {
     f.equal("begins where the child wanted", child.moved, STEP - THEIRS)
     f.isWhole(h)
   },
-  // Rust can't tell it, so each of these calls has to ask whether somebody wants to hear.
   "whoever watches files hears of every call that changes one"(f) {
     const h = new Hand(false)
     const { five } = h.world
-    const told = new Set<Change>()
-    const ALL = -1
-    hearOf(h, ALL, (change) => void told.add(change))
+    eventsOf(h.world)
+    const watcher = new WatchProgram(h)
+    const news = watcher.inotify(Flag.NONBLOCK)!
+    /** All that was told since the last look. */
+    const told = (): number =>
+      Array.from(String(watcher.news(news)).matchAll(/:([0-9a-f]+)/g)).reduce(
+        (all, [, change]) => all | Number.parseInt(change!, 16),
+        0,
+      )
+    watcher.observe(news, "/open", ALL_CHANGES | Bit.RECURSIVE)
     const fd = open(h, "/open/seen", Open.CREAT)
-    f.isTrue("a new file", told.has(Change.CREATED))
+    f.isTrue("a new file", (told() & Change.CREATED) !== 0)
+    watcher.observe(news, "/open/seen", ALL_CHANGES)
     const calls: readonly (readonly [what: string, call: () => number, wanted: Change])[] = [
       ["write", () => fill(h, fd, 100), Change.WRITTEN],
       ["pread", () => readAt(h, fd, 0, 10), Change.READ],
@@ -948,11 +964,16 @@ const cases: Cases = {
       ["close", () => five.close(fd), Change.GONE],
     ]
     for (const [what, call, wanted] of calls) {
-      told.clear()
+      told()
       f.equal(what, call(), 0)
-      f.isTrue(`${what}: nobody is told of ${Change[wanted]}`, told.has(wanted))
+      f.isTrue(`${what}: nobody is told of ${Change[wanted]}`, (told() & wanted) !== 0)
     }
     f.isWhole(h)
+    isInRust(f, h, "path_open_mode", "fd_write", "fd_pread", "fd_pwrite", "fd_filestat_set_size")
+    isInRust(f, h, "path_truncate", "path_filestat_set_mode", "fd_filestat_set_mode")
+    isInRust(f, h, "path_filestat_set_times", "fd_filestat_set_times", "path_link", "path_symlink")
+    isInRust(f, h, "path_create_directory_mode", "path_rename", "path_unlink_file")
+    isInRust(f, h, "path_remove_directory")
   },
   // `access` said yes to everything but running a file.
   "access asks the mode of a file, as an open does"(f) {

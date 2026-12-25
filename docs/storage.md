@@ -153,9 +153,9 @@ volume's file only if that open fails `CORRUPT_DISK`:
 | Another OPFS root than before it took the lock                    | Fails `OWNER_LOST`, and needs a page reload |
 | No volume of that name                                            | Resolves                                    |
 
-Only the first row deletes anything. A start needs the home folder, `/tmp`, `/work` and the folders
-that your programs go into. Damage elsewhere, such as in `/etc` or in one file's contents, doesn't stop a
-start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
+Only the first row deletes anything. A start needs the home folder, `/work` and the folders
+that your programs go into. Damage elsewhere, such as in `/etc`, in `/tmp` or in one file's contents, doesn't
+stop a start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
 start, and rejects when it can't. A page without Workers, Web Locks or OPFS gets `ENOTSUP`.
 
 The call starts a disk Worker for as long as it takes. If your app passes `workers.disk` to
@@ -197,8 +197,9 @@ and releases the workspace lock only once the Worker's exit is proven. Firefox c
 the handles a moment later, so the next owner's opens and removals wait for them within the handoff
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
-`dispose()` rejects when it could not save the workspace. To learn of a failure sooner, call `sync()`
-on a root or file, or `filesystem.sync()`.
+`dispose()` rejects when it could not save the workspace, and the message names it. To learn of a
+failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. Once the workspace is lost,
+`dispose()` resolves, although changes that weren't saved are gone: the loss has told the page of that.
 
 ### Start another runtime on the same page
 
@@ -267,8 +268,11 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 - Every `sync()` and `fsync` tries once more. Until one succeeds they fail with the cause, `ENOSPC` when
   there is no room. WebKit doesn't say that a device is full, and there the cause is `EIO`.
 - A call that adds something fails with the same cause: a write, a new file, or a truncate that makes a
-  file longer. Deleting, shortening and `chmod` still work. So does renaming, until some thousand renames
-  could not be saved. Then it fails too, so that there is memory left to find files and delete them.
+  file longer. Deleting, shortening and `chmod` still work. So does renaming, as long as the tables in
+  memory have room for one more name.
+- Those tables can fill up when programs go on changing names for a long time, after some thousand
+  changes. Then every call on a file whose directory isn't in memory fails with `ENOMEM`, also a delete,
+  until the disk takes a save.
 - After a program has deleted or shortened something, the next try comes 40 ms later, whatever the error
   was. When that takes long and does not help, the pause before the next one is nine times as long as the
   try.
@@ -297,6 +301,12 @@ try again. Every later write and sync on the volume fails until it is mounted ag
 In Firefox before 163, a site can't open its files for writing any more once its page was left while the
 whole device was full ([bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609)). The files are
 still there, and Firefox 163 opens them again.
+
+## When a page is closed before everything is saved
+
+A page that is closed or loaded again saves what has changed, and waits up to a quarter of a second for
+it. When the disk needs longer, the last changes can be lost, and nobody is told yet. To be sure that
+something is saved, wait for `runtime.filesystem.sync()`.
 
 ## Without storage
 
@@ -354,9 +364,14 @@ handles takes tens of milliseconds each in Firefox, so a workspace with many ope
 slowly there.
 
 A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
-that another owner never waits for room. What could not be saved stays in the page's memory, and is saved
-when the page has its storage back. It is lost when another owner has written to the workspace by then,
-or when the page ends first. The next page in the same tab is told of that.
+that another owner never waits for room. What could not be saved stays in the page's memory, and so does
+what a program changes once the park's last save has begun. It is saved when the page has its storage
+back. It is lost when another owner has written to the workspace by then, or when the page ends first.
+`dispose()` and `presence.leave()` say so. A page that is simply closed or loaded again can't, and
+nothing tells the next page yet.
+
+A page that becomes visible while the park still saves keeps its storage. One that hides again before
+it has its storage back stops asking for it, so another tab can have it.
 
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the
@@ -369,6 +384,9 @@ an `OwnerLoss` with one of these reasons:
 | `"superseded"`   | Another owner holds the lock, removed the workspace, or wrote it while this page was parked.                              |
 | `"storage-lost"` | The volume's storage is gone or was replaced, such as after the site's data was cleared.                                  |
 | `"fault"`        | The kernel Worker failed, a storage I/O Worker failed after startup, or a volume could not let go of its storage cleanly. |
+
+Programs go on. They can read what is still in memory, and whatever needs the storage fails with `EIO`.
+Name lookups with `runtime.network()` go on too.
 
 Storage lost while the runtime is still starting is reported the same way: `ownershipLost` is `true`
 and `onOwnershipLost` has run with `"storage-lost"` before `ready()` rejects with the same error. A
@@ -394,7 +412,8 @@ runtime.filesystem.onOwnershipLost = ({ reason }) => showReloadBanner(reason)
 ```
 
 A page hidden while its filesystem is still opening abandons the startup when its policy parks,
-and so does a page that is already hidden when the runtime starts: `ready()` rejects with an error
+and so does a page that is already hidden when the runtime starts. A page that enters the
+back/forward cache meanwhile abandons it under every policy. `ready()` then rejects with an error
 saying the page was hidden while the filesystem was opening.
 
 Disposing a parked runtime completes without taking its storage back. Waiting requests fail with
@@ -478,11 +497,12 @@ and keeps waiting. If the frozen page comes back, it announces itself and the wa
 it. If it closes, the waiting page leads.
 
 A start that fails ends presence with its error, even if the page was hidden for a while during it.
-Only a start that a parking page gives up because it hid joins again, and starts once shown.
+Only a start that the page gives up because it hid or was left joins again, and starts once shown.
 Calling `joinWorkspace` in a browser without Web Locks throws a `StorageUnavailableError`.
 
 `await presence.leave()` disposes this page's runtime, if it started one, waits for any start still
-under way, and then lets a follower take over.
+under way, and then lets a follower take over. If that runtime could not save every file, `leave()` rejects
+with `OWNER_LOST`, as `runtime.dispose()` does. The page has left the workspace even then.
 
 ### Mirror the leader's terminals
 

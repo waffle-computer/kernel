@@ -1,8 +1,7 @@
 //! What a thread and its process do with signals: `sigprocmask`, `sigsuspend`, `sigtimedwait`, `sigpending`, `sigaction` and
 //! `raise`.
-use crate::children::became;
 use crate::program::Span;
-use crate::sleeps::{TIME_BYTES, milliseconds};
+use crate::sleeps::{TIMESPEC_BYTES, milliseconds};
 use crate::turns::{
     Call, Done, caller, elsewhere, finish, mask_turns, missed, returns, returns_quietly, taken,
     turns,
@@ -10,6 +9,7 @@ use crate::turns::{
 use crate::waits::{Handled, Tries};
 use crate::{Here, host, once_free, or_negative, registers};
 use abi::Numbered;
+use abi::child::became;
 use abi::layout::{
     Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, step, wire,
 };
@@ -124,32 +124,69 @@ fn change(how: i32, set: u32, old: u32) -> Option<()> {
     Some(())
 }
 
-/// Makes a call that waits while its thread has another mask. When that one would hold back a signal that has come already, its
-/// handler runs before, and the import that was there before sees to that.
+/// Makes a call that waits while its thread has another mask, see [`Masked::with`].
 #[inline(always)]
 pub fn with_mask<T>(mask: Option<u32>, wait: impl FnOnce() -> Here<T>) -> Here<T> {
-    if mask.is_some_and(|mask| kernel::holds_back(caller(), mask)) {
-        return None;
+    let _masked = Masked::with(mask)?;
+    wait()
+}
+/// Its thread has another mask until this goes. A call with much in it keeps one of these and needs no closure, which would lie on
+/// a stack in memory.
+pub struct Masked {
+    has_mask: bool,
+}
+impl Masked {
+    /// Without a mask the thread waits with its own one. Nothing when the mask would hold back a signal that has come already: its
+    /// handler runs before the call, and the import that was there before sees to that.
+    #[inline(always)]
+    fn with(mask: Option<u32>) -> Option<Masked> {
+        if mask.is_some_and(|mask| kernel::holds_back(caller(), mask)) {
+            return None;
+        }
+        // Neither of the two has an errno.
+        let _ =
+            once_free(|| kernel::suspend(caller(), i32::from(mask.is_some()), mask.unwrap_or(0)));
+        Some(Masked { has_mask: true })
     }
-    // Neither of the two has an errno.
-    let _ = once_free(|| kernel::suspend(caller(), i32::from(mask.is_some()), mask.unwrap_or(0)));
-    let waited = wait();
-    let _ = once_free(|| kernel::end_suspend(caller()));
-    waited
+    /// The same with the mask at this address of the program. At 0 there is none, and this does nothing.
+    #[inline(always)]
+    pub fn at(address: u32) -> Option<Masked> {
+        if address == 0 {
+            return Some(Masked { has_mask: false });
+        }
+        Masked::with(Some(mask_at(address)?))
+    }
+}
+impl Drop for Masked {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.has_mask {
+            let _ = once_free(|| kernel::end_suspend(caller()));
+        }
+    }
+}
+/// Whether a handler is due.
+#[inline(always)]
+pub fn has_come() -> bool {
+    kernel::holds_back(caller(), u32::MAX)
 }
 /// Without `bytes` the program has no mask, and waits with its own one.
 #[unsafe(export_name = "runtime_proc.sigsuspend")]
 pub extern "C" fn sigsuspend(mask: u32, bytes: u32) -> Done {
-    match suspend(mask, bytes != 0) {
+    match suspend(mask, bytes) {
         Some(ended) => finish(Call::Suspend, 0, or_negative(ended)),
         None => elsewhere(Call::Suspend, 0, 0, || slow::sigsuspend(mask, bytes)),
     }
 }
 /// Only a handler ends this.
 #[inline(always)]
-fn suspend(mask: u32, has_mask: bool) -> Here<u32> {
+fn suspend(mask: u32, bytes: u32) -> Here<u32> {
     turns(0);
-    let mask = has_mask.then_some(mask_at(mask)?);
+    if !matches!(bytes, 0 | MASK_BYTES) {
+        return Some(Err(Errno::EINVAL.into()));
+    }
+    let set = Span::of(mask, MASK_BYTES)?;
+    let mask = (bytes != 0).then(|| from_program(set.long::<0>()));
     with_mask(mask, || {
         Tries::new(Handled::Ends).until_over(|how| kernel::pause(caller(), how))
     })
@@ -174,7 +211,7 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
     let signal = Span::of(signal, NUMBER_BYTES)?.unless_at_zero()?;
     let info = Span::of(info, INFO_BYTES)?.unless_at_zero();
     let mut tries = Tries::new(Handled::Ends);
-    if let Some(time) = Span::of(time, TIME_BYTES)?.unless_at_zero() {
+    if let Some(time) = Span::of(time, TIMESPEC_BYTES)?.unless_at_zero() {
         let Some(time) = milliseconds(time) else {
             return Some(Err(Errno::EINVAL.into()));
         };
@@ -186,14 +223,16 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
         sender = (pid, status);
         reply
     })?;
-    Some(taken.map(|taken| {
-        let taken = taken - 1;
-        signal.put_word::<0>(taken & claimed::SIGNAL);
-        if let Some(info) = info {
-            tell(info, taken, sender);
-        }
-        0
-    }))
+    // A closure would keep both places on a stack in memory.
+    let taken = match taken {
+        Ok(taken) => taken - 1,
+        Err(failure) => return Some(Err(failure)),
+    };
+    signal.put_word::<0>(taken & claimed::SIGNAL);
+    if let Some(info) = info {
+        tell(info, taken, sender);
+    }
+    Some(Ok(0))
 }
 /// The next signal whose handler is due, or 0, and who sent it. The program asks this to call the handler itself, so none runs
 /// before it returns.

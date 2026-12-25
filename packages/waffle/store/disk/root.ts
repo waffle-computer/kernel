@@ -117,9 +117,11 @@ export function readRoots(file: DiskFile): readonly Int32Array[] {
   if (whole.length > 0) return whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!)
   // The second record is written with the first commit. Without a trace of it, the first one never got as far as being saved.
   const isNew = slots[0]!.state === Slot.BLANK && isBlank(file, 0)
-  // Our file has whole segments only. Without any record, those of the first commits are missing, although others came.
+  // Without any record, those of the first commits are missing, although others came. The file's new length can be missing with them.
+  // Then it ends where a write of ours ends, and we write only whole words.
   const hasLostBoth =
-    slots.every(({ state }) => state === Slot.BLANK) && file.getSize() % SEGMENT === 0
+    slots.every(({ state }) => state === Slot.BLANK) &&
+    file.getSize() % Int32Array.BYTES_PER_ELEMENT === 0
   if (isNew || hasLostBoth) {
     // The first flush brings a record, and each group begins only after one more flush. A power cut undoes no more than the last
     // few of them, so with a later group in the file, a record was there for good. What took it away is not known.
@@ -201,9 +203,10 @@ export class Root {
   ) {
     this.record = newest?.slice()
     this.there = wordsOf(file)
-    // The next flush can be the first one that has the newest record. If that one goes missing, the older one counts. Without
-    // one, as when the first tab of a volume ended before its first flush, it takes one flush more.
-    const isThere = older ? isRecordThereFrom(1) : isThereFrom(1)
+    // The next flush can be the first one that has the newest record. The file doesn't say what that one went over: nothing, or
+    // a record whose tree is missing. So nobody counts on that. A first save without a gap never waits for this number, because its
+    // own record goes over the newest one at once.
+    const isThere = isThereFrom(1)
     // When this goes on with the older one, commits soon take the blocks of the tree that the newest one leads to.
     if (newest)
       this.safeFrom[placeOf(newest[R.GENERATION]!)] = leadsToSame(newest, words) ? isThere : NEVER

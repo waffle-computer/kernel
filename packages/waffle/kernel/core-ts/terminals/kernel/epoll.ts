@@ -16,6 +16,8 @@ export enum Ctl {
 /** Bits of `epoll_event.events` beside those of `poll`. */
 export enum EpollBit {
   EXCLUSIVE = 1 << 28,
+  /** For computers that sleep. It is taken, and means nothing here. */
+  WAKEUP = 1 << 29,
   ONESHOT = 1 << 30,
   /** Bit 31, as a signed word. */
   ET = 1 << 31,
@@ -44,7 +46,7 @@ export class Epolls implements FileType {
         if (words[row + E.State]) continue
         words.fill(0, row + 1, row + E.WORDS)
         kernel.set(row + E.State, 1)
-        return newFileFor(kernel, slot, Kind.EPOLL, epoll, Access.Read << FILE_ACCESS, cloexec ? FD_CLOEXEC : 0)
+        return newFileFor(kernel, slot, Kind.EPOLL, epoll, (Access.Read | Access.Write) << FILE_ACCESS, cloexec ? FD_CLOEXEC : 0)
       }
       return -Errno.MFILE
     })
@@ -82,16 +84,21 @@ export class Epolls implements FileType {
   control(slot: number, epollFd: number, op: number, fd: number, events: number, dataLow: number, dataHigh: number): number {
     const { kernel } = this
     return kernel.update(() => {
+      kernel.beginAsking()
       const own = kernel.file(slot, epollFd)
       const file = kernel.file(slot, fd)
+      // All of this is in the order of Linux.
       if (own < 0 || file < 0) return -Errno.BADF
+      const kind = kernel.fileWord(file, F.Kind)
+      if (!canWatch(kind)) return -Errno.PERM
       if (kernel.fileWord(own, F.Kind) !== (Kind.EPOLL as number) || own === file) return -Errno.INVAL
-      if (!canWatch(kernel.fileWord(file, F.Kind))) return -Errno.PERM
+      if (events & EpollBit.EXCLUSIVE && !mayBeExclusive(op, kind, events)) return -Errno.INVAL
       const epoll = kernel.fileWord(own, F.Target)
       const watch = this.find(epoll, file, fd)
       if (op === Ctl.ADD) return watch ? -Errno.EXIST : this.add(epoll, file, fd, events, dataLow, dataHigh, slot)
       if (op !== Ctl.DEL && op !== Ctl.MOD) return -Errno.INVAL
       if (!watch) return -Errno.NOENT
+      if (op === Ctl.MOD && kernel.words[watchAt(watch) + W.Events]! & EpollBit.EXCLUSIVE) return -Errno.INVAL
       this.drop(watch)
       return op === Ctl.DEL ? 0 : this.add(epoll, file, fd, events, dataLow, dataHigh, slot)
     })
@@ -116,7 +123,7 @@ export class Epolls implements FileType {
     kernel.clear(row + 1, row + W.WORDS)
     words[row + W.File] = file
     words[row + W.Fd] = fd
-    words[row + W.Events] = events
+    words[row + W.Events] = events | ALWAYS
     words[row + W.DataLow] = dataLow
     words[row + W.DataHigh] = dataHigh
     kernel.set(row + W.Epoll, epoll + 1)
@@ -274,7 +281,7 @@ export class Epolls implements FileType {
       if (file < 0) return -Errno.BADF
       if (kernel.fileWord(file, F.Kind) !== (Kind.EPOLL as number)) return -Errno.INVAL
       const epoll = kernel.fileWord(file, F.Target)
-      kernel.soonest = Infinity
+      kernel.beginAsking()
       this.lookAtQuiet(epoll, slot)
       const count = this.collect(epoll, slot, most, emit)
       if (now || (count > 0 && !isLasting)) return count
@@ -310,9 +317,28 @@ export class Epolls implements FileType {
     const { words } = this.kernel
     const epoll = this.kernel.fileWord(file, F.Target)
     this.lookAtQuiet(epoll, slot)
-    for (let watch = words[rowOf(epoll) + E.FirstReady]!; watch; watch = words[watchAt(watch) + W.NextReady]!)
-      if (this.newsOf(watchAt(watch), slot) !== 0) return Ready.In
-    return 0
+    let watch = words[rowOf(epoll) + E.FirstReady]!
+    while (watch && this.newsOf(watchAt(watch), slot) === 0) watch = words[watchAt(watch) + W.NextReady]!
+    this.unreadyBefore(epoll, watch)
+    return watch ? Ready.In : 0
+  }
+  /**
+   * Takes those before `first` from the list of an epoll, or all for 0, because they have nothing to tell any more. On the list they
+   * would keep their next news from waking anybody. They go together: that notes one word for each, and there may be `MAX_WATCHES`.
+   */
+  private unreadyBefore(epoll: number, first: number): void {
+    const { kernel } = this
+    const { words } = kernel
+    const head = rowOf(epoll) + E.FirstReady
+    if (words[head] === first) return
+    for (let watch = words[head]!; watch !== first; watch = words[watchAt(watch) + W.NextReady]!) {
+      const row = watchAt(watch)
+      kernel.set(row + W.IsReady, 0)
+      // A pipe has to hear again that somebody wants room in it.
+      kernel.watch(words[row + W.File]!, wantOf(words[row + W.Events]!), nothing)
+    }
+    kernel.set(head, first)
+    kernel.set(first ? watchAt(first) + W.PreviousReady : rowOf(epoll) + E.LastReady, 0)
   }
   watch(file: number, _want: number, on: (list: number) => void): void {
     on(rowOf(this.kernel.fileWord(file, F.Target)) + E.Wait)
@@ -350,6 +376,10 @@ export class Epolls implements FileType {
 }
 /** Bits that say how to tell, not what. */
 const SETTINGS = EpollBit.ET | EpollBit.ONESHOT | EpollBit.EXCLUSIVE
+const WITH_EXCLUSIVE = Ready.In | Ready.Out | ALWAYS | EpollBit.WAKEUP | EpollBit.ET | EpollBit.EXCLUSIVE
+/** Only a new watch, not on another epoll, and only with these. */
+const mayBeExclusive = (op: number, kind: number, events: number): boolean =>
+  op === Ctl.ADD && kind !== (Kind.EPOLL as number) && (events & ~WITH_EXCLUSIVE) === 0
 const nothing = (): void => {}
 /** Files, directories and devices are always ready, and Linux refuses to watch them. */
 const canWatch = (kind: number): boolean => kind >= (Kind.TERMINAL as number) || (kind > 0 && kind < 4)
