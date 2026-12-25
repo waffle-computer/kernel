@@ -192,6 +192,8 @@ const CASES: readonly TabsCase[] = [
       const word = await c.call("whoLeads", bench.volume)
       await a.close()
       await b.until("leader")
+      // It says that it leads once more when its runtime is there. After the late word, that would hide the fault.
+      await b.call("settled")
       await b.call("publish", "from b")
       const hears = async (state: string): Promise<boolean> => (await c.seen()).published === state
       await untilObserved(() => hears("from b"), "the next leader's state")
