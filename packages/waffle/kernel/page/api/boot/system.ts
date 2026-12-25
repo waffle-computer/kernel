@@ -25,8 +25,7 @@ export async function bootSystem(
   const terminals = new BootedTerminals(page)
   const console = terminals.add(size)
   const start = async (): Promise<Kernel> => {
-    await page.installed
-    const { kernel, files, process } = await page.started
+    const [{ kernel, files, process }] = await Promise.all([page.afterFileCalls(), page.installed])
     await makeConsole(new AsRoot(files))
     await startFirst(page, process, console, executable, command)
     return kernel

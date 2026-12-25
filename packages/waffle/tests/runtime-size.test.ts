@@ -96,3 +96,22 @@ test("the sizes measure every Worker of the kernel and both device entries", asy
   for (const [name, gzip] of Object.entries(sizes)) expect(gzip, name).toBeGreaterThan(1000)
   expect(sizes.runtimeEagerGzip).toBeLessThanOrEqual(sizes.runtimeGzip)
 })
+
+/** Two are the page's own, and the others the start with what it shares with downloads that need no system or little of it. */
+const MOST_FILES = 10
+const FOR_LATER = [
+  "kernel/page/api/files/calls.ts",
+  "kernel/page/own/files/contents.ts",
+  "kernel/page/api/catalog/collection.ts",
+  "kernel/page/api/catalog/installer.ts",
+] as const
+test("a page starts with few files, because what it loads later doesn't cut the start up", async () => {
+  // `kernel/page/own/machine.ts` says how. Each file more can keep the first prompt waiting over HTTP/1.1.
+  const graph = await splitGraph(["index.ts"])
+  const start = graph.flowChunks(["kernel/page/own/machine.ts"])
+  expect(start.size).toBeLessThanOrEqual(MOST_FILES)
+  // Nor does it bring what is for later, see `kernel/page/api/later.ts`.
+  const modules = Array.from(start).flatMap((chunk) => graph.inputs(chunk))
+  expect(modules).toContain("kernel/page/system.ts")
+  for (const later of FOR_LATER) expect(modules).not.toContain(later)
+})

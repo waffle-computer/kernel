@@ -12,9 +12,9 @@ import { hasLostVolume, lossOf } from "../../loss.ts"
 import { Ending } from "../../own/ending.ts"
 import { LastCalls } from "../../own/last-calls.ts"
 import { Supplies } from "../../own/supplies.ts"
-import { loading } from "../../runtime-files.ts"
 import type { StartLimit } from "../../start-limit.ts"
 import { vouchForAll } from "../catalog/receipts.ts"
+import { type Download, Later } from "../later.ts"
 import { sharedDirectories } from "../mounts/directories.ts"
 import type { Life, Machine, Page, Started, StartMachine } from "../page.ts"
 import { Use } from "../use.ts"
@@ -29,8 +29,6 @@ const NOT_SAVED = "The runtime ended before all files were saved"
 const notSaved = (volume: string | undefined): string =>
   volume === undefined ? NOT_SAVED : `${NOT_SAVED} in the workspace "${decodeURIComponent(volume)}"`
 export type LifeApi = Pick<Runtime, "disposed" | "dispose" | "onDispose">
-type LoadFurnished = () => Promise<Pick<typeof import("../../own/furnished.ts"), "furnished">>
-const loadFurnished: LoadFurnished = () => import("../../own/furnished.ts")
 
 /** What a runtime needs of its page. */
 export interface Surroundings {
@@ -42,7 +40,7 @@ export interface Surroundings {
   /** Lets another runtime have the page. */
   readonly leavePage: () => void
   /** Only a test has its own ones. */
-  readonly load?: LoadFurnished
+  readonly loadLater?: Download
   readonly startLimit?: StartLimit
 }
 /** Starts it. What it answers is there at once, and `page.started` says how the start went. */
@@ -51,7 +49,7 @@ export function live(
   plan: LifePlan,
   around: Surroundings,
 ): { readonly page: Page; readonly api: LifeApi } {
-  const { view, leavePage } = around
+  const { view, leavePage, loadLater, startLimit } = around
   // First, because a wrong declaration of the memory throws, and nobody would end the others.
   const memory = new CountedMemory(openLedger(options))
   const ending = new Ending()
@@ -77,7 +75,12 @@ export function live(
     life.memory.endUnused()
   })
   const use = new Use()
-  const directories = sharedDirectories(started, ending)
+  const later = new Later(started, { ending, life, supplies }, loadLater, startLimit)
+  const afterFileCalls = async (): Promise<Started> => {
+    await later.calls.done()
+    return started
+  }
+  const directories = sharedDirectories(afterFileCalls, ending)
   const page: Page = {
     options,
     ending,
@@ -85,6 +88,8 @@ export function live(
     life,
     supplies,
     use,
+    later,
+    afterFileCalls,
     directories,
     installed: started,
   }
@@ -104,25 +109,18 @@ interface Beginning extends Pick<Page, "life" | "ending" | "supplies"> {
 }
 async function begin(
   options: RuntimeOptions,
-  { start, onError, load = loadFurnished, startLimit }: Surroundings,
+  { start, onError }: Surroundings,
   { life, ending, parking, supplies }: Beginning,
 ): Promise<Started> {
   try {
     life.signal.throwIfAborted()
-    // Beside what starts the Workers, so that nobody waits for one after the other.
-    const rest = load()
-    // It counts once it is waited for.
-    rest.catch(() => {})
     if (life.plan.volume !== undefined) tellOfVolume({ fate: Fate.Starting, life: life.name })
     const machine = await start(options, onError, life, supplies)
     parking?.opened(machine.files.w)
     const started = await orStopped(machine, { ending, life }, async () => {
       vouchForAll(machine, life.plan.receipts)
-      // The browser doesn't say which file it waits for, so the error names this one, which has asked.
-      const { furnished } = await loading((get) => get(() => rest, import.meta.url), {
-        signal: life.signal,
-        startLimit,
-      })
+      // What has started the machine has this in the same file.
+      const { furnished } = await import("../../own/machine.ts")
       return furnished(machine, life, onError)
     })
     life.tellStage(Stage.Ready)
