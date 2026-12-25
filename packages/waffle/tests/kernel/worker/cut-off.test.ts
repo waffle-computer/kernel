@@ -10,6 +10,7 @@ import { bootReleased } from "../check.ts"
 import {
   afterSteps,
   auditFiles,
+  Files,
   Mishap,
   newStat,
   P,
@@ -21,6 +22,7 @@ import {
 } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased } from "../program-tests.ts"
+import { broken } from "../world.ts"
 import {
   catching,
   EMPTIES,
@@ -78,11 +80,11 @@ async function put(host: SuspendHost, round: Round): Promise<void> {
   await host.files.put(QUIET, quiet(), 0o755)
 }
 const ENTER = new Uint8Array([13])
-/** Runs the program, and calls `onReady` while it waits before its first round. */
-function runIt(host: SuspendHost, onReady: () => void): ReturnType<typeof run> {
+/** Runs the program, and calls `onReady` while it waits before its first round. `opened` is what the shell opens for it. */
+function runIt(host: SuspendHost, onReady: () => void, opened = ""): ReturnType<typeof run> {
   let waiting: Terminal | undefined
   return run(host, {
-    argv: [DASH, "-c", `exec ${PROGRAM}`],
+    argv: [DASH, "-c", `exec ${PROGRAM} ${opened}`],
     env: ENV,
     cwd: "/work",
     terminal: { rows: 24, columns: 80, onReady: (terminal) => void (waiting = terminal) },
@@ -215,6 +217,33 @@ testInTypeScript("a call that breaks down between two steps no longer keeps the 
   expect([kernel.mutex.holder, during, kept()]).toEqual([0, before + 1, before])
   expect(kernel.audit()).toEqual([])
 })
+
+/** Files whose change breaks down before one of the words that it writes. */
+class Breaking extends Files {
+  /** So many words are written before that. */
+  left = Infinity
+  protected override set(address: number, value: number): void {
+    if (this.left-- === 0) return fault()
+    super.set(address, value)
+  }
+}
+/** So many words a program writes that makes a directory, removes it, and begins again. */
+const WORDS = 30
+testInTypeScript(
+  "a call that is cut off before any word of its change leaves no mark",
+  async () => {
+    const host = await bootReleased({ Files: Breaking })
+    await put(host, MAKES)
+    const files = host.files as Breaking
+    for (let step = 0; step < WORDS; step++) {
+      const cutAt = (): void => void (files.left = step)
+      // Its end closes this file, and that is the next change of files here.
+      const ended = await runIt(host, cutAt, `5<${PROGRAM}`)
+      expect([step, ended, broken(host)]).toEqual([step, BROKEN, []])
+    }
+    expect((await sh(host, "echo went on")).out).toBe("went on\n")
+  },
+)
 
 testInTypeScript(
   "a child is gone when its parent's call breaks down while it goes to its directory",

@@ -9,14 +9,22 @@
 import { readdirSync } from "node:fs"
 import { STOPS } from "../../../../../lab/combined/core/stops.ts"
 import { coreFile } from "./files.ts"
+import { STOPS as GROUP_STOPS } from "./memory-groups/stops.ts"
 import { STOPPED } from "./stopped.ts"
 import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
-  condemn: ["tell another Worker to stop, and be lost"],
+  condemn: ["tell another Worker to stop, and be lost", "tell the Worker of a member to stop"],
   take_over: ["bury another Worker, and be lost"],
-  bury: ["bury another Worker, and be lost", "bury a Worker that was told to stop, and be lost"],
+  bury: [
+    "bury another Worker, and be lost",
+    "bury a Worker that was told to stop, and be lost",
+    "the Worker of a member is gone that nobody told to stop",
+    "the last who can write for a member is gone",
+    "the Worker of a member is gone, whose process goes on with another program",
+    "the Worker of a member is gone that waits",
+  ],
   revive: ["give the number of a Worker to a new one, and be lost"],
   end_disk_waits: ["say that the disk Worker is gone, and be lost"],
   open: [
@@ -34,7 +42,41 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "close the last",
     "close the last of a FIFO",
     "close the last descriptor of a file with locks",
+    "close a socket",
+    "close a listener that has a connection",
   ],
+  socket: ["make a socket", "make a socket for datagrams"],
+  socket_pair: ["make a pair of sockets"],
+  bind: ["bind to a port", "bind to a name", "bind to a path"],
+  listen: ["listen without a port"],
+  connect: [
+    "connect to somebody who waits",
+    "connect to a name",
+    "connect to a path",
+    "connect to a listener that is full",
+    "connect that doesn't wait and is refused",
+    "connect that is refused at once and hears of it later",
+  ],
+  dial: ["connect to one server, where somebody waits"],
+  open_gateway: ["open a gateway"],
+  settle: [
+    "say that a connection is made, for somebody who waits",
+    "say that a connection can't be made, for somebody who waits",
+  ],
+  finish_read: ["a long read of the page, for somebody who waits for room"],
+  bind_to_file: ["name a socket after a file of the page"],
+  accept: ["accept a connection, for somebody who waits for room", "accept when nobody comes"],
+  shutdown: ["shut down a connection for somebody who waits"],
+  option: ["take the error of a socket"],
+  set_option: ["set an option"],
+  send: [
+    "send a datagram",
+    "send a datagram to somebody who waits",
+    "send a large datagram",
+    "send a datagram to a port that nobody has",
+  ],
+  receive: ["receive a datagram", "receive a large datagram", "receive when nothing comes"],
+  peek: ["look into a socket in a thread that has to wait"],
   dup: ["dup", "dup over the last descriptor of a file with locks"],
   mask: ["block a signal"],
   stat: ["stat"],
@@ -43,6 +85,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   spawn_child: [
     "spawn a child with a session",
     "spawn a child with a group, a mask and no handlers",
+    "start a process in a memory group",
   ],
   pipe: ["pipe"],
   pipes: ["several pipes of the page"],
@@ -56,6 +99,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read that an epoll hears of",
     "read of a timer that is due",
     "read of a timer that has to wait",
+    "read of a socket",
+    "read of a socket in a thread that has to wait",
+    "read a line",
+    "look at output, and let somebody print",
   ],
   write: [
     "write a little",
@@ -63,8 +110,27 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write of several steps in a thread",
     "write in a thread that has to wait",
     "write that an epoll of an epoll hears of",
+    "type an interrupt after half a line",
+    "print a line",
     "write over several pages of a file",
     "pwrite",
+    "write to a socket",
+    "write to a socket that is full, in a thread",
+  ],
+  poll: [
+    "poll that has to wait for each kind of file",
+    "poll of a timer that is due",
+    "poll of an epoll that watches a signal",
+  ],
+  open_master: ["make a terminal"],
+  open_peer: ["open the other side of a terminal"],
+  set_terminal: ["set a terminal, and throw its input away", "give the terminal of a session up"],
+  look_after: ["do what the page asks of a terminal"],
+  make_terminal: ["the page makes a terminal that nobody sees"],
+  open_side: ["the page opens the side of programs"],
+  take_rest: [
+    "the page takes the last output, and hangs up",
+    "the page takes a part of the last output",
   ],
   lock: [
     "flock",
@@ -140,10 +206,19 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   end: [
     "exit",
     "exit of the last that has a pipe",
+    "exit of the last that has a pair of sockets",
+    "exit of the last that has a listener with a connection",
+    "exit of the last that has datagrams",
     "end of a thread",
     "exit while an open of a FIFO waits",
     "end of a thread that was waiting for bytes",
     "leave with a signal whose handler has not begun",
+    "the program of a member ends",
+    "the program of the last member ends",
+    "a program ends when the numbers of losses are used up",
+    "a member goes on with another program",
+    "a member without a runner goes on with another program",
+    "a member ends while it waits",
   ],
   kill: [
     "kill",
@@ -165,10 +240,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   chdir: ["chdir", "chdir out of a directory where a child works too"],
   fchdir: ["fchdir"],
   retire: ["the last call of a thread"],
-  enter_wait: ["wait for a word"],
+  enter_wait: ["wait for a word", "wait for a word in a memory group"],
   waited: ["wait for a word until it is late"],
-  leave_wait: ["wait for a word, and leave"],
-  wake_at: ["wake two of three threads"],
+  leave_wait: ["wait for a word, and leave", "a member goes on that somebody woke"],
+  wake_at: ["wake two of three threads", "wake two members"],
   send_job: ["give a process to another Worker"],
   next_job: ["take a process"],
   finish_job: ["finish a job"],
@@ -182,7 +257,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   release_threads: ["let the other threads go on"],
   forget_child: ["forget a child"],
   add_memory: ["a memory that this Worker has made"],
-  release_memory: ["give a memory back"],
+  release_memory: ["give a memory back", "leave a group for a memory of one's own"],
   take_memory: ["take a free memory"],
   learn_memory: ["learn a memory"],
   pass_memory: ["lend a memory to a child"],
@@ -204,13 +279,43 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   keep_program: ["keep the open file of a program"],
   forget_program: ["close the open file of a program"],
   signal_group: ["the page signals a group"],
-  start_for: ["start a program of the page", "start process number 1 for the page"],
+  start_for: [
+    "start a program of the page",
+    "start a program of the page with a terminal",
+    "start process number 1 for the page",
+  ],
   end_app: ["signal an app"],
   has_begun: ["a program of the page has begun"],
   be_first: ["be the first process"],
   reboot: ["turn a system off"],
   force_stop: ["stop a system"],
   end_everybody: ["end all programs"],
+  open_group: ["begin a memory group"],
+  new_runner: ["a number for a runner"],
+  place_pages: ["the first pages of a program"],
+  grow_pages: [
+    "more pages behind the own ones",
+    "more pages elsewhere",
+    "pages for a member while others are lost",
+  ],
+  create_area: ["make an area"],
+  attach_area: ["attach an area", "attach an area once more"],
+  detach_area: [
+    "give an area back",
+    "give an area back that a lost member knows",
+    "a row that comes back for the last time",
+  ],
+  pin_area: ["pin an area"],
+  unpin_area: ["take a pin away"],
+  publish_area: ["publish an area"],
+  open_publication: ["open a publication"],
+  open_publication_into: ["open a publication"],
+  withdraw_area: ["withdraw a publication"],
+  runner_gone: [
+    "the runner of a program is gone that is over",
+    "the runner of a program is gone that is not over",
+    "the runner of a program is gone whose process waits for the next one",
+  ],
 }
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
@@ -231,6 +336,11 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   pause: "it only tells the wake word of the thread",
   look_at: "a number that the Worker left for itself",
   limit: "a number that the Worker left for itself",
+  address: "it only reads the stage",
+  own_address: "bytes for the stage",
+  name_of: "bytes for the stage",
+  look_at_socket: "bytes for the stage",
+  socket_type: "a hint, which it reads without the lock",
   rest: "a number of the Worker's own",
   rest_at: "another one",
   find_program: "it only reads",
@@ -245,6 +355,11 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   closes_with_exec: "it only reads",
   fdstat: "it only reads",
   thread_id: "it only reads",
+  has_left: "it only reads",
+  type_keys: "one word that only the page changes, when the bytes are there",
+  look_at_terminal: "one word, which moves behind the bytes that the page has by then",
+  ask_size: "one word, for whoever has the lock next",
+  ask_end: "the same",
   dismiss_all: "it only tells all Workers to stop, and nobody uses the tables after that",
   count_memory: "one word of the Worker's own, which is cleared when somebody buries it",
   reserve_memory: "the same word",
@@ -266,7 +381,10 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
-const NOT_REACHED: Readonly<Record<string, string>> = {}
+const NOT_REACHED: Readonly<Record<string, string>> = {
+  "terminals::slave::wait_to_print":
+    "the page makes room between the look of a poll and its wish for room",
+}
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()
@@ -287,7 +405,7 @@ async function missedLines(directory: string): Promise<ReadonlyMap<string, reado
 }
 
 const wrong: string[] = []
-const known = new Set(STOPS.concat(STOPPED))
+const known = new Set(STOPS.concat(STOPPED, Object.keys(GROUP_STOPS)))
 for (const [name, cases] of Object.entries(STOPPED_IN))
   for (const one of cases)
     if (!known.has(one)) wrong.push(`${name}: there is no stop test "${one}"`)

@@ -5,7 +5,14 @@ import type { CompiledFile } from "../../../kernel/worker/program.ts"
 
 const MODULE = new WebAssembly.Module(Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]))
 const first = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
-const kind = { again: false, shared: false, long: false, tables: 0, fork: undefined }
+const kind = {
+  outside: undefined,
+  again: false,
+  shared: false,
+  long: false,
+  tables: 0,
+  fork: undefined,
+}
 const compiled = { id: 0, module: MODULE, first, ...kind }
 const fileOf = (key: string): CompiledFile => ({ key, compiled })
 const keysOf = (files: CompiledFiles): readonly string[] => files.all().map(({ key }) => key)

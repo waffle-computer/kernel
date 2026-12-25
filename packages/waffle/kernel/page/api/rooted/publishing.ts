@@ -18,6 +18,7 @@ import type {
 import { notBuiltLater } from "../not-built.ts"
 import { mustBeOwn, pathOf, stageMode, wrong } from "./input.ts"
 import { fileOrder, linkOrder, operationOf } from "./publish-input.ts"
+import { ownBytes } from "../../../../core/own-bytes.ts"
 
 export interface PublishingParts extends OpenedParts {
   readonly session: Session
@@ -124,7 +125,7 @@ export function publishingOf(parts: PublishingParts, folder: Folder): Publishing
       const order = fileOrder(path, own)
       if (content instanceof Uint8Array) {
         mustBeOwn(content)
-        const bytes = new Contents(parts, new Uint8Array(content), stageMode(mode))
+        const bytes = new Contents(parts, ownBytes(content), stageMode(mode))
         return replace(order, durability, bytes)
       }
       const stage = stages.get(content)

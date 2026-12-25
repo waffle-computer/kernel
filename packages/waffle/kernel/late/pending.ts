@@ -7,8 +7,10 @@ import {
   type Kernel,
   type Question,
 } from "../core.ts"
+import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
 import { type Waiter, Waiting } from "./waiting.ts"
+import { ownBytes } from "../../core/own-bytes.ts"
 
 /** Who knows where files come from. What it throws, a program sees as `EIO`, or as the errno of a `CannotBring`. */
 export interface Supplier {
@@ -55,17 +57,14 @@ interface Given {
   readonly bytes?: Uint8Array
   readonly download?: Download
 }
-/** It fails when nobody wants the file any more, also when the supplier does not listen. */
-const aborted = (signal: AbortSignal): Promise<never> =>
-  new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)))
 /** For longer than the longest pause before the page starts another Worker. */
 const FILL_TRIES = 240
 const NEXT_TRY_MS = 50
 const NO_HANDLE = 0
 
-/** They go to a Worker, and a message takes all of a buffer along, also what is around these bytes. A `Buffer` has no `slice` that copies. */
+/** They go to a Worker, and a message takes all of a buffer along, also what is around these bytes. */
 const cut = (bytes: Uint8Array): Uint8Array =>
-  bytes.byteLength === bytes.buffer.byteLength ? bytes : new Uint8Array(bytes)
+  bytes.byteLength === bytes.buffer.byteLength ? bytes : ownBytes(bytes)
 
 export class Pending {
   private readonly downloads = new Map<string, Download>()
@@ -155,8 +154,11 @@ export class Pending {
     signal.throwIfAborted()
     if (!supplier.contents) throw new CannotBring(Errno.IO)
     const contents = supplier.contents(source, signal, handle)
-    const ways = [contents, aborted(signal)]
-    return Promise.race(download ? ways.concat(download.filled.promise) : ways)
+    // Nobody may want the file any more, and the supplier need not listen. The signal can live as long as the page.
+    return unlessAborted(
+      download ? Promise.race([contents, download.filled.promise]) : contents,
+      signal,
+    )
   }
   private async hasName(handle: number): Promise<boolean> {
     const { files } = this

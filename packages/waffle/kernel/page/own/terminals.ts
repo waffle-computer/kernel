@@ -3,20 +3,14 @@ import {
   Access,
   FD_CLOEXEC,
   FILE_ACCESS,
-  G,
   type Kernel,
-  Lflag,
-  Master,
-  Oflag,
-  T,
-  TerminalRow,
-  TermiosWord,
+  type PageCore,
   type Terminals,
+  TerminalsInRust,
   type UnderLock,
   USER,
 } from "../../core.ts"
 import { addedTo } from "../../core-install.ts"
-import { CONSOLE_TERMINAL } from "../../devices/number.ts"
 import { type Screen, Screens } from "../../terminals/screen.ts"
 import type { Input } from "../../terminals/typed.ts"
 import { KernelError } from "./kernel-error.ts"
@@ -32,8 +26,13 @@ export interface Owner {
   readonly kernel: Kernel
   readonly slot: number
   readonly notices: Notices
-  /** Makes one change of the kernel's tables as soon as the lock is free. Throws when it isn't after `limitMs`. */
-  readonly change: <R>(work: UnderLock<R>, limitMs?: number) => Promise<R>
+  /** Nothing in a system whose core is in TypeScript. */
+  readonly core: PageCore | undefined
+  /**
+   * `work` makes one change of the kernel's tables that takes the lock by itself. It is made again until the lock is free, and this
+   * throws when it isn't after `limitMs`.
+   */
+  readonly call: <R>(work: UnderLock<R>, limitMs?: number) => Promise<R>
 }
 /** A terminal that no person sees has the usual size. */
 const UNSEEN: Size = { rows: 24, cols: 80 }
@@ -44,45 +43,31 @@ const NO_KEYS: Input = { isEmpty: true, pour: () => false }
 
 export class PageTerminals {
   private readonly terminals: Terminals
+  private readonly inRust: TerminalsInRust | undefined
   private readonly screens: Screens
 
   constructor(private readonly owner: Owner) {
-    this.terminals = addedTo(owner.kernel).terminals
-    this.screens = new Screens(this.terminals, owner.notices)
+    const { core, kernel, notices } = owner
+    this.terminals = addedTo(kernel).terminals
+    this.inRust = core && new TerminalsInRust(core, this.terminals)
+    this.screens = new Screens(this.inRust ?? this.terminals, notices)
   }
   /** One for a person, who types `input`. */
-  async open({ rows, cols }: Size, input: Input): Promise<Screen> {
-    const terminal = await this.make(() => this.create(rows, cols))
-    return this.screens.attach(terminal, input)
-  }
-  /** In a booted system, the number of the console stays free after that was closed, or `/dev/console` would lead here. */
-  private create(rows: number, cols: number): number {
-    const { terminals } = this
-    const made = terminals.create(Master.PAGE, rows, cols, USER)
-    if (made !== CONSOLE_TERMINAL || this.owner.kernel.words[G.First] === 0) return made
-    const next = terminals.create(Master.PAGE, rows, cols, USER)
-    terminals.hangUp(made)
-    return next
+  async open(size: Size, input: Input): Promise<Screen> {
+    return this.screens.attach(await this.makeOne(size, false), input)
   }
   /**
    * One that shows a program's output just as it was written, until the last program has closed it. Its input is over from
    * the start.
    */
   async openUnseen(): Promise<Screen> {
-    const { terminals } = this
-    const terminal = await this.make(() => {
-      const made = terminals.create(Master.PAGE, UNSEEN.rows, UNSEEN.cols, USER)
-      if (made < 0) return made
-      this.turnOff(made, TermiosWord.OFLAG, Oflag.OPOST)
-      this.turnOff(made, TermiosWord.LFLAG, Lflag.ECHO)
-      terminals.put(made, TerminalRow.InputOver, 1)
-      return made
-    })
-    return this.screens.attach(terminal, NO_KEYS, true)
+    return this.screens.attach(await this.makeOne(UNSEEN, true), NO_KEYS, true)
   }
-  private turnOff(terminal: number, word: TermiosWord, flag: number): void {
-    const at = T.Termios + word
-    this.terminals.put(terminal, at, this.terminals.get(terminal, at) & ~flag)
+  private makeOne({ rows, cols }: Size, isUnseen: boolean): Promise<number> {
+    return this.make(
+      () => this.inRust?.make(rows, cols, USER, isUnseen),
+      () => this.terminals.createForPage(rows, cols, USER, isUnseen),
+    )
   }
   /**
    * A descriptor of the page for the side that programs have. `mustGoOn` throws when the screen was closed. It is asked in the
@@ -90,26 +75,45 @@ export class PageTerminals {
    */
   programSide({ terminal }: Screen, mustGoOn = (): void => {}): Promise<number> {
     const { slot } = this.owner
-    return this.make(() => {
-      mustGoOn()
-      return this.terminals.open(slot, terminal, READ_AND_WRITE, FD_CLOEXEC, false)
-    })
+    return this.make(
+      () => {
+        mustGoOn()
+        return this.inRust?.open(slot, terminal)
+      },
+      () => this.terminals.open(slot, terminal, READ_AND_WRITE, FD_CLOEXEC, false),
+    )
   }
   /**
    * Takes all that programs have printed, and hangs up in the same step, so nothing can come after it. Whoever waits for output
    * gets none any more. The end of a system waits for this, so it throws when somebody keeps the lock.
    */
   async drain(screen: Screen): Promise<readonly Uint8Array<ArrayBuffer>[]> {
-    const { terminals, screens } = this
-    const pieces = await this.owner.change(() => {
-      if (!screen.leave()) return []
-      const pieces = this.rest(screen.terminal)
-      terminals.hangUp(screen.terminal)
-      return pieces
-    }, LOCK_LIMIT_MS)
+    const { screens } = this
+    const pieces: Uint8Array<ArrayBuffer>[] = []
+    /** Whether the screen is closed because of this. From then on nobody else takes its output. */
+    let hasLeft = false
+    try {
+      await this.owner.call(() => {
+        if (!hasLeft && screen.isClosed) return
+        this.takeRest(screen.terminal, pieces, () => (hasLeft ||= screen.leave()))
+      }, LOCK_LIMIT_MS)
+    } catch (error) {
+      if (hasLeft) screens.terminals.askEnd(screen.terminal)
+      throw error
+    }
     // Without any screen the page needs no news of them.
     screens.look()
-    return pieces
+    return pieces.filter((piece) => piece.length > 0)
+  }
+  /** Calls `leave` once the first piece is taken, in the same step. */
+  private takeRest(terminal: number, pieces: Uint8Array<ArrayBuffer>[], leave: () => void): void {
+    const { inRust, owner, terminals } = this
+    if (inRust?.drain(owner.slot, terminal, pieces, leave)) return
+    owner.kernel.update(() => {
+      leave()
+      pieces.push(...this.rest(terminal))
+      terminals.hangUp(terminal)
+    })
   }
   private rest(terminal: number): Uint8Array<ArrayBuffer>[] {
     const line = this.terminals.line(terminal)
@@ -119,8 +123,13 @@ export class PageTerminals {
       pieces.push(piece.slice(0, count))
     return pieces
   }
-  private async make(work: () => number): Promise<number> {
-    const made = await this.owner.change(work)
+  /** `inRust` answers nothing when it is for TypeScript. */
+  private async make(
+    inRust: () => number | undefined,
+    inTypeScript: () => number,
+  ): Promise<number> {
+    const { call, kernel } = this.owner
+    const made = await call(() => inRust() ?? kernel.update(inTypeScript))
     if (made < 0) throw new KernelError(-made, "no terminal")
     return made
   }

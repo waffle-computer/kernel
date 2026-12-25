@@ -3,7 +3,7 @@ import * as programErrnos from "../../../../core/control/errno.ts"
 import { Errno, isVfsErrnoError } from "../../../../vfs/errno.ts"
 import { StoreErrno } from "../../../core.ts"
 import { CannotBring } from "../../../late/pending.ts"
-import { unlessAborted } from "../aborts.ts"
+import { unlessAborted } from "../../../late/aborts.ts"
 
 /** A signal of its own that also stops with `outer`. `leave` ends that, because `outer` may live longer. */
 function below(outer: AbortSignal, stop: AbortController): () => void {

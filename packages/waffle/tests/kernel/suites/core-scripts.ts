@@ -10,14 +10,29 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["second-module", Core.CHECKED],
   // It builds the core with faults in it, and asks for none of the builds.
   ["refused", Core.CHECKED],
+  // It builds the part for lanes, with and without its limit.
+  ["lane-room", Core.RUST],
+  ["lane-calls", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
   ["meeting", Core.CHECKED],
   ["waiting", Core.CHECKED],
   ["waiting", Core.RUST],
   ["waiting", Core.TYPESCRIPT],
+  ["memory-groups", Core.CHECKED],
+  ["memory-groups", Core.RUST],
   ["page", Core.CHECKED],
   ["page", Core.RUST],
+  ["talks", Core.CHECKED],
+  ["talks", Core.RUST],
+  ["talks", Core.TYPESCRIPT],
+  ["like-linux", Core.CHECKED],
+  ["like-linux", Core.RUST],
+  // This one says how many checks have to fail here.
+  ["like-linux", Core.TYPESCRIPT],
+  ["polls", Core.CHECKED],
+  ["polls", Core.RUST],
+  ["messages", Core.RUST],
   // Random programs beside a Worker that saves what they change.
   ["hard-tests", Core.CHECKED, "disk"],
   ["needs", Core.CHECKED],
@@ -39,6 +54,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["repaired", Core.RUST],
   // Here each case has to fail, which shows that it sees its fault.
   ["repaired", Core.TYPESCRIPT],
+  ["terminal-waits", Core.CHECKED],
+  ["terminal-waits", Core.RUST],
   ["times", Core.RUST],
   ["readers", Core.CHECKED],
   ["mid-look", Core.LOADS],

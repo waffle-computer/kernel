@@ -809,7 +809,8 @@ terminal subsystem (`proc/tty/`):
 - `runtime_proc.tty_openpt(flags: i32, out_fd: i32) -> i32`:
   Allocates a new locked pseudoterminal master, writes its descriptor number at `out_fd` (`u32 LE`),
   and returns `0` or `-errno`. Supported `flags` bits are `1` (`O_CLOEXEC`), `2` (`O_NONBLOCK`),
-  and `4` (`O_NOCTTY`); unknown bits return `-EINVAL` (`-28`). Out-of-bounds `out_fd` returns
+  `4` (`O_NOCTTY`), and one of `8` (`O_RDONLY`) and `16` (`O_WRONLY`), without which the descriptor
+  reads and writes; other bits return `-EINVAL` (`-28`). Out-of-bounds `out_fd` returns
   `-EFAULT` (`-21`) without allocating a slot. Returns `-ENOSPC` when all PTY slots in the root's
   `TtyTable` (`64` for command scopes, `128` for bounded roots, `256` for desktop roots, up to
   `1,024`) are live.
@@ -817,8 +818,9 @@ terminal subsystem (`proc/tty/`):
   Opens the slave peer of `master_fd`, writing the new descriptor number at `out_fd` (`u32 LE`)
   and returning `0` or `-errno`. Fails with `-EIO` (`-29`) while the pair is locked (`TIOCSPTLCK`),
   `-ENOTTY` when `master_fd` is not a TTY master, `-EBADF` for a closed descriptor, or `-EINVAL`
-  for unknown `flags`. Unless `O_NOCTTY` (bit `4`) is set, a session leader without a controlling
-  terminal acquires the pair as its controlling terminal.
+  for unknown `flags`, which are those of `tty_openpt`. Unless `O_NOCTTY` (bit `4`) or `O_WRONLY`
+  is set, a session leader without a controlling terminal acquires the pair as its controlling
+  terminal. On a descriptor that can only write, `TIOCSCTTY` returns `-EPERM` to everybody but root.
 - `runtime_proc.tty_ioctl(fd: i32, request: i32, arg_ptr: i32) -> i32`:
   Executes Linux-generic terminal ioctls on a TTY master or slave descriptor:
   `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` (60-byte musl `struct termios`),
@@ -870,6 +872,11 @@ Waffle starts with `IXON` off. With it enabled, `VSTOP` (Ctrl-S) pauses output a
 after input stripping, before CR/LF mapping or signal keys. A zero setting disables that key.
 START wins if both settings use the same byte. Quoting a key with `VLNEXT` makes it data.
 
+A program can do the same with `tcflow` (`TCXONC`). Output that `TCOOFF` has stopped goes on only
+with `TCOON`: no key starts it, and neither does a change of `IXON`. In the same way `TCOON` doesn't start
+what a key has stopped. `TCIOFF` and `TCION` send the terminal's `VSTOP` or `VSTART` character to the
+other side, after a write that is still blocked.
+
 During a stop, the master can still read earlier output. A nonempty slave write blocks or returns
 `EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 64 KiB ring.
 Master reads, `FIONREAD` and poll count only visible bytes. `TCOFLUSH` discards visible output
@@ -880,8 +887,8 @@ the usual hangup behavior.
 Clearing `IXON` or receiving START releases held echo before later writes. With `IXANY` set,
 ordinary unquoted input also resumes output, including an ignored CR. Signal keys are looked
 for before CR/LF mapping, as on Linux, and before the ordinary restart. A signal resumes output even
-without `IXANY`. If the signal echo cannot fit, Waffle releases the held bytes intact and
-retries the queued key when space returns. An intervening remap or input flush still applies.
+without `IXANY`. It is sent at once, also when its echo doesn't fit: without `NOFLSH` the output that
+the master has not read then makes way for the echo, and with `NOFLSH` the key is not echoed then.
 
 Waffle keeps the earliest complete echoes that fit. Once a stopped feedback operation would
 overflow the ring, Waffle omits that entire echo and further feedback until restart. Input
@@ -901,8 +908,10 @@ Job control on controlling terminals follows POSIX semantics:
   `VSUSP` byte (0x1a) echoes as `^Z`, and DEL configured as a signal byte echoes as `^?`.
   With `ECHOCTL` clear, the terminal echoes the byte itself. It adds no newline.
 - `NOFLSH` preserves unread input, the line under edit and pending echo. With `NOFLSH` clear,
-  a signal discards all three. The signal key itself still follows the echo settings. Slave
-  output and bytes already available to the master stay readable.
+  a signal discards all three. The signal key itself still follows the echo settings. Bytes already
+  available to the master, slave output among them, stay readable if the echo of the key fits behind
+  them. Otherwise the signal discards them too, and the master reads the echo next. Linux discards
+  unread slave output whether the echo fits or not.
 - While output is running, Waffle commits pending echo at the end of each input pass.
   A single write can span several such passes, and one pass can process several writes.
   Within a pass, Waffle also commits after a complete input operation brings pending echo
@@ -1424,7 +1433,9 @@ child ends as a failed start with `ENOMEM`, and its `exec` does not return.
 
 A program's file may still have to be downloaded (`filesystem.registerLazyPaths`), and `exec` then waits for it.
 On Linux the file is on a disk, and only a fatal signal ends a wait for a disk. A download can take
-far longer, so the user must be able to stop it. `exec` and `exec_access` follow one rule:
+far longer, so the user must be able to stop it. The same goes for a name that a loader brings. All calls follow one
+rule while the page brings a file or a name: `exec`, `exec_access` and `spawn`, `open`, `stat`, `access`, `readlink`,
+`rename`, `unlink` and every other call that takes a path, and `ftruncate`:
 
 - A handled signal runs its handler at once, during the download.
 - The call then goes on waiting for the same download.
@@ -1434,9 +1445,16 @@ far longer, so the user must be able to stop it. `exec` and `exec_access` follow
 - A guest without `__waffle_signal_dispatch` has no handler to run. Only a pending one of these four
   signals ends its wait. It stays pending, and the call returns `-EINTR`.
 
+A call that ends so has changed nothing. For a `spawn`, no child is left, but files that its file actions have created
+or emptied by then stay so.
+
+Other waits of these calls keep their own rules. No handled signal ends a `stat`, an `open` or a `rename` that waits
+for the disk. An `open` of a FIFO that waits for the other end fails with `EINTR` after any handler without
+`SA_RESTART`, as on Linux.
+
 No other signal makes the call fail, with or without `SA_RESTART`. A shell's `SIGCHLD` handler, for
 example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail because the job ended.
-The same goes for a repeating `SIGALRM`.
+The same goes for a repeating `SIGALRM`, and for a program that opens a file while its child ends.
 
 Before a handler runs, the runtime rolls the `exec` back, so a handler may change descriptors, leave
 by `longjmp`, exit, or call `exec` itself. Each `exec` call holds on to its own download, so one

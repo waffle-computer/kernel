@@ -6,6 +6,7 @@ import { searchOf } from "../../lock/scripted.ts"
 import { AT } from "../../lock/tables.ts"
 import { everyEndOf } from "../every-end.ts"
 import { everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
+import { BEGAN_ANEW, TAKEN_BACK } from "./beginnings.ts"
 import { borrowerOf, N, type PipePlan, readerOf } from "./plan.ts"
 import { GROWN, PipeMoment } from "./rules.ts"
 import { pipe } from "./suite.ts"
@@ -110,5 +111,17 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
   "a-pipe-that-grows": searchOf(suite, [GROWN], (runner) =>
     new Growing(runner, suite, lending, BORROWER).all(),
   ),
+})
+/** As much as goes in with one step of a long write. */
+const ONE_STEP = 8192
+/** Only for a core that lets an empty pipe begin anew. The writer comes when somebody has read the byte before its bytes. */
+export const beginningsOf = (suite: ThreadSuite<PipePlan>) => ({
+  "every-end-of-a-new-beginning": everyEndOf(suite, {
+    plans: [{ ...plan, writes: [[ONE_STEP], [1]], ends: LONG }],
+    mortal: LONG,
+    first: readerOf(dying, 0),
+    lateMs: READER_MS,
+    reaches: [BEGAN_ANEW, TAKEN_BACK],
+  }),
 })
 export const pipeSearches = pipeSearchesOf(pipe)

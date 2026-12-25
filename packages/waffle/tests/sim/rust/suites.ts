@@ -7,7 +7,8 @@ import { turnSearchesOf } from "../lock/turns/orders.ts"
 import { lockTurns } from "../lock/turns/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
 import { fileLocks } from "../parts/file-locks/suite.ts"
-import { pipeSearchesOf } from "../parts/pipe/orders.ts"
+import { BEGAN_ANEW } from "../parts/pipe/beginnings.ts"
+import { beginningsOf, pipeSearchesOf } from "../parts/pipe/orders.ts"
 import { pipe } from "../parts/pipe/suite.ts"
 import { kernelInRust } from "./build.ts"
 import { RUST_CHANGES, RustFaults } from "./planted.ts"
@@ -28,7 +29,10 @@ const inRust = <Plan>(
 export const lockLivesInRust = inRust(lockLives, RustFaults.LIVES)
 /** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
 export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
-export const pipeInRust = inRust(pipe, RustFaults.PIPE)
+export const pipeInRust: typeof pipe = {
+  ...inRust(pipe, RustFaults.PIPE),
+  sometimes: pipe.sometimes.concat(BEGAN_ANEW),
+}
 export const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 /** They need Rust's compiler, so they only run when somebody asks for them by name. */
 export const rustSuites: readonly AnySuite[] = [
@@ -49,6 +53,7 @@ export const lockSearchesInRust = named({
 })
 export const partSearchesInRust = named({
   ...pipeSearchesOf(pipeInRust),
+  ...beginningsOf(pipeInRust),
   ...fileLockSearchesOf(fileLocksInRust),
 })
 export const rustSearches: Readonly<Record<string, Search>> = {

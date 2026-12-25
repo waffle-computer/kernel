@@ -1,8 +1,10 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { causeOf, parkPlacement, type Placement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement, type Placement, type Seat } from "../../../kernel/abi/placement.ts"
+import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
+  Open,
   RIGHT_READ,
   RIGHT_READDIR,
   RIGHT_WRITE,
@@ -13,18 +15,23 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { FOLLOW, P, type Signal, STAT_BYTES, type Task } from "../core.ts"
+import { FOLLOW, P, type Signal, STAT_BYTES, STEP_LOOKS, type Task } from "../core.ts"
+import { StillWaits } from "../still-waits.ts"
 import { AT_CWD, type World } from "../world.ts"
 import type { Command } from "./added.ts"
+import { type Asked, putQuestions } from "./polling.ts"
+import { putAddress, SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
+import "./sockets.ts"
 
-const GUEST_PAGES = 2
+const GUEST_PAGES = 3
 const MEMORY = { initial: GUEST_PAGES, maximum: GUEST_PAGES } as const
 /** `OUT` has room for what `fstat` tells. */
-const [IOVS, OUT, PATH, BUFFER] = [0, 256, 512, 4096] as const
+const [IOVS, OUT, PATH, QUESTIONS, ANSWERS, BUFFER] = [0, 256, 512, 1024, 2048, 4096] as const
 /** Up to the texts. */
 const BUFFER_BYTES = 61_440
 /** Where the signals are that a call asks for, and a time that is over at once. */
@@ -79,6 +86,11 @@ const WANTED = [
   [WASI, "path_unlink_file"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [WASI, "poll_oneoff"],
+  [WASI, "fd_close"],
+  [PROC, "tty_openpt"],
+  [PROC, "tty_open_peer"],
+  [PROC, "tty_ioctl"],
   [PROC, "kill"],
   [PROC, "kill_group"],
   [PROC, "setpgid"],
@@ -90,6 +102,7 @@ const WANTED = [
   [PROC, "thread_exit"],
   // A program that can have threads keeps the files of its calls.
   ["wasi", "thread-spawn"],
+  ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
 ] as const
 
 /** The process `task` is the only one left of app number `app`, which the process `owner` has started. */
@@ -103,14 +116,12 @@ export function joinApp(
   kernel.setProc(task.slot, P.App, 1)
 }
 
-/** What comes out of a call that would wait. */
-class Waits extends Error {}
-/** What happens where a program would sleep. Its call goes on afterwards. Without it, no call may wait. */
+/** What happens where a program would sleep. Its call goes on afterwards. Without it, the call is over for the test. */
 export const parking: { park?: (() => void) | undefined } = {}
 
-const placementOf = ({ calls }: World): Placement<Task> =>
+const placementOf = ({ calls }: World, seat: () => Seat<Task>): Placement<Task> =>
   parkPlacement(calls as Calls<Task>, () => {
-    if (!parking.park) throw new Waits("nothing has to wait here")
+    if (!parking.park) throw new StillWaits(seat())
     parking.park()
   })
 const places = new WeakMap<World, Place>()
@@ -126,10 +137,10 @@ function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
   const memory = memoryFor(world)
-  const place = makePlace(
+  const place: Place = makePlace(
     { wanted: WANTED.map(([module, name]) => ({ module, name })) },
     world.calls,
-    placementOf(world),
+    placementOf(world, () => place.seat),
     world.kernel.core as RustCore | undefined,
     memory,
   )
@@ -143,10 +154,10 @@ const threadsPlaces = new WeakMap<World, Place>()
 function threadsPlaceOf(world: World): Place {
   const known = threadsPlaces.get(world)
   if (known) return known
-  const place = makePlace(
+  const place: Place = makePlace(
     { wanted: [{ module: PROC, name: WAIT }] },
     world.calls,
-    placementOf(world),
+    placementOf(world, () => place.seat),
     world.kernel.core as RustCore | undefined,
     threadsMemory,
   )
@@ -200,6 +211,17 @@ function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: nu
   put(h, lengths)
   return made(h, WASI, name, fd, IOVS, lengths.length, OUT)
 }
+/** The word at an address of the program. With `value` it becomes that first. */
+export function wordAt(h: Hand, address: number, value?: number): number {
+  const { view } = placeOf(h.world).guest
+  if (value !== undefined) view.setInt32(address, value, true)
+  return view.getInt32(address, true)
+}
+/** Where the next `write` takes its first piece from. Answers its length. */
+export function putText(h: Hand, text: string): number {
+  const { bytes } = placeOf(h.world).guest
+  return new TextEncoder().encodeInto(text, bytes.subarray(BUFFER)).written
+}
 function movesAt(
   h: Hand,
   name: "fd_pread" | "fd_pwrite",
@@ -227,6 +249,18 @@ function someBytes(h: Hand, length: number): void {
 export function fill(h: Hand, fd: number, length: number): number {
   someBytes(h, length)
   return write(h, fd, length)
+}
+/** So many pages of a file have their places in one page of its map, and the first of these pages is behind so many others. */
+const [PAGE_BYTES, PAGE_WORDS, FIRST_MAPPED] = [4096, 1024, 7 + 1024]
+/** Makes a file that takes several steps to empty. Nearly all of it is holes. */
+export function makeFarApart(h: Hand, path: string): void {
+  const { calls, five } = h.world
+  for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
+    const fd = h.open(path, { flags: Open.CREAT, write: true })
+    calls.seek(h.task, fd, (FIRST_MAPPED + i * PAGE_WORDS) * PAGE_BYTES, Whence.SET)
+    fill(h, fd, 1)
+    five.close(fd)
+  }
 }
 export function fillAt(h: Hand, fd: number, position: number, length: number): number {
   someBytes(h, length)
@@ -306,6 +340,30 @@ export const write = (h: Hand, fd: number, ...lengths: number[]): number =>
   moves(h, "fd_write", fd, ...lengths)
 export const wait = (h: Hand, events: number = WaitOption.EXITED, options = 0): number =>
   made(h, PROC, "waitid", WaitId.ALL, 0, events | options | WaitOption.NOHANG, OUT)
+export function poll(h: Hand, ...asked: readonly Asked[]): number {
+  putQuestions(placeOf(h.world).guest.view, QUESTIONS, asked)
+  return made(h, WASI, "poll_oneoff", QUESTIONS, ANSWERS, asked.length, OUT)
+}
+export const close = (h: Hand, fd: number): number => made(h, WASI, "fd_close", fd)
+/** The two descriptors are the first that are free. With `quick` they close with `exec`, and no call waits for them. */
+export function socketPair(h: Hand, quick = false): number {
+  const ways = quick ? TypeFlag.CLOEXEC | TypeFlag.NONBLOCK : 0
+  return net(h, "socketpair", Domain.UNIX, SocketType.STREAM | ways, 0, OUT)
+}
+/** A call of `runtime_net`, with `address` where `socket-steps.ts` puts one. */
+export function net(h: Hand, name: SocketName, ...args: number[]): number {
+  return made(h, SOCKET_IMPORTS[name][0], name, ...args)
+}
+export function netWith(
+  h: Hand,
+  name: SocketName,
+  fd: number,
+  address: Uint8Array,
+  ...before: number[]
+): number {
+  const there = putAddress(placeOf(h.world).memory!, address)
+  return net(h, name, fd, ...before, ...there, ...(before.length > 0 ? [OUT] : []))
+}
 export const kill = (h: Hand, pid: number, signal: number): number =>
   made(h, PROC, "kill", pid, signal)
 export const killGroup = (h: Hand, group: number, signal: number): number =>
@@ -484,8 +542,9 @@ export function waits(call: () => number): void {
   try {
     call()
   } catch (error) {
-    if (error instanceof Waits) return
-    throw error
+    if (!(error instanceof StillWaits)) throw error
+    error.over()
+    return
   }
   throw new Error("it didn't have to wait")
 }

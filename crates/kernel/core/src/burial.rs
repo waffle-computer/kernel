@@ -8,6 +8,7 @@ use crate::ends::{
 };
 use crate::jobs::running_in;
 use crate::memories::{forget_memories, lose_memory};
+use crate::terminals;
 use crate::waits::wake_waiters;
 use abi::layout::{FileKind, WorkerState, taken_over};
 use abi::times::Moment;
@@ -56,6 +57,8 @@ pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
             return Err(Refusal::NotHere);
         }
         close_orphans(locked);
+        // The one that it was looking after may not be in order, and the note about that is gone.
+        terminals::note_all(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
         end_programs(locked, gone, false, now);
         release_rows(locked, gone, now);

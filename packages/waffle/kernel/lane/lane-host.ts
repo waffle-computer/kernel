@@ -22,7 +22,6 @@ import {
   type Kernel,
   Doing,
   exited,
-  type Limits,
   hasBegun,
   isBeginning,
   NONE,
@@ -33,6 +32,7 @@ import {
   sleep,
 } from "../core.ts"
 import { ofShared } from "../../store/clock.ts"
+import type { OutsideMemory } from "../worker/first-memory.ts"
 import { unpack, unpackState } from "../worker/hand-over.ts"
 import { Host } from "../worker/host.ts"
 import type { HostOptions } from "../worker/options.ts"
@@ -53,6 +53,7 @@ import {
   Turn,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
+import { LaneCore } from "./lane-core.ts"
 import type { RunnerInit, RunnerLost } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
@@ -78,8 +79,8 @@ const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?
 export interface RunnerStart {
   readonly name: string
   readonly module: WebAssembly.Module
-  /** The memory that it wants from outside. */
-  readonly outside: Limits | undefined
+  /** The memory that its instance gets. */
+  readonly outside: OutsideMemory | undefined
   /** Where its adapter is. */
   readonly adapter: string | undefined
   readonly argv: StringBlock
@@ -195,6 +196,8 @@ export class LaneHost extends Host {
    * Wasm, as in front of those with many arguments, and that would make a number of the promise.
    */
   private late: Promise<number> | undefined
+  /** Makes the calls that are in Rust. */
+  private readonly rust: LaneCore | undefined
 
   constructor(
     kernel: Kernel,
@@ -206,7 +209,18 @@ export class LaneHost extends Host {
     this.bell = kernel.bell!.words
     this.spins = own.spins ?? SPINS
     this.seenWake = kernel.workerWake
-    const { whole, again } = promisedWaits<Task>(this.calls, (p) => this.wait(p))
+    const waits = promisedWaits<Task>(this.calls, (p) => this.wait(p))
+    const { whole, again } = waits
+    const note = (answer: Promise<number>): number => {
+      this.late = answer
+      return WAITS
+    }
+    const { core } = this
+    if (core?.modules.lanes)
+      this.rust = new LaneCore(core, core.modules.lanes, this.calls, waits, {
+        note,
+        take: () => this.takeLate(),
+      })
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -218,9 +232,7 @@ export class LaneHost extends Host {
       (call: LaneImport): LaneImport =>
       (...args) => {
         const answer = call(...args)
-        if (typeof answer === "number") return answer
-        this.late = answer
-        return WAITS
+        return typeof answer === "number" ? answer : note(answer)
       }
     this.placement = {
       plain: (seat, call, signature, seldom) =>
@@ -682,6 +694,7 @@ export class LaneHost extends Host {
     p.next = undefined
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
+    this.rust?.join(imports, seat, runner.lane.window)
     p.isWatched = guest.isShared
     p.hears = true
     seat.dispatch = async () => {

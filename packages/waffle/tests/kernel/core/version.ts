@@ -11,6 +11,7 @@ import {
   fiveCalls,
   type FiveCalls,
   Head,
+  type KernelLayout,
   SIGNATURES,
   type Task,
 } from "../core.ts"
@@ -44,8 +45,12 @@ export const memories = new WeakMap<SharedArrayBuffer, WebAssembly.Memory>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
 const typescript = { ...answering }
-/** From now on this core answers. */
-export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
+/** From now on this core answers. With lanes, the tables have the room for their calls too. */
+export async function chooseCore(
+  chosen: string | undefined,
+  bytesOf: BytesOf,
+  hasLanes = false,
+): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, typescript)
   const modules = await compileCore(buildOf(core, bytesOf))
@@ -53,7 +58,7 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
   answering.isStepped = isStepped
   answering.isRepaired = true
   answering.tables = (at) => {
-    const tables = newTables(at)
+    const tables = newTables(at, hasLanes)
     const words = tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words
@@ -86,18 +91,20 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   handles: (() => {}) as WebAssembly.ImportValue,
   broken_pipe: never,
   progress: never,
+  counts_from: never,
   go_on_from: never,
 }
 
 /** A test may look at every pause, see `store-check.ts`. */
 export const watch: {
   stores?:
-    | ((
-        tables: WebAssembly.Memory,
-        calls: CombinedCalls,
-      ) => (site: number, address: number) => void)
+    | ((tables: WebAssembly.Memory, calls: InWorker) => (site: number, address: number) => void)
     | undefined
 } = {}
+/** Which Worker makes the calls, and how large its tables are. */
+export interface InWorker {
+  readonly kernel: { readonly at: KernelLayout; readonly worker: number }
+}
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
 function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => void): Sim {
   const { files, kernel } = calls

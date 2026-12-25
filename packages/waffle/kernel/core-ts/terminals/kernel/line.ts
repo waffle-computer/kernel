@@ -46,6 +46,9 @@ export enum Flow {
   STOPPED = 1,
   /** Stopped, and there was no room to keep the echo. */
   MUTED = 2,
+  /** The same two, but a program has stopped it with `tcflow`. No key starts it again, only that program. */
+  HELD = 3,
+  HELD_MUTED = 4,
 }
 /** Sizes of the rings, each a power of two. */
 export interface RingSizes {
@@ -95,6 +98,8 @@ const TAB_STOP = 8
 const ECHO_BYTES = 256
 /** Turns a control character into the letter that stands for it, and DEL into `?`. */
 const CARET_BIT = 0x40
+/** With all of these the kill key takes the line off the screen. */
+const WIPES = Lflag.ECHOE | Lflag.ECHOK | Lflag.ECHOKE
 const ERASED_COLUMN = 3
 const SEVEN_BITS = 0x7f
 
@@ -141,11 +146,15 @@ export class Line {
     this.draining = false
     return this
   }
+  private putState(): void {
+    const { s, row, store } = this
+    for (let i = 0; i < L.STATE_WORDS; i++) if (s[i] !== store.words[row + i]) store.set(row + i, s[i]!)
+  }
   /** What was done so far counts, all of it at once, and new output may be read. */
   save(): void {
-    const { s, row, store } = this
+    const { row, store } = this
     const { words } = store
-    for (let i = 0; i < L.STATE_WORDS; i++) if (s[i] !== words[row + i]) store.set(row + i, s[i]!)
+    this.putState()
     store.savepoint()
     const shown = this.shownEnd
     if (words[row + L.Shown] !== shown) Atomics.store(words, row + L.Shown, shown)
@@ -227,25 +236,53 @@ export class Line {
     if (!this.isStopped) this.mark()
     this.draining = true
     const mask = this.size.raw - 1
-    this.work = budget
-    while (this.waiting > 0 && this.work > 0) {
+    let work = budget
+    while (this.waiting > 0 && work > 0) {
       const raw = bytes[this.raw + (s[L.RawTail]! & mask)]!
+      const [edited, printed] = [s[L.EditHead]!, s[L.OutHead]!]
       const signal = this.takeKey(raw)
-      if (signal === undefined) break
-      this.work--
+      if (signal === undefined) {
+        const before = this.keysBeforeSignal()
+        if (before === 0) break
+        // They are typed for nobody, because the signal key throws them away.
+        s[L.RawTail]! += before
+        s[L.Literal] = 0
+        continue
+      }
+      // One key can show a long line anew.
+      work -= 1 + Math.max(0, (edited - s[L.EditHead]!) | 0) + (Math.max(0, (s[L.OutHead]! - printed) | 0) >> 2)
       s[L.RawTail]!++
       if (s[L.OutHead]! - s[L.MarkAt]! >= ECHO_BYTES) this.mark()
       if (signal !== KeySignal.NONE) this.signal(signal)
     }
     this.draining = false
     this.save()
-    return this.work > 0 || words[this.row + L.RawHead] === s[L.RawTail]
+    return work > 0 || words[this.row + L.RawHead] === s[L.RawTail]
   }
-  private work = 0
+  /**
+   * The first of the typed keys waits for room for its echo. On Linux no key does, so a signal key behind it has to be found
+   * here. This many keys are before that one, or 0 if there is none, or if it would not throw them away.
+   */
+  private keysBeforeSignal(): number {
+    const { s, store: { bytes }, lflag } = this
+    if ((lflag & (Lflag.ISIG | Lflag.NOFLSH)) !== Lflag.ISIG || !this.takesInput) return 0
+    const quotes = this.isLineMode && (lflag & Lflag.IEXTEN) !== 0
+    let isQuoted = s[L.Literal] !== 0
+    for (let index = 0, end = this.waiting; index < end; index++) {
+      const key = this.stripped(bytes[this.raw + ((s[L.RawTail]! + index) & (this.size.raw - 1))]!)
+      if (!isQuoted && this.signalOf(key) !== KeySignal.NONE) return index
+      isQuoted = !isQuoted && quotes && key !== DISABLED && this.mapped(key) === this.key(Cc.LNEXT)
+    }
+    return 0
+  }
+  /** Whether there is room for one more byte of input. */
+  private get takesInput(): boolean {
+    if (this.isLineMode) return !this.isFull && this.readable + this.typed + 1 <= this.size.readable
+    return this.readable < this.size.readable
+  }
   private signal(signal: KeySignal): void {
-    const { s, row, store } = this
     // The key goes away in the same step that sends the signal.
-    for (let i = 0; i < L.STATE_WORDS; i++) if (s[i] !== store.words[row + i]) store.set(row + i, s[i]!)
+    this.putState()
     this.onSignal(signal)
     this.save()
   }
@@ -263,31 +300,64 @@ export class Line {
     this.save()
   }
   private restart(): void {
-    if (!this.isStopped) return
+    if (!this.isStopped || this.isHeld) return
     this.s[L.Flow] = Flow.RUNNING
     this.mark()
+  }
+  private get isHeld(): boolean {
+    const flow = this.s[L.Flow]
+    return flow === Flow.HELD || flow === Flow.HELD_MUTED
+  }
+  /** A program stops the output. What is there by now can still be read. */
+  hold(): void {
+    const { s } = this
+    if (this.isHeld) return
+    if (!this.isStopped) {
+      this.mark()
+      s[L.StopAt] = s[L.OutHead]!
+    }
+    s[L.Flow] = this.isMuted ? Flow.HELD_MUTED : Flow.HELD
+    this.save()
+  }
+  /** Starts output that a program has stopped, and no other. */
+  letGo(): void {
+    if (!this.isHeld) return
+    this.s[L.Flow] = Flow.RUNNING
+    this.mark()
+    this.save()
+  }
+  /** One of the keys goes to the other side as it is. Without room it is lost, as on Linux. */
+  send(which: Cc): void {
+    const byte = this.key(which)
+    if (byte === DISABLED || this.room < 1) return
+    this.push(byte)
+    this.save()
   }
 
   /** One typed byte. Answers the signal it means, or undefined when it has to wait. */
   private takeKey(raw: number): KeySignal | undefined {
     const { iflag, s } = this
-    const input = iflag & Iflag.ISTRIP ? raw & SEVEN_BITS : raw
+    const input = this.stripped(raw)
     if (s[L.Literal]) {
       if (!this.ordinary(input, (this.lflag & Lflag.ECHO) !== 0)) return undefined
       s[L.Literal] = 0
       return KeySignal.NONE
     }
     if (iflag & Iflag.IXON && this.flowKey(input)) return KeySignal.NONE
-    const byte = this.mapped(input)
-    if (byte < 0) {
-      if (iflag & Iflag.IXANY) this.restart()
-      return KeySignal.NONE
+    // Asked for the byte that was typed, not for what the settings make of a return.
+    const signal = this.lflag & Lflag.ISIG ? this.signalOf(input) : KeySignal.NONE
+    if (signal !== KeySignal.NONE) {
+      this.signalKey(input)
+      return signal
     }
-    const signal = this.lflag & Lflag.ISIG ? this.signalOf(byte) : KeySignal.NONE
-    if (signal !== KeySignal.NONE) return this.signalKey(byte) ? signal : undefined
     if (iflag & Iflag.IXANY) this.restart()
+    const byte = this.mapped(input)
+    if (byte < 0) return KeySignal.NONE
     const taken = this.isLineMode ? this.lineKey(byte) : this.rawKey(byte, input)
     return taken ? KeySignal.NONE : undefined
+  }
+  private stripped(byte: number): number {
+    return this.iflag & Iflag.ISTRIP ? byte & SEVEN_BITS : byte
   }
   private mapped(byte: number): number {
     if (byte === Ascii.CR && this.iflag & Iflag.IGNCR) return -1
@@ -312,34 +382,34 @@ export class Line {
     if (byte === this.key(Cc.QUIT)) return KeySignal.QUIT
     return byte === this.key(Cc.SUSP) ? KeySignal.TSTP : KeySignal.NONE
   }
-  private signalKey(byte: number): boolean {
-    const { s } = this
+  /** The signal never waits for its echo. */
+  private signalKey(byte: number): void {
     const flushes = (this.lflag & Lflag.NOFLSH) === 0
-    const caret = this.asCaret(byte, byte === Ascii.LF)
-    const echo = (this.lflag & Lflag.ECHO) !== 0
-    const head = flushes ? s[L.MarkAt]! : s[L.OutHead]!
-    const room = this.size.out - ((head - this.tail) | 0)
-    if (echo && this.echoLength(byte, caret, flushes ? s[L.MarkColumn]! : s[L.Column]!) > room) {
-      // Show the rest unharmed, so that somebody reads it and makes room.
-      this.restart()
-      return false
-    }
     if (flushes) {
       this.dropInput()
       this.backToMark()
     }
     this.restart()
-    if (echo) this.echo(byte, caret)
-    return true
+    const shows = (): boolean => !(this.lflag & Lflag.ECHO) || this.tryEcho(byte, byte === Ascii.LF)
+    if (shows() || !flushes) return
+    // On Linux the key throws away the output that nobody has seen, too. Here only when its echo needs the room.
+    this.save()
+    this.dropOutput()
+    shows()
+  }
+  /** Everything that may be seen. */
+  private dropOutput(): void {
+    Atomics.store(this.store.words, this.row + L.OutTail, this.shownEnd)
   }
   /** To wait for room in stopped output would keep the key that starts it again from being read. */
   private mute(): boolean {
     if (!this.isStopped) return false
-    this.s[L.Flow] = Flow.MUTED
+    this.s[L.Flow] = this.isHeld ? Flow.HELD_MUTED : Flow.MUTED
     return true
   }
   private get isMuted(): boolean {
-    return this.s[L.Flow] === Flow.MUTED
+    const flow = this.s[L.Flow]
+    return flow === Flow.MUTED || flow === Flow.HELD_MUTED
   }
 
   // Line mode
@@ -427,15 +497,18 @@ export class Line {
   }
   private kill(byte: number, echo: boolean): boolean {
     if (this.typed === 0) return true
-    if (echo) {
-      const newline = (this.lflag & Lflag.ECHOK) !== 0
-      const reserve = newline ? this.outputLength(Ascii.LF, 0) : 0
-      const sent = this.tryEcho(byte, byte === Ascii.LF, false, reserve)
-      if (!sent && !this.mute()) return false
-      if (sent && newline) this.emit(Ascii.LF)
-    }
+    if (echo && !this.showKilled(byte) && !this.mute()) return false
     this.shorten(0)
     return true
+  }
+  /** The line goes off the screen, or it stays there behind the key, and the next one begins below it. */
+  private showKilled(byte: number): boolean {
+    if ((this.lflag & WIPES) === WIPES) return this.showErased(0)
+    const newline = (this.lflag & Lflag.ECHOK) !== 0
+    const reserve = newline ? this.outputLength(Ascii.LF, 0) : 0
+    const sent = this.tryEcho(byte, byte === Ascii.LF, false, reserve)
+    if (sent && newline) this.emit(Ascii.LF)
+    return sent
   }
   private erase(byte: number, echo: boolean, word: boolean): boolean {
     const start = this.eraseStart(word)
@@ -462,7 +535,6 @@ export class Line {
     return start
   }
   private showErased(start: number): boolean {
-    this.work -= this.typed - start
     if (!this.erasedFits(start)) return false
     for (let i = this.typed - 1; i >= start; i--) {
       const count = this.erasedLength(i)
@@ -507,7 +579,6 @@ export class Line {
   private reprint(key: number): boolean {
     const { s } = this
     if (!(this.oflag & Oflag.ONOCR) && this.room < this.typed + 2) return false
-    this.work -= this.typed
     const [head, column, origin] = [s[L.OutHead]!, s[L.Column]!, s[L.Origin]!]
     if (this.echoAgain(key)) return true
     s[L.OutHead] = head
@@ -544,7 +615,7 @@ export class Line {
   private tryEcho(byte: number, literal = false, startsLine = false, reserve = 0): boolean {
     const { s } = this
     const caret = this.asCaret(byte, literal)
-    if (this.room < this.echoLength(byte, caret, s[L.Column]!) + reserve) return false
+    if (this.room < this.echoLength(byte, caret) + reserve) return false
     if (startsLine) s[L.Origin] = s[L.Column]!
     this.echo(byte, caret)
     return true
@@ -552,8 +623,8 @@ export class Line {
   private asCaret(byte: number, literal: boolean): boolean {
     return (this.lflag & Lflag.ECHOCTL) !== 0 && (literal || isControl(byte))
   }
-  private echoLength(byte: number, caret: boolean, column: number): number {
-    return caret ? 2 : this.outputLength(byte, column)
+  private echoLength(byte: number, caret: boolean): number {
+    return caret ? 2 : this.outputLength(byte, this.s[L.Column]!)
   }
   private echo(byte: number, caret: boolean): void {
     if (!caret) return this.emit(byte)
@@ -643,13 +714,11 @@ export class Line {
 
   // Reading
 
-  /** A program's read. `expired` says that its timer has run out. */
-  read(into: Uint8Array, expired: boolean, nonblocking: boolean): number {
+  /** What a program's read gets: a line, or outside line mode the bytes there are, when there are as many as it needs. */
+  read(into: Uint8Array, least: number): number {
     if (into.length === 0) return 0
     if (this.isLineMode) return this.finishedLines > 0 ? this.readLine(into) : NOTHING
-    const least = this.key(Cc.MIN)
-    if (this.readable === 0) return least === 0 && (expired || this.key(Cc.TIME) === 0) ? 0 : NOTHING
-    if (!nonblocking && !expired && this.readable < Math.min(into.length, least)) return NOTHING
+    if (this.readable === 0 || this.readable < Math.min(into.length, least)) return NOTHING
     return this.copyIn(into, this.readable)
   }
   private readLine(into: Uint8Array): number {
@@ -663,11 +732,6 @@ export class Line {
     const left = (end - s[L.ReadTail]!) | 0
     if (into.length >= left) s[L.LineTail]!++
     return this.copyIn(into, left)
-  }
-  /** What a read still gets when the other side has gone away, or NOTHING. */
-  readLast(into: Uint8Array): number {
-    if (this.isLineMode) return this.finishedLines > 0 ? this.readLine(into) : NOTHING
-    return this.readable > 0 ? this.copyIn(into, this.readable) : NOTHING
   }
   private copyIn(into: Uint8Array, held: number): number {
     const { s, store: { bytes } } = this
@@ -707,7 +771,7 @@ export class Line {
     this.iflag = next[TermiosWord.IFLAG]!
     this.oflag = next[TermiosWord.OFLAG]!
     this.lflag = next[TermiosWord.LFLAG]!
-    if (!(this.iflag & Iflag.IXON)) s[L.Flow] = Flow.RUNNING
+    if (!(this.iflag & Iflag.IXON)) this.restart()
     if (wasLineMode && !this.isLineMode) {
       s[L.Literal] = 0
       s[L.LineTail] = s[L.LineHead]!
@@ -718,19 +782,15 @@ export class Line {
     this.save()
   }
   flush(what: Flush): void {
-    const { s, row, store: { words } } = this
-    if (what !== Flush.OUTPUT) {
-      s[L.RawTail] = Atomics.load(words, row + L.RawHead)
-      this.dropInput()
-    }
+    const { s } = this
+    if (what !== Flush.OUTPUT) this.dropInput()
     if (what === Flush.INPUT) return this.save()
-    const end = this.shownEnd
-    if (s[L.OutHead] === end) {
+    if (s[L.OutHead] === this.shownEnd) {
       s[L.Column] = 0
       if (this.isStopped) this.mark()
     }
     this.save()
-    Atomics.store(words, row + L.OutTail, end)
+    this.dropOutput()
   }
   /** Finished lines and the typed one. */
   private dropInput(): void {
@@ -746,7 +806,8 @@ export class Line {
     s[L.Flow] = Flow.RUNNING
     s[L.RawTail] = Atomics.load(words, row + L.RawHead)
     this.shorten(0)
-    this.save()
+    // One change with the rest of the hang-up. Output may be looked at up to the same place as before.
+    this.putState()
   }
   discard(): void {
     const { s } = this

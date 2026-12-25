@@ -44,19 +44,13 @@ export const pipeFaults = [
     "        if take_back(me) {\n            free_run(me.quiet(), count, is_for_page)\n        } else {\n            None\n        }\n",
     "            None\n",
   ),
-  fault(
-    "small-write-goes-in-where-it-fits",
-    WHOLE,
-    PIPES,
-    "if step.is_whole() { bytes } else { 1 }",
-    "1",
-  ),
+  fault("small-write-goes-in-where-it-fits", WHOLE, PIPES, "if whole { bytes } else { 1 }", "1"),
   fault(
     "reader-called-only-when-there-is-much",
     WAITS,
     PIPES,
-    "        locked.add_hot(row.head(), count as i32);\n        wake_waiters(locked, row.read_wait());\n",
-    "        locked.add_hot(row.head(), count as i32);\n        if there + count >= PIPE_BUF || room - count < PIPE_BUF {\n            wake_waiters(locked, row.read_wait());\n        }\n",
+    "    me.add_hot(row.head(), count as i32);\n    wake_waiters(me, row.read_wait());\n",
+    "    me.add_hot(row.head(), count as i32);\n    if there + count >= PIPE_BUF || room - count < PIPE_BUF {\n        wake_waiters(me, row.read_wait());\n    }\n",
   ),
   fault(
     "writer-called-only-when-all-is-read",
@@ -84,8 +78,8 @@ export const pipeFaults = [
     "write-says-that-all-went-in",
     ANSWERS,
     WRITES,
-    "pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step)",
-    "pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step).map(|_| bytes.min(STAGE_BYTES))",
+    "pipes::write(&mut outside, me, fd, bytes.min(STAGE_BYTES), step)",
+    "pipes::write(&mut outside, me, fd, bytes.min(STAGE_BYTES), step).map(|_| bytes.min(STAGE_BYTES))",
   ),
   fault(
     "written-although-nobody-reads",
@@ -112,8 +106,8 @@ export const pipeFaults = [
     "end-told-while-bytes-are-left",
     END,
     PIPES,
-    "        let count = there.min(bytes).min(STAGE_BYTES);\n",
-    "        let count = if row.writers().is(0) { 0 } else { there.min(bytes).min(STAGE_BYTES) };\n",
+    "there.min(bytes)",
+    "if row.writers().is(0) { 0 } else { there.min(bytes) }",
   ),
   fault(
     "end-told-when-nothing-is-left",
@@ -133,8 +127,8 @@ export const pipeFaults = [
     "wait-noted-after-letting-others-in",
     ThreadProperty.PROGRESS,
     READS,
-    "pipes::read(outside, me, fd, bytes, step)",
-    "pipes::read(outside, me, fd, bytes, step).map_err(|stop| match stop { Stop::NotYet(_) => Stop::NotYet(crate::waits::wait_alone(me.slot)), other => other })",
+    "pipes::read(&mut outside, me, fd, bytes, step)",
+    "pipes::read(&mut outside, me, fd, bytes, step).map_err(|stop| match stop { Stop::NotYet(_) => Stop::NotYet(crate::waits::wait_alone(me.slot)), other => other })",
   ),
   fault(
     "worker-called-before-its-process",
@@ -161,6 +155,22 @@ export const pipeFaults = [
     }
     row.wake().add_one();
 `,
+  ),
+  // Only this core moves an empty pipe on to where its ring begins.
+  fault(
+    "begins-anew-with-bytes-in-it",
+    ORDER,
+    PIPES,
+    "there == 0 && count == STAGE_BYTES",
+    "count == STAGE_BYTES",
+  ),
+  fault("begins-anew-with-one-end", ORDER, PIPES, "    me.set(row.head(), start);\n", ""),
+  fault(
+    "begins-anew-without-a-note",
+    ORDER,
+    PIPES,
+    "    me.set(row.tail(), start);\n",
+    "    row.tail().without_lock().put(start);\n",
   ),
   // The core in TypeScript would do the same, so only the look at each answer finds these.
   fault(

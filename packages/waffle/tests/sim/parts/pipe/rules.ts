@@ -8,6 +8,7 @@ import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, Queue, type Run, textOf } from "../runs.ts"
+import { Beginnings } from "./beginnings.ts"
 import { N, pageOf, type PipePlan, processesOf, Saw } from "./plan.ts"
 import { EARLY, Waits, WAITS } from "./waits.ts"
 
@@ -56,6 +57,7 @@ class Story {
   readonly parts: PartRules
   private readonly page: number
   private readonly waits: Waits
+  private readonly beginnings: Beginnings
   /** What stands in the pipe, in the order in which it went in. */
   readonly stream = new Queue()
   /** Bytes that each writer has put in. */
@@ -84,6 +86,7 @@ class Story {
   ) {
     this.parts = new PartRules(rules, plan.ends === undefined ? NOBODY : pageOf(plan))
     this.waits = new Waits(rules, plan)
+    this.beginnings = new Beginnings(rules, PipeProperty.ORDER)
     this.page = pageOf(plan)
     this.sent = plan.writes.map(() => 0)
   }
@@ -128,20 +131,24 @@ class Story {
     }
   }
   /** It changes the pipe when it undoes something, and when it closes what the process had. */
-  private hearPage({ kind, a, b }: Note): void {
+  private hearPage(note: Note): void {
+    const { kind, a, b, step } = note
     const victim = this.plan.ends!
     switch (kind) {
       case N.BURIES:
         this.closed.add(victim)
         return void this.leaving.add(victim)
       case N.BURIED:
+        this.beginnings.end(step)
         return this.parts.buried(victim)
       case Saw.HEAD:
         this.rules.sometimes(PipeMoment.UNDONE)
+        if (this.beginnings.isTakenBack(note)) return
         this.sent[victim]! -= a - b
         return this.stream.putBack(a - b)
       case Saw.TAIL:
         this.rules.sometimes(PipeMoment.UNDONE)
+        if (this.waits.isWriter(victim)) return this.beginnings.takeBack(note)
         // Only the last step of a long read, which takes several.
         this.stream.takeBack(this.due.get(victim) ?? [], a - b)
         return void this.due.delete(victim)
@@ -173,7 +180,9 @@ class Story {
     this.moved.set(actor, (this.moved.get(actor) ?? 0) + bytes)
     this.isNeeded ||= this.hasFullBlock
   }
-  private puts({ actor, a, b, step }: Note): void {
+  private puts(note: Note): void {
+    if (this.beginnings.isFollowing(note)) return
+    const { actor, a, b, step } = note
     const [bytes, wanted] = [b - a, this.whole.get(actor)!]
     this.stream.put([{ writer: actor, first: this.sent[actor]!, length: bytes }])
     this.sent[actor]! += bytes
@@ -185,7 +194,9 @@ class Story {
       `${bytes} of ${wanted} bytes from actor ${actor} at step ${step}`,
     )
   }
-  private takes({ actor, a, b }: Note): void {
+  private takes(note: Note): void {
+    const { actor, a, b } = note
+    if (this.waits.isWriter(actor)) return this.beginnings.begin(note, this.stream.held)
     this.due.set(actor, (this.due.get(actor) ?? []).concat(this.stream.take(b - a)))
     this.move(actor, b - a)
   }

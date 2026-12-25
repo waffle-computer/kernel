@@ -1,9 +1,9 @@
 /** Gets the modules of the core ready for a kernel of a certain size. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { BRIDGE_SECTION, CORE_FILE, type CoreModules } from "./core.ts"
+import { BRIDGE_SECTION, CORE_FILE, type CoreModules, LANES_FILE } from "./core.ts"
 import { newTables } from "./tables.ts"
 
-/** Gets `CORE_FILE`. A page and a process have different ways. */
+/** Gets `CORE_FILE` or `LANES_FILE`. A page and a process have different ways. */
 export type BytesOf = (file: string) => Promise<BufferSource>
 type Compiled = Omit<CoreModules, "tables">
 
@@ -24,15 +24,25 @@ function bridgesIn(kernel: WebAssembly.Module): Promise<WebAssembly.Module[]> {
   alone.set(ALONE, new DataView(section).getUint16(0, true))
   return Promise.all([alone, shared].map((bytes) => WebAssembly.compile(bytes)))
 }
+const compileFile = async (bytesOf: BytesOf, file: string): Promise<WebAssembly.Module> =>
+  WebAssembly.compile(await bytesOf(file))
 export async function compileCore(bytesOf: BytesOf): Promise<Compiled> {
-  const kernel = await WebAssembly.compile(await bytesOf(CORE_FILE))
+  const kernel = await compileFile(bytesOf, CORE_FILE)
   const [bridge, sharedBridge] = await bridgesIn(kernel)
   return { kernel, bridge: bridge!, sharedBridge: sharedBridge! }
 }
-export const loadCore = async (bytesOf: BytesOf, at: KernelLayout): Promise<CoreModules> => ({
-  ...(await compileCore(bytesOf)),
-  tables: newTables(at),
-})
+/** Without lanes nothing of what they need is loaded or has room. */
+export async function loadCore(
+  bytesOf: BytesOf,
+  at: KernelLayout,
+  hasLanes = false,
+): Promise<CoreModules> {
+  const [compiled, lanes] = await Promise.all([
+    compileCore(bytesOf),
+    hasLanes ? compileFile(bytesOf, LANES_FILE) : undefined,
+  ])
+  return { ...compiled, lanes, tables: newTables(at, hasLanes) }
+}
 /** The bytes that everybody else works on. */
 export const wordsOf = ({ tables }: CoreModules): SharedArrayBuffer =>
   tables.buffer as unknown as SharedArrayBuffer

@@ -11,6 +11,8 @@ import {
   hasBegun,
   Job,
   MaskChange,
+  Master,
+  MAX_TERMINALS,
   NONE,
   P,
   PROC_BASE,
@@ -22,11 +24,12 @@ import {
   WORKER_BASE,
   WorkerState,
 } from "../core.ts"
+import { terminalsOf } from "../core/with-terminals.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
 import { as, type Cases, childOf, mask, open, pipe } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
-const [NOBODY, NOT_A_SIGNAL, TERMINAL, ROOT_FD] = [9999, 77, 2, 3] as const
+const [NOBODY, NOT_A_SIGNAL, FIRST_TERMINAL, ROOT_FD] = [9999, 77, 0, 3] as const
 const STATUS = 5 << 8
 
 const host = (p: Program): number => p.kernel.createHost(WORKER)
@@ -169,6 +172,11 @@ function page(p: Program): void {
   open(p, "/etc")
   p.world.words[PROC_BASE + p.task.slot * P.WORDS + P.Fds + ROOT_FD]! |= FD_PREOPEN
 }
+/** The page has a terminal too, which belongs to no session yet. */
+function withTerminal(p: Program): void {
+  page(p)
+  p.kernel.update(() => terminalsOf(p.kernel).create(Master.PAGE, 24, 80))
+}
 const REQUEST: StartRequest = {
   path: "bin/é",
   argv: ["é", "", "two words"],
@@ -306,10 +314,28 @@ const APPS: Cases = {
     prepare: withApp,
     call: (p) => hasBegun(p.kernel, p.kernel.find(APP.pid)),
   },
+  "start a program with a terminal": {
+    isInPieces: true,
+    prepare: withTerminal,
+    call: (p) => start(p, { terminal: FIRST_TERMINAL }),
+  },
+  "start a program with a terminal that another one has": {
+    isInPieces: true,
+    prepare: (p) => {
+      withTerminal(p)
+      start(p, { terminal: FIRST_TERMINAL })
+    },
+    call: (p) => start(p, { terminal: FIRST_TERMINAL }),
+  },
   "start a program with a terminal that is not there": {
-    notInRust: true,
-    prepare: page,
-    call: (p) => start(p, { terminal: TERMINAL }),
+    isInPieces: true,
+    prepare: withTerminal,
+    call: (p) => start(p, { terminal: FIRST_TERMINAL + 1 }),
+  },
+  "start a program with a terminal that there can't be": {
+    isInPieces: true,
+    prepare: withTerminal,
+    call: (p) => start(p, { terminal: MAX_TERMINALS }),
   },
 }
 

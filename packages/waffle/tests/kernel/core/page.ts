@@ -17,10 +17,15 @@ import {
   PageCore,
 } from "../../../kernel/core/page.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
+import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
 import { LocksInRust } from "../../../kernel/core/locks-in-rust.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
+import { CONSOLE_TERMINAL } from "../../../kernel/devices/number.ts"
+import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
+import { FD_CLOEXEC, Kept } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
+import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
@@ -40,6 +45,7 @@ import {
   LockErrno,
   LockKind,
   LockMode,
+  MAX_TERMINALS,
   newStat,
   NO_END,
   OpenFlag,
@@ -50,7 +56,10 @@ import {
   ROOM_TRIES,
   ROOT_INO,
   type StoreStat,
+  T,
   Task,
+  TERMINAL_BASE,
+  THREAD_OVER,
 } from "../core.ts"
 import {
   answering,
@@ -65,14 +74,18 @@ import {
   stopClock,
   tablesOf,
   USERS,
-  type User,
   type World,
   worldOn,
 } from "../world.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
+import { PAGE_PIPE_CASES } from "./page-pipes.ts"
+import { PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS } from "./page-sockets.ts"
+import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
+import { childOf, thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
+import { terminalsOf } from "./with-terminals.ts"
 
 /** More calls of a program that the page can make. */
 interface Calls extends PageCalls {
@@ -84,31 +97,27 @@ interface Calls extends PageCalls {
 }
 const [RIGHT_READ, RIGHT_WRITE] = [0x2n, 0x40n]
 const MODE = 0o644
+/** The number of the first terminal that somebody makes. */
+const FIRST = 0
+const [ROWS, COLUMNS] = [24, 80] as const
 /** Where the list of a `read` or `write` is, behind the count or descriptor that a call answers. */
 const LIST = 16
-
-const fail = (error: unknown): never => {
-  throw error
-}
-/** With the instance that this world has already, which can be stopped at every step. */
-const coreOf = ({ kernel }: World): PageCore => {
-  const core = kernel.core as RustCore
-  return new PageCore(kernel, core.modules, fail, () => core)
-}
 
 /** The page of a world, with one process. */
 class Page {
   readonly core: PageCore
   readonly files: FilesInRust
+  readonly sockets: SocketsInRust
+  readonly terminals: TerminalsInRust
   readonly locks: LocksInRust
   constructor(
     readonly world: World,
     readonly slot: number,
   ) {
-    const { kernel, files } = world
-    kernel.mutex.mayPark = files.lock.mayPark = false
     this.core = coreOf(world)
     this.files = new FilesInRust(this.core, slot)
+    this.sockets = new SocketsInRust(this.core, slot)
+    this.terminals = new TerminalsInRust(this.core, terminalsOf(world.kernel))
     this.locks = new LocksInRust(this.core)
   }
   /** What a call has put out, or an errno below zero. `undefined` when it is for TypeScript. */
@@ -187,6 +196,26 @@ class Page {
     const list = this.list(bytes)
     return this.make(({ wasi_snapshot_preview1: wasi }) => wasi.fd_write(fd, list, 1, answer))
   }
+  makeTerminal(isUnseen = false): number | undefined {
+    return this.terminals.make(ROWS, COLUMNS, USERS[1]!.uid, isUnseen)
+  }
+  openTerminal(): number | undefined {
+    return this.terminals.open(this.slot, FIRST)
+  }
+  type(keys: string): number {
+    return this.terminals.type(FIRST, new TextEncoder().encode(keys))
+  }
+  /** What there is to see, up to so many bytes. */
+  look(bytes: number = BYTES_AT_ONCE): string {
+    const into = new Uint8Array(bytes)
+    return new TextDecoder().decode(into.subarray(0, this.terminals.look(FIRST, into)))
+  }
+  /** What there was to see at the end, in the pieces in which it came. Then the terminal is hung up. */
+  drain(): readonly string[] {
+    const pieces: Uint8Array<ArrayBuffer>[] = []
+    if (!this.terminals.drain(this.slot, FIRST, pieces, () => {})) throw new Error("not in Rust")
+    return pieces.map((piece) => new TextDecoder().decode(piece))
+  }
   flock(mode: LockMode, mayWait = false): number | undefined {
     const request = { kind: LockKind.FLOCK, mode, start: 0, end: NO_END }
     return this.locks.change(this.slot, 0, request, mayWait)
@@ -201,17 +230,9 @@ class Page {
     return this.core.bytes.slice(data, data + bytes)
   }
 }
-/** A process of the page, as the page makes one for each user that it acts for. */
-function pageProcess({ kernel }: World, { uid, gid }: User = USERS[0]!): number {
-  const slot = kernel.createHost(PAGE_OWNER)
-  if (slot < 0) throw new Error(`no row: ${slot}`)
-  kernel.setProc(slot, P.Uid, uid)
-  kernel.setProc(slot, P.Gid, gid)
-  return slot
-}
 /** The page's objects on the tables of `world`. `step` runs at every step of what they do. */
 const pageOf = (world: World, slot: number, step?: () => void): Page =>
-  new Page(newWorker(world.kernel.memory, world.at, PAGE_OWNER, world.tasks, step), slot)
+  new Page(pageBeside(world, step), slot)
 
 type Range = readonly [start: number, end: number]
 const [LOCKED, ALL_BYTES] = ["/open/a", [0, NO_END] as const]
@@ -312,12 +333,40 @@ const onPage =
     act(new Page(h.world, slot))
 /** What `prepare` does goes over another set of the page's objects, which is not stopped. */
 const before =
-  (act: (page: Page) => unknown) =>
+  (act: (page: Page, h: Hand) => unknown) =>
   (h: Hand): void => {
     makeSlot(h)
-    act(pageOf(h.world, slot))
+    act(pageOf(h.world, slot), h)
   }
+const ofSockets = Object.entries(PAGE_SOCKET_STOPS).map(
+  ([name, { prepare, call, several = false }]) => {
+    const stop: Stop = {
+      several,
+      prepare: before(({ sockets }, h) => prepare(sockets, h)),
+      call: (h) => call(new Page(h.world, slot).sockets, h),
+    }
+    return [name, stop] as const
+  },
+)
+/** A process with a file that only TypeScript can close, and it ends where somebody sends it a signal: its first thread has left. */
+function leavesFirst(h: Hand): void {
+  const { kernel, seat } = h.world
+  const child = childOf(h, h.task)
+  const { proc } = seat
+  seat.proc = child
+  h.open("/open/a")
+  seat.proc = proc
+  h.unlink("/open/a")
+  thread(h, child, false)
+  kernel.end(child.slot, THREAD_OVER)
+}
+/** The page has one, and a descriptor for the side of programs. */
+function withTerminal(page: Page): void {
+  page.makeTerminal()
+  page.openTerminal()
+}
 const stops: Readonly<Record<string, Stop>> = {
+  ...Object.fromEntries(ofSockets),
   stat: {
     prepare: makeSlot,
     call: onPage((page) => page.files.stat("/homel/file", true, newStat())),
@@ -360,6 +409,47 @@ const stops: Readonly<Record<string, Stop>> = {
       page.write(1, 100)
     }),
     call: onPage((page) => page.read(0)),
+  },
+  "make a terminal": { prepare: makeSlot, call: onPage((page) => page.makeTerminal()) },
+  "make a terminal that nobody sees": {
+    prepare: makeSlot,
+    call: onPage((page) => page.makeTerminal(true)),
+  },
+  "open a terminal": {
+    prepare: before((page) => page.makeTerminal()),
+    call: onPage((page) => page.openTerminal()),
+  },
+  "type a line": {
+    prepare: before(withTerminal),
+    call: onPage((page) => page.type("hello\r")),
+    several: true,
+  },
+  "look at output": {
+    prepare: before((page) => {
+      withTerminal(page)
+      page.write(0, 100)
+    }),
+    call: onPage((page) => page.look()),
+    several: true,
+  },
+  "ask for another size": {
+    prepare: before(withTerminal),
+    call: onPage((page) => page.terminals.askSize(FIRST, ROWS + 1, COLUMNS)),
+    several: true,
+  },
+  "leave a terminal": {
+    prepare: before(withTerminal),
+    call: onPage((page) => page.terminals.askEnd(FIRST)),
+    several: true,
+  },
+  "take the rest of a terminal, and hang up": {
+    prepare: before((page) => {
+      withTerminal(page)
+      for (const bytes of [BYTES_AT_ONCE, 100]) page.write(0, bytes)
+    }),
+    call: onPage((page) => page.drain()),
+    several: true,
+    wakes: true,
   },
   flock: { prepare: before(openLocked), call: onPage((page) => page.flock(LockMode.WRITE)) },
   "flock that has to wait": {
@@ -599,6 +689,8 @@ async function emptyWhileSomebodySwaps(
 }
 
 const cases: Readonly<Record<string, Case>> = {
+  ...PAGE_SOCKET_CASES,
+  ...PAGE_PIPE_CASES,
   "stat says the same as TypeScript"(f) {
     const { world } = new Hand(false)
     world.files.actFor(0, 0)
@@ -880,6 +972,194 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the read afterwards", page.read(fd), 100)
     page.files.over()
     f.equal("the question after that step", w[question + LoadField.STATE], LoadState.NONE)
+    f.isWhole(h)
+  },
+  "a new terminal is the same as from TypeScript"(f) {
+    for (const isUnseen of [false, true]) {
+      const [mine, theirs] = [new Hand(false), new Hand(false)]
+      pageOf(mine.world, PAGE_ITSELF).makeTerminal(isUnseen)
+      const { kernel } = theirs.world
+      const terminals = terminalsOf(kernel)
+      kernel.update(() => terminals.createForPage(ROWS, COLUMNS, USERS[1]!.uid, isUnseen))
+      const [got, want] = [mine, theirs].map(({ world }) =>
+        world.words.slice(TERMINAL_BASE, TERMINAL_BASE + T.WORDS).join(),
+      )
+      f.equal(isUnseen ? "one that nobody sees" : "one for a person", got, want)
+      f.isWhole(mine)
+    }
+  },
+  "the number of the console is only for a terminal that nobody sees"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, PAGE_ITSELF)
+    h.world.kernel.words[G.First] = h.task.slot + 1
+    f.equal("one for a person", page.makeTerminal(), CONSOLE_TERMINAL + 1)
+    f.equal("one that nobody sees", page.makeTerminal(true), CONSOLE_TERMINAL)
+    f.equal("another one for a person", page.makeTerminal(), CONSOLE_TERMINAL + 2)
+  },
+  "the rest of a terminal comes as from TypeScript, and then it is hung up"(f) {
+    for (const bytes of [0, 1, BYTES_AT_ONCE - 1, BYTES_AT_ONCE, 2 * BYTES_AT_ONCE + 1]) {
+      const [mine, theirs] = [new Hand(false), new Hand(false)]
+      const pages = [mine, theirs].map((h) => pageOf(h.world, pageProcess(h.world)))
+      for (const page of pages) {
+        withTerminal(page)
+        for (let left = bytes; left > 0; left -= BYTES_AT_ONCE)
+          page.write(0, Math.min(left, BYTES_AT_ONCE), 0x61)
+      }
+      const pieces = pages[0]!.drain()
+      f.equal(`${bytes} bytes`, pieces.join(""), "a".repeat(bytes))
+      f.equal("the pieces", pieces.length, Math.floor(bytes / BYTES_AT_ONCE) + 1)
+      const { kernel } = pages[1]!.world
+      const terminals = terminalsOf(kernel)
+      kernel.update(() => {
+        terminals.line(FIRST).takeOutput(new Uint8Array(BYTES_AT_ONCE * 4))
+        terminals.hangUp(FIRST)
+      })
+      const [got, want] = [mine, theirs].map(({ world }) =>
+        world.words.slice(TERMINAL_BASE, TERMINAL_BASE + T.WORDS).join(),
+      )
+      f.equal(`the terminal after ${bytes} bytes`, got, want)
+      f.equal("a write afterwards", pages[0]!.write(0, 1), -Errno.IO)
+      f.equal("a read afterwards", pages[0]!.read(0), 0)
+      f.isWhole(mine)
+    }
+  },
+  "nobody prints between two pieces of the rest"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const program = pageOf(h.world, pageProcess(h.world))
+    withTerminal(page)
+    program.openTerminal()
+    page.write(0, BYTES_AT_ONCE, 0x61)
+    f.equal("the first piece", page.core.ready!.takeRest(page.slot, FIRST)?.length, BYTES_AT_ONCE)
+    f.equal("a program that prints", program.write(0, 1), BLOCK)
+    f.equal("the last piece", page.core.ready!.takeRest(page.slot, FIRST)?.length, 0)
+    f.equal("the program afterwards", program.write(0, 1), -Errno.IO)
+    f.isWhole(h)
+  },
+  "the page types, looks, changes the size and goes, and a program sees all of it"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const { terminals } = page
+    page.makeTerminal()
+    f.isTrue("nobody has had it open", !terminals.isLeft(FIRST))
+    f.equal("the descriptor", page.openTerminal(), 0)
+    const { kernel } = h.world
+    f.isTrue("it closes when a program begins", (kernel.proc(page.slot, P.Fds) & FD_CLOEXEC) !== 0)
+    f.equal("the terminal of the page's session", kernel.proc(page.slot, P.Terminal), 0)
+    f.equal("a read of nothing", page.read(0), BLOCK)
+    f.equal("typed", page.type("hello\r"), 6)
+    f.equal("the echo", page.look(), "hello\r\n")
+    f.equal("the line", page.read(0), 6)
+    f.equal("its bytes", new TextDecoder().decode(page.got(6)), "hello\n")
+    f.equal("printed", page.write(0, 3, 0x61), 3)
+    f.equal("the first two", page.look(2), "aa")
+    f.equal("the rest", page.look(), "a")
+    f.equal("nothing more", page.look(), "")
+    terminals.askSize(FIRST, 50, 132)
+    const size = [T.Rows, T.Columns].map((word) => terminalsOf(h.world.kernel).get(FIRST, word))
+    f.equal("the size", size.join(), "50,132")
+    terminals.askEnd(FIRST)
+    f.equal("a read at the end", page.read(0), 0)
+    f.equal("a write at the end", page.write(0, 1), -Errno.IO)
+    f.equal("the last side", page.close(0), 0)
+    f.isTrue("somebody has it still", !terminalsOf(h.world.kernel).isOpen(FIRST))
+    f.isWhole(h)
+  },
+  "keys that are typed while somebody has the lock are not typed twice"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    withTerminal(page)
+    const { mutex } = h.other.kernel
+    mutex.take()
+    f.equal("typed", page.type("x\r"), 2)
+    f.equal("the echo before anybody has looked after it", page.look(), "")
+    mutex.drop()
+    f.equal("the echo afterwards", page.look(), "x\r\n")
+    f.equal("the line", page.read(0), 2)
+    f.equal("the next one", page.read(0), BLOCK)
+    f.isWhole(h)
+  },
+  "keys that TypeScript has to look after are not typed twice either"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    withTerminal(page)
+    leavesFirst(h)
+    const { mutex } = h.other.kernel
+    const core = page.core.ready!
+    const { around } = core
+    // Somebody takes the lock right after Rust has said that this is for TypeScript.
+    const taking =
+      (act: () => void): (() => void) =>
+      () => {
+        mutex.take()
+        act()
+      }
+    core.around = {
+      at: around.at,
+      worker: around.worker,
+      mutex: { onDropped: taking(() => around.mutex.onDropped?.()) },
+      parkedAt: around.parkedAt,
+      awaitLock: taking(() => around.awaitLock()),
+    }
+    f.equal("typed", page.type("x\r"), 2)
+    f.equal("who has the lock", mutex.holder, OTHER + 1)
+    core.around = around
+    mutex.drop()
+    f.equal("the echo", page.look(), "x\r\n")
+    f.isWhole(h)
+  },
+  "what is typed and printed goes on at the beginning of its ring"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    withTerminal(page)
+    const [lineBytes, count] = [100, 30]
+    let echo = ""
+    // All of it is longer than each of the rings, and no two lines are the same. One look needs several pieces.
+    for (let round = 0; round < 12; round++) {
+      const lines = Array.from({ length: count }, (_, line) =>
+        `${round} ${line} `.padEnd(lineBytes - 1, "abcdefghijk"),
+      )
+      const ended = (end: string): string => lines.map((line) => line + end).join("")
+      f.equal(`round ${round}, typed`, page.type(ended("\r")), lineBytes * count)
+      echo += ended("\r\n")
+      const came = lines.map(() => new TextDecoder().decode(page.got(page.read(0))))
+      f.isTrue(`round ${round}: other lines`, came.join("") === ended("\n"))
+      if (round % 4 !== 3) continue
+      f.isTrue(`round ${round}: another echo`, page.look(2 * echo.length) === echo)
+      echo = ""
+    }
+    f.isWhole(h)
+  },
+  "the page gets a terminal when programs can have no more"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const page = pageOf(h.world, pageProcess(h.world))
+    const terminals = terminalsOf(kernel)
+    const ofPrograms = Array.from({ length: MAX_TERMINALS }, () =>
+      kernel.update(() => terminals.create(Master.PROGRAM, ROWS, COLUMNS)),
+    )
+    const refused = ofPrograms.indexOf(-Errno.NOSPC)
+    f.equal("how many programs can have", refused, MAX_TERMINALS - Kept.Terminals)
+    f.equal("the page's one", page.makeTerminal(), refused)
+    f.isWhole(h)
+  },
+  "the page types more than there is room for"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    withTerminal(page)
+    const { mutex } = h.other.kernel
+    mutex.take()
+    const keys = `${"x".repeat(99)}\r`.repeat(100)
+    let sent = 0
+    for (let count = -1; count !== 0; sent += count) count = page.type(keys.slice(sent % 100))
+    f.isTrue(`all of it: ${sent}`, sent > 0 && sent < 100_000)
+    mutex.drop()
+    let came = 0
+    for (let count = page.read(0); count !== BLOCK; count = page.read(0)) {
+      came += count
+      while (page.look() !== "");
+    }
+    f.equal("whole lines that came", came, sent - (sent % 100))
     f.isWhole(h)
   },
   "a lock that somebody has is there for the page when they give it back"(f) {

@@ -47,7 +47,8 @@ const NO_NAMED_SEMAPHORES = { new: "there are no named semaphores yet" }
 const FAILS: Readonly<Record<string, Case["fails"]>> = {
   "libc-sockets": {
     linux: "it checks the sizes of Waffle's own buffers",
-    new: "it stops at line 150: SO_DOMAIN gives nothing when there is room for one byte",
+    new: "it stops at line 241: it wants a receive of 0 bytes to end at once, and on Linux that waits too",
+    typescript: "it stops at line 150: SO_DOMAIN gives nothing when there is room for one byte",
   },
   "libc-udp": {
     linux: "it checks our C library's own numbers for flags",
