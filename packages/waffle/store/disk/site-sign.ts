@@ -64,12 +64,18 @@ export class SiteSign {
 
   /** Nothing was cleared and nothing has started again, as of some moment after the call. False if that can't be said. */
   async isUnbroken(): Promise<boolean> {
-    const reading = this.book.read().then((text) => text === this.text)
-    return (await within(this.mostMs, reading)) ?? false
+    if (this.isBlind) return false
+    const reading = this.book.read().then(
+      (text) => text === this.text,
+      () => false,
+    )
+    const isSame = await within(this.mostMs, reading)
+    this.isBlind ||= isSame === undefined
+    return isSame ?? false
   }
   /** False once the site's data was cleared, as of some moment after the call. */
   async isKept(): Promise<boolean> {
-    if (this.isBlind || (await this.isUnbroken())) return true
+    if ((await this.isUnbroken()) || this.isBlind) return true
     return (this.looking ??= this.lookAgain())
   }
   private async lookAgain(): Promise<boolean> {

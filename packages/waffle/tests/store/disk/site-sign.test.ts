@@ -72,39 +72,34 @@ test.each(Object.entries(TROUBLES))(
 
 /** So long a sign is looked for in these tests. */
 const MOST_MS = 30
-const goneBook: SignBook = { read: () => Promise.reject(new Error("ended")), close: () => {} }
+const gone = (): Promise<never> => Promise.reject(new Error("ended"))
 test.each([
-  { what: "always fail", open: () => Promise.reject(new Error("not now")), book: goneBook },
-  { what: "never answer", open: () => NEVER, book: goneBook },
-  {
-    what: "have never answered a request",
-    open: () => NEVER,
-    book: { read: () => NEVER, close: () => {} },
-  },
+  { what: "always fail", open: gone, read: gone },
+  { what: "never open", open: () => NEVER, read: gone },
+  { what: "never answer a request", open: gone, read: () => NEVER },
 ])(
-  "databases that $what after a sign keep nobody waiting for ever, and only the first time",
-  async ({ open, book }) => {
-    let opens = 0
-    const counted = (): Promise<SignBook> => {
-      opens++
-      return open()
+  "databases that $what after a sign keep nobody waiting for long, and only the first time",
+  async ({ open, read }) => {
+    let calls = 0
+    const counted = <T>(work: () => T): T => {
+      calls++
+      return work()
     }
-    const sign = new SiteSign(counted, book, "text", MOST_MS)
+    const book: SignBook = { read: () => counted(read), close: () => {} }
+    const sign = new SiteSign(() => counted(open), book, "text", MOST_MS)
     expect(await sign.isKept()).toBe(true)
-    const after = opens
-    expect(after).toBeGreaterThan(0)
+    const before = calls
     expect(await says(sign)).toEqual([false, true])
-    expect(opens).toBe(after)
+    expect(calls).toBe(before)
   },
 )
 
-test("a connection that never answers is closed, and the next one does", async () => {
-  let closed = 0
-  const silent: SignBook = { read: () => NEVER, close: () => void closed++ }
-  const next: SignBook = { read: () => Promise.resolve("text"), close: () => {} }
-  const sign = new SiteSign(() => Promise.resolve(next), silent, "text", MOST_MS)
-  expect(await sign.isKept()).toBe(true)
-  expect([closed, await sign.isUnbroken()]).toEqual([1, true])
+test("when the text is another one although nothing has ended, there is still only one connection", async () => {
+  const databases = new PlayedDatabases()
+  const sign = await found(databases)
+  databases.text = "somebody has deleted the first one"
+  expect(await says(sign)).toEqual([false, false])
+  expect(databases.connected).toBe(1)
 })
 
 test("where there are no databases there is no sign", async () => {
