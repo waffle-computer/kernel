@@ -74,8 +74,8 @@ test("a program of the page takes the number of one that only an earlier page kn
 /** Lets something happen when a Worker has just seen that a row has these bytes. */
 class Watched extends Int32Array {
   onSame = (): void => {}
-  override every(...args: Parameters<Int32Array["every"]>): boolean {
-    const isSame = super.every(...args)
+  override every(isRight: (value: number, index: number, all: this) => unknown): boolean {
+    const isSame = super.every(isRight)
     if (isSame) this.onSame()
     return isSame
   }

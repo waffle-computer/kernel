@@ -89,7 +89,7 @@ export class Remembered {
   /** Whether the rows could be read. */
   private readonly isRead: Promise<boolean>
   /** What the page vouches for, and nobody has begun to write yet. */
-  private noted: Contents[] = []
+  private readonly noted: Contents[] = []
 
   /** Before any program starts: from here on, a Worker that finds a stranger waits for the rows, but not for long. */
   constructor(
@@ -132,17 +132,14 @@ export class Remembered {
 
   /** The page vouches for these. Nobody waits until that is written. A page with many receipts names one after the other, and they are written together. */
   note(programs: readonly Contents[]): void {
-    const isFirst = this.noted.length === 0
     for (const program of programs) this.noted.push(program)
-    if (!isFirst) return
     this.write().catch((error: unknown) => {
       if (!isCleared(error)) this.onError(error)
     })
   }
   private async write(): Promise<void> {
     const isRead = await this.isRead
-    const programs = this.noted
-    this.noted = []
+    const programs = this.noted.splice(0)
     if (!isRead || this.signal.aborted) return
     const { rows } = this
     const day = Math.floor(Date.now() / DAY_MS)

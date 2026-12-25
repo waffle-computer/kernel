@@ -76,7 +76,8 @@ test("programs of earlier pages are known, and those for another kernel are not"
   ])
   const { numberOf, written } = await pageWith({ read: async () => rows })
   const names = ["one", "two", "other tool", "other version", "stranger"]
-  expect(await Promise.all(names.map(numberOf))).toEqual([1, 2, NONE, NONE, NONE])
+  // The one that a page has vouched for last comes first.
+  expect(await Promise.all(names.map(numberOf))).toEqual([2, 1, NONE, NONE, NONE])
   // To know a program is no reason to write it down again.
   expect(written).toEqual([])
 })

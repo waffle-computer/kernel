@@ -161,7 +161,7 @@ export const rememberedCases: readonly PageCase[] = [
       const row = await leaveCopy(place, "many-receipts")
       await place.runtime.dispose()
       await write(await rowsOf(MOST_ROWS, row, row.day))
-      const { copies, ...receipt } = await receiptOfBuild()
+      const receipt = await receiptOfBuild()
       const preparedReceipts = Array.from({ length: MANY_RECEIPTS }, (_, at) => ({
         ...receipt,
         output: { ...receipt.output, sha256: at.toString(16).padStart(row.sha256.length, "0") },
