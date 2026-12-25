@@ -48,6 +48,7 @@ function write(context: Context<TurnsPlan>): void {
   const { plan, note } = context
   const lock = lockOf(context)
   for (let step = 0; step < plan.steps; step++) {
+    note(N.WANTS)
     lock.take()
     change(context, plan.inside)
     lock.drop()
@@ -57,9 +58,10 @@ function write(context: Context<TurnsPlan>): void {
   }
 }
 function want(context: Context<TurnsPlan>): void {
-  const { plan, pause } = context
+  const { plan, note, pause } = context
   const lock = lockOf(context)
   for (let time = 0; time < plan.times; time++) {
+    note(N.WANTS)
     lock.take()
     change(context, plan.inside)
     lock.drop()

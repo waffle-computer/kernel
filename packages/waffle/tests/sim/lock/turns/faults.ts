@@ -109,6 +109,14 @@ export const faults = [
     "    while (!this.tryAsWaiter()) this.park()\n",
     "    while (!this.tryAsWaiter()) {\n      this.park()\n      this.countTurn()\n    }\n",
   ),
+  // Whoever stores the mark for others looks as if it had to wait.
+  fault(
+    "turn-counted-without-a-wait",
+    EARNED,
+    LOCK,
+    "    const before = Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine)\n",
+    "    const before = Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine | LOCK_WAITERS)\n    if (before === 0) this.countTurn()\n",
+  ),
   fault(
     "aside-for-as-long-as-it-takes",
     LIMITED,
@@ -161,6 +169,13 @@ export const faults = [
     LOCK,
     "    this.noteWaiter()\n    if (performance.now() - begin < EAGER_MS)",
     "    this.noteWaiter()\n    this.countTurn()\n    if (performance.now() - begin < EAGER_MS)",
+  ),
+  fault(
+    "page-counts-a-turn-without-a-wait",
+    EARNED,
+    LOCK,
+    "    if (hasLooked) this.endLooking()\n    // After an earlier",
+    "    this.endLooking()\n    // After an earlier",
   ),
   fault(
     "one-millisecond-for-the-page",

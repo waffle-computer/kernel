@@ -2,6 +2,7 @@
 import { IS_RETIRED, LOCK_OWNER, LOCK_WAITERS, ONE_TURN, PAGE_WAITS } from "../../../kernel/core.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { ASIDE_FOR_PAGE, type LockRules } from "../rules.ts"
+import { NOBODY } from "../owners.ts"
 import type { Sleeper } from "../sleepers.ts"
 import { For, MICROSECONDS, Seen } from "../watch.ts"
 import type { PageAsks } from "./page-asks.ts"
@@ -47,8 +48,10 @@ export class Asides {
   private readonly asides = new Map<number, Aside>()
   /** For which mark of the page each writer has waited last. */
   private readonly waitedFor = new Map<number, number>()
-  /** Who has won the lock and has not counted that yet. */
-  private readonly winners = new Set<number>()
+  /** Workers that want the lock, and whether somebody else had it since then. The mark in the lock is only what the lock says. */
+  private readonly wishes = new Map<number, boolean>()
+  /** Who has won the lock as one that had to wait and has not counted that yet, and whether that is so. */
+  private readonly winners = new Map<number, boolean>()
   private readonly told = new Set<number>()
 
   constructor(
@@ -71,6 +74,7 @@ export class Asides {
     if (this.asks.hasMark) for (const aside of this.asides.values()) aside.isForPage = true
     if (kind === Happened.DIED && this.asides.delete(actor)) this.rules.sometimes(Moment.GONE_ASIDE)
     if (kind === Happened.HELD) this.hold(actor, a)
+    if (kind === N.WANTS) this.wishes.set(actor, this.lock.owners.holder !== NOBODY)
     // The page does not use a number again here.
     if (kind === Seen.MARK && b === IS_RETIRED) this.told.add(a - 1)
     if (kind === Seen.LOCK) this.change(note)
@@ -120,14 +124,17 @@ export class Asides {
     }
     // Somebody has only noted that they wait.
     if ((old & LOCK_OWNER) === (now & LOCK_OWNER)) return
-    if ((now & LOCK_WAITERS) !== 0) this.winners.add(actor)
+    const isPage = actor === this.who.page
+    const hasWaited = isPage ? this.asks.hasWaited : this.wishes.get(actor) === true
+    if ((now & LOCK_WAITERS) !== 0) this.winners.set(actor, hasWaited)
     for (const [writer, aside] of this.asides) {
       // Whoever had to wait takes the lock with the mark for others. A page that had asked may find it free at once.
-      const hasWaited = (now & LOCK_WAITERS) !== 0 || (aside.isAsked && actor === this.who.page)
-      if (writer !== actor && hasWaited) aside.hadTurn = true
+      const isMarked = (now & LOCK_WAITERS) !== 0 || (aside.isAsked && isPage)
+      if (writer !== actor && isMarked && hasWaited) aside.hadTurn = true
     }
     this.takeAgain(note)
-    if (actor === this.who.page) this.asks.isAsking = false
+    if (isPage) this.asks.isAsking = false
+    for (const other of this.wishes.keys()) if (other !== actor) this.wishes.set(other, true)
   }
   private giveBack(note: Note): void {
     const { actor, step } = note
@@ -163,13 +170,14 @@ export class Asides {
   private countTurn({ actor, step }: Note): void {
     const { rules, winners, who, told } = this
     const isPage = actor === who.page
-    const isEarned = winners.delete(actor)
+    const isEarned = winners.get(actor) === true
+    winners.delete(actor)
     // The page counts one also when it gives up, so that nobody waits for it. `PageAsks` looks at those.
     if (!isPage)
       rules.always(
         TurnProperty.EARNED,
         isEarned,
-        "somebody counts a turn without having had the lock",
+        "somebody counts a turn without having had the lock after a wait",
         placeOf(actor, step),
       )
     // Everybody else has the lock while they count, unless it was taken from them because they were told to stop.

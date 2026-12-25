@@ -74,4 +74,6 @@ export enum N {
   /** The page has found the lock taken and is about to say so, and it has done that. */
   ASKS = 11,
   ASKED = 12,
+  /** A Worker is about to take the lock. */
+  WANTS = 13,
 }

@@ -1,13 +1,13 @@
 /** What the page asks for, by its own calls, and whether its mark in `Head.TURNS` says the same. */
-import { LOCK_WAITERS, ONE_TURN, PAGE_WAITS } from "../../../kernel/core.ts"
+import { LOCK_OWNER, LOCK_WAITERS, ONE_TURN, PAGE_WAITS } from "../../../kernel/core.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Seen } from "../watch.ts"
 import { mayGiveUp, N, type PageCall } from "./plan.ts"
 import { Moment, TurnProperty } from "./properties.ts"
 
 export class PageAsks {
-  /** Calls that are under way. */
-  private readonly calls = new Set<number>()
+  /** Calls that are under way, and whether somebody else had the lock since each began. Otherwise it did not have to wait. */
+  private readonly calls = new Map<number, boolean>()
   /**
    * The page waits, whether or not its mark says so. False once it had the lock, or once a writer that has waited for it in vain
    * has taken the mark back.
@@ -37,13 +37,26 @@ export class PageAsks {
   add(note: Note): void {
     const { actor, kind, a, b } = note
     if (kind === N.ENTER && actor === this.page) this.changes++
-    if (kind === Seen.LOCK) [this.lock, this.isLockSame] = [b, false]
+    if (kind === Seen.LOCK) this.change(note)
     if (kind === Seen.TURNS) this.mark(note)
     if (kind === Seen.TURNS && actor === this.page && (a ^ b) >= ONE_TURN) this.countTurn(note)
-    if (kind === N.CALLS) this.calls.add(a)
+    if (kind === N.CALLS) this.calls.set(a, this.lock !== 0)
     if (kind === N.OVER) this.end(note)
     if (kind === N.ASKS) this.isAboutToAsk = this.isLockSame = true
     if (kind === N.ASKED) this.hasAsked(note)
+  }
+  /** One of its calls had to wait for the lock. */
+  get hasWaited(): boolean {
+    return this.waited > 0
+  }
+  private get waited(): number {
+    return Array.from(this.calls.values()).filter(Boolean).length
+  }
+  private change({ actor, a: old, b: now }: Note): void {
+    ;[this.lock, this.isLockSame] = [now, false]
+    const isTaken = now !== 0 && (old & LOCK_OWNER) !== (now & LOCK_OWNER)
+    if (!isTaken || actor === this.page) return
+    for (const call of this.calls.keys()) this.calls.set(call, true)
   }
   /** Meanwhile a writer may have taken the mark back, and the lock may have been given back or taken by somebody else. */
   private hasAsked({ step }: Note): void {
@@ -58,14 +71,14 @@ export class PageAsks {
     )
     this.isAsking ||= this.isAboutToAsk
   }
-  /** Each call counts one turn, once it had the lock or gives up. */
+  /** Each call that had to wait counts one turn, once it had the lock or gives up. */
   private countTurn({ step }: Note): void {
     this.turns++
     this.owesTurn = false
     this.rules.always(
       TurnProperty.EARNED,
-      this.turns <= this.calls.size,
-      "the page counts a turn, and none of its calls is over",
+      this.turns <= this.waited,
+      "the page counts a turn, and no call that had to wait is over",
       `at step ${step}`,
     )
   }
@@ -78,8 +91,8 @@ export class PageAsks {
   }
   private end({ a: call, b: hadLock, step }: Note): void {
     const { rules, calls, planned } = this
+    if (calls.get(call)) this.turns = Math.max(this.turns - 1, 0)
     calls.delete(call)
-    this.turns = Math.max(this.turns - 1, 0)
     rules.always(
       TurnProperty.COUNTED,
       !this.owesTurn,
