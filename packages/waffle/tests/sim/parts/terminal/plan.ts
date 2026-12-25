@@ -161,6 +161,8 @@ export enum N {
   TOLD = 23,
   /** The last program has left, the page has all that it could get then, and looks for no more output. */
   LOOKED = 24,
+  /** This program has waited for the lock, so it makes the same call once more. Nothing has come of it before. */
+  AGAIN = 25,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {

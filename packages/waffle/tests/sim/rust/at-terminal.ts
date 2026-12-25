@@ -33,6 +33,7 @@ export class AtTerminalInRust implements TerminalCalls {
     private readonly kernel: Kernel,
     private readonly slot: number,
     private readonly fd: number,
+    private readonly again: () => void,
   ) {
     const core = kernel.core!
     this.calls = core.kernel as unknown as TerminalExports
@@ -50,8 +51,8 @@ export class AtTerminalInRust implements TerminalCalls {
     if (this.isKept) this.kernel.releaseFiles(this.slot)
     this.isKept = false
   }
-  /** One try. Only for the lock it waits here. */
-  private attempt(call: (how: number) => bigint): number {
+  /** One try. Only for the lock it waits here, and `again` hears of that. */
+  private attempt(call: (how: number) => bigint, again = this.again): number {
     const { kernel, calls } = this
     for (;;) {
       const reply = call(this.how)
@@ -59,6 +60,7 @@ export class AtTerminalInRust implements TerminalCalls {
       if (answer === Answer.DONE) return valueOf(reply)
       if (answer === Answer.BUSY) {
         kernel.awaitLock()
+        again()
         continue
       }
       const looksAgain = answer === Answer.LOOK_AT
@@ -108,9 +110,11 @@ export class AtTerminalInRust implements TerminalCalls {
     const { calls, caller, stage, fd } = this
     const question = BigInt(fd) | (BigInt(Access.Write) << BigInt(WANT_SHIFT))
     const bytes = new Uint8Array(BigUint64Array.of(question).buffer)
-    return this.attempt((how) => {
+    const look = (how: number): bigint => {
       stage.set(bytes)
       return calls.poll(caller, 1, how)
-    })
+    }
+    // Nobody is told of a look for room, as it changes nothing. So nobody hears that it is made again either.
+    return this.attempt(look, () => {})
   }
 }
