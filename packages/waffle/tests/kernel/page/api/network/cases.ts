@@ -30,6 +30,8 @@ const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
 const EXITED = { kind: "exited", code: 0, status: 0 }
 const CONNECTIONS = 100
+/** So often `images` connects, with all of its programs. */
+const CONNECTIONS_OF_IMAGES = 7
 /** Several times what a connection holds. */
 const BYTES = 300_000
 /** One program with a slow page. */
@@ -191,14 +193,19 @@ export const networkCases: readonly PageCase[] = [
       const listener = await listen(place)
       const processes: number[] = []
       const seen: Promise<unknown>[] = []
+      const everyone = Promise.withResolvers<void>()
       new Service(listener.port, (client, { pid }, image = "none") => {
         if (!processes.includes(pid)) processes.push(pid)
         const letter = "ABC"[processes.indexOf(pid)]
         seen.push(client.text().then((text) => [letter, image, text]))
+        if (seen.length === CONNECTIONS_OF_IMAGES) everyone.resolve()
       })
       try {
         const { exit } = await place.runtime.run(IMAGES, [PATH], { env: ENV })
-        return exit.kind === EXITED.kind && exit.code === 0 ? await Promise.all(seen) : exit
+        if (exit.kind !== EXITED.kind || exit.code !== 0) return exit
+        // The last program may end before the service has met it.
+        await everyone.promise
+        return await Promise.all(seen)
       } finally {
         await end(listener)
       }

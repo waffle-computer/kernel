@@ -131,6 +131,21 @@ test("the service knows whose program has connected", async () => {
   while (seen.length < 1) await Bun.sleep(1)
   expect(seen).toEqual([{ pid: program.pid, uid: 1001, gid: 1002 }])
 })
+test("the service knows which program of a process has connected, also when another one runs already", async () => {
+  const { program, listen } = await world()
+  const seen: (number | undefined)[] = []
+  const { port } = await listen()
+  new Service(port, (_client, _who, image) => seen.push(image))
+  // The page looks only after all of this.
+  program.connected(PATH)
+  for (let count = 0; count < 2; count++) {
+    program.exec()
+    program.connected(PATH)
+  }
+  program.exec()
+  while (seen.length < 3) await Bun.sleep(1)
+  expect(seen).toEqual([undefined, 1, 2])
+})
 test("a hundred programs at once each get their own answer, and nothing of them is left", async () => {
   const { runtime, listen, program, open } = await world()
   const { port } = await listen()
