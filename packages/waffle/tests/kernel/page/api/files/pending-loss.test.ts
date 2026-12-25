@@ -1,22 +1,11 @@
 /** What a page's call answers that is under way when the workspace is lost, what a start tells that has lost it, and what goes on. */
 import { expect, onTestFinished, test } from "bun:test"
-import { addedTo } from "../../../../../kernel/core-install.ts"
-import { installImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { PageStore } from "../../../../../kernel/page/own/store.ts"
-import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { OwnerLossReason, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
-import {
-  DISK_OWNER,
-  Kernel,
-  kernelLayout,
-  loseDisk,
-  newMemory,
-  PAGE_OWNER,
-  StoreErrno,
-} from "../../../core.ts"
-import { NearDisk } from "../../../late/near-disk.ts"
+import { DISK_OWNER, loseDisk } from "../../../core.ts"
+import { machineOf } from "../life/machine.ts"
 import { startLater } from "../start-later.ts"
 import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
 
@@ -103,11 +92,6 @@ test("a call after the loss changes nothing for the programs that go on", async 
   expect(await contents.readAnyway("/work/old", MOST)).toEqual(encoder.encode("old"))
 })
 test("a start that has lost its workspace never says that it is ready", async () => {
-  const at = kernelLayout({ pages: 1024, processes: 32 })
-  const memory = newMemory(at)
-  new NearDisk(memory, at, false)
-  const kernel = new Kernel(memory, at, PAGE_OWNER)
-  kernel.mutex.mayPark = false
   const states: string[] = []
   const onStateChange = ({ status }: { status: string }): void => void states.push(status)
   const { runtime, life, lastCalls, resolve } = startLater({
@@ -117,21 +101,10 @@ test("a start that has lost its workspace never says that it is ready", async ()
   runtime.filesystem.onOwnershipLost = ({ reason }) =>
     void states.push(`${reason} while ${runtime.filesystem.state.status}`)
   endAfterwards(runtime)
-  const files = new PageFiles(memory, at, lastCalls)
-  const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
-  await installImage(files, image)
-  loseDisk(files.w, files.at, DISK_OWNER + 1)
+  const machine = machineOf(undefined, lastCalls)
+  loseDisk(machine.files.w, machine.files.at, DISK_OWNER + 1)
   life!.ownership.lose(LOSS)
-  resolve({
-    kernel,
-    files,
-    image,
-    watches: () => addedTo(kernel).watches,
-    bring: () => Promise.resolve(-StoreErrno.IO),
-    placeCopies: () => {},
-    packedProblem: () => undefined,
-    stop: () => Promise.resolve(true),
-  })
+  resolve(machine)
   expect(await errnoOf(runtime.filesystem.ready())).toMatchObject(LOST)
   expect(states).toEqual(["failed", "superseded while failed"])
 })
