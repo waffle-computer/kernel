@@ -3,6 +3,8 @@ import ts from "typescript-api"
 
 export const intrinsicModules: Readonly<Record<string, string>> = {
   "proc/intrinsics.ts": "Reexports the manually reviewed initialization-time capture modules.",
+  "proc/intrinsics/allocation.ts":
+    "Tells a failed allocation by the error's own prototype, captured before guest execution.",
   "proc/intrinsics/channels.ts": "Native channel constructors captured before guest execution.",
   "proc/intrinsics/core.ts":
     "Initialization-time core collection, typed-array and atomic captures, before guest execution.",

@@ -394,7 +394,7 @@ const loadedCases: readonly PageCase[] = [
     name: "a program of 100 MB is loaded once and runs again",
     right: ["/usr/bin/large a\n", "large b\n", 1],
     got: (place) =>
-      withOptions(place, saved("catalog-large"), async (own) => {
+      withOptions(place, {}, async (own) => {
         let loads = 0
         const source = (): Promise<Uint8Array> => {
           loads++
