@@ -15,7 +15,6 @@ use crate::writes::empty;
 use abi::layout::{Errno, FileType, may, mode_bit, store, told};
 use abi::{Answer, MAKE_FIFO, Refusal};
 use core::arch::wasm32::v128;
-use ground::bytes::Bytes;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
 use ground::ids::{EntryId, InodeId};
@@ -170,10 +169,6 @@ impl Aside {
         let text = self.area.aside().part(0, question.bytes);
         self.area.path(Side::First).take(text);
         count_links_anew(self.area);
-    }
-    #[inline(always)]
-    fn text(self) -> &'static Bytes {
-        self.area.aside().part(0, self.bytes)
     }
 }
 

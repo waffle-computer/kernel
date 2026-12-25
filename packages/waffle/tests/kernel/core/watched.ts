@@ -397,14 +397,15 @@ const cases: Readonly<Record<string, Case>> = {
       [
         "O_TRUNC",
         () => h.world.five.close(open(h, "/open/big", Open.TRUNC)),
-        "1:20 big, 1:2 big, 1:8 big",
+        // An `inotify` gives no number twice.
+        "2:20 big, 2:2 big, 2:8 big",
       ],
     ] as const) {
       f.equal("close", h.world.five.close(longFile(f, h)), 0)
-      program.observe(fd, "/open", ALL)
+      const watch = program.observe(fd, "/open", ALL)!
       f.equal(what, call(), 0)
       tells(f, program, fd, what, want)
-      program.forget(fd, 1)
+      program.forget(fd, watch)
       program.news(fd)
     }
     isGood(f, h, "path_truncate", "path_open_mode")
@@ -637,10 +638,8 @@ const cases: Readonly<Record<string, Case>> = {
     const fd = program.inotify()!
     program.observe(fd, "/open", Change.READ)
     const file = h.open("/open/a")
-    const waits = onWaits(
-      program,
-      () => program.close(h.open("/open/b")),
-      () => readsFile(f, other, file),
+    const waits = onWaits(program, { unheard: () => void program.close(h.open("/open/b")) }, () =>
+      readsFile(f, other, file),
     )
     f.equal("only what is watched", program.news(fd), "1:1 a")
     f.equal("waits", waits(), 2)

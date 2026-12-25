@@ -794,7 +794,8 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the client", peerOf(server.told), `${pid}, ${OTHERS}`)
     for (const own of server.pair()) f.equal("a pair", peerOf(own), `${h.task.pid}, ${OWN}`)
     f.isWhole(h)
-    isInRust(f, h, "connect", "accept4", "socketpair")
+    isInRust(f, h, "accept4", "socketpair")
+    isInRust(f, client.h, "connect")
   },
   "sockets that are none"(f) {
     const h = new Hand(false)

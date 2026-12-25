@@ -3,7 +3,6 @@ import { afterEach, expect, spyOn, test } from "bun:test"
 import {
   type Files,
   Head,
-  type Kernel,
   LOCK_WAITERS,
   OpenFlag,
   PAGE_WAITS,
@@ -11,7 +10,6 @@ import {
   SharedLock,
 } from "../core.ts"
 import { watchesFor } from "../../../kernel/core-install.ts"
-import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"

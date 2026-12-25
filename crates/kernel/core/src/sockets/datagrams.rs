@@ -6,8 +6,7 @@
 use super::names::{Address, Form, Purpose, at_port, have_port};
 use super::{socket_of, told, wait, wake_all};
 use crate::calls::{Caller, begin};
-use crate::ends::{can_drop, drop_from};
-use crate::files::{new_file, note_maker};
+use crate::files::new_file;
 use crate::held::{Step, hold, keep};
 use crate::pipes::{PIPE_BUF, grow, held, new_pipe_within, parts, put_in};
 use crate::waits::wake_waiters;
@@ -119,21 +118,12 @@ fn add_part(
     let pipe = if step.is_later() {
         own.get().ok_or(Errno::ENOBUFS)?.row().pipe().get()
     } else {
-        // An exception has ended an earlier call before it could let go.
-        if !can_drop(me.quiet(), own.get()) {
-            return Err(Refusal::NotHere);
-        }
-        if own.get().is_some() {
-            drop_from(me, own);
-            me.savepoint();
-        }
         let pipe = new_pipe_within(me).ok_or(Errno::ENOBUFS)?;
         // Nobody reads it but the last step.
         me.set(pipe.row().readers(), 0);
         let flags = FileFlags::new(0, 0, false);
         let open = new_file(me, caller, FileKind::PipeWrite, flags, |new| {
-            me.fill(new.field(File::pipe), pipe);
-            note_maker(me, caller, new);
+            me.fill(new.field(File::pipe), pipe)
         })?;
         me.set(open.row().refs(), 1);
         me.set(own, Some(open));

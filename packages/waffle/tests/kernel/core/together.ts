@@ -1320,6 +1320,15 @@ interface Result {
   readonly bad: readonly string[]
   readonly inRust: string
 }
+function stateOf({ runners }: Side, slot: number): string {
+  const runner = runners.get(slot)
+  if (!runner) return "gone"
+  return runner.busy ? "waits" : (runner.said ?? "gone")
+}
+function outcomeOf(side: Side, slot: number, answer: Answer): string {
+  const state = stateOf(side, slot)
+  return state === "waits" ? state : String(answer ?? state)
+}
 async function run(
   { habitsOf, choose: stepOf, failsLate = false, move, between }: Subject,
   seed: number,
@@ -1382,11 +1391,10 @@ async function run(
         (stops ? stopAt(slot) : running(slot, makes(dice, typescript, slot, i)))
       const answers: Answer[] = []
       for (const side of sides) answers.push(await step.run(side))
-      said.push(
-        `${i}: ${slot} ${step.text} = ${sides.map((side, j) => `${String(answers[j] ?? "")} ${side.runners.get(slot)?.busy ? "waits" : (side.runners.get(slot)?.said ?? "gone")}`).join(" and ")}`,
-      )
+      const became = sides.map((side, j) => `${String(answers[j] ?? "")} ${stateOf(side, slot)}`)
+      said.push(`${i}: ${slot} ${step.text} = ${became.join(" and ")}`)
       last.set(slot, said.at(-1)!)
-      const kind = `${/^\w+/.exec(step.text)![0]} ${typescript.runners.get(slot)?.busy ? "waits" : String(answers[0] ?? typescript.runners.get(slot)?.said ?? "gone")}`
+      const kind = `${/^\w+/.exec(step.text)![0]} ${outcomeOf(typescript, slot, answers[0]!)}`
       kinds[kind] = (kinds[kind] ?? 0) + 1
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])
     }
