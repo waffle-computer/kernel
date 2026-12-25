@@ -1,5 +1,4 @@
 /** A program behind a lane starts others that nobody has compiled. The Worker that answers it has to do that meanwhile. */
-import { ending } from "../apps/one-file/programs.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { Site } from "../runner/sites.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -12,23 +11,19 @@ const LIMIT_MS = 20_000
 
 /** Makes the program `NAME` of a case, which ends with this status. */
 type Prepare = (page: KernelPage, name: string, status: number) => Promise<unknown>
-const putAt = (page: KernelPage, path: string, bytes: Uint8Array): Promise<unknown> =>
-  page.call("put", path, Array.from(bytes), 0o755)
 const PROGRAMS: Readonly<Record<string, Prepare>> = {
   "one that another program has written": async (page, name, status) => {
-    await putAt(page, `/work/${name}.first`, ending(status))
+    await page.call("ending", `/work/${name}.first`, status)
     return page.sh(`cp ${name}.first ${name}`)
   },
   "one that the page has written": (page, name, status) =>
-    putAt(page, `/work/${name}`, ending(status)),
-  "one that the page vouches for": async (page, name, status) => {
-    const bytes = ending(status, HASHED_BYTES)
-    await page.call("vouch", Array.from(bytes))
-    return putAt(page, `/work/${name}`, bytes)
-  },
+    page.call("ending", `/work/${name}`, status),
+  "one that the page vouches for": (page, name, status) =>
+    page.call("ending", `/work/${name}`, status, { size: HASHED_BYTES, receipt: true }),
   "one that a script names": async (page, name, status) => {
-    await putAt(page, `/work/${name}.runs`, ending(status))
-    return putAt(page, `/work/${name}`, new TextEncoder().encode(`#!/work/${name}.runs\n`))
+    await page.call("ending", `/work/${name}.runs`, status)
+    const script = new TextEncoder().encode(`#!/work/${name}.runs\n`)
+    return page.call("put", `/work/${name}`, Array.from(script), 0o755)
   },
 }
 
