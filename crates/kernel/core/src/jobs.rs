@@ -1,7 +1,7 @@
 //! Work that goes from one Worker to another: a process with the program that it begins, a copy that `fork` has made, or a thread.
 //! It waits in the row of the process until a Worker takes it. What does not fit there, JavaScript has laid out in blocks.
 use crate::calls::begin;
-use crate::memories::{has_bit, has_memory, put_bit};
+use crate::memories::{has_bit, has_memory, memory_of, put_bit};
 use crate::pipes::allocate;
 use abi::layout::{Job, ProcessState, WorkerState, job_for};
 use abi::times::Moment;
@@ -140,7 +140,7 @@ pub fn place(me: Locked, slot: Slot, now: Moment) {
     let row = slot.row();
     me.set(slot.sent(), stamp(now));
     let kind = row.job().get().unwrap_or(Job::None);
-    let found = idle_worker(me.worker(), row.job_program().get(), kind, memory_of(row));
+    let found = idle_worker(me.worker(), row.job_program().get(), kind, job_memory(row));
     if let Some(worker) = found {
         me.set(worker.row().state(), WorkerState::Busy);
         return place_in(me, slot, worker);
@@ -199,10 +199,10 @@ fn programs(worker: WorkerId, kind: Job) -> &'static Programs {
 }
 /// The shared memory that a Worker must have for the job of a process: that of the other threads, or one that the parent has filled.
 #[inline(always)]
-fn memory_of(row: &Process) -> Option<MemoryId> {
+fn job_memory(row: &Process) -> Option<MemoryId> {
     match row.job().get()? {
         Job::Thread => MemoryId::from_word(row.job_from().get().wrapping_add(1)),
-        Job::Resume | Job::ResumeWhole => row.memory().get(),
+        Job::Resume | Job::ResumeWhole => memory_of(row).get(),
         Job::None | Job::Exec | Job::Begin => None,
     }
 }
@@ -288,7 +288,7 @@ fn can_start(worker: WorkerId, row: &Process) -> bool {
     let kind = row.job().get().unwrap_or(Job::None);
     row.state().is(ProcessState::Ready)
         && knows(worker, row.job_program().get(), kind)
-        && has_memory(worker, memory_of(row))
+        && has_memory(worker, job_memory(row))
 }
 /// The Worker has copied out what the job had in its blocks.
 #[unsafe(no_mangle)]

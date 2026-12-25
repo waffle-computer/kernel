@@ -2,6 +2,7 @@
 use crate::calls::{Caller, begin};
 use crate::jobs::{Request, place, set_job};
 use crate::limits;
+use crate::memories::memory_of;
 use crate::processes::{begin_row, free_slot, is_at_limit};
 use crate::signals::{pass_on, send_to_thread, stands_still, threads_of, wake_threads};
 use abi::layout::{ChildNews, Errno, Job, kernel};
@@ -91,7 +92,7 @@ pub extern "C" fn spawn_thread(caller: u32, program: u32, argument: i32, now: Mo
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let (slot, number) = make_thread(locked, me)?;
-        let memory = me.process.memory().get();
+        let memory = memory_of(me.thread).get();
         let job = Request {
             kind: Job::Thread,
             program: Some(ProgramId::at(program)),
