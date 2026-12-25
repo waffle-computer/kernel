@@ -35,8 +35,6 @@ export const Moment = {
   THREW_BESIDE: "page.threw-beside",
   /** A writer waited for the page in vain. */
   PAGE_LATE: "page.came-late",
-  /** A writer went on early, because the page counted a turn that it had before, or gave up. So did a Worker from which the lock was taken. */
-  OLD_TURN: "turn.old",
   /** Somebody slept on, because whoever was woken before did not come. */
   PASSED_OVER: "turn.passed-over",
 } as const
@@ -47,3 +45,8 @@ export const Moment = {
 export const TAKEN_BACK_EARLY = "page.mark-taken-back-early"
 /** A writer has waited for a Worker in vain, and takes back a mark that the page has left meanwhile. Few seeds come to that either. */
 export const NEW_MARK_TAKEN_BACK = "page.new-mark-taken-back"
+/**
+ * A writer went on early, because the page counted a turn that it had before, or gave up. So did a Worker from which the lock was
+ * taken. One seed in 500 comes to that, which is too few to rely on.
+ */
+export const OLD_TURN = "turn.old"

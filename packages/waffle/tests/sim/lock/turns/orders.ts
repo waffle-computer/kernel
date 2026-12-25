@@ -8,7 +8,7 @@ import { type Reaches, Scripted, type Search, searchOf } from "../scripted.ts"
 import { AT } from "../tables.ts"
 import { For, Seen } from "../watch.ts"
 import { Call, pageOf, type TurnsPlan } from "./plan.ts"
-import { Moment, NEW_MARK_TAKEN_BACK, TAKEN_BACK_EARLY } from "./properties.ts"
+import { Moment, NEW_MARK_TAKEN_BACK, OLD_TURN, TAKEN_BACK_EARLY } from "./properties.ts"
 import { lockTurns } from "./suite.ts"
 
 const WRITER = 0
@@ -78,7 +78,7 @@ const asked = {
   "page-gives-up": { ...asks(SOON, { what: Call.CHANGE }), reaches: GAVE_UP },
   "page-gives-up-twice": {
     ...asks(SOON, { what: Call.POINTLESS }),
-    reaches: [...GAVE_UP, NEW_MARK_TAKEN_BACK],
+    reaches: [...GAVE_UP, NEW_MARK_TAKEN_BACK, OLD_TURN],
   },
   "page-throws": {
     ...asks({ what: Call.THROWS }, { what: Call.FILE }, { what: Call.CHANGE }),
