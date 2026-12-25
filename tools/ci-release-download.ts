@@ -15,7 +15,7 @@ export type ReleaseDownloadOptions = {
   localCache?: string
   expectedSha256?: string
   fetch?: (url: string, init?: RequestInit) => Promise<Response>
-  sleep?: (milliseconds: number) => Promise<void>
+  sleep?: Sleep
 }
 
 export const releaseCacheKey = (url: string): string =>
@@ -25,6 +25,35 @@ const releasePattern =
 const tagArchivePattern =
   /^https:\/\/codeload\.github\.com\/[\w.-]+\/[\w.-]+\/tar\.gz\/refs\/tags\/[\w.-]+$/
 const retryable = new Set([408, 429, 500, 502, 503, 504])
+const ATTEMPTS = 3
+const PAUSE_MS = 1000
+
+type Sleep = (milliseconds: number) => Promise<void>
+/**
+ * Asks again after a pause that grows, when the server had no answer for now, or when `isBroken` says so of what `ask` or `read`
+ * threw. `read` gets the first answer that asking again wouldn't change, or else the last one.
+ */
+export async function askAgain<T>(
+  ask: () => Promise<Response>,
+  read: (response: Response) => T | Promise<T>,
+  isBroken: (error: unknown) => boolean,
+  sleep: Sleep = setTimeout,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    const isLast = attempt === ATTEMPTS
+    try {
+      const response = await ask()
+      if (isLast || !retryable.has(response.status)) return await read(response)
+      await response.body?.cancel()
+    } catch (error) {
+      if (isLast || !isBroken(error)) throw error
+    }
+    await sleep(PAUSE_MS * attempt)
+  }
+}
+/** Node's `fetch` throws this when it gets no connection, or loses it while the body comes. The cause says which. */
+export const isBrokenConnection = (error: unknown): boolean =>
+  error instanceof TypeError && error.cause !== undefined
 
 async function request(
   url: string,
@@ -32,25 +61,20 @@ async function request(
   options: ReleaseDownloadOptions,
 ): Promise<Response> {
   const download = options.fetch ?? fetch
-  const sleep = options.sleep ?? setTimeout
   const target = new URL(url)
   const headers = new Headers({ Accept: accept })
   if (target.origin === "https://api.github.com" && options.token)
     headers.set("Authorization", `Bearer ${options.token}`)
-  for (let attempt = 0; attempt < 3; attempt++) {
-    let response: Response
-    try {
-      response = await download(url, { headers, redirect: "manual", signal: options.signal })
-    } catch {
-      if (options.signal?.aborted || attempt === 2) throw new Error("GitHub release request failed")
-      await sleep(1000 * (attempt + 1))
-      continue
-    }
-    if (!retryable.has(response.status) || attempt === 2) return response
-    await response.body?.cancel()
-    await sleep(1000 * (attempt + 1))
+  try {
+    return await askAgain(
+      () => download(url, { headers, redirect: "manual", signal: options.signal }),
+      (response) => response,
+      () => !options.signal?.aborted,
+      options.sleep,
+    )
+  } catch {
+    throw new Error("GitHub release request failed")
   }
-  throw new Error("Unreachable release retry state")
 }
 
 function redirectTarget(location: string, from: string): string {
