@@ -106,7 +106,7 @@ const NOT_WRITTEN_DOWN: Reasons = {
   "tables::terminals::noted":
     "whoever takes the lock from somebody who is gone looks at every terminal",
   "tables::terminals::show": "the page draws once more than it must",
-  "tables::terminals::save": "what can be seen, once the change is done",
+  "tables::terminals::save": "what can be seen and typed over, once the change is done",
   "terminals::notes::serve": "the size that the page has asked for, once the terminal has it",
   "terminals::line::drop_output":
     "the page may look at the output at any time, and what it has seen is gone",

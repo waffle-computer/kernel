@@ -4,7 +4,7 @@ use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
 use crate::masks::{Claimed, take_next};
 use crate::signals::UNCATCHABLE;
-use crate::waits::{wait_if_it_may, wake_waiters};
+use crate::waits::{tell_watchers, wait_if_it_may, wake_waiters};
 use abi::child::became;
 use abi::layout::{Errno, FileKind, object_flag, signal_record, wire};
 use abi::{Answer, Refusal, Stop};
@@ -29,6 +29,18 @@ pub fn has_any(file: SignalFileId, thread: Slot) -> bool {
     let shared = row.home().get().row().shared().get();
     let waiting = row.pending().get().and(shared);
     !waiting.within(file.row().mask().get()).is_empty()
+}
+
+/// This signal waits from now on, and an `epoll` that watches a file for it may have to tell that. Whoever reads the file is woken with
+/// the process.
+#[inline(never)]
+pub fn tell_sent(me: Locked, signal: Signal) {
+    for file in SignalFileId::first(SignalFileId::MOST) {
+        let row = file.row();
+        if row.is_used().get() && row.mask().get().has(signal) {
+            tell_watchers(me, row.wait());
+        }
+    }
 }
 
 /// A new file for these signals.

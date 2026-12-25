@@ -144,6 +144,7 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
+import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
@@ -158,6 +159,7 @@ import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
 import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
 import { Watching } from "./watching.ts"
+import { WatchProgram } from "./watching-program.ts"
 
 class Stopped extends Error {}
 
@@ -1550,6 +1552,13 @@ interface End {
   afterwards?(h: Hand): readonly string[]
 }
 const STATUS = 5 << 8
+function watchesFour(h: Hand): void {
+  eventsOf(h.world)
+  const program = new WatchProgram(h)
+  if (program.inotify() !== 0) throw new Error("inotify")
+  for (const path of ["/open", "/etc", "/open/b", "/home/u/file"])
+    if (program.observe(0, path, 1)! < 0) throw new Error(path)
+}
 /** Of a child that has `signal` still to take, in a group of its own. */
 function grandchild(h: Hand, signal: Signal, hasThreads = false): number {
   const { kernel } = h.world
@@ -1662,6 +1671,18 @@ const ends: Readonly<Record<string, End>> = {
       pipe(h)
       write(h, 3, 60_000)
     },
+  },
+  "close an inotify, and be lost": {
+    prepare: (h) => watchesFour(h),
+    call: (h) => h.world.five.close(0),
+  },
+  "close an inotify beside a file without a name, and be lost": {
+    prepare: (h) => {
+      watchesFour(h)
+      h.open("/open/a")
+      h.unlink("/open/a")
+    },
+    call: (h) => h.world.five.close(0),
   },
   "exit of one that descriptors stand for": {
     prepare: (h) => {
@@ -1920,9 +1941,13 @@ function comparable(live: Tables): Tables {
     words[word] = 0
   words[NETWORK_BASE + Network.Listeners] = 0
   dropOldNotes(words, at.processes)
+  dropNotedEnds(words, at.processes)
   return copy
 }
-/** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
+/**
+ * What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. In Rust the parent hears
+ * how the program was going to end.
+ */
 async function tryEnd(
   name: string,
   { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, afterwards }: End,
@@ -1944,6 +1969,7 @@ async function tryEnd(
   prepare?.(hand)
   const leaving = slot(hand)
   if (leaving === NONE) throw new Error(`${name}: nobody is there to leave`)
+  const pid = kernel.proc(kernel.proc(leaving, P.Home), P.Pid)
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
@@ -1988,6 +2014,7 @@ async function tryEnd(
   }
   restore(live, before)
   const old = await lost()
+  const killed = kernel.core ? [old, withOwnEnd(old, pid, status)] : [old]
   const bad: string[] = []
   if (await run(Infinity)) bad.push(`${name}: stopped too early`)
   const done = await lost()
@@ -1998,11 +2025,12 @@ async function tryEnd(
     if (fate === Fate.GOES_ON && kernel.mutex.holder !== 0) say("nobody else gets the lock")
     const now = await lost()
     for (const text of broken(judge).concat(auditAdded(judge.kernel))) say(text)
-    const [notOld, notDone] = [differences(now, old, true), differences(now, done, true)]
-    if (notOld.length === 0) count.old++
+    const isOld = killed.some((state) => differences(now, state, true).length === 0)
+    const notDone = differences(now, done, true)
+    if (isOld) count.old++
     if (notDone.length === 0) count.done++
-    if (notOld.length > 0 && notDone.length > 0)
-      for (const text of notOld.concat("or", notDone)) say(text)
+    else if (!isOld)
+      for (const text of differences(now, killed.at(-1)!, true).concat("or", notDone)) say(text)
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
     for (const text of afterwards?.(hand.with(judge)) ?? []) say(text)
   }

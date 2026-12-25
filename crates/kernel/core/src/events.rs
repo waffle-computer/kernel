@@ -98,7 +98,8 @@ pub fn write(
             return Err(Stop::NotYet(seen));
         }
         put(locked, event, count + more);
-        if more > 0 {
+        // As on Linux, a 0 is news as well for those who watch it.
+        if count + more > 0 {
             wake_waiters(locked, event.read_wait());
         }
         Ok(BYTES)

@@ -102,6 +102,8 @@ interface Answers {
   readonly got: string
   /** The numbers of all threads but the first of each process. */
   readonly threads: ReadonlySet<string>
+  /** Those of the processes that have the user of whoever asks, and another group. */
+  readonly inOtherGroups: ReadonlySet<string>
 }
 /** How `readdir` counts `..`. What comes later has a higher number. */
 const DOTS = 2
@@ -143,9 +145,11 @@ function tellsSame({ got, want }: Answers, ...parts: readonly Part[]): boolean {
   )
   return one !== "" && one === other
 }
-/** Whether a path of the call, or that by which its file was opened, goes through the directory of a thread. */
-const isOfThread = ({ paths = [], opened = "" }: Attempt, { threads }: Answers): boolean =>
-  paths.concat(opened).some((path) => path.split("/").some((part) => threads.has(part)))
+/** Whether a path of the call, or that by which its file was opened, goes through the directory of one of these. */
+const goesThrough = ({ paths = [], opened = "" }: Attempt, numbers: ReadonlySet<string>): boolean =>
+  paths.concat(opened).some((path) => path.split("/").some((part) => numbers.has(part)))
+const isOfThread = (attempt: Attempt, { threads }: Answers): boolean =>
+  goesThrough(attempt, threads)
 /** Whether a link would have said more, if there had been room. */
 function isCut(answer: string, room: number): boolean {
   const [text = '""'] = /"(?:[^"\\]|\\.)*"$/.exec(answer) ?? []
@@ -194,6 +198,11 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
   // Linux has that rule as `protected_hardlinks`.
   "a second name for a file of somebody else": ({ name }, { got }) =>
     name === "path_link" && errnoOf(got) === Errno.PERM,
+  // As the rules of `ptrace` say. TypeScript looks only at the user.
+  "a link of a process that has the same user and another group": (
+    attempt,
+    { got, inOtherGroups },
+  ) => errnoOf(got) === Errno.ACCES && goesThrough(attempt, inOtherGroups),
   "a thread under its own number": (attempt, answers) => {
     const errno = errnoOf(answers.want)
     const isMissing = errno === Errno.NOENT
@@ -265,6 +274,11 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
       (name === "chdir" && IS_OPEN_FILE.test(path))) &&
     errnoOf(got) === Errno.NOTDIR &&
     errnoOf(want) === Errno.ACCES,
+  // Linux finds both directories first, and says when they are on two volumes. Then it looks at the last names.
+  "a last name that is too long, in a `rename` that can't be": ({ name }, { got, want }) =>
+    name === "path_rename" &&
+    errnoOf(want) === FileErrno.NAMETOOLONG &&
+    (errnoOf(got) === FileErrno.XDEV || errnoOf(got) === FileErrno.NOENT),
   "a link that nobody follows is no directory": ({ name }, { got, want }) =>
     name === "path_open_mode" && errnoOf(got) === Errno.NOTDIR && errnoOf(want) === Errno.LOOP,
   "the mode of a link itself": ({ name, args }, { got }) =>
@@ -511,14 +525,23 @@ class Names extends Scene {
   }
   private isRight(got: string, want: string, attempt: Attempt): boolean {
     if (got === want) return true
-    const { threads } = this
-    if (Object.values(REPAIRED).some((is) => is(attempt, { got, want, threads }))) repaired++
+    const answers = { got, want, threads: this.threads, inOtherGroups: this.inOtherGroups }
+    if (Object.values(REPAIRED).some((is) => is(attempt, answers))) repaired++
     else wrong.push(`${show(attempt)} for ${this.h.task.pid}:\n  ${got}\n  instead of\n  ${want}`)
     return false
   }
   private get threads(): ReadonlySet<string> {
     const { kernel } = this.h.world
     const others = this.rows().filter((row) => kernel.proc(row, P.Home) !== row)
+    return new Set(others.map((row) => String(kernel.proc(row, P.Pid))))
+  }
+  private get inOtherGroups(): ReadonlySet<string> {
+    const { kernel } = this.h.world
+    const { slot } = this.h.task
+    const [user, group] = [kernel.proc(slot, P.Uid), kernel.proc(slot, P.Gid)]
+    const others = this.rows().filter(
+      (row) => kernel.proc(row, P.Uid) === user && kernel.proc(row, P.Gid) !== group,
+    )
     return new Set(others.map((row) => String(kernel.proc(row, P.Pid))))
   }
   private compare(attempt: Attempt): void {
@@ -528,6 +551,11 @@ class Names extends Scene {
   /** Makes a call in both, each on the same tables, and compares what they have changed. */
   private act(attempt: Attempt): void {
     const { h } = this
+    if (this.opensPipe(attempt)) {
+      this.inRust(attempt, "of a pipe")
+      repaired++
+      return
+    }
     const live = tablesOf(h.world)
     const before = copyOf(live)
     const want = this.typescript.call(h.task, attempt)
@@ -540,6 +568,16 @@ class Names extends Scene {
     const changes = differences(after, now, true).filter((text) => !isOfHandles(attempt, text))
     if (changes.length > 0)
       wrong.push(`${show(attempt)} for ${h.task.pid}: ${changes.slice(0, 5).join()}`)
+  }
+  /** TypeScript gives the same open file again then. What Rust does is in `proc-itself.ts`. */
+  private opensPipe({ name, paths: [path = ""] = [], args }: Attempt): boolean {
+    if (name !== "path_open_mode" || args[1] !== FOLLOW) return false
+    const told = this.rust.call(this.h.task, {
+      name: "path_filestat_ext",
+      paths: [path],
+      args: [AT_CWD, FOLLOW, ...at(path), OUT_AT, STAT_BYTES],
+    })
+    return bytesOfStat(told).charCodeAt(0) === FileSystem.PIPES
   }
   private listSome(): void {
     const { dice, h } = this

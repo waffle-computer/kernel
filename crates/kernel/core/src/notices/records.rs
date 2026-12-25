@@ -4,11 +4,13 @@ use super::telling::{Called, is_path, length_of, put_path};
 use crate::calls::Caller;
 use crate::held::{Step, opened};
 use crate::pipes::{free_block, has_spare_block};
-use crate::waits::{wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, InotifyState, notice, notice_block, notices, watch_bit};
+use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
+use abi::layout::{
+    Errno, FileKind, InotifyState, feature, notice, notice_block, notices, watch_bit,
+};
 use abi::{Refusal, Stop};
 use ground::bytes::Bytes;
-use ground::ids::{BlockId, FileWatchId, InotifyId};
+use ground::ids::{BlockId, FileWatchId, InotifyId, Node};
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
@@ -24,20 +26,40 @@ const NOBODY: i32 = -1;
 
 // Leaving a record
 
+/// What a change may write down after the last record: each reader can still lose something, and hear nothing of its watch on a file
+/// that is gone, which leaves two lists and frees its row. The first number is for the last record itself, and the end of its watch.
+/// What else the same change writes down isn't counted: open files that are renamed, pages of a removed file, sleepers on an `inotify`.
+/// Each of these fits beside it. Thousands of such files with hundreds of threads in one change don't, and trap.
+const MOST_AFTER: i32 = 64 + feature::MAX_INOTIFY * (1 + 7);
+/// Whether so many have heard of this change that whoever comes now loses it. There is no end to how many can watch a file and all
+/// that is above it, but there is to what one change can write down.
+#[inline(always)]
+pub fn is_full(me: Locked) -> bool {
+    const { assert!(MOST_AFTER < MOST_BESIDE_WAKES) };
+    me.written() >= (MOST_BESIDE_WAKES - MOST_AFTER) as u32
+}
 /// Leaves a record for the owner of a watch. `called` is what the change is about, somewhere below the directory that is watched,
 /// and the record says how it is called from there. Without one it is about the watched file itself.
 #[inline(never)]
 pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, called: Option<Called>) {
     let watch = watch.row();
-    let (Some(inotify), Some(top)) = (watch.owner().get(), watch.inode().get()) else {
+    let Some(inotify) = watch.owner().get() else {
         return;
     };
     let row = inotify.row();
     if row.has_lost().get() {
         return;
     }
+    if is_full(me) {
+        return lose(me, inotify);
+    }
+    // Only what is in the store is told of what changes below it.
+    let called = match watch.node().get() {
+        Some(Node::Stored(top)) => called.map(|called| (called, top)),
+        Some(Node::Computed(_)) | None => None,
+    };
     let length = match called {
-        Some(called) => length_of(me, called, top),
+        Some((called, top)) => length_of(me, called, top),
         None => Some(0),
     };
     let Some(length) = length else {
@@ -53,7 +75,7 @@ pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, called: Option
         record.word(notice::NUMBER) == number as u32
             && record.word(notice::MASK) == what as u32
             && record.word(notice::NAME_BYTES) == name_bytes
-            && called.is_none_or(|called| {
+            && called.is_none_or(|(called, top)| {
                 name.byte(length) == 0 && is_path(me, called, top, name.part(0, length))
             })
     };
@@ -73,7 +95,7 @@ pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, called: Option
     let from = row.write_at().get();
     let record = block.bytes().part(from, bytes);
     put_head(record, number, what, pair, name_bytes);
-    if let Some(called) = called {
+    if let Some((called, _)) = called {
         let name = record.part(HEAD, name_bytes);
         name.part(name_bytes - NAME_UNIT, NAME_UNIT).clear();
         put_path(me, called, name.part(0, length));

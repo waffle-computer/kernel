@@ -18,6 +18,7 @@ use crate::{events, notices, pipes, proc, signal_files, sockets, terminals, time
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
+use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::area::STAGE_BYTES;
@@ -97,7 +98,7 @@ fn read_stored(
         return Err(Refusal::NotHere.into());
     }
     if row.kind().is(FileKind::Device) {
-        return Ok(read_device(me, row.aux().get(), bytes)?);
+        return Ok(read_device(outside, me, row.aux().get(), bytes)?);
     }
     read_file(outside, me, fd, bytes, step)
 }
@@ -118,17 +119,22 @@ pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: 
     if kind == Some(FileKind::Computed) {
         return proc::read(caller, fd, position, bytes, step);
     }
-    read_at_no_place(me, file, bytes).into()
+    read_at_no_place(&outside, me, file, bytes).into()
 }
 /// What has no places in it.
 #[inline(always)]
-fn read_at_no_place(me: Caller, file: FileId, bytes: u32) -> Result<u32, Refusal> {
+fn read_at_no_place(
+    outside: &Outside,
+    me: Caller,
+    file: FileId,
+    bytes: u32,
+) -> Result<u32, Refusal> {
     let row = file.row();
     if !row.flags().get().may_read() {
         return Err(Refusal::NotHere);
     }
     match row.kind().get() {
-        Some(FileKind::Device) => read_device(me, row.aux().get(), bytes),
+        Some(FileKind::Device) => read_device(outside, me, row.aux().get(), bytes),
         Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
         kind => {
             Behind::of(kind).stored_or(Errno::ESPIPE)?;
@@ -202,16 +208,15 @@ pub fn read_behind(
 }
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]
-fn read_device(me: Caller, number: i32, bytes: u32) -> Result<u32, Refusal> {
+fn read_device(outside: &Outside, me: Caller, number: i32, bytes: u32) -> Result<u32, Refusal> {
+    let count = bytes.min(STAGE_BYTES);
     match abi::Numbered::from_number(number) {
-        Some(Device::Null) => Ok(0),
-        Some(Device::Zero | Device::Full) => {
-            let count = bytes.min(STAGE_BYTES);
-            me.area().stage().part(0, count).clear();
-            Ok(count)
-        }
-        Some(Device::Random | Device::Urandom | Device::Tty) | None => Err(Refusal::NotHere),
+        Some(Device::Null) => return Ok(0),
+        Some(Device::Zero | Device::Full) => me.area().stage().part(0, count).clear(),
+        Some(Device::Random | Device::Urandom) => host::random(outside, count),
+        Some(Device::Tty) | None => return Err(Refusal::NotHere),
     }
+    Ok(count)
 }
 
 #[inline(always)]
