@@ -1473,7 +1473,7 @@ function guestDisassembler(path: string, sdk?: string): Disassemble {
 }
 
 /** The hook that a program has when the kernel keeps its working directory. */
-const GETCWD_IMPORT = "getcwd"
+export const GETCWD_IMPORT = "getcwd"
 
 /**
  * The `runtime_fs` imports of Waffle's libc profile. Only `waffle-process.o` defines the hooks

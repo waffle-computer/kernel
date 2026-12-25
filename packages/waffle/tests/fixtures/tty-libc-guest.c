@@ -273,7 +273,7 @@ int main(int argc, char **argv) {
   CHECK(mode_st.st_gid == TTY_GROUP_ID);
   CHECK(fchmod(s3_peer, 0620) == 0);
   CHECK(stat(p3, &mode_st) == 0 && (mode_st.st_mode & 07777) == 0620);
-  CHECK(chown(p3, getuid(), TTY_GROUP_ID) == -1 && errno == ENOSYS);
+  CHECK(chown(p3, getuid(), TTY_GROUP_ID) == 0);
   CHECK(grantpt(s3_peer) == -1 && errno == EINVAL);
   CHECK(unlockpt(s3_peer) == -1 && errno == EINVAL);
   CHECK((fcntl(s3_peer, F_GETFD) & FD_CLOEXEC) != 0);

@@ -110,11 +110,7 @@ static void check_system_info(void) {
   assert(strcmp(info.release, release) == 0);
 }
 
-extern int __waffle_cwd_route_hook(void);
-enum { KERNEL_ROUTE = 1 };
-
 static void *late_thread(void *nested) {
-  assert(__waffle_cwd_route_hook() == KERNEL_ROUTE);
   expect_cwd("/");
   read_note(AT_FDCWD, "after/read");
   read_note(AT_FDCWD, "/after/read");
@@ -264,7 +260,6 @@ static int run_mode(const char *mode) {
     pthread_t late;
     assert(pthread_create(&late, NULL, late_thread, &late) == 0);
     assert(pthread_join(late, NULL) == 0);
-    assert(__waffle_cwd_route_hook() == KERNEL_ROUTE);
 #endif
   } else if (mode[0] == 'r' && mode[1] == 'e' && mode[2] == 'p' && mode[3] == 'e' && mode[4] == 'a' && mode[5] == 't' && mode[6] == '\0') {
     for (int i = 0; i < 8; i++) pair();

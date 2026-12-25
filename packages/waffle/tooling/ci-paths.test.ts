@@ -803,6 +803,7 @@ test("shared workflow inputs select the gates that consume them", () => {
   for (const runner of [
     "tools/program-wasi-kernel.ts",
     "tools/program-wasi-kernel.test.ts",
+    "tools/program-wasi-paths.ts",
     "tools/fixtures/threaded-generator.c",
   ])
     expect(selected("program_sdk", runner), runner).toBe(true)

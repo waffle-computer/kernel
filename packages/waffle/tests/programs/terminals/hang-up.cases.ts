@@ -50,7 +50,6 @@ const cases: readonly Case[] = [
     name: "isatty after a hang-up",
     script: "hang-up isatty; echo status $?",
     out: lines("before 1, after 0", "status 0"),
-    fails: { new: "isatty asks only what kind of file it is, and the kind stays after a hang-up" },
   },
   {
     name: "a hang-up ends a write that waits",

@@ -407,6 +407,7 @@ jobs:
               - "tools/program-wasi-kernel.ts"
               - "tools/program-wasi-lock-table.ts"
               - "tools/program-wasi-locks.ts"
+              - "tools/program-wasi-paths.ts"
               - "tools/runtime-source.ts"
               - "tools/linked-artifacts.ts"
               - "tools/linked-imports.ts"

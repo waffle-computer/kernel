@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { resolve } from "node:path"
-import { stockRuntimeFs } from "../../../../tools/program-wasi-command.ts"
+import { StockPaths } from "../../../../tools/program-wasi-paths.ts"
 
 assert.throws(
   () =>
-    stockRuntimeFs(
+    new StockPaths(
       () => {
         throw new Error("unexpected I/O")
       },

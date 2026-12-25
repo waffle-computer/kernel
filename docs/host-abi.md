@@ -858,7 +858,7 @@ The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5
   (`EPERM`, 63, otherwise); a caller outside the tty group cannot set `S_ISGID`. Terminal
   descriptors carry the mode-setting right for this. Changing the mode of
   `/dev/ptmx`, `/dev/tty` or another terminal fails with `EROFS` (69), by path and by descriptor.
-  `chown` of any terminal stays unimplemented (`ENOSYS`).
+  `chown` of a terminal succeeds when it keeps the owner, and is `EPERM` otherwise.
 
 ### Software output flow control
 
@@ -1316,6 +1316,30 @@ Absolute paths need no context. An unmigrated single-thread in-process Wasm
 guest running against an async VFS receives `-ENOTSUP` (`-58`); migrate such guests onto a
 Worker host (`WorkerProcessClient` + `WorkerProcessBroker` / `BrowserProcessBroker`). Poll
 subscription kind 5 is retired and returns `-EINVAL` (`-28`).
+
+## Start records
+
+`runtime_proc.exec(ptr: i32, len: i32) -> i32` and `runtime_proc.spawn(ptr: i32, len: i32) -> i32`
+take a record of little-endian 32-bit fields. Its length says which record it is: 12 bytes for `exec`,
+36 bytes for `spawn`. Longer requests are the JSON of programs that were built with an older libc.
+
+| Offset | Field            | Meaning                                                                                                            |
+| ------ | ---------------- | ------------------------------------------------------------------------------------------------------------------ |
+| 0      | `path`           | The program, a string that ends with NUL                                                                           |
+| 4      | `argv`           | A list of string pointers that ends with 0, or 0 for none                                                          |
+| 8      | `envp`           | The environment, a list of the same form                                                                           |
+| 12     | `search_path`    | Directories to look in, separated by colons, or 0 when `path` names the file                                       |
+| 16     | `actions`        | The newest of musl's `struct fdop` file actions, linked by `next`, or 0                                            |
+| 20     | `signal_mask`    | The child's signal mask, a pointer to a u64, or 0 to keep the caller's                                             |
+| 24     | `signal_default` | Signals that go back to their default action, a pointer to a u64, or 0                                             |
+| 28     | `flags`          | `POSIX_SPAWN_RESETIDS` (1), `POSIX_SPAWN_SETPGROUP` (2) and `POSIX_SPAWN_SETSID` (128). Any other bit is `-EINVAL` |
+| 32     | `process_group`  | The group for `POSIX_SPAWN_SETPGROUP`, or 0 for one of the child's own                                             |
+
+`exec` ends after `envp`. The kernel copies the record, the lists and the strings before the call can
+wait, so another thread cannot change them. A bad pointer is `-EFAULT`. One string of more than 128 KiB,
+or more than 2 MiB of arguments and environment, is `-E2BIG`. The child begins its session or joins its
+group before its file actions run. `spawn` returns the pid once the child's program has started. If it
+cannot start, `spawn` returns the error and leaves no child to wait for.
 
 ## Process image replacement
 
@@ -3740,8 +3764,9 @@ non-directories on `R_OK`, `RIGHT_FD_WRITE` on `W_OK`, returning `EACCES` when a
 VFS runs before inheriting-rights attenuation, a read-only mount still reports `EROFS` even when
 `RIGHT_FD_WRITE` is absent.
 
-`cwd_route` returns an immutable image constant. A profiled link that retains the private
-relative resolver or the cwd change decision imports this function exactly once. Both source and
+`cwd_route` returns an immutable image constant. Waffle's libc no longer imports it: a program with
+`waffle-process.o` always leaves its paths to the kernel, as answer `1` describes. Programs that were
+built with an older libc import this function at most once. Both source and
 rewritten programs must use the function signature above. A global, duplicate or other signature
 fails admission. Libc traps on any other answer.
 

@@ -178,7 +178,6 @@ const cases: readonly Case[] = [
       "children left: ECHILD",
       "status 0",
     ),
-    fails: { new: "posix_spawn takes no group and no session" },
   },
   {
     name: "a signal for a group reaches each member once",

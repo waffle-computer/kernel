@@ -36,8 +36,6 @@ import {
   PREVIEW1_OFLAGS,
 } from "../packages/waffle/core/wasi/preview1-flags.ts"
 import { inspectDefaultLauncherAbi } from "../packages/waffle/core/preview1-abi.ts"
-import { memoryViews } from "../packages/waffle/core/memory-views.ts"
-import { writeCwd } from "../packages/waffle/core/wasi/cwd-writer.ts"
 import {
   SUCCESS,
   EAGAIN,
@@ -50,6 +48,7 @@ import {
 } from "../packages/waffle/core/control/errno.ts"
 import { loadStockLocks, type StockLockPreview1, type StockLocks } from "./program-wasi-locks.ts"
 import { guestPathOf, refuseKernelCommand, type DirectoryGrant } from "./program-wasi-kernel.ts"
+import { StockPaths } from "./program-wasi-paths.ts"
 import { wasmImports } from "./wasm-function-imports.ts"
 import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
 
@@ -80,16 +79,12 @@ const FD_BYTES = 4
  * which keeps no modes, owners or umask. The open and truncate hooks' answers are final, so the
  * host serves them through its own Preview 1: `path_open_mode` drops the mode and the profile's
  * private flag bits, and `path_truncate` opens the file for writing and sets its size, as libc
- * does without the profile. The name comes from the guest cwd. Libc resolves it through real
- * preopens. Optional metadata calls report ENOSYS for the stock defaults.
+ * does without the profile. `paths` keeps the working directory. Optional metadata calls report
+ * ENOSYS for the stock defaults.
  */
-export function stockRuntimeFs(
-  preview1: () => StockPreview1,
-  memory: () => WebAssembly.Memory,
-  cwd = "/",
-) {
-  if (!cwd.startsWith("/") || cwd.includes("\0") || !cwd.isWellFormed())
-    throw new Error("Expected an absolute, well-formed guest cwd without NUL bytes")
+export function stockRuntimeFs(paths: StockPaths<StockPreview1>) {
+  const { memory } = paths
+  const preview1 = (): StockPreview1 => ({ ...paths.host(), ...paths.calls })
   return {
     nprocessors: unsupported,
     uname_release: unsupported,
@@ -126,7 +121,7 @@ export function stockRuntimeFs(
     path_access: unsupported,
     fd_filestat_set_mode: unsupported,
     path_filestat_set_mode: unsupported,
-    chdir: unsupported,
+    chdir: (path: number, length: number) => paths.chdir(path, length),
     fchdir: unsupported,
     memfd_create: unsupported,
     fd_get_seals: unsupported,
@@ -143,8 +138,10 @@ export function stockRuntimeFs(
     path_statfs: unsupported,
     sysinfo: unsupported,
     cwd_route: () => CwdRoute.PREOPENS,
-    getcwd: (buf: number, capacity: number, used: number) =>
-      writeCwd(memoryViews(memory()), () => cwd, buf, capacity, used),
+    getcwd: (buf: number, capacity: number, used: number) => paths.getcwd(buf, capacity, used),
+    inotify_init1: noSystem,
+    inotify_add_watch: noSystem,
+    inotify_rm_watch: noSystem,
   }
 }
 
@@ -617,13 +614,15 @@ export function runWasiCommand(bytes: Uint8Array, options: WasiCommandOptions): 
   }
   const preview1 = wasi.wasiImport as unknown as StockPreview1 & StockLockPreview1 & StockClock
   const locks = options.locks(() => preview1, guestMemory)
-  const fs = stockRuntimeFs(() => preview1, guestMemory, cwd)
+  const paths = new StockPaths(() => preview1, guestMemory, cwd, Object.keys(preopens))
+  const fs = stockRuntimeFs(paths)
   const clock = commandClock(preview1, guestMemory, options.realtime)
   const instance = instantiateCommand(
     module,
     {
       wasi_snapshot_preview1: {
         ...wasi.wasiImport,
+        ...paths.calls,
         ...locks.preview1,
         poll_oneoff: clock.poll_oneoff,
         clock_time_get: clock.clock_time_get,

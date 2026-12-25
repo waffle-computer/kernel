@@ -205,29 +205,21 @@ static void timezone_utc(void) {
   say("localtime(0): %s\n", text);
 }
 
-// Both builds reject unknown fchownat flags. Waffle's stat does not report
-// owners yet, so its ownership calls fail with ENOSYS; Linux changes nothing
-// when the owner is kept, so only the Waffle build checks those.
+// A call that names no owner changes nothing.
 static void ownership(void) {
   put_file("owned", "owned\n");
   errno = 0;
   result("fchownat unknown flag", fchownat(AT_FDCWD, "owned", (uid_t)-1,
                                            (gid_t)-1, 0x40000000));
-#ifdef __wasi__
-  check(chown("owned", (uid_t)-1, (gid_t)-1) == -1 && errno == ENOSYS,
-        "chown is ENOSYS");
-  check(lchown("owned", (uid_t)-1, (gid_t)-1) == -1 && errno == ENOSYS,
-        "lchown is ENOSYS");
+  check(chown("owned", (uid_t)-1, (gid_t)-1) == 0, "chown keeps the owner");
+  check(lchown("owned", (uid_t)-1, (gid_t)-1) == 0, "lchown keeps the owner");
   check(fchownat(AT_FDCWD, "owned", (uid_t)-1, (gid_t)-1,
-                 AT_SYMLINK_NOFOLLOW) == -1 &&
-            errno == ENOSYS,
-        "fchownat is ENOSYS");
+                 AT_SYMLINK_NOFOLLOW) == 0,
+        "fchownat keeps the owner");
   int fd = open("owned", O_RDONLY);
   check(fd >= 0, "open owned");
-  check(fchown(fd, (uid_t)-1, (gid_t)-1) == -1 && errno == ENOSYS,
-        "fchown is ENOSYS");
+  check(fchown(fd, (uid_t)-1, (gid_t)-1) == 0, "fchown keeps the owner");
   check(close(fd) == 0, "close");
-#endif
 }
 
 static void system_log(void) {

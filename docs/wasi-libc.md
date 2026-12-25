@@ -24,11 +24,11 @@ Waffle preserves child binding numbers exactly. Before worker instantiation it r
 
 `fd_prestat_get` reports only actual preopens. Open inherited descriptors return `BADF`, not a fabricated preopen or `NOTSUP`. Rights and filesystem ownership remain attached to the moved preopen. Binding placement and installation finish before WebAssembly instantiation, including its start section. Direct `Wasi` callers that install inherited descriptors supply the same targets through `reservedFds` before calling `descriptors.inherit`.
 
-A profiled command with one preopen for the filesystem root sends both absolute and relative paths
-through `AT_FDCWD`. Closing or reusing the preopen number leaves the working directory and
-root grant intact. Dropping rights on the preopen narrows the shared grant for all threads.
-Scoped commands and stock Node use libc’s preopen table. Libc updates that table on close,
-duplication over a preopen and renumber. Raw Preview 1 descriptor changes bypass these updates.
+A program with `waffle-process.o` sends both absolute and relative paths through `AT_FDCWD` and keeps no
+list of preopens. Closing or reusing the preopen number leaves the working directory and root grant
+intact. Dropping rights on the preopen narrows the shared grant for all threads.
+A plain link uses libc’s preopen table. Libc updates that table on close, duplication over a preopen
+and renumber. Raw Preview 1 descriptor changes bypass these updates.
 
 ## Why libc must be rebuilt
 
@@ -110,7 +110,15 @@ preopen. It returns zero on success or -1 with `errno` set on failure. A reserve
 
 `getpid` and `getppid` return the logical PIDs from `runtime_proc.process_id` and `parent_process_id`, not the execution handle. `getpgrp`, `getpgid`, `setpgid`, `setsid` and `getsid` call the matching `runtime_proc` imports (see [Process groups and sessions](host-abi.md#process-groups-and-sessions)). `kill` routes positive PIDs to `probe_process` (signal 0) or `runtime_proc.kill`, routes `pid == 0` and `pid < -1` (plus `killpg`) to `runtime_proc.kill_group`, returns `ESRCH` for `INT_MIN`, and returns `ENOSYS` for broadcast `kill(-1, sig)`. A fatal or deliverable handled signal reaching the caller through a single-process or group kill takes effect before `kill`/`killpg` returns (fatal signals unwind via `RP_SIGNAL_CHECK_FATAL`, and handled signals run through libc's `__waffle_signal_dispatch`). `<sys/wait.h>` includes `<signal.h>` under the standard POSIX/XOPEN/GNU/BSD feature-test guard without requiring `_WASI_EMULATED_SIGNAL`, while keeping `waitid` guarded.
 
-`wait`, `waitpid` (including `pid > 0`, `-1`, `0`, `<-1`, and `INT_MIN -> ECHILD`), and `waitid` (`P_ALL`, `P_PID`, `P_PGID`, `WNOHANG`, `WEXITED`, `WSTOPPED`/`WUNTRACED`, `WCONTINUED`, `WNOWAIT`) call `runtime_proc.waitid`. GNU and BSD builds also expose `wait3` and `wait4`. They report zeroed resource usage after a successful wait. `waitpid` and `wait` report statuses in Linux layout, so `WIFEXITED`, `WEXITSTATUS`, `WIFSIGNALED`, `WTERMSIG`, `WIFSTOPPED`, `WSTOPSIG` and `WIFCONTINUED` work; a child that never started reports exit status 127 (`ENOENT`) or 126 (other start failure). The status pointer may be null. With `WNOHANG`, a running matching child returns `0` (`waitpid`) or `0` with `si_pid == 0` and `si_signo == 0` (`waitid`). Blocking calls run under `RestartClass.SYS` inside `runtime_proc.waitid`: handlers with `SA_RESTART` restart automatically, while handlers without `SA_RESTART` return `EINTR` and leave the child waitable. When `SIGCHLD` is `SIG_IGN` or `SA_NOCLDWAIT` is set, exiting children auto-reap without zombies and a blocking wait returns `ECHILD` once no matching children remain. `posix_spawn` passes `"observeStart": true` and calls `runtime_proc.release_start_status(child)` on every exit path, preserving exact startup status across immediate auto-reap, and reaps `START_FAILED` children via `runtime_proc.waitid`.
+`wait`, `waitpid` (including `pid > 0`, `-1`, `0`, `<-1`, and `INT_MIN -> ECHILD`), and `waitid` (`P_ALL`, `P_PID`, `P_PGID`, `WNOHANG`, `WEXITED`, `WSTOPPED`/`WUNTRACED`, `WCONTINUED`, `WNOWAIT`) call `runtime_proc.waitid`. GNU and BSD builds also expose `wait3` and `wait4`. They report the time of the child, and of its own children that it waited for, as user time. `waitpid` and `wait` report statuses in Linux layout, so `WIFEXITED`, `WEXITSTATUS`, `WIFSIGNALED`, `WTERMSIG`, `WIFSTOPPED`, `WSTOPSIG` and `WIFCONTINUED` work; a child that never started reports exit status 127 (`ENOENT`) or 126 (other start failure). The status pointer may be null. With `WNOHANG`, a running matching child returns `0` (`waitpid`) or `0` with `si_pid == 0` and `si_signo == 0` (`waitid`). Blocking calls run under `RestartClass.SYS` inside `runtime_proc.waitid`: handlers with `SA_RESTART` restart automatically, while handlers without `SA_RESTART` return `EINTR` and leave the child waitable. When `SIGCHLD` is `SIG_IGN` or `SA_NOCLDWAIT` is set, exiting children auto-reap without zombies and a blocking wait returns `ECHILD` once no matching children remain. `posix_spawn` returns the error of a start that fails and leaves no child to wait for.
+
+`POSIX_SPAWN_SETSID` and `POSIX_SPAWN_SETPGROUP` give the child a session or a process group before its file actions run. A group outside the child's session is `EPERM`, a negative one `EINVAL`, and both flags together `EPERM`, as on Linux.
+
+`system` runs `/bin/sh -c` the same way as `popen`. Without `waffle-process.o` it fails with `ENOSYS`, and `system(NULL)` returns 0.
+
+`<sys/inotify.h>` declares `inotify_init`, `inotify_init1`, `inotify_add_watch` and `inotify_rm_watch`. A program that calls none of them imports nothing for them.
+
+`isatty` asks for the settings of the terminal, so it returns 0 with `EIO` after a hang-up. Without `waffle-process.o` it looks at the file type.
 
 `popen` and `pclose` are musl's. `popen` runs `/bin/sh -c` through `posix_spawn`, and `pclose` returns
 the child's wait status. Without `waffle-process.o` both fail with `ENOSYS`.

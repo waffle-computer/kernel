@@ -25,6 +25,7 @@ import {
   stockRuntimeFs,
   stockRuntimeNet,
 } from "./program-wasi-command.ts"
+import { StockPaths } from "./program-wasi-paths.ts"
 
 const repoRoot = resolve(import.meta.dirname, "..")
 const recipe = { root: repoRoot, waffle: resolve(repoRoot, "packages/waffle") }
@@ -84,8 +85,7 @@ test("the command harness answers every kernel import libc.a and waffle-process.
       "runtime_proc imports a command can link but the harness does not answer",
     )
     const filesystem = stockRuntimeFs(
-      () => assert.fail("no Preview 1 call while listing imports"),
-      memory,
+      new StockPaths(() => assert.fail("no Preview 1 call while listing imports"), memory),
     )
     assert.deepEqual(
       importsOf(RUNTIME_FS).filter((name) => !Object.hasOwn(filesystem, name)),
@@ -185,8 +185,10 @@ int main(void) {
       .filter((entry) => entry.module === RUNTIME_FS)
       .map((entry) => entry.name)
     const answered = stockRuntimeFs(
-      () => assert.fail("no Preview 1 call while listing imports"),
-      () => new WebAssembly.Memory({ initial: 1 }),
+      new StockPaths(
+        () => assert.fail("no Preview 1 call while listing imports"),
+        () => new WebAssembly.Memory({ initial: 1 }),
+      ),
     )
     assert.ok(imports.includes("path_truncate"), "expected the profile to link path_truncate")
     assert.deepEqual(
