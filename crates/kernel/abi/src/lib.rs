@@ -9,7 +9,7 @@ pub mod fdstat;
 pub mod layout;
 pub mod stored;
 pub mod times;
-use layout::{Errno, answer, open};
+use layout::{Errno, answer, open, open_has};
 
 /// One of several states or kinds, which has a number between the modules and in the tables.
 pub trait Numbered: Copy + 'static {
@@ -363,18 +363,17 @@ pub const TO_SAVE: u32 = 1 << 31;
 /// What the kernel's `open` has made.
 #[derive(Clone, Copy)]
 pub struct Opened {
-    /// The new descriptor. With [`open_how::FOR_CALL`] there is none, and this is 0.
+    /// The new descriptor. With `open_how::FOR_CALL` there is none, and this is 0.
     pub fd: u32,
     /// `O_TRUNC` has taken only a part of a long file away. The kernel's `truncate` goes on with it.
     pub is_too_long: bool,
 }
 impl Opened {
-    const TOO_LONG: u32 = 1 << 30;
     #[inline(always)]
     pub fn from_small(small: u32) -> Opened {
         Opened {
-            fd: small & !Opened::TOO_LONG,
-            is_too_long: small & Opened::TOO_LONG != 0,
+            fd: small & !open_has::TOO_LONG,
+            is_too_long: small & open_has::TOO_LONG != 0,
         }
     }
 }
@@ -382,7 +381,7 @@ impl Small for Opened {
     #[inline(always)]
     fn small(self) -> u32 {
         let too_long = if self.is_too_long {
-            Opened::TOO_LONG
+            open_has::TOO_LONG
         } else {
             0
         };

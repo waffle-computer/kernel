@@ -4,10 +4,12 @@
  */
 import "../../../kernel/core-install.ts"
 import { expect, test } from "bun:test"
+import { FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, Open, rightsOfAccess } from "../../../kernel/abi/wire.ts"
 import {
   type Files,
   FOLLOW,
+  LibcOpen,
   LockTaken,
   newStat,
   OpenFlag,
@@ -41,7 +43,7 @@ const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
 /** Of the two builds in Rust only one lets others come between the steps of the kernel. */
 const testSteps = test.skipIf(core === Core.RUST)
-/** What only JavaScript does, whichever core there is. */
+/** What only TypeScript does, whichever core there is. */
 const testInTypeScript = test.skipIf(core !== Core.TYPESCRIPT)
 
 const [LOG, NEXT, MOVED] = ["/open/log", "/open/next", "/open/moved"]
@@ -92,15 +94,18 @@ const asProgram =
     const errno = five.open(AT_CWD, FOLLOW, PATH_AT, length, flags, rights, 0, MODE, OUT_AT)
     return errno === 0 ? view.getInt32(OUT_AT, true) : -errno
   }
+/** What `posix_spawn` opens for a child gets a certain descriptor. This one is free. */
 const asAction =
-  (flags: number): Opens =>
-  ({ calls, seat }) =>
-    calls.open(seat.proc, AT_CWD, LOG, true, flags, Access.WRITE, 0, MODE)
+  (oflags: number): Opens =>
+  ({ calls, kernel, seat: { proc } }) => {
+    const fd = kernel.proc(proc.slot, P.FdHigh)
+    return calls.act(proc, { kind: FileActionKind.OPEN, fd, path: LOG, oflags, mode: MODE })
+  }
 const HOW: Readonly<Record<string, Opens>> = {
   "open with O_TRUNC": asProgram(Open.TRUNC),
   "open with O_CREAT and O_TRUNC": asProgram(Open.CREAT | Open.TRUNC),
+  "a file action with O_TRUNC": asAction(LibcOpen.WRITE | (Open.TRUNC << LibcOpen.OFLAGS_SHIFT)),
 }
-const BY_ACTION: typeof HOW = { "a file action with O_TRUNC": asAction(Open.TRUNC) }
 
 interface Known {
   readonly handle: number
@@ -194,13 +199,11 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
   return met
 }
 for (const [what, moves] of Object.entries(MOVES))
-  for (const [how, opens] of Object.entries({ ...HOW, ...BY_ACTION })) {
-    const testIt = how in BY_ACTION ? testInTypeScript : testSteps
-    testIt(`${how} empties one file to its end, when it ${what}`, () => {
+  for (const [how, opens] of Object.entries(HOW))
+    testSteps(`${how} empties one file to its end, when it ${what}`, () => {
       for (const isShared of [false, true])
         expect(inEveryOrder(moves, opens, isShared)).toContain("the long file")
     })
-  }
 
 class Ended extends Error {}
 type Call = (world: World) => unknown

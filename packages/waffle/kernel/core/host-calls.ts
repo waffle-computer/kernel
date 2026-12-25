@@ -10,9 +10,11 @@ import {
   Answer,
   Caller,
   Claimed,
+  OpenHas,
   OpenHow,
   PipeEnds,
   SpawnHow,
+  Step,
   TakenOver,
 } from "./shared-numbers.ts"
 
@@ -138,7 +140,14 @@ export interface WithoutLock {
   allow(worker: number, birth: number): undefined
 }
 
-/** Only programs wait for the disk, so none of the calls here may need it. */
+/** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
+type Cut = [caller: number, fd: number, size: bigint, how: number]
+/** What the module offers with an answer of two numbers: one of `Answer` or a negative errno, and whether there is more to do. */
+interface InSteps {
+  truncate(...given: Cut): [answer: number, more: number]
+}
+
+/** Only programs wait for the disk, so none of the calls here may need it. `open` leaves that to TypeScript. */
 const needsDisk = (name: string): Error => new Error(`${name} needs something from the disk`)
 
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
@@ -160,16 +169,23 @@ export abstract class HostCalls {
   caller(slot: number): number {
     return slot | (this.worker << Caller.SLOT_BITS)
   }
-  /** Makes a call again until it has got the lock. `undefined` when TypeScript has to do it, with nothing changed. */
+  /** `undefined` when TypeScript has to make the call, with nothing changed. */
   protected call<Name extends keyof KernelExports>(
     name: Name,
     ...given: Parameters<KernelExports[Name]>
   ): number | undefined {
+    const answer = this.locked(name, ...given)
+    if (answer === Answer.NEEDS) throw needsDisk(name)
+    return answer === Answer.NOT_HERE ? undefined : answer
+  }
+  /** Makes a call again until it has got the lock. */
+  private locked<Name extends keyof KernelExports>(
+    name: Name,
+    ...given: Parameters<KernelExports[Name]>
+  ): number {
     const call: (...given: number[]) => number = this.calls[name]
     for (;;) {
       const answer = call(...given)
-      if (answer === Answer.NOT_HERE) return undefined
-      if (answer === Answer.NEEDS) throw needsDisk(name)
       if (answer !== Answer.BUSY) return answer
       this.around.awaitLock()
     }
@@ -243,7 +259,23 @@ export abstract class HostCalls {
     { flags, access, follow, fdFlags, mode }: Opens,
   ): number | undefined {
     const how = access | (follow ? OpenHow.FOLLOW : 0) | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
-    return this.call("open_staged", this.caller(slot), flags, how, mode, this.stagePath(path))
+    const caller = this.caller(slot)
+    const opened = this.locked("open_staged", caller, flags, how, mode, this.stagePath(path))
+    // TypeScript can wait for the disk here.
+    if (opened === Answer.NOT_HERE || opened === Answer.NEEDS) return undefined
+    if (opened < 0 || (opened & OpenHas.TOO_LONG) === 0) return opened
+    const fd = opened & ~OpenHas.TOO_LONG
+    this.empty(caller, fd)
+    return fd
+  }
+  /** Goes on with a long file that `open` has begun to empty. That was allowed to, so nothing stops the other steps. */
+  private empty(caller: number, fd: number): void {
+    const steps = this.kernel as unknown as InSteps
+    for (;;) {
+      const [answer, more] = steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER)
+      if (answer === Answer.BUSY) this.around.awaitLock()
+      else if (answer < 0 || more === 0) return
+    }
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */
   private stagePath(path: string): number {

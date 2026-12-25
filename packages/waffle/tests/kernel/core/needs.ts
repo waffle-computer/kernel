@@ -3,7 +3,7 @@
  * which answers where a program would sleep. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
-import { Open } from "../../../kernel/abi/wire.ts"
+import { Access, Open } from "../../../kernel/abi/wire.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
@@ -291,10 +291,14 @@ function callWith(
 
 /** The calls of a host, with a core that needs the disk for each of them. */
 class Needy extends HostCalls {
-  readonly kernel = { create_host: () => Answer.NEEDS, wait_into: () => 0 }
+  readonly kernel = {
+    create_host: () => Answer.NEEDS,
+    wait_into: () => 0,
+    open_staged: () => Answer.NEEDS,
+  }
   readonly worker = WORKER
   protected readonly words = Int32Array.of(Answer.NEEDS, 0, 0)
-  protected readonly stage = new Uint8Array(0)
+  readonly stage = new Uint8Array(0)
   protected readonly around = { awaitLock() {} }
 }
 function thrownBy(act: () => unknown): string {
@@ -715,6 +719,9 @@ const cases: Cases = {
       thrownBy(() => host.wait(0, 0, 0, 0)),
       `Error: wait_into ${why}`,
     )
+    // A program that starts may have files that only the disk has, and TypeScript waits for it.
+    const asked = { flags: 0, access: Access.WRITE, follow: true, fdFlags: 0, mode: 0 }
+    f.equal("a file for a program that starts", host.open(0, "/", asked), undefined)
   },
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */

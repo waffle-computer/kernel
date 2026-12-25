@@ -55,6 +55,9 @@ export const OpenHow = {
   FD_FLAGS_SHIFT: 8,
 } as const
 
+/** Beside the descriptor that `open` answers: `O_TRUNC` has taken only a part of a long file away, and `truncate` goes on with it. */
+export const OpenHas = { TOO_LONG: 1 << 30 } as const
+
 /** To whom a job goes, when it is not a certain Worker, which has its number there. */
 export const JobFor = {
   /** Whoever can take it first. */
