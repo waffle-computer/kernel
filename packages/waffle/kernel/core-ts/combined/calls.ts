@@ -125,6 +125,8 @@ export interface FileCalls {
 export interface Lifecycle {
   exec(p: Task, request: ExecRequest): number
   spawn(p: Task, request: SpawnRequest): number
+  /** A signal has ended the `spawn` that this process waited in. */
+  leaveSpawn(p: Task): void
   forkReserve(p: Task): number
   /** It controls a terminal, as a shell with a prompt does, so it will fork for the first command. */
   willFork(p: Task): void
@@ -212,6 +214,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   isStopped(p: Task): boolean {
     return this.kernel.isStopped(p.slot)
+  }
+  /** With the TypeScript core a call that was stopped while it slept looks again before any handler runs, as it always did. */
+  stops(p: Task): number {
+    return this.kernel.core ? this.kernel.proc(p.home, P.Stops) : 0
   }
   /** Moving many bytes costs as much of a program's turn as many calls. */
   moves(bytes: number): void {
@@ -1179,6 +1185,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
       p.handled = outer
       return (ENDING >> signal & 1) !== 0
     }
+  }
+  takeAskedPage({ slot }: Task): boolean {
+    return this.files.questions.takeAsker(slot)
+  }
+  leaveSpawn(p: Task): void {
+    this.lifecycle.leaveSpawn(p)
   }
   /** The program has taken this one. When a handler's call takes several, the first counts. */
   handles(p: Task, signal: number): void {

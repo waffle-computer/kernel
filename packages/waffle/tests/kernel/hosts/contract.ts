@@ -8,6 +8,7 @@ import { noted } from "../core/noted.ts"
 import { cutOff, stopped } from "../core/stopped.ts"
 import { FILES } from "../core/together-files.ts"
 import { SHARED } from "../core/together-shared.ts"
+import { TERMINALS } from "../core/together-terminals.ts"
 import { type Subject, together } from "../core/together.ts"
 import { chooseCore } from "../core/version.ts"
 import { walks } from "../core/walks.ts"
@@ -27,12 +28,14 @@ const Kind = {
   CutOff: "cut-off",
   Together: "together",
   Files: "files",
+  Terminals: "terminals",
   Shared: "shared",
 } as const
 /** What the random programs are about. */
 const SUBJECTS: ReadonlyMap<string, Subject | undefined> = new Map([
   [Kind.Together, undefined],
   [Kind.Files, FILES],
+  [Kind.Terminals, TERMINALS],
   [Kind.Shared, SHARED],
 ])
 /** These take longest, so they are spread over several parts. */
@@ -49,10 +52,9 @@ const TRIED: Readonly<Record<Core, readonly string[]>> = {
   [Core.RUST]: PARTS.filter((part) => !part.startsWith("stops")).concat(Kind.Noted),
   [Core.CHECKED]: PARTS.concat(
     Kind.Noted,
-    spread(Kind.Stopped),
-    spread(Kind.CutOff),
-    spread(Kind.Together),
-    spread(Kind.Files),
+    [Kind.Stopped, Kind.CutOff, Kind.Together, Kind.Files, Kind.Terminals].flatMap((kind) =>
+      spread(kind),
+    ),
     spread(Kind.Shared, FEW_SHARES),
   ),
   [Core.LOADS]: spread(Kind.Elsewhere).concat(Kind.Between, Kind.Walks),

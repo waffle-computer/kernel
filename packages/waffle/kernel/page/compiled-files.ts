@@ -1,4 +1,4 @@
-/** What Workers have compiled from files before anybody started it. Workers that start later hear of it. */
+/** What Workers have compiled from files for each other. Workers that start later hear of it. */
 import type { CompiledFile } from "../worker/program.ts"
 
 /** No Worker keeps more of them. */

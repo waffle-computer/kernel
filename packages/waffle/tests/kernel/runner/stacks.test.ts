@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { readFile, realpath } from "node:fs/promises"
 import { basename } from "node:path"
-import { mappedIn, placesOf, shorten, stacksOf } from "./stacks.ts"
+import { debuggerFor, mappedIn, placesOf, shorten, stacksOf } from "./stacks.ts"
 
 const MAPPED = mappedIn(
   [
@@ -111,6 +111,32 @@ test.skipIf(process.platform !== "linux")(
 async function whenAsleep(pid: number): Promise<void> {
   while (!(await ofProcess(pid, "stat")).includes(") S ")) await Bun.sleep(1)
 }
+test("a process that asks for its own stacks is not stopped for them", async () => {
+  expect(await stacksOf(process.pid)).toBe(`no stacks of ${process.pid}: it is the one that asks`)
+})
+/** The state of a process that a debugger holds is `t`. */
+const isHeld = async (pid: number): Promise<boolean> => /\) t /i.test(await ofProcess(pid, "stat"))
+const LIMIT_S = 3
+/** `ask` is a debugger that never comes to its end. */
+async function endsLate(ask: (pid: number) => readonly string[]): Promise<void> {
+  const child = Bun.spawn(["sleep", "60"])
+  try {
+    await whenAsleep(child.pid)
+    expect(await stacksOf(child.pid, ask(child.pid), LIMIT_S)).toMatch(
+      /^stacks of |says nothing in 3 s$/,
+    )
+    while (await isHeld(child.pid)) await Bun.sleep(1)
+    expect(child.exitCode).toBeNull()
+  } finally {
+    child.kill("SIGKILL")
+    await child.exited
+  }
+}
+test.skipIf(process.platform !== "linux")(
+  "a debugger that hangs is ended, also when it doesn't want to, and what it leaves behind is not waited for",
+  () => endsLate(() => ["sh", "-c", "trap '' TERM; setsid sleep 20 & while :; do wait; done"]),
+  15_000,
+)
 // Only there is it known that a debugger is installed and may look into another process.
 test.skipIf(process.platform !== "linux" || !process.env.GITHUB_ACTIONS)(
   "in CI there is a debugger that sees where another process waits, and lets it go on",
@@ -127,5 +153,15 @@ test.skipIf(process.platform !== "linux" || !process.env.GITHUB_ACTIONS)(
       await child.exited
     }
   },
+  60_000,
+)
+test.skipIf(process.platform !== "linux" || !process.env.GITHUB_ACTIONS)(
+  "in CI the debugger lets a process go on when it hangs itself",
+  () =>
+    endsLate((pid) =>
+      debuggerFor(pid)!.concat(
+        Bun.which("gdb") ? ["-ex", "shell sleep 60"] : ["-o", "platform shell sleep 60"],
+      ),
+    ),
   60_000,
 )

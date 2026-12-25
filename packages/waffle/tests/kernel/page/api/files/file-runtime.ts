@@ -6,20 +6,20 @@ import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
+import type { Life } from "../../../../../kernel/page/api/page.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   DISK_OWNER,
   Files,
-  FilesInRust,
   Head,
   isDirty,
   Kernel,
   type KernelLayout,
   kernelLayout,
   PAGE_OWNER,
-  type PageCore,
+  type PageInRust,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -50,6 +50,7 @@ export interface Wanted {
 export interface FileRuntime {
   readonly runtime: Runtime
   readonly filesystem: Runtime["filesystem"]
+  readonly life: Life | undefined
   /** The page's own, to look at. */
   readonly files: PageFiles
   /** As a program has them. */
@@ -57,7 +58,7 @@ export interface FileRuntime {
   /** What the page asks for changes. */
   readonly watches: FileWatches
   /** Nothing when all of it is in TypeScript. */
-  readonly core: PageCore | undefined
+  readonly core: PageInRust | undefined
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -110,9 +111,9 @@ export async function fileRuntime({
   const { memory, core: modules } = memoryFor(at)
   const endDisk = startDisk({ memory, at }, { disk, file, pages })
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const { runtime, lastCalls, supplies, resolve } = startLater(options)
+  const { runtime, life, lastCalls, supplies, resolve } = startLater(options)
   const core = pageCore(kernel, modules)
-  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
+  const files = new PageFiles(memory, at, lastCalls, core?.files)
   const watches = watchesFor(kernel, files)
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
@@ -141,6 +142,7 @@ export async function fileRuntime({
   })
   return {
     runtime,
+    life,
     filesystem: runtime.filesystem,
     files,
     others,
