@@ -312,8 +312,8 @@ testReleased(
       ProcState.Running,
       other.worker,
     ])
-    // It has the output of the command, which is over only now.
-    other.end(child, 0)
+    // It has the output of the command, which is over only now, when the browser has ended that Worker.
+    await kernel.recover(other.worker)
     expect(await ended).toEqual({ code: 0, signal: 0 })
     expect(kernel.audit()).toEqual([])
   },
