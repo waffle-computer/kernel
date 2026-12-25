@@ -10,6 +10,9 @@ const SCRIPTS: readonly (readonly [script: string, core: Core])[] = [
   ["second-module", Core.CHECKED],
   // It builds the core with faults in it, and asks for none of the builds.
   ["refused", Core.CHECKED],
+  // It builds the part for lanes, with and without its limit.
+  ["lane-room", Core.RUST],
+  ["lane-calls", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
   ["meeting", Core.CHECKED],
