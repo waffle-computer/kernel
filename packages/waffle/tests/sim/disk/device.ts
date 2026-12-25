@@ -240,6 +240,9 @@ export class Device {
   steps = 0
   /** Writes of a root record since then. */
   private roots = 0
+  /** The last record that this tab wanted in each of the two places, and where only a part of one has arrived. */
+  private readonly wantedRoots = new Map<number, string>()
+  private readonly tornRoots = new Set<number>()
   private counts = new Map<IoCall, number>()
   /** The same since the first write for a commit. */
   private inCommits = new Map<IoCall, number>()
@@ -400,7 +403,7 @@ export class Device {
   }
 
   private write(from: Uint8Array, at: number): number {
-    if (isRoot({ at, length: from.length })) this.medium.wantRoot(from)
+    if (isRoot({ at, length: from.length })) this.wantRoot(from, at)
     this.report.during()
     const fault = this.fateOf(IoCall.WRITE, { at, length: from.length }, () => {
       const got = from.subarray(0, this.plan.sectors * SECTOR)
@@ -422,10 +425,26 @@ export class Device {
     return length
   }
 
+  private wantRoot(record: Uint8Array, at: number): void {
+    this.medium.wantRoot(record)
+    this.wantedRoots.set(Math.floor(at / BLOCK), record.join(" "))
+  }
   private put(bytes: Uint8Array, at: number): void {
     const before = this.rootAt(at)
     this.medium.write(bytes, at)
-    if (this.rootAt(at) !== before) this.report.changedRoot()
+    const now = this.rootAt(at)
+    if (now === before) return
+    this.report.changedRoot()
+    const block = Math.floor(at / BLOCK)
+    if (now === this.wantedRoots.get(block)) this.tornRoots.delete(block)
+    else this.tornRoots.add(block)
+  }
+  /**
+   * A write of this tab has changed a root record, and not all of it has arrived. What is there now can still be a whole one:
+   * on a piece of a newer record, a piece can make the old one again.
+   */
+  get hasTornRoot(): boolean {
+    return this.tornRoots.size > 0
   }
   /** The record in the place that a write at `at` goes to, or nothing when it goes elsewhere. */
   private rootAt(at: number): string {

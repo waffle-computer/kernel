@@ -76,6 +76,8 @@ const tears = (root: number, bytes: number, part: Partial<Fault> = {}): Fault =>
 })
 /** All of a mark, but not all of the record. */
 const WITH_MARK = 64
+/** The number of the record, but nothing of the mark behind it, and with one word of that. */
+const [WITH_NUMBER, WITH_FIRST_OF_MARK] = [36, 40] as const
 /** A mount reads the two root records, then without a tree the log, and then what the last commit wrote. */
 const cannotRead = (nth: number, times = 1): Partial<Turn> => ({
   faults: [fault({ call: IoCall.READ, nth, times, mounting: true })],
@@ -334,29 +336,33 @@ export const recordWithoutFlush: DiskInput = {
 }
 
 /**
- * One commit has the first pages of `/b`, whose contents come from elsewhere, and what is written `beside` them. The next one
- * has no contents, but the second root record of a new tree, which says that the one before was saved. Only one flush at a
- * time is not certain.
+ * One commit has the pages that `last` writes. The next one has no contents, but the second root record of a new tree, which
+ * says that the one before was saved. Only one flush at a time is not certain.
  */
-const bringsPages = (...beside: readonly Op[]): DiskInput => ({
+const losesPagesOf = (last: readonly Op[], first: readonly Op[]): DiskInput => ({
   ...scenario(
     CHROMIUM,
     turn([write, sync]),
-    turn(
-      [op(OpKind.PEND, { path: "/b", length: MAPPED_BLOCKS * BLOCK }), sync].concat(
-        chmodAndSync(APART - 1),
-        begin(op(OpKind.BRING, { path: "/b", length: MAPPED_BLOCKS * BLOCK })),
-        beside,
-        sync,
-        chmodAndSync(1),
-      ),
-      { ...NEW_TREES, probes: 1 },
-    ),
+    turn(first.concat(sync, chmodAndSync(APART - 1), last, sync, chmodAndSync(1)), {
+      ...NEW_TREES,
+      probes: 1,
+    }),
   ),
   loose: 1,
 })
-export const pagesToCome = bringsPages()
-export const pagesToComeBesideFile = bringsPages(third)
+const LONG = { path: "/b", length: MAPPED_BLOCKS * BLOCK }
+const comesFromElsewhere = op(OpKind.PEND, LONG)
+const bringsSome = begin(op(OpKind.BRING, LONG))
+export const pagesToCome = losesPagesOf([bringsSome], [comesFromElsewhere])
+export const pagesToComeBesideFile = losesPagesOf([bringsSome, third], [comesFromElsewhere])
+/** The last pages, and that these are all. */
+export const lastPagesArrive = losesPagesOf(
+  [op(OpKind.ARRIVE, LONG)],
+  [comesFromElsewhere, op(OpKind.BRING, LONG)],
+)
+const deletesOpenFile = [third, op(OpKind.KEEP, { path: "/c" }), op(OpKind.UNLINK, { path: "/c" })]
+export const pagesWithoutName = losesPagesOf([writeKept], deletesOpenFile)
+export const pagesWithoutNameBesideFile = losesPagesOf([writeKept, third], deletesOpenFile)
 
 /** On a disk that keeps what a flush has saved: of the first root record only two bytes arrive, before anything is saved. */
 export const firstRecordCut = scenario(
@@ -1019,6 +1025,30 @@ export const cases = {
     turn([other, sync], HIDDEN),
     turn([mkdir, sync, chmod, sync], {
       faults: [tears(1, WITH_MARK, { kind: FaultKind.TORN_ENDED })],
+    }),
+    turn([read]),
+  ),
+  /**
+   * A piece of a newer root record has made the older one useless. The next tab wants to write the older one's number again, and
+   * of that only the beginning arrives. So the older record is whole again, although nobody has written it.
+   */
+  "old-root-record-is-whole-again": scenario(
+    CHROMIUM,
+    turn([write, sync, chmod, sync, chmod, sync], {
+      ...NEW_TREES,
+      faults: [tears(2, WITH_FIRST_OF_MARK, { kind: FaultKind.TORN_ENDED })],
+    }),
+    turn([other, sync], { faults: [tears(1, WITH_NUMBER, { kind: FaultKind.TORN_ENDED })] }),
+    turn([read]),
+  ),
+  /** The file ends for a tab while such a piece is there, and before the tab has written anything. It goes on. */
+  "old-piece-of-a-root-record": scenario(
+    CHROMIUM,
+    turn([write, sync, chmod, sync], {
+      faults: [tears(1, WITH_MARK, { kind: FaultKind.TORN_ENDED })],
+    }),
+    turn([other, sync], {
+      faults: [fault({ call: IoCall.WRITE, nth: 0, kind: FaultKind.ENDED })],
     }),
     turn([read]),
   ),

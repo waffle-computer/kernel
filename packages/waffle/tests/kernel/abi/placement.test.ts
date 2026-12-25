@@ -256,6 +256,29 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
     expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
     expect(did.waits).toBe(1)
   })
+  test("is asked for before a time limit ends the call, and is not in its way once the dispatcher leaves it", async () => {
+    const { did, seat, placements } = untaken(leaves)
+    // What `ppoll` and `epoll_pwait` do with a mask when the time is up.
+    const call = (): number => (seat.isLeft ? 0 : BLOCK)
+    const limited = placements[kind].blocking(seat, once(0, { restart: Restart.NOHAND, call }))
+    for (let round = 0; round < 2; round++) {
+      did.asked = 0
+      expect(await begins[kind](limited)(0, 0)).toBe(0)
+      expect(did.asked).toBeGreaterThan(0)
+    }
+    expect(did.waits).toBe(0)
+  })
+  test("is due again for a call that a handler makes meanwhile", async () => {
+    const marks: boolean[] = []
+    const { seat, placements } = untaken(() => {
+      marks.push(seat.isLeft)
+      return 0
+    })
+    const spec = twice({ restart: Restart.SYS })
+    expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
+    expect(marks).toContain(false)
+    expect(marks).not.toContain(true)
+  })
   test("gives way each time that a dispatcher leaves it", async () => {
     const { did, seat, placements } = untaken(leaves)
     const seldom = placements[kind].plain(seat, once(0).call as never, "ii", NEVER_ENDS)
