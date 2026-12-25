@@ -161,6 +161,11 @@ export class Tab {
     const { actor, locks } = this.page
     return holderIn(locks) === actor.name || this.holder?.isEnding === false
   }
+  /** Its page has the lock only to see whether it was free. See `Known.STOPPED_WHILE_LOOKING`. */
+  get isLooking(): boolean {
+    const { actor, locks } = this.page
+    return this.state.role === Role.Joining && holderIn(locks) === actor.name
+  }
   private get isDiskInLine(): boolean {
     return this.page.workers.some((worker) => !worker.isEnding && isQueued(worker))
   }

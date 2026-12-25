@@ -16,5 +16,11 @@ export const Known = {
    * end, although nobody else has used the volume.
    */
   LOSES_TO_THE_LINE: "known.a-busy-follower-costs-a-tab-its-runtime",
+  /**
+   * A page that joins takes the volume's lock for a moment, to see whether it is free. One that is hidden and busy just then can be
+   * stopped before it has heard the answer. In Chromium it keeps the lock, and no other tab can start until somebody looks at it or
+   * closes it.
+   */
+  STOPPED_WHILE_LOOKING: "known.a-hidden-tab-is-stopped-with-the-lock-that-it-looked-at",
 } as const
 export type Known = (typeof Known)[keyof typeof Known]

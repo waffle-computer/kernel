@@ -29,6 +29,14 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
     step(Act.HIDE, 0, 600),
     step(Act.SHOW, 0, REST_MS),
   ),
+  // The first tab is opened in the background, and its page is busy at once. The browser looks often whether it can stop it.
+  [Known.STOPPED_WHILE_LOOKING]: {
+    engine: Engine.Chromium,
+    tabs: [{ ...PHONE, startsHidden: true }, PHONE],
+    steps: [step(Act.PUBLISH, 1, 3)]
+      .concat(Array.from({ length: 8 }, () => step(Act.SUSPEND, 0)))
+      .concat(step(Act.STALL, 0, 2 * REST_MS, 1)),
+  },
 }
 
 /** What was wrong once. */

@@ -206,6 +206,7 @@ export class Rules {
   private lookAtStopped(tab: Tab): void {
     const givesUp = tab.kind.parks || tab.isKept
     const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving
+    if (isWrong && tab.isLooking) return this.reach(Known.STOPPED_WHILE_LOOKING)
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
   }
   private lookAtLeader(tab: Tab): void {
