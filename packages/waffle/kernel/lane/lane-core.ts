@@ -14,6 +14,14 @@ const TRIED: Readonly<Record<string, readonly string[]>> = {
   wasi_snapshot_preview1: ["fd_read", "fd_write"],
   runtime_fs: ["path_filestat_ext"],
 }
+/** Calls that went on in TypeScript, for whoever measures. */
+export const left = { calls: 0 }
+const counting =
+  (call: unknown) =>
+  (...args: number[]): number => {
+    left.calls++
+    return (call as (...args: number[]) => number)(...args)
+  }
 const interrupted = (): number => EINTR
 /** The call has to wait, and is made again as a whole after that. This Worker answers all lanes, so it may not sleep in one. */
 export class WouldWait extends Error {
@@ -98,7 +106,7 @@ export function besideLane(
     make: (fast: Call, slow: Call) => Call,
   ): void => {
     const slow = own[module]?.[name] as Call | undefined
-    if (slow) own[module]![name] = as(make(from[name] as unknown as Call, slow))
+    if (slow) own[module]![name] = as(make(from[name] as unknown as Call, counting(slow)))
   }
   wrap("runtime_fs", "path_filestat_ext", files, (fast, slow) => (...args) => {
     const [directory, flags, path, pathBytes, out, outBytes] = args as [

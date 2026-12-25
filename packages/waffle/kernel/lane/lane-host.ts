@@ -48,7 +48,7 @@ import {
   Turn,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
-import { besideLane, WouldWait } from "./lane-core.ts"
+import { besideLane, left, WouldWait } from "./lane-core.ts"
 import type { RunnerInit } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
@@ -466,6 +466,7 @@ export class LaneHost extends Host {
     const p = runner.task
     if (!p) return
     this.conclude(p, error)
+    if (this.core) console.log(`lane: ${left.calls} calls left to TypeScript`)
     runner.task = undefined
     this.waiting.delete(p.slot)
     this.reply(runner, Reply.Gone, 0)
