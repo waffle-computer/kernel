@@ -366,8 +366,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   reserve_memory: "the same word as `count_memory`",
   set_memory_pages: "one word, which only the programs in the memory use",
   grow_memory: "the same word",
-  begin_starving: "a bit of the Worker's own, which is cleared when somebody buries it",
-  end_starving: "the same bit",
+  starve: "a number that is counted once too often makes everybody look once more",
   be_ready: "one word of the Worker's own",
   set_idle:
     "two words of the Worker's own, and the one that is first says nothing without the other",

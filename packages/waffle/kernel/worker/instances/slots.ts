@@ -7,9 +7,9 @@
  * WebKit takes milliseconds to make a memory, and from the fourth on it collects garbage for each. So a Worker with nothing
  * else to do also makes a few empty ones, and the first commands that somebody types need not wait for that.
  */
-import { GLOBAL_PREFIX } from "./first-memory.ts"
+import { GLOBAL_PREFIX } from "../first-memory.ts"
+import { dropLarge, type Image, PAGE, type Program, sizeOf, weightOf } from "../program.ts"
 import type { MemoryBudget } from "./memory-budget.ts"
-import { dropLarge, type Image, PAGE, type Program, sizeOf, weightOf } from "./program.ts"
 
 export interface SlotLimits {
   /** How many instances a Worker keeps, and how many pages they have together. */
@@ -56,8 +56,10 @@ export class Slots {
   /** Empty memories for later programs, and what the last new one asked of its memory. */
   private readonly empty: WebAssembly.Memory[] = []
   private asked: Program["outside"]
-  /** Instances let go since the last collection that this Worker asked for. */
+  /** Instances let go since this Worker last asked its engine to collect. */
   private dead = 0
+  /** That time the engine had a memory to give, so it may have collected nothing. */
+  private isUnsure = false
   readonly counts: SlotCounts = {
     made: 0,
     reused: 0,
@@ -74,6 +76,8 @@ export class Slots {
     private readonly fresh?: (program: Program) => Image,
     /** Lets go of what this Worker keeps elsewhere, and answers how many instances those were. */
     private readonly others: () => number = () => 0,
+    /** Asks the engine to collect, see `hasMemory`. */
+    private readonly mayNotCollect = hasMemory,
   ) {}
 
   /** What they and the empty memories have, in pages. */
@@ -91,15 +95,17 @@ export class Slots {
     return image
   }
   /**
-   * A memory for a new instance of `program`, as empty as a new one. It may be smaller. Undefined when there is none, or when
-   * instances make their memories themselves.
+   * A memory for a new instance of `program`, as empty as a new one. It may be smaller. When no instance begins in it, it is let
+   * go. Undefined when there is none, or when instances make their memories themselves.
    */
   takeMemory(program: Program): WebAssembly.Memory | undefined {
     const { outside } = program
     if (!outside) return undefined
     if (outside.maximum !== this.asked?.maximum) this.dropEmpty()
     this.asked = outside
-    return this.empty.pop() ?? this.passOn(program)
+    const memory = this.empty.pop() ?? this.passOn(program)
+    if (memory) this.dead++
+    return memory
   }
   /**
    * That of a program that has run only once, and may never come back. WebKit collects garbage for each new memory once its
@@ -136,13 +142,14 @@ export class Slots {
     }
   }
   /** There are none until the next new program, or somebody without room would have them made and dropped again and again. */
-  private dropEmpty(): void {
+  dropEmpty(): void {
     this.asked = undefined
     this.dead += this.empty.length
     while (this.empty.pop()) this.budget.gone(1)
   }
   /** A new instance has begun in such a memory. Its globals are new. */
   begun(image: Image): void {
+    this.dead--
     if (this.fresh) this.check(image, "in the memory of another program", differentMemory)
   }
   /** The program in `image` is gone. */
@@ -175,8 +182,9 @@ export class Slots {
   rest(): void {
     this.shrink(this.most.slots, this.most.rested ?? RESTED)
     if (dropLarge()) this.dead++
-    if (this.dead === 0) return
+    if (this.dead === 0 && !this.isUnsure) return
     this.dead = 0
+    this.isUnsure = false
     collect()
   }
   /** The Worker has nothing else to do. */
@@ -194,27 +202,41 @@ export class Slots {
     this.counts.dropped++
     this.dead++
   }
-  /** Another Worker cannot get a memory. No engine has a call to collect, but V8 does it when a new one is asked for in vain. */
-  makeRoom(): void {
+  /**
+   * A program finds no memory, here or in another Worker. What was let go counts no more at once. The engine is asked to
+   * collect it, which can take milliseconds, so that happens once for what was let go. Only with `isExhausted`, when an engine
+   * had no memory, may another attempt collect what the last one has not.
+   */
+  makeRoom(isExhausted = false): void {
     this.dead += this.others()
     for (const image of this.idle.splice(0)) this.drop(image)
     this.pages = 0
     this.dropEmpty()
     if (dropLarge()) this.dead++
-    if (this.dead === 0) return
+    const mayHelp = this.dead > 0 || (isExhausted && this.isUnsure)
+    if (!mayHelp) return
     this.dead = 0
-    try {
-      new WebAssembly.Memory({ initial: 1, maximum: 1 })
-      this.dead = 1
-    } catch {
-      // Collected, and still no room.
-    }
+    this.isUnsure = this.mayNotCollect()
   }
   private check(image: Image, when: string, compare = difference): void {
     this.counts.checked++
     const found = compare(image, this.fresh!(image.program))
     if (found && this.counts.wrong.length < 20)
       this.counts.wrong.push(`${image.program.name} ${when}: ${found}`)
+  }
+}
+
+/**
+ * Whether the engine has a memory to give. No engine has a call to collect, but WebKit does it for each new memory once its fast
+ * places are taken, and V8 when it has none.
+ */
+function hasMemory(): boolean {
+  try {
+    new WebAssembly.Memory({ initial: 1, maximum: 1 })
+    return true
+  } catch {
+    // Collected, and still no room.
+    return false
   }
 }
 

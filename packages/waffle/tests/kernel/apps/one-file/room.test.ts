@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { ENOMEM } from "../../../../kernel/abi/wire.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
-import type { MemoryLimits } from "../../../../kernel/worker/memory-budget.ts"
+import type { MemoryLimits } from "../../../../kernel/worker/instances/memory-budget.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
 import { endApp, Kernel, Signal, startErrnoOf } from "../../core.ts"

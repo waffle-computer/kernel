@@ -203,8 +203,7 @@ export interface WithoutLock {
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
   grow_memory(memory: number, from: number, to: number): number
-  begin_starving(caller: number): undefined
-  end_starving(caller: number): undefined
+  starve(caller: number, isExhausted: number): number
   be_ready(caller: number): undefined
   set_idle(caller: number, isIdle: number): undefined
   set_load(caller: number, processes: number): undefined
@@ -869,7 +868,7 @@ export abstract class HostCalls {
     return true
   }
 
-  // Memories of programs. The first seven take no lock.
+  // Memories of programs. The first six take no lock.
 
   countMemory(pages: number): number | undefined {
     return this.withoutLock("count_memory", this.caller(0), pages)
@@ -888,13 +887,9 @@ export abstract class HostCalls {
   growMemory(memory: number, from: number, to: number): boolean {
     return this.withoutLock("grow_memory", memory, from, to) !== 0
   }
-  beginStarving(): true {
-    this.withoutLock("begin_starving", this.caller(0))
-    return true
-  }
-  endStarving(): true {
-    this.withoutLock("end_starving", this.caller(0))
-    return true
+  /** How often that has been asked. */
+  starve(isExhausted: boolean): number | undefined {
+    return this.withoutLock("starve", this.caller(0), Number(isExhausted))
   }
   releaseMemory(slot: number): true {
     return this.do("release_memory", this.caller(slot))

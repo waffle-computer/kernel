@@ -4,9 +4,9 @@
  */
 import { expect, test } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { MEMORY } from "../../../kernel/worker/memory-budget.ts"
-import type { Program } from "../../../kernel/worker/program.ts"
-import { Slots } from "../../../kernel/worker/slots.ts"
+import { MEMORY } from "../../../kernel/worker/instances/memory-budget.ts"
+import { Slots } from "../../../kernel/worker/instances/slots.ts"
+import type { Image, Program } from "../../../kernel/worker/program.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
 import { Kernel } from "../core.ts"
@@ -196,6 +196,45 @@ testInRust("the memories of all Workers count", async () => {
   // The first one takes the empty memory, and the second one that of `clear`.
   expect(await memories(host, "seq 1; wc /dev/null")).toEqual({ made: 1, passedOn: 1 })
   expect(await afterwards(host)).toEqual({ ahead: 1, held: 7 })
+})
+testInRust("none are made while a program waits for room, or after it has found none", async () => {
+  const memory = { ...MEMORY, pages: 1000, spare: 0 }
+  const host = await boot({ memory })
+  expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 2, held: 4 })
+  host.slots.makeRoom()
+  // Others have left just enough for empty ones.
+  const others = memory.pages - 4
+  host.kernel.countMemory(others)
+  expect((await sh(host, "", { argv: ["/usr/bin/clear"] })).status).not.toBe(0)
+  expect(host.counters.starved).toBeGreaterThan(0)
+  expect(await afterwards(host)).toEqual({ ahead: 2, held: 0 })
+  host.kernel.countMemory(-others)
+  expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 4, held: 4 })
+})
+test("a memory in which no program has begun is collected when somebody needs the room", () => {
+  let attempts = 0
+  const empty = () => new WebAssembly.Memory({ initial: 1, maximum: 64 })
+  const budget = { empty, count: () => {}, gone: () => {}, memories: 0 }
+  const limits = { slots: 1, pages: 1, grown: 0, ahead: 1 }
+  const slots = new Slots(budget, limits, undefined, undefined, () => {
+    attempts++
+    return true
+  })
+  const program = { runs: 1, first: { pages: 2 }, outside: { initial: 2, maximum: 64 } } as Program
+  const take = (): void => {
+    expect(slots.takeMemory(program)).toBeUndefined()
+    slots.tidy()
+    expect(slots.takeMemory(program)).toBeInstanceOf(WebAssembly.Memory)
+  }
+  take()
+  slots.makeRoom()
+  expect(attempts).toBe(1)
+  take()
+  slots.begun({ program } as Image)
+  slots.makeRoom()
+  expect(attempts).toBe(1)
 })
 test("they are made once a program has asked for one, and not again when somebody needs the room", () => {
   const asked: number[] = []

@@ -2,9 +2,9 @@
 import type { Around, CoreModules, Question, RustCore } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission/admitted.ts"
-import type { MemoryLimits } from "./memory-budget.ts"
+import type { MemoryLimits } from "./instances/memory-budget.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
-import type { SlotLimits } from "./slots.ts"
+import type { SlotLimits } from "./instances/slots.ts"
 
 /** When a program goes to another Worker instead of the one its parent is in. */
 export enum Spread {

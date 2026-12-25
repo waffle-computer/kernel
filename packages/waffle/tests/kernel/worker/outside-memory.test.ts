@@ -2,15 +2,20 @@
 import { expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
+import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import type { Admission } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
-import { MemoryBudget, type MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
+import {
+  type Held,
+  MemoryBudget,
+  type MemoryLimits,
+} from "../../../kernel/worker/instances/memory-budget.ts"
 import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { Kernel, kernelLayout, newMemory, NONE, OpenFlag, ROOT_INO } from "../core.ts"
+import { Kernel, kernelLayout, newMemory, NONE, OpenFlag, ROOT_INO, Task } from "../core.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
 import {
   build,
@@ -240,9 +245,10 @@ test("the checked build notices when a Worker gives back more than it had", () =
 })
 test("what is held for a file counts until it is given back once", () => {
   const { kernel, budget: counted } = budget(true)
-  const held = counted.hold(1000 * PAGE + 1)!
+  const hold = (bytes: number) => counted.hold(new Task(0, 1), { rounds: undefined }, bytes)
+  const held = hold(1000 * PAGE + 1) as Held
   expect(kernel.memoryHeld()).toBe(1000)
-  expect(counted.hold(LIMITS.pages * PAGE)).toBeUndefined()
+  expect(hold(LIMITS.pages * PAGE)).toBe(-ENOMEM)
   held.back()
   held.back()
   expect(kernel.memoryHeld()).toBe(0)
@@ -308,12 +314,18 @@ testReleased("a program gets its memory only when the page has counted it", asyn
     maximum,
   }
   host.slots.makeRoom()
+  // That can never be enough, so nobody is asked for room.
   memory.pages = initial - 1
   expect(await clear()).not.toBe(0)
+  expect(host.counters.starved).toBe(0)
+  memory.pages = initial
+  // Another program has one of these pages, and keeps it.
+  host.kernel.countMemory(1)
+  expect(await clear()).not.toBe(0)
   expect(host.counters.starved).toBeGreaterThan(0)
+  host.kernel.countMemory(-1)
   expect(made).toBe(0)
   isRight(host)
-  memory.pages = initial
   expect(await clear()).toBe(0)
   expect(made).toBe(1)
   isRight(host)

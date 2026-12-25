@@ -6,6 +6,7 @@ import {
   G,
   Job,
   type JobRequest,
+  Kernel,
   M,
   MaskChange,
   MAX_MEMORIES,
@@ -591,20 +592,18 @@ const PAGES: Cases = {
   "ask all Workers for a memory": {
     isInPieces: true,
     prepare: comes,
-    call: (p) => {
-      const { kernel } = p
-      const { onWake } = kernel
-      let heard = 0
-      kernel.onStarving = () => void heard++
-      kernel.onWake = (slot) => {
+    call: ({ kernel, world: { at } }) => {
+      // It only looks at the tables, so it needs no core of its own.
+      const other = new Kernel(kernel.memory, at, OTHER)
+      const heard: boolean[] = []
+      for (const each of [kernel, other])
+        each.onStarving = (isExhausted) => void heard.push(isExhausted)
+      for (const isExhausted of [false, true, true]) {
+        kernel.starve(isExhausted)
         kernel.helpStarving()
-        onWake?.(slot)
+        for (let i = 0; i < 2; i++) other.helpStarving()
       }
-      kernel.starve(0)
-      kernel.onWake = onWake
-      const during = heard > 0
-      kernel.helpStarving()
-      return [during, heard].join()
+      return heard.join()
     },
   },
 }

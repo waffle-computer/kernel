@@ -196,8 +196,6 @@ fn close_orphans(me: Locked) {
 }
 /// What the Worker told about itself.
 fn clear(me: Locked, gone: WorkerId) {
-    // It may have ended while it waited for a memory.
-    global::starves(gone, false);
     let row = gone.row();
     for word in [
         row.memories(),

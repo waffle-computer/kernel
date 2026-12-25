@@ -23,8 +23,6 @@ export const LANES = MAX_WORKERS - 1
 /** The page and the disk Worker take the lock too, as two more owners. */
 export const PAGE_OWNER = MAX_WORKERS
 export const DISK_OWNER = MAX_WORKERS + 1
-/** Words of a mask of all of them. */
-export const OWNER_WORDS = (DISK_OWNER >>> 5) + 1
 /** As many as Linux allows a process at first. */
 export const MAX_FDS = 1024
 /** What a process can have limits of, by the numbers of `setrlimit`, and the words for each. */
@@ -111,8 +109,10 @@ export enum G {
   ProcHigh = 66,
   /** The last `F.Mark` that was given. */
   Marks = 67,
-  /** Who cannot get a Wasm memory at the moment, a bit each: `OWNER_WORDS` words. */
+  /** How often a Worker found that all programs have what they may, and asked the others for what they only keep. */
   Starving = 68,
+  /** The same when its engine had no memory. The next word is free. */
+  Exhausted = 69,
   /** The longest idle time that `/proc` has told anybody, in ticks. */
   Idle = 71,
   /** Who waits for the disk Worker. */

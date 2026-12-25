@@ -3,7 +3,7 @@
  * another one, so any number of them can wait here.
  */
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
-import { EAGAIN } from "../abi/wire.ts"
+import { EAGAIN, ENOMEM } from "../abi/wire.ts"
 import type { StartedAs } from "./start-request.ts"
 import {
   type Entrance,
@@ -15,6 +15,7 @@ import {
 import {
   alarmOf,
   type Files,
+  ForRoom,
   type Kernel,
   HOME,
   Job,
@@ -29,6 +30,7 @@ import {
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
+import type { Waiting } from "./instances/memory-budget.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
 import { arenaOf, type Image, Mode, type Program, rewind, type Snapshot } from "./program.ts"
@@ -339,10 +341,12 @@ export class SuspendHost extends Host {
     this.counters.suspends++
     this.current = undefined
     const seen = this.kernel.parkedAt
-    const { image, yielding } = p
+    const { image, yielding, needsRoom } = p
+    p.needsRoom = ForRoom.NO
     // While its child waits, the parent can go on. It needs an instance of its own for that.
     const isFirstTurn = yielding && !this.computing.has(p) && this.mayBeThrough(p)
-    if (image && image.lenders.length > 0 && !isFirstTurn) {
+    const waitsAlone = needsRoom === ForRoom.NO || !this.waitTogether(image, needsRoom)
+    if (image && image.lenders.length > 0 && !isFirstTurn && waitsAlone) {
       tryStack(FRAMES_AHEAD)
       this.split(image, yielding)
     }
@@ -370,6 +374,16 @@ export class SuspendHost extends Host {
       if (this.listener.called || this.kernel.queued > 0) tryStack(FRAMES_AHEAD)
       this.look()
     })
+  }
+  /**
+   * Whether the parents that lent `image` wait as well when its program needs room. They would need room themselves, and end
+   * without it. But nobody may hold them by asking again and again, so they do that for one call only.
+   */
+  private waitTogether(image: Image | undefined, needsRoom: ForRoom): boolean {
+    if (!image) return false
+    const parents = image.lenders.map(({ proc }) => proc)
+    if (needsRoom === ForRoom.BEGINS) for (const parent of parents) parent.waitsBelow++
+    return parents.every(({ waitsBelow }) => waitsBelow <= 1)
   }
   /** Its stack was full in the middle of `pause`. It ends, so it will not wait any more. */
   private comeBack(p: Task): void {
@@ -587,6 +601,41 @@ export class SuspendHost extends Host {
     const image = start(result === BLOCK ? 0 : -result)
     if (image) this.enter(image)
     else this.suspended()
+  }
+  protected launchWithRoom(p: Task, program: Program): undefined {
+    const get = (): Image | undefined => this.instances.get(program, p, 0, true)
+    void this.withRoom(p, get, (got) => {
+      const image = got
+        ? this.startIn(got, p, program)
+        : this.startCompiled(p, program, this.whyNoRoom())
+      if (image) this.enter(image)
+      else this.suspended()
+    })
+  }
+  /**
+   * `get` an instance for `p` as soon as there is room, and `goOn` with it. With none when there will be no room, or when somebody
+   * has ended `p`. It tries, because only that tells what is missing: a program with threads often gets a shared memory that is
+   * there already.
+   */
+  private async withRoom(
+    p: Task,
+    get: () => Image | undefined,
+    goOn: (image: Image | undefined) => void,
+  ): Promise<void> {
+    const at: Waiting = { rounds: undefined }
+    let image: Image | undefined
+    const isOver = (): boolean => {
+      image = get()
+      return image !== undefined || this.instances.whyNone !== BLOCK
+    }
+    this.resumed()
+    while (!this.calls.gone(p) && this.budget.room(p, at, isOver) === BLOCK) await this.pause(p)
+    goOn(image)
+  }
+  /** Why the last program got no instance, when nobody waits for room any more. */
+  private whyNoRoom(): number {
+    const { whyNone } = this.instances
+    return whyNone === BLOCK ? ENOMEM : whyNone
   }
   protected startCommand(p: Task, given: StartedAs): void {
     this.resumed()
@@ -911,15 +960,28 @@ export class SuspendHost extends Host {
   /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is no room ends. */
   private moveIn(program: Program, lenders: Snapshot[]): void {
     for (let lender = this.nextLender(lenders); lender; lender = this.nextLender(lenders)) {
-      const home = this.second(program, lender.proc, lender.pages)
-      if (home) return this.goHome(home, lenders, lender)
-      lender.proc.over = signaled(Signal.KILL)
+      const home = this.second(program, lender.proc, lender.pages, true)
+      if (home) {
+        this.resumed()
+        return this.goHome(home, lenders, lender)
+      }
+      if (this.instances.whyNone === BLOCK) return this.moveInWithRoom(program, lenders, lender)
       this.bury(lender, lenders)
     }
   }
+  /** The same once there is room for `first`. */
+  private moveInWithRoom(program: Program, lenders: Snapshot[], first: Snapshot): void {
+    const { proc, pages } = first
+    const get = (): Image | undefined => this.second(program, proc, pages, true)
+    void this.withRoom(proc, get, (home) => {
+      if (home) return this.goHome(home, lenders, first)
+      this.suspended()
+      this.bury(first, lenders)
+      this.moveIn(program, lenders)
+    })
+  }
   private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
     home.lenders = lenders
-    this.resumed()
     this.go(this.back(home, first))
   }
 }
