@@ -93,6 +93,7 @@ export class Realm {
   note(kind: number, a?: number, b?: number, d?: number): void {
     const { baton } = this
     if (baton.over) throw baton.over
+    baton.settle()
     baton.note(baton.me, kind, a, b, d)
   }
   /** What nobody has caught ends the run. Only an actor's own end does not: nobody hears of an error in a Worker that is gone. */

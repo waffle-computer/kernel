@@ -11,6 +11,7 @@ use ground::say;
 use ground::tables::global;
 use ground::tables::store::Mode;
 use ground::text::Text;
+use ground::word::{Own, Word};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -45,6 +46,41 @@ pub extern "C" fn stop_half_way(worker: u32, value: i32) -> Answer {
     lock::with(&mut outside, worker, move |locked| -> Result<(), Refusal> {
         locked.set(global::demand(), value);
         ground::trap()
+    })
+    .into()
+}
+/// Two words that only change together.
+#[repr(C)]
+pub struct Pair {
+    first: Word<i32>,
+    second: Word<i32>,
+}
+/// What the last change of one Worker has found there, and how many of its changes have got so far.
+#[repr(C)]
+pub struct Seen {
+    first: Own<i32>,
+    second: Own<i32>,
+    times: Own<i32>,
+}
+/// Adds one to both words of a pair, as one change. A simulator ends its caller at any step, or lets others go on there.
+///
+/// # Safety
+///
+/// The caller must ensure that a `Pair` and a `Seen` of its own begin at these addresses in the tables, and that nothing else uses
+/// these words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn change_pair(worker: u32, pair: u32, seen: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    // SAFETY: by the contract of this function both are there, and any bits are a value of their words.
+    let (pair, seen) = unsafe { (&*(pair as *const Pair), &*(seen as *const Seen)) };
+    lock::with(&mut outside, worker, move |locked| -> Result<(), Refusal> {
+        let (first, second) = (pair.first.get(), pair.second.get());
+        seen.first.put(first);
+        seen.second.put(second);
+        seen.times.put(seen.times.get().wrapping_add(1));
+        locked.set(&pair.first, first.wrapping_add(1));
+        locked.set(&pair.second, second.wrapping_add(1));
+        Ok(())
     })
     .into()
 }

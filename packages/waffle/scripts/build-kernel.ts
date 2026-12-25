@@ -72,9 +72,10 @@ export function compile(
   repository: string,
   crate: string,
   features: readonly string[],
+  target = process.env.CARGO_TARGET_DIR ?? MADE,
 ): Uint8Array {
   const cwd = join(repository, CRATES)
-  const output = resolve(cwd, process.env.CARGO_TARGET_DIR ?? MADE)
+  const output = resolve(cwd, target)
   const args = [
     "build",
     "--locked",
@@ -102,6 +103,17 @@ function writeTables(root: string): void {
   execFileSync(process.execPath, [join(root, "tooling/kernel-tables.ts")], { stdio: "inherit" })
 }
 
+/** Answers where the program is that puts pauses into a module. */
+export function buildPauses(repository: string): string {
+  const tool = join(repository, CRATES, PAUSES)
+  // From the root, because the settings beside the crates would make a module of it.
+  execFileSync(
+    "cargo",
+    ["build", "--release", "--locked", "--manifest-path", join(tool, "Cargo.toml")],
+    { cwd: repository, stdio: "inherit" },
+  )
+  return join(process.env.CARGO_TARGET_DIR ?? join(tool, MADE), "release/waffle-kernel-pauses")
+}
 /** Makes the three builds in `out`. */
 function buildKernel(root: string, out: string): void {
   const repository = resolve(root, "../..")
@@ -126,13 +138,7 @@ function buildKernel(root: string, out: string): void {
     }
   }
   addBridge(["plain"], [], BRIDGE)
-  const tool = join(repository, CRATES, PAUSES)
-  // From the root, because the settings beside the crates would make a module of it.
-  execFileSync(
-    "cargo",
-    ["build", "--release", "--locked", "--manifest-path", join(tool, "Cargo.toml")],
-    { cwd: repository, stdio: "inherit" },
-  )
+  const tool = buildPauses(repository)
   /** With names, so that a pause can say where it is. */
   const named = (crate: string): string => {
     const file = join(out, `named-${crate}.wasm`)
@@ -142,11 +148,7 @@ function buildKernel(root: string, out: string): void {
   const [core, checks] = [named("core"), named("checks")]
   const pause = (input: string, build: string, name: string, options: readonly string[]): void => {
     const made = [input, join(out, build, `${name}.wasm`), join(out, build, `${name}-sites.json`)]
-    execFileSync(
-      join(process.env.CARGO_TARGET_DIR ?? join(tool, MADE), "release/waffle-kernel-pauses"),
-      made.concat(options),
-      { stdio: "inherit" },
-    )
+    execFileSync(tool, made.concat(options), { stdio: "inherit" })
   }
   for (const [build, options] of Object.entries(PAUSED)) {
     mkdirSync(join(out, build), { recursive: true })

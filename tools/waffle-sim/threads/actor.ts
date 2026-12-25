@@ -10,8 +10,9 @@ import { Mail } from "./mail.ts"
 import { guardNatives } from "./natives.ts"
 import { enter, Realm } from "./realm.ts"
 import { rest } from "./rest.ts"
-import type { Context, Subject } from "./subject.ts"
+import type { Context, Subject, WasmContext } from "./subject.ts"
 import { watchCopies } from "./views.ts"
+import { stepsFor, type WasmParts } from "./wasm.ts"
 
 export interface ActorSetup {
   readonly me: number
@@ -20,6 +21,8 @@ export interface ActorSetup {
   readonly code: string
   /** Names that each case brings along. */
   readonly added: readonly string[]
+  /** Of the first memory. */
+  readonly wasm: (Pick<WasmParts, "codes" | "numbers"> & Pick<WasmContext, "memory">) | undefined
 }
 /** What the actors read of a case. */
 export interface SharedCase extends Timing {
@@ -32,12 +35,24 @@ type Actor = Omit<ActorSetup, "code" | "added"> &
     readonly outsider: Subject<unknown>
   }
 
-function contextOf({ me, memories }: Actor, realm: Realm, plan: unknown): Context<unknown> {
+const FIRST_MEMORY = 1
+function wasmOf({ wasm }: Actor, realm: Realm): WasmContext | undefined {
+  if (!wasm) return undefined
+  const { memory, numbers } = wasm
+  const codes = Object.entries(wasm.codes).map(([name, code]) => [
+    name,
+    { module: code.module, sim: stepsFor(realm, FIRST_MEMORY, memory, code) },
+  ])
+  return { memory, numbers, codes: Object.fromEntries(codes) as WasmContext["codes"] }
+}
+function contextOf(actor: Actor, realm: Realm, plan: unknown): Context<unknown> {
+  const { me, memories } = actor
   const { baton, mail, mourners } = realm
   return {
     me,
     plan,
     memories,
+    wasm: wasmOf(actor, realm),
     note: (kind, a, b, d) => realm.note(kind, a, b, d),
     post: (to, data) => {
       baton.step(C.ATOMIC_ODDS)
@@ -77,7 +92,11 @@ async function run(actor: Actor): Promise<void> {
   const baton = new Baton(control, me, timing)
   const realm = enter(new Realm(baton, memories, new Mail(words, control.mail), outsider.isQuiet))
   running = realm
-  realm.watch = outsider.watch?.({ note: (kind, a, b, d) => realm.note(kind, a, b, d) })
+  realm.watch = outsider.watch?.({
+    note: (kind, a, b, d) => realm.note(kind, a, b, d),
+    atRisk: () => void (baton.isAtRisk = true),
+    peek: (address) => baton.peek(FIRST_MEMORY, address),
+  })
   tell(words, C.READY)
   try {
     baton.awaitTurn()
@@ -128,8 +147,12 @@ self.onmessage = async ({ data }: MessageEvent<ActorSetup>) => {
   watchCopies()
   guardNatives()
   const { code, added, ...rest } = data
+  const { memories, wasm } = rest
+  // The buffer that came by itself is another object for the same bytes, and the code under test takes this one.
+  const first = wasm?.memory.buffer as unknown as SharedArrayBuffer | undefined
+  const buffers = first ? memories.with(0, first) : memories
   const { names, boot } = await loadCode(code)
   const outsider = outsiderOf({ names, boot }, added)
   self.postMessage("ready")
-  void serve({ ...rest, names, boot, outsider })
+  void serve({ ...rest, memories: buffers, names, boot, outsider })
 }

@@ -12,6 +12,7 @@ export function tidy(
 ): boolean {
   try {
     if (files) files.waiter = Waiter.NOBODY
+    kernel.core?.abandon()
     kernel.abandon()
     files?.closeKept()
   } catch (error) {

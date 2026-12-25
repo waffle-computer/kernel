@@ -32,6 +32,7 @@ import {
 } from "./control.ts"
 import { rest } from "./rest.ts"
 import type { Finished, Note, Subject } from "./subject.ts"
+import { memoryOf, type WasmParts } from "./wasm.ts"
 
 /** Before which access of its own an actor gives the turn to another one. */
 export type Switch = readonly [actor: number, step: number, to: number]
@@ -105,20 +106,33 @@ export class Lab<Plan> {
   private readonly threads: Worker[] = []
   private readonly memories: readonly SharedArrayBuffer[]
   private number = 0
-  private constructor(readonly subject: Subject<Plan>) {
-    this.memories = subject.sizes.map((size) => new SharedArrayBuffer(size))
+  /** The first of the memories, for code in WebAssembly. */
+  private readonly memory: WebAssembly.Memory | undefined
+  private constructor(
+    readonly subject: Subject<Plan>,
+    wasm: WasmParts | undefined,
+  ) {
+    this.memory = wasm && memoryOf(wasm)
+    const first = this.memory?.buffer as SharedArrayBuffer | undefined
+    this.memories = subject.sizes.map((size, i) =>
+      i === 0 && first ? first : new SharedArrayBuffer(size),
+    )
   }
 
   static async open<Plan>(
     { text }: Code,
     actors: number,
     added: readonly string[] = [],
+    wasm?: WasmParts,
   ): Promise<Lab<Plan>> {
     if (actors > MAX_ACTORS) throw new Error(`at most ${MAX_ACTORS} actors, and not ${actors}`)
-    const lab = new Lab(outsiderOf(await loadCode(text), added) as Subject<Plan>)
-    const { control, memories } = lab
+    const lab = new Lab(outsiderOf(await loadCode(text), added) as Subject<Plan>, wasm)
+    const { control, memories, memory } = lab
+    const shared = memory && wasm && { memory, codes: wasm.codes, numbers: wasm.numbers }
     await Promise.all(
-      upTo(actors).map((me) => lab.startThread({ me, control, memories, code: text, added })),
+      upTo(actors).map((me) =>
+        lab.startThread({ me, control, memories, code: text, added, wasm: shared }),
+      ),
     )
     return lab
   }
