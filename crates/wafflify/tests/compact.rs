@@ -218,7 +218,7 @@ fn process_counts_what_instrumentation_adds() {
 /// Under each entry policy, every body `process` sized comes to the size the transform gave it
 /// and meets its limit ([`oracle::check_targets`]). The default policy's entry is a checkpoint
 /// and the entry policy's a host check, so each sizes the entry differently. Returns how many
-/// bodies landed exactly on their limits.
+/// bodies the transform counted to exactly their limits.
 fn limits_met(input: &[u8]) -> u32 {
     let mut on_limit = 0;
     for policy in [Policy::Circles, Policy::Entry] {

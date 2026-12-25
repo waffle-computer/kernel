@@ -106,6 +106,7 @@ const highDriver = `(module
     (drop (memory.grow (i32.sub (i32.const ${highPages}) (memory.size))))
     (memory.init $diagnostic (i32.const ${highAddress}) (i32.const 0) (i32.const ${highDiagnostic.length}))
     (i32.const 0))
+  (func (export "synthesize_part") (param i32 i32) (result i32) (i32.const 0))
   (func (export "message") (result i32) (i32.const ${highAddress}))
   (func (export "message_len") (result i32) (i32.const ${highDiagnostic.length}))
   (func (export "output") (result i32) (i32.const 0))
