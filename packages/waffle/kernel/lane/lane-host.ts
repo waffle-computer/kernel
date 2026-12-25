@@ -328,7 +328,8 @@ export class LaneHost extends Host {
       found = true
       await undefined
     }
-    found = this.place() || found
+    // A child that has just ended, for example, woke its parent. That rings no bell, so nothing would end a sleep now.
+    found = this.place() || found || this.isOwnWake
     if (found) this.napMs = FIRST_NAP_MS
     return found
   }

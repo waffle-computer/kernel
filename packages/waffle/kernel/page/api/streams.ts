@@ -22,8 +22,12 @@ export interface Streams {
   readonly mustGoOn?: () => void
   /** The program has them now, or never will. */
   handedOver(): Promise<void>
-  /** Settled when `over` is and both outputs have ended. Rejects with what a callback or the input's source has thrown. */
-  carry(over: Promise<unknown>): Promise<void>
+  /**
+   * Settled when `over` is and both outputs have ended. Once `stopped` is settled too, what they hold is enough: a program
+   * outside the command may have its output, and keep that open for good. Rejects with what a callback or the input's source
+   * has thrown.
+   */
+  carry(over: Promise<unknown>, stopped?: Promise<unknown>): Promise<void>
   /** Gives up what the page still holds, and the source of the input. */
   close(): Promise<void>
   results(): Outputs
@@ -90,7 +94,10 @@ class PipeStreams implements Streams {
     for (const end of [this.inEnd, this.outEnd, this.errEnd]) await end?.close()
   }
   /** The input may have no end, so only its failure counts. */
-  async carry(over: Promise<unknown>): Promise<void> {
+  async carry(
+    over: Promise<unknown>,
+    stopped: Promise<unknown> = new Promise(() => {}),
+  ): Promise<void> {
     const { promise: failed, reject } = Promise.withResolvers<never>()
     const fail = (error: unknown): void => {
       this.isOver = true
@@ -99,6 +106,11 @@ class PipeStreams implements Streams {
     if (this.inEnd) this.input.feed(this.inEnd, this.share).catch(fail)
     const outputs = [this.drain(this.outEnd, this.out), this.drain(this.errEnd, this.err)]
     for (const output of outputs) output.catch(fail)
+    const isLast = (): void => {
+      this.outEnd?.last()
+      this.errEnd?.last()
+    }
+    Promise.all([over, stopped]).then(isLast, () => {})
     await Promise.race([Promise.all([over].concat(outputs)), failed])
   }
   results(): Outputs {
@@ -116,11 +128,14 @@ class PipeStreams implements Streams {
   private async drain(end: PipeEnd | undefined, capture: Capture): Promise<void> {
     if (!end) return
     for (;;) {
+      // A read takes all that is there, so it is the last one when it began after `last`.
+      const { isLast } = end
       const chunk = await end.read()
       if (!chunk || this.isOver) return
       // The callback may send the chunk away, and then it is empty.
       const { length } = chunk
       this.show(chunk, capture)
+      if (isLast) return
       await this.share.spend(length)
     }
   }

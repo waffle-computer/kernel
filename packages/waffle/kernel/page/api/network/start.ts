@@ -1,17 +1,22 @@
 /** Everything behind `runtime.network()`. The page loads it with the first call. */
-import { Outside } from "../../../sockets/outside.ts"
+import { Errno } from "../../../core.ts"
+import { FULL, Outside, SocketError } from "../../../sockets/outside.ts"
+import { KernelError } from "../../own/kernel-error.ts"
+import { ServerList } from "../../own/network/server-list.ts"
 import type { RuntimeNetwork } from "../../types/network.ts"
-import { notBuilt, notBuiltLater } from "../not-built.ts"
 import type { Page, Started } from "../page.ts"
 import { LocalListeners } from "./local.ts"
+import { lookupIn } from "./lookup.ts"
+import type { OpenGateway } from "./way-out.ts"
 
 export interface RunningNetwork {
   readonly network: RuntimeNetwork
+  readonly openGateway: OpenGateway
   end(): Promise<void>
 }
 
 export async function startNetwork(
-  { kernel, files }: Started,
+  { kernel, files, store, notices }: Started,
   { directories, ending }: Page,
 ): Promise<RunningNetwork> {
   // At the end it waits for the kernel's lock no longer than the files do.
@@ -21,16 +26,22 @@ export async function startNetwork(
   }
   const outside = await Outside.start(kernel, undefined, patience)
   const local = new LocalListeners(outside, files, directories)
+  const runtimeId = crypto.randomUUID()
+  const servers = new ServerList(runtimeId, kernel, outside, notices)
+  ending.signal.addEventListener("abort", () => servers.end(), { once: true })
   const network = Object.freeze<RuntimeNetwork>({
-    runtimeId: crypto.randomUUID(),
+    runtimeId,
     listenLocal: async (bind) => {
       ending.mustGoOn()
       return local.listen(bind)
     },
-    lookup: notBuiltLater("network.lookup"),
-    getListenerSnapshot: notBuilt("network.getListenerSnapshot"),
-    subscribeListeners: notBuilt("network.subscribeListeners"),
-    resolveListener: notBuilt("network.resolveListener"),
+    lookup: lookupIn(store.contents, ending),
+    getListenerSnapshot: () => servers.look(),
+    subscribeListeners: (callback) => {
+      ending.mustGoOn()
+      return servers.subscribe(callback)
+    },
+    resolveListener: (handle) => servers.resolve(handle),
   })
   const end = async (): Promise<void> => {
     try {
@@ -39,5 +50,15 @@ export async function startNetwork(
       await outside.stop()
     }
   }
-  return { network, end }
+  const openGateway: OpenGateway = async (egress) => {
+    const number = await outside.gateway(egress).catch(likeAnyStart)
+    return { number, close: () => outside.closeGateway(number) }
+  }
+  return { network, openGateway, end }
+}
+
+/** The kernel's reason why a command can't begin. Commands say in one way that a table is full, whichever it is. */
+function likeAnyStart(error: unknown): never {
+  if (!(error instanceof SocketError)) throw error
+  throw new KernelError(FULL.has(error.errno) ? Errno.AGAIN : error.errno, "no way out")
 }
