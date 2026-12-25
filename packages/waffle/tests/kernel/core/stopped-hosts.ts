@@ -81,7 +81,7 @@ const OPENS: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       makeFifo(h.world)
       const reader = childOf(h, h.task, WORKER)
-      h.world.calls.open(reader, AT_CWD, FIFO, true, 0, Access.READ, FdFlag.NONBLOCK, 0)
+      h.world.by.open(reader, AT_CWD, FIFO, true, 0, Access.READ, FdFlag.NONBLOCK, 0)
     },
     call: (h) => act(h, opens(FIFO, LibcOpen.WRITE)),
     // First the thread keeps it, and then the child has it.

@@ -199,7 +199,7 @@ function writesOn(
   writer.list([BUFFER, LONG])
   f.equal("the next write", writer.write(fd), 0)
   f.equal("its count", writer.moved, LONG)
-  h.world.calls.setFlags(reader.by!, from, FdFlag.NONBLOCK)
+  h.world.by.setFlags(reader.by!, from, FdFlag.NONBLOCK)
   reader.fill(0)
   reader.list([BUFFER, PIPE_BYTES])
   f.equal("bytes that came through the pipe", reader.read(from) === 0 ? reader.moved : 0, LONG)
@@ -280,11 +280,11 @@ function breakDown(f: Findings, call: Broken["call"]): void {
 
 /** Calls that change the files. Each is cut off before every one of its steps. */
 const CUT: Readonly<Record<string, (h: Hand) => unknown>> = {
-  "makes a directory": ({ task, world: { calls } }) =>
-    calls.mkdir(task, AT_CWD, "/open/more", 0o755),
-  "removes a file": ({ task, world: { calls } }) => calls.unlink(task, AT_CWD, "/open/b"),
-  "moves a directory": ({ task, world: { calls } }) =>
-    calls.rename(task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
+  "makes a directory": ({ task, world: { by } }) =>
+    by.mkdir(task, AT_CWD, "/open/more", 0o755),
+  "removes a file": ({ task, world: { by } }) => by.unlink(task, AT_CWD, "/open/b"),
+  "moves a directory": ({ task, world: { by } }) =>
+    by.rename(task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
 }
 /** Each of them has more steps than this. */
 const FEWEST_STEPS = 40
@@ -436,7 +436,7 @@ const cases: Readonly<Record<string, Case>> = {
     writer.pipe()
     jumpOut(f, h, writer, reader)
     const drain = (fd: number): number => {
-      h.world.calls.setFlags(h.task, fd, FdFlag.NONBLOCK)
+      h.world.by.setFlags(h.task, fd, FdFlag.NONBLOCK)
       reader.list([BUFFER, PIPE_BYTES])
       return reader.read(fd) === 0 ? reader.moved! : 0
     }

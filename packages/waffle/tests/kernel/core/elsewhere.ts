@@ -52,14 +52,14 @@ interface Way {
 const ways: Readonly<Record<string, Way>> = {
   "the working directory": {
     dir: AT_CWD,
-    begin: ({ world: { calls }, task }) => calls.chdir(task, OLD),
-    go: ({ world: { calls } }, task) => calls.chdir(task, NEXT),
+    begin: ({ world: { by }, task }) => by.chdir(task, OLD),
+    go: ({ world: { by } }, task) => by.chdir(task, NEXT),
     file: ({ world: { kernel } }, task) => kernel.proc(task.home, P.Cwd),
   },
   "a descriptor": {
     dir: FROM,
     begin: (h) => Math.min(h.open(OLD) - FROM, h.open(NEXT) - TO),
-    go: ({ world: { calls } }, task) => calls.dup(task, TO, FROM, true, false),
+    go: ({ world: { by } }, task) => by.dup(task, TO, FROM, true, false),
     file: ({ world: { kernel } }, task) => kernel.file(task.home, FROM) + 1,
   },
 }
@@ -74,21 +74,20 @@ function takeRow(other: Hand, row: number): void {
   throw new Error("somebody still has the row")
 }
 /** A directory with a file as long as its name in `SIZE` says. */
-function furnish({ world: { files } }: Hand, path: keyof typeof SIZE): void {
-  files.makeDirs(path)
-  files.chmod(ROOT_INO, path, 0o777)
-  files.putNow(`${path}/${FILE}`, new Uint8Array(SIZE[path]), 0o666)
+function furnish({ world: { root } }: Hand, path: keyof typeof SIZE): void {
+  root.mkdir(path, 0o777)
+  root.put(`${path}/${FILE}`, new Uint8Array(SIZE[path]), 0o666)
 }
 /** The old directory goes, and one of somebody else gets the row of its inode. */
 function replace(other: Hand, ino: number): void {
   const {
     task,
-    world: { files, calls },
+    world: { by, root },
   } = other
-  if (calls.unlink(task, AT_CWD, `${OLD}/${FILE}`) !== 0) throw new Error("unlink")
-  if (calls.rmdir(task, AT_CWD, OLD) !== 0) throw new Error("rmdir")
+  if (by.unlink(task, AT_CWD, `${OLD}/${FILE}`) !== 0) throw new Error("unlink")
+  if (by.rmdir(task, AT_CWD, OLD) !== 0) throw new Error("rmdir")
   furnish(other, FOREIGN)
-  if (files.find(ROOT_INO, FOREIGN, true) !== ino) throw new Error("another row")
+  if (root.look(FOREIGN).ino !== ino) throw new Error("another row")
 }
 function tryWay(call: string, name: string, isGone: boolean, bad: string[]): string {
   const h = new Hand(false)
@@ -97,7 +96,7 @@ function tryWay(call: string, name: string, isGone: boolean, bad: string[]): str
   if (begin(h) !== 0) throw new Error("no directory to begin in")
   const helper = new Task(thread(h, h.task, true), h.task.pid, h.task.slot)
   h.task.threaded = true
-  const ino = h.world.files.find(ROOT_INO, OLD, true)
+  const { ino } = h.world.root.look(OLD)
   const title = `${call} while another thread changes ${name}${isGone ? ", which goes" : ""}`
   const act = (other: Hand): void => {
     // The call has made its file and is about to return, and a directory with a file in it can't go.

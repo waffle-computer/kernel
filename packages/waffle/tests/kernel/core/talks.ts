@@ -71,13 +71,13 @@ function anotherProcess({ f, h }: Talker): Talker {
   return new Talker(f, new Hand(false).with(newWorker(kernel.memory, at, OTHER, tasks)), child)
 }
 /** Runs `act` when the module is about to take the lock for the time number `step`, from now on. */
-function beforeStep({ world: { files } }: Hand, step: number, act: () => void): void {
+function beforeStep({ world }: Hand, step: number, act: () => void): void {
   let left = step
   const count = (): void => {
-    files.meanwhile = --left > 0 ? count : undefined
+    world.meanwhile = --left > 0 ? count : undefined
     if (left === 0) act()
   }
-  files.meanwhile = count
+  world.meanwhile = count
 }
 
 /** A listener whose queue has no more room. */
@@ -350,16 +350,16 @@ const cases: Readonly<Record<string, Case>> = {
   "a connect that goes on in TypeScript has the socket that it began with"(f) {
     const [h, client, server] = two(f)
     h.addProc()
-    const { calls } = h.world
+    const { by } = h.world
     const [way, file] = ["/open/way", "/proc/uptime"]
-    const leadsTo = (target: string): number => calls.symlink(h.task, target, AT_CWD, way)
+    const leadsTo = (target: string): number => by.symlink(h.task, target, AT_CWD, way)
     const listener = fullListener(server, unix("/open/name"))
     f.equal("symlink", leadsTo("/open/name"), 0)
     const [fd, plain] = [client.socket(Domain.UNIX), h.open("/open/a")]
     const waits = onWakes(client, () => {
-      f.equal("unlink", calls.unlink(h.task, AT_CWD, way), 0)
+      f.equal("unlink", by.unlink(h.task, AT_CWD, way), 0)
       f.equal("symlink to another place", leadsTo(file), 0)
-      f.equal("dup by the other thread", calls.dup(h.task, plain, fd, true, false), fd)
+      f.equal("dup by the other thread", by.dup(h.task, plain, fd, true, false), fd)
       f.equal("accept", server.accept(listener), 0)
     })
     const answer = client.connect(fd, unix(way))

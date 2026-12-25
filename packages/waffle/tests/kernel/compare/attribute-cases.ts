@@ -580,7 +580,7 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => {
       file(p, 100)
       keepInMemory(p.world, 1)
-      p.world.files.w[Head.DISK_GONE] = 1
+      p.world.store[Head.DISK_GONE] = 1
     },
     call: (p) => [p.call("fd_sync", 0), p.call("sync")],
   },
@@ -595,7 +595,7 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => {
       open(p, "/open/a")
       allSaved(p)
-      p.world.files.w[Head.MARKED] = 0
+      p.world.store[Head.MARKED] = 0
     },
     call: (p) => p.call("fd_sync", 0),
   },
@@ -603,14 +603,14 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => {
       open(p, "/open/a")
       allSaved(p)
-      p.world.files.w[Head.FILE_DOUBTS] = 1
+      p.world.store[Head.FILE_DOUBTS] = 1
     },
     call: (p) => [p.call("fd_sync", 0), p.call("fd_datasync", 0)],
   },
   "save everything while nobody knows whether the site was cleared": {
     prepare: (p) => {
       allSaved(p)
-      p.world.files.w[Head.FILE_DOUBTS] = 1
+      p.world.store[Head.FILE_DOUBTS] = 1
     },
     call: (p) => p.call("sync"),
   },
@@ -618,8 +618,8 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => {
       open(p, "/open/a")
       allSaved(p)
-      p.world.files.w[Head.FILE_DOUBTS] = 2
-      p.world.files.w[Head.DOUBTS_SETTLED] = 1
+      p.world.store[Head.FILE_DOUBTS] = 2
+      p.world.store[Head.DOUBTS_SETTLED] = 1
     },
     call: (p) => p.call("fd_sync", 0),
   },
@@ -627,8 +627,8 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => {
       open(p, "/open/a")
       allSaved(p)
-      p.world.files.w[Head.FILE_DOUBTS] = 2
-      p.world.files.w[Head.DOUBTS_SETTLED] = 2
+      p.world.store[Head.FILE_DOUBTS] = 2
+      p.world.store[Head.DOUBTS_SETTLED] = 2
     },
     call: (p) => p.call("fd_sync", 0),
   },
@@ -636,7 +636,7 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => {
       open(p, "/open/a")
       allSaved(p)
-      p.world.files.w[Head.COMMITTING] = 1
+      p.world.store[Head.COMMITTING] = 1
     },
     call: (p) => p.call("fd_sync", 0),
   },
@@ -644,14 +644,14 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => {
       open(p, "/open/a")
       allSaved(p)
-      p.world.files.w[Head.SYNC_ERRNO] = EIO
+      p.world.store[Head.SYNC_ERRNO] = EIO
     },
     call: (p) => p.call("fd_sync", 0),
   },
   "save a file when the disk is gone": {
     prepare: (p) => {
       open(p, "/open/a")
-      p.world.files.w[Head.DISK_GONE] = 1
+      p.world.store[Head.DISK_GONE] = 1
     },
     call: (p) => [p.call("fd_sync", 0), p.call("sync")],
   },

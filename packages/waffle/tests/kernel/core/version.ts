@@ -4,6 +4,8 @@ import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/source.ts"
+import { makePart } from "../../../kernel/core/making-in-rust.ts"
+import { type Order, partsOf } from "../../../kernel/core/making.ts"
 import { compileCore } from "../../../kernel/core/load.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
@@ -65,6 +67,11 @@ export async function chooseCore(
     memories.set(words, tables)
     return words
   }
+  answering.maker =
+    ({ kernel }) =>
+    (order) =>
+      madeInRust(kernel.core as RustCore, order)
+  answering.takeOver = ({ kernel }, gone) => void (kernel.core as RustCore).takeOver(gone)
   answering.five = (calls, seat, guest, step) =>
     besideWorld(
       { ...modules, tables: memories.get(calls.kernel.memory)! },
@@ -74,6 +81,13 @@ export async function chooseCore(
       guest,
       step,
     )
+}
+export function madeInRust(core: RustCore, order: Order): number {
+  for (const part of partsOf([order])) {
+    const { answer } = makePart(core, part)
+    if (answer !== 0) return answer
+  }
+  return 0
 }
 /** The five calls never wait in Rust, and there is no program here whose signal handlers could run. Each world adds its pause. */
 const never = (): never => {

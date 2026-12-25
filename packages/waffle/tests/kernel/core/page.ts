@@ -82,23 +82,8 @@ import {
   TERMINAL_BASE,
   THREAD_OVER,
 } from "../core.ts"
-import {
-  answering,
-  AT_CWD,
-  broken,
-  clearTerminalModes,
-  copyOf,
-  differences,
-  LONG,
-  newWorker,
-  OTHER,
-  restore,
-  stopClock,
-  tablesOf,
-  USERS,
-  type World,
-  worldOn,
-} from "../world.ts"
+import { clearTerminalModes, copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+import { answering, AT_CWD, broken, LONG, newWorker, OTHER, stopClock, USERS, type World, worldOn } from "../world.ts"
 import { works } from "./event-stops.ts"
 import { eventsOf } from "./eventful.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -279,9 +264,8 @@ class Rival {
   constructor(private readonly h: Hand) {
     const { kernel } = h.other
     this.slot = kernel.createHost(OTHER)
-    h.other.actFor(this.slot)
     const task = new Task(this.slot, kernel.proc(this.slot, P.Pid), this.slot)
-    const fd = h.other.open(task, AT_CWD, LOCKED, true, 0, Access.Read | Access.Write, 0, 0)
+    const fd = h.other.by.open(task, AT_CWD, LOCKED, true, 0, Access.Read | Access.Write, 0, 0)
     if (fd !== 0) throw new Error(`the rival can't open the file: ${fd}`)
     this.file = kernel.file(this.slot, fd)
   }
@@ -771,7 +755,7 @@ class ColdPage {
     return handle
   }
   get words(): Int32Array {
-    return this.h.world.files.w
+    return this.h.world.store
   }
   get question(): number {
     return this.words[this.state]!
@@ -918,9 +902,8 @@ async function emptyWhileSomebodySwaps(
     hasLooked = false
     swaps++
     h.as(STRANGER)
-    h.other.actFor(h.task.slot)
-    h.other.unlink(h.task, AT_CWD, NAME)
-    h.other.symlink(h.task, OF_SYSTEM, AT_CWD, NAME)
+    h.other.by.unlink(h.task, AT_CWD, NAME)
+    h.other.by.symlink(h.task, OF_SYSTEM, AT_CWD, NAME)
   }
   kernel.mutex.onDropped = files.lock.onDropped = swap
   const look = (): number => {

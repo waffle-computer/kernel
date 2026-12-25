@@ -45,7 +45,7 @@ class Small {
   }
   /** What is counted. That it is also there, `isWhole` looks. */
   has(what: string, inodes: number, rows: number): void {
-    const { w } = this.h.world.files
+    const { store: w } = this.h.world
     this.f.equal(`inodes in memory, ${what}`, w[Head.MEMORY_INODES], inodes)
     this.f.equal(`rows of names in memory, ${what}`, w[Head.MEMORY_SLOTS], rows)
   }

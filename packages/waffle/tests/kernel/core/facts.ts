@@ -27,7 +27,8 @@ import {
   USER,
   Waiter,
 } from "../core.ts"
-import { copyOf, differences, LONG, newWorker, OTHER, tablesOf, worldOn } from "../world.ts"
+import { copyOf, differences, tablesOf } from "../compared-tables.ts"
+import { LONG, newWorker, OTHER, worldOn } from "../world.ts"
 import { Dice } from "./dice.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -353,7 +354,7 @@ const cases: Cases = {
     h.addProc()
     const looks = new Looks(h.world)
     const { slot } = h.task
-    const { calls } = h.world
+    const { by } = h.world
     for (const path of ["/etc/passwd", "/etc", "/bin/tool", "/dev/null", "/home/u/file"]) {
       const fd = h.open(path)
       const stat = newStat()
@@ -383,13 +384,13 @@ const cases: Cases = {
       const other = { ...unchanged, unchanged: { ...stat, size: stat.size + 1, times: stat.times } }
       const since = stat.type === FileType.DIR ? "object" : "number"
       f.equal(`${path} as never`, typeof looks.open(slot, fd, FactsText.LINK, other), since)
-      calls.close(h.task, fd)
+      by.close(h.task, fd)
     }
     f.equal("nothing open", looks.open(slot, 99, FactsText.LINK), -Errno.BADF)
     const computed = h.open("/proc/uptime")
     f.equal("a file of /proc", looks.open(slot, computed, FactsText.LINK), -StoreErrno.XDEV)
-    calls.close(h.task, computed)
-    calls.pipe(h.task, 0)
+    by.close(h.task, computed)
+    by.pipe(h.task, 0)
     f.equal("a pipe", looks.open(slot, 0, FactsText.LINK), -StoreErrno.XDEV)
     f.isWhole(h)
   },
@@ -415,7 +416,7 @@ const cases: Cases = {
     const asking = { start, path: "", end: End.FILE, wants: FactsText.PATH }
     f.equal("its path", looks.inRust(asking), -Errno.NOENT)
     same(f, looks, "all else", { ...asking, wants: FactsText.LINK })
-    h.world.calls.close(h.task, fd)
+    h.world.by.close(h.task, fd)
     f.isWhole(h)
   },
   "the page hears when it is another file, or somewhere else"(f) {

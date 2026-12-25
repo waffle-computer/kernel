@@ -21,7 +21,8 @@ import {
   ROOT_INO,
   StoreErrno,
 } from "../core.ts"
-import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
+import { copyOf, differences, tablesOf } from "../compared-tables.ts"
+import { clock, stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
@@ -214,7 +215,7 @@ const cases: Cases = {
       [0o077, 0o7777, 0o7700],
       [0o022, 0o170644, 0o644],
     ] as const) {
-      h.world.calls.umask(h.task, mask)
+      h.world.by.umask(h.task, mask)
       const path = `/open/mode-${mode}-${mask}`
       h.open(path, { flags: Open.CREAT, write: true, mode })
       f.equal(path, h.look(path).mode & ALL, want)
@@ -778,14 +779,14 @@ const cases: Cases = {
   },
   "no way leads up from a directory that is gone"(f) {
     const h = new Hand(false)
-    const { calls, files } = h.world
+    const { by, files } = h.world
     const rowOf = (path: string): number => files.find(ROOT_INO, path, true)
     const [ABOVE, HERE, MANY] = ["/open/above", "/open/above/here", 100]
     mkdir(h, ABOVE)
     mkdir(h, HERE)
     const row = rowOf(ABOVE)
     const [{ ino }, own] = [h.look(ABOVE), h.look(HERE).ino]
-    f.equal("chdir", calls.chdir(h.task, HERE), 0)
+    f.equal("chdir", by.chdir(h.task, HERE), 0)
     f.equal("rmdir", rmdir(h, HERE), 0)
     f.equal("up from what is gone", h.look("..").ino, ino)
     f.equal("rmdir above", rmdir(h, ABOVE), 0)
@@ -907,8 +908,8 @@ const cases: Cases = {
       reader.onPark = () => {
         pages[parks++]!.answer()
         if (parks < waits.length) return
-        const { calls } = h.world
-        const errno = calls.letGo(child.by!, calls.truncate(child.by!, fd, left))
+        const { by, calls } = h.world
+        const errno = calls.letGo(child.by!, by.truncate(child.by!, fd, left))
         f.equal("the child cuts the file", errno, 0)
       }
       reader.list([BUFFER, 3 * STEP])
@@ -929,8 +930,8 @@ const cases: Cases = {
     const page = new ColdFile(h, "/open/long", 2)
     reader.onPark = () => {
       page.answer()
-      const { calls } = h.world
-      const cut = calls.letGo(child.by!, calls.truncate(child.by!, fd, STEP))
+      const { by, calls } = h.world
+      const cut = calls.letGo(child.by!, by.truncate(child.by!, fd, STEP))
       f.equal("the child cuts the file", cut, 0)
       f.equal("and moves the position", child.seekTo(fd, THEIRS), 0)
     }

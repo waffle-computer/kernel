@@ -196,7 +196,7 @@ const cases: Readonly<Record<string, Case>> = {
     reader.pipe()
     const other = (typist.by = secondThread(h))
     onWaits(reader, () => {
-      f.equal("dup2", h.world.calls.dup(other, 2, slave, true, false), slave)
+      f.equal("dup2", h.world.by.dup(other, 2, slave, true, false), slave)
       f.equal("type", typist.writeText(master, "for the first\r"), 0)
     })
     f.equal("read", reader.readText(slave), "for the first\n")
@@ -538,7 +538,7 @@ const cases: Readonly<Record<string, Case>> = {
   "settings that wait for output reach their own terminal when TypeScript has to go on"(f) {
     for (const request of [Ioctl.TCSETSW, Ioctl.TCSETSF]) {
       const h = new Hand(false)
-      const { kernel, calls } = h.world
+      const { kernel, by, calls } = h.world
       const [one, two, writer, typist] = [0, 1, 2, 3].map(() => new Program(h)) as Four
       const [master, slave] = one.terminal(PtyFlag.NOCTTY)
       const [otherMaster, other] = one.terminal(PtyFlag.NOCTTY)
@@ -554,7 +554,7 @@ const cases: Readonly<Record<string, Case>> = {
         () => {
           // Its echo finds no room, so it waits for the next one who looks, and could send a signal.
           f.equal("type a key", typist.writeText(master, "k"), 0)
-          f.equal("dup2", calls.dup(h.task, other, slave, true, false), slave)
+          f.equal("dup2", by.dup(h.task, other, slave, true, false), slave)
         },
         () => jumpOut(writer.place.seat),
       )
@@ -744,7 +744,7 @@ const cases: Readonly<Record<string, Case>> = {
     const grandchild = childOf(h, child, WORKER)
     kernel.setpgid(child.slot, grandchild.slot, grandchild.pid)
     // It has the terminal too, but not the master.
-    h.world.calls.close(grandchild, 0)
+    h.world.by.close(grandchild, 0)
     kernel.end(child.slot, 0)
     f.isWhole(h)
     f.equal("the terminals that are left", terminalsOf(kernel).isOpen(FIRST), true)

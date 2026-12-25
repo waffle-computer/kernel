@@ -260,10 +260,10 @@ export function fill(h: Hand, fd: number, length: number): number {
 const [PAGE_BYTES, PAGE_WORDS, FIRST_MAPPED] = [4096, 1024, 7 + 1024]
 /** Makes a file that takes several steps to empty. Nearly all of it is holes. */
 export function makeFarApart(h: Hand, path: string): void {
-  const { calls, five } = h.world
+  const { by, five } = h.world
   for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
     const fd = h.open(path, { flags: Open.CREAT, write: true })
-    calls.seek(h.task, fd, (FIRST_MAPPED + i * PAGE_WORDS) * PAGE_BYTES, Whence.SET)
+    by.seek(h.task, fd, (FIRST_MAPPED + i * PAGE_WORDS) * PAGE_BYTES, Whence.SET)
     fill(h, fd, 1)
     five.close(fd)
   }

@@ -10,16 +10,8 @@ import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/soc
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { F, Head, P, Task } from "../core.ts"
-import {
-  copyOf,
-  newProgramMemory,
-  newWorker,
-  newWorkerWith,
-  OTHER,
-  restore,
-  tablesOf,
-  WORKER,
-} from "../world.ts"
+import { copyOf, restore, tablesOf } from "../compared-tables.ts"
+import { newProgramMemory, newWorker, newWorkerWith, OTHER, WORKER } from "../world.ts"
 import { BUFFER, Program } from "./program.ts"
 import { bytesOf, fstat, read, seek, setTimes, toldOf, truncate, write } from "./programs.ts"
 import { RESULT } from "./socket-steps.ts"
@@ -62,7 +54,7 @@ interface Act {
 }
 function fill(h: Hand, path: string, content: Uint8Array): void {
   const fd = h.open(path, { flags: Open.CREAT | Open.TRUNC, write: true })
-  const written = fd < 0 ? fd : h.world.calls.write(h.task, fd, content)
+  const written = fd < 0 ? fd : h.world.by.write(h.task, fd, content)
   if (written !== content.length) throw new Error(`${path}: ${written}`)
   h.world.five.close(fd)
 }
@@ -80,7 +72,7 @@ function readOn(wanted: number): Act {
     },
     act: (other, child) => {
       const into = new Uint8Array(THEIRS)
-      const count = other.world.calls.read(child!, OWN, into)
+      const count = other.world.by.read(child!, OWN, into)
       return into.subarray(0, count)
     },
     right: (got, theirs = new Uint8Array()) =>
@@ -187,7 +179,7 @@ function readWhileWritten(bad: string[]): string {
   const sequence = files.at.inode + h.look(PATH).ino * InodeField.WORDS + InodeField.SEQ
   const seen: string[] = []
   const file = h.open(PATH, { write: true })
-  h.world.calls.seek(h.task, file, SHORT, Whence.SET)
+  h.world.by.seek(h.task, file, SHORT, Whence.SET)
   const old = look()
   const world = newWorker(memory, at, WORKER, tasks, () => {
     if ((files.w[sequence]! & 1) === 0) seen.push(look())
@@ -213,7 +205,7 @@ function sendWhileReplaced(bad: string[]): string {
   const [own, next] = [pair(), pair()]
   const helper = secondThread(h)
   const act = (other: Hand): void => {
-    if (other.world.calls.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
+    if (other.world.by.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
   }
   return atEachStep("send while another thread puts a socket there", h, OWN, act, (step) => {
     const errno = new Program(h, SOCKET_PAGES).net("send", own, BUFFER, SHORT, 0, RESULT)
@@ -258,11 +250,11 @@ function seekTogether(bad: string[]): string {
   let moves = 0
   const move = (other: Hand): void => {
     moves += THEIR
-    other.world.calls.seek(child, OWN, THEIR, Whence.CUR)
+    other.world.by.seek(child, OWN, THEIR, Whence.CUR)
   }
   return atEachStep("seek while another process does", h, OWN, move, (step) => {
     const errno = seek(h, OWN, MINE, Whence.CUR)
-    const at = h.world.calls.seek(h.task, OWN, 0, Whence.CUR)
+    const at = h.world.by.seek(h.task, OWN, 0, Whence.CUR)
     if (errno !== 0 || at !== MINE + moves)
       bad.push(`seek at step ${step}: ${errno}, and it is at ${at}`)
     moves = 0

@@ -779,12 +779,12 @@ function toldOnce(
   program.observe(fd, "/open", Change.WRITTEN)
   let locks = 0
   const write = (): void => {
-    files.meanwhile = ++locks < at ? write : undefined
+    h.world.meanwhile = ++locks < at ? write : undefined
     if (locks === at) files.putNow("/open/b", new Uint8Array(3))
   }
-  files.meanwhile = write
+  h.world.meanwhile = write
   works(f, what, call(h, file))
-  files.meanwhile = undefined
+  h.world.meanwhile = undefined
   if (locks < at) return false
   const told = String(program.news(fd)).split(", ").toSorted().join(", ")
   f.equal(`${what}, another file before lock ${at}`, told, "1:2 b, 1:2 big")

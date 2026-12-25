@@ -30,20 +30,8 @@ import {
   StoreErrno,
   USER,
 } from "../core.ts"
-import {
-  AT_CWD,
-  broken,
-  clock,
-  copyOf,
-  differences,
-  LONG,
-  restore,
-  stopClock,
-  type Tables,
-  tablesOf,
-  type World,
-  worldOn,
-} from "../world.ts"
+import { copyOf, differences, restore, type Tables, tablesOf } from "../compared-tables.ts"
+import { AT_CWD, broken, clock, LONG, stopClock, type World, worldOn } from "../world.ts"
 import { Dice } from "./dice.ts"
 import { coreFile } from "./files.ts"
 import { InTypeScript } from "./made-in-typescript.ts"
@@ -276,19 +264,19 @@ class Scene {
   /** What programs do meanwhile. */
   private use(): void {
     const { dice, h } = this
-    const { calls } = h.world
+    const { by } = h.world
     const path = `${dice.of(FOLDERS)}/${dice.of(NAMES)}`
     const act = dice.below(8)
-    if (act === 0) return void calls.mkdir(h.task, AT_CWD, path, 0o755)
-    if (act === 1) return void calls.symlink(h.task, dice.of(TARGETS), AT_CWD, path)
-    if (act === 2) return void calls.unlink(h.task, AT_CWD, path)
-    if (act === 3) return void calls.rmdir(h.task, AT_CWD, dice.of(FOLDERS))
-    if (act === 4) return void calls.unlink(h.task, AT_CWD, dice.of(FOLDERS))
+    if (act === 0) return void by.mkdir(h.task, AT_CWD, path, 0o755)
+    if (act === 1) return void by.symlink(h.task, dice.of(TARGETS), AT_CWD, path)
+    if (act === 2) return void by.unlink(h.task, AT_CWD, path)
+    if (act === 3) return void by.rmdir(h.task, AT_CWD, dice.of(FOLDERS))
+    if (act === 4) return void by.unlink(h.task, AT_CWD, dice.of(FOLDERS))
     if (act === 5) return void new Volumes(h.world.files).unmount(dice.of(FOLDERS))
     const fd = h.open(path, { flags: Open.CREAT, write: true })
     if (fd < 0) return
-    calls.write(h.task, fd, new Uint8Array(dice.below(3) * 5000).fill(7))
-    calls.close(h.task, fd)
+    by.write(h.task, fd, new Uint8Array(dice.below(3) * 5000).fill(7))
+    by.close(h.task, fd)
   }
   play(): void {
     const { dice, orders } = this

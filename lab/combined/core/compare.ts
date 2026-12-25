@@ -44,10 +44,37 @@ export class Match {
     return said
   }
 
+  /**
+   * Takes over when the files were read, written and changed since `now`, as the tables say it. That is for what a list has made: how many
+   * changes that took is not the model's concern, and `tests/kernel/core/making.ts` tries it.
+   */
+  takeTimes({ files, store: w, at }: World, now: number): void {
+    const times = new BigInt64Array(w.buffer, w.byteOffset)
+    const take = (time: bigint, address: number): bigint => {
+      const said = times[address >> 1]!
+      if (said / NS_PER_MS < BigInt(now) && time / NS_PER_MS < BigInt(now)) return time
+      this.times.set(said, said)
+      return said
+    }
+    const visit = (node: Node, ino: number): void => {
+      const row = at.inode + ino * I.WORDS
+      node.atime = take(node.atime, row + I.ATIME)
+      node.mtime = take(node.mtime, row + I.MTIME)
+      node.ctime = take(node.ctime, row + I.CTIME)
+      if (node.type !== FileType.DIR) return
+      for (let entry = w[row + I.FIRST]!; entry !== 0; ) {
+        const name = at.dentry + entry * D.WORDS
+        const child = node.names.get(files.nameOf(entry))
+        if (child) visit(child, w[name + D.CHILD]!)
+        entry = w[name + D.NEXT]!
+      }
+    }
+    visit(this.model.root, ROOT_INO)
+  }
+
   /** What differs. `slots` are the processes' rows in the kernel. */
   differences(world: World, processes: readonly Process[], slots: readonly number[]): string[] {
-    const { files, kernel } = world
-    const { at, w } = files
+    const { files, kernel, at, store: w } = world
     const bad: string[] = []
     const equal = (what: string, got: unknown, want: unknown): void => void (got !== want && bad.length < MOST && bad.push(`${what}: ${String(got)} instead of ${String(want)}`))
     const found = new Map<Node, number>()

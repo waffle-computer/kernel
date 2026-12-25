@@ -13,6 +13,7 @@ import { Errno, MAX_FDS, MAX_SIGNAL, Signal } from "../../../packages/waffle/ker
 import { LONGEST_PATH, ModeFlag } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { GONE } from "../../../packages/waffle/kernel/core-ts/abi/calls.ts"
+import { Making, type Order } from "../../../packages/waffle/kernel/core/making.ts"
 
 const { BUSY, EXIST, LOOP, NOTEMPTY } = StoreErrno
 const { MFILE } = Errno
@@ -479,55 +480,67 @@ export class Model {
     return 0
   }
 
-  // ---- What the system does as root. Named as in `Files`, so that both can be furnished by the same code. ----
+  // ---- What the page makes when a system begins ----
 
-  /** For whom the next of these calls is made. */
-  private acting = SYSTEM
-  actFor(uid: number, gid: number): void {
-    this.acting = { uid, gid }
+  /** Makes one thing of a list, see `kernel/core/making.ts`. Answers 0 or a negative errno. */
+  make(order: Order): number {
+    switch (order.kind) {
+      case Making.DIRECTORY: return this.makeDirectories(order.path) || this.giveAttributes(order)
+      case Making.ATTRIBUTES: return this.giveAttributes(order)
+      case Making.DEVICE: return this.makeNew(order.path, FileType.CHAR, order.mode, { rdev: order.device })
+      case Making.LINK: return this.makeNew(order.path, FileType.LINK, 0o777, { text: order.target, size: order.target.length })
+      case Making.LATER: return this.makeNew(order.path, FileType.FILE, order.mode, { source: order.source, flag: order.isOfImage ? ModeFlag.OF_IMAGE : 0, size: order.size })
+      case Making.TEXT: return this.makeText(order)
+      case Making.MOUNT: throw new Error("the model has one volume")
+    }
   }
-  chmod(_root: number, path: string, mode: number): number {
-    return this.setMode(this.acting, this.root, path, mode)
-  }
-  chown(_root: number, path: string, uid: number, gid: number): number {
-    const node = this.walk(this.root, path, true, { person: this.acting, links: 0 })
-    if (failed(node)) return node
-    if (this.acting.uid !== 0) return -EPERM
-    this.change()
-    Object.assign(node, { uid, gid, ctime: this.time })
-    return 0
-  }
-  symlink(text: string, _root: number, path: string): number {
-    return this.addAt(this.acting, this.root, path, () => this.node(FileType.LINK, 0o777, this.acting, { text, size: text.length }))
-  }
-  device(path: string, rdev: number): number {
-    return this.addAt(SYSTEM, this.root, path, () => this.node(FileType.CHAR, 0o666, SYSTEM, { rdev }))
-  }
-  /** The file is there with its size in one change. */
-  imageFile(path: string, source: Int32Array, size: number): number {
-    return this.addAt(SYSTEM, this.root, path, () => this.node(FileType.FILE, 0o755, SYSTEM, { source, flag: ModeFlag.OF_IMAGE, size }))
-  }
-  /** Each directory is made for the owner of the one above, and what follows is done for the owner of the last one. */
-  makeDirs(path: string): number {
-    this.acting = SYSTEM
-    const parts = path.split("/").slice(1)
-    for (const [i] of parts.entries()) {
-      const { acting } = this
-      const part = `/${parts.slice(0, i + 1).join("/")}`
-      this.addAt(acting, this.root, part, () => this.node(FileType.DIR, 0o755, acting))
-      const node = this.walk(this.root, part, true, { person: acting, links: 0 })
-      if (!failed(node)) this.actFor(node.uid, node.gid)
+  private readonly asRoot = () => ({ person: SYSTEM, links: 0 })
+  /** Each directory that is missing belongs to whoever has the one above. */
+  private makeDirectories(path: string): number {
+    let above = this.root
+    for (const [i, name] of path.split("/").entries()) {
+      if (name === "") continue
+      const part = path.split("/").slice(0, i + 1).join("/")
+      const isMissing = !["", ".", ".."].includes(name) && above.type === FileType.DIR && !above.names.has(name)
+      if (isMissing) this.add(SYSTEM, { directory: above, name, hasSlash: false }, () => this.node(FileType.DIR, 0o755, above))
+      const next = this.walk(this.root, part, true, this.asRoot())
+      if (failed(next)) return next
+      above = next
     }
     return 0
   }
-  putNow(path: string, bytes: Uint8Array, mode = 0o644): void {
-    this.makeDirs(path.slice(0, path.lastIndexOf("/")) || "/")
-    const node = this.opened(this.acting, this.root, path, Open.CREAT | Open.TRUNC, Access.WRITE, true, mode)
-    if (failed(node)) throw new Error(`${path}: ${node}`)
-    if (bytes.length === 0) return
-    if (node.type !== FileType.FILE) throw new Error(`${path}: ${-EBADF}`)
-    node.size = bytes.length
-    this.rewritten(node)
+  /** Nothing changes when the file has all of it. */
+  private giveAttributes({ path, owner, mode }: Extract<Order, { kind: typeof Making.DIRECTORY | typeof Making.ATTRIBUTES }>): number {
+    const node = this.walk(this.root, path, true, this.asRoot())
+    if (failed(node)) return node
+    const isOther = owner !== undefined && owner.uid !== node.uid
+    const changes = mode !== undefined && mode !== node.mode
+    if (!isOther && !changes) return 0
+    this.change()
+    if (isOther) Object.assign(node, owner)
+    if (changes) node.mode = mode
+    node.ctime = this.time
+    return 0
+  }
+  /** What is there stays. */
+  private makeNew(path: string, type: number, mode: number, more: Partial<Node>): number {
+    const leaf = this.leaf(this.root, path, this.asRoot())
+    if (failed(leaf)) return leaf
+    if (leaf.directory.names.has(leaf.name)) return 0
+    const made = this.add(SYSTEM, leaf, () => this.node(type, mode, leaf.directory, more))
+    return failed(made) ? made : 0
+  }
+  private makeText({ path, mode, bytes: { length: size }, replaces }: Extract<Order, { kind: typeof Making.TEXT }>): number {
+    const there = this.walk(this.root, path, false, this.asRoot())
+    if (there === -ENOENT) return this.makeNew(path, FileType.FILE, mode, { size })
+    if (failed(there)) return there
+    const file = replaces ? this.walk(this.root, path, true, this.asRoot()) : -ENOENT
+    // A directory stays, and so does a link that leads nowhere.
+    if (failed(file) || file.type !== FileType.FILE) return 0
+    file.size = size
+    file.source = undefined
+    this.rewritten(file)
+    return 0
   }
 }
 

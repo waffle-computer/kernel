@@ -160,7 +160,7 @@ export function freezePages({ world: { files } }: Pick<Program, "world">): void 
 export function allSaved(p: Pick<Program, "world">): void {
   freezePages(p)
   allWritten(p.world)
-  p.world.files.w[Head.MARKED] = 1
+  p.world.store[Head.MARKED] = 1
 }
 /** Locks all of an open file, for the process or for whoever has that file. */
 export function lockAll(p: Program, slot: number, fd: number, kind: LockKind): void {

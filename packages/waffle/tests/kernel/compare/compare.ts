@@ -2,14 +2,7 @@
  * Runs the same calls on two versions of the kernel's core, and compares what a program, the page and other Workers can see
  * of them. The first version is the measure, so nobody writes down what is right.
  */
-import {
-  clearListHints,
-  copyInto,
-  copyOf,
-  differences,
-  nextDifference,
-  type Tables,
-} from "../world.ts"
+import { clearListHints, copyInto, copyOf, differences, nextDifference, type Tables } from "../compared-tables.ts"
 import type { Case } from "./case.ts"
 import { Ended } from "./program.ts"
 import { withOwnEnd } from "../how-it-ends.ts"
