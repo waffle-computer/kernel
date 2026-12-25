@@ -19,6 +19,7 @@ import {
 import { Errno, Signal } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { forEnd, forErrors, toRead, toWrite } from "./polling.ts"
+import { BUFFER } from "./program.ts"
 import {
   ADDRESS,
   ADDRESS_ROOM,
@@ -27,6 +28,7 @@ import {
   LENGTH,
   putAddress,
   putRoom,
+  RESULT,
   unix,
   VALUE,
 } from "./socket-steps.ts"
@@ -42,6 +44,10 @@ const RAN_AND_RESTARTS = 1 | 2
 const LONG_MS = 7000
 /** More than a connection has room for. */
 const TOO_MUCH = 100_000
+/** One call moves no more, as on Linux. */
+const LONGEST_CALL = 0x7ffff000
+/** The largest memory, in pages. */
+const FOUR_GIB = 65536
 const KINDS = [
   [Domain.INET4, "of the internet"],
   [Domain.UNIX, "of this computer"],
@@ -101,6 +107,15 @@ export const socketCases: Cases = {
     onWakes(writer, () => other.must("shutdown", one, Shut.WRITE))
     f.equal("poll", writer.program.poll(toWrite(one)), 0)
     f.equal("what poll says", writer.program.heard, "1 out")
+    f.isWhole(h)
+  },
+  "a send of 2 GiB and more says how much has gone, when nobody can read it any more"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h, undefined, FOUR_GIB)
+    const [one, there] = ends(talker, Domain.INET4)
+    f.equal("close", talker.program.close(there), 0)
+    f.equal("send", talker.net("send", one, BUFFER, 2 ** 31 + 5, 0, RESULT), 0)
+    f.equal("how much", talker.told, LONGEST_CALL)
     f.isWhole(h)
   },
   ...ofBoth("a poll for errors hears of a reset after the end of the bytes", (f, domain) => {
