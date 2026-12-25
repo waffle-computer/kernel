@@ -87,11 +87,12 @@ export function eventCosts(program: Program, woken: Woken): Readonly<Record<stri
   program.once(add(told))
   const hearsOne = finds(1, wait(hears!, 0n))
   program.once(take(told))
-  // Its time has always come once more.
-  const [timer, always] = [made("timerfd_create", Clock.MONOTONIC, 0), program.room(TIME_WORDS * 8)]
-  for (let word = 0; word < TIME_WORDS; word++) view.setBigInt64(always + word * 8, 0n, true)
-  for (const nanoseconds of [1, 3]) view.setBigInt64(always + nanoseconds * 8, 1n, true)
-  program.once(program.call("timerfd_settime", timer, TimerFlag.ABSTIME, always, 0))
+  const [timer, gone] = [made("timerfd_create", Clock.MONOTONIC, 0), program.room(TIME_WORDS * 8)]
+  for (let word = 0; word < TIME_WORDS; word++) view.setBigInt64(gone + word * 8, 0n, true)
+  view.setBigInt64(gone + 3 * 8, 1n, true)
+  /** To a time that has gone. It comes once, because the core in TypeScript can't count all the times since then. */
+  const setTimer = program.call("timerfd_settime", timer, TimerFlag.ABSTIME, gone, 0)
+  program.once(setTimer)
   return {
     "poll, one file that is ready": { calls: [finds(1, poll(toRead(ready)))] },
     "poll, nine files, the last is ready": {
@@ -106,8 +107,8 @@ export function eventCosts(program: Program, woken: Woken): Readonly<Record<stri
     "epoll_wait that waits and is woken": { calls: [wait(waits!, FOR_EVER), woken.read] },
     "eventfd, written and read": { calls: [add(alone), take(alone)] },
     "eventfd, written, told by an epoll and read": { calls: [add(told), hearsOne, take(told)] },
-    "timer whose time has come, asked and read": {
-      calls: [finds(1, poll(toRead(timer))), take(timer)],
+    "timer, set to a time that has gone, asked and read": {
+      calls: [setTimer, finds(1, poll(toRead(timer))), take(timer)],
     },
     "epoll_ctl, add and take away": {
       calls: [watch(waits!, ready), program.call("epoll_ctl", waits!, Ctl.DEL, ready, 0)],
