@@ -23,13 +23,19 @@ interface Open extends Asked {
 }
 /** The connections of one process, by their numbers, and those that this Worker has asked about. */
 type Connections = Map<number, Connection | Asked>
+type Post = (message: GraphicsRequest) => void
+const toNobody: Post = () => {}
 
 export class Questions {
   private readonly asked = new Map<number, Open>()
   private readonly known = new Map<number, Connections>()
   private last = 0
 
-  constructor(private readonly post: (message: GraphicsRequest) => void) {}
+  constructor(private post = toNobody) {}
+  /** A Worker says how it reaches the page when it joins. Without a page there is no graphics card to ask about. */
+  postWith(post: Post): void {
+    this.post = post
+  }
 
   /** The connections of a process that this Worker knows. */
   connectionsOf(pid: number): Connections {
@@ -105,4 +111,4 @@ export class Questions {
   }
 }
 /** Those of this Worker. */
-export const page = new Questions((message) => postMessage(message))
+export const page = new Questions()

@@ -7,6 +7,7 @@ import type { HostOptions } from "./options.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import type { ImageData } from "../late/system-image.ts"
 import { addFeatures } from "../features.ts"
+import { page } from "../graphics/questions.ts"
 import { takePageClock } from "./page-clock.ts"
 
 export interface WorkerSetup {
@@ -50,6 +51,7 @@ export async function join({
     holdLock(navigator.locks, lockName),
   ])
   takePageClock((question) => postMessage(question))
+  page.postWith((message) => postMessage(message))
   const [seesPage] = await locks
   if (!seesPage) return Refusal.OtherLocks
   addFeatures()
