@@ -16,10 +16,10 @@
 import { MAX_WORKERS } from "../core.ts"
 
 /**
- * Only its errors name their script like this. The other engines have no such fault, and in Chromium each question for the size
- * interrupts all Workers that have the memory.
+ * Only its errors have a `line`, wherever the script comes from. The other engines have no such fault, and in Chromium each
+ * question for the size interrupts all Workers that have the memory.
  */
-const IN_WEBKIT = "sourceURL" in new Error()
+const IN_WEBKIT = "line" in new Error()
 
 /** The maximum of a shared memory in which a program may have `most` pages. */
 export const reservedFor = (most: number): number => (IN_WEBKIT ? most + MAX_WORKERS : most)
