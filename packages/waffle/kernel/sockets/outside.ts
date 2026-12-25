@@ -365,7 +365,6 @@ export class Outside {
     const { fd } = connection
     if (this.open.get(fd) !== connection) return
     this.open.delete(fd)
-    this.rust?.forget(fd)
     // The end of the process closes it too.
     await whenFree(this.kernel, this.patience, () => {
       if (!this.isStopped) this.kernel.close(this.slot, fd)

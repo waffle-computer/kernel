@@ -58,8 +58,6 @@ export interface PageCalls {
     accept4(fd: number, address: number, bytes: number, flags: number, out: number): number
     setsockopt(fd: number, level: number, name: number, value: number, bytes: number): number
     shutdown(fd: number, how: number): number
-    send(fd: number, from: number, bytes: number, flags: number, out: number): number
-    recv(fd: number, into: number, most: number, flags: number, out: number): number
     sendto(
       fd: number,
       from: number,

@@ -23,7 +23,7 @@ import {
 import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT } from "../../../kernel/sockets/names.ts"
 import { IpFamily } from "../../../browser/net/net-constants.ts"
-import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
+import { BYTES_AT_ONCE, type PageCore } from "../../../kernel/core/page.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside, type Server } from "../../../kernel/sockets/outside.ts"
 import { memoryFor, pageCore } from "../page/api/memory.ts"
@@ -42,6 +42,8 @@ function world() {
   const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const page = new Kernel(memory, at, PAGE_OWNER)
+  // As `System` has it.
+  page.mutex.mayPark = false
   return { page, one: new Kernel(memory, at, 0), core: pageCore(page, modules) }
 }
 
@@ -282,7 +284,7 @@ async function serving() {
   }
   const read = (fd: number): number =>
     sockets.read(program, one.file(program, fd), false, new Uint8Array(CHUNK), false)
-  return { page, one, outside, listener, program, dial, read }
+  return { page, one, core, outside, listener, program, dial, read }
 }
 const CHUNK = 65_536
 const until = async (isTrue: () => boolean): Promise<void> => {
@@ -368,6 +370,96 @@ test("whoever found no room asks again when it came before the wait began", asyn
   expect(read(program)).toBe(1)
   await outside.stop()
 })
+/** Bytes that are different at each place of a step. */
+const pattern = (bytes: number): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from({ length: bytes }, (_, index) => (index * 7 + (index >> 8)) & 0xff)
+/**
+ * `act` comes after the first step of the next call that moves bytes. With the core in TypeScript a call has the lock for all of
+ * it, so there nobody comes in between.
+ */
+function afterOneStep(
+  core: PageCore | undefined,
+  name: "readStep" | "writeStep",
+  act: () => void,
+): void {
+  const rust = core?.ready
+  if (!rust) return
+  const plain = rust[name].bind(rust)
+  spyOn(rust, name).mockImplementationOnce((...given) => {
+    const count = plain(...given)
+    act()
+    return count
+  })
+}
+test.each([1, BYTES_AT_ONCE, BYTES_AT_ONCE + 1, 60_000])(
+  "a write of %i bytes to a connection that is closed at the other end is lost, and only the next one says so",
+  async (size) => {
+    const { one, outside, listener, program, dial } = await serving()
+    const closed = dial()
+    const connection = await outside.accept(listener)
+    one.close(program, closed)
+    await connection.write(new Uint8Array(size))
+    await expect(connection.write(byte)).rejects.toThrow(`errno ${Errno.PIPE}`)
+    await outside.stop()
+  },
+)
+test("a reset in the middle of a write leaves what had come before it, and is told after that", async () => {
+  const { one, core, outside, listener, program, dial } = await serving()
+  const { sockets } = addedTo(one)
+  const early = pattern(500)
+  const other = dial()
+  const connection = await outside.accept(listener)
+  const answers = (): void => {
+    const file = one.file(program, other)
+    expect(sockets.write(program, file, false, early)).toBe(early.length)
+    sockets.setOption(file, Option.RESET, true)
+    one.close(program, other)
+  }
+  afterOneStep(core, "writeStep", answers)
+  const sent = await connection.send(new Uint8Array(3 * BYTES_AT_ONCE))
+  expect(sent).toBe(core ? BYTES_AT_ONCE : 3 * BYTES_AT_ONCE)
+  if (!core) answers()
+  expect(await connection.read()).toEqual(early)
+  await expect(connection.read()).rejects.toThrow(`errno ${NetErrno.CONNRESET}`)
+  await outside.stop()
+})
+test("bytes come once and in their order when somebody else takes the lock in the middle of a call", async () => {
+  const { one, core, outside, listener, program, dial } = await serving()
+  const { sockets } = addedTo(one)
+  const other = dial()
+  const connection = await outside.accept(listener)
+  const bytes = pattern(3 * BYTES_AT_ONCE)
+  let times = 0
+  const takeLock = (): void => {
+    times++
+    one.lock()
+    setTimeout(() => one.commit(), 20)
+  }
+  const file = one.file(program, other)
+  afterOneStep(core, "writeStep", takeLock)
+  await connection.write(bytes)
+  const into = new Uint8Array(CHUNK)
+  expect(sockets.read(program, file, false, into, false)).toBe(bytes.length)
+  expect(into.subarray(0, bytes.length)).toEqual(bytes)
+
+  expect(sockets.write(program, file, false, bytes)).toBe(bytes.length)
+  afterOneStep(core, "readStep", takeLock)
+  const parts: Uint8Array[] = []
+  for (let count = 0; count < bytes.length; count += parts.at(-1)!.length)
+    parts.push((await connection.read())!)
+  expect(new Uint8Array(Buffer.concat(parts))).toEqual(bytes)
+  expect(times).toBe(core ? 2 : 0)
+  await outside.stop()
+})
+test("a call that Rust can't go on with says first what it has moved", async () => {
+  const { page, core, outside, listener, dial } = await serving()
+  dial()
+  const connection = await outside.accept(listener)
+  afterOneStep(core, "writeStep", () => page.close(outside.slot, connection.fd))
+  const sent = await connection.send(new Uint8Array(3 * BYTES_AT_ONCE))
+  expect(sent).toBe(core ? BYTES_AT_ONCE : 3 * BYTES_AT_ONCE)
+  await outside.stop()
+})
 test("the next connection says nothing of the reset of the one before it", async () => {
   const { one, outside, listener, program, dial } = await serving()
   const { sockets } = addedTo(one)
@@ -375,7 +467,7 @@ test("the next connection says nothing of the reset of the one before it", async
     sockets.write(program, one.file(program, fd), false, new Uint8Array(bytes))
   const reset = dial()
   const first = await outside.accept(listener)
-  // With the core in Rust, the page asks once more after so many, and hears of the reset then.
+  // With the core in Rust, the page asks once more after so many.
   expect(send(reset, BYTES_AT_ONCE)).toBe(BYTES_AT_ONCE)
   sockets.setOption(one.file(program, reset), Option.RESET, true)
   one.close(program, reset)

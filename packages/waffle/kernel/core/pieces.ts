@@ -1,10 +1,10 @@
-/** Bytes that the page moves with several calls, because its room for one holds no more than `BYTES_AT_ONCE`. */
+/** Bytes that the page moves in several steps, because one step moves no more than `BYTES_AT_ONCE`. */
 import { unlessTaken } from "../core-ts/files/src/shared/lock.ts"
 import { BYTES_AT_ONCE } from "./page.ts"
 
 /**
- * Moves so many bytes, as long as each call moves all that it was asked for. What the first ones have moved counts, whatever the
- * next one says.
+ * Moves so many bytes, as long as each step moves all that it was asked for. What the first ones have moved counts, whatever the
+ * next one says, also when somebody else has the lock by then.
  */
 export function inPieces(
   bytes: number,

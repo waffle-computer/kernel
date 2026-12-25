@@ -13,14 +13,9 @@ import {
   SocketOption,
   TypeFlag,
 } from "../abi/socket-wire.ts"
-import {
-  Domain,
-  NetErrno,
-  type Shut,
-  type SocketType,
-} from "../core-ts/terminals/kernel/sockets.ts"
+import { Domain, type Shut, type SocketType } from "../core-ts/terminals/kernel/sockets.ts"
 import type { SocketLook } from "./host-calls.ts"
-import type { PageCalls, PageCore } from "./page.ts"
+import { BYTES_AT_ONCE, type PageCalls, type PageCore } from "./page.ts"
 import { inPieces } from "./pieces.ts"
 
 /** Behind the count that a call answers, in bytes: the flags of a datagram, how long its address is, and that address. */
@@ -44,11 +39,6 @@ export interface Arrived extends Here {
 }
 
 export class SocketsInRust {
-  /**
-   * The kernel says once that a connection was reset. When it says so to a call that has moved something already, that call answers
-   * how much, and this is for the next one.
-   */
-  private readonly unsaid = new Map<number, number>()
   constructor(
     private readonly core: PageCore,
     /** The process that has the descriptors. */
@@ -100,52 +90,25 @@ export class SocketsInRust {
     const { SOCKET } = OptionLevel
     return this.make((net) => net.setsockopt(fd, SOCKET, SocketOption.LINGER, at, LINGER_BYTES))
   }
-  /** Whoever closes a descriptor says so here, because the next socket may get its number. */
-  forget(fd: number): void {
-    this.unsaid.delete(fd)
-  }
 
-  // Bytes
+  // Bytes. The kernel hears which steps belong to one call, so what is wrong after the first one is there for the next call.
 
   /** Fills `into` with what has come, and answers how many bytes that were. Or 0 after the last ones. */
   read(fd: number, into: Uint8Array): number | undefined {
-    const { bytes, data } = this.core
-    return this.move(fd, into.length, (at, asked) => {
-      const count = this.ask((net, answer) => net.recv(fd, data, asked, Message.DONTWAIT, answer))
-      if (count !== undefined && count > 0) into.set(bytes.subarray(data, data + count), at)
-      return count
-    })
+    const { core, slot } = this
+    return core.ask((rust) => inPieces(into.length, (at) => rust.readStep(slot, fd, into, at)))
   }
   /** How many of these bytes found room. */
   write(fd: number, from: Uint8Array): number | undefined {
-    const { bytes, data } = this.core
-    return this.move(fd, from.length, (at, asked) => {
-      // The page can have sent the buffer away. Then nothing is left of it, and `subarray` would throw.
-      if (asked > 0) bytes.set(from.subarray(at, at + asked), data)
-      return this.ask((net, answer) => net.send(fd, data, asked, Message.NOSIGNAL, answer))
-    })
-  }
-  private move(
-    fd: number,
-    most: number,
-    move: (at: number, asked: number) => number | undefined,
-  ): number | undefined {
-    const unsaid = this.unsaid.get(fd)
-    if (unsaid !== undefined) {
-      this.unsaid.delete(fd)
-      return unsaid
-    }
-    return inPieces(most, (at, asked) => {
-      const count = move(at, asked)
-      if (at > 0 && count === -NetErrno.CONNRESET) this.unsaid.set(fd, count)
-      return count
-    })
+    const { core, slot } = this
+    return core.ask((rust) => inPieces(from.length, (at) => rust.writeStep(slot, fd, from, at)))
   }
 
   // Datagrams
 
-  /** The next one, with at most so many bytes, which have to fit into one piece. */
+  /** The next one, with at most so many bytes. Longer ones are for TypeScript, because they don't fit into the page's room. */
   receive(fd: number, most: number): Arrived | number | undefined {
+    if (most > BYTES_AT_ONCE) return undefined
     const look = this.look(fd)
     if (look === undefined || typeof look === "number") return look
     const { bytes, view, answer, data } = this.core
@@ -169,6 +132,7 @@ export class SocketsInRust {
     }
   }
   send(fd: number, from: Uint8Array, to: Here): number | undefined {
+    if (from.length > BYTES_AT_ONCE) return undefined
     const { bytes, data, path } = this.core
     const address = hereAt(to)
     return this.ask((net, answer) => {

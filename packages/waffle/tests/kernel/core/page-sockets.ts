@@ -35,6 +35,9 @@ const RESETS = Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0)
 const SIZES = [1, BYTES_AT_ONCE, BYTES_AT_ONCE + 1, 40_000] as const
 /** More than a connection has room for. */
 const TOO_MUCH = 100_000
+const LITTLE = 100
+/** More than somebody lets wait who asks for a queue of one. */
+const MANY = 5
 
 function here<T>(answer: T | undefined): T {
   if (answer === undefined) throw new Error("not in Rust")
@@ -162,15 +165,28 @@ export const PAGE_SOCKET_CASES: Cases = {
     const first = here(page.write(mine, bytes))
     f.isTrue(`not cut: ${first}`, first > BYTES_AT_ONCE && first < TOO_MUCH)
     f.equal("the next write", page.write(mine, bytes.subarray(first)), BLOCK)
+    f.isTrue("a little of it", isSame(meeting.takes(theirs, LITTLE), bytes.subarray(0, LITTLE)))
+    f.equal("a short one that has no room as a whole", page.write(mine, pattern(LITTLE + 1)), BLOCK)
     let came: Uint8Array = new Uint8Array(0)
     meeting.wakes("the program's recv", () => {
       came = meeting.takes(theirs, first)
     })
-    f.isTrue("the first part", isSame(came, bytes.subarray(0, first)))
+    f.isTrue("the first part", isSame(came, bytes.subarray(LITTLE, first)))
     const second = here(page.write(mine, bytes.subarray(first)))
     f.equal("the rest", second, TOO_MUCH - first)
     f.isTrue("the second part", isSame(meeting.takes(theirs, second), bytes.subarray(first)))
     f.isWhole(h)
+  },
+  "a write to a connection that the program has closed is lost, and the next one says so"(f) {
+    for (const size of SIZES) {
+      const meeting = new Meeting(f)
+      const { h, page } = meeting
+      const { mine, theirs } = meeting.connected()
+      meeting.closes(theirs)
+      f.equal(`a write of ${size}`, page.write(mine, pattern(size)), size)
+      f.equal("the next one", page.write(mine, pattern(1)), -Errno.PIPE)
+      f.isWhole(h)
+    }
   },
   "the page hears of a reset once, also when a part came before it"(f) {
     const meeting = new Meeting(f)
@@ -186,12 +202,11 @@ export const PAGE_SOCKET_CASES: Cases = {
   },
   "a reset that nobody asked for any more is not for the next socket"(f) {
     const meeting = new Meeting(f)
-    const { h, page, slot } = meeting
+    const { h, slot } = meeting
     const { mine, theirs } = meeting.connected()
     meeting.sends(theirs, pattern(BYTES_AT_ONCE))
     meeting.resets(theirs)
     f.isTrue("the part before it", isSame(meeting.reads(mine, TOO_MUCH), pattern(BYTES_AT_ONCE)))
-    page.forget(mine)
     h.world.kernel.close(slot, mine)
     f.equal("the next socket", meeting.open(STREAM, false), mine)
     f.equal("its read", meeting.reads(mine, 1), -NetErrno.NOTCONN)
@@ -279,6 +294,9 @@ export const PAGE_SOCKET_CASES: Cases = {
     }
     const lost = { ...HERE, port: PORT + 1 }
     f.equal("to nobody", page.send(fd, pattern(1), lost), 1)
+    // Behind the page's room is that of others.
+    f.equal("one that is too long", page.send(fd, pattern(BYTES_AT_ONCE + 1), lost), undefined)
+    f.equal("room for one that is", page.receive(fd, BYTES_AT_ONCE + 1), undefined)
     f.isWhole(h)
   },
   "a datagram that comes after the look has its sender too"(f) {
@@ -304,6 +322,19 @@ export const PAGE_SOCKET_CASES: Cases = {
     f.equal("its first byte", came.bytes[0], 5)
     f.equal("its gateway", came.gateway, GATEWAY)
     f.equal("nothing is left", page.receive(fd, BYTES_AT_ONCE), -Errno.AGAIN)
+    f.isWhole(h)
+  },
+  "a gateway keeps all who wait for it, however many come at once"(f) {
+    const meeting = new Meeting(f)
+    const { h, page, program } = meeting
+    const gateway = meeting.open(STREAM, true)
+    h.world.kernel.setProc(h.task.slot, P.Gateway, here(page.openGateway(gateway)))
+    for (let i = 0; i < MANY; i++) {
+      const own = program.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+      f.equal(`connect ${i}`, program.connect(own, FAR), NetErrno.INPROGRESS)
+    }
+    for (let i = 0; i < MANY; i++) f.isTrue(`accept ${i}`, here(page.accept(gateway)) >= 0)
+    f.equal("nobody is left", page.accept(gateway), -Errno.AGAIN)
     f.isWhole(h)
   },
   "a gateway takes a connection to another computer, and says what became of it"(f) {
@@ -376,6 +407,9 @@ export const PAGE_SOCKET_CASES: Cases = {
       f.equal(`dial ${fd}`, page.dial(fd, HERE, 1), -errno)
       f.equal(`accept ${fd}`, page.accept(fd), -errno)
     }
+    // TypeScript says why.
+    f.equal("read 50", page.read(50, pattern(1)), undefined)
+    f.equal("write 50", page.write(50, pattern(1)), undefined)
     f.isWhole(h)
   },
 }
