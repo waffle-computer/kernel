@@ -309,6 +309,7 @@ class Room {
           "let_go",
           "handles",
           "hands_on",
+          "go_on_from",
         ].map((name) => [name, () => 0]),
       ),
       done_before: () => {
