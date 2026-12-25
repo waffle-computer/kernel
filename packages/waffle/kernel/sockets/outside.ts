@@ -593,11 +593,16 @@ export class Outside {
     )
   }
 
+  /** Whether a connection can reach it. Without the lock the answer is only true for the moment. */
+  isListening(server: Server): boolean {
+    if (!this.rust) return this.isFirst(server)
+    return this.sockets.listeners().some(({ number }) => number === server.number)
+  }
   /**
-   * Whether a connection to its port reaches it. Two servers can have one port, also of different families, and the kernel
-   * takes the first one then. Without the lock the answer is only true for the moment.
+   * Two servers of different families can have one port. The core in TypeScript knows only the port, and connects to the first
+   * server that has it.
    */
-  isListening({ port, number }: Server): boolean {
+  private isFirst({ port, number }: Server): boolean {
     return this.sockets.listeners().find((one) => one.port === port)?.number === number
   }
   /**
@@ -619,7 +624,7 @@ export class Outside {
         connection,
         (rust) => rust.dial(connection.fd, to, number),
         (file) =>
-          this.isListening(server)
+          this.isFirst(server)
             ? sockets.connect(slot, file, { ...newAddress(), ...to }, false)
             : -NetErrno.CONNREFUSED,
       )

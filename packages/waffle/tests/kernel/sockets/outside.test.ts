@@ -153,11 +153,18 @@ test.each(FAMILIES)(
     expect(sockets.listen(first.file, 1)).toBe(0)
     // In the order in which they began to listen.
     const [older, newer] = listeningIn(outside.sockets)
-    // At one address the kernel takes the one whose socket is older. The core in TypeScript knows only the port.
+    // The core in TypeScript knows only the port, and lets two listen at one address too. The kernel takes the one whose socket is
+    // older then.
+    const looks = [outside.isListening(older!), outside.isListening(newer!)]
+    expect(looks).toEqual([core !== undefined, true])
     const hasBoth = core !== undefined && firstDomain !== secondDomain
-    const said = await outside.dial(older!).then(ignore, (error: Error) => error.message)
-    expect(said).toBe(hasBoth ? undefined : "errno 14")
+    const dialOlder = () => outside.dial(older!).then(ignore, (error: Error) => error.message)
+    expect(await dialOlder()).toBe(hasBoth ? undefined : "errno 14")
     expect([first.hasSomebody(), second.hasSomebody()]).toEqual([false, hasBoth])
+    // When Rust leaves the call to TypeScript, that reaches the wrong one as little.
+    if (core?.ready) spyOn(core.ready, "dial").mockReturnValueOnce(undefined)
+    expect(await dialOlder()).toBe("errno 14")
+    expect([first.hasSomebody(), second.hasSomebody()]).toEqual([false, false])
     await outside.dial(newer!)
     expect([first.hasSomebody(), second.hasSomebody()]).toEqual([true, false])
     await outside.stop()
