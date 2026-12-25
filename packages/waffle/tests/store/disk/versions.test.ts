@@ -6,10 +6,8 @@ import {
   InodeField,
   LAST_COOKIE,
   LAST_FILE,
-  layoutOf,
   type StoreSizes as Sizes,
   Saved,
-  SharedStore,
   StoreErrno as Errno,
   FileType,
   newStat,
@@ -18,27 +16,17 @@ import {
   type StoreStat as Stat,
   Time,
 } from "../../kernel/core.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { Item } from "../../../store/disk/items.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { nsAt, TIME_NOW } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { type Mounted, mounted } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
 
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
-const at = layoutOf(SIZES)
-interface Volume {
-  store: SharedStore
-  disk: SharedDisk
-  file: MemoryFile
+interface Volume extends Mounted {
+  readonly file: MemoryFile
 }
-function volume(file = new MemoryFile()): Volume {
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk, file }
-}
+const volume = (file = new MemoryFile()): Volume => ({ file, ...mounted(file, SIZES) })
 /** What the next page finds: with `inTree` in the tree, and otherwise in the log after it. */
 function mountedAgain({ store, disk, file }: Volume, inTree: boolean): Volume {
   expect(store.sync()).toBe(0)
@@ -57,7 +45,7 @@ function mountedAgain({ store, disk, file }: Volume, inTree: boolean): Volume {
 }
 
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-function put(store: SharedStore, path: string, value = 1): number {
+function put(store: Programs, path: string, value = 1): number {
   const h = store.open(ROOT_INO, path, NEW, 0o644)
   if (h < 0) return h
   const n = store.write(h, new Uint8Array(100).fill(value), 0)
@@ -65,7 +53,7 @@ function put(store: SharedStore, path: string, value = 1): number {
   return n
 }
 function setTimes(
-  store: SharedStore,
+  store: Programs,
   path: string,
   atime: bigint | undefined,
   mtime: bigint | undefined,
@@ -74,12 +62,12 @@ function setTimes(
   expect(store.utimes(h, atime, mtime)).toBe(0)
   store.close(h)
 }
-function statOf(store: SharedStore, path: string): Stat {
+function statOf(store: Programs, path: string): Stat {
   const stat = newStat()
   expect(store.stat(ROOT_INO, path, true, stat)).toBe(0)
   return stat
 }
-const timeOf = (store: SharedStore, path: string, time: Time): bigint =>
+const timeOf = (store: Programs, path: string, time: Time): bigint =>
   nsAt(statOf(store, path).times, time)
 const savedWords = ({ disk }: Volume, file: number): number =>
   disk.index.tree.find(file, Item.INODE, 0) ? disk.index.tree.length : -1
@@ -295,7 +283,7 @@ test("a name that is given again is another one, and a directory that has no mor
   isNew("a")
   expect(cookies.size).toBe(4)
   const { row } = statOf(store, "/")
-  store.w[at.inode + row * InodeField.WORDS + InodeField.COOKIE] = LAST_COOKIE
+  store.w[store.at.inode + row * InodeField.WORDS + InodeField.COOKIE] = LAST_COOKIE
   put(store, "/last")
   expect(put(store, "/more")).toBe(-Errno.NOSPC)
   expect(store.rename(ROOT_INO, "/a", ROOT_INO, "/more")).toBe(-Errno.NOSPC)

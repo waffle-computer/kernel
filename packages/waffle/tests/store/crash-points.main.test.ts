@@ -3,18 +3,12 @@
  * or mixes what was written since the last flush.
  */
 import { expect, test } from "bun:test"
-import {
-  newStat,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  type SharedStore,
-  StoreErrno as Errno,
-} from "../kernel/core.ts"
+import { newStat, OpenFlag, PAGE, ROOT_INO, StoreErrno as Errno } from "../kernel/core.ts"
 import { Trouble, VolumeError } from "../../store/disk/damage.ts"
 import { put, SIZES, valueOf } from "./disk-day.ts"
 import { MemoryFile, SECTOR } from "./memory-file.ts"
 import { type Mounted, mounted } from "./mounted.ts"
+import type { Programs } from "./programs.ts"
 
 const PAGES = 3
 /** What is given up may stay for some more saves, because a power cut can take the last few back. It is free after this many. */
@@ -46,7 +40,7 @@ function crashesOf(file: MemoryFile, work: () => void): MemoryFile[] {
   file.flush = flush
   return found
 }
-const isThere = (store: SharedStore, path: string): boolean =>
+const isThere = (store: Programs, path: string): boolean =>
   store.stat(ROOT_INO, path, true, newStat()) === 0
 const fresh = (): Mounted & { readonly file: MemoryFile } => {
   const file = new MemoryFile()

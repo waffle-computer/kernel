@@ -6,37 +6,28 @@ import {
   Head,
   LoadField,
   LoadState,
-  layoutOf,
   PAGE,
   PAGE_WORDS,
   type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   newStat,
   OpenFlag,
   ROOT_INO,
 } from "../../kernel/core.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { inMemory, type Mounted, mounted } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
 
 const SIZES: Sizes = { inodes: 512, dentries: 1024, handles: 16, pages: 256 }
 const OLD = OpenFlag.WRITE | OpenFlag.READ
 const NEW = OpenFlag.CREAT | OLD
-interface Volume {
-  store: SharedStore
-  disk: SharedDisk
-  file: MemoryFile
+interface Volume extends Mounted {
+  readonly file: MemoryFile
 }
-function volume(file = new MemoryFile(), sizes = SIZES): Volume {
-  const at = layoutOf(sizes)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk, file }
-}
+const volume = (file = new MemoryFile(), sizes = SIZES): Volume => ({
+  file,
+  ...mounted(file, sizes),
+})
 const again = ({ file }: Volume, sizes = SIZES): Volume =>
   volume(
     file.crashed(() => false),
@@ -95,7 +86,7 @@ class Model {
     this.size = size
   }
 }
-function same(store: SharedStore, h: number, model: Model, at: number, length: number): void {
+function same(store: Programs, h: number, model: Model, at: number, length: number): void {
   const into = new Uint8Array(length)
   const n = store.read(h, into, at)
   expect(n).toBe(Math.max(0, Math.min(length, model.size - at)))
@@ -192,10 +183,7 @@ test("symbolic links take no page, whatever they say", () => {
 })
 
 test("a symbolic link that finds no room for its text leaves nothing behind", () => {
-  const at = layoutOf({ inodes: 64, dentries: 32, handles: 16, pages: 64 })
-  const memory = new SharedArrayBuffer(at.bytes)
-  SharedStore.format(memory, at, false)
-  const store = new SharedStore(memory, at, 1)
+  const store = inMemory({ inodes: 64, dentries: 32, handles: 16, pages: 64 })
   expect(store.symlink("d".repeat(PAGE - 1), ROOT_INO, "/large")).toBe(-Errno.NOSPC)
   expect(store.symlink("d".repeat(100), ROOT_INO, "/small")).toBe(0)
   expect(store.readlink(ROOT_INO, "/small")).toBe("d".repeat(100))

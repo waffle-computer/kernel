@@ -1,17 +1,10 @@
 /** Programs that go on while the disk refuses their changes, takes some, and refuses again. */
 import { expect, test } from "bun:test"
-import {
-  check,
-  checkDisk,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  type SharedStore,
-  StoreErrno as Errno,
-} from "../kernel/core.ts"
+import { check, checkDisk, OpenFlag, PAGE, ROOT_INO, StoreErrno as Errno } from "../kernel/core.ts"
 import { afterPowerCut, put, SIZES, sizeOf, valueOf } from "./disk-day.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { mounted } from "./mounted.ts"
+import type { Programs } from "./programs.ts"
 
 const STEPS = 400
 const NAMES = 12
@@ -69,7 +62,7 @@ test.each([1, 2, 3, 4, 5, 6])(
         told.set(to, value)
       },
     ]
-    const expectTold = (each: SharedStore): void => {
+    const expectTold = (each: Programs): void => {
       for (let i = 0; i < NAMES; i++)
         expect(valueOf(each, `/f${i}`)).toBe(told.get(`/f${i}`) ?? -Errno.NOENT)
     }
@@ -94,7 +87,7 @@ test.each([1, 2, 3, 4, 5, 6])(
   },
 )
 
-function shorten(store: SharedStore, path: string, size: number): void {
+function shorten(store: Programs, path: string, size: number): void {
   const handle = store.open(ROOT_INO, path, OpenFlag.WRITE, 0)
   expect(store.truncate(handle, size)).toBe(0)
   store.close(handle)

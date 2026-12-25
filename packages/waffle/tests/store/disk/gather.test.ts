@@ -3,37 +3,25 @@ import {
   check,
   checkDisk,
   Head,
-  layoutOf,
   PAGE,
   type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   OpenFlag,
   ROOT_INO,
 } from "../../kernel/core.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { beside, type Mounted, mounted } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
 
 /** Room in memory comes from writing, without a flush. Such a flush would stop everybody who needs the disk, and nobody has asked to be safe. */
 const SMALL: Sizes = { inodes: 48, dentries: 96, handles: 16, pages: 64 }
 /** So much hangs on one commit at most, and a step more. */
 const GATHERED_MOST = (16 << 20) + (1 << 20)
-interface Volume {
-  store: SharedStore
-  disk: SharedDisk
-  file: MemoryFile
+interface Volume extends Mounted {
+  readonly file: MemoryFile
 }
-function volume(file: MemoryFile, sizes = SMALL): Volume {
-  const at = layoutOf(sizes)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk, file }
-}
-function put(store: SharedStore, path: string, value: number, pages = 1): void {
+const volume = (file: MemoryFile, sizes = SMALL): Volume => ({ file, ...mounted(file, sizes) })
+function put(store: Programs, path: string, value: number, pages = 1): void {
   const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC, 0o644)
   expect(h).toBeGreaterThan(0)
   for (let page = 0; page < pages; page++)
@@ -41,7 +29,7 @@ function put(store: SharedStore, path: string, value: number, pages = 1): void {
   expect(store.close(h)).toBe(0)
 }
 /** The first byte of each page, or the errno. */
-function values(store: SharedStore, path: string): number[] {
+function values(store: Programs, path: string): number[] {
   const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
   if (h < 0) return [h]
   const found: number[] = []
@@ -181,7 +169,7 @@ test("a directory gets its place in memory although another program takes everyt
   expect(store.sync()).toBe(0)
   // The next page has only the names of `/` in memory.
   const next = volume(file.crashed(() => false))
-  const busy = new SharedStore(next.store.w.buffer as SharedArrayBuffer, next.store.at, 2)
+  const busy = beside(next.store)
   let takes = 0
   const takeAll = (): void => {
     if (takes === 0) return

@@ -4,13 +4,10 @@ import {
   checkDisk,
   loseDisk,
   Head,
-  type Layout,
-  layoutOf,
   LoadField,
   LoadState,
   PAGE,
   type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   newStat,
   OpenFlag,
@@ -18,35 +15,27 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
+import { type Mounted, mounted } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
 
-const DISK = 9
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
-interface Volume {
-  store: SharedStore
-  disk: SharedDisk
-  file: MemoryFile
-  at: Layout
+interface Volume extends Mounted {
+  readonly file: MemoryFile
 }
-function volume(file = new MemoryFile(), sizes = SIZES): Volume {
-  const at = layoutOf(sizes)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk, file, at }
-}
+const volume = (file = new MemoryFile(), sizes = SIZES): Volume => ({
+  file,
+  ...mounted(file, sizes),
+})
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-function put(store: SharedStore, path: string, pages: number, value: number): number {
+function put(store: Programs, path: string, pages: number, value: number): number {
   const h = store.open(ROOT_INO, path, NEW, 0o644)
   if (h < 0) return h
   const n = store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)
   store.close(h)
   return n
 }
-function holds(store: SharedStore, path: string, pages: number, value: number): boolean {
+function holds(store: Programs, path: string, pages: number, value: number): boolean {
   const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
   const into = new Uint8Array(pages * PAGE + 1)
   const n = store.read(h, into, 0)
@@ -59,7 +48,7 @@ const contents = (disk: SharedDisk): number =>
   disk.space.contents - ROOT_BLOCKS - disk.ownBlocks().length
 
 /** Files of 16 pages until one is refused. How many there are. */
-function fill(store: SharedStore): number {
+function fill(store: Programs): number {
   let made = 0
   while (made < 500 && put(store, `/new-${made}`, 16, 2) === 16 * PAGE) made++
   expect(made).toBeGreaterThan(0)
@@ -302,7 +291,7 @@ test("a mount refuses a volume whose first blocks are damaged", () => {
 })
 
 test("when the disk Worker is gone, waiting ends with an error and memory can still be read", () => {
-  const { store, disk, at } = volume()
+  const { store, disk } = volume()
   put(store, "/cold", 100, 1)
   store.sync()
   for (let i = 0; i < 8; i++) {
@@ -313,11 +302,12 @@ test("when the disk Worker is gone, waiting ends with an error and memory can st
   store.onSync = () => store.waitSync(store.askSync())
   store.loader = { load: () => -Errno.IO, names: () => -Errno.IO }
   // It died with the lock, while a file was open for a change.
-  const w = store.w
-  Atomics.store(w, Head.LOCK, DISK)
+  const { w, at } = store
+  const { owner } = disk.lock
+  Atomics.store(w, Head.LOCK, owner)
   const seq = at.inode + 2 * 32 + 12
   w[seq]!++
-  loseDisk(w, at, DISK)
+  loseDisk(w, at, owner)
   expect(put(store, "/more", 1, 3)).toBe(-Errno.IO)
   expect(store.sync()).toBe(-Errno.IO)
   expect(holds(store, "/warm", 1, 2)).toBe(false)

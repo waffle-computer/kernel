@@ -1,24 +1,15 @@
 import { expect, test } from "bun:test"
-import {
-  check,
-  Head,
-  layoutOf,
-  PAGE,
-  SharedStore,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-} from "../../kernel/core.ts"
+import { check, Head, PAGE, newStat, OpenFlag, ROOT_INO } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { beside, inMemory, mounted } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+
+const FEW = { inodes: 32, dentries: 64, handles: 16, pages: 64 }
 
 test("creating and replacing files goes on when freed inodes and names wait for a commit", () => {
-  const at = layoutOf({ inodes: 32, dentries: 64, handles: 16, pages: 64 })
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, new MemoryFile())
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
+  const { store, disk } = mounted(new MemoryFile(), FEW)
+  store.loader = undefined
   for (let i = 0; i < 2000; i++) {
     const h = store.open(ROOT_INO, "/new", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     expect(h).toBeGreaterThan(0)
@@ -32,10 +23,7 @@ test("creating and replacing files goes on when freed inodes and names wait for 
 })
 
 test("a full inode table is still an error when nothing waits for a commit", () => {
-  const at = layoutOf({ inodes: 32, dentries: 64, handles: 16, pages: 64 })
-  const memory = new SharedArrayBuffer(at.bytes)
-  SharedStore.format(memory, at, false)
-  const store = new SharedStore(memory, at, 1)
+  const store = inMemory(FEW)
   let made = 0
   while (store.mkdir(ROOT_INO, `/d${made}`, 0o755) === 0) made++
   expect(made).toBe(30)
@@ -50,17 +38,14 @@ const PAGES = 64
 const LEFT_BY_BUSY = 15
 /** A volume with so few pages that files push each other out. A call that fetches without end fails. */
 function crowded(pages = PAGES): {
-  store: SharedStore
+  store: Programs
   disk: SharedDisk
   commits: () => number
   loads: (ino?: number) => number
   write: (path: string, pages: number, value: number) => number
 } {
-  const at = layoutOf({ inodes: 64, dentries: 64, handles: 16, pages })
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, new MemoryFile())
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
+  const sizes = { inodes: 64, dentries: 64, handles: 16, pages }
+  const { store, disk } = mounted(new MemoryFile(), sizes)
   const loads: number[] = []
   store.loader = {
     load: (ino, first, count) => {
@@ -145,7 +130,7 @@ test.each([
   "a program that streams with %s writes leaves room for the small changes of others",
   (_, pages) => {
     const { store, disk, write } = crowded(1024)
-    const other = new SharedStore(store.w.buffer as SharedArrayBuffer, store.at, 2)
+    const other = beside(store)
     other.onSync = () => {
       throw new Error("a small change had to wait")
     }
@@ -169,7 +154,7 @@ test.each([
 
 const NEEDS_DISK = "needs the disk"
 /** Do `work` until this store would have to wait for a commit. False when it had to. */
-function untilStuck(store: SharedStore, work: () => void): boolean {
+function untilStuck(store: Programs, work: () => void): boolean {
   store.onSync = () => {
     throw new Error(NEEDS_DISK)
   }
@@ -183,11 +168,11 @@ function untilStuck(store: SharedStore, work: () => void): boolean {
 }
 
 test("small changes go on during a long flush while another program writes thousands of small files", () => {
-  const at = layoutOf({ inodes: 65_536, dentries: 65_536, handles: 64, pages: 4096 })
-  const memory = new SharedArrayBuffer(at.bytes)
   const file = new MemoryFile()
-  const disk = openVolume(memory, at, 9, file)
-  const [busy, small] = [new SharedStore(memory, at, 1), new SharedStore(memory, at, 2)]
+  const sizes = { inodes: 65_536, dentries: 65_536, handles: 64, pages: 4096 }
+  const { store: busy, disk } = mounted(file, sizes)
+  busy.loader = undefined
+  const small = beside(busy)
   const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
   const pulse = small.open(ROOT_INO, "/pulse", NEW, 0o644)
   let [made, changes] = [0, 0]

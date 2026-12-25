@@ -2,32 +2,21 @@ import { expect, test } from "bun:test"
 import {
   check,
   checkDisk,
-  layoutOf,
-  type Layout,
   PAGE,
   type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   OpenFlag,
   ROOT_INO,
 } from "../../kernel/core.ts"
 import { ROOT_BLOCKS, SEGMENT, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { type Mounted, mounted as mountedAt } from "../mounted.ts"
 
 const SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 32, pages: 96 }
 const FILES = 2600
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-const at: Layout = layoutOf(SIZES)
 
-function mounted(file: MemoryFile): { store: SharedStore; disk: ReturnType<typeof openVolume> } {
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk }
-}
+const mounted = (file: MemoryFile): Mounted => mountedAt(file, SIZES)
 function random(seed: number): (below: number) => number {
   let x = seed
   return (below) => {
@@ -143,7 +132,7 @@ test("a tree leaves the blocks alone that came free since it was begun, however 
 
 const NAMES = ["/a", "/b"]
 /** One file in a volume that cannot get any larger. */
-function fullVolume(): { file: MemoryFile } & ReturnType<typeof mounted> {
+function fullVolume(): { file: MemoryFile } & Mounted {
   const file = new MemoryFile()
   const { store, disk } = mounted(file)
   const h = store.open(ROOT_INO, "/a", NEW, 0o644)

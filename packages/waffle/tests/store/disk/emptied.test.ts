@@ -5,47 +5,36 @@ import {
   checkDisk,
   FileType,
   Head,
-  layoutOf,
   newStat,
   OpenFlag,
   PAGE,
   ROOT_INO,
-  SharedStore,
   StoreErrno,
   Time,
   USER,
 } from "../../kernel/core.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { nsAt } from "../../../store/time.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
-import { rescueVolume } from "../../../store/disk/rescue.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { type Mounted, mounted, rescued } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
 import { isLog, Recorder } from "../recorder.ts"
 
 const SIZES = { inodes: 512, dentries: 1024, handles: 32, pages: 512 }
-const AT = layoutOf(SIZES)
-const [PROGRAMS, DISK] = [1, 9]
 const MODE = 0o1777
 const EMPTIED = { name: "tmp", mode: MODE, owner: USER }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE
 
-interface System {
+interface System extends Mounted {
   /** The words that all of them see. */
   readonly head: Int32Array
-  readonly store: SharedStore
-  readonly disk: SharedDisk
 }
 const open = (file: MemoryFile): System => mount(file, EMPTIED)
 /** As a volume that has no folder to empty. */
 const openAsIs = (file: MemoryFile): System => mount(file, undefined)
 function mount(file: MemoryFile, emptied: typeof EMPTIED | undefined): System {
-  const memory = new SharedArrayBuffer(AT.bytes)
-  const disk = openVolume(memory, AT, DISK, file, 0, emptied)
-  const store = new SharedStore(memory, AT, PROGRAMS)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { head: new Int32Array(memory, AT.base * Int32Array.BYTES_PER_ELEMENT), store, disk }
+  const both = mounted(file, SIZES, emptied)
+  return { head: both.store.w, ...both }
 }
 /** Saves something of its own. Only then may this mount delete what is left of the old folder. */
 function own({ store }: System): void {
@@ -58,31 +47,30 @@ function rest({ store, disk }: System): void {
   while (disk.step()) if (disk.isGathering) disk.commit()
   expect(store.sync()).toBe(0)
 }
-function put(store: SharedStore, path: string, pages = 1): void {
+function put(store: Programs, path: string, pages = 1): void {
   const handle = store.open(ROOT_INO, path, NEW, 0o644)
   expect(handle).toBeGreaterThan(0)
   const bytes = new Uint8Array(pages * PAGE).fill(path.length)
   if (pages > 0) expect(store.write(handle, bytes, 0)).toBe(bytes.length)
   expect(store.close(handle)).toBe(0)
 }
-function statOf(store: SharedStore, path: string) {
+function statOf(store: Programs, path: string) {
   const stat = newStat()
   const errno = store.stat(ROOT_INO, path, false, stat)
   return errno < 0 ? errno : stat
 }
-function changedAt(store: SharedStore, path: string): bigint {
+function changedAt(store: Programs, path: string): bigint {
   const stat = newStat()
   expect(store.stat(ROOT_INO, path, false, stat)).toBe(0)
   return nsAt(stat.times, Time.MODIFIED)
 }
-function statOfOpen(store: SharedStore, handle: number) {
+function statOfOpen(store: Programs, handle: number) {
   const stat = newStat()
   expect(store.fstat(handle, stat)).toBe(0)
   return stat
 }
-const isThere = (store: SharedStore, path: string): boolean =>
-  typeof statOf(store, path) !== "number"
-function namesIn(store: SharedStore, path: string): string[] {
+const isThere = (store: Programs, path: string): boolean => typeof statOf(store, path) !== "number"
+function namesIn(store: Programs, path: string): string[] {
   const handle = store.open(ROOT_INO, path, OpenFlag.DIRECTORY, 0)
   expect(handle).toBeGreaterThan(0)
   const names: string[] = []
@@ -97,7 +85,7 @@ const FILES = 40
 /** Files in one folder. Memory has room for the names of a few such folders. */
 const FOLDER = 50
 /** Puts files into `/tmp`, some of them in folders. */
-function fill(store: SharedStore, files = FILES): void {
+function fill(store: Programs, files = FILES): void {
   for (const path of ["/tmp", "/tmp/a", "/tmp/a/b", "/tmp/empty", "/home"])
     expect(store.mkdir(ROOT_INO, path, 0o755)).toBe(0)
   for (let i = 0; i < files; i++) {
@@ -113,7 +101,7 @@ function fill(store: SharedStore, files = FILES): void {
   put(store, "/home/mine", 3)
 }
 /** A volume whose `/tmp` has something. */
-function used(more: (store: SharedStore) => void = () => {}, files = FILES): MemoryFile {
+function used(more: (store: Programs) => void = () => {}, files = FILES): MemoryFile {
   const file = new MemoryFile()
   const system = openAsIs(file)
   fill(system.store, files)
@@ -202,7 +190,7 @@ test("a folder that is empty stays the same one, and nothing is written for it",
   expect(again.disk.commits).toBe(0)
 })
 
-const OTHERS: Readonly<Record<string, (store: SharedStore) => void>> = {
+const OTHERS: Readonly<Record<string, (store: Programs) => void>> = {
   "a file": (store) => put(store, "/tmp"),
   "a file with another name": (store) => {
     put(store, "/other")
@@ -362,8 +350,7 @@ test("a start with an unfinished folder can be rescued too", () => {
   expect(system.store.sync()).toBe(0)
   rest(system)
   for (const after of middle) {
-    const memory = new SharedArrayBuffer(AT.bytes)
-    const { disk } = rescueVolume(memory, AT, DISK, after)
+    const { disk } = rescued(after, SIZES)
     expect(disk.index.problems()).toEqual([])
   }
 })
@@ -497,7 +484,7 @@ test("a very large deletion goes into the log in parts, also when nobody saves a
 })
 
 const [OLD_PAGES, CHUNK] = [5000, 100]
-function writeLarge(store: SharedStore, path: string, pages: number): number {
+function writeLarge(store: Programs, path: string, pages: number): number {
   const handle = store.open(ROOT_INO, path, NEW, 0o644)
   if (handle < 0) return handle
   const bytes = new Uint8Array(CHUNK * PAGE).fill(7)

@@ -29,17 +29,27 @@ import {
   volumesOf,
 } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/mounts.ts"
 import { slotOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/page-cache.ts"
-import type { SharedStore } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/shared-store.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "./space.ts"
 
+/** What is looked at. */
+interface Tables {
+  readonly memory: SharedArrayBuffer
+  readonly at: Layout
+  /** The words of the store in it. */
+  readonly w: Int32Array
+}
+interface Locked extends Tables {
+  /** Needed where other Workers may change them meanwhile. */
+  readonly lock?: { take(): void; drop(): void }
+}
 /** Every broken rule in the shared state. Holds the lock, so other Workers may go on running. */
-export function check(store: SharedStore): string[] {
-  store.lock.take()
-  const bad = inspect(store)
-  store.lock.drop()
+export function check(tables: Locked): string[] {
+  tables.lock?.take()
+  const bad = inspect(tables)
+  tables.lock?.drop()
   return bad
 }
-function inspect(store: SharedStore): string[] {
+function inspect(store: Tables): string[] {
   const { w, at } = store
   const f = new Float64Array(store.memory, at.base * 4)
   const bad: string[] = []
@@ -131,7 +141,7 @@ function inspect(store: SharedStore): string[] {
         say(`directory ${dir} has a loop`)
         break
       }
-      if (!inBuckets.has(d)) say(`dentry ${d} "${store.nameOf(d)}" of ${dir} is in no bucket`)
+      if (!inBuckets.has(d)) say(`dentry ${d} of ${dir} is in no bucket`)
       if (freeDentries.has(d) || (w[e + D.LENGTH]! & DentryFlag.GONE) !== 0)
         say(`dentry ${d} of ${dir} is free or gone`)
       if (w[e + D.PARENT] !== dir) say(`dentry ${d} has parent ${w[e + D.PARENT]}, is in ${dir}`)
@@ -147,7 +157,7 @@ function inspect(store: SharedStore): string[] {
       const child = w[e + D.CHILD]!
       links.set(child, (links.get(child) ?? 0) + 1)
       const mode = w[at.inode + child * I.WORDS + I.MODE]!
-      if (mode === 0) say(`"${store.nameOf(d)}" names free inode ${child}`)
+      if (mode === 0) say(`dentry ${d} of ${dir} names free inode ${child}`)
       if (mode >>> 16 !== FileType.DIR) {
         reached.add(child)
         continue
@@ -364,7 +374,7 @@ function heldPages(w: Int32Array, at: Layout, say: (what: string) => void): Read
 }
 
 /** The inodes of all volumes in memory, and the slots that their names, links and sources take. */
-function countOfMemory({ w, at }: SharedStore): { inodes: number; slots: number } {
+function countOfMemory({ w, at }: Tables): { inodes: number; slots: number } {
   const isInMemory = (ino: number): boolean => volumeIn(w, at, ino) !== FIRST_VOLUME
   const chainFrom = (first: number): number => {
     let count = 0
@@ -395,7 +405,7 @@ function countOfMemory({ w, at }: SharedStore): { inodes: number; slots: number 
  * Every broken rule between memory, the disk Worker's own tables and the space it calls free. Only between commits.
  * `others` counts blocks that a test has taken for itself.
  */
-export function checkDisk(store: SharedStore, disk: SharedDisk, others = 0): string[] {
+export function checkDisk(store: Tables, disk: SharedDisk, others = 0): string[] {
   const { w, at } = store
   const bad: string[] = []
   const say = (text: string): void => void (bad.length < 20 && bad.push(text))
@@ -429,7 +439,7 @@ export function checkDisk(store: SharedStore, disk: SharedDisk, others = 0): str
 }
 
 /** Every page of a file in memory that is not in the cache has a place of its own in the disk Worker, and no place is forgotten. */
-function checkPlaces(store: SharedStore, { memory: { places } }: SharedDisk): string[] {
+function checkPlaces(store: Tables, { memory: { places } }: SharedDisk): string[] {
   const { w, at } = store
   const bad: string[] = []
   let named = 0

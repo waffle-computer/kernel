@@ -7,7 +7,6 @@ import {
   type StoreSizes as Sizes,
   stayBit,
   stayWord,
-  type SharedStore,
   StoreErrno as Errno,
   FileType,
   newStat,
@@ -17,6 +16,7 @@ import {
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
 
 /** A volume with more names than the tables in memory have room for. */
 
@@ -25,13 +25,13 @@ const FEW: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const MANY: Sizes = { ...FEW, inodes: 16384, dentries: 32768 }
 const LONG = "a-name-that-does-not-fit-into-one-slot-of-the-table-".repeat(2)
 
-function put(store: SharedStore, path: string, value: number): void {
+function put(store: Programs, path: string, value: number): void {
   const h = store.open(ROOT_INO, path, NEW, 0o644)
   expect(h).toBeGreaterThan(0)
   expect(store.write(h, new Uint8Array(100).fill(value), 0)).toBe(100)
   store.close(h)
 }
-function look(store: SharedStore, path: string): number {
+function look(store: Programs, path: string): number {
   const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
   if (h < 0) return h
   const into = new Uint8Array(1)
@@ -39,7 +39,7 @@ function look(store: SharedStore, path: string): number {
   store.close(h)
   return n === 1 ? into[0]! : n
 }
-function namesIn(store: SharedStore, path: string): string[] {
+function namesIn(store: Programs, path: string): string[] {
   const h = store.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
   expect(h).toBeGreaterThan(0)
   const names: string[] = []
@@ -47,7 +47,7 @@ function namesIn(store: SharedStore, path: string): string[] {
   store.close(h)
   return names
 }
-function isSound(store: SharedStore, disk: SharedDisk): void {
+function isSound(store: Programs, disk: SharedDisk): void {
   expect(check(store)).toEqual([])
   expect(checkDisk(store, disk)).toEqual([])
 }
@@ -57,7 +57,7 @@ test("a program sees every file of a volume that has twenty times as many as fit
   const first = mounted(file, FEW)
   const nameOf = (i: number): string => (i % 7 === 0 ? `${LONG}${i}` : `f${i}`)
   /** The numbers of the files in directory `d`, after a look into each. */
-  const numbersIn = (store: SharedStore, d: number): number[] =>
+  const numbersIn = (store: Programs, d: number): number[] =>
     Array.from({ length: 50 }, (_, i) => {
       const stat = newStat()
       const path = `/d${d}/${i % 2 === 0 ? "" : "deep/"}${nameOf(i)}`
