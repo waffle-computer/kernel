@@ -22,6 +22,22 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    // As before, but every call reaches the system. The two answers: one call without any piece, and one with two empty ones.
+    name: "the system itself looks at the descriptor of a call that moves nothing",
+    script: "raw pieces",
+    out: lines(
+      "closed: read EBADF EBADF, write EBADF EBADF",
+      "negative: read EBADF EBADF, write EBADF EBADF",
+      "an empty pipe: read 0 0, write EBADF EBADF",
+      "the other end of a full one: read EBADF EBADF, write 0 0",
+      "a folder: read 0 0, write EBADF EBADF",
+      "only its path: read EBADF EBADF, write EBADF EBADF",
+      "only for writing: read EBADF EBADF, write 0 0",
+      "only for reading: read 0 0, write EBADF EBADF",
+      "a full device: read EBADF EBADF, write 0 0",
+    ),
+  },
+  {
     name: "a limit keeps all of its 64 bits, also in a child and in the next program",
     script: "limits",
     out: lines(

@@ -3,10 +3,6 @@
 #include <sys/socket.h>
 #include <sys/uio.h>
 
-static const char *moved(ssize_t count) {
-  if (count < 0) return error_name(errno);
-  return count == 0 ? "0" : "too much";
-}
 /* `readv` and `writev` once with two empty pieces, and once without any. */
 static void look(const char *what, int fd) {
   char byte = 0;

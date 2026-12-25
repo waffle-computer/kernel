@@ -31,6 +31,12 @@ static inline const char *error_name(int error) {
 /* What a call says that answers -1 for an error. */
 static inline const char *answer(long result) { return error_name(result < 0 ? errno : 0); }
 
+/* What a read or a write of nothing says. */
+static inline const char *moved(ssize_t count) {
+  if (count < 0) return error_name(errno);
+  return count == 0 ? "0" : "too much";
+}
+
 static inline void give_up(const char *what) {
   printf("%s: %s\n", what, strerror(errno));
   fflush(stdout);

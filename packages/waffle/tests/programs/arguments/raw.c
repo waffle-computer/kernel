@@ -2,6 +2,7 @@
 #include "common.h"
 #include <stdint.h>
 #include <sys/resource.h>
+#include <sys/uio.h>
 
 enum { CORE = 4, NO_RESOURCE = 99, OTHER_CLOCK = 99, MONOTONIC = 1, THREAD_CPU = 3, ABSOLUTE = 1, OTHER_FLAG = 2 };
 #ifdef __wasi__
@@ -12,6 +13,8 @@ IMPORT("runtime_proc", "prlimit") int32_t raw_limit(int32_t, int32_t, const stru
 IMPORT("wasi_snapshot_preview1", "fd_filestat_set_times") int32_t raw_times(int32_t, int64_t, int64_t, int32_t);
 IMPORT("wasi_snapshot_preview1", "path_filestat_set_times")
 int32_t raw_path_times(int32_t, int32_t, const char *, size_t, int64_t, int64_t, int32_t);
+IMPORT("wasi_snapshot_preview1", "fd_read") int32_t raw_read(int32_t, const struct iovec *, int32_t, uint32_t *);
+IMPORT("wasi_snapshot_preview1", "fd_write") int32_t raw_write(int32_t, const struct iovec *, int32_t, uint32_t *);
 /* Only one form of answer: 0, or -1 and `errno`. */
 static long system_says(int32_t result) {
   errno = result < 0 ? -result : result;
@@ -23,6 +26,14 @@ static long sleeps(int clock, int flags, const struct timespec *time) {
 static long limits(pid_t pid, int resource, struct rlimit *old) {
   return system_says(raw_limit(pid, resource, NULL, old));
 }
+static ssize_t reads(int fd, const struct iovec *pieces, int count) {
+  uint32_t size = 99;
+  return system_says(raw_read(fd, pieces, count, &size)) < 0 ? -1 : (ssize_t)size;
+}
+static ssize_t writes(int fd, const struct iovec *pieces, int count) {
+  uint32_t size = 99;
+  return system_says(raw_write(fd, pieces, count, &size)) < 0 ? -1 : (ssize_t)size;
+}
 #else
 #include <sys/syscall.h>
 static long sleeps(int clock, int flags, const struct timespec *time) {
@@ -31,7 +42,40 @@ static long sleeps(int clock, int flags, const struct timespec *time) {
 static long limits(pid_t pid, int resource, struct rlimit *old) {
   return syscall(SYS_prlimit64, pid, resource, NULL, old);
 }
+static ssize_t reads(int fd, const struct iovec *pieces, int count) { return syscall(SYS_readv, fd, pieces, count); }
+static ssize_t writes(int fd, const struct iovec *pieces, int count) { return syscall(SYS_writev, fd, pieces, count); }
 #endif
+
+/* Each once without any piece, and once with two empty ones. The library answers some of these itself. */
+static void move_none(const char *what, int fd) {
+  char byte = 0;
+  struct iovec two[2] = {{&byte, 0}, {&byte, 0}};
+  printf("%s: read %s", what, moved(reads(fd, two, 0)));
+  printf(" %s", moved(reads(fd, two, 2)));
+  printf(", write %s", moved(writes(fd, two, 0)));
+  printf(" %s\n", moved(writes(fd, two, 2)));
+}
+static void fill(int fd) {
+  static const char page[4096];
+  must(fcntl(fd, F_SETFL, O_NONBLOCK), "fcntl");
+  while (write(fd, page, sizeof page) > 0) {
+  }
+  must(fcntl(fd, F_SETFL, 0), "fcntl");
+}
+static void pieces(void) {
+  int ends[2];
+  must(pipe(ends), "pipe");
+  move_none("closed", 99);
+  move_none("negative", -2);
+  move_none("an empty pipe", ends[0]);
+  fill(ends[1]);
+  move_none("the other end of a full one", ends[1]);
+  move_none("a folder", (int)must(open(".", O_RDONLY | O_DIRECTORY), "a folder"));
+  move_none("only its path", (int)must(open(".", O_PATH), "a path"));
+  move_none("only for writing", (int)must(open("file", O_CREAT | O_WRONLY, 0644), "a file"));
+  move_none("only for reading", (int)must(open("file", O_RDONLY), "a file"));
+  move_none("a full device", (int)must(open("/dev/full", O_WRONLY), "/dev/full"));
+}
 
 static void nap(const char *what, int clock, int flags, long long seconds, long ns) {
   struct timespec time = {seconds, ns};
@@ -95,7 +139,7 @@ int main(int count, char **args) {
   static const struct {
     const char *name;
     void (*run)(void);
-  } scenes[] = {{"naps", naps}, {"others", others}, {"times", times}, {"differs", differs}};
+  } scenes[] = {{"pieces", pieces}, {"naps", naps}, {"others", others}, {"times", times}, {"differs", differs}};
   for (size_t at = 0; count > 1 && at < sizeof scenes / sizeof *scenes; at++)
     if (strcmp(args[1], scenes[at].name) == 0) scenes[at].run();
   return 0;
