@@ -438,8 +438,9 @@ const cases: Readonly<Record<string, Case>> = {
         due.push(h.task.deadline)
         const begin = performance.now()
         while (performance.now() - begin < SHORT_MS);
-        f.equal("dup2", calls.dup(by, fifo, 0, true, false), 0)
         writes(f, other, 1)
+        reads(f, other, 0)
+        f.equal("dup2", calls.dup(by, fifo, 0, true, false), 0)
       },
       () => {
         due.push(h.task.deadline)

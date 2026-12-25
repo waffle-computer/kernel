@@ -5,7 +5,6 @@ use crate::polls;
 use crate::ready::{Now, Unsaid, readiness};
 use crate::waits::{MOST_BESIDE_WAKES, make_ready};
 use crate::watches::tell_no_more_before;
-use abi::Numbered;
 use abi::layout::feature;
 use abi::questions::{Ready, Want};
 use ground::ids::{EpollId, Slot, WatchId};

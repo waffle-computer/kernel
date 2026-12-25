@@ -1,7 +1,5 @@
 //! The files that an `epoll` watches. Each watch is on the lists of its file, so that whoever changes the file finds it there.
 use crate::ready::{Unsaid, lists_of};
-use abi::Numbered;
-use ground::Cut;
 use ground::ids::{EpollId, WatchId};
 use ground::lock::Locked;
 
