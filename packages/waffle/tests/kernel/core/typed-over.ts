@@ -37,6 +37,8 @@ const COUNT = 60
 const PIECE = 8192
 const DIGITS = 5
 const MOST_WRONG = 20
+/** So many keys a message shows. */
+const SOME_KEYS = 20
 
 stopClock()
 await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
@@ -122,8 +124,8 @@ words[G.Screens] = 0
 
 const live = tablesOf(world)
 const before = copyOf(live)
-const block = at.blockBytes + (words[row + Y.Block]! - 1) * BLOCK_BYTES
-const rings = new Uint8Array(memory, block, BLOCK_BYTES)
+/** They are no part of the tables, so they go back by themselves. */
+const rings = new Uint8Array(memory, kernel.blockAt(words[row + Y.Block]!), BLOCK_BYTES)
 const ringsBefore = rings.slice()
 const doomed = new Doomed(live, (step) => newWorker(memory, at, WORKER, tasks, step))
 
@@ -143,6 +145,8 @@ function keysOf(h: Hand): Uint8Array {
     return new Uint8Array(0)
   }
 }
+const some = (keys: Uint8Array, from: number): string =>
+  new TextDecoder().decode(keys.subarray(from, from + SOME_KEYS))
 const happened = { typedAtOnce: 0, takenBack: 0 }
 
 /** What is wrong when the Worker is lost at this step. Nothing at all when its call is over before that. */
@@ -164,7 +168,10 @@ async function lostAt(stop: number): Promise<readonly string[] | undefined> {
   const next = as(hand.with(judge), reader)
   for (let keys = keysOf(next); keys.length > 0; keys = keysOf(next)) {
     const wrong = keys.findIndex((key, index) => key !== paste[from + index])
-    if (wrong >= 0) bad.push(`key ${from + wrong} is another one`)
+    if (wrong >= 0)
+      bad.push(
+        `from key ${from + wrong} on it gets ${some(keys, wrong)}, not ${some(paste, from + wrong)}`,
+      )
     from += keys.length
     await page.whenTold()
   }
