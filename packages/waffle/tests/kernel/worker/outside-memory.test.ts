@@ -287,12 +287,18 @@ testReleased("a program gets its memory only when the page has counted it", asyn
     maximum,
   }
   host.slots.makeRoom()
+  // That can never be enough, so nobody is asked for room.
   memory.pages = initial - 1
   expect(await clear()).not.toBe(0)
+  expect(host.counters.starved).toBe(0)
+  memory.pages = initial
+  // Another program has one of these pages, and keeps it.
+  host.kernel.countMemory(1)
+  expect(await clear()).not.toBe(0)
   expect(host.counters.starved).toBeGreaterThan(0)
+  host.kernel.countMemory(-1)
   expect(made).toBe(0)
   isRight(host)
-  memory.pages = initial
   expect(await clear()).toBe(0)
   expect(made).toBe(1)
   isRight(host)
