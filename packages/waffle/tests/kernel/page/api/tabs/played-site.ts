@@ -32,7 +32,13 @@ import type {
   PresenceStartup,
   PresenceState,
 } from "../../../../../kernel/page/types/tabs.ts"
-import { isTaken, type Locks, whenReleased } from "../../../../../store/disk/web-locks.ts"
+import { lifeLock } from "../../../../../store/disk/disk-watch.ts"
+import {
+  haveSameHolder,
+  isTaken,
+  type Locks,
+  whenReleased,
+} from "../../../../../store/disk/web-locks.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../../vfs/shared/startup-stage.ts"
 
@@ -151,12 +157,17 @@ export class PlayedTab implements ChannelPeer {
   }
   private around(): Surroundings {
     const { name, site, locks, view, options } = this
-    const mine = locks.manager(name) as Locks
+    const manager = locks.manager(name)
+    const mine = manager as Locks
     return {
       lock: {
         isTaken: async () => {
           await this.slowLocks
           return isTaken(mine, LOCK)
+        },
+        isWith: async (life) => {
+          await this.slowLocks
+          return haveSameHolder(manager, LOCK, lifeLock(life))
         },
         whenFree: (signal) => whenReleased(mine, LOCK, signal),
       },
@@ -247,7 +258,11 @@ export class PlayedTab implements ChannelPeer {
     this.closed = true
     this.site.channels.drop(this)
     this.locks.exit(this.name)
-    for (const { locks } of this.runtimes) locks.exit(`${this.name}/disk`)
+    this.endDisk()
+  }
+  /** The browser ends its disk Worker. The page hears of that only when it has time. */
+  endDisk(): void {
+    this.locks.exit(`${this.name}/disk`)
   }
   hide(): void {
     this.view.see(Sight.Hidden)
@@ -275,6 +290,7 @@ export class PlayedRuntime implements LeaderRuntime {
   /** Its Workers got these from the browser when they started. */
   readonly locks: FakeLocks
   readonly gone: Promise<void>
+  private readonly life: string
   private readonly whenGone = Promise.withResolvers<void>()
   private readonly givenUp = Promise.withResolvers<never>()
   private isOpen = false
@@ -285,10 +301,16 @@ export class PlayedRuntime implements LeaderRuntime {
     this.locks = tab.site.locks
     this.gone = this.whenGone.promise
     this.givenUp.promise.catch(() => {})
+    this.life = `${tab.name}-${tab.runtimes.length}`
+    void this.asDisk(() => this.locks.request(lifeLock(this.life), {}, () => this.gone))
+    tab.tell({ fate: Fate.Starting, life: this.life })
     if (tab.view.isHidden()) this.hide()
   }
   get hasVolume(): boolean {
     return this.giveBack !== undefined
+  }
+  private asDisk<T>(run: () => T): T {
+    return this.locks.as(`${this.tab.name}/disk`, run)
   }
   async open({ signal, onStartupStage }: PresenceStartup): Promise<void> {
     signal.addEventListener("abort", () => this.givenUp.reject(signal.reason))
@@ -309,9 +331,7 @@ export class PlayedRuntime implements LeaderRuntime {
         resolve()
       })
     }
-    this.locks
-      .as(`${this.tab.name}/disk`, () => this.locks.request(LOCK, { signal }, keep))
-      .catch(reject)
+    this.asDisk(() => this.locks.request(LOCK, { signal }, keep)).catch(reject)
     return promise
   }
   private letGo(): void {

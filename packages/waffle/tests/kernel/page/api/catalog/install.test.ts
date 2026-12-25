@@ -10,6 +10,7 @@ import {
   ProgramRollbackError,
 } from "../../../../../kernel/page/types/programs.ts"
 import { core, coreMember, library, member } from "../../../linking/members.ts"
+import { around } from "../files/around.ts"
 import {
   endWorlds,
   bytesOf,
@@ -127,18 +128,17 @@ test("another name never gets what somebody writes to the first one meanwhile", 
   await installPrograms(world.runtime, [tool.pkg])
   await world.exit("/usr/bin/tool")
   const { files } = world
-  const { read } = files
   let isWritten = false
-  files.read = (handle, into, at) => {
+  const end = around(files, "read", (call, { given: [, , at] }) => {
     // The page has read one piece of the file.
-    if (at > 0 && !isWritten) {
+    if (Number(at) > 0 && !isWritten) {
       isWritten = true
       files.putNow("/usr/bin/tool", wrong, 0o755)
     }
-    return read.call(files, handle, into, at)
-  }
+    return call()
+  })
   expect(await world.exit("/bin/tool")).toMatchObject({ kind: "exited", code: 0 })
-  files.read = read
+  end()
   expect(isWritten).toBe(true)
   expect(await world.runtime.filesystem.readFile("/bin/tool")).toEqual(right)
   expect(tool.loads).toBe(2)

@@ -22,7 +22,6 @@ import {
   type Kernel,
   Doing,
   exited,
-  type Limits,
   hasBegun,
   isBeginning,
   NONE,
@@ -33,6 +32,7 @@ import {
   sleep,
 } from "../core.ts"
 import { ofShared } from "../../store/clock.ts"
+import type { OutsideMemory } from "../worker/first-memory.ts"
 import { unpack, unpackState } from "../worker/hand-over.ts"
 import { Host } from "../worker/host.ts"
 import type { HostOptions } from "../worker/options.ts"
@@ -58,6 +58,7 @@ import {
   WINDOW_START,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
+import { LaneCore } from "./lane-core.ts"
 import type { RefusedStart, RunnerInit, RunnerLost, Starting } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
@@ -84,8 +85,8 @@ export interface RunnerStart {
   /** The path that it was started by, for reports. */
   readonly name: string
   readonly module: WebAssembly.Module
-  /** The memory that it wants from outside. */
-  readonly outside: Limits | undefined
+  /** The memory that its instance gets. */
+  readonly outside: OutsideMemory | undefined
   readonly adapter: NumberedAdapter
   readonly argv: StringBlock
   readonly environ: StringBlock
@@ -107,6 +108,8 @@ export interface LaneOptions extends HostOptions {
   readonly spare: number
   /** How long to look for the next call before going to sleep, in tries. */
   readonly spins?: number
+  /** Makes these calls for the core in Rust. A Worker without that core needs none. */
+  readonly module?: WebAssembly.Module | undefined
 }
 type Answer = number | Promise<number>
 type LaneImport = (...args: readonly (number | bigint)[]) => Answer
@@ -225,6 +228,8 @@ export class LaneHost extends Host {
    * Wasm, as in front of those with many arguments, and that would make a number of the promise.
    */
   private late: Promise<number> | undefined
+  /** Makes the calls that are in Rust. */
+  private readonly rust: LaneCore | undefined
 
   constructor(
     kernel: Kernel,
@@ -236,7 +241,22 @@ export class LaneHost extends Host {
     this.bell = kernel.bell!.words
     this.spins = own.spins ?? SPINS
     this.seenWake = kernel.workerWake
-    const { whole, again } = promisedWaits<Task>(this.calls, (p) => this.wait(p))
+    const waits = promisedWaits<Task>(this.calls, (p) => this.wait(p))
+    const { whole, again } = waits
+    const note = (answer: Promise<number>): number => {
+      this.late = answer
+      return WAITS
+    }
+    const { core } = this
+    if (core) {
+      const { module } = own
+      // TypeScript would make all these calls then, and nobody would notice.
+      if (!module) throw new Error("the page has not sent what makes these calls in Rust")
+      this.rust = new LaneCore(core, module, this.calls, waits, {
+        note,
+        take: () => this.takeLate(),
+      })
+    }
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -248,9 +268,7 @@ export class LaneHost extends Host {
       (call: LaneImport): LaneImport =>
       (...args) => {
         const answer = call(...args)
-        if (typeof answer === "number") return answer
-        this.late = answer
-        return WAITS
+        return typeof answer === "number" ? answer : note(answer)
       }
     this.placement = {
       plain: (seat, call, signature, seldom) =>
@@ -645,6 +663,8 @@ export class LaneHost extends Host {
   private leave(runner: Runner, error: unknown): void {
     const p = runner.task
     if (!p) return
+    // First, because what follows throws in a Worker that was told to stop, and `work` waits for whoever is moving.
+    runner.moving = false
     this.conclude(p, runner.seat ? causeOf(runner.seat, error) : error)
     runner.task = undefined
     this.waiting.delete(p.slot)
@@ -729,9 +749,9 @@ export class LaneHost extends Host {
   }
   /** Compiles the program of `p`. Which adapter that has is asked of the open file again: somebody may have written to it since. */
   private async makeReady(p: Task): Promise<void> {
-    const file = this.fileFor(p.slot)
+    const file = this.fileFor(p)
     if (!file || file.adapter === NO_ADAPTER) return this.failStart(p, ENOEXEC)
-    const program = this.knownIn(this.stat) ?? this.programs.in(file.key)
+    const program = this.knownIn(file.facts) ?? this.programs.in(file.key)
     this.preparing.add(p)
     const errno = await this.compiledFrom(p, program, file)
     this.preparing.delete(p)
@@ -773,6 +793,7 @@ export class LaneHost extends Host {
     const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.placement)
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
+    this.rust?.join(imports, seat, runner.lane.window)
     p.isWatched = guest.isShared
     p.hears = true
     seat.dispatch = async () => {

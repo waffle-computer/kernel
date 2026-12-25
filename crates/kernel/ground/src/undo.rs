@@ -42,6 +42,17 @@ impl Entry {
     }
 }
 
+/// One word more, behind `count` others. Answers how many they are then.
+#[inline(never)]
+fn write_down(count: u32, place: u32) -> u32 {
+    if count >= MOST {
+        crate::trap();
+    }
+    let entry = entry(count);
+    entry.place.put(place / WORD);
+    entry.before.put(entry.word().get());
+    count + 1
+}
 /// Words that are written down, and how many. `mark` makes the count known, and from then on they are put back.
 pub struct Notes<'held> {
     count: u32,
@@ -72,6 +83,16 @@ impl<'held> Notes<'held> {
     /// Writes down what a word says, or both words of a time.
     #[inline(always)]
     pub fn note<'word, T: Stored>(&mut self, word: &'word Word<T>) -> Noted<'word, T> {
+        let first = word.place();
+        self.count = write_down(self.count, first);
+        if size_of::<Word<T>>() as u32 > WORD {
+            self.count = write_down(self.count, first + WORD);
+        }
+        Noted(word)
+    }
+    /// [`Notes::note`] with all of it in the caller, for a call that is hot.
+    #[inline(always)]
+    pub fn note_hot<'word, T: Stored>(&mut self, word: &'word Word<T>) -> Noted<'word, T> {
         let first = word.place() / WORD;
         for place in first..first + size_of::<Word<T>>() as u32 / WORD {
             if self.count >= MOST {
@@ -142,6 +163,16 @@ impl Marked<'_> {
     }
 }
 
+/// What a word said before the change that this Worker makes. That looks through all that is written down, so it is for what happens
+/// seldom.
+#[inline(never)]
+pub(crate) fn before(word: &Word<i32>) -> i32 {
+    let place = word.place() / WORD;
+    let first = (0..head().undo().get() as u32)
+        .map(entry)
+        .find(|entry| entry.place.is(place));
+    first.map_or_else(|| word.get(), |entry| entry.before.get())
+}
 /// Puts back what this Worker's own change has marked, the newest first. No reader waits for any of it.
 #[inline(never)]
 pub(crate) fn undo() {
@@ -151,6 +182,12 @@ pub(crate) fn undo() {
         entry.word().put(entry.before.get());
     }
     head().undo().put(0);
+}
+/// The same for a change that readers wait for.
+#[inline(never)]
+pub(crate) fn undo_with_readers() {
+    put_back(head().undo().get() as u32);
+    head().undo().store(0);
 }
 
 /// Whoever had the lock stopped in the middle: takes its change back, or finishes it when it was done but for its readers. The

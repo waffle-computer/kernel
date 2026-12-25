@@ -50,7 +50,7 @@ export class Undertaker {
     const started = performance.now()
     let gone = false
     void target.gone.then(() => (gone = true))
-    const overMs = await kernel.whenTaken(
+    const overMs = await kernel.whenFree(
       () => (kernel.condemn(number), performance.now() - started),
       LOCK_LIMIT_MS,
       () => gone || this.isOver,
@@ -84,11 +84,16 @@ export class Undertaker {
       const errno = await kernel.whenTaken(() => files.close(handle), LOCK_LIMIT_MS)
       if (errno === undefined) throw new Error("the lock stays taken")
     }
+    while (await kernel.whenTaken(() => files.freeHeld(number), Infinity, this.isPointless)) {}
     const over = overMs ?? performance.now() - started
     await kernel.revive(number, this.isPointless)
     return { held: heldLock, undone, overMs: over, goneMs: performance.now() - started }
   }
 
+  /** Whether this Worker has the lock. Only a hint as long as it lives. */
+  hasLock(owner: number): boolean {
+    return this.kernel.mutex.holder === owner + 1
+  }
   /** Wakes whoever waits for the disk Worker. */
   wakeDiskWaiters(): Promise<void> {
     return this.kernel.endDiskWaits(this.isPointless)

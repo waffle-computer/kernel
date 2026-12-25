@@ -6,6 +6,7 @@ import { LANES } from "../../../kernel/core.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import type { Vouched } from "../../../kernel/late/vouched.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
+import type { HostOptions } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootImage } from "../check.ts"
@@ -31,7 +32,9 @@ export interface Lanes extends Page, Told {
   readonly refused: readonly RefusedStart[]
   /** Programs that wait for a port, and Workers that nobody needs any more, in their order until this Worker is not needed. */
   newsUntil(runner: number): Promise<readonly (Starting | number)[]>
-  /** Ends the Worker that answers. */
+  /** Rejects when the Worker that answers has given up, and says why. */
+  readonly broken: Promise<never>
+  /** Ends that Worker. */
   close(): void
 }
 /** The one that `bootImage` gives to a program behind a lane. */
@@ -53,6 +56,8 @@ export interface LanesOptions {
   readonly isStuck?: boolean
   /** Those of the page. */
   readonly Files?: typeof Files
+  /** The core of Worker 0, for a run with the one in Rust. */
+  readonly coreOf?: HostOptions["coreOf"]
 }
 
 /** Each program gets a Worker, which is kept in `workers` so that the test can end it. */
@@ -72,7 +77,7 @@ export async function openLanes(
   programs: Readonly<Record<string, Uint8Array>>,
   lanes: readonly string[],
   plan: Plan,
-  { early, between, adapters = [ADAPTER], spins, isStuck, Files: OwnFiles }: LanesOptions = {},
+  { early, between, adapters = [ADAPTER], spins, isStuck, ...own }: LanesOptions = {},
 ): Promise<Lanes> {
   const rows = Object.keys(programs).map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
   const image = await loadImage(rows, async (id) => programs[id]!)
@@ -89,7 +94,7 @@ export async function openLanes(
     lanes,
     diagnostic: () => {},
     share: (compiled) => plan.compiled?.(told, compiled),
-    Files: OwnFiles,
+    ...own,
   })
   const refused: RefusedStart[] = []
   const news: (Starting | number)[] = []
@@ -122,6 +127,7 @@ export async function openLanes(
     pid,
     vouched: host.image.vouched,
     refused,
+    broken: broken.promise,
     async newsUntil(runner) {
       while (!news.includes(runner)) await Promise.race([Bun.sleep(1), broken.promise])
       return news.splice(0)
