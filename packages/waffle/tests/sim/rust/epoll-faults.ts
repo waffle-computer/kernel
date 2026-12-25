@@ -33,7 +33,7 @@ export const epollFaults = [
     "told-only-once",
     TELLS,
     EPOLL,
-    "        // It is told again as long as it is so.\n        tell_last(locked, watch);\n",
+    "        // It is told again as long as it is so.\n        tell_again(locked, watch);\n",
     "",
   ),
   fault(
@@ -44,8 +44,20 @@ export const epollFaults = [
     "false",
   ),
   // A write has a call of its own here. So the last byte wakes the parent after all, and by then there is other news than the change.
-  fault("news-without-a-call", TELLS, WATCHES, "    wake_waiters(me, epoll.wait());\n", ""),
-  fault("write-without-a-call", PROGRESS, WAITS, "    wake_waiters(me, epoll.wait());\n", ""),
+  fault(
+    "news-without-a-call",
+    TELLS,
+    WATCHES,
+    "    if has_news && !row.is_ready().get() {\n        make_ready(me, watch);\n    }\n",
+    "    if has_news && !row.is_ready().get() {\n        tell_again(me, watch);\n    }\n",
+  ),
+  fault(
+    "write-without-a-call",
+    PROGRESS,
+    WAITS,
+    "    if neighbours.is_some() || !IS_NEW {\n        wake_threads(me, list);\n    }\n",
+    "",
+  ),
   fault(
     "new-events-without-a-note",
     TELLS,
@@ -71,8 +83,8 @@ export const epollFaults = [
     "changed-watch-twice-on-its-list",
     TABLES,
     WATCHES,
-    "    readiness(me, thread, now, file, Want::READ).unpack()?;\n    leave_lists(me, watch);\n",
-    "    readiness(me, thread, now, file, Want::READ).unpack()?;\n",
+    "    leave_files(me, watch);\n    ask(me, thread, now, watch, asked)\n",
+    "    ask(me, thread, now, watch, asked)\n",
   ),
   fault("told-and-still-the-last", TABLES, WATCHES, "    me.set(to_after, before);\n", ""),
 ]
