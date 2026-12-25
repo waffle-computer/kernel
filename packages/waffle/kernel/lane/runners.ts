@@ -7,7 +7,7 @@ import type { AdapterOptions } from "../page/types/programs.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { textOf } from "./adapters.ts"
 import { Bell, L } from "./layout.ts"
-import type { Connection, RunnerInit, RunnerLives, Starting } from "./messages.ts"
+import type { Connection, LookAgain, RunnerInit, RunnerLives, Starting } from "./messages.ts"
 import { closePort } from "./ports.ts"
 import { type Process, Processes } from "./processes.ts"
 
@@ -20,8 +20,8 @@ export interface RunnersOptions {
   readonly locks: Locks
   /** The names of the programs' own locks begin with its name. Nobody else has such names. */
   readonly pageLock: KeptLock
-  /** A Worker did not find that lock. Before it looked, the page knew of so many changes. */
-  readonly onOtherLocks: (changes: number) => void
+  /** A Worker did not find that lock. Before it looked, the page knew of so many changes. Answers whether the page had lost the lock, once it has it again. */
+  readonly wasAway: (changes: number) => Promise<boolean>
   /** The whole system has ended. */
   readonly ended: AbortSignal
 }
@@ -104,22 +104,35 @@ export class Runners {
       const names = { pid, parentPid, process: process.name, parent }
       connect({ ...names, port, ended: ended.signal, kill })
     } catch (error) {
+      // Nothing comes from a program that never runs, and Firefox keeps an open port for good.
+      closePort(port)
       answer = { failed: textOf(error) }
     }
     running.worker.postMessage(answer, "port" in answer ? [answer.port] : [])
   }
   /** Before it takes its port, it says whether it has the same Web Locks as the page. Without them the page could not tell when it is gone. */
-  private listen(number: number, { worker, lose }: Running): void {
-    const { pageLock, onOtherLocks } = this.options
-    const { changes } = pageLock
-    worker.onmessage = ({ data }: MessageEvent<RunnerLives>) => {
-      // Only the first message is from the Worker. The program can send others.
-      worker.onmessage = null
-      if ("lives" in data) return
-      this.end(number)
-      lose("has other Web Locks than the page")
-      onOtherLocks(changes)
+  private listen(number: number, running: Running): void {
+    const { worker } = running
+    const { pageLock } = this.options
+    let { changes } = pageLock
+    const lookAgain = async (): Promise<void> => {
+      if (!(await this.options.wasAway(changes))) return this.refuse(number, running)
+      changes = pageLock.changes
+      worker.postMessage({ again: true } satisfies LookAgain)
     }
+    // Its adapter can send messages of its own while it loads, and its program once the Worker has said that it lives.
+    worker.onmessage = ({ data }: MessageEvent<Partial<RunnerLives> | null>) => {
+      if (data?.otherLocks) void lookAgain()
+      if (data?.lives) worker.onmessage = null
+    }
+  }
+  /** Its program could go on after its end without the page knowing it, so it never begins. */
+  private refuse(number: number, running: Running): void {
+    // It was ended meanwhile, and its number may belong to another one.
+    if (this.running.get(number) !== running) return
+    closePort(running.connected!.port)
+    this.end(number)
+    running.lose("has other Web Locks than the page")
   }
   /** Ends the process, whatever it runs by now. Its Worker goes first, so nothing more can come from there. */
   private kill(process: Process): void {

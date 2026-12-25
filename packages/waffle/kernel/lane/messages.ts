@@ -22,9 +22,18 @@ export type Connection =
     }
   /** Why there is none. */
   | { readonly failed: string }
-export type ToRunner = RunnerInit | Connection
-/** The first message of a Worker that gets a port, apart from its questions about the clock: it has its lock, or other locks than the page. */
-export type RunnerLives = { readonly lives: true } | { readonly otherLocks: true }
+/** The page had lost its lock for a moment, and has it again. */
+export interface LookAgain {
+  readonly again: true
+}
+export type ToRunner = RunnerInit | Connection | LookAgain
+/**
+ * What a Worker that gets a port says before its program begins, apart from its questions about the clock. It has its lock and sees the
+ * page's, or it doesn't see that one, and waits for the page's word.
+ */
+export type RunnerLives =
+  | { readonly lives: true; readonly otherLocks?: never }
+  | { readonly otherLocks: true; readonly lives?: never }
 export interface LaneSetup {
   /** How many Workers wait for a program. */
   readonly spare: number

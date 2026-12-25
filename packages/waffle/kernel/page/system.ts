@@ -626,9 +626,8 @@ export class System {
       const get = () => import("./lanes.ts")
       const { Lanes } = await loading((load) => load(get, import.meta.url), { startLimit })
       const made = { kernel, bell, make, counted, locks, pageLock, ended: this.ended.signal }
-      const onOtherLocks = (changes: number): void =>
-        void excuse(pageLock, changes).catch((error: unknown) => this.tellFailure(error))
-      this.lanes ??= new Lanes({ ...made, adapted, spare, spins, onError, onOtherLocks })
+      const wasAway = (changes: number): Promise<boolean> => this.wasAway(changes)
+      this.lanes ??= new Lanes({ ...made, adapted, spare, spins, onError, wasAway })
       await this.startNeeded(LANES)
     } catch (error) {
       if (!this.isEnding) this.tellFailedStart(error)
@@ -636,6 +635,16 @@ export class System {
     }
     if (this.isEnding) throw new Error(GIVEN_UP)
     return this.lanes
+  }
+  /** Whether the page had lost its lock since then. Settled when it has it again. If it hadn't, it needs a reload. */
+  private async wasAway(changesBefore: number): Promise<boolean> {
+    try {
+      await excuse(this.pageLock, changesBefore)
+      return true
+    } catch (error) {
+      this.tellFailure(error)
+      return false
+    }
   }
   /** False when it could not be started. Whoever needs it still does after the pause. */
   private async startOrPause(number: number): Promise<boolean> {

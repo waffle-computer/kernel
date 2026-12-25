@@ -1,6 +1,7 @@
 /** Ports between a page and its programs, in a real browser. The other ends are in the hands of the programs' scripts. */
 import type { ConnectedProgram } from "../../../../../kernel/page/types/programs.ts"
 import { ADAPTERS } from "../../../adapters/folder.ts"
+import { STOPPED } from "../boot/tools.ts"
 import { ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { until, withOptions } from "../catalog/cases.ts"
 import { addScripts, bytesAt, CANNOT_START, endOf, moduleOf, REFUSED } from "./cases.ts"
@@ -48,6 +49,14 @@ const GREETING = "export default (guest, lane) => (lane.port.postMessage(0), { i
 const READS = `const { pid, fd } = os.start("exec sleep 1000")
 os.port.postMessage(0)
 os.finish(pid, fd)`
+/** Has a child that the page hears of. Neither ends by itself. */
+const FIRST = `const { pid, fd } = os.start("exec js -e 'os.port.postMessage(0); return new Promise(() => {})'")
+os.finish(pid, fd)`
+/** Takes a lock away from whoever has it, and gives it back at once. */
+const THIEF = `onmessage = async ({ data: { name, words } }) => {
+  await navigator.locks.request(name, { steal: true }, () => {})
+  Atomics.store(words, ${Word.Done}, 1)
+}`
 /** Starts a program when the page says so, and lets it be. */
 const STARTS_LATER = `return new Promise((done) => {
   os.port.onmessage = ({ data: words }) => {
@@ -90,6 +99,8 @@ const CHILD = `return new Promise((done) => {
     done(os.write("from the child\\n"))
   }
 })`
+/** So many programs start while the page is without its lock. */
+const THEFTS = 4
 /** Wants to be heard by everybody, as whoever has a child. */
 const STRANGER = `for (let to = 1; to < 200; to++) os.port.postMessage({ to, pid: to, parentPid: to, message: {} })`
 
@@ -165,6 +176,31 @@ const startCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a program starts although the browser has just taken the page's lock away, as Safari does to a page that it suspends",
+    right: ["0\n".repeat(THEFTS), []],
+    async got(place) {
+      const heard: string[] = []
+      const tell = (error: unknown): void => void heard.push(String(error))
+      const thief = new Worker(moduleOf(THIEF))
+      return withOptions(place, { onError: tell, onNeedsReload: tell }, async (own) => {
+        await own.sh("true")
+        const name = await lockOfPage()
+        const connect = (): void => {
+          const words = sharedWords()
+          thief.postMessage({ name, words })
+          block(PATIENCE_MS, () => Atomics.load(words, Word.Done) === 1)
+          // The program's Worker looks for the lock before the page can take it again.
+          queueMicrotask(() => block(SETTLE_MS))
+        }
+        await addScripts(own, JS, { connect })
+        const each = Array.from({ length: THEFTS }, () => "js -e 0; echo $?;")
+        const { out } = await own.sh(each.join(" "))
+        thief.terminate()
+        return [out, heard]
+      })
+    },
+  },
+  {
     name: "a `connect` that throws fails the start, and `onError` says why",
     right: [REFUSED, `${CANNOT_START}\n`, true],
     async got(place) {
@@ -183,6 +219,11 @@ const startCases: readonly PageCase[] = [
     },
   },
 ]
+/** The one that a page has for as long as its runtime lives. */
+async function lockOfPage(): Promise<string> {
+  const { held = [] } = await navigator.locks.query()
+  return held.map(({ name }) => String(name)).find((name) => /^page-0\.\d+$/.test(name))!
+}
 const shareCases: readonly PageCase[] = [
   {
     name: "a program shares memory, a module and a port with its child, and nobody else gets between them",
@@ -337,6 +378,41 @@ const endCases: readonly PageCase[] = [
         running.result.catch(() => {})
         return place.runtime.dispose()
       }),
+  },
+  {
+    name: "a page that ends process number 1 ends the whole system",
+    right: [STOPPED, 2],
+    async got(place) {
+      const programs: ConnectedProgram[] = []
+      await addScripts(place, JS, {
+        connect(program) {
+          programs.push(program)
+          // It is the child that sends something.
+          program.port.onmessage = () => programs[0]!.kill()
+        },
+      })
+      const { result } = await place.runtime.boot(JS, { args: ["-e", FIRST], env: ENV })
+      const outcome = await result
+      await endOfAll(programs)
+      return [outcome, programs.length]
+    },
+  },
+  {
+    name: "the same before process number 1 has its port",
+    right: [STOPPED, 1],
+    async got(place) {
+      const programs: ConnectedProgram[] = []
+      await addScripts(place, JS, {
+        connect(program) {
+          programs.push(program)
+          program.kill()
+        },
+      })
+      const { result } = await place.runtime.boot(JS, { args: ["-e", FIRST], env: ENV })
+      const outcome = await result
+      await endOfAll(programs)
+      return [outcome, programs.length]
+    },
   },
   {
     name: "a program that is killed while it waits for its port is over before the page has a turn",

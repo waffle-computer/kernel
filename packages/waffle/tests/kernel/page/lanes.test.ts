@@ -1,5 +1,5 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
 import { makeBell, makeLane } from "../../../kernel/lane/layout.ts"
@@ -23,6 +23,7 @@ import {
   Kernel,
   newStat,
   NONE,
+  Over,
   P,
   PAGE_OWNER,
   ProcState,
@@ -374,6 +375,25 @@ test("the port of a program that has ended by itself stays open until the page c
   programs[0]!.kill()
   expect(await hears(programs[0]!, port)).toBe(false)
 })
+test("a page that ends process number 1, which no signal ends, ends the system with it", async () => {
+  const { programs, locks, kernel, host, slot, spawn, begin } = await connecting()
+  const first = kernel.fork(host)
+  kernel.beFirst(first)
+  const pid = kernel.proc(first, P.Pid)
+  const { die } = await takePort(locks, await begin(0, pid))
+  await begin(1, spawn(first))
+  const killed = (): number[] => [first, slot].map((slot) => kernel.proc(slot, P.Kill))
+  kernel.kill(pid, Signal.KILL)
+  expect([killed(), kernel.words[G.Over]]).toEqual([[0, 0], Over.NO])
+  programs[1]!.kill()
+  await settle()
+  expect([killed(), kernel.words[G.Over]]).toEqual([[0, 0], Over.NO])
+  programs[0]!.kill()
+  await settle()
+  expect([killed(), kernel.words[G.Over]]).toEqual([[Signal.KILL, Signal.KILL], Over.STOPPED])
+  await die()
+  expect(programs[0]!.ended.aborted).toBe(true)
+})
 test("a page can end a program before that has its port", async () => {
   const { programs, kernel, slot, begin } = await connecting(({ kill }) => kill())
   const worker = await begin(0)
@@ -505,6 +525,42 @@ test("a Worker with other Web Locks than the page gets no program, and the page 
   expect(reloads).toEqual([expect.stringContaining("needs a reload")])
   expect(errors).toEqual([])
 })
+test("a program starts although the page had lost its lock for a moment, and is refused if it hadn't", async () => {
+  const { programs, locks, errors, reloads, begin } = await connecting()
+  const worker = await begin(0)
+  const { pageLock } = answerTo(worker) as Extract<Connection, { pageLock: string }>
+  const loses = async (): Promise<void> => {
+    await locks.request(pageLock, { steal: true }, () => {})
+    worker.say({ otherLocks: true })
+    await settle()
+  }
+  await loses()
+  await loses()
+  expect(worker.heard.slice(2)).toEqual([{ again: true }, { again: true }])
+  expect([worker.isEnded, programs[0]!.ended.aborted, reloads]).toEqual([false, false, []])
+  // It looks again, and the page has had the lock all the time.
+  worker.say({ otherLocks: true })
+  await settle()
+  expect([worker.isEnded, worker.heard.length, reloads.length, errors]).toEqual([true, 4, 1, []])
+})
+test("a Worker that has ended before the page knows whether to refuse it is not mixed up with the next one of its number", async () => {
+  const { spawn, begin, reloads } = await connecting()
+  ;(await begin(0)).say({ otherLocks: true })
+  lastOf(LANE_WORKER).say({ spent: 0 })
+  const { heard } = lastOf(LANE_WORKER)
+  heard.length = 0
+  const next = await begin(0, spawn())
+  expect(reloads.length).toBe(1)
+  expect([next.isEnded, heard]).toEqual([false, []])
+})
+test("what an adapter sends while it loads is not taken for a word of its Worker", async () => {
+  const { reloads, begin } = await connecting()
+  const worker = await begin(0)
+  for (const data of ["hello", null, 1, {}]) worker.onmessage!({ data })
+  worker.say({ otherLocks: true })
+  await settle()
+  expect([worker.isEnded, reloads.length]).toEqual([true, 1])
+})
 test("a program cannot say that for its Worker", async () => {
   const { locks, reloads, begin } = await connecting()
   const worker = await begin(0)
@@ -529,10 +585,14 @@ test("a program that is over before its turn is never connected, and neither is 
   ])
 })
 test("a `connect` that throws leaves the program without a port, and with the reason", async () => {
-  const { programs, begin, spend } = await connecting(() => {
+  const closed: number[] = []
+  const { programs, pid, begin, spend } = await connecting(({ pid, port }) => {
+    spyOn(port, "close").mockImplementation(() => void closed.push(pid))
     throw new TypeError("not this one")
   })
   expect(answerTo(await begin(0))).toEqual({ failed: "TypeError: not this one" })
+  // Nobody else has it, and Firefox would keep it.
+  expect(closed).toEqual([pid])
   await spend(0)
   expect(programs[0]!.ended.aborted).toBe(true)
 })

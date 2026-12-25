@@ -68,14 +68,23 @@ const connection = Promise.withResolvers<Connection>()
 async function connect(caller: Caller): Promise<void> {
   const given = await connection.promise
   if ("failed" in given) return caller.refuse(given.failed)
-  const [seesPage] = await Promise.all([
-    isTaken(navigator.locks, given.pageLock),
-    holdLock(navigator.locks, given.lock),
+  const { lock, pageLock, port } = given
+  let [seesPage] = await Promise.all([
+    isTaken(navigator.locks, pageLock),
+    holdLock(navigator.locks, lock),
   ])
-  postMessage((seesPage ? { lives: true } : { otherLocks: true }) satisfies RunnerLives)
-  // The page ends this Worker.
-  if (!seesPage) throw LEAVE
-  caller.port = given.port
+  while (!seesPage) {
+    await askPage()
+    seesPage = await isTaken(navigator.locks, pageLock)
+  }
+  postMessage({ lives: true } satisfies RunnerLives)
+  caller.port = port
+}
+let lookAgain = (): void => {}
+/** Settled when the page has its lock again. When it never lost it, it ends this Worker. */
+function askPage(): Promise<void> {
+  postMessage({ otherLocks: true } satisfies RunnerLives)
+  return new Promise((resolve) => (lookAgain = resolve))
 }
 
 interface Ready {
@@ -165,5 +174,6 @@ function begin({ lane, port, spins }: RunnerInit): void {
 }
 onmessage = ({ data }: MessageEvent<ToRunner>) => {
   if ("lane" in data) begin(data)
+  else if ("again" in data) lookAgain()
   else connection.resolve(data)
 }
