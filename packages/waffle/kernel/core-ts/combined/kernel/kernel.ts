@@ -566,6 +566,11 @@ export class Kernel {
     this.flush()
   }
 
+  /** Throws `Condemned` when this Worker was told to stop, as the next change would. */
+  heed(): void {
+    if (this.mutex.isRetired) this.mutex.onRetired()
+  }
+
   /** Says what this Worker does now, and answers what it did before. */
   doing(what: Doing): Doing {
     const at = this.worker < MAX_WORKERS ? WORKER_BASE + this.worker * W.WORDS + W.Doing : G.DiskDoing
