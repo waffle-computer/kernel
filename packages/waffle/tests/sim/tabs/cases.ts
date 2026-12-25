@@ -17,16 +17,6 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 
 /** How each of the known faults comes about. */
 export const knownCases: Readonly<Record<Known, TabsInput>> = {
-  [Known.CLEARED_WHILE_OPENING]: {
-    engine: Engine.Chromium,
-    tabs: [DESKTOP, DESKTOP],
-    steps: [step(Act.PUBLISH, 1, 30), step(Act.CLEAR, 0, REST_MS)],
-  },
-  [Known.CLEARED_UNHEARD]: {
-    engine: Engine.Chromium,
-    tabs: [DESKTOP, DESKTOP],
-    steps: [step(Act.PUBLISH, 1, 5), step(Act.CLEAR, 0, REST_MS)],
-  },
   // The first tab starts, is hidden, and loses its disk Worker.
   [Known.WAITS_FOR_THE_DEAD]: {
     engine: Engine.WebKit,
@@ -39,16 +29,26 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
     step(Act.HIDE, 0, 600),
     step(Act.SHOW, 0, REST_MS),
   ),
-  // The site is loaded anew after the clear.
-  [Known.OLD_TAB_HAS_NEW_FILE]: {
-    engine: Engine.Chromium,
-    tabs: [DESKTOP],
-    steps: [step(Act.PUBLISH, 0, 18), step(Act.CLEAR, 0, 2 * REST_MS, 2)],
-  },
 }
 
 /** What was wrong once. */
 export const repairedCases: Readonly<Record<string, TabsInput>> = {
+  "a clear while a tab opens its volume": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [step(Act.PUBLISH, 1, 30), step(Act.CLEAR, 0, REST_MS)],
+  },
+  "a clear before the runtime of a tab has looked at the site's databases": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [step(Act.PUBLISH, 1, 5), step(Act.CLEAR, 0, REST_MS)],
+  },
+  // The site is loaded anew after the clear.
+  "a clear while a tab looks for the site's folder, and a new visitor": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [step(Act.PUBLISH, 0, 18), step(Act.CLEAR, 0, 2 * REST_MS, 2)],
+  },
   // Somebody opens a second tab, and is back in the first one before that has done its last save. The second one is in line then.
   "a tab that is hidden and seen again during its last save": {
     engine: Engine.WebKit,
@@ -139,18 +139,6 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
   },
 }
 
-/** The second tab waits for the volume when the site's data is cleared, because the first one's page is busy and does not answer. */
-const waitsThroughClear: TabsInput = {
-  engine: Engine.Chromium,
-  tabs: [DESKTOP],
-  steps: [
-    step(Act.PUBLISH, 0, 3000),
-    step(Act.STALL, 0, 100, 1),
-    step(Act.OPEN, 0, 2000, 1),
-    step(Act.CLEAR, 0, 3 * REST_MS),
-  ],
-}
-
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const besideKnown: Readonly<Record<string, TabsInput>> = {
   // The browser keeps the first page for the way back. It comes back long after its last save, and the second one has the volume.
@@ -191,13 +179,16 @@ export const besideKnown: Readonly<Record<string, TabsInput>> = {
     step(Act.HIDE, 0, 60),
     step(Act.SHOW, 0, REST_MS),
   ),
-  "opens-its-volume-without-a-second-look-at-the-folder": waitsThroughClear,
-  "looks-for-the-folder-only-with-the-lock": waitsThroughClear,
   "does-not-watch-the-sites-data": {
     engine: Engine.Chromium,
     tabs: [DESKTOP],
     steps: [step(Act.PUBLISH, 0, REST_MS), step(Act.CLEAR, 0, REST_MS)],
   },
+  "ends-a-start-with-the-browsers-error": repairedCases["a clear while a tab opens its volume"]!,
+  "begins-to-watch-without-a-look":
+    repairedCases["a clear before the runtime of a tab has looked at the site's databases"]!,
+  "asks-for-a-lock-before-the-folder":
+    repairedCases["a clear while a tab looks for the site's folder, and a new visitor"]!,
   "closed-page-does-not-wait-for-its-save": {
     engine: Engine.Chromium,
     tabs: [DESKTOP],

@@ -59,7 +59,6 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {
-    // Beside a page whose runtime has begun during a clear: this one has begun before it.
     name: "leads-after-a-clear",
     file: PRESENCE,
     find: "    if (loss.reason !== OwnerLossReason.Superseded) return void this.end(errorOf(loss))\n",
@@ -159,14 +158,6 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
-    // Beside a tab that waits for a file that an older tab has.
-    name: "waits-for-a-taken-file-without-end",
-    file: DISK_OPEN,
-    find: "        if (performance.now() >= end)\n",
-    replace: "        if (end < 0)\n",
-    caughtBy: Rule.SETTLES,
-  },
-  {
     // Not in the last save, which would be excused.
     name: "parks-with-the-volume",
     file: PARKING,
@@ -210,15 +201,7 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.TELLS_WHY,
   },
   {
-    // Beside what is excused of a clear that comes while the volume is opened.
-    name: "does-not-say-that-a-clear-needs-a-new-page",
-    file: PRESENCE,
-    find: "    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, CLEARED)\n",
-    replace: "    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, message)\n",
-    caughtBy: Rule.TELLS_WHY,
-  },
-  {
-    // Beside the same advice to a tab that was opening its volume.
+    // Beside the same advice where a clear has broken Chromium's files.
     name: "says-to-restart-the-browser-after-a-clear",
     file: PRESENCE,
     find: "    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, CLEARED)\n",
@@ -226,7 +209,6 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.TELLS_WHY,
   },
   {
-    // Beside a file that a tab from before a clear can't open, because a newer one has it: here nothing was cleared.
     name: "parks-with-its-file-open",
     file: DISK_LOOP,
     find: "    file.close()\n    await giveLockBack()\n",
@@ -242,11 +224,10 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {
-    // Beside a page that doesn't hear of a clear: its next save has to.
-    name: "saves-without-asking-for-the-file",
+    name: "goes-on-after-a-clear",
     file: DISK_LOOP,
-    find: "    if (!(await file.isCurrent()) && !file.isLost)\n",
-    replace: "    if (file.isLost && !(await file.isCurrent()))\n",
+    find: "    if (!file.isLost) throw new MountOver(FileState.CLEARED, CLEARED)\n",
+    replace: "    this.settle(doubts)\n",
     caughtBy: Rule.OLD_ENDS,
   },
   {
@@ -288,26 +269,32 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SAVES_ALL,
   },
   {
-    // Beside a tab from before a clear that has the new file: this one has waited in line, and could have noticed.
-    name: "opens-its-volume-without-a-second-look-at-the-folder",
-    file: storeFile("disk-file.ts"),
-    find: "  if (!(await isSameRoot(storage, root))) throw new SiteCleared()\n",
-    replace: "",
-    caughtBy: Rule.TELLS_WHY,
-  },
-  {
-    name: "looks-for-the-folder-only-with-the-lock",
+    // As it was once: it asks for its page's lock and for one of its own, and looks up the folder after that.
+    name: "asks-for-a-lock-before-the-folder",
     file: DISK_OPEN,
-    find: `  const root = await rootOf(storage)
-  const giveBack = await takeVolume(lock, patience, tellStage)
-`,
-    replace: `  const giveBack = await takeVolume(lock, patience, tellStage)
-  const root = await rootOf(storage)
+    find: "  const look = { root: rootOf(site), sign: SiteSign.find() }\n",
+    replace: `  await isTaken(navigator.locks, "page")
+  await isTaken(navigator.locks, "life")
+  const look = { root: rootOf(site), sign: SiteSign.find() }
 `,
     caughtBy: Rule.ONE_WRITER,
   },
   {
-    // Beside a new tab that can't open the file of an older one. These two are both from before the clear, and share their locks.
+    name: "ends-a-start-with-the-browsers-error",
+    file: storeFile("disk-file.ts"),
+    find: "    const sign = await look.sign\n",
+    replace: "    if (error) throw error\n    const sign = await look.sign\n",
+    caughtBy: Rule.TELLS_WHY,
+  },
+  {
+    name: "begins-to-watch-without-a-look",
+    file: storeFile("disk-watch.ts"),
+    find: "  doubtFile(w)\n  const ms = youthLeft(sign)\n",
+    replace: "  const ms = youthLeft(sign)\n",
+    caughtBy: Rule.OLD_ENDS,
+  },
+  {
+    // These two are both from before the clear, and share their locks.
     name: "old-follower-believes-a-newer-leader",
     file: PRESENCE,
     find: "|| (await this.asked(around.lock.isWith(life)))\n",
@@ -315,7 +302,6 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SETTLES,
   },
   {
-    // Beside a page that doesn't hear of a clear: this one has been open for long.
     name: "does-not-watch-the-sites-data",
     file: storeFile("disk-watch.ts"),
     find: "    if (signal.aborted) end()\n",

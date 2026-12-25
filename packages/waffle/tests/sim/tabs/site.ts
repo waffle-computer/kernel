@@ -28,8 +28,6 @@ const WORK_MS = [1, 5, 120, 400, 400] as const
 const INSTALL_MS = [0, 30, 700] as const
 /** So long the browser takes to stop a page that nobody looks at. */
 const STOP_MS = [100, 500, 3000] as const
-/** A save asks for its file only when the last answer is older than this. */
-const TRUSTED_MS = 1000
 /** Leaving can wait for a disk Worker that was ended, for its lock and for one more look. */
 const LEAVE_MS = 15_000
 /** What a page that has left still does: it waits for the locks of its last Worker, to count its memory. */
@@ -144,19 +142,15 @@ export class Site {
           this.rules.starts(tab)
           tab.isReady = tab.wasHidden = tab.hasCrashed = false
           tab.runtimeClears = 0
-          tab.clearedOpening = tab.clearedUnheard = false
+          tab.clearedOpening = false
           tab.isStarting = true
-          tab.starts++
           tab.words = undefined
         },
         ready: () => {
           tab.isReady = true
           tab.isStarting = false
         },
-        opens: (words) => {
-          tab.words = words
-          tab.openedAt = this.now
-        },
+        opens: (words) => void (tab.words = words),
         over: (what, reason) => {
           this.rules.over(tab, what, reason)
           tab.published = undefined
@@ -316,15 +310,9 @@ export class Site {
     if (tab.isOpen) this.browser.setBusy(tab.page, false)
   }
   clear(): void {
-    // Each with the runtime that hears of it, because the next one may start before the files are gone.
-    const heard = new Map(
-      this.open
-        .filter((tab) => this.browser.hearsClears(tab.page) || this.rules.hasToHear(tab))
-        .map((tab) => [tab, tab.starts] as const),
-    )
     this.browser.clear(() => {
       this.world.note("the files are gone")
-      for (const tab of this.open) tab.isCleared(heard.get(tab) === tab.starts)
+      for (const tab of this.open) tab.isCleared()
       this.wasClearedOpening ||= this.open.some(({ clearedOpening }) => clearedOpening)
     })
   }
@@ -336,10 +324,7 @@ export class Site {
     })
   }
   write(tab: Tab): void {
-    void this.runPage(tab, "write", (program) => {
-      if (tab.words && this.now - tab.openedAt > TRUSTED_MS) tab.clearedUnheard = false
-      program.write()
-    })
+    void this.runPage(tab, "write", (program) => program.write())
   }
 
   /** `isWriting`: a program changes a file as its last thing. */

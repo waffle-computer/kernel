@@ -45,8 +45,6 @@ export class Tab {
   isClosed = false
   /** The browser keeps its page for the way back. */
   isKept = false
-  /** So many runtimes it has begun. */
-  starts = 0
   /** The app's start was called and has not settled. */
   isStarting = false
   /** It has said that something was not saved. */
@@ -87,16 +85,10 @@ export class Tab {
   lineMs = 0
   lineAt = -Infinity
   private wasInLine = false
-  /** When a tab from before a clear last had the new file, in ms. See `Known.OLD_TAB_HAS_NEW_FILE`. */
-  oldRivalAt = -Infinity
   /** When the browser stopped it, its disk Worker was at work on a save. */
   stoppedSaving = false
-  /** The site's data went while it was opening the volume's file, for the first time or once more. See `Known.CLEARED_WHILE_OPENING`. */
+  /** The site's data went while it was opening the volume's file, for the first time or once more. */
   clearedOpening = false
-  /** When its runtime has opened its files, in ms. */
-  openedAt = 0
-  /** Its page had no database open when the clear began, and no save has asked for its file since. See `Known.CLEARED_UNHEARD`. */
-  clearedUnheard = false
 
   constructor(
     readonly page: Page<PageProgram>,
@@ -108,16 +100,14 @@ export class Tab {
   hasOpened(): void {
     this.hasFile = this.isFileOpen = true
   }
-  /** The site's data is gone, and with it the files that its runtime has open. `hasHeard`: its page was told before. */
-  isCleared(hasHeard: boolean): void {
+  /** The site's data is gone, and with it the files that its runtime has open. */
+  isCleared(): void {
     this.clears++
     const opensAgain = this.holder !== undefined && !this.isFileOpen
     const isOpening = opensAgain || (this.isStarting && !this.words)
     // One that waits for the lock has the folder from before, and can tell once it has the lock.
     this.clearedOpening ||= isOpening && !this.isDiskInLine
-    if (!this.hasFile) return
-    this.runtimeClears++
-    this.clearedUnheard ||= !hasHeard
+    if (this.hasFile) this.runtimeClears++
   }
   get name(): string {
     return this.page.actor.name
