@@ -40,6 +40,8 @@ import {
   mkdir,
   mkfifo,
   Rights,
+  setTimes,
+  setTimesOpen,
   stat,
   unlink,
 } from "./programs.ts"
@@ -400,6 +402,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("link of a file that is open", link(h, file, name, FOLLOW), 0)
     f.equal("the file", h.look(name).ino, h.look("/open/a").ino)
     f.equal("a name that is there", link(h, pipe, name, FOLLOW), Errno.EXIST)
+    f.isWhole(h)
+  },
+  "a call that sets no time doesn't ask for the file, and any other one is refused"(f) {
+    const look = new Look(f)
+    const { h } = look
+    const open = look.open("/proc/uptime")
+    f.equal("a file that is open", setTimesOpen(h, open, 0), 0)
+    for (const path of ["/proc/uptime", "/proc/none"])
+      f.equal(`no time of ${path}`, setTimes(h, path, 0), 0)
+    f.equal("both times of what is open", setTimesOpen(h, open), Errno.PERM)
+    f.equal("both times", setTimes(h, "/proc/uptime"), Errno.PERM)
+    f.equal("both times of nothing", setTimes(h, "/proc/none"), Errno.NOENT)
     f.isWhole(h)
   },
   "truncate needs a file, and first a size that a file can have"(f) {

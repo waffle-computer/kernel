@@ -52,7 +52,6 @@ import {
   PIPE_BASE,
   PIPE_BUF,
   Proc,
-  ProcState,
   type Question,
   ROOM_TRIES,
   ROOT_INO,
@@ -80,6 +79,8 @@ import { NearDisk } from "../late/near-disk.ts"
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
 import { asText } from "./proc-scene.ts"
+import { wait } from "./programs.ts"
+import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 /** More calls of a program that the page can make. */
@@ -833,10 +834,11 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     h.addProc()
     const { files, kernel } = h.world
-    const gone = pageProcess(h.world)
+    const gone = childOf(h, h.task)
     const page = pageOf(h.world, pageProcess(h.world))
-    const open = openIn(h, `/proc/${kernel.proc(gone, P.Pid)}/status`)
-    kernel.end(gone, 0)
+    const open = openIn(h, `/proc/${gone.pid}/status`)
+    kernel.end(gone.slot, 0)
+    f.equal("its parent hears of it", wait(h), 0)
     f.equal("the file", page.files.textOf(open), -Errno.SRCH)
     f.equal(
       "the same in TypeScript",

@@ -180,6 +180,10 @@ function namesIn(answer: string): string[] {
 }
 /** Whether a path is that of a link to an open file. */
 const IS_OPEN_FILE = /\/fd\/\d+$|\/std\w+$/
+const SETS_TIMES: ReadonlySet<Name> = new Set<Name>([
+  "path_filestat_set_times",
+  "fd_filestat_set_times",
+])
 /** Where Rust is right and TypeScript wasn't. */
 const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => boolean>> = {
   "a name behind a pipe": ({ paths = [] }) =>
@@ -264,6 +268,9 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     args.at(-1) !== (SetTime.ATIME_NOW | SetTime.MTIME_NOW) &&
     errnoOf(got) === Errno.PERM &&
     errnoOf(want) === Errno.ACCES,
+  // Linux doesn't even look for the file then.
+  "a call that sets no time": ({ name, args }, { got }) =>
+    SETS_TIMES.has(name) && args.at(-1) === 0 && errnoOf(got) === 0,
   "the size of a pipe": ({ name, paths = [] }, { got }) =>
     name === "path_truncate" && IS_OPEN_FILE.test(paths[0]!) && errnoOf(got) === Errno.INVAL,
   "through the directory of a process that is gone": (_attempt, { got, want }) =>

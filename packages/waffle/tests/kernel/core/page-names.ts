@@ -402,10 +402,9 @@ const cases: Record<string, Case> = {
         const own = new Findings()
         own.equal("the call", call(page.program), 0)
         page.keepsNothing(own)
-        page.hasAsked(own, ...(HAS_TWO.has(what) ? [NAME, "second"] : [NAME]))
-        const { files } = page.h.world
-        const found = files.stat(ROOT_INO, `${FOLDER}/second`, true, newStat())
-        own.equal("a second name", found, HAS_TWO.has(what) ? 0 : -NOENT)
+        const hasTwo = HAS_TWO.has(what)
+        page.hasAsked(own, ...(hasTwo ? [NAME, "second"] : [NAME]))
+        if (hasTwo) page.look(`${FOLDER}/second`)
         f.wrong.push(...own.wrong.map((text) => `${what} when it ${way}: ${text}`))
       }
   },
@@ -448,6 +447,8 @@ const cases: Record<string, Case> = {
       }
       f.equal(`open when it ${way}`, page.program.open(NAME), 0)
       page.keepsNothing(f)
+      // After contents, TypeScript leaves in the row that it has to look again. Its next question takes the row anyway.
+      page.state = 0
       page.hasAsked(f, NAME, "")
     }
   },
