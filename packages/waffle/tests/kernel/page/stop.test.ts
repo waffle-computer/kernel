@@ -210,7 +210,9 @@ test(
     const asked = Promise.withResolvers<void>()
     const freed = Promise.withResolvers<void>()
     const free = (): Promise<void> => (asked.resolve(), freed.promise)
-    const own = startMounted({ stuck: { isThere: async () => true, free } })
+    const own = startMounted({
+      stuck: { isThere: async () => true, isHeld: async () => false, free },
+    })
     const system = await systemWith(new Kernel(memory, at, PAGE_OWNER), files, own)
     let isOver = false
     const answer = system.stop().finally(() => (isOver = true))

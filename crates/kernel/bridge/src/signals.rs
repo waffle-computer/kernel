@@ -140,16 +140,20 @@ pub fn with_mask<T>(mask: Option<u32>, wait: impl FnOnce() -> Here<T>) -> Here<T
 /// Without `bytes` the program has no mask, and waits with its own one.
 #[unsafe(export_name = "runtime_proc.sigsuspend")]
 pub extern "C" fn sigsuspend(mask: u32, bytes: u32) -> Done {
-    match suspend(mask, bytes != 0) {
+    match suspend(mask, bytes) {
         Some(ended) => finish(Call::Suspend, 0, or_negative(ended)),
         None => elsewhere(Call::Suspend, 0, 0, || slow::sigsuspend(mask, bytes)),
     }
 }
 /// Only a handler ends this.
 #[inline(always)]
-fn suspend(mask: u32, has_mask: bool) -> Here<u32> {
+fn suspend(mask: u32, bytes: u32) -> Here<u32> {
     turns(0);
-    let mask = has_mask.then_some(mask_at(mask)?);
+    if !matches!(bytes, 0 | MASK_BYTES) {
+        return Some(Err(Errno::EINVAL.into()));
+    }
+    let set = Span::of(mask, MASK_BYTES)?;
+    let mask = (bytes != 0).then(|| from_program(set.long::<0>()));
     with_mask(mask, || {
         Tries::new(Handled::Ends).until_over(|how| kernel::pause(caller(), how))
     })
@@ -186,14 +190,16 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
         sender = (pid, status);
         reply
     })?;
-    Some(taken.map(|taken| {
-        let taken = taken - 1;
-        signal.put_word::<0>(taken & claimed::SIGNAL);
-        if let Some(info) = info {
-            tell(info, taken, sender);
-        }
-        0
-    }))
+    // A closure would keep both places on a stack in memory.
+    let taken = match taken {
+        Ok(taken) => taken - 1,
+        Err(failure) => return Some(Err(failure)),
+    };
+    signal.put_word::<0>(taken & claimed::SIGNAL);
+    if let Some(info) = info {
+        tell(info, taken, sender);
+    }
+    Some(Ok(0))
 }
 /// The next signal whose handler is due, or 0, and who sent it. The program asks this to call the handler itself, so none runs
 /// before it returns.

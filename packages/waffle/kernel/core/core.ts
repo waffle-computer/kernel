@@ -12,7 +12,9 @@ import type { Waits } from "./waits.ts"
 
 /** The file that a page loads, which `scripts/build-kernel.ts` makes. */
 export const CORE_FILE = "kernel.wasm"
-/** The custom section of that file with the small module beside programs, because each file that a page asks for delays its start. */
+/** The small module for programs behind lanes, which a page loads only when it has lanes. */
+export const LANES_FILE = "kernel-lanes.wasm"
+/** The custom section of `CORE_FILE` with the small module beside programs, because each file that a page asks for delays its start. */
 export const BRIDGE_SECTION = "bridge"
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
@@ -21,6 +23,8 @@ export interface CoreModules {
   readonly bridge: WebAssembly.Module
   /** The same code for a program whose threads share its memory: a module has to say which kind it wants. */
   readonly sharedBridge: WebAssembly.Module
+  /** The same code for programs behind lanes, in a system that has lanes. */
+  readonly lanes?: WebAssembly.Module | undefined
   readonly tables: WebAssembly.Memory
 }
 /** What the module beside a program has for a call that broke down, and the import that says what an exception is. */
@@ -88,6 +92,8 @@ export interface Around {
    * to stop. Whoever calls it takes the lock by itself then.
    */
   awaitLock(): void
+  /** The file store, which notes things about a change that it is making. */
+  readonly handles?: { forgetChange(): void } | undefined
 }
 /** What the module offers that takes no lock, so it always has an answer. */
 interface AtOnce {
