@@ -61,7 +61,7 @@ async function mount(setup: DiskSetup): Promise<void> {
       disk,
       file,
       sleep: diskSleep(w, kernel),
-      takeLock: () => line.takeTurn(),
+      takeLock: (signal) => line.takeTurn(undefined, signal),
       giveLockBack: () => line.giveBack(),
       onUnsaved: (refusal) =>
         refusal === undefined ? tell(DiskNews.SAVES) : tell(DiskNews.UNSAVED, { refusal }),
@@ -80,7 +80,5 @@ function fail(error: unknown): void {
 }
 addEventListener("message", ({ data }: MessageEvent<ToDisk>) => {
   if ("lineUp" in data) lineUp(data.lineUp).catch(fail)
-  else if ("mount" in data) mount(data.mount).catch(fail)
-  else if ("withdraw" in data) line.withdraw()
-  else line.back()
+  else mount(data.mount).catch(fail)
 })

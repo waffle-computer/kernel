@@ -9,7 +9,7 @@ import { runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
 import { FileInMemory } from "../../store/disk/memory-file.ts"
 import { openInMemory } from "../../store/disk/volume.ts"
-import { isTaken } from "../../store/disk/web-locks.ts"
+import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Kernel } from "../core.ts"
 import { eraseVolume } from "./disk-erase.ts"
 import type {
@@ -67,7 +67,8 @@ async function serveVolume(setup: OwnDiskSetup, kernel: Kernel): Promise<void> {
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
   post({ ready: performance.now() - started, lostSince: lostSince(w) })
-  await keepSaving({ memory, at, kernel, disk, file, giveBack, take: () => takeAgain(name) })
+  const take = (signal: AbortSignal): Promise<GiveBack> => takeAgain(name, signal)
+  await keepSaving({ memory, at, kernel, disk, file, giveBack, take })
 }
 /** The same with a file that is only here. */
 async function serveMemory(
