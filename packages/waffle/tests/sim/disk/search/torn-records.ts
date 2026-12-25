@@ -6,10 +6,10 @@ import { firstLoose, lastStep, look, save, storeOn, withoutTree } from "./record
 import { fails, type Referee } from "./referee.ts"
 
 /**
- * So many root records may arrive in half at one power cut. The format is to promise that one power cut tears at most one of the
- * two. Its sentence so far is wider: "Any 512-byte sector of it may be there, missing or torn after a crash". By that it could be
- * both, and then no volume is left, as `twoTornRecords` shows. A second copy of each record would help, or one flush more between
- * the two. After that put 2 here, and the volume has to open then too.
+ * So many root records may arrive in half at one power cut. The disk format says: "After a crash any sector may be torn or old,
+ * however many. But one power cut tears at most one of the two root records." A record fits into one sector, and the two are never
+ * written for the same flush. If both were in half, no volume would be left, as `twoTornRecords` shows. A second copy of each
+ * record would help, or one flush more between the two. After that put 2 here, and the volume has to open then too.
  *
  * Nothing else is limited: both records can be missing as far as the flushes allow, and so can all other writes.
  */
