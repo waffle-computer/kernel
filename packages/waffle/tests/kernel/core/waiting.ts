@@ -85,6 +85,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "every call that Rust has asks for handlers when it is over",
   "a call that waits for a lock puts that aside for a handler",
   // What Linux does, and the TypeScript core never did.
+  "a write with O_SYNC to a file in memory does not wait",
   "an exception ends a read that waits, and an open of a FIFO follows",
   "a FIFO that a handler finds isn't open",
   "other threads don't see a FIFO that is being opened",
@@ -805,7 +806,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_write")
   },
-  "a write with O_SYNC of nothing, or to a file in memory, does not wait"(f) {
+  "a write with O_SYNC of nothing does not wait"(f) {
     const h = new Hand(true)
     const program = new Program(h)
     const [fd, plain] = [opensSaving(h, FdFlag.SYNC), h.open("/open/a", { write: true })]
@@ -814,6 +815,11 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, 0])
     f.equal("nothing", program.write(fd), 0)
     f.equal("nothing, the count", program.moved, 0)
+    f.isWhole(h)
+  },
+  "a write with O_SYNC to a file in memory does not wait"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
     f.isTrue("a volume in memory", new Volumes(h.world.files).mount("/open/d") > FIRST_VOLUME)
     const inMemory = opensSaving(h, FdFlag.SYNC, "/open/d/file")
     program.list([BUFFER, LITTLE])
