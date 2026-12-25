@@ -182,7 +182,7 @@ test("indirect native and package downloads enter the shared transport", () => {
 
 const ci = record(workflows.find(({ path }) => path.endsWith("/ci.yml"))?.workflow.jobs)
 const classify = record(ci.classify)
-const [history, install, verify, base] = steps(classify.steps)
+const [history, install, verify, sameTree, base] = steps(classify.steps)
 
 test("only main history and the pinned standalone CLI can classify a release", () => {
   expect(classify.permissions).toEqual({ contents: "read", actions: "read" })
@@ -190,8 +190,16 @@ test("only main history and the pinned standalone CLI can classify a release", (
     push_base: "${{ steps.base.outputs.push_base }}",
     fast_path:
       "${{ steps.verify.outcome == 'success' && steps.verify.outputs.fast_path == 'true' && 'true' || 'false' }}",
+    tested_by: "${{ steps.same-tree.outputs.tested_by }}",
   })
-  expect(steps(classify.steps)).toHaveLength(4)
+  expect(steps(classify.steps)).toHaveLength(5)
+  // Code of the pull request runs only after the trusted verifier.
+  expect(sameTree).toMatchObject({
+    id: "same-tree",
+    if: "github.event_name == 'pull_request' && steps.history.outcome == 'success' && steps.verify.outputs.fast_path != 'true'",
+    "continue-on-error": true,
+    run: 'node tools/ci-same-tree.ts >> "$GITHUB_OUTPUT"',
+  })
   expect(base).toMatchObject({
     id: "base",
     if: "github.event_name == 'push' && steps.history.outcome == 'success' && steps.verify.outputs.fast_path != 'true'",
@@ -204,11 +212,13 @@ test("only main history and the pinned standalone CLI can classify a release", (
     "persist-credentials": false,
   })
   expect(history?.if).toBe(
-    "(github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced)",
+    "github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced)",
   )
   for (const step of [history, install, verify]) expect(step?.["continue-on-error"]).toBe(true)
   const publisher = steps(record(ci["publish-report"]).steps)[0]
-  expect(install?.if).toBe("steps.history.outcome == 'success'")
+  expect(install?.if).toBe(
+    "steps.history.outcome == 'success' && (github.event_name != 'pull_request' || github.base_ref == 'main')",
+  )
   expect(install?.env).toEqual(publisher?.env)
   expect(install?.run).toBe(publisher?.run)
   expect(verify?.if).toBe("steps.install-standards.outcome == 'success'")
