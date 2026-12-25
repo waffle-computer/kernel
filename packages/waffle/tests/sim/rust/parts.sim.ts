@@ -7,7 +7,7 @@ const SEEDS = 500
 const suites = [pipeInRust, fileLocksInRust]
 /**
  * The first three need the same lists there. In TypeScript a seed finds a block without a note, and that takes several times as
- * long. The last two faults are only planted here.
+ * long. The last three faults are only planted here.
  */
 const ONLY_IN_ORDERS = {
   "moved-to-a-block-only-up-to-the-end-of-the-ring": "a-pipe-that-grows-in-rust",
@@ -15,6 +15,7 @@ const ONLY_IN_ORDERS = {
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change-in-rust",
   "block-taken-without-a-note": "every-end-of-a-write-in-rust",
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
+  "long-read-that-does-not-look-again": "every-stop-of-a-read-in-place-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
 } as const
 /** Those that take a few seconds. */
@@ -25,6 +26,7 @@ const SHORT_LISTS = [
   "every-turn-of-the-last-reader-in-rust",
   "every-end-of-a-write-in-rust",
   "every-end-of-a-new-beginning-in-rust",
+  "every-stop-of-a-read-in-place-in-rust",
 ] as const
 
 for (const suite of suites) {

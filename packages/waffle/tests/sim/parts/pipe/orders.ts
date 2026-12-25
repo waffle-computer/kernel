@@ -7,8 +7,8 @@ import { AT } from "../../lock/tables.ts"
 import { everyEndOf } from "../every-end.ts"
 import { everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
 import { BEGAN_ANEW, TAKEN_BACK } from "./beginnings.ts"
-import { borrowerOf, N, type PipePlan, readerOf } from "./plan.ts"
-import { GROWN, PipeMoment } from "./rules.ts"
+import { borrowerOf, N, ONE_STEP, type PipePlan, readerOf } from "./plan.ts"
+import { GROWN, OVERTAKEN, PipeMoment } from "./rules.ts"
 import { pipe } from "./suite.ts"
 
 const planFor = (writes: readonly number[]): PipePlan => ({
@@ -80,6 +80,27 @@ class Growing extends LockOrders<PipePlan> {
   }
 }
 
+/** Both readers read twice, and the second one is the page. All that is written fits into a block. */
+const copying: PipePlan = {
+  ...planFor([65_536]),
+  reads: [1000, 20_000],
+  leavesAfter: 2,
+  pageReads: true,
+}
+const [OTHER, PAGE] = [readerOf(copying, 0), readerOf(copying, 1)] as const
+const OTHER_MS = 3
+/** The page stands still before one access of its first read after the other, and somebody else reads there meanwhile. */
+class Overtaking extends LockOrders<PipePlan> {
+  *all(): Generator<Case<PipePlan>> {
+    this.look([])
+    const isLate: Pause = [OTHER, this.accessesOf(OTHER)[0]!.own, OTHER_MS]
+    this.look([], { pauses: [isLate] })
+    const read = this.noted(PAGE, N.GOT)!
+    for (const { own, step } of this.accessesOf(PAGE))
+      if (step <= read.step) yield this.caseWith([], { pauses: [isLate, [PAGE, own, READER_MS]] })
+  }
+}
+
 /** Whichever core the suite has. */
 export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
   "every-turn-of-a-pipe": everyTurnOf(suite, turns),
@@ -112,10 +133,9 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
     new Growing(runner, suite, lending, BORROWER).all(),
   ),
 })
-/** As much as goes in with one step of a long write. */
-const ONE_STEP = 8192
-/** Only for a core that lets an empty pipe begin anew. The writer comes when somebody has read the byte before its bytes. */
-export const beginningsOf = (suite: ThreadSuite<PipePlan>) => ({
+/** Only for the core in Rust: an empty pipe begins anew there, and the page copies long pieces without the lock. */
+export const pipeSearchesOfRust = (suite: ThreadSuite<PipePlan>) => ({
+  // The writer comes when somebody has read the byte before its bytes.
   "every-end-of-a-new-beginning": everyEndOf(suite, {
     plans: [{ ...plan, writes: [[ONE_STEP], [1]], ends: LONG }],
     mortal: LONG,
@@ -123,5 +143,8 @@ export const beginningsOf = (suite: ThreadSuite<PipePlan>) => ({
     lateMs: READER_MS,
     reaches: [BEGAN_ANEW, TAKEN_BACK],
   }),
+  "every-stop-of-a-read-in-place": searchOf(suite, [OVERTAKEN], (runner) =>
+    new Overtaking(runner, suite, copying, LONG).all(),
+  ),
 })
 export const pipeSearches = pipeSearchesOf(pipe)
