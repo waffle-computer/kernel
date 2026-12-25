@@ -24,6 +24,8 @@ function numbersFrom(seed: number): (below: number) => number {
 }
 const LARGEST_AREA = 40 * 65536
 const LARGEST_PAGES = 40
+/** Few, so that several wait for the same. */
+const WORDS_TO_WAIT_FOR = [64, 128, 192] as const
 /** In half of the runs all members of a group may have so many pages together, and up to twice as many. */
 const FEWEST_MEMBER_PAGES = 50
 /** Near the last numbers, so that rows are used up and losses begin again. */
@@ -59,6 +61,18 @@ function settle(play: Play, slot: number, any: (below: number) => number): void 
 function leave(play: Play, slot: number): void {
   if (play.books.isMember(slot) && !play.books.runners.has(slot)) play.leaves(slot)
 }
+const wordFor = (any: (below: number) => number): number =>
+  WORDS_TO_WAIT_FOR[any(WORDS_TO_WAIT_FOR.length)]!
+function waits(play: Play, slot: number, any: (below: number) => number): void {
+  if (play.books.isMember(slot)) play.waits(slot, wordFor(any))
+}
+/** One that was woken, and seldom one that wasn't. */
+function goesOn(play: Play, slot: number, any: (below: number) => number): void {
+  const wait = play.books.waits.get(slot)
+  if (!wait || !isServed(play, slot)) return
+  if (!wait.isWoken && any(20) === 0) return waits(play, slot, any)
+  if (wait.isWoken || any(6) === 0) play.goesOn(slot)
+}
 /** What programs do that can make a call. */
 const CALLS: readonly (readonly [number, Act])[] = [
   [3, begin],
@@ -81,6 +95,13 @@ const CALLS: readonly (readonly [number, Act])[] = [
   [5, (play, slot, any) => play.publish(slot, handle(play, any), 1 + any(2), any(9))],
   [5, (play, slot, any) => play.open(slot, token(play, any), 1 + any(2))],
   [5, (play, slot, any) => play.withdraw(slot, token(play, any))],
+  [6, waits],
+  [
+    8,
+    (play, slot, any) =>
+      play.books.isMember(slot) &&
+      play.wakes(slot, wordFor(any), any(2) === 0 ? 1 + any(2) : undefined),
+  ],
   [1, (play, slot) => play.over(slot)],
   [1, (play, slot, any) => play.asksForNext(slot, BOTH[any(2)])],
 ]
@@ -114,6 +135,7 @@ const EVENTS: readonly (readonly [number, Act])[] = [
   [4, leaves],
   [1, kill],
   [5, runnerGone],
+  [20, goesOn],
   [1, endWorker],
 ]
 const whenItCan =

@@ -3,6 +3,7 @@ use super::rows::{give, parts, rows};
 use super::{group_of, is_over, kind_in, member};
 use crate::calls::{Caller, begin};
 use crate::ends::{can_leave, finish_or_go_on};
+use crate::futexes::stop_waiting;
 use crate::signals::kill;
 use abi::layout::{Errno, GroupRowKind, Job, MemoryState, Pinned};
 use abi::times::Moment;
@@ -88,6 +89,8 @@ fn leave(me: Locked, slot: Slot, proven: Option<Writer>) {
         return;
     };
     if !is_over(process) {
+        // While it still counts as a member, because its wait is counted there too.
+        stop_waiting(me, process);
         lose(me, process, memory);
     }
     let gone = (!has_writer(process, proven)).then_some(slot);

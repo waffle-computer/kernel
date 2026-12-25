@@ -63,6 +63,9 @@ export interface GroupCalls extends ProcessCalls {
   publish_area(caller: number, handle: number, topic: number, meta: number): bigint
   open_publication(caller: number, token: number, topic: number): readonly number[]
   withdraw_area(caller: number, token: number): number
+  enter_wait(caller: number, address: number): number
+  leave_wait(caller: number): number
+  wake_at(caller: number, address: number, count: number): number
 }
 export class Stopped extends Error {}
 export const [FIRST, SECOND] = [1, 2] as const

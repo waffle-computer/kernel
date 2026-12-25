@@ -36,6 +36,11 @@ export interface Life {
   /** The Worker where it goes on with another program, once nobody can write for this one any more. */
   readonly next: number | undefined
 }
+/** A process that began to wait for a word of its memory, and may have been woken since then. */
+export interface Wait {
+  readonly address: number
+  readonly isWoken: boolean
+}
 const overlaps = (one: Range, other: Range): boolean =>
   one.at < other.at + other.bytes && other.at < one.at + one.bytes
 
@@ -47,6 +52,8 @@ export class Books {
   readonly areas = new Map<number, Area>()
   readonly publications = new Map<number, Publication>()
   readonly runners = new Map<number, number>()
+  /** Whoever began last is behind all others. */
+  readonly waits = new Map<number, Wait>()
   /** Every handle that there ever was. */
   private readonly named = new Set<number>()
 
@@ -114,7 +121,18 @@ export class Books {
     area.isPinned = true
     for (const known of this.groups.get(area.memory)!.lost.values()) known.push(area)
   }
+  waitsFor(slot: number, address: number): void {
+    this.waits.delete(slot)
+    this.waits.set(slot, { address, isWoken: false })
+  }
+  /** Those in a memory whom nobody has woken yet, the one that waits longest first. */
+  waitersIn(memory: number): readonly (readonly [slot: number, address: number])[] {
+    return Array.from(this.waits)
+      .filter(([slot, { isWoken }]) => !isWoken && this.memoryOf.get(slot) === memory)
+      .map(([slot, { address }]) => [slot, address])
+  }
   over(slot: number): void {
+    this.waits.delete(slot)
     const memory = this.memoryOf.get(slot)!
     const group = this.groups.get(memory)!
     if (!group.living.delete(slot)) return

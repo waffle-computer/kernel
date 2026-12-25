@@ -74,6 +74,9 @@ export enum GroupRow {
   /** Of a memory: how many of its processes are not over, and how many rows it has beside this one. */
   Members = Owner,
   Rows = Pins,
+  /** Of a memory: how many of its processes wait for a word in it, and how many ever began to. This one begins again after 2³². */
+  Waiters = Times,
+  Turns = Made,
   /** Of an area: how many rows hold or publish it. */
   Uses = Owner,
   /** Of a hold or a publication: which area, as a row plus one. */
@@ -86,9 +89,11 @@ export enum GroupRow {
   WORDS = 8,
 }
 export const SHARED_GROUP_WORDS = [
+  ["Times", "Waiters"],
   ["Next", "Area"],
   ["Place", "Topic"],
   ["Length", "Meta"],
+  ["Made", "Turns"],
   ["Owner", "Members", "Uses"],
   ["Pins", "Rows", "Held"],
 ] as const

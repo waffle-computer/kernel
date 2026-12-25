@@ -11,7 +11,7 @@ import {
 } from "../../../../kernel/core/memory-groups.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
 import { P, ProcState } from "../../core.ts"
-import { FAR, group, ONE, TWO } from "./cases.ts"
+import { FAR, group, ONE, TWO, WORD } from "./cases.ts"
 import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
 import { brokenTable, memberAt, rowsOf, rowWord, slots } from "./table.ts"
 import { BOTH, FIRST, type GroupCalls, NOW, SECOND, Workers } from "./workers.ts"
@@ -48,6 +48,11 @@ function crowded(play: Play): Partial<Made> {
   play.pin(ONE, pinned)
   play.attach(FAR, made.area)
   return made
+}
+/** One of each Worker waits for the same word. */
+function waiting(play: Play): void {
+  group(play, ONE, TWO, FAR)
+  for (const slot of [TWO, FAR]) play.waits(slot, WORD)
 }
 const several = true
 const runnerGone = (calls: GroupCalls, caller: number, { runner }: Made): number =>
@@ -244,6 +249,30 @@ export const STOPS: Readonly<Record<string, Stop>> = {
       play.runnerGone(FAR)
       return made
     },
+    call: (calls, caller) => calls.bury(caller, SECOND, NOW),
+    several,
+  },
+  "wait for a word in a memory group": {
+    prepare: (play) => (group(play, ONE, FAR), play.waits(FAR, WORD)),
+    call: (calls, caller) => calls.enter_wait(caller, WORD),
+  },
+  "wake two members": {
+    prepare: (play) => waiting(play),
+    call: (calls, caller) => calls.wake_at(caller, WORD, 2),
+  },
+  "a member goes on that somebody woke": {
+    prepare: (play) => (waiting(play), play.wakes(ONE, WORD), undefined),
+    by: TWO,
+    call: (calls, caller) => calls.leave_wait(caller),
+  },
+  "a member ends while it waits": {
+    prepare: (play) => waiting(play),
+    by: TWO,
+    call: (calls, caller) => calls.end(caller, 0, NOW),
+    several,
+  },
+  "the Worker of a member is gone that waits": {
+    prepare: (play) => waiting(play),
     call: (calls, caller) => calls.bury(caller, SECOND, NOW),
     several,
   },

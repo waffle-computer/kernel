@@ -8,6 +8,7 @@ import {
   MOST_TIMES,
 } from "../../../../kernel/core/memory-groups.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
+import { WaitResult } from "../../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Errno, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
 import { G, Job, M, MAX_MEMORIES, P, Signal } from "../../core.ts"
 import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
@@ -19,6 +20,9 @@ type Case = (play: Play, equal: Equal, code: WebAssembly.Module) => void
 /** Processes of the first Worker, and one of the second. */
 export const [ONE, TWO, THREE, FAR] = [0, 1, 2, 4] as const
 const KIB = 1024
+/** Places that programs wait for. */
+export const WORD = 64
+const OTHER_WORD = 128
 const { SRCH, INVAL, BADF, NOMEM, AGAIN, EXIST, BUSY, NOSYS } = Errno
 
 /** A group of these processes, each with pages and a Worker. */
@@ -400,6 +404,76 @@ export const CASES: Readonly<Record<string, Case>> = {
     words[G.First] = 0
     play.books.runners.delete(ONE)
     play.over(ONE)
+  },
+  "members wake each other, and first the one that waits longest"(play, equal) {
+    group(play, ONE, TWO, THREE, FAR)
+    play.waits(FAR, WORD)
+    play.waits(THREE, OTHER_WORD)
+    play.waits(TWO, WORD)
+    equal("one of two", play.wakes(ONE, WORD, 1), 1)
+    equal("the first", play.books.waits.get(FAR)!.isWoken, true)
+    play.goesOn(FAR)
+    play.waits(FAR, WORD)
+    equal("nobody", play.wakes(ONE, WORD, 0), 0)
+    equal("all that wait there", play.wakes(ONE, WORD), 2)
+    equal("no more", play.wakes(ONE, WORD), 0)
+    equal("elsewhere", play.wakes(ONE, OTHER_WORD), 1)
+    for (const slot of [TWO, THREE, FAR]) play.goesOn(slot)
+  },
+  "the same place in another memory is another word"(play, equal) {
+    group(play, ONE, TWO)
+    group(play, THREE, FAR)
+    play.waits(TWO, WORD)
+    play.waits(FAR, WORD)
+    equal("one of each", play.wakes(ONE, WORD), 1)
+    equal("and the other", play.wakes(THREE, WORD), 1)
+  },
+  "a member waits for one word at a time"(play, equal) {
+    group(play, ONE, TWO)
+    play.waits(TWO, WORD)
+    play.waits(TWO, OTHER_WORD)
+    equal("the first", play.wakes(ONE, WORD), 0)
+    play.goesOn(TWO)
+    equal("none any more", play.wakes(ONE, OTHER_WORD), 0)
+  },
+  /** Each of these waits longest when it ends, so a wake that went to it would be lost. */
+  "nobody wakes a member that is over"(play, equal) {
+    const ends: Readonly<Record<string, () => void>> = {
+      "ended by itself": () => play.over(TWO),
+      "a signal": () => play.kill(TWO),
+      "no runner": () => play.runnerGone(TWO),
+      "no Worker": () => (play.condemn(FIRST), play.bury(FIRST)),
+    }
+    for (const [why, end] of Object.entries(ends)) {
+      group(play, FAR, FAR + 1, TWO)
+      play.waits(TWO, WORD)
+      play.waits(FAR + 1, WORD)
+      end()
+      equal(`${why}: one that is still there`, play.wakes(FAR, WORD, 1), 1)
+      for (const slot of [TWO, FAR + 1, FAR]) if (play.books.lives.has(slot)) play.endOne(slot)
+    }
+  },
+  "a program with threads counts its own waiters"(play, equal) {
+    play.start(ONE)
+    const [calls, caller] = play.workers.by(ONE)
+    const memory = calls.add_memory(caller, MEMORY_PAGES) - 1
+    const { words } = play.workers
+    const counted = (): string =>
+      [play.workers.of(ONE, P.Waiters), rowAt(words, memory).words[GroupRow.Waiters]].join()
+    equal("waits", calls.enter_wait(caller, WORD), 0)
+    equal("its own count, and that of a group", counted(), "1,0")
+    equal("wakes", calls.wake_at(caller, WORD, 1), 1)
+    equal("goes on", calls.leave_wait(caller), WaitResult.Woken)
+    equal("nobody waits", counted(), "0,0")
+  },
+  "the turns of waiting begin again"(play, equal) {
+    group(play, ONE, TWO, FAR)
+    const { words } = play.workers
+    words[rowWord(words, play.books.memoryOf.get(ONE)!, GroupRow.Turns)] = -2
+    play.waits(FAR, WORD)
+    play.waits(TWO, WORD)
+    equal("one of two", play.wakes(ONE, WORD, 1), 1)
+    equal("the first", play.books.waits.get(FAR)!.isWoken, true)
   },
   "a row whose numbers are used up"(play, equal) {
     group(play, ONE)

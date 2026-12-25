@@ -10,7 +10,8 @@ import {
   UNIT_BYTES,
 } from "../../../../kernel/core/memory-groups.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
-import { Errno, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
+import { WaitResult } from "../../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Errno, Futex, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Job, M, MAX_MEMORIES, NONE, P, ProcState, Signal } from "../../core.ts"
 import { type Area, Books, type Publication, type Range } from "./books.ts"
 import {
@@ -30,6 +31,8 @@ import { BOTH, halvesOf, isDone, MEMBERS, NOW, workerOf, type Workers } from "./
 const Kind = GroupRowKind
 /** So large is each memory: three strides and a half. */
 export const MEMORY_PAGES = 224
+/** What a program says that wakes all. */
+const EVERYBODY = 2 ** 31 - 1
 const upTo = (value: number, step: number): number => Math.ceil(value / step) * step
 const isPossible = (bytes: number, align: number): boolean =>
   bytes > 0 && bytes < 2 ** 31 && Number.isInteger(Math.log2(align)) && align <= PAGE_BYTES
@@ -81,6 +84,13 @@ export class Play {
       life?.next === undefined ? Job.None : Job.Exec,
     ]
     this.equal(`row ${slot}`, states.join(), known.join())
+    if (life?.isOver === false) this.lookAtWait(slot)
+  }
+  private lookAtWait(slot: number): void {
+    const wait = this.books.waits.get(slot)
+    const awake = wait === undefined ? Futex.None : Futex.Woken
+    const want = wait?.isWoken === false ? Futex.Waiting : awake
+    this.equal(`the wait of ${slot}`, Futex[this.workers.of(slot, P.Futex)], Futex[want])
   }
   private handles(): string {
     const rowOf = (handle: number): number => handle % (1 << 14)
@@ -123,7 +133,7 @@ export class Play {
   /** Whether its program can make a call. */
   canCall(slot: number): boolean {
     const life = this.books.lives.get(slot)
-    if (!life || life.isOver || life.next !== undefined) return false
+    if (!life || life.isOver || life.next !== undefined || this.books.waits.has(slot)) return false
     return !this.workers.isDead(life.worker)
   }
   /** A process that the page's agent starts. Its row, which is `slot` if that is free. */
@@ -338,7 +348,7 @@ export class Play {
     for (const slot of Array.from(books.lives.keys())) this.endOne(slot)
     this.nothingLeft()
   }
-  private endOne(slot: number): void {
+  endOne(slot: number): void {
     const { books } = this
     if (books.lives.get(slot)!.next !== undefined) this.kill(slot)
     if (books.lives.get(slot)?.isOver === false) this.over(slot)
@@ -485,6 +495,37 @@ export class Play {
     const want = isOwn ? 0 : -Errno.BADF
     this.look(`${slot} withdraws ${token}`, answer, isMember ? want : -Errno.SRCH)
     return answer
+  }
+
+  // Waiting
+
+  /** It may still wait for another word when an exception cut that off. */
+  waits(slot: number, address: number): void {
+    const [calls, caller] = this.workers.by(slot)
+    const answer = calls.enter_wait(caller, address)
+    this.books.waitsFor(slot, address)
+    this.look(`${slot} waits for ${address}`, answer, 0)
+  }
+  /** Those of its own memory that wait for this word, and nobody else. */
+  wakes(slot: number, address: number, count = Infinity): number {
+    const { books } = this
+    const [calls, caller] = this.workers.by(slot)
+    const woken = books
+      .waitersIn(this.memory(slot))
+      .filter(([, at]) => at === address)
+      .slice(0, count)
+    const answer = calls.wake_at(caller, address, Math.min(count, EVERYBODY))
+    for (const [one] of woken) books.waits.set(one, { address, isWoken: true })
+    this.look(`${slot} wakes ${count} at ${address}`, answer, woken.length)
+    return answer
+  }
+  /** It looks what became of its wait, and goes on. */
+  goesOn(slot: number): void {
+    const [calls, caller] = this.workers.by(slot)
+    const isWoken = this.books.waits.get(slot)?.isWoken === true
+    const answer = calls.leave_wait(caller)
+    this.books.waits.delete(slot)
+    this.look(`${slot} goes on`, answer, isWoken ? WaitResult.Woken : WaitResult.Changed)
   }
   /** Where the parts of a process's memory are, in pages. For tests of the places. */
   placesOf(slot: number): string {

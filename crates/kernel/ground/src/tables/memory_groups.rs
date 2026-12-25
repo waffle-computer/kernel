@@ -29,6 +29,9 @@ row! {
         /// Of a memory: how many of its processes are not over, and how many rows it has beside this one.
         members: Word<u32> = MEMBERS;
         rows: Word<u32> = ROWS;
+        /// How many of them wait for a word in it, and how many ever began to.
+        waiters: Word<u32> = WAITERS;
+        turns: Word<u32> = TURNS;
         /// Of a hold or a publication.
         area: Word<OrZero<GroupRowId>> = AREA;
         held: Word<u32> = HELD;

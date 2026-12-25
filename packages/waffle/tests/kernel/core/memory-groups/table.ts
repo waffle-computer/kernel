@@ -12,7 +12,7 @@ import {
   Pinned,
   UNIT_BYTES,
 } from "../../../../kernel/core/memory-groups.ts"
-import { MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
+import { Futex, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
 import { M, MAX_MEMORIES, MEMORY_BASE, P, PROC_BASE, ProcState, WORD_BYTES } from "../../core.ts"
 
 const Kind = GroupRowKind
@@ -38,6 +38,7 @@ export interface Member {
   readonly lostAt: number
   readonly runner: number
   readonly hasWriter: boolean
+  readonly isWaiting: boolean
 }
 const NONE = -1
 /** So many of the processes take part in these tests. The page's agent, which starts them, has the row behind them. */
@@ -83,6 +84,7 @@ export function memberAt(words: Int32Array, slot: number): Member {
     lostAt: of(MemberField.LostAt),
     runner: of(MemberField.Runner),
     hasWriter: of(P.HeldBy) !== 0 || of(MemberField.Runner) !== 0,
+    isWaiting: of(P.Futex) === Futex.Waiting,
   }
 }
 /** Whether a new process can have this row. */
@@ -185,6 +187,9 @@ function brokenGroup(words: Int32Array, group: Group): string[] {
   const { parts, wrong } = partsOf(words, memory)
   if (members !== living.length)
     wrong.push(`memory ${memory} counts ${members} members of ${living.length}`)
+  const waiting = living.concat(lost).filter(({ isWaiting }) => isWaiting).length
+  if (own.words[GroupRow.Waiters] !== waiting)
+    wrong.push(`memory ${memory} counts ${own.words[GroupRow.Waiters]} waiters of ${waiting}`)
   if (count !== rows.length) wrong.push(`memory ${memory} counts ${count} rows of ${rows.length}`)
   const listed = new Set(parts.map(({ row }) => row))
   for (const { row, kind } of rows)
