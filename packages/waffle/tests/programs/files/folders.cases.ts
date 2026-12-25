@@ -70,7 +70,7 @@ const cases: readonly ScriptCase[] = [
       "/dev/pts/.. is /dev: 1",
       "lstat /dev/pts/ptmx: device",
     ),
-    fails: { new: "the names in /dev/pts have other numbers than stat" },
+    fails: { typescript: "the names in /dev/pts have other numbers than stat" },
   },
   {
     name: "a rename replaces only its own kind, and never a folder with names in it",
