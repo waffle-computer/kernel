@@ -5,10 +5,9 @@ import { lockLivesInRust, rustSearches, lockTurnsInRust } from "./suites.ts"
 /** As for the core in TypeScript. */
 const [TURNS, LIVES, FAULT_SEEDS] = [1_000, 500, 5_000] as const
 const suites = [lockTurnsInRust, lockLivesInRust]
-/** The same faults need the same lists there. */
+/** The same fault needs the same list there. */
 const ONLY_IN_ORDERS = {
   "told-to-stop-and-tidies-up-under-the-lock": "tidies-after-last-win-in-rust",
-  "freed-for-a-stopped-one-and-nobody-told": "last-win-in-rust",
 } as const
 
 testSeeds(lockTurnsInRust, TURNS)
