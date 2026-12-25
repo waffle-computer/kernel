@@ -38,11 +38,11 @@ import type {
   PresenceState,
 } from "../../../../../kernel/page/types/tabs.ts"
 import {
+  hasVolumeOwner,
   holdVolume,
-  isVolumeTaken,
   isVolumeWith,
   lifeLock,
-  whenVolumeLeft,
+  VolumeLine,
 } from "../../../../../store/disk/disk-watch.ts"
 import { type GiveBack, type Locks, whenReleased } from "../../../../../store/disk/web-locks.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
@@ -183,10 +183,11 @@ export class PlayedTab implements ChannelPeer {
   private around(): Surroundings {
     const { name, site, locks, view, options } = this
     const mine = locks.manager(name)
+    const line = new VolumeLine(VOLUME, mine)
     return {
       lock: {
         isTaken: async () => {
-          const isTaken = await isVolumeTaken(VOLUME, mine)
+          const isTaken = await hasVolumeOwner(VOLUME, mine)
           await this.slowLocks
           return isTaken
         },
@@ -195,7 +196,7 @@ export class PlayedTab implements ChannelPeer {
           await this.slowLocks
           return isWith
         },
-        whenLeft: (life, signal) => whenVolumeLeft(VOLUME, life, signal, mine),
+        whenLeft: (life, signal) => line.whenLeft(life, signal),
       },
       links: this.links(),
       view,
