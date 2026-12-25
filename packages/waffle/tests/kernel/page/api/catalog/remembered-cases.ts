@@ -15,6 +15,7 @@ import {
   PRINTED,
   receiptOfBuild,
   TOOL,
+  untilHeard,
 } from "./copies-cases.ts"
 
 const NO_RECEIPT =
@@ -67,7 +68,9 @@ async function runLater(place: Place, volume: string): Promise<readonly [string,
   const options = { ...saved(volume), onError: heardIn(heard) }
   const printed = await withOptions(place, options, async (own) => {
     const refused = await runIn(own, COPY)
-    return refused === REFUSED ? refused : print(own, COPY)
+    if (refused !== REFUSED) return print(own, COPY)
+    await untilHeard(heard)
+    return refused
   })
   return [printed, heard]
 }
