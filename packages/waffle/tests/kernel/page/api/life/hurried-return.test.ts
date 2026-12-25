@@ -50,6 +50,7 @@ class Tab {
   readonly w: Int32Array
   /** What happens at a moment that a test has chosen. */
   onFlush = (): void => {}
+  onClose = (): void => {}
   onReopen = (_signal?: AbortSignal): void | Promise<void> => {}
   onLock = (): void => {}
   /** WebKit tells a Worker that its wait is over only when the page has time. */
@@ -81,7 +82,10 @@ class Tab {
         data.flush()
         this.onFlush()
       },
-      close: () => void this.story.push("file closed"),
+      close: () => {
+        this.story.push("file closed")
+        this.onClose()
+      },
       isCurrent: async () => true,
       reopen: async (signal) => {
         await this.onReopen(signal)
@@ -343,6 +347,28 @@ test.each<{ way: string; isSeen: boolean; leaves: (tab: Tab) => void }>([
     expect(tab.story.at(-1)).toBe("file closed")
   },
 )
+test("what a tab changes while its file closes is not taken for saved, and is saved once it has its file back", async () => {
+  const tab = new Tab()
+  await tab.live(
+    (function* () {
+      tab.write()
+      // The disk Worker has looked for the last time whether there is more to save.
+      tab.onClose = () => {
+        tab.onClose = () => {}
+        tab.write()
+        letGo(tab.w)
+      }
+      tab.eyes.see(Sight.Hidden)
+      yield
+      expect([tab.state, isAllSaved(tab)]).toEqual(["CLOSED", false])
+      tab.eyes.see(Sight.Visible)
+      yield
+      tab.eyes.see(Sight.Hidden)
+      yield
+      expect([tab.state, isAllSaved(tab)]).toEqual(["CLOSED", true])
+    })(),
+  )
+})
 test("a tab that lets go once more and has changed nothing writes nothing for that", async () => {
   const tab = new Tab()
   let flushes = 0
