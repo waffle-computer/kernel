@@ -21,6 +21,14 @@ export class Talk implements Terminal {
   private at = 0
   private changed = (): void => {}
   private readonly decoder = new TextDecoder()
+  private readonly end: number
+  /** No limit arrives as null from outside a page. */
+  constructor(limitMs?: number | null) {
+    this.end = performance.now() + (limitMs ?? Infinity)
+  }
+  private atMost(limitMs: number): number {
+    return Math.max(0, Math.min(limitMs, this.end - performance.now()))
+  }
 
   readonly onOutput = (bytes: Uint8Array): void => {
     this.text += this.decoder.decode(bytes, { stream: true })
@@ -51,7 +59,7 @@ export class Talk implements Terminal {
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<never>((_, reject) => {
       const say = () => reject(new Error(`it did not end. ${this.shown()}`))
-      timer = setTimeout(say, limitMs)
+      timer = setTimeout(say, this.atMost(limitMs))
     })
     return Promise.race([this.exit, late]).finally(() => clearTimeout(timer))
   }
@@ -60,7 +68,7 @@ export class Talk implements Terminal {
       const timer = setTimeout(() => {
         this.changed = () => {}
         reject(new Error(`expected ${JSON.stringify(wanted)} on the screen. ${this.shown()}`))
-      }, limitMs)
+      }, this.atMost(limitMs))
       this.changed = () => {
         if (!this.text.includes(wanted, this.at)) return
         clearTimeout(timer)
