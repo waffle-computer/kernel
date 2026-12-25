@@ -5,8 +5,8 @@ import { partSearchesInRust, partSuitesInRust } from "./suites.ts"
 /** As for the core in TypeScript. */
 const SEEDS = 500
 /**
- * The first four need the same lists there. In TypeScript a seed finds a block without a note, and that takes several times as
- * long. The last three faults are only planted here.
+ * Most of these need the same list there. In TypeScript a seed finds a block without a note, and that takes several times as long.
+ * The others are only planted here.
  */
 const ONLY_IN_ORDERS = {
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change-in-rust",
