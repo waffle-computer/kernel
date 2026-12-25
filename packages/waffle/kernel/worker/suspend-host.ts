@@ -452,13 +452,14 @@ export class SuspendHost extends Host {
       else this.slots.rest()
     }, ms)
   }
+  /** One more runs here. The tables hear of it first, so when a full stack cuts that off, it can begin again. */
   private resumed(p?: Task): void {
+    const isFirst = this.active === 0
+    this.kernel.setActive(this.active + 1)
+    if (isFirst) this.kernel.setIdle(false)
     this.active++
     if (p) p.isAway = false
-    this.kernel.setActive(this.active)
-    if (this.active > 1) return
-    this.kernel.setIdle(false)
-    if (this.inSameTurn) return
+    if (!isFirst || this.inSameTurn) return
     // Nothing ran here, so nobody was kept waiting and this turn has only begun.
     this.beginTime()
     this.timerTurn = this.turnStart
@@ -475,16 +476,17 @@ export class SuspendHost extends Host {
     this.kernel.setRunning(p.slot, true)
     // Another Worker stopped it just now, and may have seen that it runs.
     if (this.kernel.isStopped(p.slot)) return this.staysStopped(p)
+    this.startClock(p)
+    if (p.isAway) this.resumed(p)
+    // Wake-ups run as microtasks, which would keep the page's messages out for as long as they last.
+    if (performance.now() - this.turnStart > this.sliceMs) this.later(resume)
+    else resume()
+    // Whoever woke it may be a program whose stack is full. The kernel wakes `p` again when that program ends, so it waits until here.
     p.resume = undefined
     p.forChild = false
     this.waiting.delete(p.slot)
     clearTimeout(p.timer)
     p.timer = undefined
-    if (!p.outside) this.resumed(p)
-    this.startClock(p)
-    // Wake-ups run as microtasks, which would keep the page's messages out for as long as they last.
-    if (performance.now() - this.turnStart > this.sliceMs) this.later(resume)
-    else resume()
   }
   private staysStopped(p: Task): void {
     this.kernel.setRunning(p.slot, false)

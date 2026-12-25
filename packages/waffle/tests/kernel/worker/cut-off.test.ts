@@ -39,6 +39,7 @@ import {
   ROUNDS,
   ROUNDS_IN_RUST,
   STARTS,
+  WRITES,
 } from "./catching.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
@@ -85,11 +86,15 @@ async function put(host: SuspendHost, round: Round): Promise<void> {
   await host.files.put(QUIET, quiet(), 0o755)
 }
 const ENTER = new Uint8Array([13])
-/** Runs the program, and calls `onReady` while it waits before its first round. `opened` is what the shell opens for it. */
-function runIt(host: SuspendHost, onReady: () => void, opened = ""): ReturnType<typeof run> {
+/** Runs the program, or a `script` with it, and calls `onReady` while it waits before its first round. */
+function runIt(
+  host: SuspendHost,
+  onReady: () => void,
+  script = `exec ${PROGRAM}`,
+): ReturnType<typeof run> {
   let waiting: Terminal | undefined
   return run(host, {
-    argv: [DASH, "-c", `exec ${PROGRAM} ${opened}`],
+    argv: [DASH, "-c", script],
     env: ENV,
     cwd: "/work",
     terminal: { rows: 24, columns: 80, onReady: (terminal) => void (waiting = terminal) },
@@ -179,6 +184,30 @@ testInRust(
   },
 )
 
+/** More steps than the first write takes, in which the program behind the pipe is woken. */
+const WAKING = 64
+testInRust(
+  "a program that waits goes on, also when the one that wakes it ends by an error in the middle of that",
+  async () => {
+    const host = await bootReleased({ stepped: true, diagnostic: () => {} })
+    const { kernel } = host
+    await put(host, WRITES)
+    const count = processes(host)
+    // When it is `cat` that is cut off, the other one ends because nobody reads any more.
+    const script = `${PROGRAM} | (cat; true)`
+    for (let step = 0; step < WAKING; step++) {
+      const cut = afterSteps(step, Mishap.ERROR, kernel.words, kernel.worker, () =>
+        whenStepped(undefined),
+      )
+      const ended = await runIt(host, () => whenStepped(cut), script)
+      whenStepped(undefined)
+      expect([step, ended]).toEqual([step, { code: 0, signal: 0 }])
+      await untilLeft(host, count)
+    }
+    expect(kernel.audit()).toEqual([])
+  },
+)
+
 const fault = (): never => {
   throw new TypeError("a fault")
 }
@@ -243,7 +272,7 @@ testInTypeScript(
     for (let step = 0; step < WORDS; step++) {
       const cutAt = (): void => void (files.left = step)
       // Its end closes this file, and that is the next change of files here.
-      const ended = await runIt(host, cutAt, `5<${PROGRAM}`)
+      const ended = await runIt(host, cutAt, `exec ${PROGRAM} 5<${PROGRAM}`)
       expect([step, ended, broken(host)]).toEqual([step, BROKEN, []])
     }
     expect((await sh(host, "echo went on")).out).toBe("went on\n")
