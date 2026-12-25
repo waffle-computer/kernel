@@ -83,6 +83,8 @@ Release 0.0.212 can do what the rest of this page shows. In
 directory, with `readOnly: true`. They can also run what is in it, unless you set `noexec`.
 Without `readOnly`, `mounts.mount()` fails with `ENOTSUP`, and so do calls of `runtime.filesystem`
 for a path in the directory. To use the same files in your own code, read them with `node:fs`.
+Programs can't lock files there yet: `flock` and `fcntl` answer `EINVAL`. Making a FIFO or a Unix
+socket there answers `ENOTSUP`.
 
 A path never leads a program out of the directory. A link in it names a path of the programs'
 system, not of the computer. Know this before you choose one:

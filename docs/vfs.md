@@ -102,10 +102,11 @@ await mounts.unmount(cache.id)
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
   their room. Deleting files makes room again. `statfs` tells how many still fit.
-- **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs`, `zoneinfofs` and `host`
-  fail with `ENOTSUP`.
+- **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs` and
+  `zoneinfofs` fail with `ENOTSUP`. `host` is a [directory of the computer](guides/node-host.md#read-a-linux-directory) in Node
+  and Bun on Linux, and fails with `ENOTSUP` on a page.
 
-`mounts.bind()`, `noexec`, `maxBytes` of the root, and `unmount()` with `detach: true` while the mount is in use aren't built
+`mounts.bind()`, `noexec` of a `tmpfs`, `maxBytes` of the root, and `unmount()` with `detach: true` while the mount is in use aren't built
 yet.
 
 ## Rooted filesystems
