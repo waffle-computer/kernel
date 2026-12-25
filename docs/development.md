@@ -108,6 +108,9 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
   middle of a change, and the page undoes what they leave half done. For others only the call breaks down, as
   with a full stack, or a change of the page throws halfway. Then the lock has to be free again at once, with
   nothing changed.
+  A Worker that was told to stop may go on until it is ended, as the kernel's host does: it tidies up after
+  the call that said "stop", and may still want to free files that nothing names any more. It must not change
+  the tables beside somebody else then.
 
 Neither suite checks when a call of the page gives up that has a time limit.
 
@@ -115,14 +118,16 @@ Some mistakes need several threads at one certain step each, and hardly any seed
 those, `orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still in
 the middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more
 after it was told to stop, while another one waits. That list is short, and `test:sim` goes through it to the
-end. The others take minutes. `test:sim` uses two of them to find a planted fault, and `sim:long` goes
-through all of them to the end.
+end. In two more lists that Worker still tidies up or frees files, and the page or another Worker goes on in
+the middle of that. All lists but the short one take minutes. `test:sim` uses two of them to find a planted
+fault, and `sim:long` goes through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
 - `mask` has a thread that holds a signal back and lets it in again, several times, while somebody sends it
   that signal once. `mask/orders.ts` lets each of the two go on in the middle of the other one's calls.
-- `fast-calls` has Workers that copy and close descriptors, while the page ends one of them.
+- `fast-calls` has Workers that copy and close descriptors, while the page ends one of them or gives up all.
+  In some runs a call breaks down halfway, and what tidies up after it may break down too.
   `fast/orders.ts` ends that one before each access of a call, or lets it go on after it was told to stop,
   while another one takes the lock over from it.
 - `pipe` has writers, readers, and a process that takes the blocks of empty pipes. Its checks know from the
