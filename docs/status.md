@@ -31,8 +31,9 @@ pages here still describe the release. Install it from npm to use what they show
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                                                                                   | A runtime in Node or Bun, see below                                                         |
 | Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                               |
-| `run()` and commands with input, output and error streams                                                                                    | `boot()`, `joinWorkspace()` and `shareTerminal()`                                           |
+| `run()` and commands with input, output and error streams                                                                                    | `joinWorkspace()` and `shareTerminal()`                                                     |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                             |
+| `boot()` with its console, further terminals, `result` and `forceStop()`                                                                     | The option `graphics` of `boot()`                                                           |
 | Whole files by path: every `filesystem` call except those on the right                                                                       | Sharing a workspace between tabs                                                            |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
@@ -52,6 +53,15 @@ These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/previe
 In Bun, `createRuntime()` returns a runtime, but its calls reject with
 `a runtime without a page is not built yet`. In Node, importing `@waffle-os/runtime` already fails
 with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript source is exported.
+
+### Booted systems
+
+Two things differ from the release:
+
+- `boot()` doesn't reject when its executable doesn't exist. The system is over at once, and `result`
+  says that process number 1 failed to start.
+- `dispose()` keeps the output that nobody has read yet. Each terminal of the system can still be read
+  to its end afterwards.
 
 ### Files the app has to serve
 
