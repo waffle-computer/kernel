@@ -670,7 +670,9 @@ export class SharedDisk {
   }
 
   private refuse(errno: number): void {
-    this.answers.refuse(errno, this.isWaitingForRoom || this.sweep.isBusy)
+    // What the commit that is being written gives up only comes to `held` with its flush.
+    const canHelp = this.isWaitingForRoom || this.freed.length > 0 || this.sweep.isBusy
+    this.answers.refuse(errno, canHelp)
   }
 
   /**
