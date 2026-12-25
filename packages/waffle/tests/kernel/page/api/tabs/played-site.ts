@@ -38,8 +38,8 @@ import type {
   PresenceState,
 } from "../../../../../kernel/page/types/tabs.ts"
 import {
+  hasVolumeOwner,
   holdVolume,
-  isVolumeTaken,
   isVolumeWith,
   lifeLock,
   whenVolumeLeft,
@@ -186,7 +186,7 @@ export class PlayedTab implements ChannelPeer {
     return {
       lock: {
         isTaken: async () => {
-          const isTaken = await isVolumeTaken(VOLUME, mine)
+          const isTaken = await hasVolumeOwner(VOLUME, mine)
           await this.slowLocks
           return isTaken
         },

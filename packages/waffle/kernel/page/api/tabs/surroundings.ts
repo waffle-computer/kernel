@@ -1,7 +1,7 @@
 /** What a tab needs of its page and of the browser to share a workspace. A test plays both. */
 import type { RuntimeAvailability } from "../../../../core/control/page-owner.ts"
 import { BroadcastChannelConstructor } from "../../../../proc/intrinsics/channels.ts"
-import { isVolumeTaken, isVolumeWith, whenVolumeLeft } from "../../../../store/disk/disk-watch.ts"
+import { hasVolumeOwner, isVolumeWith, whenVolumeLeft } from "../../../../store/disk/disk-watch.ts"
 import { holdLock, type Locks, whenReleased } from "../../../../store/disk/web-locks.ts"
 import { StorageUnavailableError } from "../../../../vfs/runtime-error.ts"
 import { runtimeAvailability } from "../life/page-owner.ts"
@@ -78,7 +78,7 @@ export function surroundingsOf(volume: string): Surroundings {
     throw new StorageUnavailableError("Web Locks API is required for workspace presence")
   return {
     lock: {
-      isTaken: () => isVolumeTaken(volume),
+      isTaken: () => hasVolumeOwner(volume),
       isWith: (life) => isVolumeWith(volume, life),
       whenLeft: (life, signal) => whenVolumeLeft(volume, life, signal),
     },

@@ -8,6 +8,8 @@ import {
   haveSameHolder,
   holdLock,
   insist,
+  isTaken,
+  type Locks,
   locksBeside,
   mayHaveLock,
   pause,
@@ -25,40 +27,49 @@ export const lifeLock = (life: string): string => `disk:${life}`
 export const holdLife = async (life: string): Promise<void> =>
   void (await holdLock(navigator.locks, lifeLock(life)))
 
+/** Whoever has a volume soon has this too. Pages look at it, and nobody waits for it before it does something. */
+const ownerLock = (volume: string): string => `owner:${volume}`
 const TURN = "turn:"
 type AllLocks = Pick<LockManager, "query" | "request">
 /**
  * Whoever has a volume's file open holds this. It keeps a second owner out. Only disk Workers may wait for it. The browser gives a
  * lock also to a page that has no time for a while, and then nobody else could have the volume.
  *
- * So each time a disk Worker takes the volume, it has a lock beside it with a name that nobody has had before. Pages wait for that one.
+ * So each time a disk Worker takes the volume, it has two locks beside it. Pages look at one, and wait for the other, whose name nobody
+ * has had before.
  */
 export async function holdVolume(
   volume: string,
   signal?: AbortSignal,
   locks: AllLocks = navigator.locks,
 ): Promise<GiveBack> {
-  // The browser gives it at once. Asked for first, it is there before anybody sees who has the volume.
+  // Asked for first, so they are there before anybody sees who has the volume. The turn goes last, because pages look when it is over.
   const over = new AbortController()
-  const turn = holdLock(locks, TURN + crypto.randomUUID(), over.signal)
-  const endTurn = async (): Promise<void> => {
-    // A browser may still refuse it, and nobody needs it any more.
+  const beside = [ownerLock(volume), TURN + crypto.randomUUID()].map((name) =>
+    holdLock(locks, name, over.signal).catch(() => undefined),
+  )
+  const endBeside = async (): Promise<void> => {
+    // The browser may still refuse one, or a page have it that looks. Nobody needs it any more.
     over.abort()
-    const giveBack = await turn.catch(() => undefined)
-    await giveBack?.()
+    await Promise.all(beside.map(async (held) => (await held)?.()))
   }
   try {
     const giveBack = await holdLock(locks, volumeLock(volume), signal)
-    return () => giveBack().then(endTurn)
+    return () => giveBack().then(endBeside)
   } catch (error) {
-    await endTurn()
+    await endBeside()
     throw error
   }
 }
-export const isVolumeTaken = (
-  volume: string,
-  locks: Pick<LockManager, "query"> = navigator.locks,
-): Promise<boolean> => insist(async () => (await locksBeside(locks, volumeLock(volume))).length > 0)
+/** Only for a disk Worker. The one who asks can have the volume's lock for a moment. */
+export const isVolumeTaken = (volume: string, locks: Locks = navigator.locks): Promise<boolean> =>
+  isTaken(locks, volumeLock(volume))
+/**
+ * The same for a page, which can be busy when it hears the answer. It doesn't ask who has which lock: at that question Chromium ends every
+ * page of the site that it keeps for going back and that has a lock.
+ */
+export const hasVolumeOwner = (volume: string, locks: Locks = navigator.locks): Promise<boolean> =>
+  isTaken(locks, ownerLock(volume))
 /** Whether the disk Worker with this `life` has the volume. */
 export const isVolumeWith = (
   volume: string,
@@ -104,9 +115,10 @@ export async function freeVolume(
 ): Promise<void> {
   const names = await locksBeside(locks, volumeLock(volume))
   if (!names.includes(lifeLock(life))) return
-  // That Worker's turn goes last. Pages look at the volume when it is over.
+  // That Worker's turn goes last, because pages look when it is over.
+  const owner = names.filter((name) => name === ownerLock(volume))
   const turns = names.filter((name) => name.startsWith(TURN))
-  for (const name of [volumeLock(volume)].concat(turns))
+  for (const name of [volumeLock(volume)].concat(owner, turns))
     await locks.request(name, { steal: true }, () => undefined)
 }
 
