@@ -16,9 +16,9 @@ import {
   type Lifecycle,
   NONE,
   P,
-  type PageCore,
+  type PageInRust,
   type PipePair,
-  PipesInRust,
+  type PipesInRust,
   PROC_BASE,
   ROOT_INO,
   Starting,
@@ -116,10 +116,10 @@ export class PageProcess {
     private readonly slot: number,
     private readonly notices: Notices,
     private readonly ending: AbortSignal,
-    core: PageCore | undefined,
+    core: PageInRust | undefined,
   ) {
     this.calls = new CombinedCalls(kernel, files, image, NO_PROGRAM)
-    this.pipesInRust = core && new PipesInRust(core, slot)
+    this.pipesInRust = core?.pipesOf(slot)
     this.words = kernel.words
     this.wakeAt = PROC_BASE + slot * P.WORDS + P.Wake
     this.leave = notices.watch(this.wakeAt, () => this.look())
@@ -132,7 +132,7 @@ export class PageProcess {
     notices: Notices,
     { signal, ending }: ProcessLife,
     /** Nothing in a system whose core is in TypeScript. */
-    core?: PageCore,
+    core?: PageInRust,
   ): Promise<PageProcess> {
     const slot = await kernel.whenFree(
       () => kernel.createHost(kernel.worker, USER, USER),

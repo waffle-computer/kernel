@@ -90,7 +90,7 @@ const LATER: Partial<Record<Site, string>> = {
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
 const CHECKED = { LOCK_CHECKS: "true" }
 const MODULES = "core"
-/** `hosts/page-core.ts` gets the core from there. */
+/** `hosts/page-core-in-rust.ts` gets the core from there. */
 const CORE_PLACE = `/${MODULES}/${FOLDER_FOR_PAGES}`
 const WITH_RUST = { CORE_PLACE: JSON.stringify(CORE_PLACE) }
 export interface SiteOptions {
@@ -110,7 +110,7 @@ export async function buildSite(
   const define = { ...(isChecked && CHECKED), ...(getsRust && WITH_RUST) }
   const laterIn = (name: string): string | undefined =>
     name === "page.js" ? LATER[site] : undefined
-  const plugins = getsRust ? COMMON.concat(systemOfSite) : COMMON
+  const plugins = getsRust ? COMMON.concat(coreOfSite) : COMMON
   await Promise.all(
     entries.map(([name, source]) =>
       bundle(source, join(out, name), { define, plugins, later: laterIn(name) }),
@@ -145,14 +145,19 @@ const testsInPage: BunPlugin = {
   },
 }
 const COMMON: readonly BunPlugin[] = [receipts, testsInPage]
-/** A page that starts as in a product asks for no core, so the site's own is put in where it starts the system. */
-const systemOfSite: BunPlugin = {
+/** What asks for the core in Rust, in the place of what asks for none. */
+const coreOfSite: BunPlugin = {
   name: "the core of the site",
   setup(build) {
-    const path = join(HOSTS, "system.ts")
+    // Where a page starts the system as in a product.
+    const system = { path: join(HOSTS, "system.ts") }
     build.onResolve({ filter: /^\.\.\/system\.ts$/ }, ({ importer }) =>
-      importer === MACHINE ? { path } : undefined,
+      importer === MACHINE ? system : undefined,
     )
+    const page = { path: join(HOSTS, "page-core-in-rust.ts") }
+    build.onResolve({ filter: /\/page-core\.ts$/ }, () => page)
+    const worker = { path: join(HOSTS, "core-from-in-rust.ts") }
+    build.onResolve({ filter: /\/core-from\.ts$/ }, () => worker)
   },
 }
 interface Bundling {

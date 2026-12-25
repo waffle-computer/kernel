@@ -3,7 +3,7 @@
  * order. `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/memory-groups.ts [FROM-TO]`, with the seeds for the last part.
  */
 import { buildOf, coreNamed, Core } from "./builds.ts"
-import { CORE_FILE } from "../../../kernel/core/core.ts"
+import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { coreFile } from "./files.ts"
 import { fixedCases } from "./memory-groups/cases.ts"
 import { randomRun } from "./memory-groups/random.ts"

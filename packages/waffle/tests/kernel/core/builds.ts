@@ -2,8 +2,9 @@
  * The versions of the core that a test can choose, and where `scripts/build-kernel.ts` puts those in Rust. Nothing here reads a
  * variable or a file, because pages load it too.
  */
-import { type CoreModules, type BytesOf, type KernelLayout, loadCore } from "../core.ts"
-import { CORE_FILE, LANES_FILE } from "../../../kernel/core/core.ts"
+import type { CoreModules, BytesOf, KernelLayout } from "../core.ts"
+import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { loadModules } from "../../../kernel/core/load.ts"
 
 export const Core = {
   TYPESCRIPT: "typescript",
@@ -42,5 +43,5 @@ export async function modulesFor(
   bytesOf: BytesOf,
   at: KernelLayout,
 ): Promise<CoreModules | undefined> {
-  return core === Core.TYPESCRIPT ? undefined : loadCore(buildOf(core, bytesOf), at)
+  return core === Core.TYPESCRIPT ? undefined : loadModules(buildOf(core, bytesOf), at)
 }
