@@ -150,7 +150,7 @@ export const MAX_SWITCHES = 1 << 16
 export const PAUSE_WORDS = 3
 export const MAX_PAUSES = 1 << 10
 export const NOTE_WORDS = 7
-export const MAX_NOTES = 1 << 14
+export const MAX_NOTES = 1 << 15
 export const TRACE_WORDS = 5
 /** The last ones of a run, because it ends with what is wrong. */
 export const MAX_TRACED = 1 << 18
