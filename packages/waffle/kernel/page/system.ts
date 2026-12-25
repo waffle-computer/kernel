@@ -35,7 +35,8 @@ import { sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
-import { DISK_ENDED, isAllSaved, lossOf, type OwnDisk } from "./own-disk.ts"
+import { lossOf } from "./loss.ts"
+import { diskEnded, isAllSaved, type OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "./own/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
@@ -289,7 +290,7 @@ export class System {
   private async openWithDisk(): Promise<void> {
     const opening = this.open()
     const lost = this.diskGone?.then(() => {
-      throw this.own?.trouble ? errorOf(this.own.trouble) : new Error(DISK_ENDED)
+      throw this.own?.trouble ? errorOf(this.own.trouble) : diskEnded()
     })
     await unlessAborted(lost ? Promise.race([opening, lost]) : opening, this.options.signal)
   }

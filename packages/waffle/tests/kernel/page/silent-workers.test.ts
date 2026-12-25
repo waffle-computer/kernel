@@ -8,6 +8,7 @@ import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
+import { Errno } from "../../../vfs/errno.ts"
 import { Head, HOME, Kernel, SharedStore } from "../core.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 
@@ -238,13 +239,18 @@ test("a disk Worker that stays silent is replaced, and never hears that it may t
   end()
   await system.stop()
 })
-test("a disk Worker that ends while it waits for the volume ends the start", async () => {
-  const word = wordOf(boot({ volume: "one" }))
+test("a disk Worker that ends while it waits for the volume ends the start, as a failure of the storage", async () => {
+  const booting = boot({ volume: "one" })
+  booting.catch(() => {})
   const disk = await started(disks, 1)
   const { end } = lives(disk)
   await Bun.sleep(QUIET_MS)
   end()
-  expect(await word).toBe("the disk Worker has ended")
+  await expect(booting).rejects.toMatchObject({
+    name: "VfsErrnoError",
+    errno: Errno.EIO,
+    message: "the disk Worker has ended",
+  })
   expect(endedOf(disks)).toEqual([true])
 })
 /** A volume that somebody else has mounted. `stick`: somebody takes the store's lock, and never gives it back. */

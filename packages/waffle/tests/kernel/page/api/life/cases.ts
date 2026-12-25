@@ -409,13 +409,13 @@ export const lifeCases: readonly PageCase[] = [
     },
   },
   {
-    name: "a volume that somebody has taken from a hidden page is lost for it",
-    right: ["superseded", true, {}],
+    name: "a volume that somebody has taken from a hidden page is lost for it, and its files say so",
+    right: ["superseded", true, "failed", ["OWNER_LOST", "OWNER_LOST", "OWNER_LOST"], {}],
     async got(place) {
       await place.runtime.dispose()
       const eyes = new Eyes()
       const losses: string[] = []
-      let isLost = false
+      let said: readonly unknown[] = []
       const left = await leftBy(() =>
         withRuntime(
           inVolume("life-lost"),
@@ -427,14 +427,20 @@ export const lifeCases: readonly PageCase[] = [
             const giveBack = await ownVolume("life-lost")
             eyes.see(Sight.Visible)
             await until(() => losses.length > 0)
-            isLost = filesystem.ownershipLost
+            const calls = [
+              filesystem.readFile("/work/file"),
+              filesystem.writeFile("/work/file", "more"),
+              filesystem.sync(),
+            ]
+            const codes = await Promise.all(calls.map(codeOf))
+            said = [filesystem.ownershipLost, filesystem.state.status, codes]
             giveBack()
           },
           undefined,
           eyes,
         ),
       )
-      return [losses.join(" "), isLost, left]
+      return [losses.join(" "), ...said, left]
     },
   },
 ]

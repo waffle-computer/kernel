@@ -3,6 +3,7 @@ import { addedTo } from "../../../../../kernel/core-install.ts"
 import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
+import type { Life } from "../../../../../kernel/page/api/page.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   Files,
@@ -43,6 +44,7 @@ export interface Wanted {
 export interface FileRuntime {
   readonly runtime: Runtime
   readonly filesystem: Runtime["filesystem"]
+  readonly life: Life | undefined
   /** The page's own, to look at. */
   readonly files: PageFiles
   /** As a program has them. */
@@ -71,7 +73,7 @@ export async function fileRuntime({
   if (disk === Disk.NONE) SharedStore.format(memory, at, false)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const { runtime, lastCalls, resolve } = startLater(options)
+  const { runtime, life, lastCalls, resolve } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
@@ -88,6 +90,7 @@ export async function fileRuntime({
   })
   return {
     runtime,
+    life,
     filesystem: runtime.filesystem,
     files,
     others,

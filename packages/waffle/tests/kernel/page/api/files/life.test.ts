@@ -6,6 +6,7 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import type { TellStage } from "../../../../../kernel/page/api/life/stages.ts"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import { OwnerLossReason, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { installImage } from "../../../../../kernel/late/system-image.ts"
 import { setFileState } from "../../../../../store/disk/disk-hold.ts"
 import { RuntimeStartupStage } from "../../../../../vfs/shared/startup-stage.ts"
@@ -20,12 +21,15 @@ import {
 } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { machineOf } from "../life/machine.ts"
+import { startLater } from "../start-later.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
 
 const encoder = new TextEncoder()
 /** The disk never gets this far. */
 const UNREACHED = 1_000_000
+/** Longer than the page takes to look by itself. */
+const LOOK_MS = 300
 const PERSISTENT: RuntimeOptions = { filesystem: { storage: "opfs" } }
 
 test("the state goes from opening over ready to disposed", async () => {
@@ -180,18 +184,68 @@ test("files in memory have nothing to wait for, and are not durable", async () =
   expect(await filesystem.stat("/work/x")).toBeUndefined()
   await runtime.dispose()
 })
-test("a call that waits for the disk hears that it is gone", async () => {
+const LOST = { name: "VfsError", code: VfsErrorCode.OwnerLost }
+test("a call that waits for the disk hears that the volume is lost", async () => {
   const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
   await filesystem.writeFile("/work/file", "x")
-  const saved = errnoOf(filesystem.sync())
-  loseDisk(files.w, files.at, DISK_OWNER + 1)
-  expect(await saved).toBe(Errno.EIO)
   // Nobody is there who could answer this one.
   const ask = files.askSync.bind(files)
   files.askSync = () => ask() + UNREACHED
-  expect(await errnoOf(filesystem.sync())).toBe(Errno.EIO)
+  const saved = errnoOf(filesystem.sync())
+  loseDisk(files.w, files.at, DISK_OWNER + 1)
+  expect(await saved).toMatchObject(LOST)
   files.askSync = ask
   await runtime.dispose().catch(() => {})
+})
+test("once the volume is lost every call says so, also one that needs no disk, and the state has the reason", async () => {
+  const { runtime, filesystem, files, life } = await fileRuntime({
+    disk: Disk.CALM,
+    options: PERSISTENT,
+  })
+  await filesystem.writeFile("/work/file", "x")
+  const folder = await filesystem.root("/work")
+  const seen: string[] = []
+  filesystem.onStateChange = ({ status }) => void seen.push(status)
+  filesystem.onOwnershipLost = () => void seen.push(`told when ${filesystem.state.status}`)
+  // In the order of the system: the disk Worker marks its end, and then the page hears of it.
+  setFileState(files.w, FileState.CLEARED)
+  loseDisk(files.w, files.at, DISK_OWNER + 1)
+  const atOnce = await errnoOf(filesystem.readFile("/work/file"))
+  life!.ownership.lose({ reason: OwnerLossReason.StorageLost, message: "it is not there" })
+  const calls = [
+    filesystem.ready(),
+    filesystem.readFile("/work/file"),
+    filesystem.stat("/work/file"),
+    filesystem.listFiles("/tmp"),
+    filesystem.writeFile("/tmp/new", "x"),
+    filesystem.remove("/work/file"),
+    filesystem.sync(),
+    filesystem.root("/work"),
+    folder.readFile("file"),
+    runtime.mounts.mount({ at: "/work/memory", type: "tmpfs" }),
+  ]
+  for (const error of [atOnce].concat(await Promise.all(calls.map(errnoOf))))
+    expect(error).toMatchObject(LOST)
+  expect(String(atOnce)).toContain("The site's data was cleared")
+  expect(filesystem.state).toMatchObject({
+    status: "failed",
+    error: { ...LOST, message: "it is not there" },
+  })
+  // Its file says something new, and that means nothing any more.
+  setFileState(files.w, FileState.OPEN)
+  await Bun.sleep(LOOK_MS)
+  await runtime.dispose().catch(() => {})
+  expect(seen).toEqual(["failed", "told when failed", "disposed"])
+})
+test("a volume that is lost while its start goes on is never told as ready for good", async () => {
+  const { runtime, life, resolve } = startLater(PERSISTENT)
+  const { filesystem } = runtime
+  life!.ownership.lose({ reason: OwnerLossReason.Superseded, message: "somebody took it" })
+  expect(filesystem.state.status).toBe("opening")
+  resolve(machineOf())
+  expect(await errnoOf(filesystem.ready())).toMatchObject(LOST)
+  expect(filesystem.state.status).toBe("failed")
+  await runtime.dispose()
 })
 
 test("the end waits for calls that run, and refuses later ones", async () => {

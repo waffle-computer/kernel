@@ -1,6 +1,6 @@
 /** Starts the system with its Workers for a runtime. Only the page's first need of it loads this file. */
 import type { RuntimeOptions } from "../../../runtime.ts"
-import { OPFS_VFS, type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
+import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
 import { kernelLayout, MEMORY_SHARE, PAGE } from "../../core.ts"
@@ -8,6 +8,7 @@ import { SystemImage } from "../../late/system-image.ts"
 import type { LifePlan } from "../api/life/options.ts"
 import type { Life, Machine } from "../api/page.ts"
 import type { Patience } from "../disk-messages.ts"
+import { lostError } from "../loss.ts"
 import { NeedsReload } from "../needs-reload.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
@@ -103,8 +104,7 @@ const patienceIn = ({ onBusy, reloadGraceMs, handoffTimeoutMs }: Patience): Pati
   handoffTimeoutMs,
 })
 /** Chromium gives an old page no Workers that could have its volume. */
-const lostBy = ({ message }: NeedsReload): VfsError =>
-  new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, message)
+const lostBy = ({ message }: NeedsReload): VfsError => lostError(message)
 /** The site's data was cleared before the start was over, so this page never had its files. */
 const lossIn = (error: unknown): OwnerLoss | undefined =>
   error instanceof VfsError && error.code === VfsErrorCode.OwnerLost
