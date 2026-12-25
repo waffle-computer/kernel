@@ -178,7 +178,7 @@ page asks once more, past the browser's cache.
 If that answer is wrong too, the page makes all copies of the program itself, and
 [`onError`](../runtime-startup.md#files-that-fail-to-load-later) gets a `RuntimeFileError` that names the file. The page also
 makes them, without an error, when the receipt or the row has no `copies`. It then downloads `wafflify.wasm`, and the
-program's first `fork` takes longer: for Bash about 0.15 seconds more on a desktop computer. `fork` fails only when that
+program's first `fork` takes longer: for Bash 0.15 to 0.2 seconds more on a desktop computer. `fork` fails only when that
 does not work either.
 
 ### Build programs for one version of the runtime
