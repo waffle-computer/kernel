@@ -4,7 +4,7 @@
  */
 import { Worker } from "node:worker_threads"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { ENXIO, FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -56,9 +56,10 @@ import {
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Asleep, BUFFER, type Piece, Program, threadsMemory } from "./program.ts"
-import { joinApp, link, mkdir, mkfifo, rename, rmdir, symlink, unlink } from "./programs.ts"
+import { joinApp, link, mkdir, mkfifo, rename, Rights, rmdir, symlink, unlink } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
 
@@ -837,6 +838,37 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the pipe behind 2", reader.read(2), undefined)
     f.isWhole(h)
   },
+  "another thread takes the last descriptor before an open of a FIFO gets it"(f) {
+    const h = new Hand(false)
+    const { files, kernel } = h.world
+    makeFifo(h.world)
+    const [program, other] = [new Program(h), new Program(h)]
+    const { slot } = (other.by = childOf(h, h.task, WORKER))
+    thread(h, h.task, true)
+    f.equal("a file", program.open("/open/a", Rights.READ), 0)
+    kernel.setProc(h.task.slot, P.FileLimit, 2)
+    let locks = 0
+    const take = (): void => {
+      files.meanwhile = ++locks < 2 ? take : undefined
+      if (locks === 2) f.equal("the last one", h.other.dup(h.task, 0, 1, true, false), 1)
+    }
+    let waits = 0
+    other.onPark = () => {
+      if (++waits > 1) throw new Asleep("it waits again")
+      const wakes = kernel.proc(slot, P.Wake)
+      files.meanwhile = take
+      f.equal("open", program.open(FIFO, Rights.READ), Errno.MFILE)
+      files.meanwhile = undefined
+      f.isTrue("that wakes the other end", kernel.proc(slot, P.Wake) !== wakes)
+    }
+    // There was a reader for a moment. Linux looks for a descriptor first, so there this open doesn't fail.
+    f.equal("the other end opens", other.open(FIFO, Rights.WRITE), 0)
+    f.equal("a first step, and one that has no room", locks, 2)
+    f.equal("a file that the thread still keeps", kernel.proc(h.task.slot, P.Uses), 0)
+    const written = other.open(FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+    f.equal("nobody reads", written, ENXIO)
+    f.isWhole(h)
+  },
   "another thread puts a file in the place of the one that a read of several steps is at"(f) {
     const h = new Hand(false)
     const { files } = h.world
@@ -1301,6 +1333,7 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "somebody has the lock when a long read goes on",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "another thread changes the descriptor between two steps",
+  "another thread takes the last descriptor before an open of a FIFO gets it",
   "another thread puts a file in the place of the one that a read of several steps is at",
   "somebody changes a file for as long as stat looks without the lock",
 ])
@@ -1314,6 +1347,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "somebody has the lock when a read comes",
   "a call that had to wait for the lock has its turn before that counts",
   "another thread changes the descriptor between two steps",
+  "another thread takes the last descriptor before an open of a FIFO gets it",
   "another thread puts a file in the place of the one that a read of several steps is at",
 ])
 

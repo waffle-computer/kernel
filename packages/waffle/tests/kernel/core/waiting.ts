@@ -83,7 +83,6 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "other threads don't see a FIFO that is being opened",
   "another thread takes the last descriptor while an open of a FIFO waits",
   "another thread starts a program while an open of a FIFO waits",
-  "a thread leaves while its lock on bytes waits, and its process goes on",
   "a range counted from the position or the end stays while its lock waits",
   "pipes, FIFOs and whatever else is open can be locked",
   "a descriptor that is only a name can't be locked",
@@ -377,6 +376,13 @@ function outlivesTheLost(f: Findings, leaves: (world: World, lost: Task) => void
   f.isWhole(h)
   isInRust(f, h, "fd_flock")
   isInRust(f, h, "fd_close")
+}
+/** Somebody may watch files, as an editor does. Then an end is made in TypeScript, and later calls are in Rust again. */
+function endsWatched({ at, words }: World, isWatched: boolean, end: () => void): void {
+  const watched = at.base + Head.WATCHED
+  words[watched] = Number(isWatched)
+  end()
+  words[watched] = 0
 }
 /**
  * Two files that a program with threads has open. The first page of one is only on disk. When a call of its first thread waits
@@ -1879,19 +1885,82 @@ const cases: Readonly<Record<string, Case>> = {
   "a thread leaves while its lock on bytes waits, and its process goes on"(f) {
     // Of its two threads the first one leaves, or the second one.
     for (const isFirst of [true, false]) {
+      for (const isWatched of [false, true]) {
+        const h = new Hand(false)
+        const [program, other] = lockers(h, 2) as [Program, Program]
+        const second = secondThread(h)
+        f.equal("a byte of the first", program.lock(0, Command.SET, WRITE, 0, 1), 0)
+        f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
+        const { slot } = (program.by = isFirst ? h.task : second)
+        f.equal("a wait", program.lock(0, Command.SET_WAIT, WRITE, 1, 1), undefined)
+        endsWatched(h.world, isWatched, () => h.world.kernel.end(slot, THREAD_OVER))
+        // Nobody of the process waits any more, so this is no circle.
+        const last = other.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+        f.equal(`a wait for its byte, ${isFirst}, watched ${isWatched}`, last, undefined)
+        f.isWhole(h)
+      }
+    }
+  },
+  "an open file waits for a lock and is closed, and another one gets its row"(f) {
+    for (const isWatched of [false, true]) {
       const h = new Hand(false)
-      const [program, other] = lockers(h, 2) as [Program, Program]
-      const second = secondThread(h)
-      f.equal("a byte of the first", program.lock(0, Command.SET, WRITE, 0, 1), 0)
-      f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
-      program.by = isFirst ? h.task : second
-      f.equal("a wait", program.lock(0, Command.SET_WAIT, WRITE, 1, 1), undefined)
-      h.world.kernel.end(program.by.slot, THREAD_OVER)
-      // Nobody of the process waits any more, so this is no circle.
-      const last = other.lock(0, Command.SET_WAIT, WRITE, 0, 1)
-      f.equal(`a wait for its byte, ${isFirst}`, last, undefined)
+      const { kernel } = h.world
+      const [program, waiter, next] = Array.from({ length: 3 }, () => new Program(h)) as [
+        Program,
+        Program,
+        Program,
+      ]
+      const { slot } = (waiter.by = childOf(h, h.task, WORKER))
+      next.by = childOf(h, h.task, WORKER)
+      for (const each of [program, waiter]) f.equal("open", each.open(LOCKED, Rights.BOTH), 0)
+      const file = kernel.file(slot, 0)
+      f.equal("a byte", program.lock(0, Command.SET, WRITE, 0, 1), 0)
+      const waits = waiter.lock(0, Command.SET_WAIT_FILE, WRITE, 0, 1)
+      f.equal("the file waits for it", waits, undefined)
+      endsWatched(h.world, isWatched, () => kernel.end(slot, 0))
+      f.equal("open again", next.open(LOCKED, Rights.BOTH), 0)
+      f.equal("in the same row", kernel.file(next.by.slot, 0), file)
+      f.equal("another byte", next.lock(0, Command.SET_FILE, WRITE, 1, 1), 0)
+      const last = program.lock(0, Command.SET_WAIT, WRITE, 1, 1)
+      f.equal(`a wait for that, watched ${isWatched}`, last, undefined)
       f.isWhole(h)
     }
+  },
+  "another process waits for one whose handler runs during its own wait"(f) {
+    const h = new Hand(false)
+    const [program, other] = lockers(h, 2) as [Program, Program]
+    f.equal("a byte of the first", program.lock(0, Command.SET, WRITE, 0, 1), 0)
+    f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
+    // The handler could give the byte up, so this is no circle.
+    const waits = (): void =>
+      f.equal("a wait for its byte", other.lock(0, Command.SET_WAIT, WRITE, 0, 1), undefined)
+    const handled = handles(h, program, RAN, waits)
+    onFirstWait(program, () => send(h))
+    const answer = program.lock(0, Command.SET_WAIT, WRITE, 1, 1)
+    f.equal("the handler ends its wait", answer, Errno.INTR)
+    f.equal("handlers that ran", handled(), 1)
+    f.isWhole(h)
+  },
+  "a handler jumps out of a wait for a lock"(f) {
+    const h = new Hand(false)
+    const [program, other] = lockers(h, 2) as [Program, Program]
+    f.equal("a byte of the first", program.lock(0, Command.SET, WRITE, 0, 1), 0)
+    f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
+    handles(h, program, RAN, () => {
+      throw new Error("siglongjmp")
+    })
+    onFirstWait(program, () => send(h))
+    let left: unknown
+    try {
+      program.lock(0, Command.SET_WAIT, WRITE, 1, 1)
+    } catch (error) {
+      left = (error as Error).message
+    }
+    f.equal("it jumps", left, "siglongjmp")
+    f.equal("it does something else", program.seekTo(0, 5), 0)
+    const last = other.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+    f.equal("a wait for its byte", last, undefined)
+    f.isWhole(h)
   },
   "a range counted from the position or the end stays while its lock waits"(f) {
     const h = new Hand(false)
@@ -2066,6 +2135,42 @@ const cases: Readonly<Record<string, Case>> = {
       words[row + P.Uses] = words[row + P.Fds]! & FD_FILE
       words[row + P.Fds] = 0
     }),
+  "a lock stays while a thread of its process runs, though the Worker of the first one is lost"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [program, other] = lockers(h, 2) as [Program, Program]
+    f.equal("lock", program.flock(0, Flock.EXCLUSIVE), 0)
+    const { slot } = secondThread(h)
+    const child = new Program(h)
+    child.by = childOf(h, h.task, WORKER)
+    kernel.setProc(h.task.slot, P.Worker, OTHER)
+    kernel.condemn(OTHER)
+    f.equal("a child closes its copy", child.close(0), 0)
+    const tries = (): number | undefined => other.flock(0, Flock.EXCLUSIVE | Flock.NONBLOCK)
+    f.equal("the lock is there", tries(), LockErrno.AGAIN)
+    kernel.end(slot, kernel.exitOf(slot))
+    f.equal("and goes with the last thread", tries(), 0)
+    f.isWhole(h)
+  },
+  "a lock goes with the last one who runs, though two of a lost Worker have its file twice"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    f.equal("open", program.open(LOCKED, Rights.BOTH), 0)
+    f.equal("a copy", program.dup(0, 5), 5)
+    f.equal("lock", program.flock(0, Flock.EXCLUSIVE), 0)
+    for (const worker of [OTHER, OTHER]) childOf(h, h.task, worker)
+    const other = new Program(h)
+    other.by = childOf(h, h.task, WORKER)
+    f.equal("a file of its own", other.open(LOCKED, Rights.BOTH), 0)
+    for (const fd of [0, 5]) f.equal("close what it shares", other.close(fd), 0)
+    f.equal("close one", program.close(0), 0)
+    h.world.kernel.condemn(OTHER)
+    const tries = (): number | undefined => other.flock(1, Flock.EXCLUSIVE | Flock.NONBLOCK)
+    f.equal("the lock is there", tries(), LockErrno.AGAIN)
+    f.equal("close the last one", program.close(5), 0)
+    f.equal("and it goes", tries(), 0)
+    f.isWhole(h)
+  },
   "the locks of a program go when its Worker is told to stop, and its file later"(f) {
     const h = new Hand(false)
     const { kernel, words } = h.world
