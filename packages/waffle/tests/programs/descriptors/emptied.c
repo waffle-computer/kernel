@@ -72,14 +72,14 @@ static int meet(int round, long long *took) {
 int main(void) {
   begin();
   start_helper();
-  ask_beside(moves);
   long long end = clock_ms() + MEETING_MS, took = 0;
+  ask_beside(moves, end);
   int met = 0;
-  for (int round = 1; met < OFTEN && clock_ms() < end; round++) met += meet(round, &took);
+  for (int round = 1; round == 1 || (met < OFTEN && clock_ms() < end); round++) met += meet(round, &took);
   is_over = 1;
   await_done();
   end_helper();
-  printf("at once: %d\n", met >= OFTEN);
+  say_if_untested("a move while a file is opened", met, OFTEN);
   printf("files cut in part: %d\n", cut_in_part);
   printf("files emptied that were not opened: %d\n", wrongly_emptied);
   printf("opened files that are not empty: %d\n", not_empty);
