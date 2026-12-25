@@ -370,9 +370,8 @@ export class SharedDisk {
     const { hasChanges } = this
     if (!this.prove() || (hasChanges && !this.takeOver())) return
     const needsRoom = isSync || hasChanges
-    if (needsRoom && this.lacksSegments) this.findRoom()
-    if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
-    if (hasChanges && !this.flushUntil(() => this.log.isReady(this.flushes))) return
+    if (hasChanges) this.sweepFirst()
+    if (!this.makeReady(needsRoom, hasChanges)) return
     const copies = hasChanges ? this.takeChanges() : []
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else if (!this.wasAsked || this.vouch()) this.answers.saved()
@@ -383,6 +382,13 @@ export class SharedDisk {
     // Before anybody is refused, a tree gives back all of the log that is older.
     if (needsRoom && !this.hurryTree()) return
     this.refuse(needsRoom ? this.findRoom() : this.makeSure())
+  }
+
+  /** What a save does before it takes anything. `isCommit`: the log can take one more group then. False when the disk has failed. */
+  private makeReady(needsRoom: boolean, isCommit: boolean): boolean {
+    if (needsRoom && this.lacksSegments) this.findRoom()
+    if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return false
+    return !isCommit || this.flushUntil(() => this.log.isReady(this.flushes))
   }
 
   private get held(): Held {
@@ -399,6 +405,23 @@ export class SharedDisk {
     const isFull = this.isRefusing && this.w[Head.FULL] === Errno.NOSPC
     const canWrite = this.isProven && !this.isRefused && (isSync || this.hasTakenOver)
     return isFull && canWrite && this.space.mayGrow && this.sweep.isBusy
+  }
+  /**
+   * The same on a device that shows only in a write that it is full. What a save has taken off the lists goes into the log
+   * with its contents or not at all, and nothing can go there before it. So the device is asked before that, as long as such
+   * folders can still make room. When enough blocks were written before, there is nothing to ask.
+   */
+  private sweepFirst(): void {
+    if (this.isRefused || !this.space.mayGrow) return
+    const wanted = this.w[Head.DIRTY_PAGE_COUNT]!
+    while (this.sweep.isBusy && !this.space.secure(wanted)) {
+      if (!this.makeReady(true, true)) return
+      this.sweepNames(SWEEP_FOR_ROOM)
+      // What is left waits for a name that this save brings.
+      if (!this.isGathering) return
+      this.saveChanges([], true)
+      this.flushForRoom(() => !this.isWaitingForRoom)
+    }
   }
   /** Some blocks are free only after a few more flushes: those of the last commits, or of the tree before this one. */
   private get isWaitingForRoom(): boolean {

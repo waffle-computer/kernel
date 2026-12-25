@@ -229,10 +229,31 @@ export class Space {
   /** Is there room on the device again? One write where nothing was yet shows it. */
   private probe(): void {
     if (this.wasRefused) throw new NotWritten(this.refusal, "the device is full")
-    let block = ROOT_BLOCKS
+    this.fill(ROOT_BLOCKS, 1)
+  }
+  /**
+   * So many blocks for contents have a place on the device for certain. Those that are missing get one now. False when the device
+   * refuses that. Then it is full, and from here on everybody goes by what was written before.
+   */
+  secure(blocks: number): boolean {
+    try {
+      for (let from = ROOT_BLOCKS; !this.isDeviceFull && this.certain < blocks;)
+        from = this.fill(from, blocks - this.certain)
+    } catch (error) {
+      if (!(error instanceof NotWritten)) throw error
+    }
+    return this.certain >= blocks
+  }
+  /** Write up to `most` blocks next to each other where the file has nothing yet, the first ones from there on. Returns their end. */
+  private fill(from: number, most: number): number {
+    let block = from
     while (block < this.segments * SEGMENT_BLOCKS && !this.isHollow(block)) block++
     if (block === this.segments * SEGMENT_BLOCKS) this.grow()
-    this.write(new Uint8Array(PAGE), block)
+    const last = Math.min(block + most, (segmentOf(block) + 1) * SEGMENT_BLOCKS)
+    let end = block + 1
+    while (end < last && this.isHollow(end)) end++
+    this.write(new Uint8Array((end - block) * PAGE), block)
+    return end
   }
   private isHollow(block: number): boolean {
     const isLog = this.useOf(segmentOf(block)) === SegmentUse.LOG
@@ -247,6 +268,10 @@ export class Space {
         count += this.written.countWithout(this.used, segment)
     return count
   }
+  /** Those of them that contents may take. */
+  private get certain(): number {
+    return this.writtenFree - Math.min(this.whole, this.reserve) * SEGMENT_BLOCKS
+  }
   /** Empty segments that can be taken now. */
   private get emptyNow(): number {
     return this.isDeviceFull ? this.whole : this.empty
@@ -259,8 +284,7 @@ export class Space {
 
   /** Blocks that contents can still get without the file growing. */
   get free(): number {
-    if (this.isDeviceFull)
-      return this.writtenFree - Math.min(this.whole, this.reserve) * SEGMENT_BLOCKS
+    if (this.isDeviceFull) return this.certain
     const inUse = this.segments - this.empty - this.logs
     return (inUse + Math.max(0, this.empty - this.reserve)) * SEGMENT_BLOCKS - this.contents
   }
