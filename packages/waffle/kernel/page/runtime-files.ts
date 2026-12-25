@@ -92,19 +92,36 @@ export async function loading<T>(
 /** A page whose own script the server doesn't have any more is older than the server. */
 const GONE: readonly number[] = [404, 410]
 /**
- * Why the script `by` couldn't get another one. The browser says neither which one that was nor what the server has answered, so this
- * asks the server for `by` itself. When there is an answer to that, the connection is all right.
+ * What is wrong with the connection or the server, when the script `by` couldn't get another one. The browser says neither which one
+ * that was nor what the server has answered, so this asks the server for `by` itself. Undefined when all is right with both.
  */
-async function whyNot(by: string, cause: unknown, signal?: AbortSignal): Promise<Error> {
+async function troubleWith(
+  by: string,
+  cause: unknown,
+  signal?: AbortSignal,
+): Promise<Error | undefined> {
   const url = urlOf(by)
   try {
     const { ok, status, body } = await fetch(url, { cache: "no-store", signal })
     await body?.cancel()
-    if (!ok && !GONE.includes(status))
-      return new RuntimeFileError(url, Failure.REFUSED, { status, cause })
-    return new RuntimeFileError(url, Failure.OTHER_VERSION, { cause })
+    if (ok || GONE.includes(status)) return undefined
+    return new RuntimeFileError(url, Failure.REFUSED, { status, cause })
   } catch {
     return new RuntimeFileError(url, Failure.UNREACHABLE, { cause })
+  }
+}
+/** The connection may have failed only for a moment. So the server lacks a script only if it still doesn't come once that is over. */
+async function importing<T>(get: () => Promise<T>, by: string, signal?: AbortSignal): Promise<T> {
+  try {
+    return await get()
+  } catch (cause) {
+    const trouble = await troubleWith(by, cause, signal)
+    if (trouble) throw trouble
+  }
+  try {
+    return await get()
+  } catch (cause) {
+    throw new RuntimeFileError(urlOf(by), Failure.OTHER_VERSION, { cause })
   }
 }
 /**
@@ -112,14 +129,4 @@ async function whyNot(by: string, cause: unknown, signal?: AbortSignal): Promise
  * one. The browser doesn't tell of pieces either, so the script has the limit for all of it.
  */
 export const loadScript = <T>(get: () => Promise<T>, by: string, how?: HowToLoad): Promise<T> =>
-  loading(
-    (load) =>
-      load(async (_, signal) => {
-        try {
-          return await get()
-        } catch (cause) {
-          throw await whyNot(by, cause, signal)
-        }
-      }, by),
-    how,
-  )
+  loading((load) => load((_, signal) => importing(get, by, signal), by), how)

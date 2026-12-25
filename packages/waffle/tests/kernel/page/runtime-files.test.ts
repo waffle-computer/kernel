@@ -1,5 +1,5 @@
 /** Why one of the runtime's own files can't be used, as an app hears it. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, mock, test } from "bun:test"
 import { fetchBytes, fetchJson, loading, loadScript } from "../../../kernel/page/runtime-files.ts"
 
 /** The whole slow file takes much longer than the limit. */
@@ -83,6 +83,11 @@ test.each([
     expect(String(error).includes("Load the page again")).toBe(reason === "other-version")
   },
 )
+test("a script whose connection breaks once is asked for again", async () => {
+  const get = mock(async () => "the script").mockRejectedValueOnce(new TypeError("cut off"))
+  expect(await loadScript(get, urlOf("/right.json"))).toBe("the script")
+  expect(get).toHaveBeenCalledTimes(2)
+})
 test("a script that can't be loaded without a network is worth another try", async () => {
   const gone = Bun.serve({ port: 0, fetch: () => new Response() })
   const by = new URL("/page.js", gone.url).href
