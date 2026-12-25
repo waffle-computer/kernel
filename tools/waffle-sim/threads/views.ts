@@ -3,7 +3,7 @@
  * rewritten code calls `$get`, `$set`, `$maybe`, `$default`, `$change` and `$step`. `docs/development.md` lists ways to reach that
  * memory which go past all this.
  */
-import { copyMany, type Part } from "./bulk.ts"
+import { copyMany, type Part, type Place } from "./bulk.ts"
 import { C, WaiterState } from "./control.ts"
 import { Op, OWN_MEMORY, realm, Wake } from "./realm.ts"
 
@@ -33,6 +33,11 @@ const wordOf = (value: number | bigint): number =>
   typeof value === "bigint" ? Number(BigInt.asIntN(32, value)) : value | 0
 const addressOf = ({ $first, $scale }: Mark, index: number): number =>
   $first + Math.floor(index * $scale)
+/** Of the elements from this one on. */
+const placesOf =
+  ({ $first, $scale }: Mark, from: number): Place =>
+  (element) =>
+    $first + (from + element) * $scale
 
 // Plain accesses of rewritten code
 
@@ -143,20 +148,26 @@ const spanOf = (from: number, to: number, length: number): readonly [from: numbe
   const first = placeOf(from, length)
   return [first, Math.max(placeOf(to, length), first)]
 }
+const partOf = (source: ArrayLike<number>, from: number, to: number): ArrayLike<number> =>
+  ArrayBuffer.isView(source)
+    ? subarray.call(source, from, to)
+    : Array.prototype.slice.call(source, from, to)
 /** What `target.set(source, offset)` does when one of them or both are shared. */
 function copyInto(target: Whole, source: ArrayLike<number>, offset: number): void {
-  const from = source as Partial<Mark>
-  const isView = ArrayBuffer.isView(source)
+  const from = source as Whole
+  const { length } = source
+  if (target.$id === undefined && from.$id === undefined)
+    return setMany.call(target, source, offset)
+  const first = Math.trunc(offset) || 0
+  // Before anything is written, and also when there is nothing to write.
+  if (first < 0 || first + length > target.length) throw new RangeError("offset is out of bounds")
   // It reads everything before it writes, as the browser does, because the two may overlap.
-  if (from.$id !== undefined && target.$id !== undefined)
-    return copyInto(target, (source as Whole).slice(), offset)
-  const values = isView ? (source as Int32Array) : Int32Array.from(source)
-  const part: Part = (a, b) => setMany.call(target, subarray.call(values, a, b), offset + a)
+  if (target.$id !== undefined && from.$id !== undefined)
+    return copyInto(target, from.slice(), first)
+  const part: Part = (a, b) => setMany.call(target, partOf(source, a, b), first + a)
   if (target.$id !== undefined)
-    return copyMany(Op.WRITE_MANY, target.$id, addressOf(target, offset), source.length, part)
-  if (from.$id !== undefined)
-    return copyMany(Op.READ_MANY, from.$id, from.$first!, source.length, part)
-  setMany.call(target, source, offset)
+    return copyMany(Op.WRITE_MANY, target.$id, placesOf(target, first), length, part)
+  copyMany(Op.READ_MANY, from.$id!, placesOf(from, 0), length, part)
 }
 
 function marked(Base: Constructor): Constructor {
@@ -176,7 +187,7 @@ function marked(Base: Constructor): Constructor {
     override fill(value: number, from = 0, to = this.length): this {
       if (this.$id === undefined) return fill.call(this, value, from, to) as this
       const [first, last] = spanOf(from, to, this.length)
-      copyMany(Op.WRITE_MANY, this.$id, addressOf(this, first), last - first, (a, b) => {
+      copyMany(Op.WRITE_MANY, this.$id, placesOf(this, first), last - first, (a, b) => {
         fill.call(this, value, first + a, first + b)
       })
       return this

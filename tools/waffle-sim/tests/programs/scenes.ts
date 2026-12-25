@@ -16,7 +16,12 @@ export const Scene = {
   GONE_WITH_AN_ERROR: "gone with an error",
   COPIES: "copies",
   HALF_COPY: "half a copy",
+  CUT_IN_A_COPY: "cut off in a copy",
+  COPY_OF: "a copy of one value",
+  TOO_FAR: "a copy that goes too far",
+  FRACTIONS: "fractions",
   STORED: "stored",
+  HEARD: "heard",
   QUEUES: "queues",
   OLDEST: "oldest",
   NO_TIME: "no time",
@@ -36,8 +41,15 @@ export const Scene = {
 export const Queue = { SAME_DELAY: 0, LATE: 1, CHANNEL: 2, WORD: 3 } as const
 /** How often two actors do something at the same time. */
 export const TIMES = 10
-/** What the `Watch` notes. */
-export const STORED = 100
+/** What the `Watch` hears. No scene notes numbers below zero itself. */
+export const Heard = {
+  CHANGED: -101,
+  STORED: -102,
+  LOADED: -103,
+  STAYS_AWAKE: -104,
+  SLEEPS: -105,
+  WAKES: -106,
+} as const
 export type Scene = (typeof Scene)[keyof typeof Scene]
 /**
  * Where an error can come up that nobody waits for. For one that rejects a promise there is a planted defect of `gate`, because
@@ -54,6 +66,8 @@ export type Place = (typeof Place)[keyof typeof Place]
 export interface ScenePlan {
   readonly scene: Scene
   readonly place?: Place
+  /** What `COPY_OF` copies. */
+  readonly value?: number
 }
 type Play = (context: Context<ScenePlan>, words: Int32Array) => void | Promise<void>
 
@@ -126,6 +140,17 @@ const atTheEnds: readonly ((words: Int32Array) => unknown)[] = [
   (words) => words.copyWithin(2, -3, 20),
   (words) => words.fill(6, 6, 2),
   (words) => words.fill(7, -20, 2),
+  // A browser reads all of it before it writes, although the two have most of it in common.
+  (words) => words.subarray(2, 8).set(words.subarray(0, 6)),
+  (words) => words.subarray(0, 6).set(words.subarray(2, 8)),
+]
+/** Neither has room for these. */
+const tooFar: readonly ((words: Int32Array) => unknown)[] = [
+  (words) => words.set([1, 2], words.length - 1),
+  (words) => words.set(Int32Array.of(1, 2), words.length - 1),
+  (words) => words.set([], words.length + 1),
+  (words) => words.set([1], -1),
+  (words) => new Int32Array(2).set(words.subarray(0, 3)),
 ]
 const first: Readonly<Record<Scene, Play>> = {
   [Scene.TIME_LIMIT]({ note }, words) {
@@ -208,6 +233,37 @@ const first: Readonly<Record<Scene, Play>> = {
     terminate(1)
     await gone(1)
     note(1, Number(new Set(words.slice(0, LONG)).size > 1))
+  },
+  [Scene.CUT_IN_A_COPY]({ note, cutOff, wasCutOff }, words) {
+    cutOff(1)
+    try {
+      words.fill(1, 0, LONG)
+      note(0)
+      Atomics.load(words, 0)
+    } catch (error) {
+      note(1, Number(wasCutOff(error)))
+    }
+    note(2, new Set(words.slice(0, LONG)).size)
+  },
+  [Scene.COPY_OF]({ plan }, words) {
+    words.set([1, 2, plan.value!], 1)
+    words.slice(1, 4)
+  },
+  [Scene.TOO_FAR]({ note }, words) {
+    for (const copy of tooFar) note(Number(isRefused(() => copy(words))))
+    note(Math.max(...words.slice()))
+  },
+  [Scene.FRACTIONS]({ note }, words) {
+    const numbers = [0.5, 2 ** 40]
+    const shared = new Float64Array(words.buffer, 0, numbers.length)
+    shared.set(numbers)
+    for (const [i, number] of shared.slice().entries()) note(Number(number === numbers[i]))
+  },
+  [Scene.HEARD](_context, words) {
+    Atomics.load(words, 4)
+    Atomics.wait(words, 4, 1)
+    Atomics.wait(words, 4, 0, 2)
+    Atomics.notify(words, 4)
   },
   [Scene.STORED](_context, words) {
     words[1] = 7
@@ -371,10 +427,12 @@ export const subject: Subject<ScenePlan> = {
   },
   check() {},
   watch: ({ note }) => ({
-    changed() {},
-    stored: (address, old, now) => note(STORED, address, old, now),
-    sleeps() {},
-    wakes() {},
+    changed: (address, old, now) => note(Heard.CHANGED, address, old, now),
+    stored: (address, old, now) => note(Heard.STORED, address, old, now),
+    loaded: (address, value) => note(Heard.LOADED, address, value),
+    staysAwake: (address) => note(Heard.STAYS_AWAKE, address),
+    sleeps: (address, ms) => note(Heard.SLEEPS, address, ms),
+    wakes: (address, actors) => note(Heard.WAKES, address, actors.length),
   }),
   isQuiet: (_memory, address) => address === QUIET,
 }

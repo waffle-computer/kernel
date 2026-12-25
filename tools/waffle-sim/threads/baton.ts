@@ -143,13 +143,23 @@ export class Baton {
     const step = this.count()
     t[T.CLOCK]! += this.stepMs
     if (c[C.DYING]! > 0) this.endSleepers()
-    if (step >= c[row + A.DIES_AT]!) this.endHere(step)
-    if (step > this.cutAt) this.cut()
+    if (c[row + A.INSIDE] === 0) this.endOrCut(step)
     const pause = this.pauses.get(step) ?? this.aside(isTold)
     this.isAtRisk = false
     if (pause !== undefined) return this.stopFor(pause, step)
     if (this.isOutOfPatience) this.hurry()
     this.giveTo(this.choose(step, odds), step)
+  }
+  /** The same in the middle of a call of the browser itself: this actor neither ends there nor is its code cut off. */
+  stepInside(odds: C.PLAIN_ODDS | C.ATOMIC_ODDS): void {
+    const { c, row } = this
+    c[row + A.INSIDE] = 1
+    this.step(odds)
+    c[row + A.INSIDE] = 0
+  }
+  private endOrCut(step: number): void {
+    if (step >= this.c[this.row + A.DIES_AT]!) this.endHere(step)
+    if (step > this.cutAt) this.cut()
   }
   /**
    * Whether the system takes the processor away just before an atomic store or swap. What a thread has looked at is old when
@@ -308,7 +318,7 @@ export class Baton {
       const status = this.statusOf(actor)
       if (status === Status.PAUSED) isPaused = true
       if (isWaiting(status)) at = Math.min(at, t[T.DEADLINE + actor]!)
-      if (c[ACTORS_AT + actor * A.WORDS + A.DYING]) at = Math.min(at, t[T.DIES_BY + actor]!)
+      if (this.mayEnd(actor)) at = Math.min(at, t[T.DIES_BY + actor]!)
     }
     if (at === Infinity) return false
     t[T.CLOCK] = Math.max(at, this.clock)
@@ -496,13 +506,18 @@ export class Baton {
     const row = ACTORS_AT + actor * A.WORDS
     c[row + A.DIES_AT] = Math.min(c[row + A.DIES_AT]!, c[row + A.STEPS]! + 1 + steps)
   }
+  /** Whether it was told to stop and is not in the middle of a call of the browser itself, which it finishes first. */
+  private mayEnd(actor: number): boolean {
+    const row = ACTORS_AT + actor * A.WORDS
+    return this.c[row + A.DYING] !== 0 && this.c[row + A.INSIDE] === 0
+  }
   private endSleepers(): void {
     const { c, t } = this
     for (let actor = 0; actor < this.actors; actor++) {
       const row = ACTORS_AT + actor * A.WORDS
       const status = this.statusOf(actor)
       const sleeps = isWaiting(status) || status === Status.DONE
-      if (!c[row + A.DYING] || !sleeps || t[T.DIES_BY + actor]! > this.clock) continue
+      if (!this.mayEnd(actor) || !sleeps || t[T.DIES_BY + actor]! > this.clock) continue
       if (status === Status.ASLEEP && c[row + A.GOES_ON] !== 0) this.wakeToEnd(actor)
       else this.bury(actor)
     }
