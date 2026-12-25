@@ -55,12 +55,11 @@ export class Processes {
     const end = (): void => {
       if (!isPointless()) this.end(process)
     }
-    void this.kernel.whenFree(end, undefined, isPointless)
+    void this.kernel.whenTaken(end, undefined, isPointless)
   }
   /**
    * No signal ends process number 1 of a system. But the page stands outside of it, and there Linux ends a container with its first
-   * process. Both calls take the lock by themselves. Nobody else has the number by then, because it comes again only after four
-   * million others.
+   * process.
    */
   private end({ pid, slot }: Process): void {
     const { kernel } = this
