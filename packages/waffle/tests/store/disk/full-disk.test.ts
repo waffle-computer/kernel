@@ -1,6 +1,7 @@
 /** What the disk Worker does on a disk that takes nothing more: when it tries again, and what a power cut shows meanwhile. */
 import { expect, spyOn, test } from "bun:test"
 import { Head, layoutOf, PAGE, ROOT_INO, StoreErrno as Errno } from "../../kernel/core.ts"
+import { Answers } from "../../../store/disk/answers.ts"
 import { Retries } from "../../../store/disk/retries.ts"
 import {
   afterPowerCut,
@@ -94,7 +95,7 @@ test.each(Object.entries(FULL_DEVICES))(
     const full = new FullFile()
     full.say = say
     await longFull(function* (day, file) {
-      expect(day.w[Head.SYNC_ERRNO]).toBe(errno)
+      expect(day.unsaved.at(-1)).toBe(errno)
       expect(day.store.unlink(ROOT_INO, "/old")).toBe(0)
       file.isDiskFull = false
       yield QUIET_MS + 1
@@ -179,11 +180,13 @@ test("a try that takes long is followed by nine times that without one, unless i
   const clock = spyOn(performance, "now").mockImplementation(() => ms)
   try {
     const w = new Int32Array(new SharedArrayBuffer(layoutOf(SIZES).bytes))
-    const retries = new Retries(w)
+    const answers = new Answers(w)
+    const retries = new Retries(w, answers)
     const tryFor = (tookMs: number, errno: number, isRefusing = errno !== 0): void => {
       retries.begin()
       ms += tookMs
-      w[Head.SYNC_ERRNO] = errno
+      if (errno === 0) answers.saved()
+      else answers.refused(errno)
       retries.end(isRefusing)
     }
     tryFor(200, Errno.NOSPC)
