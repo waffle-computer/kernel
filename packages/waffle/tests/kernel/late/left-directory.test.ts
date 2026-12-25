@@ -92,12 +92,13 @@ const TURNS: Readonly<Record<string, readonly [turns: number, call: PathCall]>> 
 }
 for (const [name, [turns, call]] of Object.entries(TURNS))
   for (const [way, path] of Object.entries(PATHS))
-    test(`with threads, ${name} with ${way} path takes the lock ${turns} times when it need not wait`, async () => {
+    test(`with threads, ${name} with ${way} path needs the lock ${turns} times in all when it need not wait`, async () => {
       const { world, calls, task } = scene(true)
       await world.files.put(`${BEFORE}/${NAME}`, new Uint8Array(3), 0o666)
-      const taken = spyOn(world.kernel.mutex, "noteWork")
+      // The tables of the processes and the files have one lock, and each a way to it.
+      const taken = [world.kernel.mutex, world.files.lock].map((lock) => spyOn(lock, "noteWork"))
       expect(letGo(calls, task, call(world, task, path))).toBe(0)
-      expect(taken).toHaveBeenCalledTimes(turns)
+      expect(taken.reduce((sum, { mock }) => sum + mock.calls.length, 0)).toBe(turns)
     })
 
 test("a call that waits begins in the new directory when the other thread leaves the old one before it is kept", async () => {
