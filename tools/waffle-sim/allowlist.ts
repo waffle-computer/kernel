@@ -100,7 +100,7 @@ export const GLOBALS = {
   // It would answer with this machine's time zone.
   Intl: ABSENT,
   Worker: ABSENT,
-  indexedDB: ABSENT,
+  indexedDB: BROWSER,
   location: ABSENT,
   matchMedia: ABSENT,
   process: ABSENT,

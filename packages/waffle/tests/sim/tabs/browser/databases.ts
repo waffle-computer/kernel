@@ -11,11 +11,19 @@ class Request {
   onsuccess: Answer = null
   onerror: Answer = null
 }
+interface Transaction {
+  oncomplete: Answer
+  onabort: Answer
+  error: unknown
+  commit(): void
+  objectStore(name: string): { get(key: unknown): Request }
+}
 const failure = (name: string, message: string): DOMException => new DOMException(message, name)
 
 class Connection {
   onclose: Answer = null
   isOver = false
+  private readonly listeners = new Set<() => void>()
   constructor(
     private readonly database: Database,
     private readonly answer: (run: () => void) => void,
@@ -25,19 +33,40 @@ class Connection {
     this.database.set(name, rows)
     return { put: (value, key) => void rows.set(key, value) }
   }
-  transaction(): { objectStore(name: string): { get(key: unknown): Request } } {
-    if (this.isOver) throw failure("InvalidStateError", "the connection is closing")
-    return { objectStore: (name) => ({ get: (key) => this.get(name, key) }) }
+  addEventListener(_close: string, hear: () => void): void {
+    this.listeners.add(hear)
   }
-  private get(name: string, key: unknown): Request {
+  removeEventListener(_close: string, hear: () => void): void {
+    this.listeners.delete(hear)
+  }
+  /** The browser has ended it. */
+  hasEnded(): void {
+    this.onclose?.()
+    for (const hear of this.listeners) hear()
+  }
+  transaction(): Transaction {
+    if (this.isOver) throw failure("InvalidStateError", "the connection is closing")
+    const transaction: Transaction = {
+      oncomplete: null,
+      onabort: null,
+      error: undefined,
+      commit: () => {},
+      objectStore: (name) => ({ get: (key) => this.get(name, key, transaction) }),
+    }
+    return transaction
+  }
+  /** The transaction is over with its only question. */
+  private get(name: string, key: unknown, transaction: Transaction): Request {
     const request = new Request()
     this.answer(() => {
       if (this.isOver) {
-        request.error = failure("AbortError", "the connection was closed")
-        return request.onerror?.()
+        request.error = transaction.error = failure("AbortError", "the connection was closed")
+        request.onerror?.()
+        return transaction.onabort?.()
       }
       request.result = this.database.get(name)?.get(key)
       request.onsuccess?.()
+      transaction.oncomplete?.()
     })
     return request
   }
@@ -46,7 +75,7 @@ class Connection {
   }
 }
 
-/** Runs something in a later turn of a page. */
+/** Runs something in a later turn of a page or a Worker. */
 type Post = (client: string, run: () => void) => void
 
 export class SiteDatabases {
@@ -56,7 +85,7 @@ export class SiteDatabases {
   private waiting: (() => void)[] | undefined
   constructor(private readonly post: Post) {}
 
-  /** What `indexedDB` is for one page. */
+  /** What `indexedDB` is for one page or Worker. */
   factoryOf(client: string): Pick<IDBFactory, "open"> {
     const open = (name: string): Request => {
       const request = new Request()
@@ -78,12 +107,6 @@ export class SiteDatabases {
     request.onsuccess?.()
   }
 
-  /** Whether this page would hear of a clear now. */
-  isConnected(client: string): boolean {
-    return Array.from(this.connections).some(
-      ([connection, of]) => of === client && !connection.isOver,
-    )
-  }
   get isClearing(): boolean {
     return this.waiting !== undefined
   }
@@ -94,7 +117,7 @@ export class SiteDatabases {
     for (const [connection, client] of this.connections) {
       if (connection.isOver) continue
       connection.isOver = true
-      this.post(client, () => connection.onclose?.())
+      this.post(client, () => connection.hasEnded())
     }
     this.connections.clear()
   }

@@ -8,7 +8,7 @@ import type {
   OwnDiskSetup,
   TellStage,
 } from "../../../kernel/page/disk-messages.ts"
-import { openOwn, takeAgain } from "../../../kernel/page/disk-open.ts"
+import { lookFirst, openOwn, takeAgain } from "../../../kernel/page/disk-open.ts"
 import { STORE_OWNER } from "../../../kernel/page/disk-sleep.ts"
 import { troubleOf } from "../../../kernel/page/disk-trouble.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
@@ -96,11 +96,12 @@ async function work(setup: OwnDiskSetup, { post, going, ...device }: Around): Pr
   const tellStage: TellStage = (stage, detail) => post({ stage, detail })
   const w = new Int32Array(memory)
   try {
+    const look = await lookFirst()
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     await holdLife(life)
     post({ here: true })
     device.spoken()
-    const { file, giveBack: giveFirst } = await openOwn(name, patience, tellStage)
+    const { file, giveBack: giveFirst } = await openOwn(look)(name, patience, tellStage)
     let giveBack = giveFirst
     await going
     await pause(device.workMs())

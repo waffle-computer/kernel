@@ -218,7 +218,10 @@ export class Browser {
     let client: Client | undefined
     const actor = this.world.spawn(id, program, (actor) => {
       client = this.clientOf(actor as Actor)
-      return { navigator: this.navigatorOf(client) }
+      return {
+        navigator: this.navigatorOf(client),
+        indexedDB: this.databases.factoryOf(actor.name),
+      }
     })
     const worker = Object.assign(client ?? this.never(actor.name), { actor, isEnding: false })
     page.workers.push(worker)
@@ -289,10 +292,6 @@ export class Browser {
   /** Chromium refuses the site's files to everybody until it is started again. */
   get isBroken(): boolean {
     return this.origin.opfs.originBroken
-  }
-  /** Whether the page would hear of a clear now. */
-  hearsClears({ actor }: Page): boolean {
-    return this.databases.isConnected(actor.name)
   }
   /** The browser gives a sign first. `onGone`: the files are gone now. */
   clear(onGone: () => void): void {
