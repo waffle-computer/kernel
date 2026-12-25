@@ -98,19 +98,28 @@ export function shorten(said: string, mapped: readonly Mapped[]): string[] {
   })
 }
 
+const mapOf = (pid: number): Promise<string> =>
+  readFile(`/proc/${pid}/maps`, "latin1").catch(() => "")
+/**
+ * As `shorten`. The map is read only when the debugger has answered: a process that has just begun may get its libraries while the
+ * debugger starts, and they would have no names.
+ */
+export async function placesOf(pid: number, answer: Promise<string>): Promise<string[]> {
+  const said = await answer
+  return shorten(said, mappedIn(await mapOf(pid)))
+}
+
 /** Never throws: whoever asks has something else to say, too. */
 export async function stacksOf(pid: number): Promise<string> {
   const chosen = Object.entries(DEBUGGERS).find(([name]) => Bun.which(name))
   if (!chosen) return `no stacks of ${pid}: there is no debugger here`
   const command = AS_ROOT.concat(chosen[0], "-p", String(pid), chosen[1])
   const child = Bun.spawn(command, { stdin: "ignore", stderr: "pipe", timeout: LIMIT_MS })
-  const [said, wrong, maps] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    readFile(`/proc/${pid}/maps`, "latin1").catch(() => ""),
-  ])
-  const stacks = shorten(said, mappedIn(maps))
+  const said = new Response(child.stdout).text()
+  const wrong = new Response(child.stderr).text()
+  const stacks = await placesOf(pid, said)
   if (stacks.length > 0) return [`stacks of ${pid}`].concat(stacks).join("\n")
-  const why = (said + wrong).split("\n").find((line) => REFUSED.test(line))
+  const lines = ((await said) + (await wrong)).split("\n")
+  const why = lines.find((line) => REFUSED.test(line))
   return `no stacks of ${pid}: ${why ?? `${chosen[0]} says nothing`}`
 }
