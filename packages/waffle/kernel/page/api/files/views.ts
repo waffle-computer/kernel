@@ -10,11 +10,14 @@ import type { Found } from "../../own/files/steps.ts"
 type Kind = PathStat["kind"]
 /** A device is a file for the page. */
 const KINDS: ReadonlyMap<number, Kind> = new Map([
+  [FileType.FILE, "file"],
+  [FileType.CHAR, "file"],
   [FileType.DIR, "dir"],
   [FileType.LINK, "symlink"],
   [FileType.FIFO, "fifo"],
 ])
-const kindOf = ({ type }: StoreStat): Kind => KINDS.get(type) ?? "file"
+/** The kernel has a type of its own only for what a path can open. A socket has none. */
+const kindOf = ({ type }: StoreStat): Kind => KINDS.get(type) ?? "socket"
 
 export function statOf({ stat, target }: Found): PathStat {
   const { ino, nlink, size, mode, times, volume } = stat

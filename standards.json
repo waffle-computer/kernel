@@ -323,7 +323,7 @@
           "tests/kernel/page/api/node/host.ts",
           // The core's tests that CI starts by path, or somebody by hand: with other sizes than in the suites, in V8, and to time
           // two builds.
-          "tests/kernel/core/{borders-node,hard-tests,listed,readers,thrown,two-builds}.ts",
+          "tests/kernel/core/{borders-node,hard-tests,listed,readers,refused,second-module,thrown,two-builds}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.
