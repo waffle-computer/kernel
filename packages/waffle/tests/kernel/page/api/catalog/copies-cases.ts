@@ -8,7 +8,7 @@ import {
   WAFFLIFY_REVISION,
 } from "../../../../../core/wasi/prepared-receipt.ts"
 import { ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
-import { digestOf, PROGRAM, REFUSED, runIn, saved, withOptions } from "./cases.ts"
+import { digestOf, PROGRAM, REFUSED, runIn, saved, UNREAD, withOptions } from "./cases.ts"
 
 import { withTraps } from "./trapping-copies.ts"
 
@@ -237,12 +237,7 @@ export const copiesCases: readonly PageCase[] = [
   },
   {
     name: "a program from another version of the build says that it has to be built again",
-    right: [
-      `Program ${PATH} ${TOO_OLD}`,
-      REFUSED,
-      REFUSED,
-      [`Error: The program shell ${TOO_OLD}`],
-    ],
+    right: [`Program ${PATH} ${TOO_OLD}`, UNREAD, REFUSED, [`Error: The program shell ${TOO_OLD}`]],
     async got(place) {
       const { bytes, receipt } = await older()
       const programs = [{ path: PATH, source: async () => bytes, prepared: receipt }]
