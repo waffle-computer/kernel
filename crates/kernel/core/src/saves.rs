@@ -2,7 +2,7 @@
 //! when the call began, whatever file that is in. A file that is only in memory has nothing to wait for, as on Linux.
 use crate::calls::{Behind, Caller, begin};
 use crate::waits::wait_on;
-use abi::layout::{DiskState, Durable, Errno, SiteState, store};
+use abi::layout::{DiskState, Durable, Errno, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
 use ground::edit::Edit;
 use ground::ids::Node;
@@ -86,8 +86,14 @@ fn is_all_saved(_: Quiet) -> bool {
     head.sync_errno().is(0)
         && head.is_committing().is(false)
         && head.is_marked().get()
-        && head.site().is(SiteState::Kept)
+        && !is_in_doubt()
         && !has_changes()
+}
+/// Whether the disk Worker still has to look if the volume's file is the site's. Nobody needs the lock to begin or to end a doubt.
+#[inline(always)]
+fn is_in_doubt() -> bool {
+    let head = head();
+    head.doubts_settled().load() != head.file_doubts().load()
 }
 /// Whether the disk Worker had something to do before this change began: something to save, or files to give back. What the change
 /// itself has put on these lists is no reason to wait, because nobody saves that before it is over.

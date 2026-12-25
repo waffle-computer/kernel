@@ -1,9 +1,10 @@
+import { createModuleWorker, type WorkerSource } from "../../../browser/worker/source.ts"
 import type { FromAdmission, ToAdmission } from "../messages.ts"
 import type { Admission } from "../compile.ts"
 import type { Prepared } from "../first-memory.ts"
-import { reasonOf } from "../script-error.ts"
+import { ownScript } from "../script/own.ts"
+import { reasonOf } from "../script/error.ts"
 
-const SCRIPT = "/admission-worker.js"
 /** The Worker is ended when nobody asked it for this long. */
 const IDLE_MS = 5000
 const GONE = "nobody waits for the program any more"
@@ -18,7 +19,7 @@ export class AdmissionOffice {
   private readonly asked: Question[] = []
   private idle: ReturnType<typeof setTimeout> | undefined
 
-  constructor(private readonly start = (): Worker => new Worker(SCRIPT, { type: "module" })) {}
+  constructor(private readonly source: WorkerSource) {}
 
   /** `source` is gone afterwards. The signal says that nobody wants the answer any more. */
   prepare(
@@ -66,7 +67,7 @@ export class AdmissionOffice {
   }
 
   private open(): Worker {
-    const worker = this.start()
+    const worker = createModuleWorker(this.source)
     worker.onmessage = ({ data }: MessageEvent<FromAdmission>) => {
       if (this.worker !== worker) return
       if (!("prepared" in data))
@@ -80,7 +81,7 @@ export class AdmissionOffice {
       if (this.worker !== worker) return
       this.close()
       if (this.asked.length > 0)
-        this.fail(new Error(`admission Worker: ${reasonOf(SCRIPT, event)}`))
+        this.fail(new Error(`admission Worker: ${reasonOf(this.source, event)}`))
     }
     return worker
   }
@@ -90,9 +91,14 @@ export class AdmissionOffice {
   }
 }
 
-const office = new AdmissionOffice()
+const bundled = ownScript(
+  () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }),
+)
 /** For a Worker of the page. Each part is loaded with the first program that needs it. */
-export const admission: Admission = {
-  admitter: async () => (await import("./admit.ts")).admit,
-  away: (source, checked, signal) => office.prepare(source, checked, signal),
+export function admissionBy(source: WorkerSource = bundled): Admission {
+  const office = new AdmissionOffice(source)
+  return {
+    admitter: async () => (await import("./admit.ts")).admit,
+    away: (program, checked, signal) => office.prepare(program, checked, signal),
+  }
 }
