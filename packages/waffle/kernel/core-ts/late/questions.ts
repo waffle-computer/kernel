@@ -34,6 +34,7 @@ interface Aside {
 /** The page has brought something, and the process has to look again. In the row, 0 means that nobody waits. */
 const LOOK_AGAIN = -Errno.AGAIN
 const NOBODY = 0
+const NO_SLOT = -1
 const rowOf = (slot: number): number => Head.LOADS + (FIRST_PROCESS_LOAD + slot) * LoadField.WORDS
 
 export class Questions {
@@ -42,6 +43,8 @@ export class Questions {
   /** Notes where the wake word of a process stands, so that a wait which begins now ends with the next wake-up. */
   note: (slot: number) => void = () => {}
 
+  /** Whose call has just been told to wait for the page. */
+  private asker = NO_SLOT
   /** By process, those of the calls whose handlers run in this Worker, the outermost first. */
   private readonly aside = new Map<number, Aside[]>()
 
@@ -74,7 +77,7 @@ export class Questions {
     // First of all: an answer that comes after this moves the wake word, and the wait ends at once.
     this.note(slot)
     const state = this.stateFor(slot, what, hash)
-    if (state > 0) return BLOCK
+    if (state > 0) return this.waitFor(slot)
     if (isErrno(state)) {
       this.withdraw(slot)
       return state
@@ -89,7 +92,21 @@ export class Questions {
     const lastState = Atomics.exchange(w, row + AskField.STATE, number)
     if (last && !last.isCovered) Object.assign(last, { state: lastState, what: lastWhat, name: lastName, isCovered: true })
     this.tell({ slot, number, ino, what, ...more, below: this.waitingBelow(slot) })
+    return this.waitFor(slot)
+  }
+  private waitFor(slot: number): number {
+    this.asker = slot
     return BLOCK
+  }
+  /** Whether the call of `slot` that has just answered `BLOCK` waits for the page. A wait for the disk, for example, doesn't. */
+  takeAsker(slot: number): boolean {
+    const isIt = this.asker === slot
+    this.asker = NO_SLOT
+    return isIt
+  }
+  /** The call went on without that wait. */
+  goesOn(): void {
+    this.asker = NO_SLOT
   }
   private lastAside(slot: number): Aside | undefined {
     return this.aside.get(slot)?.at(-1)

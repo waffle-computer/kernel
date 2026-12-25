@@ -1,19 +1,12 @@
 import { parseArgs } from "node:util"
 import { APART } from "../../../store/disk/flushes.ts"
 import { prepareSubject } from "../engine.ts"
-import {
-  FIRST_COMMIT,
-  MARK,
-  refusedAndTorn,
-  tornTwice,
-  type RefusedAndTorn,
-  type TornVisit,
-} from "./cases.ts"
+import { refusedAndTorn, tornTwice, type TornVisit } from "./cases.ts"
 import { chosenDefects } from "./defects.ts"
 import { FaultKind } from "./device.ts"
 import type { DiskInput } from "./scenario.ts"
-import { diskSuiteWith } from "./suite.ts"
-import { runInput, showTrace } from "./trace.ts"
+import { diskSuite, diskSuiteWith } from "./suite.ts"
+import { runInput, showTrace, turnsOf, type TurnNote } from "./trace.ts"
 
 /**
  * Two visits of the same tab or of two, each with a torn root record, in every combination. Or with `--refused` two
@@ -39,38 +32,62 @@ const FIRST_SAVES = [1, APART + 1] as const
 const KINDS = [FaultKind.TORN, FaultKind.TORN_ENDED] as const
 
 const range = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
-/** While an owner waits, the mark and one record before and after it. Then each save can write one, and closing the volume one more. */
-const rootsOf = (saves: number): number[] =>
-  [0, 1, MARK, MARK + 1].concat(range(saves + 1).map((i) => FIRST_COMMIT + i))
-function visits(
-  savesMost: number,
+type Visit = Pick<TornVisit, "tab" | "saves">
+/** The tab of the first save, or another one. Then that one comes back, or a new one opens the volume. */
+const shapes = FIRST_SAVES.flatMap((firstSaves) => [0, 1].map((tab) => ({ firstSaves, tab })))
+  .flatMap((shape) => [1, 2, 3].map((saves) => ({ ...shape, one: { tab: shape.tab, saves } })))
+  .flatMap((shape) => [shape.tab, shape.tab + 1].map((next) => ({ ...shape, next })))
+  .flatMap((shape) => [1, 2].map((saves) => ({ ...shape, two: { tab: shape.next, saves } })))
+const healthy = await prepareSubject(diskSuite)
+const turnsIn = async (input: DiskInput): Promise<readonly TurnNote[]> =>
+  turnsOf(await runInput(healthy, input))
+/** How a visit's root records can be torn, when it writes so many of them. */
+const tears = (
+  visit: Visit,
+  roots: number,
   times: readonly number[],
   kinds: readonly FaultKind[],
-): readonly TornVisit[] {
-  const counts = Array.from({ length: savesMost }, (_, i) => i + 1)
-  return [0, 1].flatMap((tab) =>
-    counts
-      .flatMap((saves) => rootsOf(saves).map((root) => ({ tab, saves, root })))
-      .flatMap((visit) => LENGTHS.map((bytes) => ({ ...visit, tab, bytes })))
-      .flatMap((visit) => times.map((times) => ({ ...visit, times })))
-      .flatMap((visit) => kinds.map((kind) => ({ ...visit, kind }))),
+): readonly TornVisit[] =>
+  range(roots)
+    .flatMap((root) => LENGTHS.map((bytes) => ({ ...visit, root, bytes })))
+    .flatMap((torn) => times.map((times) => ({ ...torn, times })))
+    .flatMap((torn) => kinds.map((kind) => ({ ...torn, kind })))
+const whole = (visit: Visit): TornVisit => ({
+  ...visit,
+  root: FOREVER,
+  times: 0,
+  bytes: 0,
+  kind: FaultKind.TORN,
+})
+/** All pairs of one shape. A run without any harm says how many root records each of the two visits writes. */
+async function pairsOf({
+  firstSaves,
+  one,
+  two,
+}: (typeof shapes)[number]): Promise<readonly (() => DiskInput)[]> {
+  const [, first, second] = await turnsIn(tornTwice(firstSaves, [whole(one), whole(two)]))
+  const others = tears(two, second!.roots, [1, FOREVER], [FaultKind.TORN])
+  return tears(one, first!.roots, [1, 2], KINDS).flatMap((torn) =>
+    others.map((other) => () => tornTwice(firstSaves, [torn, other])),
   )
 }
-const second = visits(2, [1, FOREVER], [FaultKind.TORN])
-const pairs = FIRST_SAVES.flatMap((saves) =>
-  visits(3, [1, 2], KINDS).flatMap((one) => second.map((two) => [saves, [one, two]] as const)),
-)
-const refusals: readonly RefusedAndTorn[] = [1, 2, 3, 5]
-  .flatMap((saves) => range(4 * (saves + 2) + FIRST_COMMIT).map((nth) => ({ saves, nth })))
-  .flatMap((one) => [1, 4].map((times) => ({ ...one, times })))
-  .flatMap((one) => range(one.saves + 3 + FIRST_COMMIT).map((root) => ({ ...one, root })))
-  .flatMap((one) => range(3).map((again) => ({ ...one, again })))
-  .flatMap((one) => [false, true].map((hasTrees) => ({ ...one, hasTrees })))
-function chosen(): readonly (() => DiskInput)[] {
-  if (values.refused) return refusals.map((one) => () => refusedAndTorn(one))
-  return pairs.map((pair) => () => tornTwice(...pair))
+
+/** The same for the visits where writes are refused. */
+async function refusalsOf(saves: number, hasTrees: boolean): Promise<readonly (() => DiskInput)[]> {
+  const undisturbed = { saves, hasTrees, nth: FOREVER, times: 0, root: FOREVER, again: FOREVER }
+  const [, visit, back] = await turnsIn(refusedAndTorn(undisturbed))
+  return range(visit!.writes)
+    .flatMap((nth) => [1, 4].map((times) => ({ ...undisturbed, nth, times })))
+    .flatMap((one) => range(visit!.roots).map((root) => ({ ...one, root })))
+    .flatMap((one) => range(back!.roots).map((again) => () => refusedAndTorn({ ...one, again })))
 }
-const inputs = chosen()
+async function chosen(): Promise<readonly (() => DiskInput)[]> {
+  const parts = values.refused
+    ? [1, 2, 3, 5].flatMap((saves) => [false, true].map((hasTrees) => refusalsOf(saves, hasTrees)))
+    : shapes.map(pairsOf)
+  return (await Promise.all(parts)).flat()
+}
+const inputs = await chosen()
 
 /** Has no factor in common with the number of pairs, so steps of this length reach each of them once. */
 const STRIDE = 10_007

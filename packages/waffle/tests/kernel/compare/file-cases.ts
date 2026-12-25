@@ -1,14 +1,35 @@
 /** Calls on files, names and descriptors. */
-import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag, FOLLOW, STAT_BYTES } from "../core.ts"
-import { LONG } from "../world.ts"
+import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import {
+  Change,
+  COLD_MAP,
+  DiskState,
+  DupFlag,
+  Errno,
+  FIRST_VOLUME,
+  FOLLOW,
+  Head,
+  InodeField,
+  ModeFlag,
+  MountField,
+  mountRow,
+  PAGE,
+  PLACES_LOST_LEAST,
+  ROOT_INO,
+  STAT_BYTES,
+} from "../core.ts"
+import { keepInMemory, LONG } from "../world.ts"
+import {
+  allSaved,
   type Cases,
   close,
   CREATE,
   CWD,
   dup2,
+  freezePages,
   GROUP,
+  MEMORY,
+  mountMemory,
   open,
   OWNER,
   pipe,
@@ -17,10 +38,59 @@ import {
   STRANGER,
   unlink,
 } from "./case.ts"
+import type { Program } from "./program.ts"
 
 const FAR = 0xffff_fff0
 const NOBODY_HAS = 60
 const MOST_FDS = 1024
+/** The first page of a file that isn't in its row, but on a page of the map. */
+const FIRST_MAPPED = 7 * PAGE
+/** The first one behind a page of such pages. */
+const SECOND_MAPPED = (7 + 1024) * PAGE
+
+/** Where the row of a file begins among the words of the store. */
+const rowOf = ({ world: { files } }: Program, path: string): number =>
+  files.at.inode + files.find(ROOT_INO, path, true) * InodeField.WORDS
+/** A new file is open, everything is saved, and on a page without storage all files together may get so many pages more. */
+function spent(p: Program, path: string, pages = 0): void {
+  open(p, path, CREATE)
+  allSaved(p)
+  keepInMemory(p.world, pages)
+}
+/** A file of two pages, open for writing, that are on the disk and no more in memory. */
+function onlyOnDisk(p: Program, path: string): void {
+  open(p, path, { ...CREATE, mode: 0o666 })
+  p.world.calls.truncate(p.task, 0, 2 * PAGE)
+  const { w } = p.world.files
+  const first = rowOf(p, path) + InodeField.DIRECT
+  w[first] = w[first + 1] = COLD_MAP
+}
+/** The same in memory, where the pages count. The next place on disk that is lost has to be looked at. */
+function onlyOnDiskInMemory(p: Program): void {
+  const volume = mountMemory(p)
+  onlyOnDisk(p, `${MEMORY}/file`)
+  const { w } = p.world.files
+  for (const each of [volume, FIRST_VOLUME]) w[mountRow(each) + MountField.PAGES]! += 2
+  w[Head.PLACES_LOST] = PLACES_LOST_LEAST - 2
+}
+function writtenInMemory(p: Program): void {
+  mountMemory(p)
+  open(p, `${MEMORY}/file`, { ...CREATE, mode: 0o666 })
+  p.world.calls.seek(p.task, 0, FIRST_MAPPED - 100, Whence.SET)
+}
+
+/** Does it while somebody hears of changes to files. Answers how often. */
+function told(p: Program, act: () => void): number {
+  let times = 0
+  p.world.files.witness = {
+    tell: () => {},
+    tellOpen: () => void times++,
+    tellGone: () => {},
+    spread: () => {},
+  }
+  act()
+  return times
+}
 
 export const FILE_CASES: Cases = {
   "open a file": { call: (p) => open(p.as(OWNER), "/home/u/file") },
@@ -30,7 +100,7 @@ export const FILE_CASES: Cases = {
   },
   "open a file that is not for everybody": { call: (p) => open(p.as(STRANGER), "/home/u/file") },
   "open what is not there": { call: (p) => open(p, "/home/none") },
-  "open a loop of links": { notInRust: true, call: (p) => open(p, "/loop1") },
+  "open a loop of links": { call: (p) => open(p, "/loop1") },
   "open a link and not its file": { call: (p) => open(p, "/l1", { follow: 0 }) },
   "open a directory": { call: (p) => open(p, "/etc", { flags: Open.DIRECTORY }) },
   "open a file as a directory": {
@@ -69,8 +139,28 @@ export const FILE_CASES: Cases = {
     call: (p) => open(p.as(OWNER), "/open/other", { ...CREATE, fdflags: FdFlag.APPEND }),
   },
   "empty a file": {
-    notInRust: true,
     call: (p) => open(p, "/home/u/file", { flags: Open.TRUNC, rights: READ_WRITE }),
+  },
+  "empty a file of which the disk has some pages": {
+    prepare: (p) => {
+      p.world.files.w[rowOf(p, "/home/u/file") + InodeField.CUT] = 3
+    },
+    call: (p) => open(p, "/home/u/file", { flags: Open.TRUNC, rights: READ_WRITE }),
+  },
+  "empty a file whose pages only the disk has": {
+    prepare: (p) => onlyOnDisk(p, "/open/file"),
+    call: (p) => open(p, "/open/file", { flags: Open.TRUNC, rights: READ_WRITE }),
+  },
+  "empty a file in memory whose pages only the disk has": {
+    prepare: onlyOnDiskInMemory,
+    call: (p) => open(p, `${MEMORY}/file`, { flags: Open.TRUNC, rights: READ_WRITE }),
+  },
+  "empty a file in memory with a page of the map": {
+    prepare: (p) => {
+      writtenInMemory(p)
+      p.write(0, 200)
+    },
+    call: (p) => open(p, `${MEMORY}/file`, { flags: Open.TRUNC, rights: READ_WRITE }),
   },
   "look at a file": { call: (p) => stat(p.as(GROUP), "/homel/file") },
   "look at a file in vain": { call: (p) => stat(p.as(STRANGER), "/homel/file") },
@@ -84,9 +174,8 @@ export const FILE_CASES: Cases = {
     prepare: (p) => open(p, "/etc"),
     call: (p) => p.call("fd_dup", 0, 5, DupFlag.CLOEXEC),
   },
-  "dup what is not open": { notInRust: true, call: (p) => p.call("dup", NOBODY_HAS) },
+  "dup what is not open": { call: (p) => p.call("dup", NOBODY_HAS) },
   "dup to a number that is too high": {
-    notInRust: true,
     prepare: (p) => open(p, "/etc"),
     call: (p) => dup2(p, 0, MOST_FDS),
   },
@@ -115,6 +204,14 @@ export const FILE_CASES: Cases = {
     call: (p) => close(p, 0),
   },
   "close the last": { prepare: (p) => open(p, "/open/a"), call: (p) => close(p, 0) },
+  "close the last while somebody watches": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      p.world.files.w[Head.WATCHED] = Change.WRITTEN
+    },
+    call: (p) => close(p, 0),
+  },
   "close the last of an unlinked file": {
     notInRust: true,
     prepare: (p) => {
@@ -123,7 +220,28 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => close(p, 0),
   },
-  "close the end of a pipe": { notInRust: true, prepare: (p) => pipe(p), call: (p) => close(p, 1) },
+  "close the last while somebody watches files": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      p.world.files.w[Head.WATCHED] = Change.CLOSED_READER
+    },
+    call: (p) => told(p, () => close(p, 0)),
+  },
+  "copy a file onto the last of another while somebody watches files": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      open(p, "/etc")
+      p.world.files.w[Head.WATCHED] = Change.CLOSED_READER
+    },
+    call: (p) => told(p, () => dup2(p, 1, 0)),
+  },
+  "close the end of a pipe": {
+    isInPieces: true,
+    prepare: (p) => pipe(p),
+    call: (p) => close(p, 1),
+  },
   "close what is not open": { call: (p) => close(p, NOBODY_HAS) },
   "read a file": { prepare: (p) => open(p, "/etc/passwd"), call: (p) => p.read(0, 5000) },
   "read a file into several pieces": {
@@ -147,19 +265,173 @@ export const FILE_CASES: Cases = {
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => p.call("fd_read", 0, FAR, 1, 0),
   },
+  "read without a place for the count": {
+    prepare: (p) => open(p, "/etc/passwd"),
+    call: (p) => p.call("fd_read", 0, 0, 0, FAR),
+  },
+  // In one piece: TypeScript makes a change of each, and Rust one of all.
   "write a file": {
-    notInRust: true,
     prepare: (p) => open(p, "/open/a", { rights: READ_WRITE }),
-    call: (p) => p.write(0, 100, 5000),
+    call: (p) => p.write(0, 5000),
+  },
+  "write behind the first pages of a file in memory": {
+    prepare: writtenInMemory,
+    call: (p) => p.write(0, 200),
+  },
+  "write a file in memory when the cache gets full": {
+    prepare: (p) => {
+      writtenInMemory(p)
+      const { files } = p.world
+      const { w, at } = files
+      const isMissing = (): boolean => w[Head.PAGES_LEFT]! > at.pages / 4
+      for (let i = 0; isMissing(); i++) files.putNow(`/open/large${i}`, new Uint8Array(PAGE))
+      w[Head.DISK_IDLE] = DiskState.IDLE
+    },
+    call: (p) => p.write(0, 100),
+  },
+  // The disk Worker can keep pages of such files, but not their maps.
+  "write a file in memory when the maps of such files take half of the cache": {
+    prepare: (p) => {
+      const { w, at } = p.world.files
+      w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += at.pages
+      mountMemory(p)
+      for (let fd = 0; fd < at.pages / 4; fd++) {
+        open(p, `${MEMORY}/${fd}`, CREATE)
+        p.world.calls.seek(p.task, fd, SECOND_MAPPED + PAGE, Whence.SET)
+        p.write(fd, 10)
+        p.world.calls.truncate(p.task, fd, SECOND_MAPPED + 1)
+      }
+      const fd = open(p, `${MEMORY}/file`, CREATE)
+      if (fd !== 0) throw new Error(`open: ${fd}`)
+      p.world.calls.seek(p.task, p.word(), FIRST_MAPPED, Whence.SET)
+    },
+    call: (p) => p.write(p.world.files.at.pages / 4, 10),
+  },
+  // Some stay free for what the disk Worker brings.
+  "write a file when it may take no more pages": {
+    prepare: (p) => {
+      open(p, "/open/file", CREATE)
+      while (p.write(0, PAGE) === 0) p.world.files.w[Head.COMMITS]!++
+    },
+    call: (p) => p.write(0, PAGE),
+  },
+  "write over pages that only the disk has": {
+    prepare: (p) => onlyOnDisk(p, "/open/file"),
+    call: (p) => p.write(0, 2 * PAGE),
+  },
+  "write over pages of a file in memory that only the disk has": {
+    prepare: onlyOnDiskInMemory,
+    call: (p) => p.write(0, 2 * PAGE),
+  },
+  // Whoever has taken many pages leaves the last ones to others, until everything is saved.
+  "write a file when nearly all pages are in use, but the disk has just saved everything": {
+    prepare: (p) => {
+      const { files } = p.world
+      const { w } = files
+      open(p, "/open/file", CREATE)
+      for (let i = 0; i < 5; i++) p.write(0, PAGE)
+      for (let i = 0; w[Head.PAGES_LEFT]! > 14; i++) {
+        w[Head.COMMITS]!++
+        files.putNow(`/open/large${i}`, new Uint8Array(PAGE))
+      }
+      w[Head.COMMITS]!++
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write a file that the page made for a program": {
+    prepare: (p) => {
+      open(p, "/open/a", { rights: READ_WRITE })
+      p.world.files.w[rowOf(p, "/open/a") + InodeField.MODE]! |= ModeFlag.OF_IMAGE
+    },
+    call: (p) => p.write(0, 5000),
+  },
+  // It reads the page without the lock, so the write takes another one.
+  "write into a page that the disk Worker is at": {
+    prepare: (p) => {
+      p.write(open(p, "/open/a", { rights: READ_WRITE }) as number, 100)
+      freezePages(p)
+      p.world.calls.seek(p.task, 0, 0, Whence.SET)
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write far behind the end of a file whose last page the disk Worker is at": {
+    prepare: (p) => {
+      open(p, "/open/file", CREATE)
+      p.write(0, 100)
+      freezePages(p)
+      p.world.calls.seek(p.task, 0, PAGE + 5, Whence.SET)
+    },
+    call: (p) => p.write(0, 100),
+  },
+  // It makes room for that, so TypeScript asks it.
+  "write a file when the disk is full": {
+    prepare: (p) => {
+      open(p, "/open/a", { rights: READ_WRITE })
+      const { w } = p.world.files
+      w[Head.FULL] = Errno.NOSPC
+      w[Head.FULL_AT] = w[Head.CHANGES]!
+    },
+    call: (p) => p.write(0, 100),
+  },
+  // On a page without storage all files together have a limit. `long-writes.ts` has those that write several pages.
+  "write a new file when all files have the pages that they may": {
+    prepare: (p) => spent(p, "/open/file"),
+    call: (p) => p.write(0, 100),
+  },
+  "write a new file in memory when all files have the pages that they may": {
+    prepare: (p) => {
+      mountMemory(p)
+      spent(p, `${MEMORY}/file`)
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write the last page that all files may have": {
+    prepare: (p) => spent(p, "/open/file", 1),
+    call: (p) => p.write(0, 100),
+  },
+  // What has changed since may have made room, so it waits until that is saved.
+  "write a new file when all files have their pages and not all is saved": {
+    prepare: (p) => {
+      open(p, "/open/file", CREATE)
+      keepInMemory(p.world, 0)
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write a new file when all files have their pages and something is being saved": {
+    prepare: (p) => {
+      spent(p, "/open/file")
+      p.world.files.w[Head.COMMITTING] = 1
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write over a page when all files have the pages that they may": {
+    prepare: (p) => {
+      open(p, "/open/file", CREATE)
+      p.write(0, 100)
+      allSaved(p)
+      keepInMemory(p.world, 0)
+      p.world.calls.seek(p.task, 0, 0, Whence.SET)
+    },
+    call: (p) => p.write(0, 200),
+  },
+  "write a file far behind its end when all files may have one page more": {
+    prepare: (p) => {
+      spent(p, "/open/file", 1)
+      p.world.calls.seek(p.task, 0, FIRST_MAPPED, Whence.SET)
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write a file that somebody watches": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a", { rights: READ_WRITE })
+      p.world.files.w[Head.WATCHED] = Change.WRITTEN
+    },
+    call: (p) => told(p, () => p.write(0, 100)),
   },
   "write a file that is only read": {
     notInRust: true,
     prepare: (p) => open(p, "/open/a"),
     call: (p) => p.write(0, 100),
   },
-  "rename a file onto another": {
-    notInRust: true,
-    call: (p) => p.call("path_rename", CWD, "/open/a", CWD, "/open/b"),
-  },
-  "remove a file": { notInRust: true, call: (p) => unlink(p, "/home/u/file") },
 }

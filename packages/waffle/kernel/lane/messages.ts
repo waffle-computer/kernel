@@ -37,6 +37,8 @@ export interface LaneSetup {
   readonly spins?: number
   /** Those that the page has told of so far. */
   readonly adapters: readonly NumberedAdapter[]
+  /** What makes their calls in Rust, in a page that has its core in Rust. */
+  readonly module?: WebAssembly.Module | undefined
 }
 /** A program that could not run, because its adapter could not. */
 export interface RefusedStart {

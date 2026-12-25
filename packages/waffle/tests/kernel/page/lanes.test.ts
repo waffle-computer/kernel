@@ -10,7 +10,7 @@ import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { HOME, Kernel, newStat, NONE, PAGE_OWNER, Signal, startFor } from "../core.ts"
+import { HOME, Kernel, newStat, NONE, PAGE_OWNER, Signal, startFor, versionOf } from "../core.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
@@ -108,7 +108,7 @@ test("that Worker hears of each adapter once, and another one in its place of al
   const told = [BUN, BASH].map(({ url }, i) => ({ number: i + 1, url }))
   expect(first.heard).toEqual(told.map((adapter) => ({ adapter })))
   const { adapted } = new SystemImage(system.image)
-  expect([1, 2, 3, 4].map((ino) => adapted.of(file(ino)))).toEqual([1, 1, 2, 0])
+  expect([1, 2, 3, 4].map((ino) => adapted.of({ ...file(ino), version: versionOf(file(ino)) }))).toEqual([1, 1, 2, 0])
   await system.kill(LANES)
   await system.start(LANES)
   const { lanes: setup } = lastOf(LANE_WORKER).heard[0] as Extract<ToLaneWorker, { setup: object }>

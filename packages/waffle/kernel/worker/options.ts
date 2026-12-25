@@ -62,7 +62,7 @@ export interface HostOptions {
   readonly traceLanes?: boolean
   /** Tell the other Workers about a program that this one compiled. */
   readonly share?: (compiled: Compiled) => void
-  /** The same for a file that was compiled before anybody started it. */
+  /** The same for a program in a file, which has no number: one that was compiled before anybody started it, or that has threads. */
   readonly shareFile?: (file: CompiledFile) => void
   /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
   readonly shareMemory?: (known: KnownMemory) => void

@@ -16,6 +16,8 @@ export interface LanesOptions extends RunnersOptions {
   readonly spare?: number | undefined
   /** Tries before an end of a lane goes to sleep. */
   readonly spins?: number | undefined
+  /** What makes their calls in Rust, in a page that has its core in Rust. */
+  readonly module?: WebAssembly.Module | undefined
   readonly onError: (error: unknown) => void
 }
 const SPARE = 1
@@ -44,14 +46,14 @@ export class Lanes {
 
   /** Starts the Worker that answers. It asks for the others. Those of the one before are gone. */
   begin(worker: Worker, setup: WorkerSetup): void {
-    const { spare = SPARE, spins } = this.options
+    const { spare = SPARE, spins, module } = this.options
     this.runners.stop()
     this.worker = worker
     const adapters = this.adapters.map(({ url }, i): NumberedAdapter => ({
       number: numberAt(i),
       url,
     }))
-    worker.postMessage({ setup, lanes: { spare, spins, adapters } } satisfies ToLaneWorker)
+    worker.postMessage({ setup, lanes: { spare, spins, adapters, module } } satisfies ToLaneWorker)
   }
   hear(from: Worker, data: RunnerNews): void {
     if ("wanted" in data) this.start(from, data)

@@ -14,8 +14,9 @@ export const faults = [
     "looked-at-then-taken-over",
     ALONE,
     LOCK,
-    "    if (replaceOwner(this.words, gone, this.mine | LOCK_WAITERS, this.chaos) === 0) return false\n",
-    `    if (this.holder !== gone) return false
+    "    const lost = replaceOwner(this.words, gone, this.mine | LOCK_WAITERS, this.chaos)\n    if (lost === 0) return false\n",
+    `    const lost = gone
+    if (this.holder !== gone) return false
     this.chaos?.()
     Atomics.store(this.words, Head.LOCK, this.mine | LOCK_WAITERS)
 `,
@@ -38,9 +39,9 @@ export const faults = [
   fault(
     "system-given-up-without-the-lock",
     ALONE,
-    LIVES,
-    "    await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n",
-    "    dismiss()\n",
+    KERNEL,
+    "    if (!this.core?.dismissAll()) this.change(this, this.dismissAllLocked)\n",
+    "    this.dismissAllLocked()\n",
   ),
   fault(
     "given-up-while-one-is-gone-with-the-lock",
@@ -61,8 +62,8 @@ export const faults = [
     "page-gives-up-and-keeps-the-lock",
     FREE,
     LIVES,
-    "    await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n",
-    "    await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n    kernel.mutex.tryTake()\n",
+    "    await kernel.whenFree(dismiss, LAST_LOCK_MS)\n",
+    "    await kernel.whenFree(dismiss, LAST_LOCK_MS)\n    kernel.mutex.tryTake()\n",
   ),
   fault(
     "half-a-change-left",
@@ -75,16 +76,16 @@ export const faults = [
     "others-who-sleep-forgotten",
     WOKEN,
     LOCK,
-    "return Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) === seen",
-    "return Atomics.compareExchange(w, Head.LOCK, seen, this.mine) === seen",
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) !== seen)",
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine) !== seen)",
   ),
   // Beside the exception for whoever was told to stop and sleeps on without waking the next one.
   fault(
     "freed-for-a-stopped-one-and-nobody-told",
     WOKEN,
     LOCK,
-    "  if (replaceOwner(w, number, 0, chaos) === 0) return false\n  Atomics.notify(w, Head.LOCK, 1)\n",
-    "  if (replaceOwner(w, number, 0, chaos) === 0) return false\n",
+    "  if (seen !== 0) Atomics.notify(w, Head.LOCK, 1)\n",
+    "",
   ),
   fault(
     "number-free-with-its-mark",

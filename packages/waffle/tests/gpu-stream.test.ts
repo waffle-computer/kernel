@@ -155,7 +155,7 @@ describe("pinned C schema and generator", () => {
     } finally {
       await run.removeScratch(shims)
     }
-  }, 30_000)
+  })
 
   test("rejects stale TS, C, adapter and independent fixture inputs without rewriting", async () => {
     const path = scratch()

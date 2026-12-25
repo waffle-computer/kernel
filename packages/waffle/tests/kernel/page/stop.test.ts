@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import {
+  Condemned,
   isDirty,
   DiskHold,
   FileState,
@@ -9,6 +10,7 @@ import {
   StoreErrno as Errno,
   ROOT_INO,
   Files,
+  HOME,
   Kernel,
   DISK_OWNER,
   PAGE_OWNER,
@@ -38,6 +40,7 @@ async function systemWith(kernel: Kernel, files: Files, own = mountedDisk()): Pr
     remotes: new Map(),
     pending: { stop: () => {} },
     ended: new AbortController(),
+    keeperEnd: new AbortController(),
     pageLock: { release: () => {} },
   }) as unknown as System
 }
@@ -50,8 +53,11 @@ async function openSystem() {
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   const files = new Files(memory, at, PAGE_OWNER + 1)
   files.lock.mayPark = false
-  const system = await systemWith(new Kernel(memory, at, PAGE_OWNER), files)
-  return { system, files, disk, file }
+  const page = new Kernel(memory, at, PAGE_OWNER)
+  const system = await systemWith(page, files)
+  const worker = new Kernel(memory, at, HOME)
+  worker.begin()
+  return { system, files, disk, file, page, worker }
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
   while (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO) await Bun.sleep(1)
@@ -144,6 +150,55 @@ test("a large file that was just deleted is freed before the last save, not afte
   setFileState(w, FileState.CLOSED)
   expect(await answer).toBe(true)
 })
+
+/** A Worker that was told to stop wins the lock once more, is cut off before it gives it back, and does nothing after that. */
+function stopWithLock(worker: Kernel): void {
+  const { mutex } = worker
+  mutex.chaos = () => {
+    mutex.chaos = undefined
+    throw new Error("cut off")
+  }
+  expect(() => worker.lock()).toThrow("cut off")
+  expect(() => worker.heed()).toThrow(Condemned)
+  expect(mutex.held()).toBe(true)
+}
+const Moment = {
+  BEFORE: "before the end",
+  REAPING: "before files are freed",
+  SAVE: "before the last save",
+} as const
+test.each(Object.values(Moment))(
+  "a Worker that was told to stop keeps the lock %s: all is saved, and an open call of the page is answered",
+  async (moment) => {
+    const { system, files, disk, page, worker } = await openSystem()
+    const { w } = files
+    files.actFor(0, 0)
+    files.putNow("/large", new Uint8Array(LARGE))
+    expect(disk.commit()).toBe(0)
+    expect(files.unlink(ROOT_INO, "/large")).toBe(0)
+    files.putNow("/last", new Uint8Array([1]))
+    let call: Promise<number> | undefined
+    const stopNow = (): void => {
+      stopWithLock(worker)
+      // A page's call can't take the lock from a Worker, so somebody else has to.
+      call = files.patient(() => files.unlink(ROOT_INO, "/none"))
+    }
+    if (moment === Moment.BEFORE) {
+      page.condemn(HOME)
+      stopNow()
+    }
+    const answer = system.stop()
+    if (moment === Moment.REAPING) stopNow()
+    await isToldToClose(w)
+    expect(w[Head.DYING]).toBe(0)
+    if (moment === Moment.SAVE) stopNow()
+    expect(disk.commit()).toBe(0)
+    setFileState(w, FileState.CLOSED)
+    expect(await answer).toBe(true)
+    expect(await call).toBe(-Errno.NOENT)
+    expect(w[Head.LOCK]).toBe(0)
+  },
+)
 
 test(
   "a system that gave its disk up is over once others can have the volume, and then says that not all is saved",

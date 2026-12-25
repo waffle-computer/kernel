@@ -486,29 +486,25 @@ const theKernel = (): Promise<SuspendHost> => (started ??= bootReleased())
 // A memory of 1 GiB is gone only once it is collected.
 afterEach(() => Bun.gc(true))
 for (const { name, shape, script = "/work/h" } of LONG)
-  testReleased(
-    `${name} is whole, and others have their turns`,
-    async () => {
-      const host = await theKernel()
-      host.files.makeDirs("/work")
-      await host.files.put(
-        "/work/h",
-        new Uint8Array(build({ functions: [{ code: [], export: "_start" }] })),
-        0o755,
-      )
-      const holes = host.files.open(1, "/work/holes", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-      host.files.truncate(holes, HUGE)
-      host.files.close(holes)
-      // What a run without the long call takes, at best: a busy machine adds turns to each of them.
-      const idle: number[] = []
-      for (let i = 0; i < 5; i++) idle.push((await turnsDuring(sh(host, script))).turns)
-      await host.files.put("/work/i", build(shape), 0o755)
-      const { turns, result } = await turnsDuring(sh(host, script.replace("/work/h", "/work/i")))
-      expect(result).toMatchObject({ status: 0, err: "" })
-      expect(turns - Math.min(...idle)).toBeGreaterThan(8)
-    },
-    30_000,
-  )
+  testReleased(`${name} is whole, and others have their turns`, async () => {
+    const host = await theKernel()
+    host.files.makeDirs("/work")
+    await host.files.put(
+      "/work/h",
+      new Uint8Array(build({ functions: [{ code: [], export: "_start" }] })),
+      0o755,
+    )
+    const holes = host.files.open(1, "/work/holes", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    host.files.truncate(holes, HUGE)
+    host.files.close(holes)
+    // What a run without the long call takes, at best: a busy machine adds turns to each of them.
+    const idle: number[] = []
+    for (let i = 0; i < 5; i++) idle.push((await turnsDuring(sh(host, script))).turns)
+    await host.files.put("/work/i", build(shape), 0o755)
+    const { turns, result } = await turnsDuring(sh(host, script.replace("/work/h", "/work/i")))
+    expect(result).toMatchObject({ status: 0, err: "" })
+    expect(turns - Math.min(...idle)).toBeGreaterThan(8)
+  })
 
 testReleased(
   "a write whose second piece is outside the memory says what it wrote, and the next one is whole",

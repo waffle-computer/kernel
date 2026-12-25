@@ -1,12 +1,9 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { enforcedModules, scanAuthorityProject } from "../tooling/private-authority.ts"
 import { AUTHORITY_SCAN_HANG_CAP_MS } from "./helpers/authority-scan-cap.ts"
-import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const root = resolve(import.meta.dir, "..")
 

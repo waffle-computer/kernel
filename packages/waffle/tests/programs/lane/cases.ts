@@ -11,7 +11,11 @@ export const OPENED = lines(
   "the other half: exit 0",
 )
 /** What it prints about a name that the page has to be asked for. */
-export const INTERRUPTED = lines("without SA_RESTART: EINTR", "with SA_RESTART: ENOENT")
+export const INTERRUPTED = lines(
+  "SIGINT without SA_RESTART: EINTR",
+  "SIGINT with SA_RESTART: ENOENT",
+  "SIGUSR1 without SA_RESTART: ENOENT",
+)
 /** What `rings.c` prints when an alarm has ended its command. */
 export const RANG = {
   waits: lines("the other half: signal 14"),

@@ -263,7 +263,10 @@ export class Medium {
     }
   }
 
-  /** A failed flush makes nothing certain: neither what it has brought, nor the flushes before it. */
+  /**
+   * What a failed flush has brought is as uncertain as the flush before it, and makes that one no safer. When no earlier flush is
+   * at risk, it counts as certain. A real disk does not promise that either, so this one is a little too kind there.
+   */
   private keepAtRisk(kept: readonly Unsaved[]): void {
     const last = this.recent.pop()
     if (last) this.recent.push(last.concat(kept))

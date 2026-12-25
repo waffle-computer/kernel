@@ -2,6 +2,7 @@
 import type { ExecRequest } from "../abi/calls.ts"
 import { interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
+import type { Unfinished } from "../core.ts"
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { Program } from "./program.ts"
 import type { ProgramFile } from "./program-file.ts"
@@ -26,6 +27,8 @@ export class Starting {
   constructor(
     readonly asked: ExecRequest,
     private readonly names: readonly string[],
+    /** For what it waits. */
+    readonly by: Unfinished,
   ) {
     this.request = this.named()
   }
@@ -41,9 +44,10 @@ export class Starting {
     const { argv, environ } = this.asked
     return { executable: this.name, argv, environ }
   }
-  /** From here on only this file counts, and not what the name leads to. */
-  opens(file: ProgramFile): void {
+  /** From here on only this file counts, and not what the name leads to. Always answers 0. */
+  opens(file: ProgramFile): number {
     this.file = file
+    return 0
   }
   /** It is certain what is in the file. Always answers 0. */
   finds(program: Program): number {

@@ -27,7 +27,9 @@ export interface Lanes extends Page, Told {
   readonly vouched: Vouched
   /** What the page heard of programs whose adapters failed. */
   readonly refused: readonly RefusedStart[]
-  /** Ends the Worker that answers. */
+  /** Rejects when the Worker that answers has given up, and says why. */
+  readonly broken: Promise<never>
+  /** Ends that Worker. */
   close(): void
 }
 /** The one that `bootImage` gives to a program behind a lane. */
@@ -109,6 +111,7 @@ export async function openLanes(
     pid,
     vouched: host.image.vouched,
     refused,
+    broken: broken.promise,
     ended: () => Promise.race([page.ended(), broken.promise]),
     close: () => worker.terminate(),
   }

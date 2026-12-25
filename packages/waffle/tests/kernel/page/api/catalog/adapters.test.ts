@@ -7,7 +7,7 @@ import {
   ProgramConflictError,
   type ProgramDefinition,
 } from "../../../../../kernel/page/types/programs.ts"
-import { newStat, ROOT_INO } from "../../../core.ts"
+import { newStat, ROOT_INO, versionOf } from "../../../core.ts"
 import { bytesOf, endWorlds, one, tell, TOOL_PATHS, until, WASM, wasmOf, World } from "./world.ts"
 
 afterEach(endWorlds)
@@ -47,7 +47,7 @@ function adapterOf({ files, image }: World, path: string): number {
   files.actFor(0, 0)
   const stat = newStat()
   if (files.stat(ROOT_INO, path, true, stat) < 0) throw new Error(`${path} is not there`)
-  return image.adapted.of(stat)
+  return image.adapted.of({ ...stat, version: versionOf(stat) })
 }
 
 test("a name is for one adapter until it is released, and its release harms no other one", () => {
