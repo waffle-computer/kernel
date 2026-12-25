@@ -36,7 +36,7 @@ function enlarged(program: Uint8Array): Uint8Array {
   large.set(header, program.length)
   return large
 }
-const fileOf = (name: string): string => outside.all!.files[name]!
+export const fileOf = (name: string): string => outside.all!.files[name]!
 /** The program and the receipt of its build. */
 async function prepared(name: string): Promise<{ wasm: URL; prepared: PreparedReceipt }> {
   const file = fileOf(name)

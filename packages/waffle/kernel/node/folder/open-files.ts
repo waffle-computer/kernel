@@ -87,6 +87,14 @@ export class OpenFiles {
   fileOf(row: number): number {
     return this.shared.table.fileOf(row)
   }
+  /** Notes a number with an open file, for whoever uses it later, also in another thread. */
+  mark(row: number, mark: number): void {
+    this.shared.table.mark(row, mark)
+  }
+  /** That number. 0 when nobody has noted one. */
+  markOf(row: number): number {
+    return this.shared.table.markOf(row)
+  }
   private leave(row: number): void {
     const file = this.shared.table.leave(row)
     if (file !== NONE) this.computer.close(file)

@@ -1,6 +1,7 @@
 /** Programs whose files are in a folder of the computer. */
 import * as fs from "node:fs"
 import type { PageCase } from "../../case.ts"
+import { fileOf } from "../cases.ts"
 import { asCase, type FolderCase } from "./mounted.ts"
 
 const encoder = new TextEncoder()
@@ -109,6 +110,24 @@ const CASES: readonly FolderCase[] = [
     right: "one\n",
     prepare: (tree) => fs.writeFileSync(tree.at("tool"), printing("one\n"), RUNS),
     got: ({ sh }) => sh("starts-late /host/tool"),
+  },
+  {
+    name: "a program with threads starts them also when its file is replaced or gone, but not from other contents",
+    right: [["a thread"], ["a thread"], ["no thread", "ended with 1"]],
+    async got({ talk, tree }) {
+      const tool = tree.at("tool")
+      const run = (step: () => void): Promise<readonly string[]> => {
+        fs.copyFileSync(fileOf("thread-late"), tool)
+        fs.chmodSync(tool, RUNS.mode)
+        return talk("/host/tool", [], [step])
+      }
+      const replace = (): void => {
+        fs.writeFileSync(tree.at("new"), printing("new\n"), RUNS)
+        fs.renameSync(tree.at("new"), tool)
+      }
+      const said = [await run(replace), await run(() => fs.unlinkSync(tool))]
+      return said.concat([await run(() => fs.appendFileSync(tool, "more"))])
+    },
   },
   {
     name: "what is no program says why",

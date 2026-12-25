@@ -26,21 +26,21 @@ export class Mounted {
     calls: string,
     steps: readonly Step[] = [],
   ): Promise<readonly string[]> => {
-    const { exit, stdout, stderr } = await this.talk("/usr/bin/asks", calls.split(/\s+/), steps)
-    const lines = (stdout + stderr).trimEnd().split("\n")
-    return exit === 0 ? lines.filter((line) => line !== READY) : lines.concat(`ended with ${exit}`)
+    return this.talk("/usr/bin/asks", calls.split(/\s+/), steps)
   }
   /** What a script prints, with its errors behind that. */
   readonly sh = async (script: string): Promise<string> => {
     const { out, err } = await this.place.sh(script)
     return out + err
   }
-  /** Each time the program says that it is ready, the next step is done and the program goes on. */
-  private async talk(
+  /**
+   * All lines that a program prints. Each time it says that it is ready, the next step is done, and it goes on.
+   */
+  readonly talk = async (
     path: string,
     args: readonly string[],
     steps: readonly Step[],
-  ): Promise<{ exit: number | undefined; stdout: string; stderr: string }> {
+  ): Promise<readonly string[]> => {
     const line = new Uint8Array([10])
     const left = Array.from(steps)
     let seen = ""
@@ -61,7 +61,9 @@ export class Mounted {
       stdin,
       stdout: { onChunk },
     })
-    return { exit: exit?.status, stdout: textOf(stdout.bytes), stderr: textOf(stderr.bytes) }
+    const lines = (textOf(stdout.bytes) + textOf(stderr.bytes)).trimEnd().split("\n")
+    const said = lines.filter((line) => line !== READY)
+    return exit?.status === 0 ? said : said.concat(`ended with ${exit?.status}`)
   }
 }
 const READY = "ready"

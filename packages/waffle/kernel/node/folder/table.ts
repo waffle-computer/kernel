@@ -24,6 +24,8 @@ const Row = {
   POSITION: 4,
   /** The thread that has the file for itself, by its turn, plus one: it has not given it to the kernel yet, or closes it now. */
   THREAD: 6,
+  /** What its opener has noted, or 0. */
+  MARK: 7,
   WORDS: 8,
 } as const
 /** A state has the number of calls that use the row, two flags, and above them a number that is another one with each use of the row. */
@@ -198,10 +200,17 @@ export class Table {
     this.words[at(row, Row.FILE)] = file
     this.words[at(row, Row.IS_SHUT)] = isShut ? 1 : 0
     this.words[at(row, Row.TURN)] = Turn.FREE
+    this.words[at(row, Row.MARK)] = 0
     this.numbers[at(row, Row.POSITION) >> 1] = 0
   }
   fileOf(row: number): number {
     return this.words[at(row, Row.FILE)]!
+  }
+  mark(row: number, mark: number): void {
+    this.words[at(row, Row.MARK)] = mark
+  }
+  markOf(row: number): number {
+    return this.words[at(row, Row.MARK)]!
   }
   isShut(row: number): boolean {
     return this.words[at(row, Row.IS_SHUT)] === 1

@@ -1,6 +1,6 @@
 /** Which contents a program's file in a folder of the computer has, when somebody writes to it at a bad moment. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { utimesSync, writeFileSync } from "node:fs"
+import { renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { ETXTBSY } from "../../../../../../kernel/abi/wire.ts"
 import { computer, type Seen } from "../../../../../../kernel/node/folder/computer.ts"
 import { folderInThread } from "../../../../../../kernel/node/folder/install.ts"
@@ -15,7 +15,7 @@ import { computerWith, Tree } from "./tree.ts"
 
 const RUNS = { mode: 0o755 }
 const OWNER = { uid: 0, gid: 0 }
-/** Long ago, so that nobody can have written to the file since without another date. */
+/** Long ago, so that nobody can have written to the file unseen since. */
 const OLD_NS = 1_600_000_000n * 1_000_000_000n
 let tree: Tree
 /** What the computer says of when files have changed. */
@@ -62,9 +62,15 @@ function folderIn({ calls, kernel }: ReturnType<typeof makeWorld>): ProgramsElse
 test("a program that was written to while it was read isn't started", () => {
   const program = find()
   expect(program.check()).toBe(0)
-  writeFileSync(tree.at("tool"), "new")
   utimesSync(tree.at("tool"), 1, 1)
   expect(program.check()).toBe(-ETXTBSY)
+})
+test("a program is the same after its file got another name or was deleted", () => {
+  const program = find()
+  renameSync(tree.at("tool"), tree.at("other"))
+  rmSync(tree.at("other"))
+  changed = () => OLD_NS + 1n
+  expect(program.check()).toBe(0)
 })
 test("the same contents are compiled once, unless they have just been written", () => {
   expect(find().key).toBe(find().key)

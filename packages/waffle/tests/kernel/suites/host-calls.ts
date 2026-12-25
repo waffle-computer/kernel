@@ -54,13 +54,13 @@ const ONLY_IN_PAGE: readonly string[] = [
 ]
 /** The cases bring these themselves. */
 const APART = ["plain", "forker"]
-const ENDLESS: Guest = {
-  ...guestOf(join(API, "node/endless.c")),
-  isUnprepared: true,
-  isApart: true,
-}
+/** As when a user brings it. */
+const FROM_USER = { isUnprepared: true, isApart: true } as const
+const ENDLESS: Guest = { ...guestOf(join(API, "node/endless.c")), ...FROM_USER }
 /** What the cases with a folder of the computer run. */
 const IN_FOLDER = ["asks", "starts-late"].map((name) => guestOf(join(API, `node/folder/${name}.c`)))
+/** What is itself in that folder. */
+const OF_FOLDER: Guest = { ...guestOf(join(API, "node/folder/thread-late.c")), ...FROM_USER }
 interface AppCase {
   readonly app: keyof typeof apps
   readonly name: string
@@ -208,7 +208,9 @@ async function setupOf({ plan }: TestRun): Promise<string> {
   const listed = async (name: string) => Bun.file(await programFile(plan, name)).json()
   const { programs: rows } = await listed(MANIFEST)
   const receipts = await listed(RECEIPTS)
-  const names = (rows as HostSetup["rows"]).map(({ id }) => id).concat(APART, ENDLESS.name)
+  const names = (rows as HostSetup["rows"])
+    .map(({ id }) => id)
+    .concat(APART, ENDLESS.name, OF_FOLDER.name)
   const files = await Promise.all(
     names.map(async (id) => [id, await programFile(plan, `${id}.wasm`)] as const),
   )
@@ -299,6 +301,7 @@ const suite: Suite = {
     guestsApart(...APART).concat(
       kernelGuests("clock"),
       ENDLESS,
+      OF_FOLDER,
       IN_FOLDER,
       OF_CASES,
       (await olderPrograms()).map(({ guest }) => guest),
