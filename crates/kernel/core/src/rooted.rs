@@ -5,6 +5,9 @@
 //! are all directories on the way to it, which others cannot change. That is so for `/bin`, for example, when it leads to
 //! `/usr/bin`. Behind any other link the page is the programs' user, because it can lead to what belongs to the system.
 //!
+//! That is the rule with `IS_ROOTED`. Without it the page only looks with [`Path::seen`], and it is root where the path leads word for
+//! word, as in `rights.rs`, which makes the change then.
+//!
 //! The page has looked at the same path before, with [`Path::seen`], and decided what it wants. The call then has to find the same:
 //! the same file, unchanged, in the same directory, or nothing there as before. Otherwise it changes nothing and says `EAGAIN`, and
 //! the page looks once more.
@@ -15,7 +18,7 @@ use crate::names::may_take;
 use crate::path::{
     Miss, Name, Rule, SLASH, Walk, Who, above, count_link, lay_out_link, missing, size_of_link,
 };
-use crate::rights::{expect, is_only_roots, is_planted, is_roots};
+use crate::rights::{expect, is_only_roots, is_planted, is_roots, is_word_for_word};
 use crate::stat::{Head64, Question};
 use abi::layout::{ActsAs, Errno, FileType, path_how, store};
 use abi::{Refusal, Small};
@@ -71,7 +74,9 @@ impl Rule for Rooted {
         if self.how.has(path_how::LINKS_NONE) {
             return Err(Errno::ELOOP);
         }
-        if is_roots(link) && self.is_only_roots_down_to(from) {
+        // Otherwise the end decides, see `Path::end`.
+        let is_rooted = self.how.has(path_how::IS_ROOTED);
+        if !is_rooted || is_roots(link) && self.is_only_roots_down_to(from) {
             Ok(who)
         } else {
             Ok(Who::PROGRAMS)
@@ -219,6 +224,8 @@ impl Path {
         } else {
             Who::ROOT
         };
+        // Behind any link the page is the programs' user then.
+        let is_strict = looks && !how.has(path_how::IS_ROOTED);
         let mut is_own_name = true;
         let mut has_slash = false;
         loop {
@@ -245,7 +252,7 @@ impl Path {
                             directory: missed.directory,
                             found: None,
                             name: missed.name.text,
-                            who,
+                            who: if is_strict { Who::PROGRAMS } else { who },
                             is_own_name: is_own_name && !missed.is_in_link,
                             has_slash,
                             is_short: true,
@@ -260,6 +267,10 @@ impl Path {
             let Node::Stored(directory) = searched(parent, who)? else {
                 return Err(Errno::EXDEV.into());
             };
+            // The path is still laid out, unless a link says the last name.
+            if is_strict && !(is_own_name && is_word_for_word(path, from, top, directory)?) {
+                who = Who::PROGRAMS;
+            }
             let name = path.part(from, end - from);
             let there = End {
                 directory,
@@ -310,6 +321,20 @@ impl Path {
     }
 }
 impl End {
+    /// For whom the page may change the file. It can have more names than this one.
+    #[inline(always)]
+    pub fn owner(self, asked: &Asked) -> Who {
+        let Some(file) = self.found else {
+            return self.who;
+        };
+        let is_rooted = asked.how().get() & path_how::IS_ROOTED != 0;
+        let is_link = file.row().mode().get().is(FileType::Link);
+        if is_link && !is_rooted || is_planted(self.directory, file) {
+            Who::PROGRAMS
+        } else {
+            self.who
+        }
+    }
     /// Whether the page may change the names in the directory as it wants to: give this one away, or a file to it.
     #[inline(always)]
     pub fn may_change_name(self) -> Result<(), Errno> {

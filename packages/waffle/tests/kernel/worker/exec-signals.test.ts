@@ -17,6 +17,7 @@ import {
   Task,
   takeSignal,
 } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
 import { idle } from "../world.ts"
 import {
   FIRST,
@@ -41,6 +42,8 @@ import {
   runs,
   scene,
 } from "./exec-scene.ts"
+
+await chooseForFile()
 
 const { INT, KILL, CHLD, CONT, STOP } = Signal
 

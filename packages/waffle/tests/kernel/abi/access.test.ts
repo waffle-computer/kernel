@@ -6,6 +6,9 @@ import { FOLLOW } from "../core.ts"
 import { CWD, GROUP, OWNER, ROOT, STRANGER } from "../compare/case.ts"
 import { type Answer, Program } from "../compare/program.ts"
 import { makeWorld } from "../world.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile()
 
 const RIGHTS = { r: 4, w: 2, x: 1 }
 const ask = (p: Program, path: string, mode: number): Answer =>

@@ -4,6 +4,7 @@ import { AdmissionOffice } from "../../../kernel/worker/admission/office.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
+import { sceneOf } from "../scene.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { large } from "./hog-programs.ts"
 
@@ -34,10 +35,11 @@ testReleased(
         return office.prepare(source, checked)
       },
     })
-    host.files.makeDirs("/work")
-    await host.files.put("/work/good", large(LARGE), 0o755)
-    await host.files.put("/work/bad", broken(LARGE), 0o755)
-    await host.files.put("/work/small", large(1000), 0o755)
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.put("/work/good", large(LARGE), 0o755)
+    root.put("/work/bad", broken(LARGE), 0o755)
+    root.put("/work/small", large(1000), 0o755)
     let turns = 0
     const counting = setInterval(() => turns++, 1)
     const status = async (name: string): Promise<string> =>
@@ -81,15 +83,15 @@ testReleased(
       diagnostic: () => {},
       away: (source, checked, signal) => office.prepare(source, checked, signal),
     })
-    const { files, image } = host
-    files.makeDirs("/work")
-    await files.put("/work/good", large(LARGE), 0o755)
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.put("/work/good", large(LARGE), 0o755)
     // Before its check a Worker finds out whether the page vouches for it.
-    const { vouched } = image
+    const { vouched } = host.image
     const numberOf = vouched.numberOf.bind(vouched)
     const killed = Promise.withResolvers<void>()
     vouched.numberOf = async (bytes) => {
-      await files.put("/work/looks", new Uint8Array(0), 0o644)
+      root.put("/work/looks", new Uint8Array(0))
       await killed.promise
       return numberOf(bytes)
     }

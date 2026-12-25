@@ -6,6 +6,7 @@ import type { MemoryLimits } from "../../../../kernel/worker/memory-budget.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
 import { endApp, Kernel, Signal, startErrnoOf } from "../../core.ts"
+import { sceneOf } from "../../scene.ts"
 import { build } from "../../worker/module.ts"
 import { type Page, pageOn } from "../page.ts"
 import { RUNNABLE } from "./changes.ts"
@@ -22,10 +23,9 @@ async function withPrograms(
   host: SuspendHost,
   programs: Readonly<Record<string, Uint8Array<ArrayBuffer>>>,
 ): Promise<Page> {
-  const { files } = host
-  await files.patient(() => files.makeDirs("/work"))
-  for (const [name, bytes] of Object.entries(programs))
-    await files.put(`/work/${name}`, bytes, RUNNABLE)
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
+  for (const [name, bytes] of Object.entries(programs)) root.put(`/work/${name}`, bytes, RUNNABLE)
   return pageOn(host)
 }
 /** Its status, or the errno of a program that did not start. */

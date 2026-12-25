@@ -1,6 +1,5 @@
 /** One look of the page at a file, see `facts.ts`. */
-import { Errno } from "../core-ts/combined/kernel/layout.ts"
-import { newStat, type Stat, Time } from "../core-ts/files/src/store.ts"
+import { Errno, newStat, type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA } from "./area.ts"
 import type { RustCore } from "./core.ts"
 import { FACTS, FactsHave, FactsText } from "./facts.ts"
@@ -126,7 +125,7 @@ export function factsAt(
   path: string,
   wants: FactsText = FactsText.LINK,
 ): Facts | number {
-  if (path.length > AREA.LONGEST_PATH) throw new RangeError("the path is too long for a call")
+  if (path.length > AREA.LONGEST_PATH) return -Errno.NAMETOOLONG
   return look(core, (looker) => {
     // Another call may have been made while this one waited.
     for (let i = 0; i < path.length; i++) core.stage[i] = path.charCodeAt(i)

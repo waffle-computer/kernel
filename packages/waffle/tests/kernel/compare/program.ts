@@ -82,6 +82,8 @@ export class Program<In extends InWorld = World> {
     readonly world: In,
     readonly isShared: boolean,
     memory?: WebAssembly.Memory,
+    /** Whoever has to wait runs this instead, and looks again. Without it the call is over then, see `Ended.WAITS`. */
+    private readonly whileWaiting?: () => void,
   ) {
     this.memory =
       memory ??
@@ -294,9 +296,11 @@ export class Program<In extends InWorld = World> {
     const known = this.places.get(key)
     if (known) return known
     const { calls, kernel } = this.world
-    const placement = parkPlacement(calls as Calls<Task>, () => {
+    const { whileWaiting } = this
+    const stop = (): never => {
       throw new StillWaits(place.seat)
-    })
+    }
+    const placement = parkPlacement(calls as Calls<Task>, whileWaiting ?? stop)
     const place: Place = makePlace(
       // Only a program that has this one has threads, and its calls hold the files that they use.
       { wanted: [{ module, name }].concat(this.isShared || threaded ? THREADS : []) },
