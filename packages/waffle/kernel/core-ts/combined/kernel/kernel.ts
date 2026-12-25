@@ -187,7 +187,7 @@ export interface Handles {
   reapLater(): Promise<void>
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
-  /** The core in Rust has undone or finished such a change of this Worker. What is noted here about it goes. */
+  /** The core in Rust undoes or finishes such a change of this Worker next. What is noted here about it goes. */
   forgetChange(): void
 }
 /** A kind of open file that a module beside the kernel looks after. The lock is held in all of these. */
@@ -502,7 +502,7 @@ export class Kernel {
       this.mutex.noteWork(this.mutex.owner)
       this.mend()
       this.mutex.drop()
-    } else this.handles?.forgetChange()
+    }
     this.flush()
   }
 

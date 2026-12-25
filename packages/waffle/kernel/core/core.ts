@@ -76,6 +76,8 @@ export interface Around {
    * to stop. Whoever calls it takes the lock by itself then.
    */
   awaitLock(): void
+  /** The file store, which notes things about a change that it is making. */
+  readonly handles?: { forgetChange(): void } | undefined
 }
 interface KernelExports {
   abandon(caller: number): void
@@ -143,6 +145,8 @@ export class RustCore {
    * others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
    */
   abandon(): void {
+    // Before the lock is given back, because then this Worker does what the page has left for it, and that is a change of its own.
+    this.around.handles?.forgetChange()
     // Whose call it was makes no difference.
     this.calls.abandon(this.caller(0))
   }
