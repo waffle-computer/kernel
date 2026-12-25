@@ -347,7 +347,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     } catch (error) {
       // A handler that jumps out ends this call and none that is further out.
       if (error !== LEAVE) bringBack()
-      throw error
+      return endThrown(seat, error)
     }
     bringBack()
     return first === 0 && !seat.dispatch ? NOBODY : first
@@ -615,7 +615,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     } catch (error) {
       // As above.
       if (error !== LEAVE) bringBack()
-      throw error
+      return endThrown(seat, error)
     }
     bringBack()
     return first === 0 && !seat.dispatch ? NOBODY : first
