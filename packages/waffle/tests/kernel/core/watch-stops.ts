@@ -147,7 +147,7 @@ export const watchStops: Readonly<Record<string, Stop>> = {
       sleeps(program.read(FIRST))
     },
   },
-  // TypeScript doesn't wait for that, and changes nothing.
+  // TypeScript doesn't wait for that. It only keeps the open file for a moment.
   "read no bytes in a thread that has to wait": {
     prepare: watchInThread,
     call: (h) => {

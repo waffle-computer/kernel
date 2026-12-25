@@ -9,6 +9,7 @@ import {
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Head } from "../core.ts"
 import { broken } from "../world.ts"
+import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { Asleep, type Program } from "./program.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
@@ -25,11 +26,18 @@ export class Findings {
   /** Nobody has the lock, and the tables agree with each other. */
   isWhole(h: Hand): void {
     this.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
-    this.equal("the tables", broken(h.world).slice(0, 3).join("; "), "")
+    const wrong = broken(h.world).concat(auditAdded(h.world.kernel))
+    this.equal("the tables", wrong.slice(0, 3).join("; "), "")
   }
 }
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
+
+/** Somebody wants to hear of `change` from now on. Only TypeScript tells such things, so calls go on there. */
+export function hearOf({ world: { files } }: Hand, change: number): void {
+  files.witness = { tell() {}, tellOpen() {}, tellGone() {}, spread() {} }
+  files.w[Head.WATCHED] = change
+}
 
 /** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
 export class ColdFile {

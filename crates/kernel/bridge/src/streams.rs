@@ -8,18 +8,22 @@ use crate::messages;
 use crate::program::{Pieces, Span};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
-use crate::{Here, errno_of, host};
+use crate::{Here, errno_of, host, once_free, once_free_long};
 use abi::Reply;
 use abi::layout::{Errno, area, kernel as limits, step, wire};
 
 mod kernel {
-    use abi::Reply;
+    use abi::{Answer, LongAnswer, Reply};
     // SAFETY: the kernel's module offers functions with these types. They take numbers.
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
         pub safe fn read_nothing(caller: u32, fd: i32, how: u32) -> Reply;
-        pub safe fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
+        pub safe fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
+        pub safe fn rest(caller: u32) -> LongAnswer;
+        pub safe fn rest_at(caller: u32) -> f64;
+        pub safe fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how: u32) -> Answer;
+        pub safe fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply;
     }
 }
 /// The imports as they were. Each has the name of the export that stands in for it.
@@ -31,6 +35,10 @@ mod slow {
         pub safe fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> i32;
         #[link_name = "wasi_snapshot_preview1.fd_write"]
         pub safe fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> i32;
+        #[link_name = "wasi_snapshot_preview1.fd_pread"]
+        pub safe fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> i32;
+        #[link_name = "wasi_snapshot_preview1.fd_pwrite"]
+        pub safe fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> i32;
     }
 }
 
@@ -95,14 +103,16 @@ fn settle(
     finish(call, 0, errno)
 }
 /// Where the count goes, the list and how much is in it. With nothing to move there is still a descriptor to look at, so that is
-/// for the import that was there before.
+/// for the import that was there before. So is a list that is not in the memory.
 #[inline(always)]
-fn begin(pieces: u32, count: u32, out: u32) -> Option<(Span, Pieces, u32)> {
+fn begin(pieces: u32, count: u32, out: u32) -> Here<(Span, Pieces, u32)> {
     turns(0);
-    let out = Span::of(out, size_of::<u32>() as u32)?;
+    let Some(out) = Span::of(out, size_of::<u32>() as u32) else {
+        return Some(Err(Errno::EFAULT.into()));
+    };
     let (pieces, total) = Pieces::of(pieces, count)?;
     if total > 0 {
-        Some((out, pieces, total))
+        Some(Ok((out, pieces, total)))
     } else {
         None
     }
@@ -111,18 +121,29 @@ fn begin(pieces: u32, count: u32, out: u32) -> Option<(Span, Pieces, u32)> {
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_read")]
 pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let make = || slow::fd_read(fd, pieces, count, out);
-    let Some((out_there, list, total)) = begin(pieces, count, out) else {
-        return read_nothing(fd, pieces, count, out);
+    let (out_there, list, total) = match begin(pieces, count, out) {
+        Some(Ok(begun)) => begun,
+        Some(Err(failure)) => return finish(Call::Read, 0, failure.number()),
+        None => return read_nothing(fd, pieces, count, out),
     };
     let mut tries = tries_for(total > READ_AT_ONCE);
-    let mut moved = read_pieces(&mut tries, list, total, EndsWith::Less, |_, wanted, how| {
-        kernel::read(caller(), fd, wanted, how)
-    });
+    let mut file = AtPosition { fd, taken: None };
+    let mut moved = read_pieces(&mut tries, list, total, EndsWith::Less, &mut file);
     if moved.is_for_others() {
         tries.let_go();
         moved = messages::moved(messages::read_one(fd, pieces, count));
     }
-    settle(Call::Read, fd, out_there, tries, moved, make)
+    let Some(taken) = file.taken else {
+        return settle(Call::Read, fd, out_there, tries, moved, make);
+    };
+    if moved.end.is_some() {
+        taken.end(fd, moved.bytes, tries.how());
+    }
+    settle(Call::Read, fd, out_there, tries, moved, || {
+        let errno = slow::fd_pread(fd, pieces, count, taken.at as i64, out);
+        taken.end(fd, out_there.word::<0>(), 0);
+        errno
+    })
 }
 /// What is left of a read that has nothing to move, or that this module can't make. `read` for no bytes asks the file all the same,
 /// and it has one piece. `readv` for nothing asks nobody.
@@ -151,6 +172,55 @@ fn read_nothing(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         make,
     )
 }
+/// What the first step of a long read of a file has taken for the whole call. The position of the file is behind it.
+#[derive(Clone, Copy)]
+struct Taken {
+    at: f64,
+    bytes: u32,
+}
+impl Taken {
+    /// The read is over, after so many bytes.
+    #[inline(always)]
+    fn end(self, fd: i32, bytes: u32, how: u32) {
+        if bytes == self.bytes {
+            return;
+        }
+        let whole = self.at + self.bytes as f64;
+        let end = self.at + bytes as f64;
+        // Where the file is gone, there is no position either.
+        let _ = once_free(|| kernel::leave_position(caller(), fd, whole, end, how));
+    }
+}
+#[unsafe(export_name = "wasi_snapshot_preview1.fd_pread")]
+pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> Done {
+    let make = || slow::fd_pread(fd, pieces, count, position, out);
+    let (out_there, list, total) = match begin(pieces, count, out).filter(|_| position >= 0) {
+        Some(Ok(begun)) => begun,
+        Some(Err(failure)) => return finish(Call::ReadAt, 0, failure.number()),
+        None => return elsewhere(Call::ReadAt, 0, 0, make),
+    };
+    let mut tries = tries_at_place(total);
+    let from = position as f64;
+    let ends_with = EndsWith::Less;
+    let moved = read_pieces(
+        &mut tries,
+        list,
+        total,
+        ends_with,
+        &mut |done, wanted, how| kernel::read_at(caller(), fd, from + done as f64, wanted, how),
+    );
+    settle(Call::ReadAt, fd, out_there, tries, moved, make)
+}
+/// A file never lets anybody wait for long, so no handler cuts these short.
+#[inline(always)]
+fn tries_at_place(total: u32) -> Tries {
+    let length = if total > area::STAGE_BYTES {
+        step::MORE
+    } else {
+        step::WHOLE
+    };
+    Tries::new(Handled::GoesOn).saying(length)
+}
 /// When a read is over that has not filled everything yet.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EndsWith {
@@ -159,24 +229,65 @@ pub enum EndsWith {
     /// A step has brought nothing.
     Nothing,
 }
-/// `read` makes a step of the call: it hears how much is done, how much is still wanted, and what the try says about itself.
+/// Where the bytes of a read come from.
+pub trait Source {
+    /// Makes a step of the call: it hears how much is done, how much is still wanted, and what the try says about itself.
+    fn read(&mut self, done: u32, wanted: u32, how: u32) -> Reply;
+    /// A first step has brought `came` bytes, and more are wanted. Answers how many it has settled that the whole call moves.
+    #[inline(always)]
+    fn settled(&mut self, _came: u32) -> Option<u32> {
+        None
+    }
+}
+impl<F: FnMut(u32, u32, u32) -> Reply> Source for F {
+    #[inline(always)]
+    fn read(&mut self, done: u32, wanted: u32, how: u32) -> Reply {
+        self(done, wanted, how)
+    }
+}
+/// What is open as `fd`, from its position on.
+struct AtPosition {
+    fd: i32,
+    taken: Option<Taken>,
+}
+impl Source for AtPosition {
+    #[inline(always)]
+    fn read(&mut self, done: u32, wanted: u32, how: u32) -> Reply {
+        match self.taken {
+            Some(taken) => kernel::read_at(caller(), self.fd, taken.at + done as f64, wanted, how),
+            None => kernel::read(caller(), self.fd, wanted, how),
+        }
+    }
+    #[inline(always)]
+    fn settled(&mut self, came: u32) -> Option<u32> {
+        self.taken = taken_with(came);
+        self.taken.map(|taken| taken.bytes)
+    }
+}
 #[inline(always)]
 pub fn read_pieces(
     tries: &mut Tries,
     mut pieces: Pieces,
-    total: u32,
+    mut total: u32,
     ends_with: EndsWith,
-    mut read: impl FnMut(u32, u32, u32) -> Reply,
+    source: &mut impl Source,
 ) -> Moved {
     let mut done = 0;
     let end = loop {
         let wanted = total - done;
-        let came = match tries.after(read(done, wanted, tries.how())) {
+        let came = match tries.after(source.read(done, wanted, tries.how())) {
             Tried::Done(came) => came,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),
             Tried::NotHere => break None,
         };
+        if done == 0
+            && came == area::STAGE_BYTES
+            && total > came
+            && let Some(all) = source.settled(came)
+        {
+            total = all;
+        }
         let placed = pieces.scatter(came);
         done += placed;
         if placed < came {
@@ -192,15 +303,26 @@ pub fn read_pieces(
     };
     Moved { bytes: done, end }
 }
+/// What a first step has taken that has brought `came` bytes. Nothing when it was no file that it read.
+#[inline(always)]
+fn taken_with(came: u32) -> Option<Taken> {
+    let rest = once_free_long(|| kernel::rest(caller()))?.ok()?;
+    Some(Taken {
+        at: kernel::rest_at(caller()) - came as f64,
+        bytes: came + rest as u32,
+    })
+}
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_write")]
 pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let make = || slow::fd_write(fd, pieces, count, out);
-    let Some((out_there, list, total)) = begin(pieces, count, out) else {
-        return elsewhere(Call::Write, 0, 0, make);
+    let (out_there, list, total) = match begin(pieces, count, out) {
+        Some(Ok(begun)) => begun,
+        Some(Err(failure)) => return finish(Call::Write, 0, failure.number()),
+        None => return elsewhere(Call::Write, 0, 0, make),
     };
     let mut tries = tries_for(total > WRITE_AT_ONCE);
-    let mut moved = write_pieces(&mut tries, fd, list, total);
+    let mut moved = write_pieces(&mut tries, list, total, at_position(fd));
     if moved.is_for_others() {
         tries.let_go();
         moved = messages::moved(messages::write_one(fd, pieces, count));
@@ -212,9 +334,37 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     }
     settle(Call::Write, fd, out_there, tries, moved, make)
 }
+#[unsafe(export_name = "wasi_snapshot_preview1.fd_pwrite")]
+pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> Done {
+    let make = || slow::fd_pwrite(fd, pieces, count, position, out);
+    let (out_there, list, total) = match begin(pieces, count, out).filter(|_| position >= 0) {
+        Some(Ok(begun)) => begun,
+        Some(Err(failure)) => return finish(Call::WriteAt, 0, failure.number()),
+        None => return elsewhere(Call::WriteAt, 0, 0, make),
+    };
+    let mut tries = tries_at_place(total);
+    let from = position as f64;
+    let moved = write_pieces(&mut tries, list, total, |done, wanted, how| {
+        kernel::write(caller(), fd, from + done as f64, wanted, how)
+    });
+    settle(Call::WriteAt, fd, out_there, tries, moved, make)
+}
+/// Says to the kernel that the bytes go where the position of the open file is.
+const AT_POSITION: f64 = -1.0;
+/// The steps of a write into what is open as `fd`, from its position on.
+#[inline(always)]
+pub fn at_position(fd: i32) -> impl Fn(u32, u32, u32) -> Reply {
+    move |_, wanted, how| kernel::write(caller(), fd, AT_POSITION, wanted, how)
+}
+
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 #[inline(always)]
-pub fn write_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Moved {
+pub fn write_pieces(
+    tries: &mut Tries,
+    mut pieces: Pieces,
+    total: u32,
+    make: impl Fn(u32, u32, u32) -> Reply,
+) -> Moved {
     let mut done = 0;
     let end = loop {
         // Others use the stage while this one waits, so the bytes go there each time.
@@ -234,8 +384,7 @@ pub fn write_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) 
         } else {
             0
         };
-        let how = tries.how() | split;
-        let gone = match tries.after(kernel::write(caller(), fd, wanted, how)) {
+        let gone = match tries.after(make(done, wanted, tries.how() | split)) {
             Tried::Done(gone) => gone,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),

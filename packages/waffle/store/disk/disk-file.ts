@@ -37,6 +37,7 @@ export interface Directory {
   isSameEntry(other: Directory): Promise<boolean>
   keys(): AsyncIterable<string>
   getFileHandle(name: string, options?: { create?: boolean }): Promise<unknown>
+  removeEntry(name: string): Promise<void>
 }
 export interface SiteStorage {
   getDirectory(): Promise<Directory>
@@ -69,13 +70,18 @@ const bytesLeft = (file: DiskFile, at: number): number => Math.max(0, file.getSi
 const openHandle = (entry: unknown): Promise<DiskFile> =>
   insist(() => (entry as Openable).createSyncAccessHandle())
 
-/** Only a `false` that comes twice counts: WebKit also gives one for a root from before its network process restarted. */
-async function isSameRoot(storage: SiteStorage, root: Directory): Promise<boolean> {
-  return (
-    (await root.isSameEntry(await storage.getDirectory())) ||
-    (await root.isSameEntry(await storage.getDirectory()))
-  )
+/**
+ * The root as the browser gives it now, if it is still the same one. Only a `false` that comes twice counts: WebKit also gives
+ * one for a root from before its network process restarted.
+ */
+async function sameRoot(storage: SiteStorage, root: Directory): Promise<Directory | undefined> {
+  const now = await storage.getDirectory()
+  if (await root.isSameEntry(now)) return now
+  const again = await storage.getDirectory()
+  return (await root.isSameEntry(again)) ? again : undefined
 }
+const isSameRoot = async (storage: SiteStorage, root: Directory): Promise<boolean> =>
+  (await sameRoot(storage, root)) !== undefined
 
 /** The site's files were deleted while this was waiting or at work. Only a new page can start again. */
 export class SiteCleared extends Error {
@@ -106,10 +112,19 @@ export class VolumeFile implements DiskFile {
 
   /** Open the volume, or make its file. Only with the volume's lock. */
   static async open(volume: string, root: Directory, storage = siteStorage()): Promise<VolumeFile> {
-    // Whoever waited for the lock through a clear may hold another lock than a new tab does.
-    if (!(await isSameRoot(storage, root))) throw new SiteCleared()
-    const path = (await findPath(volume, root)) ?? `${volume}.${crypto.randomUUID()}`
+    const path = (await pathIn(volume, root, storage)) ?? `${volume}.${crypto.randomUUID()}`
     const entry = await root.getFileHandle(path, { create: true })
+    return new VolumeFile(storage, root, path, await openHandle(entry))
+  }
+  /** The same for a volume that is there. Never makes a file. */
+  static async find(
+    volume: string,
+    root: Directory,
+    storage = siteStorage(),
+  ): Promise<VolumeFile | undefined> {
+    const path = await pathIn(volume, root, storage)
+    if (path === undefined) return undefined
+    const entry = await root.getFileHandle(path)
     return new VolumeFile(storage, root, path, await openHandle(entry))
   }
 
@@ -161,13 +176,18 @@ export class VolumeFile implements DiskFile {
    * and WebKit, writes and flushes go on without an error, into a file that is deleted. The root has to be compared, not
    * the file looked up by its name: in Chromium that would delete the next tab's files. Firefox waits for this file to be
    * closed before it finishes the clear.
+   *
+   * The file can be opened again before the answer comes: its handle ended, or a hidden page is back. Then the browser has
+   * just said that the file is still there, and what the answer says is only about the handle from before.
    */
   async isCurrent(): Promise<boolean> {
+    const { handle } = this
     try {
       if (await isSameRoot(this.storage, this.root)) return true
     } catch {
-      return this.askClosed()
+      return this.askClosed(handle)
     }
+    if (this.handle !== handle) return true
     // Another root, and the handle has ended with it: that is a restart of the browser's storage, or a clear. `reopen` finds out.
     try {
       this.getSize()
@@ -192,17 +212,36 @@ export class VolumeFile implements DiskFile {
    * close it, and ask until there is an answer. If the root is the same, `reopen` finds out whether the file is still there,
    * and also if the old root has ended for good, as in WebKit when its network process has restarted.
    */
-  private async askClosed(): Promise<boolean> {
-    this.handle.close()
-    this.isLost = await insist(async () => {
+  private async askClosed(handle: DiskFile): Promise<boolean> {
+    handle.close()
+    const { root } = this
+    const isLost = await insist(async () => {
       try {
-        return await isSameRoot(this.storage, this.root)
+        return await isSameRoot(this.storage, root)
       } catch (error) {
         if (nameOf(error) === ENDED) return true
         throw error
       }
     })
+    if (this.handle !== handle) return true
+    this.isLost = isLost
     return false
+  }
+
+  /**
+   * Delete the file, once it is closed. The root is compared before each try, because in Chromium a step in one from before a
+   * clear can delete the files of the next tab. So the file is looked up in the root that was compared, never in the old one.
+   */
+  async remove(): Promise<void> {
+    const isRemoved = await insist(async () => {
+      const root = await sameRoot(this.storage, this.root)
+      await root?.removeEntry(this.path)
+      return root !== undefined
+    }).catch((error: unknown) => {
+      if (nameOf(error) === NOT_THERE) return true
+      throw error
+    })
+    if (!isRemoved) throw new SiteCleared()
   }
 
   /** Open the same file again. False when it is not there any more. Never makes one. */
@@ -227,6 +266,15 @@ export class VolumeFile implements DiskFile {
 export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
   (await findPath(volume, await storage.getDirectory())) !== undefined
 
+/** Whoever waited for the lock through a clear may hold another lock than a new tab does. */
+async function pathIn(
+  volume: string,
+  root: Directory,
+  storage: SiteStorage,
+): Promise<string | undefined> {
+  if (!(await isSameRoot(storage, root))) throw new SiteCleared()
+  return findPath(volume, root)
+}
 async function findPath(volume: string, root: Directory): Promise<string | undefined> {
   const mine = `${volume}.`
   for await (const name of root.keys()) if (name.startsWith(mine)) return name

@@ -1,6 +1,7 @@
 import { CommandLeaderExit } from "../../../proc/types.ts"
 import type { CommandOptions, CommandOutputOptions } from "../types/commands.ts"
 import type { RuntimeTerminal } from "../types/terminals.ts"
+import { heldAs } from "./terminals/held.ts"
 
 function text(value: unknown): value is string {
   return (
@@ -31,9 +32,7 @@ function leaderExit({ onLeaderExit = CommandLeaderExit.JOIN }: CommandOptions): 
   return onLeaderExit
 }
 
-/** `openTerminal` makes them, once it is built. */
-const isTerminal = (value: unknown): value is RuntimeTerminal =>
-  typeof value === "object" && value !== null
+const isTerminal = (value: unknown): value is RuntimeTerminal => heldAs(value) !== undefined
 
 function validateTerminalOption(
   terminal: CommandOptions["terminal"],

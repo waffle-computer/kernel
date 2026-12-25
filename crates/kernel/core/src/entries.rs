@@ -77,7 +77,7 @@ impl NewEntry {
     pub fn id(self) -> EntryId {
         self.entry.id
     }
-    /// Gives the name to `child`.
+    /// Gives the name to `child`. The readers of the directory wait already.
     #[inline(always)]
     pub fn give(self, edit: Edit, child: InodeId) -> EntryId {
         let NewEntry {
@@ -85,7 +85,6 @@ impl NewEntry {
             name,
             entry,
         } = self;
-        edit.open(parent);
         let directory = parent.row();
         let row = entry.id.row();
         let cookie = directory.cookie().get();
@@ -160,7 +159,8 @@ fn dirty_entry(edit: Edit, entry: EntryId, parent: InodeId) {
     dirty(edit, is_kept, entry.row().dirty(), list, entry);
 }
 
-/// Takes a name out of its directory. What the change makes new comes before that: it may not get this row.
+/// Takes a name out of its directory, whose readers wait already. What the change makes new comes before that: it may not get this
+/// row.
 #[inline(never)]
 pub fn take_away(edit: Edit, entry: EntryId) {
     let row = entry.row();
@@ -168,7 +168,6 @@ pub fn take_away(edit: Edit, entry: EntryId) {
     let (Some(parent), Some(child)) = (row.parent().get(), row.child().get()) else {
         ground::trap();
     };
-    edit.open(parent);
     let directory = parent.row();
     let (previous, next) = (row.previous().get(), row.next().get());
 

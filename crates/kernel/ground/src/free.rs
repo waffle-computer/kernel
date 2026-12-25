@@ -4,11 +4,12 @@ use crate::abi::layout::{FileKind, InotifyState, Life, MemoryState, ProcessState
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::ids::{
-    EntryId, EpollId, EventId, FileId, FileWatchId, HandleId, InodeId, InotifyId, MemoryId, PageId,
-    PipeId, ProcessFileId, SignalFileId, Slot, SocketId, TimerId, WatchId,
+    EntryId, EpollId, EventId, FifoId, FileId, FileWatchId, HandleId, InodeId, InotifyId, MemoryId,
+    PageId, PipeId, ProcessFileId, SignalFileId, Slot, SocketId, TimerId, WatchId,
 };
 use crate::lock::{Locked, Quiet};
 use crate::tables::events::{Epoll, Event, ProcessFile, SignalFile, Timer, Watch};
+use crate::tables::fifos::Fifo;
 use crate::tables::files::{File, Pipe};
 use crate::tables::notices::{FileWatch, Inotify};
 use crate::tables::processes::{Memory, Process};
@@ -42,6 +43,7 @@ tables! {
     FileId: File;
     PipeId: Pipe;
     SocketId: Socket;
+    FifoId: Fifo;
     MemoryId: Memory;
     InodeId: Inode;
     EntryId: Entry;
@@ -98,6 +100,12 @@ impl HasState for SocketId {
     #[inline(always)]
     fn is_free(self) -> bool {
         self.row().state().is(SocketState::Free)
+    }
+}
+impl HasState for FifoId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().inode().is(None)
     }
 }
 impl HasState for MemoryId {

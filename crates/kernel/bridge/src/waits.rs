@@ -20,8 +20,6 @@ mod kernel {
     unsafe extern "C" {
         pub safe fn let_go(caller: u32) -> Answer;
         pub safe fn file_over(caller: u32);
-        pub safe fn left_at(caller: u32) -> f64;
-        pub safe fn go_on_from(caller: u32, position: f64);
         pub safe fn look_at(caller: u32) -> Moment;
         pub safe fn limit(caller: u32) -> Milliseconds;
     }
@@ -60,6 +58,8 @@ mod state {
     pub const IS_FOR_CHILD: u32 = 1 << 12;
     /// The call has begun to wait. Its limit counts as it was then, and is in `until` since.
     pub const HAS_WAITED: u32 = 1 << 13;
+    /// No handler ends it, unless it says [`ENDS`] later.
+    pub const GOES_ON: u32 = 1 << 14;
     /// From here on is how often it has waited for the disk.
     pub const ONE_LOAD: u32 = 1 << 16;
 }
@@ -72,13 +72,13 @@ impl Drop for Tries {
     }
 }
 impl Tries {
-    /// Only what the call says once it has waited can let it go on after every handler, see [`go_on`].
     #[inline(always)]
     pub fn new(handled: Handled) -> Tries {
         Tries {
             state: match handled {
                 Handled::Ends => state::ENDS,
-                Handled::Restarts | Handled::GoesOn => 0,
+                Handled::Restarts => 0,
+                Handled::GoesOn => state::GOES_ON,
             },
             until: f64::INFINITY,
             paid: 0,
@@ -128,6 +128,12 @@ impl Tries {
     pub fn spend(&mut self, bytes: u32) {
         turns::spend(bytes - self.paid);
         self.paid = bytes;
+    }
+
+    /// The call has done a part, and nothing ends it before it is through.
+    #[inline(always)]
+    pub fn goes_on(&mut self) {
+        self.state |= step::LATER;
     }
 
     /// What the next try says about itself.
@@ -185,22 +191,12 @@ impl Tries {
     }
 }
 
-/// While others run between two steps of a call, their reads leave the position of another file where the next step looks for its
-/// own.
-#[inline(always)]
-fn with_position<T>(run: impl FnOnce() -> T) -> T {
-    let position = kernel::left_at(caller());
-    let result = run();
-    kernel::go_on_from(caller(), position);
-    result
-}
-
 // Not inlined, because every call that can wait has all of the above in it.
 
 /// Between two steps of a call.
 #[inline(never)]
 fn give_way() {
-    with_position(turns::give_way);
+    turns::give_way();
 }
 
 /// Whether a call that waits until then is late by now, in the bits of `layout::step`. Time goes by while a call waits, so it asks
@@ -257,33 +253,44 @@ impl Next {
     }
 }
 const AGAIN: i32 = 0;
+/// What a handler does to a call in this `state`.
+#[inline(always)]
+fn handled(state: u32) -> Handled {
+    if state & state::ENDS != 0 {
+        return Handled::Ends;
+    }
+    if state & state::GOES_ON != 0 {
+        return Handled::GoesOn;
+    }
+    Handled::Restarts
+}
 /// A try was not the end of its call. Waits until the next one may be. Once for all calls that can wait.
 #[inline(never)]
 fn go_on(state: u32, until: f64, reply: Reply) -> Next {
-    let ends = |state: u32| match state & state::ENDS {
-        0 => Handled::Restarts,
-        _ => Handled::Ends,
-    };
     match reply.result() {
         Ok(_) => Next::new(state, AGAIN),
         Err(StopOf::Refused(RefusalOf::NotHere)) => Next::new(state, answer::NOT_HERE),
         Err(StopOf::Refused(RefusalOf::Errno(failure))) => Next::new(state, failure.number()),
         // Everything below waits, for the lock too.
         Err(_) if ends_here(state) => Next::new(state, Failure::from(Errno::EINTR).number()),
-        Err(StopOf::LookAt(seen)) => wait(state, until, sooner(until), seen, ends(state)),
+        Err(StopOf::LookAt(seen)) => wait(state, until, sooner(until), seen, handled(state)),
         Err(StopOf::LimitedOnce(seen)) if state & state::HAS_WAITED == 0 => {
             let state = state | state::HAS_WAITED | state::ENDS;
             wait(state, until, until, seen, Handled::Ends)
         }
-        Err(StopOf::NotYet(seen) | StopOf::Limited(seen) | StopOf::LimitedOnce(seen)) => {
-            wait(state | state::HAS_WAITED, until, until, seen, ends(state))
-        }
+        Err(StopOf::NotYet(seen) | StopOf::Limited(seen) | StopOf::LimitedOnce(seen)) => wait(
+            state | state::HAS_WAITED,
+            until,
+            until,
+            seen,
+            handled(state),
+        ),
         Err(StopOf::FromDisk(_)) if state / state::ONE_LOAD == MOST_LOADS => {
             Next::new(state, answer::NOT_HERE)
         }
         Err(StopOf::FromDisk(seen)) => {
             let state = (state | state::QUESTION) + state::ONE_LOAD;
-            with_position(|| wait(state, until, until, seen, Handled::GoesOn))
+            wait(state, until, until, seen, Handled::GoesOn)
         }
         Err(StopOf::Refused(RefusalOf::Busy)) => {
             host::wait_for_lock();

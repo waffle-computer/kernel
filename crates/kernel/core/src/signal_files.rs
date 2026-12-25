@@ -107,7 +107,7 @@ fn tell(me: Caller, record: &Bytes, claimed: Claimed) {
     let process = me.process;
     record.clear();
     record.put_word(signal_record::SIGNO, claimed.signal.word() as u32);
-    if claimed.is_from_thread {
+    if claimed.is_from_thread() {
         record.put_word(signal_record::CODE, wire::FROM_THREAD as u32);
         record.put_word(signal_record::PID, process.pid().get().0 as u32);
     } else if claimed.signal == Signal::CHLD {

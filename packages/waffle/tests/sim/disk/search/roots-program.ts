@@ -202,7 +202,7 @@ class Records {
   }
 }
 
-export function play({ games }: RootsInput, referee: Referee): Finding | undefined {
+export function play({ games }: RootsInput, referee: Referee): Promise<Finding | undefined> {
   return findingOf(() => {
     for (const game of games) new Records(game, referee).play()
   })

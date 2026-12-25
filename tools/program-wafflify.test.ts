@@ -30,10 +30,9 @@ import {
   validatePreparedProgram,
   stagedProgramFiles,
   stageProgram,
-  wasiBuildConfiguration,
-  wasiSysrootCommand,
 } from "./program-build-tools.ts"
 import { programBytesIdentity, validateProgramDerivation } from "./program-derivation.ts"
+import { linkForkingProgram } from "./program-fork-fixture.ts"
 import { singleCallerFixture } from "./program-inline-fixture.ts"
 import { exportedFunctions, namedWasiFixture } from "./program-symbols-fixture.ts"
 import { preparedReference, type WafflifyProcessOperation } from "./program-preparation.ts"
@@ -95,34 +94,12 @@ function residualIntrinsic(prepared: Uint8Array) {
   return changed
 }
 
-function commandToolchain(forkProfile?: typeof ContinuationAbi.fork_profile) {
-  const recipe = { root: repository, waffle: resolve(repository, "packages/waffle") }
-  const [command, args] = wasiSysrootCommand(recipe)
-  execFileSync(command, args)
-  return wasiBuildConfiguration(recipe, { forkProfile })
-}
-
 /** A program that forks, linked against the real C library and staged. */
 function forkFixture(directory: string) {
-  const { linker, sysroot, target, cFlags, cLinkFlags } = commandToolchain(
-    ContinuationAbi.fork_profile,
-  )
   const output = resolve(directory, "fork.wasm")
-  execFileSync(
-    linker,
-    [
-      `--target=${target}`,
-      `--sysroot=${sysroot}`,
-      ...cFlags.concat(cLinkFlags),
-      "-Wl,--max-memory=268435456",
-      "-o",
-      output,
-      "-x",
-      "c",
-      "-",
-    ],
-    {
-      input: `#include <stdio.h>
+  linkForkingProgram(
+    output,
+    `#include <stdio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 int main(void) {
@@ -135,7 +112,6 @@ int main(void) {
   printf("fork ok %d\\n", WEXITSTATUS(status));
   return 0;
 }`,
-    },
   )
   const source = readFileSync(output)
   assert.doesNotThrow(() => rewriteInterrupts(source))
@@ -428,8 +404,6 @@ test("the CLI's path comes from Cargo's artifact message, not a fixed target dir
   assert.equal(cargoExecutable(messages, "wafflify"), "/t/release/wafflify")
   assert.throws(() => cargoExecutable(messages, "absent"), /no executable for absent/)
 })
-
-const repository = resolve(import.meta.dirname, "..")
 
 test("staging and offline validation reject residual intrinsics even with matching identities", () => {
   scratch((directory) => {

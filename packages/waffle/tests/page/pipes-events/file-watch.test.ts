@@ -22,7 +22,7 @@ interface Page extends Made {
   /** The files as a program in a Worker has them. */
   readonly program: Files
   /** All that this program has. */
-  readonly worker: World
+  readonly itsWorld: World
 }
 async function start(): Promise<Page> {
   const own = Promise.withResolvers<World>()
@@ -31,8 +31,8 @@ async function start(): Promise<Page> {
   })
   made.push(page)
   await page.runtime.filesystem.mkdirp("/tmp/in/below")
-  const worker = await own.promise
-  return { ...page, program: worker.files, worker }
+  const itsWorld = await own.promise
+  return { ...page, program: itsWorld.files, itsWorld }
 }
 
 class Heard {
@@ -156,7 +156,7 @@ test("a watch ends with its directory, and with the runtime", async () => {
 
 test("a page that finds no free watcher is told so, and watches as soon as there is one", async () => {
   const page = await start()
-  const { kernel, files } = page.worker
+  const { kernel, files } = page.itsWorld
   const tables = watchesFor(kernel, files)
   const take = (): number => kernel.update(() => tables.open(InotifyState.DESCRIPTOR))
   let last = take()

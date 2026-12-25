@@ -4,7 +4,9 @@ use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, once_free, or_negative, registers};
 use abi::child::became;
-use abi::layout::{ChildCode, WaitFor, WaitId, signal, wait_event, wait_how, wait_option};
+use abi::layout::{
+    ChildCode, Errno, WaitFor, WaitId, pipe_ends, signal, wait_event, wait_how, wait_option,
+};
 
 mod kernel {
     use abi::Answer;
@@ -36,12 +38,16 @@ pub extern "C" fn pipe2(out: u32, flags: i32) -> Done {
 #[inline(always)]
 fn make_pipe(out: u32, flags: i32) -> Here<u32> {
     const BYTES: u32 = 8;
+    const CLOSES_WITH_EXEC: i32 = 1;
     turns(0);
+    if flags & !CLOSES_WITH_EXEC != 0 {
+        return Some(Err(Errno::EINVAL.into()));
+    }
     let out = Span::of(out, BYTES)?;
     let made = once_free(|| kernel::pipe(caller(), flags))?;
     Some(made.map(|ends| {
-        out.put_word::<0>(ends & 0xffff);
-        out.put_word::<4>(ends >> 16);
+        out.put_word::<0>(ends & pipe_ends::READS);
+        out.put_word::<4>(ends >> pipe_ends::WRITES_SHIFT);
         0
     }))
 }

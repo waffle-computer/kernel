@@ -246,6 +246,10 @@ export const FILE_CASES: Cases = {
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => p.call("fd_read", 0, FAR, 1, 0),
   },
+  "read without a place for the count": {
+    prepare: (p) => open(p, "/etc/passwd"),
+    call: (p) => p.call("fd_read", 0, 0, 0, FAR),
+  },
   // In one piece: TypeScript makes a change of each, and Rust one of all.
   "write a file": {
     prepare: (p) => open(p, "/open/a", { rights: READ_WRITE }),

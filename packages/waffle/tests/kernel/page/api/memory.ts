@@ -27,10 +27,13 @@ export function memoryFor(at: KernelLayout): TestMemory {
   const core = { ...compiled, tables: newTables(at) }
   return { memory: wordsOf(core), core }
 }
-/** As `System` makes them. Here a core that doesn't start is an error of the test. */
-export function pageCoreFor(kernel: Kernel, core: CoreModules | undefined): PageCore | undefined {
-  const fail = (error: unknown): never => {
-    throw error
-  }
-  return core && new PageCore(kernel, core, fail)
+const fail = (error: unknown): never => {
+  throw error
+}
+/** As `System` makes it for the page's `kernel`. Here a core that doesn't start is an error of the test. */
+export function pageCore(kernel: Kernel, modules: CoreModules | undefined): PageCore | undefined {
+  if (!modules) return undefined
+  const core = new PageCore(kernel, modules, fail)
+  kernel.pageCore = core
+  return core
 }

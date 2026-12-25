@@ -21,7 +21,9 @@ import {
   LOCK_NUMBER,
   UNDO_PAIRS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Fifo, FIFO_BASE, MAX_FIFOS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
+import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type CombinedCalls, Head, type KernelLayout } from "../core.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -43,7 +45,9 @@ type Reasons = Readonly<Record<string, string>>
 const WITHOUT_LOCK: Reasons = {
   "masks::change_mask": "the mask of the calling thread, which only it changes",
   "reads::step_alone": "the position in a file that no other process has",
+  "positions::move_position": "the same",
   "reads::mark_used": "a hint for the disk Worker",
+  "saves::ask": "words that only tell the disk Worker that somebody asks",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
   "memories::count_memory": "only the Worker itself counts what its programs have",
@@ -192,6 +196,7 @@ const ROWS: readonly Rows[] = [
     count: rows.MAX_SOCKETS,
     state: rows.Socket.State,
   },
+  { first: FIFO_BASE, words: Fifo.WORDS, count: MAX_FIFOS, state: Fifo.Inode },
 ]
 /** Where the row with this word says whether it is free. */
 function stateOf(word: number): number | undefined {
@@ -287,6 +292,18 @@ export async function checkStores(core: string | undefined): Promise<void> {
       if (!isFill(site)) say("something that is not written down")
       else if (isLost(word, site)) say("into a row that the same change has freed")
     }
+  }
+}
+/** The same for one of several parts in this process. What stores and may not is wrong in that part. */
+export async function withStoresChecked(part: () => Promise<PartResult>): Promise<PartResult> {
+  strayStores.clear()
+  await checkStores(Core.CHECKED)
+  try {
+    const { text, bad } = await part()
+    return { text, bad: bad.concat(Array.from(strayStores)) }
+  } finally {
+    watch.stores = undefined
+    await saveReached()
   }
 }
 /** For `listed.ts`, when it asks for that. Each process has a file of its own there. */

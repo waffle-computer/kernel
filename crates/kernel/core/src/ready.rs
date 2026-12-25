@@ -8,7 +8,7 @@
 use crate::calls::{Behind, Caller};
 use crate::pipes::{self, End};
 use crate::waits::look_again_at;
-use crate::{epoll, events, notices, process_files, signal_files, sockets, timers};
+use crate::{epoll, events, fifos, notices, process_files, signal_files, sockets, timers};
 use abi::layout::Errno;
 use abi::questions::{Ready, Want};
 use abi::times::Moment;
@@ -158,6 +158,7 @@ fn readiness_of(
             let has_room = want.writes() && pipes::has_room(locked, pipe);
             writes.only_if(has_room).and(is_broken)
         }
+        Behind::Fifo => fifos::readiness(locked, row, want),
         Behind::Terminal => {
             let input = row.terminal().get().row().input().get();
             reads.only_if(pipes::has_bytes(input)).and(writes)
@@ -195,6 +196,7 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want) -> Result<Lists, Unsai
         Behind::Store => [None, None],
         Behind::Pipe(End::Read) => only(row.pipe().get().row().read_wait()),
         Behind::Pipe(End::Write) => only(pipes::wait_for_room(locked, row.pipe().get())),
+        Behind::Fifo => fifos::lists_of(locked, row),
         Behind::Terminal => {
             let input = row.terminal().get().row().input().get();
             only(input.row().read_wait())

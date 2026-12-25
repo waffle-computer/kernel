@@ -3,8 +3,8 @@ use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, notices, pipe,
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    BlockId, EpollId, EventId, FileId, HandleId, InotifyId, PipeId, ProcessFileId, SignalFileId,
-    Slot, SocketId, TerminalId, TimerId, WatchId, WorkerId,
+    BlockId, EpollId, EventId, FifoId, FileId, HandleId, InotifyId, PipeId, ProcessFileId,
+    SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::Pid;
@@ -21,7 +21,7 @@ row! {
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
         /// What it is open on: a handle of the store, a pipe, or whatever else its kind says. For the others it is the number of a row.
-        target: Word<u32> = TARGET;
+        target: Word<i32> = TARGET;
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
         terminal: Word<TerminalId> = TARGET;
@@ -32,8 +32,13 @@ row! {
         socket: Word<SocketId> = TARGET;
         inotify: Word<InotifyId> = TARGET;
         process: Word<ProcessFileId> = TARGET;
+        fifo: Word<FifoId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
+        /// The handle on the name of a FIFO.
+        name: Word<OrZero<HandleId>> = AUX;
+        /// How often the other end of a FIFO had been opened when this one was. Whoever finds another number there has met somebody.
+        others: Word<u32> = OWN;
         /// How many want to hear of it as long as it is open.
         watches: Word<u32> = WATCHES;
         mark: Word<i32> = MARK;
@@ -70,9 +75,12 @@ impl FileFlags {
         FileFlags((flags & kernel::FILE_FLAGS | access << kernel::FILE_ACCESS | path_only) as u32)
     }
     #[inline(always)]
+    pub fn is_path_only(self) -> bool {
+        self.0 & kernel::FILE_PATH_ONLY as u32 != 0
+    }
+    #[inline(always)]
     fn allows(self, wanted: i32) -> bool {
-        self.0 & kernel::FILE_PATH_ONLY as u32 == 0
-            && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
+        !self.is_path_only() && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
     }
     #[inline(always)]
     pub fn may_read(self) -> bool {

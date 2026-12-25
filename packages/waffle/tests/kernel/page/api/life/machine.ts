@@ -11,11 +11,11 @@ import {
   SharedStore,
   StoreErrno,
 } from "../../../core.ts"
-import { memoryFor, pageCoreFor } from "../memory.ts"
+import { memoryFor, pageCore } from "../memory.ts"
 import { NO_END } from "../start-later.ts"
 
 const SIZES = { pages: 512, processes: 64 }
-const FOLDERS = ["/bin", "/etc", "/tmp"]
+const FOLDERS = ["/bin", "/dev", "/etc", "/tmp"]
 
 /** `stop` says at the end whether all files were saved. */
 export function machineOf(
@@ -26,7 +26,7 @@ export function machineOf(
   const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const core = pageCoreFor(kernel, modules)
+  const core = pageCore(kernel, modules)
   const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
   for (const path of FOLDERS) files.makeDirs(path)
   kernel.mutex.mayPark = false

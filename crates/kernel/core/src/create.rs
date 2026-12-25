@@ -132,14 +132,16 @@ impl NewFile {
         marked.fill(new.field(Inode::volume), directory.volume().get());
         marked.fill(new.field(Inode::file), number.file);
         marked.fill(new.field(Inode::above), 0);
-        // A directory has its parent in the word where another file has `aux`, and its count of names where that has `named`.
+        // Words that mean one thing for a directory and another for the rest are filled once, for both. The compiler would join two
+        // fills of the same word, and then no test can tell any more that it was one. `aux` is the parent of a directory, and its
+        // count is `named` for another file.
         let (aux, cookie) = if is_directory {
             (parent.word(), store::FIRST_COOKIE)
         } else {
             (maker.aux, 0)
         };
         marked.fill(new.field(Inode::aux), aux);
-        marked.fill(new.field(Inode::named), 0);
+        marked.fill(new.field(Inode::count), 0);
         marked.fill(new.field(Inode::cookie), cookie);
         if is_directory {
             marked.fill(new.field(Inode::first), None);

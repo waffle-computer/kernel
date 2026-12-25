@@ -51,6 +51,7 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
   const modules = await compileCore(buildOf(core, bytesOf))
   const isStepped = core !== Core.RUST
   answering.isStepped = isStepped
+  answering.isRepaired = true
   answering.tables = (at) => {
     const tables = newTables(at)
     const words = tables.buffer as unknown as SharedArrayBuffer
@@ -88,10 +89,12 @@ const NO_WAITS: Omit<Waits, "pause"> = {
 
 /** A test may look at every pause, see `store-check.ts`. */
 export const watch: {
-  stores?: (
-    tables: WebAssembly.Memory,
-    calls: CombinedCalls,
-  ) => (site: number, address: number) => void
+  stores?:
+    | ((
+        tables: WebAssembly.Memory,
+        calls: CombinedCalls,
+      ) => (site: number, address: number) => void)
+    | undefined
 } = {}
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
 function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => void): Sim {

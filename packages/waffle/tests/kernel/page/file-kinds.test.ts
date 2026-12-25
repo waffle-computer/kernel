@@ -34,7 +34,8 @@ import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
 /** Ready as soon as it is told its number. */
 class ReadyWorker extends PlayedWorker {
-  override postMessage(): void {
+  override postMessage(message?: unknown): void {
+    super.postMessage(message)
     queueMicrotask(() => this.onmessage?.({ data: { ready: true } }))
   }
 }

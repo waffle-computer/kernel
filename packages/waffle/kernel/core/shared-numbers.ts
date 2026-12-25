@@ -50,6 +50,15 @@ export const Step = {
   SPLIT: 256,
 } as const
 
+/** How `open` takes a path. The lowest bits are those of its access, and from `FD_FLAGS_SHIFT` on are the flags of the descriptor. */
+export const OpenHow = {
+  ACCESS: 3,
+  FOLLOW: 4,
+  /** `finish_open` never comes, so nothing changes when it would have to. */
+  WHOLE: 8,
+  FD_FLAGS_SHIFT: 8,
+} as const
+
 /** To whom a job goes, when it is not a certain Worker, which has its number there. */
 export const JobFor = {
   /** Whoever can take it first. */
@@ -61,6 +70,9 @@ export const JobFor = {
 /** What `claim_signal` answers: the number that the tables have for the signal, and whether another thread of the process sent it. */
 export const Claimed = { SIGNAL: 63, FROM_THREAD: 64 } as const
 
+/** The descriptors of a new pipe in one word: the one to read from, and above it the one to write to. */
+export const PipeEnds = { READS: 0xffff, WRITES_SHIFT: 16 } as const
+
 /** How `wait` looks for a child. From `EVENTS_SHIFT` on are the bits of `WaitEvent` that it is about. */
 export const WaitHow = {
   /** It does not wait when there is nothing to tell. */
@@ -69,6 +81,9 @@ export const WaitHow = {
   KEEPS: 2,
   EVENTS_SHIFT: 8,
 } as const
+
+/** How the child of a `posix_spawn` begins. Without a bit it is there as after `fork`. */
+export const SpawnHow = { BEGINS_SESSION: 1, HAS_GROUP: 2, HAS_MASK: 4 } as const
 
 /** What `take_over` answers besides a count: the Worker that is gone didn't have the lock, or somebody else has it by now. */
 export const TakenOver = { NOT_THEIRS: -(2 ** 31) } as const

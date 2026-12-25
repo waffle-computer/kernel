@@ -32,7 +32,7 @@ pub extern "C" fn watch_file(
     };
     lock::with(&mut outside, me.worker, |locked| {
         let inotify = inotify_of(me, fd, mask)?;
-        let asked = given.by(me)?;
+        let asked = given.by(locked.quiet(), me)?;
         let who = asked.who;
         let inode = find(locked.quiet(), asked)?;
         add(locked, who, inotify, inode, mask)

@@ -1,11 +1,7 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
 import { addedTo } from "../../../../../kernel/core-install.ts"
-import {
-  installImage,
-  loadImage,
-  type ProgramRow,
-  SystemImage,
-} from "../../../../../kernel/late/system-image.ts"
+import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
+import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
@@ -16,12 +12,13 @@ import {
   type KernelLayout,
   kernelLayout,
   PAGE_OWNER,
+  type PageCore,
   SharedStore,
   StoreErrno,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
-import { memoryFor, pageCoreFor } from "../memory.ts"
+import { memoryFor, pageCore } from "../memory.ts"
 import { startLater } from "../start-later.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
@@ -52,6 +49,8 @@ export interface FileRuntime {
   readonly files: PageFiles
   /** As a program has them. */
   readonly others: Files
+  /** Nothing when all of it is in TypeScript. */
+  readonly core: PageCore | undefined
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -77,7 +76,7 @@ export async function fileRuntime({
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, resolve } = startLater(options)
-  const core = pageCoreFor(kernel, modules)
+  const core = pageCore(kernel, modules)
   const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
@@ -98,6 +97,7 @@ export async function fileRuntime({
     filesystem: runtime.filesystem,
     files,
     others,
+    core,
     image,
     memory,
     at,

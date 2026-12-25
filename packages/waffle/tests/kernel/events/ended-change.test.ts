@@ -10,7 +10,7 @@ import {
   makeWorld,
   newWorker,
   OTHER,
-  putBack,
+  copyInto,
   restore,
   tablesOf,
   WORKER,
@@ -42,7 +42,7 @@ function endsAfter(steps: number, { kernel, at, tasks }: World, change: Change):
     if (!(error instanceof Ended)) throw error
   }
   if (!relic) return false
-  putBack(live, relic)
+  copyInto(live, relic)
   return true
 }
 /** What is wrong after each step at which the Worker can end. */

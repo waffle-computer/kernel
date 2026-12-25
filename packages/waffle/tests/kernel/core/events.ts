@@ -156,7 +156,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("7 bytes for a number", program.write(event), Errno.INVAL)
     f.equal("127 bytes for a signal", program.takeSignals(signals, SIGNAL_RECORD - 1), Errno.INVAL)
     for (const fd of [timer, signals]) f.equal(`write to ${fd}`, program.add(fd, 1n), Errno.INVAL)
-    f.equal("the signal still waits", kernel.proc(h.task.slot, P.Pending), 1 << Signal.INT)
+    f.equal("the signal still waits", kernel.waitingSignals(h.task.slot), 1 << Signal.INT)
     f.isWhole(h)
   },
   "a number in two pieces"(f) {
@@ -425,7 +425,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const signal of [Signal.INT, Signal.HUP]) send(h, signal)
     f.equal("two at once", program.takeSignals(fd), "1 0 0 0, 2 0 0 0")
     f.equal("no more", program.takeSignals(fd), Errno.AGAIN)
-    f.equal("what waits", kernel.proc(h.task.slot, P.Pending), 1 << Signal.TSTP)
+    f.equal("what waits", kernel.waitingSignals(h.task.slot), 1 << Signal.TSTP)
     const others = setOf(Signal.TSTP, Signal.KILL, Signal.STOP)
     f.equal("ask for others", program.signalfd(fd, others), fd)
     f.equal("nor later", wanted(), 1 << Signal.TSTP)

@@ -1,16 +1,18 @@
 /** How the page ends a Worker. One thread plays all Workers. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { auditFiles, Files, Kernel, G, P, PAGE_OWNER, ProcState } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
 const UNFINISHED = 77
+const HOUR_MS = 3_600_000
 
 test("a Worker ends by itself in the middle of a change, just before the page wants to end it: the page doesn't wait for its lock", async () => {
   const { kernel, files, at, tasks } = makeWorld()
   const memory = kernel.words.buffer as SharedArrayBuffer
   const there = newWorker(memory, at, OTHER, tasks)
   const page = new Kernel(memory, at, PAGE_OWNER)
+  page.mutex.mayPark = false
   const undertaker = new Undertaker(page, new Files(memory, at, PAGE_OWNER + 1))
   there.kernel.begin()
   const slot = there.kernel.createHost(OTHER)
@@ -30,4 +32,38 @@ test("a Worker ends by itself in the middle of a change, just before the page wa
   expect(page.mutex.holder).toBe(0)
   expect(page.proc(slot, P.State)).not.toBe(ProcState.Running)
   expect(page.audit().concat(auditFiles(page, files))).toEqual([])
+})
+
+test("the page looks less and less often for the end of a Worker that never comes", async () => {
+  const { kernel, at, tasks } = makeWorld()
+  const memory = kernel.words.buffer as SharedArrayBuffer
+  newWorker(memory, at, OTHER, tasks).kernel.begin()
+  const page = new Kernel(memory, at, PAGE_OWNER)
+  page.mutex.mayPark = false
+  const undertaker = new Undertaker(page, new Files(memory, at, PAGE_OWNER + 1))
+  let ms = 0
+  const looksAt: number[] = []
+  const clock = spyOn(performance, "now").mockImplementation(() => ms)
+  const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+    look: () => void,
+    later = 0,
+  ) => {
+    ms += later
+    looksAt.push(ms)
+    undertaker.isOver = ms > HOUR_MS
+    queueMicrotask(look)
+  }) as unknown as typeof setTimeout)
+  try {
+    await undertaker.condemn({
+      worker: { terminate() {} } as unknown as Worker,
+      number: OTHER,
+      gone: new Promise(() => {}),
+    })
+  } finally {
+    clock.mockRestore()
+    timers.mockRestore()
+  }
+  // Most Workers are gone after a few milliseconds, and may have taken the lock in that time.
+  expect(looksAt.slice(0, 10)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  expect(looksAt.length / (HOUR_MS / 1000)).toBeLessThan(5)
 })

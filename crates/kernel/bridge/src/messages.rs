@@ -3,7 +3,7 @@
 use crate::program::{Pieces, Span};
 use crate::sockets::{NamePlace, no_place, staged_address};
 use crate::streams::{
-    EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, write_pieces,
+    EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, at_position, read_pieces, tries_for, write_pieces,
 };
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::Tried;
@@ -204,7 +204,7 @@ fn type_of(fd: i32) -> Here<u32> {
 fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32) -> Here<u32> {
     let mut tries =
         tries_for(bytes > WRITE_AT_ONCE).saying(late_if(flags & message::DONTWAIT != 0));
-    let moved = write_pieces(&mut tries, fd, Pieces::one(from), bytes);
+    let moved = write_pieces(&mut tries, Pieces::one(from), bytes, at_position(fd));
     tries.spend(moved.bytes);
     let is_broken = moved.is_broken() && moved.bytes == 0;
     if is_broken && flags & message::NOSIGNAL == 0 {
@@ -468,9 +468,13 @@ fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32) -> Here<u32> {
     };
     let mut tries = tries_for(bytes > READ_AT_ONCE).saying(how_of(flags) | all);
     let list = Pieces::one(into);
-    let moved = read_pieces(&mut tries, list, bytes, ends_with, |done, wanted, how| {
-        kernel::peek(caller(), fd, wanted, how, done)
-    });
+    let moved = read_pieces(
+        &mut tries,
+        list,
+        bytes,
+        ends_with,
+        &mut |done, wanted, how| kernel::peek(caller(), fd, wanted, how, done),
+    );
     tries.spend(moved.bytes);
     let Some(end) = moved.end else {
         // Whoever only looks begins anew.

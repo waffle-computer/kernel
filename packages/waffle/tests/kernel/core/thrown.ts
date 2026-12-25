@@ -26,6 +26,8 @@ const ROOM = 9000
 /** Fits into one step of the module, but goes out in parts when the pipe has only `LITTLE` room. */
 const PARTED = 6000
 const LITTLE = 3000
+/** No program has as much memory. */
+const NOWHERE = 0xffff_fff0
 const [OWN, FOREIGN, THIRD] = [0x41, 0x53, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
@@ -275,20 +277,22 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
   },
-  "a seek threw, and one in a new file with the same number follows"(f) {
+  "a call of TypeScript threw, and a seek in a new file with the same number follows"(f) {
     const h = new Hand(false)
     const program = new Program(h)
     begin(h, program)
-    const { files, five } = h.world
-    const fd = h.open("/open/a", { write: true })
-    const { seek } = files
-    files.seek = () => {
-      files.seek = seek
+    const { calls, five } = h.world
+    const fd = h.open("/open/a")
+    const { fdstat } = calls
+    calls.fdstat = (...asked) => {
+      calls.fdstat = fdstat
+      fdstat.apply(calls, asked)
       throw new RangeError("Maximum call stack size exceeded.")
     }
     f.equal(
-      "the seek threw",
-      isThrown(() => void program.seekTo(fd, 1)),
+      "the call threw",
+      // When there is no place for the answer, Rust asks TypeScript.
+      isThrown(() => void program.flagsTo(fd, NOWHERE)),
       true,
     )
     f.equal("a file that the thread still keeps", kept(h), 0)

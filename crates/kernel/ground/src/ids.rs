@@ -99,6 +99,10 @@ rows_of! {
     InotifyId below feature::MAX_INOTIFY;
     /// One file that they watch.
     FileWatchId below feature::MAX_WATCH_BLOCKS * (kernel::BLOCK_BYTES / FILE_WATCH_BYTES);
+    /// A FIFO that somebody has open.
+    FifoId below feature::MAX_FIFOS;
+    /// A lock on a file.
+    LockId below feature::MAX_LOCKS;
 }
 impl WorkerId {
     /// The Worker for programs without the tables. No other one has this number.

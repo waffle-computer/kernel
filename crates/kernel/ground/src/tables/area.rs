@@ -31,11 +31,13 @@ row! {
         out: Found = OUT;
         reply: [Own<i32>; 4] = OUT;
         pair: [Own<u64>; 2] = OUT;
+        times: [Own<Milliseconds>; 2] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
-        /// Where the last step of a `read` left the position of its file. A read that waits takes it along, because others read
-        /// meanwhile.
+        /// Where the rest begins that the first step of a long `read` leaves to the others, and how many bytes that has. It is
+        /// `NO_FILE` for what has no places.
         position: Own<f64> = POSITION;
+        rest: Own<u32> = REST;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.
@@ -62,6 +64,8 @@ row! {
         has_wakes: Own<bool> = ANY_WAKES;
         /// Hints: under which name a directory was found the last time.
         named: [Own<OrZero<EntryId>>; area::NAMES_KEPT as usize] = NAMED;
+        /// The process that was woken first when several were woken at once the last time.
+        first_woken: Own<u32> = FIRST_WOKEN;
         /// A call has found the lock taken. Its turn counts when it has given the lock back.
         has_waited: Own<bool> = HAS_WAITED;
     }
@@ -237,11 +241,11 @@ impl From<&'static [Own<i32>; 4]> for Loaded {
         Loaded(reply.as_ptr() as i32)
     }
 }
-impl From<Result<&'static [Own<u64>; 2], Refusal>> for Loaded {
+impl<T: Stored, const N: usize> From<Result<&'static [Own<T>; N], Refusal>> for Loaded {
     #[inline(always)]
-    fn from(result: Result<&'static [Own<u64>; 2], Refusal>) -> Loaded {
+    fn from(result: Result<&'static [Own<T>; N], Refusal>) -> Loaded {
         match result {
-            Ok(pair) => Loaded(pair.as_ptr() as i32),
+            Ok(words) => Loaded(words.as_ptr() as i32),
             Err(refusal) => Loaded(Answer::from(refusal).number()),
         }
     }

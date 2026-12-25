@@ -140,7 +140,10 @@ export function makeGuestImports(
       if (errno === BLOCK || errno === GONE) return errno
       if (errno !== 0) return endWrite(out, errno)
     }
-    return endWrite(out, 0)
+    if (seat.progress > 0) return endWrite(out, 0)
+    // All pieces are empty, so nobody has asked yet whether the descriptor is one to write to. Linux does.
+    const errno = writeAll(fd, 0, 0, false)
+    return errno === BLOCK || errno === GONE ? errno : endWrite(out, errno)
   }
   function writeAll(fd: number, from: number, length: number, goesOn: boolean): number {
     for (let since = 0; ;) {

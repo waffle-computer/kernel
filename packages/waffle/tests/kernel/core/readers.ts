@@ -17,7 +17,7 @@ import {
   copyOf,
   newWorker,
   OTHER,
-  putBack,
+  copyInto,
   restore,
   stopClock,
   type Tables,
@@ -126,7 +126,7 @@ function isStoppedAt(stop: number, doomed: World): boolean {
     return false
   } catch (error) {
     if (!(error instanceof Stopped)) throw error
-    putBack(live, relic!)
+    copyInto(live, relic!)
     return true
   } finally {
     left = Infinity

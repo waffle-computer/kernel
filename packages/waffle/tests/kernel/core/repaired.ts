@@ -13,7 +13,7 @@ import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
-import { Errno, Job, MAX_THREADS, NONE, P, Task } from "../core.ts"
+import { Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
 import { LONG, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -21,10 +21,14 @@ import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
 import {
+  closeAtExec,
+  closesAtExec,
+  dupTo,
   INFINITE,
   kill,
   limitsOf,
   mkdir,
+  pipe,
   rename,
   rmdir,
   setLimits,
@@ -35,7 +39,7 @@ import {
   unlink,
 } from "./programs.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
 import { chooseCore } from "./version.ts"
@@ -53,10 +57,6 @@ const [CORE, MEMORY] = [4, 9]
 /** Signals in a mask of the tables. */
 const maskOf = (...signals: readonly number[]): number =>
   signals.reduce((mask, one) => mask | (1 << one), 0)
-
-/** What a thread starts. */
-const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-const NEXT = { path: "/bin/next", args: new Uint8Array(4), name: "next" }
 
 /** A child in a group of its own, so that its parent can stop it, with two threads that hold back these signals. */
 function twoThreads(h: Hand, ...held: readonly number[]): Task {
@@ -144,6 +144,30 @@ const cases: Cases = {
     world.kernel.changeMask(task.slot, MaskChange.Unblock, mask)
     const handled = [1, 2, 3].map(() => world.kernel.claimSignal(task.slot))
     f.equal("what the handlers are called for", handled.join(), [Signal.INT, Signal.INT, 0].join())
+    f.isWhole(h)
+  },
+  "a signal says that a thread sent it, also when that one has ended since"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    const { kernel } = world
+    const program = new Program(h)
+    const takes = (what: string, ...told: readonly number[]): void => {
+      f.equal(what, program.claimSignal(), told[0])
+      f.equal(`who sent ${what}`, program.taken.join(), told.join())
+    }
+    for (const one of [Signal.INT, Signal.PIPE]) signal(h, one, SignalMode.HANDLE)
+    const second = thread(h, task, true)
+    as(h, new Task(second, task.pid, task.slot), () => threadKill(h, FIRST_THREAD, Signal.INT))
+    kernel.end(second, THREAD_OVER)
+    takes("the signal of the other thread", Signal.INT, FROM_THREAD, task.pid, 0)
+    signal(h, Signal.INT, SignalMode.RAISE)
+    takes("its own signal", Signal.INT, FROM_THREAD, task.pid, 0)
+    kill(h, task.pid, Signal.INT)
+    takes("a signal to its process", Signal.INT, 0, 0, 0)
+    kernel.kill(task.pid, Signal.INT)
+    takes("one that TypeScript sends", Signal.INT, 0, 0, 0)
+    kernel.tell(task.slot, FIRST_THREAD, Signal.PIPE)
+    takes("the signal for a pipe that nobody reads", Signal.PIPE, 0, 0, 0)
     f.isWhole(h)
   },
   "what waits for the first thread alone ends with it when another one starts a program"(f) {
@@ -494,6 +518,17 @@ const cases: Cases = {
     h.as(STRANGER)
     f.equal("of another user", limitsOf(h, CORE, owner.pid), -Errno.PERM)
     f.equal("a limit for another user", setLimits(h, CORE, [1n, 1n], owner.pid), -Errno.PERM)
+    f.isWhole(h)
+  },
+  "a flag or a mode without a meaning is refused, and nothing changes"(f) {
+    const h = new Hand(false)
+    f.equal("a file", h.open("/etc"), 0)
+    f.equal("a pipe", pipe(h, 2), -Errno.INVAL)
+    for (const flags of [4, 6, -1])
+      f.equal(`a copy with ${flags}`, dupTo(h, 0, 1, flags), -Errno.INVAL)
+    for (const mode of [3, -1]) f.equal(`the mode ${mode}`, closeAtExec(h, 0, mode), -Errno.INVAL)
+    f.equal("whether it closes at exec", closesAtExec(h, 0), 0)
+    f.equal("the next file", h.open("/etc"), 1)
     f.isWhole(h)
   },
 }

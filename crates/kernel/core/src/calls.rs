@@ -1,17 +1,17 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
 use crate::files::{self, Wanted};
-use crate::path::{SLASH, Who};
+use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::stat::{Head64, Question, stat};
-use abi::layout::{Errno, FileKind, Job, VERSION, caller};
-use abi::{Answer, Refusal};
+use abi::layout::{Errno, FileKind, Job, VERSION, caller, open_how};
+use abi::{Answer, Refusal, Small};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Owner, Slot, WorkerId};
-use ground::lock::Outside;
+use ground::lock::{Outside, Quiet};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
-use ground::tables::files::Descriptor;
+use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 
@@ -72,6 +72,15 @@ impl Caller {
     pub fn descriptor(self, fd: i32) -> Option<Descriptor> {
         Fd::from_program(fd).and_then(|fd| self.place(fd).get())
     }
+    /// The file at `fd`, for a call that does something with it. What `O_PATH` opened is only a name.
+    #[inline(always)]
+    pub fn file(self, fd: i32) -> Result<&'static File, Errno> {
+        let file = self.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+        if file.flags().get().is_path_only() {
+            return Err(Errno::EBADF);
+        }
+        Ok(file)
+    }
     #[inline(always)]
     pub fn has_threads(self) -> bool {
         !self.process.threads().is(0)
@@ -81,29 +90,12 @@ impl Caller {
     pub fn is_alone(self) -> bool {
         !self.has_threads() && self.thread.home().is(self.slot)
     }
-    /// The directory where a relative path starts. Another thread may go to another one meanwhile, or put another file at the
-    /// descriptor. Then somebody else gets the rows that this reads, so it reads them again.
-    #[inline(always)]
-    fn start(self, directory: i32) -> Result<InodeId, Refusal> {
-        loop {
-            let file = self.directory(directory);
-            let found = file.ok_or(Errno::EBADF.into()).and_then(inode_of);
-            if !self.has_threads() {
-                return found;
-            }
-            self.area().fence().settle_loads();
-            if self.directory(directory) == file {
-                return found;
-            }
-        }
-    }
     #[inline(always)]
     fn directory(self, directory: i32) -> Option<FileId> {
         if directory == AT_CWD {
-            return self.process.cwd().load();
+            return self.process.cwd().get();
         }
-        let fd = Fd::from_program(directory)?;
-        self.place(fd).load().map(Descriptor::file)
+        self.descriptor(directory).map(Descriptor::file)
     }
 }
 /// The directory of the store that is open there.
@@ -135,6 +127,8 @@ pub enum Behind {
     Store,
     /// One end of a pipe.
     Pipe(End),
+    /// A name in the store, and a pipe.
+    Fifo,
     /// A terminal, which stays when nobody has it open.
     Terminal,
     /// An `eventfd`.
@@ -153,6 +147,25 @@ pub enum Behind {
     Elsewhere,
 }
 impl Behind {
+    /// Goes on for a file of the store. Everything else answers `otherwise`: it has no place on a disk, no bytes at a position and no
+    /// times or mode of its own.
+    #[inline(always)]
+    pub fn stored_or(self, otherwise: Errno) -> Result<(), Refusal> {
+        match self {
+            Behind::Store => Ok(()),
+            Behind::Pipe(_)
+            | Behind::Fifo
+            | Behind::Terminal
+            | Behind::Event
+            | Behind::Timer
+            | Behind::Signals
+            | Behind::Epoll
+            | Behind::Socket
+            | Behind::Watching
+            | Behind::Process => Err(otherwise.into()),
+            Behind::Elsewhere => Err(Refusal::NotHere),
+        }
+    }
     /// This names every kind there is. Whoever adds one gives it a name of its own in `Behind`, and then the compiler shows each
     /// place that has to know what it does.
     #[inline(always)]
@@ -176,7 +189,8 @@ impl Behind {
             FileKind::Socket => Behind::Socket,
             FileKind::Inotify => Behind::Watching,
             FileKind::Process => Behind::Process,
-            FileKind::Free | FileKind::Tty | FileKind::Master | FileKind::Fifo => Behind::Elsewhere,
+            FileKind::Fifo => Behind::Fifo,
+            FileKind::Free | FileKind::Tty | FileKind::Master => Behind::Elsewhere,
         }
     }
 }
@@ -220,9 +234,33 @@ pub struct Given {
     pub path: Head64,
 }
 impl Given {
-    /// What it asks now. Under the lock it stays so.
     #[inline(always)]
-    pub fn by(self, me: Caller) -> Result<Question, Refusal> {
+    pub fn new(directory: i32, follow: bool, bytes: u32, path: Head64) -> Given {
+        Given {
+            directory,
+            follow,
+            bytes,
+            path,
+        }
+    }
+    /// What it asks. Under the lock nobody changes the directory where it starts.
+    #[inline(always)]
+    pub fn by(self, _: Quiet, me: Caller) -> Result<Question, Refusal> {
+        self.asked(me)
+    }
+    /// The same without the lock. Nothing when another thread could go to another directory meanwhile, or put another file at the
+    /// descriptor: then somebody else gets the rows that lead to the old one. To read them again wouldn't show that for certain,
+    /// because the same row may be there again.
+    #[inline(always)]
+    pub fn alone(self, me: Caller) -> Option<Result<Question, Refusal>> {
+        if me.has_threads() && !self.is_absolute() {
+            None
+        } else {
+            Some(self.asked(me))
+        }
+    }
+    #[inline(always)]
+    fn asked(self, me: Caller) -> Result<Question, Refusal> {
         if self.bytes == 0 {
             return Err(Errno::ENOENT.into());
         }
@@ -238,19 +276,29 @@ impl Given {
             path: self.path.cut(self.bytes),
         })
     }
-    /// Whether it still starts there, so that nobody else has got that directory's row since.
     #[inline(always)]
-    pub fn starts_at(self, me: Caller, start: InodeId) -> bool {
-        !me.has_threads() || self.start(me) == Ok(start)
+    fn is_absolute(self) -> bool {
+        u8x16_extract_lane::<0>(self.path.0) == SLASH
     }
     #[inline(always)]
     fn start(self, me: Caller) -> Result<InodeId, Refusal> {
-        if u8x16_extract_lane::<0>(self.path.0) == SLASH {
-            Ok(InodeId::ROOT)
-        } else {
-            me.start(self.directory)
+        if self.is_absolute() {
+            return Ok(InodeId::ROOT);
         }
+        inode_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
     }
+}
+
+/// A whole call that finds files by their paths. What links on the way have said counts at its end.
+#[inline(always)]
+pub fn with_paths<T: Small>(
+    caller: u32,
+    make: impl FnOnce(&mut Outside, Caller) -> Result<T, Refusal>,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let made = make(&mut outside, me);
+    charge_links(&outside, me.area());
+    made.into()
 }
 
 /// Where the fields are, or a negative answer.
@@ -275,7 +323,7 @@ pub extern "C" fn stat_into(
     stat(&mut outside, me, given).into()
 }
 
-/// `how` has the access in its lowest two bits, then whether to follow links, then from bit 8 on the flags of the descriptor.
+/// `how` is made of the bits of `layout::open_how`.
 #[unsafe(no_mangle)]
 pub extern "C" fn open(
     caller: u32,
@@ -289,23 +337,27 @@ pub extern "C" fn open(
     c: v128,
     d: v128,
 ) -> Answer {
-    const ACCESS: i32 = 3;
-    const FOLLOW: i32 = 4;
-    const FD_FLAGS_SHIFT: i32 = 8;
     let (me, mut outside) = begin(caller);
     let wanted = Wanted {
         flags,
-        access: how & ACCESS,
-        fd_flags: how >> FD_FLAGS_SHIFT,
+        access: how & open_how::ACCESS,
+        fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
+        is_whole: how & open_how::WHOLE != 0,
     };
     let given = Given {
         directory,
-        follow: how & FOLLOW != 0,
+        follow: how & open_how::FOLLOW != 0,
         bytes,
         path: Head64(a, b, c, d),
     };
     files::open(&mut outside, me, given, wanted).into()
+}
+/// The same for a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+#[unsafe(no_mangle)]
+pub extern "C" fn open_staged(caller: u32, flags: i32, how: i32, mode: i32, bytes: u32) -> Answer {
+    let Head64(a, b, c, d) = Head64::at(owner_of(caller).area().staged(0));
+    open(caller, AT_CWD, flags, how, mode, bytes, a, b, c, d)
 }
 
 #[unsafe(no_mangle)]

@@ -21,7 +21,7 @@ import { PageWatches } from "../../../kernel/page/page-watch.ts"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
-import { memoryFor, pageCoreFor } from "./api/memory.ts"
+import { memoryFor, pageCore } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
 import { type Played, Side, STEPS } from "./lock-worker.ts"
 
@@ -61,7 +61,7 @@ function pageStore() {
   const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const page = new Kernel(memory, at, PAGE_OWNER)
-  const core = pageCoreFor(page, modules)
+  const core = pageCore(page, modules)
   const files = new PageFiles(memory, at, NO_END, core && new FilesInRust(core))
   page.mutex.mayPark = false
   page.handles = files

@@ -2,6 +2,10 @@
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Job, P, Task } from "../core.ts"
 
+/** For `kernel.replace`: the program that a thread starts, and what `/proc` says of it. */
+export const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+export const NEXT = { path: "/bin/next", args: new Uint8Array(4), name: "next" }
+
 export const childOf = (h: Hand, task: Task, worker?: number): Task => {
   const { kernel } = h.world
   const slot = kernel.fork(task.slot)

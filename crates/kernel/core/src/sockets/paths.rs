@@ -58,7 +58,7 @@ pub fn at_path(quiet: Quiet, caller: u32, bytes: u32) -> Packed<Result<SocketId,
 }
 #[inline(always)]
 fn find_file(quiet: Quiet, me: Caller, bytes: u32) -> Result<SocketId, Refusal> {
-    let question = path_of(me, put_aside(me, bytes)).by(me)?;
+    let question = path_of(me, put_aside(me, bytes)).by(quiet, me)?;
     let file = find(quiet, question)?.row();
     if !question.who.may(file, file.mode().get(), may::WRITE) {
         return Err(Errno::EACCES.into());
@@ -85,7 +85,7 @@ pub fn bind_to_path(outside: &mut Outside, me: Caller, fd: i32, bytes: u32) -> R
             return Err(Errno::EAFNOSUPPORT.into());
         }
         let name = put_aside(me, bytes);
-        let question = path_of(me, name).by(me)?;
+        let question = path_of(me, name).by(edit.quiet(), me)?;
         let mode = EVERYTHING & !me.process.umask().get();
         let file = make_named(
             edit,
