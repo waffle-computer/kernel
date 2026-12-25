@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util"
 import { availableParallelism } from "node:os"
 import { Engine, isBrowser, Kernel, When } from "./names.ts"
-import type { Suite } from "./suite.ts"
+import { partsFor } from "./suite.ts"
 import { listed, SUITES } from "./suites.ts"
 
 export interface Job {
@@ -134,7 +134,9 @@ function jobsOf(
     .flatMap((engine) =>
       kernelsFor(engine, kernels)
         .filter((kernel) => suite.kernels.includes(kernel))
-        .flatMap((kernel) => partsOf(suite, { suite: name, engine, kernel }, group)),
+        .flatMap((kernel) =>
+          partsFor(suite, engine, group).map((part) => ({ suite: name, engine, kernel, part })),
+        ),
     )
   if (jobs.length === 0 && group === undefined) throw new UsageError(`${name} doesn't run there`)
   return jobs
@@ -143,12 +145,4 @@ function jobsOf(
 function kernelsFor(engine: Engine, kernels: readonly Kernel[]): readonly Kernel[] {
   if (engine === Engine.Linux) return kernels.slice(0, 1)
   return engine === Engine.Safari ? kernels.filter((kernel) => kernel === Kernel.New) : kernels
-}
-function partsOf(
-  { parts, onChange }: Suite,
-  job: Omit<Job, "part">,
-  group: string | undefined,
-): Job[] {
-  const chosen = group === When.Change && onChange ? (onChange[job.engine] ?? []) : parts
-  return chosen.map((part) => ({ ...job, part }))
 }
