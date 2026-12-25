@@ -11,6 +11,7 @@ export const failures = {
   EAGAIN: { code: 11, wasi: 6 },
   EIO: { code: 5, wasi: 29 },
   ETXTBSY: { code: 26, wasi: 74 },
+  EADDRINUSE: { code: 98, wasi: 3 },
 } as const
 export type StartFailure = keyof typeof failures
 

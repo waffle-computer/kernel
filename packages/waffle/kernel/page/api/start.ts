@@ -82,7 +82,11 @@ function runtimeOf(
   const around = { start, view, leavePage, onError: errorsOf(options) }
   const { page, api } = live(options, readLife(options), around)
   const startNetwork = networkFor(page)
-  const openGateway: OpenGateway = async (egress) => (await startNetwork()).openGateway(egress)
+  const openGateway: OpenGateway = async (egress) => {
+    // A command may come so far only when the network has ended already.
+    page.ending.mustGoOn()
+    return (await startNetwork()).openGateway(egress)
+  }
   return joined(
     api,
     programsOf(page, openStreams, openGateway),
