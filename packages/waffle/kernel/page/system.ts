@@ -542,7 +542,6 @@ export class System {
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
     this.burying.delete(number)
     this.lockNames.delete(lockName)
-    this.sayRoom()
     this.startMissing()
     return burial
   }
@@ -574,8 +573,6 @@ export class System {
     const { words } = this.kernel
     while (!this.stopped) {
       const now = Atomics.load(words, G.Demand)
-      // The pause after a failed start may be over. Until programs hear of that, they share Workers and ask for none.
-      this.sayRoom()
       // Also when nobody has asked: there may have been no room when somebody did.
       this.startMissing()
       this.endResting()
@@ -587,6 +584,8 @@ export class System {
   /** One for each process in the queue, or a spare one, and those that were lost. All start at the same time. */
   private startMissing(): void {
     if (!this.starts.isPossible || this.isEnding) return
+    // The pause after a failed start may just have ended. Until programs hear of that, they share Workers and ask for none.
+    this.sayRoom()
     if (this.lacks(LANES)) void this.startOrPause(LANES)
     const free = this.limit - this.count
     const needed = Math.max(Number(this.lacks(HOME)), this.kernel.missingWorkers(this.starting))

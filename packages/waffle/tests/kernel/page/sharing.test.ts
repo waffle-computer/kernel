@@ -2,7 +2,7 @@
  * When a Worker that computes takes another program from the queue, and when it leaves that one to a Worker that is only starting.
  * Real tables, and Workers that the test speaks for.
  */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { HOME, Kernel, NONE, PAGE_OWNER, QUEUE_BASE, startFor } from "../core.ts"
@@ -15,6 +15,8 @@ const SOON_MS = 50
 const LATE_MS = 200
 /** No Worker takes that long to start, unless something is wrong. */
 const TOO_LATE_MS = 2_000
+/** So long after a failed start the page tries again. */
+const PAUSE_MS = 250
 const USER = 1000
 const START = packStart({
   path: "/bin/any",
@@ -126,4 +128,24 @@ test("nobody waits for a Worker whose start has failed when others start after i
   await arrival(3)
   queue(1)
   expect(sharing()).toEqual([false, true, true])
+})
+test("nor when the pause after a failed start ends while the page looks at it", async () => {
+  queue(2)
+  first.demandWorker()
+  await arrival(2)
+  const failedAt = performance.now()
+  const clock = spyOn(performance, "now").mockReturnValue(failedAt)
+  try {
+    for (const worker of workers) worker.onerror!({ message: "" })
+    while (system.remotes.size > 2) await Bun.sleep(1)
+    take()
+    // Only the next look is still in the pause.
+    clock.mockReturnValue(failedAt + PAUSE_MS).mockReturnValueOnce(failedAt + PAUSE_MS - 1)
+    first.demandWorker()
+    await arrival(3)
+    queue(1)
+    expect(sharing()).toEqual([false, true, true])
+  } finally {
+    clock.mockRestore()
+  }
 })
