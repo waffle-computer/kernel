@@ -76,7 +76,11 @@ const LIBC_MORE: Readonly<Record<string, More>> = {
 /** Programs of the Open POSIX Test Suite without threads. */
 const SINGLE = /^posix-sem-(?!unlink-[79]-1)/
 
-function program(group: Group, guest: Guest, more: More & { expected?: string } = {}): MainProgram {
+function program(
+  group: Group,
+  guest: Guest,
+  more: More & { name?: string; expected?: string } = {},
+): MainProgram {
   return {
     name: `${group}/${guest.name}`,
     guest,
@@ -115,13 +119,14 @@ async function ofLibc(): Promise<MainProgram[]> {
     .map((name) => {
       const source = join(tests, `${name}.c`)
       const guest = {
-        name,
+        // One of them is `sleep.c`, and there is a released `sleep`.
+        name: `${Group.Libc}.${name}`,
         source,
         support,
         flags: [`-I${common}`],
         isThreaded: isThreaded(readFileSync(source, "utf8")),
       }
-      return program(Group.Libc, guest, LIBC_MORE[name])
+      return program(Group.Libc, guest, { name: `${Group.Libc}/${name}`, ...LIBC_MORE[name] })
     })
 }
 function ofPosix(name: string): MainProgram {

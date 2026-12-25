@@ -29,8 +29,8 @@ The page is not cross-origin isolated. Waffle requires `SharedArrayBuffer` and d
 
 In a source checkout, run `bun run prepare:package` at the root to generate
 `packages/waffle/dist/`. For a packaged install, check the resolved package
-version and its Node exports. Pass [`nodeWorkers()`](getting-started.md#run-on-node)
-instead of browser worker URLs.
+version and its Node exports. Leave out the option `workers`, which is for pages:
+[on Node](guides/node-host.md) the runtime starts its own threads.
 
 ## `A live page runtime already owns this page`
 

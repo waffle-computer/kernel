@@ -1,5 +1,6 @@
 /** The older C test programs, in Bun and in pages. See `main-c-programs.ts` for where they are. */
-import type { Machine, Ran } from "../hosts/machine.ts"
+import type { CaseTime } from "../runner/case-time.ts"
+import { HUNG, type Machine, type Ran } from "../hosts/machine.ts"
 import { knownFor } from "./c-programs-known.ts"
 import { machineFor } from "../runner/machines.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
@@ -24,7 +25,7 @@ async function cPrograms(run: TestRun): Promise<void> {
   await machine.boot()
   for (const each of chosen) {
     const known = knownFor(run.plan, each.name)
-    await run.test(each.name, () => check(machine, each, longestFor(known)), { known })
+    await run.test(each.name, (time) => check(machine, each, longestFor(known), time), { known })
   }
   await machine.dispose()
 }
@@ -32,11 +33,14 @@ async function check(
   machine: Machine,
   program: MainProgram,
   limitMs: number,
+  time: CaseTime,
 ): Promise<string | undefined> {
   const { guest, argv, env, cwd, asRoot, expected, match, status } = program
   await machine.begin({})
   const command = [`/usr/bin/${guest.name}`].concat(argv)
-  const ran = await machine.run({ argv: command, env, cwd, asRoot, limitMs })
+  const ran = await machine.run({ argv: command, env, cwd, asRoot, limitMs: time.atMost(limitMs) })
+  // Then the machine has begun anew.
+  if (ran.status === HUNG) time.cut()
   const wanted = expected === undefined ? undefined : await Bun.file(expected).text()
   const isRight =
     ran.status === status &&

@@ -1622,19 +1622,20 @@ real exits 126/127.
 
 Host/browser `ProcessExit` keeps a named `error`, Linux-style `code`, and
 `status: null` for startup failures. The shared atomic startup tag remains 3;
-it is separate from guest WaitResult kind 2. These are the nine produced errors:
+it is separate from guest WaitResult kind 2. These are the ten produced errors:
 
-| Error   | Host code | Guest WASI value | Cause                                                                                                                                                                                                                                                   |
-| ------- | --------: | ---------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ENOENT  |         2 |               44 | Missing executable or missing path component                                                                                                                                                                                                            |
-| EACCES  |        13 |                2 | Directory, non-regular node, non-executable regular file, file on a `noexec` mount, denied ancestor search, missing launchability, or command-root policy refusal (script, host command, host adapter, non-Wasm file, or disallowed cooperative module) |
-| ENOTDIR |        20 |               54 | A file used as a directory, including a trailing slash on a file                                                                                                                                                                                        |
-| ELOOP   |        40 |               32 | Symlink loop, bounded interpreter-script recursion, or an interpreter cycle                                                                                                                                                                             |
-| ENOEXEC |         8 |               45 | Executable regular file without a supported image/shebang on guest exec/spawn, invalid/unsupported Wasm at rewrite/compile, or absent/noncallable `_start` or non-memory `memory` export                                                                |
-| ENOMEM  |        12 |               48 | Allocation failure during loading or host/Worker setup                                                                                                                                                                                                  |
-| EAGAIN  |        11 |                6 | Process/setup resource capacity exhausted after reservation                                                                                                                                                                                             |
-| EIO     |         5 |               29 | Other loader or host setup failure                                                                                                                                                                                                                      |
-| ETXTBSY |        26 |               74 | Somebody wrote to the program's file while it was read                                                                                                                                                                                                  |
+| Error      | Host code | Guest WASI value | Cause                                                                                                                                                                                                                                                   |
+| ---------- | --------: | ---------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ENOENT     |         2 |               44 | Missing executable or missing path component                                                                                                                                                                                                            |
+| EACCES     |        13 |                2 | Directory, non-regular node, non-executable regular file, file on a `noexec` mount, denied ancestor search, missing launchability, or command-root policy refusal (script, host command, host adapter, non-Wasm file, or disallowed cooperative module) |
+| ENOTDIR    |        20 |               54 | A file used as a directory, including a trailing slash on a file                                                                                                                                                                                        |
+| ELOOP      |        40 |               32 | Symlink loop, bounded interpreter-script recursion, or an interpreter cycle                                                                                                                                                                             |
+| ENOEXEC    |         8 |               45 | Executable regular file without a supported image/shebang on guest exec/spawn, invalid/unsupported Wasm at rewrite/compile, or absent/noncallable `_start` or non-memory `memory` export                                                                |
+| ENOMEM     |        12 |               48 | Allocation failure during loading or host/Worker setup                                                                                                                                                                                                  |
+| EAGAIN     |        11 |                6 | Process/setup resource capacity exhausted after reservation                                                                                                                                                                                             |
+| EIO        |         5 |               29 | Other loader or host setup failure                                                                                                                                                                                                                      |
+| ETXTBSY    |        26 |               74 | Somebody wrote to the program's file while it was read                                                                                                                                                                                                  |
+| EADDRINUSE |        98 |                3 | Something that the start needs has the port already                                                                                                                                                                                                     |
 
 A start opens the file that the program's name leads to, once. Permissions, the interpreter line and
 the program itself all come from that open file, so what somebody does to a link or a name
@@ -2300,7 +2301,7 @@ set `SA_RESTART`, as on Linux, where only the first signal taken meets the inter
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
 signal first, it is blocked, or the dispatcher left it pending, as libc does while it holds a lock of
-its own, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
+its own, the wait resumes instead of returning `EINTR`, and its time limit still counts. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 
@@ -4508,8 +4509,8 @@ below with musl's default `timeout:5` and `attempts:2` written out, and `/etc/ho
 `localhost` for both loopback families. A physical file at one of those paths replaces the
 synthetic one.
 
-The namespace reserves UDP and TCP port 53 when the network starts, so `bind` to port 53 on any
-loopback address, wildcard or family returns `EADDRINUSE`. A kernel DNS forwarder serves
+UDP and TCP port 53 belong to the kernel, so `bind` to port 53 on any loopback address, wildcard or
+family returns `EACCES`, as on Linux for a user who isn't root. A kernel DNS forwarder serves
 `127.0.0.1:53` (not `::1`), like Docker's embedded DNS or systemd-resolved's stub listener. It is
 not a listener: it never appears in listener snapshots or previews. It starts serving when the
 runtime serves its first socket lane or a page-side [name lookup](network-lookup.md) first needs

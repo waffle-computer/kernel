@@ -306,6 +306,8 @@
           "kernel/worker/{worker,admission-worker}.ts",
           "kernel/lane/{runner,worker}.ts",
           "kernel/page/disk-worker.ts",
+          // What a thread of Node or Bun loads first, and what `#host` names there and in a page.
+          "kernel/node/{entry,machine,none}.ts",
           // The program tools load it by path, as a part of the runtime.
           "kernel/worker/pack.ts",
           // A part of the kernel that nothing starts yet: several tabs on one workspace. It goes when its caller comes.
@@ -314,10 +316,11 @@
           "tests/*-browser{,-runner}.ts",
           // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
           "tests/kernel/run.ts",
-          "tests/kernel/runner/{part,fork-copies,shell-package}.ts",
+          "tests/kernel/runner/{part,fork-copies,shell-package,check-names}.ts",
           // Started by hand, when a recipe needs a new list of functions.
           "tests/kernel/runner/fork-functions.ts",
           "tests/kernel/hosts/{adapter,core-page,new-page}.ts",
+          "tests/kernel/page/api/node/host.ts",
           // The core's tests that CI starts by path, or somebody by hand: with other sizes than in the suites, in V8, and to time
           // two builds.
           "tests/kernel/core/{borders-node,hard-tests,listed,readers,refused,second-module,thrown,two-builds}.ts",

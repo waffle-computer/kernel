@@ -4,7 +4,7 @@
  */
 import { BLOCK, type ExecRequest, GONE, type SpawnRequest } from "../abi/calls.ts"
 import { candidates } from "../abi/exec-request.ts"
-import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
+import { causeOf, clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ENOEXEC, ENOMEM, SignalMode } from "../abi/wire.ts"
 import { type StartedAs, unpackStart } from "./start-request.ts"
@@ -38,6 +38,7 @@ import {
   Signal,
   signaled,
   THREAD_OVER,
+  Waiter,
   wasSignaled,
   hasBegun,
   isBeginning,
@@ -46,6 +47,7 @@ import {
   Task,
   type ThreadEntry,
 } from "../core.ts"
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
@@ -456,13 +458,13 @@ export abstract class Host implements Lifecycle {
   ): () => number | Promise<number>
 
   private made(program: Program): Image {
-    this.slots.counts.made++
     const { first } = program
     const memory = this.slots.takeMemory(program)
     const make = (): Image => this.make(program, memory)
     const image = memory
       ? this.budget.madeIn(memory, first.pages, make)
       : this.budget.made(first.pages, make)
+    this.slots.counts.made++
     if (memory) this.slots.begun(image)
     // It has not run yet, so its memory is what every later run must find.
     if (first.bytes.length < first.length)
@@ -491,7 +493,7 @@ export abstract class Host implements Lifecycle {
         this.slots.give(image)
         throw new RangeError("no memory left")
       } catch (error) {
-        if (error instanceof RangeError && tries < ROOM_TRIES) {
+        if (isFailedAllocation(error) && tries < ROOM_TRIES) {
           this.makeRoom()
           continue
         }
@@ -520,11 +522,13 @@ export abstract class Host implements Lifecycle {
     const kept = this.shared.take(program, memory.number)
     if (kept) return kept
     this.shared.counts.made++
-    return instantiate(
-      program,
-      makePlace(program, this.calls, this.placement, this.core, memory.memory),
-      this.entrance,
-      memory,
+    return memory.makeOn(() =>
+      instantiate(
+        program,
+        makePlace(program, this.calls, this.placement, this.core, memory.memory),
+        this.entrance,
+        memory,
+      ),
     )
   }
   protected launch(p: Task): Image | undefined {
@@ -655,17 +659,28 @@ export abstract class Host implements Lifecycle {
   /** The status it ended with, when it did. `error` is what it threw, or undefined when it returned. */
   protected outcome(image: Image, error: unknown): void {
     const p = image.place.seat.proc
-    // A stack that ran out may have left a call in the middle.
-    this.files.waiter = -1
     if (error !== undefined && error !== LEAVE) image.spoiled = true
-    this.conclude(p, error)
+    this.conclude(p, causeOf(image.place.seat, error))
   }
+  /** The program of `p` is no longer in any call. `error` as in `outcome`. */
   protected conclude(p: Task, error: unknown): void {
+    if (error !== undefined && error !== LEAVE) this.abandonCall()
     if (p.over !== undefined || p.next || p.moved) return
     const told = this.toldStatus(p)
     if (told !== undefined) p.over = told
     else if (error === undefined) p.over = p.slot === p.home ? exited(0) : THREAD_OVER
     else p.over = this.fault(p, error)
+  }
+  /**
+   * Whatever cut a program off, such as a full stack, may have done so in the middle of a call. Then others wait for its lock,
+   * and what it has noted here would count for the next call of somebody else.
+   */
+  private abandonCall(): void {
+    this.files.waiter = Waiter.NOBODY
+    this.calls.halfOpen = 0
+    this.core?.abandon()
+    this.kernel.abandon()
+    this.files.closeKept()
   }
   /** How it ends, when a signal or another thread has told it to. */
   private toldStatus({ slot }: Task): number | undefined {
@@ -1403,7 +1418,6 @@ export abstract class Host implements Lifecycle {
   /** Something went wrong before `p` ran here. */
   private failed(p: Task, error: unknown): undefined {
     p.next = undefined
-    this.files.waiter = -1
     this.conclude(p, error)
     const { image } = p
     if (!image) return void this.finish(p)
@@ -1474,7 +1488,7 @@ export abstract class Host implements Lifecycle {
   }
   /** A call threw in the middle, and there is no program that would end by it. Answers what the call says instead. */
   protected brokenOff(error: unknown): number {
-    this.files.waiter = -1
+    this.abandonCall()
     this.options.diagnostic?.(`cannot begin a command: ${String(error)}\n`)
     return -reasonOf(error)
   }
@@ -1549,13 +1563,14 @@ export abstract class Host implements Lifecycle {
     const slot = kernel.fork(p.slot)
     if (slot < 0) return slot
     const child = this.child(p, slot)
+    // Before anything can go wrong: whoever gives up the call has to find the child.
+    p.preparing = { request, child, done: 0 }
     kernel.setProc(slot, P.Critical, 0)
     for (let signal = 1; signal <= MAX_SIGNAL; signal++)
       if (request.signalDefault & (1n << BigInt(signal - 1)))
         calls.signal(child, signal, SignalMode.DEFAULT)
     if (request.signalMask !== undefined)
       calls.setSignalMask(child, MaskChange.Set, request.signalMask)
-    p.preparing = { request, child, done: 0 }
     const errno = this.setPlace(child, request)
     if (errno < 0) this.giveUp(p, p.preparing)
     return errno

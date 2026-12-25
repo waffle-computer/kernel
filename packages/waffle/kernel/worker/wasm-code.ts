@@ -98,6 +98,8 @@ export const I32 = 0x7f
 export const FUNCREF = 0x70
 export const VOID = 0x40
 export const HEADER_BYTES = 8
+/** For the engine a byte order mark at the beginning belongs to the name. */
+const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true })
 
 export function fail(reason: string): never {
   throw new WebAssembly.CompileError(`cannot prepare the program: ${reason}`)
@@ -142,7 +144,7 @@ export class Cursor {
   name(): string {
     const length = this.u32()
     this.at += length
-    return new TextDecoder().decode(this.bytes.subarray(this.at - length, this.at))
+    return UTF8.decode(this.bytes.subarray(this.at - length, this.at))
   }
 }
 
