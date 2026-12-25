@@ -519,9 +519,10 @@ jobs:
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{helpers,page,programs,store}/**/*.ts"
-              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers}.ts"
+              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,subprocess-caps}.ts"
               # And what those of the page's API import besides.
-              - "packages/waffle/support.ts"
+              - "packages/waffle/{index,support}.ts"
+              - "packages/waffle/browser/display/protocol.ts"
               - "packages/waffle/browser/worker/source.ts"
               - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
