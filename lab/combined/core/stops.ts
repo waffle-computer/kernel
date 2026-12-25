@@ -10,7 +10,7 @@ import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/cor
 import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
-import { allWritten, AT_CWD, broken, clock, copyOf, differences, LONG, newWorker, OTHER, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
+import { allWritten, AT_CWD, broken, clock, copyInto, copyOf, differences, LONG, newWorker, OTHER, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
 
 class Stopped extends Error {}
 /** What becomes of the Worker whose call is cut off. */
@@ -164,12 +164,14 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   let left = Infinity
   const goesOn = fate === Fate.GOES_ON
   // A Worker that is ended leaves the tables as they are. One that throws may still tidy up, so what it left is kept.
-  const relics: Tables[] = []
+  const relic = copyOf(before)
+  let isLeft = false
   const step = (): void => {
     if (left-- > 0) return
     // It tidies up, and that isn't cut off once more.
     if (goesOn && left < -1) return
-    if (relics.length === 0) relics.push(copyOf(live))
+    if (!isLeft) copyInto(relic, live)
+    isLeft = true
     throw new Stopped()
   }
   /** False when the call was over before step `at`. */
@@ -179,19 +181,14 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
     const doomed = newWorker(memory, at, WORKER, tasks, step)
     view(witness)
     left = steps
-    relics.length = 0
+    isLeft = false
     try {
       call(hand.with(doomed))
       return false
     } catch (error) {
-      const [left] = relics
-      if (!(error instanceof Stopped) || !left) throw error
-      if (goesOn) {
-        abandonCall(doomed)
-        return true
-      }
-      live.kernel.set(left.kernel)
-      live.store.set(left.store)
+      if (!(error instanceof Stopped) || !isLeft) throw error
+      if (goesOn) abandonCall(doomed)
+      else copyInto(live, relic)
       return true
     }
   }

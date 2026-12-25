@@ -43,6 +43,7 @@ import {
   idle,
   newTask,
   newWorker,
+  nextDifference,
   type Tables,
   tablesFor,
   tablesOf,
@@ -673,12 +674,11 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
 }
 
 function isSame(one: Place, two: Place): boolean {
-  const [a, b] = [one, two].map(({ memory }) => new BigInt64Array(memory!.buffer)) as [
-    BigInt64Array,
-    BigInt64Array,
+  const [a, b] = [one, two].map(({ memory }) => new Int32Array(memory!.buffer)) as [
+    Int32Array,
+    Int32Array,
   ]
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
+  return nextDifference(a, b, 0, a.length) === a.length
 }
 function compareSteps(
   sides: readonly [Side, Side],

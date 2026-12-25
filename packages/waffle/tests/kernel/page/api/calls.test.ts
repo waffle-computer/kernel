@@ -11,7 +11,6 @@ afterAll(() => runtime.dispose())
 
 const later: Record<string, () => unknown> = {
   audio: () => runtime.audio(),
-  boot: () => runtime.boot("/sbin/init"),
   display: () => runtime.display(),
   media: () => runtime.media(),
   "network.lookup": async () => (await runtime.network()).lookup("localhost"),
@@ -19,7 +18,7 @@ const later: Record<string, () => unknown> = {
   "network.subscribeListeners": async () => (await runtime.network()).subscribeListeners(() => {}),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
   "mounts.list": () => mounts.list(),
-  joinWorkspace: () => entry.joinWorkspace("x", { start: () => Promise.reject(new Error()) }),
+  shareTerminal: () => entry.shareTerminal({} as never),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {
   const error = await Promise.resolve()

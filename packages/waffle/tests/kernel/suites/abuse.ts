@@ -1,10 +1,12 @@
 /** Programs that fault, overflow, grow and never stop, and what others notice of it. */
+import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import { build, call, constant, memoryAt, padded } from "../worker/module.ts"
 
 const FOUR = { workers: 4, warm: 4 }
 const TWO_WORKERS = "two Workers"
@@ -65,6 +67,52 @@ async function besideBroken(page: KernelPage): Promise<string | undefined> {
   const { code } = await ended
   return code === BROKEN ? undefined : `the program ended with ${code}`
 }
+/** Ends at once. */
+const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] = []) =>
+  build({
+    imports: [{ module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }],
+    functions: [{ code: constant(0).concat(call(0)), export: "_start" }],
+    pages,
+    data,
+  })
+/** Too much for an instance to be kept: 100 MiB. */
+const LARGE = ends(1600)
+const print = (bytes: Uint8Array): string =>
+  `printf '${Array.from(bytes, (byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("")}'`
+/** The image has no `chmod`, but a copy may run like what it was copied from. */
+const NEW = "cp /usr/bin/clear x"
+const TEN = Array(10).fill("p").join(" ")
+/** 100,000 pieces of data, as many as engines allow. All are the same, so the shell can make ten times as many of them at once. */
+function pieces(): string {
+  const [all, one] = [100_000, 100].map((count) =>
+    ends(1, Array(count).fill({ at: 8, bytes: new Uint8Array([1]) })),
+  ) as [Uint8Array, Uint8Array]
+  const { from } = sections(all).find(({ id }) => id === Section.DATA)!
+  const start = from + u32(100_000).length
+  const hundred = one.subarray(sections(one).find(({ id }) => id === Section.DATA)!.from + 1)
+  return `${NEW}; ${print(hundred)} >p; for i in 1 2 3; do cat ${TEN} >q; mv q p; done; (${print(all.subarray(0, start))}; cat p) >x; rm p`
+}
+/** Each script and what it prints. No compiler makes such files. What the page counts for them must be what they need. */
+const OUTSIDE: readonly (readonly [script: string, out: string])[] = [
+  [`${NEW}; ${print(padded(LARGE, memoryAt(LARGE))!)} >x; ./x; ./x; echo $?`, "0\n"],
+  [
+    `${NEW}; ${print(LARGE.subarray(0, HEADER_BYTES))} >x; dd if=/dev/null of=x bs=1M seek=2048 count=0 2>/dev/null; ./x 2>&1; echo $?`,
+    "/usr/bin/dash: 1: ./x: Out of memory\n126\n",
+  ],
+  [`${pieces()}; ./x; echo $?`, "0\n"],
+]
+async function outside(page: KernelPage): Promise<string> {
+  const wrong: string[] = []
+  for (const [script, out] of OUTSIDE) {
+    const ran = await page.sh(`${script}; rm x`)
+    if (ran.out !== out)
+      wrong.push(`${script.slice(-60)} should print ${JSON.stringify(out)}: ${JSON.stringify(ran)}`)
+  }
+  // The Workers keep a few small instances. Whoever gives back more than it had takes the sum below zero.
+  const held = await page.call<number>("memoryHeld")
+  if (held < 0) wrong.push(`programs have ${held} pages`)
+  return wrong.concat(await page.call<readonly string[]>("pageAudit")).join("\n")
+}
 async function afterwards(page: KernelPage): Promise<string> {
   const { out } = await page.sh("clear >/dev/null; echo alive")
   const { processes } = await page.call<{ processes: number }>("counts")
@@ -86,6 +134,7 @@ async function abuse(run: TestRun): Promise<void> {
     ...Object.fromEntries(
       MIB.map((mib) => [`a program that grows to ${mib} MiB`, (page) => page.call("grow", mib)]),
     ),
+    "programs that no compiler made": outside,
   }
   const tests = {
     ...(part === TWO_WORKERS

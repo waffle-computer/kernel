@@ -1,7 +1,7 @@
 /** A Worker stands still while it has the kernel's lock, and the runtime ends. */
 import { expect, test } from "bun:test"
 import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
-import { Head, Kernel, LOCK_WAITERS } from "../../../core.ts"
+import { type Files, G, Head, Kernel, LOCK_WAITERS } from "../../../core.ts"
 import { ProgramLoadKind } from "../../../../../proc/types.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
@@ -13,6 +13,7 @@ const PROGRAM = "/bin/sleep"
 /** Longer than the longest pause between two tries. */
 const LAST_TRY_MS = 100
 const LOOK_MS = 200
+const TOO_LONG_MS = 5000
 const NO_STREAMS = { stdin: "closed", stdout: "closed", stderr: "closed" } as const
 const KEPT = "somebody keeps the lock"
 const ENDED = "Error: Runtime was disposed while running a command"
@@ -22,9 +23,16 @@ class KeptLock {
   constructor(
     private readonly holder: Kernel,
     private readonly words: Int32Array,
+    private readonly stopWorker: () => void,
   ) {}
   keep(): void {
+    this.stopWorker()
     this.holder.mutex.take()
+  }
+  /** Tries to be the one who has it between two steps of a start. */
+  async keepOnce(isTime: () => boolean): Promise<void> {
+    while (!isTime()) await new Promise<void>((resolve) => void setImmediate(resolve))
+    this.keep()
   }
   /** Whoever asks for it leaves a mark in its word. */
   async isAskedFor(): Promise<boolean> {
@@ -37,23 +45,47 @@ class KeptLock {
 async function startWithLock(options: RuntimeOptions, atOnce = false) {
   const { promise, resolve } = Promise.withResolvers<KeptLock>()
   const programs = { [PROGRAM]: ({ sleep }: { sleep(): Promise<never> }) => sleep() }
+  // One that is there before the lock is kept has something to do.
+  let stopWorker = (): void => {}
   const made = makeRuntime(programs, options, async (memory, at) => {
     const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    const lock = new KeptLock(new Kernel(memory, at, HOLDER), words)
+    const lock = new KeptLock(new Kernel(memory, at, HOLDER), words, () => stopWorker())
     if (atOnce) lock.keep()
     resolve(lock)
   })
+  stopWorker = made.stopWorker
   return { ...made, lock: await promise }
+}
+/** Settled when `lock` is kept, before the page does anything after this step. */
+function keepAfter(files: Files, step: "device" | "chown", lock: KeptLock): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const keep = (): void => {
+    lock.keep()
+    resolve()
+  }
+  // The step still has the lock when it begins, and gives it back in the same turn.
+  const after =
+    <Given extends unknown[]>(work: (...given: Given) => number) =>
+    (...given: Given): number => {
+      queueMicrotask(keep)
+      return work.apply(files, given)
+    }
+  if (step === "device") files.device = after(files.device)
+  if (step === "chown") files.chown = after(files.chown)
+  return promise
 }
 async function runtimeWithLock(options: RuntimeOptions = {}) {
   const made = await startWithLock(options)
   await made.runtime.filesystem.ready()
   return made
 }
+/** An end that failed in several steps has an error of each. */
+const whyOf = (error: unknown): string =>
+  error instanceof AggregateError ? error.errors.map(String).join("\n") : String(error)
 async function endsInVain({ runtime, lock }: Awaited<ReturnType<typeof runtimeWithLock>>) {
   expect(await lock.isAskedFor()).toBe(true)
   // Not `rejects`: that holds up the whole run when the end never comes.
-  expect(await runtime.dispose().catch(String)).toContain(KEPT)
+  expect(whyOf(await runtime.dispose().catch((error: unknown) => error))).toContain(KEPT)
   await Bun.sleep(LAST_TRY_MS)
   expect(await lock.isAskedFor()).toBe(false)
 }
@@ -162,3 +194,75 @@ test("a start that waits for the lock ends with its runtime, and asks no more fo
   await Bun.sleep(LAST_TRY_MS)
   expect(await lock.isAskedFor()).toBe(false)
 })
+/** What `work` came to, or that nobody knows it after a while. */
+const settled = (work: Promise<unknown>): Promise<unknown> =>
+  Promise.race([work.then(() => "done", String), Bun.sleep(TOO_LONG_MS).then(() => "waits")])
+test("nor does a booted system that can't be stopped, and nobody waits for its end", async () => {
+  const made = await runtimeWithLock()
+  const { runtime, started, lock } = made
+  const system = await runtime.boot(PROGRAM)
+  while (started.length === 0) await Bun.sleep(1)
+  lock.keep()
+  const reading = settled(system.console.output.getReader().closed)
+  await endsInVain(made)
+  const ends = [settled(system.result), settled(system.forceStop()), reading]
+  expect(await Promise.all(ends)).not.toContain("waits")
+  expect(await settled(system.result)).toContain("the lock stays taken")
+})
+/** Some waits for the lock come one after the other here. */
+const LONG_TEST_MS = 60_000
+
+test(
+  "a booted system says so when its lock is kept after its end, before its runtime ends",
+  async () => {
+    const { runtime, started, lock, worker, stopWorker } = await runtimeWithLock()
+    const system = await runtime.boot(PROGRAM)
+    while (started.length === 0) await Bun.sleep(1)
+    const terminal = system.openTerminal()
+    await terminal.ready
+    const unready = system.openTerminal()
+    // Its program never notices its end, so the page still waits for that when the lock is kept.
+    stopWorker()
+    const stopping = system.forceStop().catch(String)
+    await lock.keepOnce(() => worker.words[G.Over] !== 0)
+    expect(await terminal.closeAndDrain().catch(String)).toContain(KEPT)
+    await unready.closeAndDrain().catch(() => {})
+    expect(await stopping).toContain(KEPT)
+    expect(await system.result.catch(String)).toContain(KEPT)
+    expect(whyOf(await runtime.dispose().catch((error: unknown) => error))).toContain(KEPT)
+    expect(runtimeAvailability().state).toBe("free")
+  },
+  LONG_TEST_MS,
+)
+test(
+  "a terminal that waits for the lock before it is there is closed at once",
+  async () => {
+    const { runtime, started, lock } = await runtimeWithLock()
+    const system = await runtime.boot(PROGRAM)
+    while (started.length === 0) await Bun.sleep(1)
+    lock.keep()
+    const terminal = system.openTerminal()
+    expect(await settled(terminal.closeAndDrain())).toBe("done")
+    expect((await terminal.output.getReader().read()).done).toBe(true)
+    await runtime.dispose().catch(() => {})
+    expect(await settled(terminal.ready)).toContain("Terminal is closed")
+  },
+  LONG_TEST_MS,
+)
+/** What the page does for the console in the middle of a start. Whatever comes next waits for the lock. */
+for (const step of ["device", "chown"] as const)
+  test(
+    `a runtime ends in the middle of a system's start, whose lock is kept after its files.${step}()`,
+    async () => {
+      const { runtime, files, lock } = await runtimeWithLock(IMPATIENT)
+      const kept = keepAfter(files, step, lock)
+      const booting = runtime.boot(PROGRAM).catch(String)
+      await kept
+      expect(whyOf(await runtime.dispose().catch((error: unknown) => error))).toContain(KEPT)
+      expect(await booting).toContain("Runtime is disposed")
+      expect(runtimeAvailability().state).toBe("free")
+      await Bun.sleep(LAST_TRY_MS)
+      expect(await lock.isAskedFor()).toBe(false)
+    },
+    LONG_TEST_MS,
+  )

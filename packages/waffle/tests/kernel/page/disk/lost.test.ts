@@ -1,0 +1,75 @@
+/** A page whose disk Worker says that it is over, in a browser that keeps the Worker's Web Lock for ever. */
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import type { DiskSetup, FromDisk } from "../../../../kernel/page/disk-messages.ts"
+import type { OwnerLoss } from "../../../../vfs/runtime-error.ts"
+import { System } from "../../../../kernel/page/system.ts"
+import { lifeLock } from "../../../../store/disk/disk-watch.ts"
+import { Head, SharedStore } from "../../core.ts"
+import { PlayedLocks, PlayedWorker, playNoPrograms } from "../played.ts"
+
+const HANG_MS = 30_000
+
+class ToldWorker extends PlayedWorker {
+  readonly told: unknown[] = []
+  override postMessage(message?: unknown): void {
+    this.told.push(message)
+  }
+  says(data: FromDisk | { readonly ready: true }): void {
+    this.onmessage?.({ data })
+  }
+}
+/** The next Worker that the page makes. */
+class Maker {
+  private readonly next = Promise.withResolvers<ToldWorker>()
+  readonly made = this.next.promise
+  readonly make = (): Worker => {
+    const worker = new ToldWorker()
+    this.next.resolve(worker)
+    return worker as unknown as Worker
+  }
+}
+/** What it is told first comes a moment after it was made. */
+async function setupOf(worker: ToldWorker): Promise<DiskSetup> {
+  while (worker.told.length === 0) await Bun.sleep(1)
+  return worker.told[0] as DiskSetup
+}
+
+let restore: () => void
+beforeEach(() => {
+  restore = playNoPrograms()
+})
+afterEach(() => restore())
+
+test(
+  "a page hears that its volume is lost once the Worker is ended, although its lock is never free",
+  async () => {
+    const locks = new PlayedLocks()
+    const [disks, programs] = [new Maker(), new Maker()]
+    const lost = Promise.withResolvers<{ loss: OwnerLoss; isEnded: boolean }>()
+    const booting = System.boot({
+      volume: "one",
+      locks,
+      sources: { program: programs.make, disk: disks.make },
+      saveLimitMs: 20,
+      onLost: (loss) => lost.resolve({ loss, isEnded: disk.isEnded }),
+    })
+    const disk = await disks.made
+    const { memory, at, life } = await setupOf(disk)
+    void locks.request(lifeLock(life), {}, () => new Promise(() => {}))
+    disk.says({ here: true })
+    SharedStore.format(memory, at, false)
+    disk.says({ ready: 1, lostSince: undefined })
+    ;(await programs.made).says({ ready: true })
+    const system = await booting
+    expect(system.files.w[Head.DISK_GONE]).toBe(0)
+
+    disk.says({ trouble: { code: "OWNER_LOST", message: "the site was cleared" } })
+    const { loss, isEnded } = await lost.promise
+    expect(loss.message).toBe("the site was cleared")
+    expect(isEnded).toBe(true)
+    await system.diskLost
+    expect(system.files.w[Head.DISK_GONE]).toBe(1)
+    await system.stop()
+  },
+  HANG_MS,
+)
