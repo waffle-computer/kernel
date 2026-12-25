@@ -86,13 +86,21 @@ const joined = (): WorkspacePresence => {
   if (!presence) throw new Error("this tab has not joined")
   return presence
 }
+/** What tabs tell each other with cookies, because a page can set one and look for one without a pause. */
+const Sign = { Still: "still", Awake: "awake" } as const
+type Sign = (typeof Sign)[keyof typeof Sign]
+const cookieOf = (sign: Sign, volume: string): string => `${sign}-${volume}=1`
+const give = (sign: Sign, volume: string): void => void (document.cookie = cookieOf(sign, volume))
+const sees = (sign: Sign, volume: string): boolean =>
+  document.cookie.split("; ").includes(cookieOf(sign, volume))
 /**
- * The page hears nothing and runs no timer until another tab has set a cookie with this name, which a page can look for without a
- * pause. Answers whether it saw that within `limitMs`.
+ * The page hears nothing and runs no timer until another tab wakes it. A tab that `seesStill` can be sure that this one answers no
+ * more. Tells whether it was woken within `limitMs`.
  */
-function standStill(word: string, limitMs: number): boolean {
+function standStill(volume: string, limitMs: number): boolean {
+  give(Sign.Still, volume)
   for (const end = performance.now() + limitMs; performance.now() < end;)
-    if (document.cookie.includes(word)) return true
+    if (sees(Sign.Awake, volume)) return true
   return false
 }
 
@@ -131,11 +139,13 @@ const inPage = {
   hide: (): void => look!.see(Sight.Hidden),
   show: (): void => look!.see(Sight.Visible),
   standStill,
-  hideAndStandStill(word: string, limitMs: number): boolean {
+  hideAndStandStill(volume: string, limitMs: number): boolean {
     look!.see(Sight.Hidden)
-    return standStill(word, limitMs)
+    return standStill(volume, limitMs)
   },
-  wake: (word: string): void => void (document.cookie = `${word}=1`),
+  /** Another tab of this volume stands still. */
+  seesStill: (volume: string): boolean => sees(Sign.Still, volume),
+  wake: (volume: string): void => give(Sign.Awake, volume),
   /** Waits until its runtime is there or it has ended. */
   async settled(): Promise<Seen> {
     await until(() => runtime !== undefined || joined().state.role === "ended", START_MS)

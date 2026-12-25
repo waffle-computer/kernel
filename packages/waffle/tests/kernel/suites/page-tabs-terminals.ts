@@ -186,15 +186,16 @@ export const TERMINAL_CASES: readonly TabsCase[] = [
     needsThreads: true,
     async work(bench) {
       const [a, b] = await twoTabs(bench)
-      const word = `awake-${bench.volume}`
       // In WebKit a tab that stands still doesn't see the cookie that should wake it.
       const isWoken = bench.run.plan.engine === Engine.Chromium
-      const standing = b.call("standStill", word, isWoken ? STATE_MS : STILL_MS)
+      const standing = b.call("standStill", bench.volume, isWoken ? STATE_MS : STILL_MS)
+      // Until then it still shows what comes.
+      await untilObserved(() => a.call("seesStill", bench.volume), "a tab that is stuck", STATE_MS)
       const isFirst = await Promise.race([
         command(a, MUCH).then(() => true),
         standing.then(() => false),
       ])
-      await a.call("wake", word)
+      await a.call("wake", bench.volume)
       await standing
       if (!isFirst) return "the first tab waited for this one"
       await b.call("sees", END_OF_MUCH)

@@ -106,6 +106,7 @@ const CASES: readonly TabsCase[] = [
     async work(bench) {
       const a = await bench.leader("a", true)
       await a.call("begin", "while :; do echo tick >>/work/ticks; sleep 0.05; done")
+      await a.sh("while [ ! -e /work/ticks ]; do sleep 0.01; done")
       await a.call("hide")
       await a.until("parked")
       const lock = `volume:${bench.volume}`
@@ -144,12 +145,12 @@ const CASES: readonly TabsCase[] = [
       const b = await bench.open("b")
       await b.until("follower")
       const { engine } = bench.run.plan
-      const word = `awake-${bench.volume}`
       const limitMs = engine === Engine.Chromium ? STATE_MS : STILL_MS
-      const standing = a.call("hideAndStandStill", word, limitMs)
+      const standing = a.call("hideAndStandStill", bench.volume, limitMs)
+      // It leads only once the other one is hidden, and that one stands still from then on.
       await b.until("leader")
       await b.sh("echo b >>/work/file")
-      await b.call("wake", word)
+      await b.call("wake", bench.volume)
       await b.close()
       const wasWoken = await standing
       await a.call("show")
@@ -183,11 +184,12 @@ const CASES: readonly TabsCase[] = [
       const a = await bench.leader("a")
       const b = await bench.bare("b")
       const isFirefox = bench.run.plan.engine === Engine.Firefox
-      const word = `awake-${bench.volume}`
-      const standing = a.call("standStill", word, isFirefox ? STILL_MS : STATE_MS)
+      const standing = a.call("standStill", bench.volume, isFirefox ? STILL_MS : STATE_MS)
+      // Until then it still answers.
+      await untilObserved(() => b.call("seesStill", bench.volume), "a silent leader", STATE_MS)
       await b.call("join", bench.volume, false)
       const { now } = await b.until("starting suspended-leader", "follower")
-      await b.call("wake", word)
+      await b.call("wake", bench.volume)
       await standing
       const { starts } = await b.until("follower")
       // Firefox may run both tabs in one thread. Then this one stood still too, and heard the answer first.
@@ -217,6 +219,7 @@ const CASES: readonly TabsCase[] = [
     async work(bench) {
       const a = await bench.leader("a")
       await a.call("begin", "while :; do echo more >>/work/more; done")
+      await a.sh("while [ ! -e /work/more ]; do sleep 0.01; done")
       await bench.clear()
       const { error } = await a.until("ended")
       const b = await bench.leaderAfterClear("b")
