@@ -112,7 +112,7 @@ export const rememberedCases: readonly PageCase[] = [
       // This waits until no other connection is left, and all that come later wait for it.
       const next = answerOf(indexedDB.open(PROGRAMS, held.version + 1))
       try {
-        return withOptions(place, options, async (own) => {
+        return await withOptions(place, options, async (own) => {
           const { out } = await own.sh("echo up")
           const refused = await runIn(own, COPY)
           held.close()
