@@ -1,13 +1,13 @@
 /**
  * One of the long parts of the suite `contract` in a process, with other sizes than there. `LAB_CORE_MODULES` names the modules.
- * `LAB_CORE=rust-checked bun tests/kernel/core/hard-tests.ts noted | stopped [SHARE OF [NAME]] | together [FIRST_SEED COUNT STEPS]`,
+ * `LAB_CORE=rust-checked bun tests/kernel/core/hard-tests.ts noted | stopped [SHARE OF [NAME]] | cut-off [SHARE OF [NAME]] | together [FIRST_SEED COUNT STEPS]`,
  * and `between` with `rust-loads`. All but `between` also look at each store of `rust-checked`, see `store-check.ts`.
  */
 import { stopClock } from "../world.ts"
 import { between } from "./between.ts"
 import { coreFile } from "./files.ts"
 import { noted } from "./noted.ts"
-import { stopped } from "./stopped.ts"
+import { cutOff, stopped } from "./stopped.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { together } from "./together.ts"
 import { chooseCore } from "./version.ts"
@@ -22,9 +22,10 @@ const run = {
   between,
   noted,
   stopped: () => stopped(a ?? 0, b ?? 1, rest[2]),
+  "cut-off": () => cutOff(a ?? 0, b ?? 1, rest[2]),
   together: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true),
 }[kind]
-if (!run) throw new Error("between, noted, stopped or together?")
+if (!run) throw new Error("between, cut-off, noted, stopped or together?")
 const { text, bad: found } = await run()
 await saveReached()
 const bad = found.concat(Array.from(strayStores))

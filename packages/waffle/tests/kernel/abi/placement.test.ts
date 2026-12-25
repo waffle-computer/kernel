@@ -220,6 +220,8 @@ function twice(more: Partial<BlockingImport> = {}): BlockingImport {
 const CUT = -27
 const NEVER_ENDS = { restart: Restart.NOINTR, interrupted: never }
 const leaves = (): number => 0
+/** Far more than any call asks whether its turn is over. */
+const MOST_TICKS = 100
 /** How a program makes a call that may wait, in each placement. */
 const begins = {
   placement: run,
@@ -285,5 +287,35 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
     expect(await run(seldom)(1, 2)).toBe(12)
     expect(did.asked).toBeGreaterThan(0)
     expect(did.ticks).toBe(did.asked)
+  })
+  test("doesn't keep the turn at a loop check inside a lock of the C library", async () => {
+    const did = { waits: 0, handled: 0 }
+    let [isLocked, isTurnOver, ticks] = [true, true, 0]
+    /** Only a wait brings the next turn, and the lock is free only once the program goes on. */
+    const tick = (): number => {
+      if (++ticks > MOST_TICKS) throw new Error("it asks again and again, and nobody gets a turn")
+      return isTurnOver ? BLOCK : 0
+    }
+    const wait = (): void => {
+      did.waits++
+      isTurnOver = false
+    }
+    const calls = { ...quiet, tick, deliverable: () => did.handled === 0 } as Calls<Proc>
+    const seat = newSeat<Proc>({ name: "a" })
+    seat.dispatch = () => {
+      if (isLocked) return 0
+      did.handled++
+      return RAN
+    }
+    const placement = {
+      placement: jspiPlacement<Proc>(calls, async () => wait()),
+      parked: parkPlacement<Proc>(calls, wait),
+    }[kind]
+    const check = begins[kind](placement.blocking(seat, once(0, { call: tick })))
+    expect(await check(0, 0)).toBe(0)
+    expect(did).toEqual({ waits: 1, handled: 0 })
+    isLocked = false
+    expect(await check(0, 0)).toBe(0)
+    expect(did).toEqual({ waits: 1, handled: 1 })
   })
 })
