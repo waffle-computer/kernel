@@ -131,6 +131,26 @@ const cases: Cases = {
     f.equal("what the handlers are called for", handled.join(), [Signal.INT, Signal.INT, 0].join())
     f.isWhole(h)
   },
+  "a signal says that a thread sent it, also when that one has ended since"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    const { kernel } = world
+    const program = new Program(h)
+    const takes = (what: string, ...told: readonly number[]): void => {
+      f.equal(what, program.claimSignal(), told[0])
+      f.equal(`who sent ${what}`, program.taken.join(), told.join())
+    }
+    for (const one of [Signal.INT, Signal.PIPE]) signal(h, one, SignalMode.HANDLE)
+    const second = thread(h, task, true)
+    as(h, new Task(second, task.pid, task.slot), () => threadKill(h, FIRST_THREAD, Signal.INT))
+    kernel.end(second, 0)
+    takes("the signal of the other thread", Signal.INT, FROM_THREAD, task.pid, 0)
+    signal(h, Signal.INT, SignalMode.RAISE)
+    takes("its own signal", Signal.INT, FROM_THREAD, task.pid, 0)
+    kernel.tell(task.slot, FIRST_THREAD, Signal.PIPE)
+    takes("the signal for a pipe that nobody reads", Signal.PIPE, 0, 0, 0)
+    f.isWhole(h)
+  },
   "what waits for the first thread alone ends with it when another one starts a program"(f) {
     const h = new Hand(false)
     const { task, world } = h

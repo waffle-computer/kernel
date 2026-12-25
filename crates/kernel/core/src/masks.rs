@@ -183,13 +183,21 @@ pub extern "C" fn critical(caller: u32, begins: i32) -> Answer {
 #[derive(Clone, Copy)]
 struct Claimed {
     signal: Signal,
-    /// Another thread of the process has sent it.
-    is_from_thread: bool,
+    /// It was sent to this very thread, and not to the process.
+    is_own: bool,
+}
+impl Claimed {
+    /// Only the process itself sends to one of its threads, with `pthread_kill` or `raise`. Whoever did may have ended since, so
+    /// the other threads say nothing about that. The kernel sends one such signal by itself, for a pipe that nobody reads.
+    #[inline(always)]
+    fn is_from_thread(self) -> bool {
+        self.is_own && self.signal != Signal::PIPE
+    }
 }
 impl Small for Claimed {
     #[inline(always)]
     fn small(self) -> u32 {
-        let from = if self.is_from_thread {
+        let from = if self.is_from_thread() {
             claimed::FROM_THREAD
         } else {
             0
@@ -210,14 +218,14 @@ fn take_next(locked: Locked, me: Caller, signals: SignalSet) -> Option<Claimed> 
         drop(locked, own, SignalSet::of(signal));
         return Some(Claimed {
             signal,
-            is_from_thread: me.has_threads(),
+            is_own: true,
         });
     }
     let signal = next_of(shared.get())?;
     drop(locked, shared, SignalSet::of(signal));
     Some(Claimed {
         signal,
-        is_from_thread: false,
+        is_own: false,
     })
 }
 /// Takes the next signal whose handler is due. Until that begins, the thread has written down that it has taken one of its process.
@@ -227,14 +235,9 @@ fn claim(locked: Locked, me: Caller) -> Option<Claimed> {
     let claimed = take_next(locked, me, open);
     // While the threads leave for the next program nobody claims anything, and what was claimed before stays written down.
     if me.process.after().is(Job::None) {
-        let of_process = match claimed {
-            Some(Claimed {
-                signal,
-                is_from_thread: false,
-            }) => Some(signal),
-            _ => None,
-        };
-        locked.set(me.thread.taken(), of_process);
+        // Without other threads both are the same.
+        let of_process = claimed.filter(|claimed| !claimed.is_own || !me.has_threads());
+        locked.set(me.thread.taken(), of_process.map(|claimed| claimed.signal));
     }
     claimed
 }
@@ -276,7 +279,7 @@ pub extern "C" fn take_signal_into(caller: u32, signals: u32, how: u32) -> Loade
             });
         };
         let process = me.process;
-        if claimed.is_from_thread {
+        if claimed.is_from_thread() {
             sender.0 = process.pid().get();
         } else if claimed.signal == Signal::CHLD {
             sender = (process.child_pid().get(), process.child_status().get());
