@@ -448,7 +448,7 @@ const cases: readonly Case[] = first.concat(
         "and for readv: 2",
         "it has read ab",
         "write one byte: EFAULT",
-        "one piece for writev: EFAULT",
+        "one piece for readv: EFAULT",
       ),
     },
     {

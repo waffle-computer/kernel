@@ -29,6 +29,7 @@ int main(void) {
   moves("and for readv", readv(ends[0], into_two, 3));
   printf("it has read %.2s\n", to);
   moves("write one byte", write(ends[1], OUTSIDE, 1));
-  moves("one piece for writev", writev(ends[1], OUTSIDE, 1));
+  /* Our C library looks at the list of `writev` itself. */
+  moves("one piece for readv", readv(ends[0], OUTSIDE, 1));
   return 0;
 }
