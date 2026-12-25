@@ -90,46 +90,81 @@ async function kinds(run: TestRun): Promise<void> {
 }
 
 const LANE = ["cat"]
+const SPARE = 2
+const RUNNING = 3
+const ROUNDS = 5
 /** Six programs, as in PIPELINE.md, none of them behind a lane. */
 const PIPELINE = "seq 5 | grep 3 | sort | head -n 5 | sort | wc -c"
-const PIPELINES = 40
+/** Two programs that mostly compute, so it shows whether their memories have fast places. */
+const PREPARE = "seq 60000 > /work/numbers"
+const COMPUTE = "sort -r /work/numbers | sha256sum"
+const LONG_PIPELINE = 10
 const median = (all: readonly number[]): number =>
   all.toSorted((a, b) => a - b)[Math.floor(all.length / 2)]!
 
-/** A system with spare Workers for lanes, and with more and more programs behind lanes that wait. */
-async function system(run: TestRun, side: Side, runners: number, title: string): Promise<void> {
+interface Seen {
+  readonly times: Record<string, number>
+  readonly places: string
+}
+/** A fresh page with some programs that wait behind lanes. Then other programs start. */
+async function visit(run: TestRun, side: Side): Promise<Seen> {
   const page = await KernelPage.open(run, { site: side.site, folder: side.folder })
-  const empty = await reserved(page)
-  await page.boot({ workers: 3, warm: 2, runners, host: { lanes: LANE } })
-  const rows: string[] = []
-  const first = await page.sh(PIPELINE)
-  const say = async (what: string): Promise<void> => {
-    const times: number[] = []
-    for (let i = 0; i < PIPELINES; i++) times.push((await page.sh(PIPELINE)).ms)
-    const more = ((await reserved(page)) - empty) / GIB
-    rows.push(
-      `${what}: a pipeline ${round(median(times))} ms, slowest ${round(Math.max(...times))}, ${round(more)} GiB, places ${fastPlaces(run)}`,
+  try {
+    await page.boot({ workers: 3, warm: 2, runners: SPARE, host: { lanes: LANE } })
+    const booted = fastPlaces(run)
+    for (let i = 0; i < RUNNING; i++) await page.call("begin", "sleep 1000 | cat")
+    await Bun.sleep(LOOK_MS)
+    const running = fastPlaces(run)
+    const first = (await page.sh(PIPELINE)).ms
+    const later: number[] = []
+    for (let i = 0; i < LONG_PIPELINE; i++) later.push((await page.sh(PIPELINE)).ms)
+    await page.sh(PREPARE)
+    const compute = (await page.sh(COMPUTE)).ms
+    const again = (await page.sh(COMPUTE)).ms
+    return {
+      times: {
+        "first pipeline": first,
+        "later ones": median(later),
+        compute,
+        "compute again": again,
+      },
+      places: `${booted} after the start, ${running} with ${RUNNING} programs behind lanes`,
+    }
+  } finally {
+    await close(run, page)
+  }
+}
+const LOOK_MS = 300
+/** The sides take turns. `most` is how many fast places the browser may have. */
+async function pressure(run: TestRun, sides: readonly Side[], most: number): Promise<void> {
+  process.env.JSC_maxNumWasmFastMemories = String(most)
+  const seen = sides.map((): Seen[] => [])
+  for (let round = 0; round < ROUNDS; round++)
+    for (let turn = 0; turn < sides.length; turn++) {
+      const at = (round + turn) % sides.length
+      seen[at]!.push(await visit(run, sides[at]!))
+    }
+  const rows = sides.map(({ name }, at) => {
+    const all = seen[at]!
+    const cells = Object.keys(all[0]!.times).map(
+      (what) => `${what} ${median(all.map(({ times }) => times[what]!)).toFixed(1)} ms`,
     )
-  }
-  await say(`first pipeline ${round(first.ms)} ms, no lane runs`)
-  for (let running = 1; running <= 4; running++) {
-    await page.call("begin", "sleep 1000 | cat")
-    await Bun.sleep(300)
-    await say(`${running} behind a lane`)
-  }
-  run.note([`${title}, ${runners} spare`].concat(rows).join("\n"))
-  await close(run, page)
+    return `${name.slice(0, 8)}: ${cells.join(", ")}; places ${all[0]!.places}`
+  })
+  run.note([`${most} fast places, medians of ${ROUNDS} fresh pages`].concat(rows).join("\n"))
 }
 
-/** Asked for with `lanes ENGINE new places before=COMMIT`. */
+const DESKTOP = 8
+const PHONE = 3
+/** Asked for with `lanes webkit new places before=COMMIT`, and `kinds` for the memories alone in any engine. */
 export async function measurePlaces(run: TestRun): Promise<void> {
-  if (run.plan.engine === Engine.WebKit) process.env.JSC_logWasmMemory = "1"
-  await kinds(run)
-  const before = run.plan.wanted.flatMap((word) => BEFORE.exec(word)?.[1] ?? [])
-  const names = before.concat(HERE)
+  const isWebKit = run.plan.engine === Engine.WebKit
+  if (isWebKit) process.env.JSC_logWasmMemory = "1"
+  if (run.plan.wanted.includes("kinds")) return kinds(run)
+  if (!isWebKit) return
+  const names = run.plan.wanted.flatMap((word) => BEFORE.exec(word)?.[1] ?? []).concat(HERE)
   const sides: Side[] = []
   for (const [at, name] of names.entries())
     sides.push(await buildSide(name, join(run.plan.folder, `place-side-${at}`)))
-  for (const runners of [0, 2])
-    for (const side of sides) await system(run, side, runners, side.name.slice(0, 8))
+  for (const most of [DESKTOP, PHONE]) await pressure(run, sides, most)
 }
