@@ -10,6 +10,7 @@ import type { StuckVolume } from "../../../../kernel/page/stuck-volume.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { MountOver, type OpenFile } from "../../../../store/disk/disk-loop.ts"
 import { Errno as PageErrno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
   StorageUnavailableError,
@@ -63,6 +64,9 @@ test("why a volume can't be had reaches the page as today's errors", () => {
   const codeOf = (error: unknown): string => (seen(error) as VfsError).code
   expect(codeOf(new VolumeError(Trouble.DAMAGED, "torn"))).toBe("CORRUPT_DISK")
   expect(codeOf(new SiteCleared())).toBe("OWNER_LOST")
+  const cleared = seen(new MountOver(FileState.CLEARED, "it was cleared"))
+  expect(cleared).toMatchObject({ code: "OWNER_LOST", message: new SiteCleared().message })
+  expect(codeOf(new MountOver(FileState.BROKEN, "the device fails"))).toBeUndefined()
   const detail = { name: "SecurityError", message: "no", file: "/" }
   const refused = new DiskRefusal({ code: "STORAGE_UNAVAILABLE", message: "none", detail })
   expect(seen(refused)).toMatchObject({ code: "STORAGE_UNAVAILABLE", message: "none", detail })
@@ -423,6 +427,10 @@ test("a Worker tells that the disk moves only while the page waits for it, and n
   const before = told
   moved()
   expect(told).toBe(before)
+})
+test("as long as the browser owes an answer about the site's data, the file that tells the page says so too", () => {
+  const looking = new Promise<void>(() => {})
+  expect(new ToldFile({ looking } as OpenFile, () => {}).looking).toBe(looking)
 })
 test("a lost volume says how it was lost", () => {
   const lossAt = (state: FileState): string => {

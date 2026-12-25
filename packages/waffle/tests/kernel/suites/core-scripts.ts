@@ -81,6 +81,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["process-files", Core.RUST],
   ["terminal-waits", Core.CHECKED],
   ["terminal-waits", Core.RUST],
+  ["terminal-names", Core.CHECKED],
+  ["terminal-names", Core.RUST],
   ["times", Core.RUST],
   ["readers", Core.CHECKED],
   ["mid-look", Core.LOADS],
@@ -88,6 +90,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["thrown", Core.RUST],
   ["proc-linux", Core.CHECKED],
   ["proc-linux", Core.RUST],
+  ["proc-later", Core.CHECKED],
+  ["proc-later", Core.RUST],
   ["page-names", Core.CHECKED],
   ["page-names", Core.RUST],
 ]

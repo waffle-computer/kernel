@@ -19,6 +19,9 @@ class StuckFile extends MemoryFile implements OpenFile {
     const nobody = new Int32Array(new SharedArrayBuffer(WORD_BYTES))
     for (;;) Atomics.wait(nobody, 0, 0, LOOK_MS)
   }
+  async isSiteKept(): Promise<boolean> {
+    return true
+  }
   async isCurrent(): Promise<boolean> {
     return true
   }

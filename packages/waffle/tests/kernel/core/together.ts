@@ -69,6 +69,7 @@ import {
   clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
+  clearTerminalModes,
   clearOldLinks,
   clock,
   copyOf,
@@ -97,6 +98,7 @@ import { argumentsFor, Forgotten, forgetLingers, remind } from "./left-out.ts"
 import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
 import "./sockets.ts"
 import { Dice } from "./dice.ts"
+import { dropNotedEnds } from "../how-it-ends.ts"
 
 const WORKERS = [1, 2] as const
 const PROCESSES = 32
@@ -752,6 +754,7 @@ export class Side {
     }
     // It also drops the note of an open file that waits for a process, whose number is below 0. TypeScript has no such notes.
     dropOldNotes(words, PROCESSES)
+    dropNotedEnds(words, PROCESSES)
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.ScreenWake, G.Demand]) words[word] = 0
@@ -768,6 +771,7 @@ export class Side {
     clearFreeFiles(tables)
     clearFreeHandles(tables)
     clearOpenedNames(tables)
+    clearTerminalModes(words)
     clearOldLinks(tables)
     // TypeScript frees a file in a change of its own, after the one that takes its last name. So only whether something changed is the same.
     const changes = tables.store[Head.CHANGES]!
