@@ -60,8 +60,9 @@ In Chromium, a fixed-length `memory.buffer` can be out of date for the rest of a
 WebKit before 327337@main ([bug 330591](https://bugs.webkit.org/show_bug.cgi?id=330591)) can
 crash a Worker's web process when a shared Wasm memory grows while another Worker instantiates
 a module with it or drops its instance. An instance that is made while the memory grows can also
-keep the old size. Its `memory.fill` and `memory.copy` then trap on the new pages with "Out of bounds
-memory access". A threaded guest does all of this: every thread is a Worker on the process's memory,
+keep the old size, and its `memory.fill` and `memory.copy` can then trap on the new pages with "Out of
+bounds memory access". The kernel repairs the size by growing the memory by one more page, but it cannot
+prevent the crash. A threaded guest does all of this: every thread is a Worker on the process's memory,
 and libc allocates thread stacks from the heap. Waffle cannot order a guest's `memory.grow` against
 its own Workers, so on affected engines, which include Safari releases without the fix and
 Playwright's WebKit build, a threaded program should reach its working heap size before it starts

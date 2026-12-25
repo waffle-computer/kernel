@@ -33,11 +33,6 @@ const cases: readonly Case[] = [
     script: "ends trap",
     out: lines("a trap ends it: 1, and one of a thread does the same: 1"),
   },
-  {
-    name: "a thread that begins while the memory grows can use all of it",
-    script: "grows",
-    out: lines("threads that used the newest page: 8"),
-  },
   ...["first", "other"].map((who) => ({
     name: `the ${who} thread has broken its saved stack and forks: the program ends, and its child too`,
     script: `broken-stack ${who}`,

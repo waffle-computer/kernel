@@ -3,9 +3,9 @@
  *
  * WebKit before 327337@main, from November 19, 2026 (https://bugs.webkit.org/show_bug.cgi?id=330591), first asks how large the
  * memory is, and only then notes the instance as one that hears when it grows. The instance never learns of pages that come in
- * between, and its `memory.fill` and `memory.copy` refuse them: "Out of bounds memory access". Every growth tells all instances
- * that are noted, so when some came meanwhile, one more page is added. Safari and Playwright's WebKit need this until they are
- * newer than that.
+ * between, and once the engine has made its fastest code of them, its `memory.fill` and `memory.copy` can refuse those pages:
+ * "Out of bounds memory access". Every growth tells all instances that are noted, so when some pages came meanwhile, one more is
+ * added. Safari and Playwright's WebKit need this until they are newer than that.
  *
  * The instance is not made a second time instead: the data of a program from outside would go into the memory again, where
  * other threads may have written.
