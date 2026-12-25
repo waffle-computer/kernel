@@ -23,7 +23,7 @@ import {
   type StoreStat,
   USER,
 } from "../core.ts"
-import { answering, WORKER } from "../world.ts"
+import { answering, makeWorld, newWorker, OTHER, WORKER } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { OwnPage } from "./own-page.ts"
@@ -49,8 +49,8 @@ const [TREES, PATHS] = [40, 400] as const
 /** That many a path may lead through. */
 const MOST_LINKS = 40
 
-/** Freeing it takes several steps. */
-const LONG_BYTES = 3 << 20
+/** Freeing it takes several steps, and so many pages have room for it. */
+const [LONG_BYTES, PAGES] = [3 << 20, 2048] as const
 /** Somebody comes between two steps of a call, which only the build for tests lets happen. */
 const NEEDS_STEPS = new Set([
   "a removal is over, also when somebody takes the lock before its file is freed",
@@ -110,8 +110,10 @@ function compare(f: Findings, both: Both, dice: Dice, said: Map<string, number>)
     // Nobody takes `.` or `..` away.
     if (DOTS.test(name) || both.files.stat(ROOT_INO, bare(from), false, other) < 0) continue
     const beside = { acts: ActsAs.Name, expected: { ...other } }
-    const want = both.inTypeScript(name, beside)
-    const got = both.inRust(name, beside)
+    // The page takes away what a path means without its last slashes.
+    const taken = bare(name)
+    const want = both.inTypeScript(taken, beside)
+    const got = both.inRust(taken, beside)
     // The two may differ in which errno it is.
     const isSame = want.startsWith("errno") ? got.startsWith("errno") : got === want
     f.isTrue(`${name}, still ${from}: ${got} instead of ${want}`, isSame)
@@ -352,8 +354,9 @@ const cases: Cases = {
     f.equal("its type", h.look("here").type, FileType.DIR)
   },
   "a removal is over, also when somebody takes the lock before its file is freed"(f) {
-    const h = new Hand(false)
-    const { mutex } = h.other.kernel
+    const h = new Hand(false).with(makeWorld(false, PAGES))
+    const { kernel, at, tasks } = h.world
+    const { mutex } = newWorker(kernel.memory, at, OTHER, tasks).kernel
     const { w, lock } = h.world.files
     let isTaken = false
     const both = new Both(h.world, () => {

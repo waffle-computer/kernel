@@ -53,7 +53,7 @@ const GROWTHS: readonly Growth[] = [
   { hasClosed: false, hasDots: true },
 ]
 const [TREES, PATHS] = [40, 400] as const
-const [MODE, SECRET] = [0o755, 0o700] as const
+const [MODE, SECRET, PERMISSIONS] = [0o755, 0o700, 0o777] as const
 /** That many a path may lead through. */
 const MOST_LINKS = 40
 const TEXT = Uint8Array.of(1, 2, 3)
@@ -293,16 +293,21 @@ class Rival {
     for (const name of ["git", "tree/file"]) this.put(`${SYSTEM}/${name}`, SECRET, 0)
     for (const at of [OWN, `${OWN}/empty`, `${OWN}/tree`]) this.make(at, USER)
     for (const name of ["git", "tree/file"]) this.put(`${OWN}/${name}`, MODE, USER)
-    files.chown(ROOT_INO, "/work", USER, USER)
-    files.chmod(ROOT_INO, SYSTEM, SECRET)
+    f.equal("the user's folder", files.chown(ROOT_INO, "/work", USER, USER), 0)
+    f.equal("the system's folder", files.chmod(ROOT_INO, SYSTEM, SECRET), 0)
   }
   private make(path: string, user: number): void {
     this.f.equal(`making ${path}`, this.files.mkdir(ROOT_INO, path, MODE), 0)
-    this.files.chown(ROOT_INO, path, user, user)
+    this.give(path, user)
+  }
+  private give(path: string, user: number): void {
+    this.f.equal(`giving ${path}`, this.files.chown(ROOT_INO, path, user, user), 0)
   }
   private put(path: string, mode: number, user: number): void {
     this.files.putNow(path, TEXT, mode)
-    this.files.chown(ROOT_INO, path, user, user)
+    // That has acted for the owner of the directory.
+    this.files.actFor(0, 0)
+    this.give(path, user)
   }
   become(next: Place): void {
     const { files, now } = this
@@ -322,14 +327,17 @@ class Rival {
     }
     this.now = next
   }
-  /** Whether that was so since somebody has set this. */
+  /** Whether that was so since somebody has set this, and the file still had its first mode. */
   hasWritten = false
   write(path: string): void {
     const { files } = this
     files.actFor(0, 0)
+    const stat = newStat()
     const handle = files.open(ROOT_INO, path, OpenFlag.WRITE, 0)
     if (handle < 0) return
-    this.hasWritten = files.write(handle, Uint8Array.of(9), 0) === 1
+    files.fstat(handle, stat)
+    const isWritten = files.write(handle, Uint8Array.of(9), 0) === 1
+    this.hasWritten = isWritten && (stat.mode & PERMISSIONS) === MODE
     files.close(handle)
   }
   /** Everything in the system, but not how many names it has. */

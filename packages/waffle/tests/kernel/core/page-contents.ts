@@ -22,6 +22,8 @@ const SIZES = [0, 1, 100, PAGE - 1, PAGE, PAGE + 1, 8191, 8192, 8193, 20_000, 65
 const [ROUNDS, MOST_AT] = [600, 300_000] as const
 /** With so many pages one change can take 256 KiB. */
 const PAGES = 2048
+/** Enough for what the page writes from the stage, and too few for a write of 20,000 bytes at once. */
+const FEW = 3
 const [OLD, NEW, THEIRS] = [0x4f, 0x4e, 0x54] as const
 /** Where somebody else writes a byte. */
 const PLACE = 5
@@ -245,7 +247,9 @@ const cases: Cases = {
     const { files } = file.page
     files.actFor(0, 0)
     const filler = files.open(ROOT_INO, "/open/filler", RW, 0o644)
-    for (let at = 0; files.write(filler, bytesOf(1, PAGE), at) === PAGE; at += PAGE);
+    let filled = 0
+    while (files.write(filler, bytesOf(1, PAGE), filled) === PAGE) filled += PAGE
+    f.equal("a few pages come free", files.truncate(filler, filled - FEW * PAGE), 0)
     const first = file.page.rust.write(file.handle, bytesOf(NEW, 20_000), 0)
     f.isTrue(`too much at once: ${first}`, !isDone(first) || first <= AREA.STAGE_BYTES)
     file.write(bytesOf(NEW, 20_000), 0)

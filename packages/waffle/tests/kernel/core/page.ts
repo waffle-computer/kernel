@@ -393,7 +393,9 @@ class ColdPage {
       return files.at.inode + stat.row * InodeField.WORDS
     })
     this.near.forget()
-    this.forgotten = rows.filter((row) => files.w[row + InodeField.ABSENT] !== 0).length
+    // Whatever is below the first one is gone with its names.
+    const first = rows.findIndex((row) => files.w[row + InodeField.ABSENT] !== 0)
+    this.forgotten = first < 0 ? 0 : rows.length - first
   }
   look(): number | undefined {
     return this.page.files.stat("/home/u/pub/deep", true, newStat())
