@@ -11,7 +11,7 @@ use crate::{Here, host, once_free, or_negative, registers};
 use abi::Numbered;
 use abi::child::became;
 use abi::layout::{
-    Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, step, wire,
+    Disposition, Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, step, wire,
 };
 use abi::{RefusalOf, StopOf};
 
@@ -323,8 +323,8 @@ pub extern "C" fn signal_pending(out: u32) -> Done {
     finish(Call::Pending, 0, wire::SUCCESS)
 }
 
-/// One call for all that a program does with signals besides its mask. Those of real time are for the import that was there
-/// before, and so is what is about no signal in particular: when a program may not be disturbed, and `abort`.
+/// One call for all that a program does with signals besides its mask. What is about no signal in particular is for the import that
+/// was there before: when a program may not be disturbed, and `abort`.
 #[unsafe(export_name = "runtime_proc.signal")]
 pub extern "C" fn signal(signal: i32, mode: i32) -> Done {
     match handle(signal, mode) {
@@ -335,14 +335,40 @@ pub extern "C" fn signal(signal: i32, mode: i32) -> Done {
 #[inline(always)]
 fn handle(signal: i32, mode: i32) -> Here<u32> {
     const CALLER: i32 = 0;
+    const NO_SIGNAL: i32 = 0;
     turns(0);
-    let signal = in_tables(signal)?;
-    match mode & signal_mode::MASK {
+    let asked = mode & signal_mode::MASK;
+    if signal == NO_SIGNAL || asked == signal_mode::ABORT && is_number(signal) {
+        return None;
+    }
+    let Some(signal) = in_tables(signal) else {
+        return Some(of_real_time(signal, asked).map_err(Into::into));
+    };
+    match asked {
         signal_mode::DEFAULT | signal_mode::IGNORE | signal_mode::HANDLE => {
             once_free(|| kernel::dispose(caller(), signal, mode))
         }
         signal_mode::RAISE => once_free(|| kernel::thread_kill(caller(), CALLER, signal)),
         signal_mode::QUERY => once_free(|| kernel::disposition(caller(), signal)),
-        _ => None,
+        _ => Some(Err(Errno::EINVAL.into())),
     }
+}
+/// A program can say what it does with a signal of real time, but the tables have no room for these, and nobody sends one.
+#[inline(always)]
+fn of_real_time(signal: i32, asked: i32) -> Result<u32, Errno> {
+    if !is_number(signal) {
+        return Err(Errno::EINVAL);
+    }
+    match asked {
+        signal_mode::DEFAULT | signal_mode::IGNORE | signal_mode::HANDLE => Ok(0),
+        signal_mode::RAISE => Err(Errno::ENOSYS),
+        signal_mode::QUERY => Ok(Disposition::Default as u32),
+        _ => Err(Errno::EINVAL),
+    }
+}
+/// Each signal has a bit in the mask of a program.
+#[inline(always)]
+fn is_number(signal: i32) -> bool {
+    const BITS_PER_BYTE: i32 = 8;
+    (1..=wire::MASK_BYTES * BITS_PER_BYTE).contains(&signal)
 }

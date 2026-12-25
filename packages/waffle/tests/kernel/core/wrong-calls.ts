@@ -6,7 +6,7 @@
  */
 import { MOST_PIECES } from "../../../kernel/abi/guest.ts"
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
-import { ENOTSUP, Open, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
+import { ENOSYS, ENOTSUP, Open, RIGHT_WRITE, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -40,6 +40,11 @@ const { NAMETOOLONG } = StoreErrno
 const [OWN, OPEN_FILES] = [0, 7] as const
 const [ADD, SET_MASK, UNKNOWN] = [1, 2, 99] as const
 const [REALTIME, MONOTONIC, PROCESS_TIME] = [0, 1, 2] as const
+/** Behind the last one that a mask has a bit for, and one that the tables have no room for. */
+const [NO_SIGNAL, REAL_TIME] = [Signal.MAX + 1, 40] as const
+const FOR_EVER = -1n
+/** The program gets -1 from a futex and traps, as the instruction would. */
+const TRAPS = 1
 /** `waitid` for any child, without waiting. */
 const [ANY, EXITED, NOHANG] = [0, 4, 1] as const
 
@@ -237,6 +242,21 @@ const inProcesses = ({ epoll, timer, file }: Opened): readonly Wrong[] => [
   { module: PROC, name: "sigtimedwait", args: [ZEROS, OUTSIDE, 0, ZEROS], errno: FAULT },
   { module: PROC, name: "sigtimedwait", args: [ZEROS, OUT, OUTSIDE, ZEROS], errno: FAULT },
   { module: PROC, name: "sigtimedwait", args: [ZEROS, OUT, 0, OUTSIDE], errno: FAULT },
+  { module: PROC, name: "signal", args: [NO_SIGNAL, SignalMode.DEFAULT], errno: INVAL },
+  { module: PROC, name: "signal", args: [Signal.HUP, UNKNOWN], errno: INVAL },
+  { module: PROC, name: "signal", args: [REAL_TIME, SignalMode.HANDLE], errno: 0 },
+  { module: PROC, name: "signal", args: [REAL_TIME, SignalMode.QUERY], errno: 0 },
+  { module: PROC, name: "signal", args: [REAL_TIME, SignalMode.RAISE], errno: ENOSYS },
+  { module: PROC, name: "signal", args: [REAL_TIME, UNKNOWN], errno: INVAL },
+  { module: PROC, name: "signal", args: [NO_SIGNAL, SignalMode.ABORT], errno: INVAL },
+  { module: PROC, name: "thread_id_of", args: [0], errno: INVAL },
+  { module: PROC, name: "thread_kill", args: [0, Signal.HUP], errno: INVAL },
+  { module: PROC, name: "thread_kill", args: [1, NO_SIGNAL], errno: INVAL },
+  { module: PROC, name: "thread_kill", args: [1, REAL_TIME], errno: INVAL },
+  { module: PROC, name: "__waffle_wait32", args: [2, 0, FOR_EVER, 0], errno: TRAPS },
+  { module: PROC, name: "__waffle_wait64", args: [4, 0n, FOR_EVER, 0], errno: TRAPS },
+  { module: PROC, name: "__waffle_wait32", args: [OUTSIDE, 0, FOR_EVER, 0], errno: TRAPS },
+  { module: PROC, name: "__waffle_wait32", args: [OUTSIDE, 0, FOR_EVER, 16], errno: TRAPS },
 ]
 
 /** How many calls have gone on to TypeScript so far. */
