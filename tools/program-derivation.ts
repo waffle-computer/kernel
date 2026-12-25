@@ -29,6 +29,11 @@ export interface ProgramStepOperation {
   readonly output: ProgramIdentity
 }
 
+export interface ProgramStepFile {
+  readonly suffix: string
+  readonly bytes: Uint8Array
+}
+
 /**
  * A build step after name stripping, supplied by the caller: `stageProgram` runs it on the
  * stripped bytes and records its operation last, and `validateProgramDerivation` requires exactly
@@ -37,7 +42,16 @@ export interface ProgramStepOperation {
 export interface ProgramPreparation<Operation extends ProgramStepOperation = ProgramStepOperation> {
   /** The operation name the step records and the validator requires. */
   readonly kind: Operation["operation"]
-  prepare(stripped: Uint8Array): { readonly bytes: Uint8Array; readonly operation: Operation }
+  /** `named` is the same program with the names of its functions. */
+  prepare(
+    stripped: Uint8Array,
+    named?: Uint8Array,
+  ): {
+    readonly bytes: Uint8Array
+    readonly operation: Operation
+    /** Modules published beside the program, each as `<base><suffix>`. */
+    readonly files?: readonly ProgramStepFile[]
+  }
   /** Checks a recorded operation against the final bytes, after its input and output identities
    * are linked to the strip and the final bytes, and returns the stripped program's function
    * layout, which symbol sidecars name. */

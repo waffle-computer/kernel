@@ -1099,8 +1099,10 @@ regular file and leaves a terminal, pipe, devfs device such as `/dev/zero` or `/
 stream alone, so a shell's `echo x > /dev/stderr` works and `O_WRONLY | O_TRUNC` opens
 `/dev/full`, whose write then fails with `ENOSPC` (51). As on Linux, `O_TRUNC` asks for write
 permission on the file (`EACCES`, 2, otherwise) and empties it even in a read-only open, in
-`path_open` and spawn open actions alike. `fd_pread` of a devfs device reads what `fd_read` reads:
-zeros from `/dev/zero` and `/dev/full`.
+`path_open` and spawn open actions alike. A file of more than 1 MiB is emptied in several steps, and
+others can use the files between two of them. The call stays with the file that its path led to
+first, also when that file is renamed, removed or replaced meanwhile. `fd_pread` of a devfs device
+reads what `fd_read` reads: zeros from `/dev/zero` and `/dev/full`.
 
 Devfs installs Linux's symbolic links for these names: `/dev/fd` to `/proc/self/fd`, and
 `/dev/stdin`, `/dev/stdout` and `/dev/stderr` to `/proc/self/fd/0`, `1` and `2`. `path_readlink`
