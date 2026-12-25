@@ -120,7 +120,7 @@ export interface KernelExports {
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
-  count_memory(caller: number, pages: number): undefined
+  count_memory(caller: number, pages: number): number
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
   grow_memory(memory: number, from: number, to: number): number
@@ -487,9 +487,8 @@ export abstract class HostCalls {
 
   // Memories of programs. The first six take no lock.
 
-  countMemory(pages: number): true {
-    this.withoutLock("count_memory", this.caller(0), pages)
-    return true
+  countMemory(pages: number): number | undefined {
+    return this.withoutLock("count_memory", this.caller(0), pages)
   }
   reserveMemory(pages: number, most: number): boolean {
     return this.withoutLock("reserve_memory", this.caller(0), pages, most) !== 0

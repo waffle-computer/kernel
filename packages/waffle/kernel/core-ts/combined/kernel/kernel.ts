@@ -581,11 +581,12 @@ export class Kernel {
   // Memory that belongs to a Worker, not to a process
 
   /**
-   * This Worker has `pages` more, or fewer. Only the Worker itself writes the word, so it needs no lock. It outlives
-   * terminate(): the browser may take seconds to stop a Worker, and its memory is in use until then.
+   * This Worker has `pages` more, or fewer. Answers how many it has then. Only the Worker itself writes the word, so it
+   * needs no lock. It outlives terminate(): the browser may take seconds to stop a Worker, and its memory is in use until then.
    */
-  countMemory(pages: number): void {
-    if (!this.core?.countMemory(pages)) Atomics.add(this.words, WORKER_BASE + this.worker * W.WORDS + W.Pages, pages)
+  countMemory(pages: number): number {
+    const at = WORKER_BASE + this.worker * W.WORDS + W.Pages
+    return this.core?.countMemory(pages) ?? Atomics.add(this.words, at, pages) + pages
   }
   /** What the programs of all Workers have together, in pages. An ended Worker's count until `recover`. */
   memoryHeld(): number {
