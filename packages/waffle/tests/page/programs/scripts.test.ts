@@ -119,6 +119,12 @@ test("a script whose interpreter is missing doesn't start, and does once that is
   await programs.onDemand(one("echo"))
   expect(await world.print("/bin/tool")).toBe(`${ECHO} /bin/tool`)
 })
+// The preload loads the text and says that the script is there, but the next start fails.
+test.failing("a preload says so when a script's interpreter is missing", async () => {
+  const { programs } = new World().runtime
+  await programs.onDemand(new Script(ECHO).pkg)
+  expect(await failureOf(programs.preload("tool"))).toBeInstanceOf(Error)
+})
 test("each name of a script keeps the mode that somebody gave it before its text came", async () => {
   const { world, programs } = await worldWithEcho()
   const { filesystem } = world.runtime
