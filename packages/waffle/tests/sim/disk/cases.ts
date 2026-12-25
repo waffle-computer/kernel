@@ -189,10 +189,15 @@ const twoBlocks = op(OpKind.WRITE, { length: 2 * BLOCK })
 /** After a commit, while the disk Worker writes the first nodes of a tree. */
 const whileTreeIsWritten = op(OpKind.WRITE, { length: 2 * BLOCK, busy: true, skip: 4 })
 /** The log has all of the commit that is cut off, and the contents of its file are lost. */
-const withoutContents = (writes: number): Partial<Turn> => ({
+const withoutContents: Partial<Turn> = {
   ...killedAtFlush(2),
-  ...powerCut(survive(Survival.EXCEPT, writes - 1)),
-})
+  ...powerCut(survive(Survival.EXCEPT, 1)),
+}
+/** The same for the second commit of a later owner, when its log takes two writes. */
+const longWithoutContents: Partial<Turn> = {
+  ...killedAtCommit(1),
+  ...powerCut(survive(Survival.EXCEPT, 2)),
+}
 /** The other way round, for the first commit of an owner. */
 const onlyChunkLost: Partial<Turn> = {
   ...killedAtCommit(0),
@@ -208,7 +213,7 @@ const FIRST_COMMIT = MARK + APART
 /** In the tab that made the volume: a record each for the volume, its first commit and a new tree, two more for that, and the next commit. */
 const AFTER_TREE = 5
 const endsAtItsMark: Partial<Turn> = { stop: { root: MARK } }
-const leavesOut = turn([other, sync, unlinkOther, same], withoutContents(2))
+const leavesOut = turn([other, sync, unlinkOther, same], withoutContents)
 const comesAgain = turn([same], onlyChunkLost)
 
 /** What a link says is in the log, so these make it long. */
@@ -394,11 +399,11 @@ export const cases = {
     turn([write, sync, write], killedAtFlush(2)),
     turn([sync], powerCut()),
   ),
-  /** The same, and the next commit goes behind the one that was never flushed. Its contents are lost alone. */
+  /** The same, and the next commit goes behind the one that was never flushed. That one is saved by then, so only the new one is lost. */
   "commit-behind-adopted-commit": scenario(
     FIREFOX,
     turn([write, sync, write], killedAtFlush(2)),
-    turn([mkdir], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 2)) }),
+    turn([mkdir], onlyChunkLost),
   ),
   /** The flush fails, and the system forgets the bytes. The next mount shows them, and has nothing to save. */
   "sync-after-failed-flush": scenario(
@@ -440,7 +445,7 @@ export const cases = {
   "rejected-long-commit-comes-back": scenario(
     FIREFOX,
     turn(longLog),
-    turn([other, sync, ...links(LINKS_IN_REST), unlinkOther, same], withoutContents(4)),
+    turn([other, sync, ...links(LINKS_IN_REST), unlinkOther, same], longWithoutContents),
     comesAgain,
   ),
   /** The machine stops when the rejected commit is wiped, but that is not flushed. */

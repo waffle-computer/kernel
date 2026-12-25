@@ -2,9 +2,10 @@
 use crate::alarms::pass_alarm_on;
 use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin, is_stored};
+use crate::epoll;
 use crate::exec::go_on;
 use crate::fifos;
-use crate::files::{Dropped, is_leaving, is_watched};
+use crate::files::{Dropped, is_leaving};
 use crate::first::end_system;
 use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
@@ -12,23 +13,27 @@ use crate::locks;
 use crate::long_times::{add_time, time_of};
 use crate::memories::free_memory;
 use crate::memory_groups::{self, Writer};
+use crate::notices;
 use crate::pipes::close_end;
+use crate::process_files::{self, tell_of_life};
 use crate::signals::{
     pass_on, release, rows_in_use, send, stands_still, status_of, threads_of, wake_threads,
 };
 use crate::sockets;
 use crate::terminals;
 use crate::waits::wait_alone;
+use crate::watches::drop_all_of;
 use abi::layout::{
-    ChildNews, Errno, FileKind, Job, LongTime, Over, ProcessState, WaitFor, wait_event, wait_how,
+    ChildNews, Errno, FileKind, Job, Life, LongTime, Over, ProcessState, WaitFor, wait_event,
+    wait_how,
 };
 use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{BlockId, FileId, HandleId, Slot};
+use ground::ids::{BlockId, FileId, HandleId, Node, Slot};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
-use ground::tables::files::{BlockOwner, Descriptor};
+use ground::tables::files::{BlockOwner, Descriptor, KeptText};
 use ground::tables::global;
 use ground::tables::processes::{Controls, Lives, Pid, Process, Reason, Signal, SignalSet, Status};
 use ground::tables::store::head;
@@ -52,11 +57,8 @@ pub extern "C" fn end(caller: u32, status: i32, now: Moment) -> Answer {
 
 // What may end with it. All of that is asked before the first change, because nothing may fail after it.
 
-/// What this module does not do yet: open files of kinds that JavaScript looks after.
+/// What this module does not do yet: open files that JavaScript still looks after.
 pub fn can_leave(quiet: Quiet, slot: Slot) -> bool {
-    if !can_anybody_end() {
-        return false;
-    }
     let thread = slot.row();
     let home = thread.home().get();
     let files = closing_of(home.row());
@@ -69,9 +71,6 @@ pub fn can_leave(quiet: Quiet, slot: Slot) -> bool {
 #[inline(always)]
 pub fn can_signal(quiet: Quiet, mut homes: impl Iterator<Item = Slot>) -> bool {
     !homes.any(|home| home.row().first_left().get()) || can_all_end(quiet)
-}
-pub fn can_anybody_end() -> bool {
-    !is_watched()
 }
 /// Whether the end of a process sends a signal to anybody but its parent: SIGHUP to stopped groups that nobody looks after any
 /// more, and to those of its terminal, and the end of number 1 sends SIGKILL to everybody. That is seldom.
@@ -90,15 +89,11 @@ pub fn can_all_end(quiet: Quiet) -> bool {
     for slot in rows_in_use(quiet) {
         let row = slot.row();
         let may_end_here = !row.state().is(ProcessState::Free) && row.first_left().get();
-        if may_end_here && !can_end(row) {
+        if may_end_here && closing_of(row) == Closing::NotHere {
             return false;
         }
     }
     true
-}
-#[inline(always)]
-fn can_end(process: &Process) -> bool {
-    can_anybody_end() && closing_of(process) != Closing::NotHere
 }
 /// What it means that somebody lets go of open files.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,29 +131,35 @@ fn closing(file: Option<FileId>) -> Closing {
         return Closing::Quiet;
     };
     let row = file.row();
-    if !row.watches().is(0) {
-        return Closing::NotHere;
-    }
     let handle = match Behind::of(row.kind().get()) {
-        Behind::Pipe(_) | Behind::Terminal | Behind::Tty | Behind::Socket => return Closing::Quiet,
+        Behind::Pipe(_)
+        | Behind::Terminal
+        | Behind::Tty
+        | Behind::Socket
+        | Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Watching
+        | Behind::Process
+        | Behind::Epoll => return Closing::Quiet,
         Behind::Master => return Closing::HangsUp,
         Behind::Store => row.handle().get(),
         Behind::Fifo => row.name().get(),
-        Behind::Event | Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Elsewhere => {
-            return Closing::NotHere;
-        }
+        Behind::Elsewhere => return Closing::NotHere,
     };
-    // Whoever watches files wants to hear of it.
-    let Some(handle) = handle.filter(|_| !is_watched()) else {
+    let Some(handle) = handle else {
         return Closing::NotHere;
     };
-    let Some(inode) = handle.row().inode().get() else {
-        return Closing::NotHere;
+    let stays = match handle.row().node().get() {
+        Some(Node::Stored(inode)) => !is_leaving(inode.row()),
+        Some(Node::Computed(_)) => true,
+        None => false,
     };
-    if inode.is_computed() || is_leaving(inode.row()) || !handle.row().flock().is(0) {
-        return Closing::NotHere;
+    if stays && handle.row().flock().is(0) {
+        Closing::Quiet
+    } else {
+        Closing::NotHere
     }
-    Closing::Quiet
 }
 /// Whether an open file can close here.
 #[inline(always)]
@@ -169,7 +170,27 @@ pub fn can_drop(quiet: Quiet, file: Option<FileId>) -> bool {
         Closing::HangsUp => can_all_end(quiet),
     }
 }
-/// One less has an open file. The last one closes it. `can_drop` has said that this is possible here.
+/// The same when no other closes in the same change, so that a file which goes with its last holder stays as long as there is
+/// another. Whoever lets go of it cannot have locks on it.
+#[inline(always)]
+pub fn can_drop_alone(quiet: Quiet, file: FileId) -> bool {
+    Dropped::of(quiet, file).is_ok() || can_drop(quiet, Some(file))
+}
+/// What an open file gives up in steps before the last one who has it lets go. There may be more of it than one change can take,
+/// so each step has its savepoint, and whoever is cut short leaves a file that somebody still has.
+#[inline(always)]
+fn empty(me: Locked, file: FileId, behind: &Behind) {
+    let row = file.row();
+    if !row.watches().is(0) {
+        drop_all_of(me, file);
+    }
+    match behind {
+        Behind::Epoll => epoll::empty(me, row.epoll().get()),
+        Behind::Watching => notices::empty(me, row.inotify().get()),
+        _ => {}
+    }
+}
+/// One less has an open file. The last one closes it, after `empty`. `can_drop` has said that this is possible here.
 #[inline(never)]
 pub fn drop_file(me: Locked, file: FileId) {
     let row = file.row();
@@ -190,7 +211,10 @@ pub fn close_orphan(me: Locked, file: FileId) {
     }
     match Behind::of(file.row().kind().get()) {
         Behind::Store => drop_stored(me, file),
-        behind => close_apart(me, file, behind),
+        behind => {
+            empty(me, file, &behind);
+            close_apart(me, file, behind);
+        }
     }
 }
 // Not inlined, because the compiler would make one store of the last ones of both arms, and that one would have no line of its own.
@@ -201,24 +225,33 @@ fn close_apart(me: Locked, file: FileId, behind: Behind) {
 #[inline(always)]
 fn close_file(me: Locked, file: FileId, behind: Behind) {
     let row = file.row();
+    match behind {
+        Behind::Event => me.set(row.event().get().row().is_used(), false),
+        Behind::Timer => me.set(row.timer().get().row().is_used(), false),
+        Behind::Signals => me.set(row.signals().get().row().is_used(), false),
+        Behind::Epoll => epoll::close(me, row.epoll().get()),
+        Behind::Watching => notices::close(me, row.inotify().get()),
+        Behind::Process => process_files::close(me, row.process().get()),
+        Behind::Pipe(_)
+        | Behind::Terminal
+        | Behind::Tty
+        | Behind::Master
+        | Behind::Socket
+        | Behind::Fifo => {}
+        // The first has gone above, and `can_drop` lets no other come here.
+        Behind::Store | Behind::Elsewhere => ground::trap(),
+    }
     me.set_hot(row.kind(), FileKind::Free);
     match behind {
         Behind::Pipe(end) => close_end(me, row.pipe().get(), end),
+        Behind::Socket => sockets::close(me, row.socket().get()),
         Behind::Fifo => {
             fifos::closed(me, file);
             release_handle(me, row.name().get());
         }
-        Behind::Socket => sockets::close(me, row.socket().get()),
-        Behind::Terminal => {}
         Behind::Tty => terminals::close_slave(me, row.terminal().get()),
         Behind::Master => terminals::close_master(me, row.terminal().get()),
-        // The first has gone above, and `can_drop` lets no other come here.
-        Behind::Store
-        | Behind::Event
-        | Behind::Timer
-        | Behind::Signals
-        | Behind::Epoll
-        | Behind::Elsewhere => ground::trap(),
+        _ => {}
     }
     me.fill(global::file_hint(), file);
 }
@@ -264,18 +297,43 @@ fn finish_closing(me: Locked, process: &Process) {
 #[inline(always)]
 fn drop_stored(me: Locked, file: FileId) {
     let Ok(dropped) = Dropped::of(me.quiet(), file) else {
-        ground::trap();
+        return drop_computed(me, file);
     };
+    if let Some((handle, inode)) = dropped.last() {
+        notices::tell_closing(me, handle, inode);
+    }
     dropped.go(&mut me.notes());
 }
-/// The store forgets an open file that was on more than a handle.
-#[inline(always)]
+/// The last holder of a file of `/proc` lets go of it, and of the text that it may keep.
+#[inline(never)]
+fn drop_computed(me: Locked, file: FileId) {
+    let row = file.row();
+    let handle = row.handle().get();
+    let node = handle.and_then(|handle| handle.row().node().get());
+    let Some(Node::Computed(_)) = node else {
+        ground::trap();
+    };
+    if row.kind().is(FileKind::Computed)
+        && let KeptText::In(block) = row.text().get()
+    {
+        me.set(block.owner(), None);
+        me.add(global::blocks(), -1);
+    }
+    release_handle(me, handle);
+    // An orphan has had none.
+    me.set(row.refs(), 0);
+    me.set(row.kind(), FileKind::Free);
+    me.fill(global::file_hint(), file);
+}
+/// The store forgets an open file that has more to give back than its handle. No inode counts how often one of `/proc` is open.
+#[inline(never)]
 pub fn release_handle(me: Locked, handle: Option<HandleId>) {
     let Some(handle) = handle else {
         ground::trap();
     };
-    let opened = handle.row().inode();
-    if let Some(inode) = opened.get() {
+    let opened = handle.row().node();
+    if let Some(Node::Stored(inode)) = opened.get() {
+        notices::tell_closing(me, handle, inode);
         me.add(inode.row().opens(), -1);
     }
     me.set(opened, None);
@@ -531,12 +589,17 @@ pub fn let_go(me: Locked, slot: Slot, now: Moment) {
     }
     me.savepoint();
 }
-/// Lets go of the open file that a word names, if it names one.
+/// Lets go of the open file that a word names, if it names one. With the last one this may take several savepoints, and the word
+/// names the file until they are over.
 pub fn drop_from(me: Locked, word: &Word<OrZero<FileId>>) {
-    if let Some(file) = word.get() {
-        me.set_hot(word, None);
-        drop_file(me, file);
+    let Some(file) = word.get() else {
+        return;
+    };
+    if file.row().refs().is(1) {
+        empty(me, file, &Behind::of(file.row().kind().get()));
     }
+    me.set_hot(word, None);
+    drop_file(me, file);
 }
 fn tell_parent_of_end(me: Locked, slot: Slot) {
     let row = slot.row();
@@ -552,6 +615,7 @@ fn tell_parent_of_end(me: Locked, slot: Slot) {
         vacate(me, slot);
     } else {
         me.set(row.state(), ProcessState::Zombie);
+        tell_of_life(me, row.pid().get(), Life::Ended);
     }
     send(me, parent, Signal::CHLD);
     wake_threads(me, parent);
@@ -604,7 +668,10 @@ pub fn give_up_blocks(me: Locked, slot: Slot, to: Option<BlockOwner>) {
 }
 /// Nobody has this row any more.
 fn vacate(me: Locked, slot: Slot) {
-    me.set(slot.row().state(), ProcessState::Free);
+    let row = slot.row();
+    me.set(row.state(), ProcessState::Free);
+    // The row of a thread has a number of its own, for which nobody can have a descriptor.
+    tell_of_life(me, row.pid().get(), Life::Gone);
     if !global::over().is(Over::No) {
         me.wake_system();
     }
@@ -699,7 +766,9 @@ fn wait_for(
     id: Pid,
     wait: Wait,
 ) -> Result<Option<Child>, Stop> {
-    let which = match which.ok_or(Refusal::NotHere)? {
+    let which = match which.ok_or(Errno::EINVAL)? {
+        WaitFor::Pid if id.0 <= 0 => return Err(Errno::EINVAL.into()),
+        WaitFor::Group if id.0 < 0 => return Err(Errno::EINVAL.into()),
         WaitFor::Pid => Which::Is(id),
         WaitFor::Group if id == Pid(0) => Which::OfGroup(me.process.group().get()),
         WaitFor::Group => Which::OfGroup(id),

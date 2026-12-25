@@ -24,6 +24,7 @@ import {
   exited,
   hasBegun,
   isBeginning,
+  type LanesInRust,
   NONE,
   notStarted,
   P,
@@ -58,7 +59,6 @@ import {
   WINDOW_START,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
-import { LaneCore } from "./lane-core.ts"
 import type { RefusedStart, RunnerInit, RunnerLost, Starting } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
@@ -103,7 +103,9 @@ export interface LaneOptions extends HostOptions {
   readonly spare: number
   /** How long to look for the next call before going to sleep, in tries. */
   readonly spins?: number
-  /** Makes these calls for the core in Rust. A Worker without that core needs none. */
+  /** Makes the calls that are in Rust, in a Worker that has a core for them. */
+  readonly LaneCore?: typeof LanesInRust | undefined
+  /** What it makes them with. The page sends that. */
   readonly module?: WebAssembly.Module | undefined
 }
 type Answer = number | Promise<number>
@@ -219,7 +221,7 @@ export class LaneHost extends Host {
    */
   private late: Promise<number> | undefined
   /** Makes the calls that are in Rust. */
-  private readonly rust: LaneCore | undefined
+  private readonly rust: LanesInRust | undefined
 
   constructor(
     kernel: Kernel,
@@ -239,9 +241,9 @@ export class LaneHost extends Host {
     }
     const { core } = this
     if (core) {
-      const { module } = own
+      const { LaneCore, module } = own
       // TypeScript would make all these calls then, and nobody would notice.
-      if (!module) throw new Error("the page has not sent what makes these calls in Rust")
+      if (!LaneCore || !module) throw new Error("what makes these calls in Rust is not here")
       this.rust = new LaneCore(core, module, this.calls, waits, {
         note,
         take: () => this.takeLate(),
@@ -660,8 +662,10 @@ export class LaneHost extends Host {
       const go = (): void => {
         if (runner) runner.moving = true
         p.deadline = Infinity
+        this.kernel.wakesUp(p.slot)
         resolve()
       }
+      this.kernel.fallsAsleep(p.slot, p.seen)
       this.waiting.set(p.slot, { p, runner, go })
       if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
     })

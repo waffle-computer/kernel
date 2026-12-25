@@ -54,6 +54,7 @@ const WITHOUT_LOCK: Reasons = {
   "saves::ask_for_save": "words that only tell the disk Worker that somebody asks",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
+  "asks::answer": "the page's answer to a question that is still the same",
   "needs::ask": "the same, and the word on which the disk Worker sleeps",
   "needs::wait_for": "the question for the disk Worker, once it is answered",
   "long_writes::move_to": "pages that no file has yet, and that only this Worker uses",
@@ -76,7 +77,8 @@ const WITHOUT_LOCK: Reasons = {
   "lock::release_for": "the lock itself",
   "lock::take_over": "the lock itself",
   "lock::wake_all": "words that only wake others",
-  "lock::wake_beside": "words that only wake others",
+  "lock::wake_beside": "the same",
+  "lock::wake_watchers": "the same",
   "lock::wake_everybody": "the same",
   "edit::wake_disk": "the word on which the disk Worker sleeps",
   "terminals::page::type_keys": "only the page types on a terminal that it holds",
@@ -118,6 +120,8 @@ const CONFIRMS = "lock::confirm"
 /** Whoever stores in another way under the lock says here why no undo has to put that back. */
 const FILLS: Reasons = {
   "processes::be_born": "what `/proc` tells about a process that has not begun",
+  "processes::begin_thread": "the same about a thread",
+  "processes::take_name": "the same",
   "exec::name_program":
     "the same about a program, and a sequence word is odd until all of it is there",
   "reads::mark_used": "a hint for the disk Worker",
@@ -131,7 +135,17 @@ const FILLS: Reasons = {
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
   "entries::put_words": "a part of a name that is free until its last word",
+  "notices::last_names::first_block": "a block that is nobody's until the tables name it",
+  "notices::last_names::keep":
+    "a name of a file that still has one when this is undone, and then nobody asks for it",
+  "notices::records::make_room":
+    "the head of a block, at which nobody looks while it is the last one",
+  "notices::records::note": "room in a block that its row does not count yet",
+  "notices::records::put_head": "the same",
+  "notices::telling::each_piece": "the same",
+  "notices::telling::put_path": "the same",
   "pipes::grow": "a block that is nobody's until the row names it",
+  "proc::reads::keep_text": "the same",
   "pipes::put_in": "room in a pipe that its row does not count yet",
   "terminals::screen::push": "room in the output of a terminal that nobody can see yet",
   "terminals::screen::print": "the same",
@@ -193,10 +207,28 @@ const ROWS: readonly Rows[] = [
     state: rows.SignalFile.State,
   },
   {
+    first: rows.PROCESS_FILE_BASE,
+    words: rows.ProcessFile.WORDS,
+    count: rows.MAX_PROCESS_FILES,
+    state: rows.ProcessFile.Life,
+  },
+  {
     first: rows.EPOLL_BASE,
     words: rows.Epoll.WORDS,
     count: rows.MAX_EPOLLS,
     state: rows.Epoll.State,
+  },
+  {
+    first: rows.WATCH_BASE,
+    words: rows.Watch.WORDS,
+    count: rows.MAX_WATCHES,
+    state: rows.Watch.Epoll,
+  },
+  {
+    first: rows.INOTIFY_BASE,
+    words: rows.Inotify.WORDS,
+    count: rows.MAX_INOTIFY,
+    state: rows.Inotify.State,
   },
   {
     first: rows.SOCKET_BASE,

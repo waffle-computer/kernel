@@ -4,7 +4,7 @@ import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
-import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import type { SystemImage } from "../../../kernel/late/system-image.ts"
 import { bootReleased, releasedPrograms } from "../check.ts"
 import { RELEASE } from "../places.ts"
@@ -16,8 +16,14 @@ interface Given {
   /** Before the script begins. */
   readonly prepare?: (host: SuspendHost) => void
   readonly instead?: Instead
-  /** One more Worker may come once the kernel traces such a call. */
-  readonly roomFrom?: string
+  /** One more Worker may come once a process asks for its next program. */
+  readonly hasRoomThen?: boolean
+}
+class RoomyHost extends SuspendHost {
+  override exec(...given: Parameters<SuspendHost["exec"]>): number {
+    this.kernel.room = 1
+    return super.exec(...given)
+  }
 }
 
 /** The next copy of a whole program of the image finds no memory. */
@@ -39,17 +45,15 @@ function failCopyOnce(image: SystemImage, name: string): void {
 }
 
 /** Runs a script on a new kernel where something else happens when `cat` is compiled. */
-async function run(script: string, { prepare, instead, roomFrom }: Given = {}) {
+async function run(script: string, { prepare, instead, hasRoomThen }: Given = {}) {
   const rows = await releasedPrograms(RELEASE)
   const admission = { admitter: () => Promise.reject(new Error("no program comes from outside")) }
-  const trace = (line: string): void => {
-    if (roomFrom && line.startsWith(roomFrom)) host.kernel.room = 1
-  }
   const host = await bootReleased({
     diagnostic: () => {},
     // The shell gets an instance of its own when a turn ends, and on a busy computer that can be before `cat` is compiled.
-    ...(roomFrom ? { spread: Spread.BUSY } : { spread: Spread.NONE, sliceMs: Infinity }),
-    trace,
+    ...(hasRoomThen
+      ? { Host: RoomyHost, spread: Spread.BUSY }
+      : { spread: Spread.NONE, sliceMs: Infinity }),
     compile: (id, source, checked, signal) =>
       instead && rows[id]?.id === "cat"
         ? instead(signal)
@@ -93,7 +97,7 @@ testReleased("it goes to another Worker only once its program is compiled", asyn
   // Worker just before the second one becomes `cat`.
   const script =
     "echo a >x; (while :; do :; done) & job=$!; cat x & wait $!; kill $job; wait $job || :"
-  const { host, out } = await run(script, { roomFrom: "0/3 getcwd" })
+  const { host, out } = await run(script, { hasRoomThen: true })
   expect(out).toBe("a\n")
   expect(host.counters.sent).toBe(1)
 })

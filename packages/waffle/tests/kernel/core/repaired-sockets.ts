@@ -8,7 +8,6 @@ import {
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
   Domain,
@@ -17,6 +16,8 @@ import {
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno, Signal } from "../core.ts"
+import { eventsOf } from "./eventful.ts"
+import { EDGE, EventProgram } from "./eventful-program.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { forEnd, forErrors, toRead, toWrite } from "./polling.ts"
 import { BUFFER } from "./program.ts"
@@ -32,8 +33,8 @@ import {
   unix,
   VALUE,
 } from "./socket-steps.ts"
+import { locksAll } from "./programs.ts"
 import { handles, interrupt, onWaits, onWakes, Talker, two } from "./talker.ts"
-import { Watching } from "./watching.ts"
 
 const PORT = 5000
 const HERE = inet(PORT)
@@ -52,6 +53,41 @@ const KINDS = [
   [Domain.INET4, "of the internet"],
   [Domain.UNIX, "of this computer"],
 ] as const
+
+/** This one only Rust says. */
+const ENOBUFS = 42
+/** Errors and the end of the other side are told in any case. */
+const NOTHING = 0
+/** An `epoll` of the first process. The core that is tried makes its calls. */
+class Watcher {
+  readonly f: Findings
+  readonly h: Hand
+  readonly program: EventProgram
+  readonly epoll: number
+  constructor({ f, h }: Talker) {
+    this.f = f
+    this.h = h
+    eventsOf(h.world)
+    this.program = new EventProgram(h)
+    this.epoll = this.program.epoll()!
+  }
+  watch(fd: number, events: number): void {
+    this.f.equal(`watch ${fd}`, this.program.watch(this.epoll, fd, events), 0)
+  }
+  /** Takes what there is to tell. */
+  look(): string {
+    this.f.equal("a short epoll_wait", this.program.wait(this.epoll, 0), 0)
+    return this.program.told
+  }
+  tells(what: string, want: string): void {
+    this.f.equal(`what the epoll tells ${what}`, this.look(), want)
+  }
+  /** Sleeps until there is something, and somebody has to wake it. */
+  waits(want: string): void {
+    this.f.equal("epoll_wait", this.program.wait(this.epoll, LONG_MS), 0)
+    this.f.equal("what the epoll tells then", this.program.told, want)
+  }
+}
 
 /** The two ends of a new connection. */
 function ends(talker: Talker, domain: Domain, at = HERE): readonly [number, number] {
@@ -129,36 +165,115 @@ export const socketCases: Cases = {
     f.isWhole(h)
   }),
   ...ofBoth("an epoll hears of a reset after the end of the bytes", (f, domain) => {
-    const h = new Hand(false)
-    const talker = new Talker(f, h)
-    const watching = new Watching(h)
+    const [h, talker, other] = two(f)
+    const watcher = new Watcher(talker)
     const [one, there] = ends(talker, domain)
     f.equal("send", talker.send(one, ONE), 0)
     talker.must("shutdown", there, Shut.WRITE)
-    const epoll = watching.create()
-    const errors = Ready.Err | Ready.Hup
-    watching.control(epoll, Ctl.ADD, one, errors | EpollBit.ET)
-    f.equal("what it tells first", watching.told(epoll).join(), "")
-    f.equal("close", talker.program.close(there), 0)
-    f.equal("what it tells then", watching.told(epoll).join(), `${errors},${one}`)
+    watcher.watch(one, NOTHING | EDGE)
+    watcher.tells("first", "")
+    onWakes(watcher, () => f.equal("close", other.program.close(there), 0))
+    watcher.waits(`${one} err+hup`)
     f.isWhole(h)
   }),
+  ...ofBoth("an epoll hears of a reset by a socket that another one watches", (f, domain) => {
+    // While anybody has a lock on a file, the end of one that the store has is another matter. That of a socket is not.
+    for (const isLocked of [false, true]) {
+      const [h, talker, other] = two(f)
+      const [watcher, another] = [new Watcher(talker), new Watcher(talker)]
+      const [one, there] = ends(talker, domain)
+      if (isLocked) locksAll(h, h.open("/open/a", { write: true }))
+      another.watch(there, Ready.In)
+      watcher.watch(one, NOTHING)
+      f.equal("send", talker.send(one, ONE), 0)
+      talker.must("shutdown", there, Shut.WRITE)
+      onWakes(watcher, () => f.equal("close", other.program.close(there), 0))
+      watcher.waits(`${one} err+hup`)
+      another.tells("of the one that is closed", "")
+      f.isWhole(h)
+    }
+  }),
+  ...ofBoth(
+    "a socket that is watched since before its connect gets pipes of its own",
+    (f, domain) => {
+      const h = new Hand(false)
+      const talker = new Talker(f, h)
+      const watcher = new Watcher(talker)
+      const listener = talker.listener(addressFor(domain))
+      const [gone, there] = ends(talker, domain, inet(5001))
+      watcher.watch(gone, Ready.Out | EDGE)
+      talker.must("shutdown", gone, Shut.WRITE)
+      f.equal("close", talker.program.close(there), 0)
+      const client = talker.socket(domain)
+      watcher.watch(client, Ready.Out | EDGE)
+      f.equal("connect", talker.connect(client, addressFor(domain)), 0)
+      f.equal("accept", talker.accept(listener), 0)
+      const taken = talker.told
+      fill(talker, client)
+      watcher.look()
+      f.equal("close of the one that nobody hears", talker.program.close(gone), 0)
+      f.equal("receive", talker.receive(taken, TOO_MUCH), 0)
+      watcher.tells("of room", `${client} out`)
+      f.isWhole(h)
+    },
+  ),
+  "a connect of a socket that has too many watches says so, and nothing has changed"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const listener = talker.listener(HERE)
+    const client = talker.socket()
+    const copies = Array.from({ length: 31 }, () => h.world.five.dup(client, 0, 0))
+    const watchers = Array.from({ length: 64 }, () => new Watcher(talker))
+    for (const watcher of watchers)
+      for (const fd of [client, ...copies]) watcher.watch(fd, Ready.Out | EDGE)
+    f.equal("connect", talker.connect(client, HERE), ENOBUFS)
+    f.isWhole(h)
+    // As many as a program may have.
+    for (const { program, epoll } of watchers.slice(8)) f.equal("close", program.close(epoll), 0)
+    f.equal("connect with fewer", talker.connect(client, HERE), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    f.isWhole(h)
+  },
+  "an epoll hears that a listener of this computer was shut down"(f) {
+    for (const [how, told] of [
+      [Shut.READ, "in+end"],
+      [Shut.BOTH, "in+hup+end"],
+    ] as const) {
+      const [h, talker, other] = two(f)
+      const watcher = new Watcher(talker)
+      const listener = talker.listener(addressFor(Domain.UNIX))
+      watcher.watch(listener, Ready.In | Ready.End)
+      onWakes(watcher, () => other.must("shutdown", listener, how))
+      watcher.waits(`${listener} ${told}`)
+      f.isWhole(h)
+    }
+  },
+  "a watch of a local socket that has shut down hears when the other side reads"(f) {
+    const [h, talker, other] = two(f)
+    const watcher = new Watcher(talker)
+    const [one, there] = ends(talker, Domain.UNIX)
+    fill(talker, one)
+    talker.must("shutdown", one, Shut.WRITE)
+    watcher.watch(one, Ready.Out)
+    onWakes(watcher, () => f.equal("receive", other.receive(there, TOO_MUCH), 0))
+    watcher.waits(`${one} out`)
+    f.isWhole(h)
+  },
   ...ofBoth("a watch for room in a pipe that is gone leaves other watches alone", (f, domain) => {
     const h = new Hand(false)
     const talker = new Talker(f, h)
-    const watching = new Watching(h)
+    const watcher = new Watcher(talker)
     const [one, there] = ends(talker, domain)
-    const epoll = watching.create()
-    watching.control(epoll, Ctl.ADD, one, Ready.Out | EpollBit.ET)
+    watcher.watch(one, Ready.Out | EDGE)
     talker.must("shutdown", one, Shut.WRITE)
     f.equal("close", talker.program.close(there), 0)
     const [next, other] = ends(talker, domain, inet(5001))
     fill(talker, next)
-    watching.control(epoll, Ctl.ADD, next, Ready.Out | EpollBit.ET)
-    watching.told(epoll)
+    watcher.watch(next, Ready.Out | EDGE)
+    watcher.look()
     f.equal("close of the first", talker.program.close(one), 0)
     f.equal("receive", talker.receive(other, TOO_MUCH), 0)
-    f.equal("what the epoll tells", watching.told(epoll).join(), `${Ready.Out},${next}`)
+    watcher.tells("of room", `${next} out`)
     f.isWhole(h)
   }),
   ...ofBoth("a poll for errors hears that both sides have shut down", (f, domain) => {

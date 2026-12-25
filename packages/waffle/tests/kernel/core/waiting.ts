@@ -88,6 +88,8 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "every call that Rust has asks for handlers when it is over",
   "a call that waits for a lock puts that aside for a handler",
   // What Linux does, and the TypeScript core never did.
+  "a read that is stopped while it waits ends for a handler, and leaves what came meanwhile",
+  "a write with O_SYNC to a file in memory does not wait",
   "a FIFO that a handler finds isn't open",
   "other threads don't see a FIFO that is being opened",
   "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits",
@@ -338,6 +340,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
     return (most, first = 0) => {
       budget.value = most
       said = []
+      // What another call has written here is no argument of this one.
+      new Uint8Array(memory.buffer).fill(0)
       // A text becomes a number of whatever type the argument has. Some calls have none.
       const given = Array.from({ length: call.length }, (_, place) =>
         place === 0 ? `${first}` : "0",
@@ -531,6 +535,48 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
+  },
+  "a read that is stopped while it waits ends for a handler, and leaves what came meanwhile"(f) {
+    for (const answer of [RAN, RAN_AND_RESTARTS]) {
+      const h = new Hand(false)
+      const [reader, writer] = [new Program(h), new Program(h)]
+      reader.pipe()
+      const child = (writer.by = childOf(h, h.task, WORKER))
+      const { kernel } = h.world
+      const { slot } = h.task
+      // A stop for the whole group is Rust's, which counts them. One for a process alone would be TypeScript's. The writer goes on.
+      setpgid(h, child.pid, child.pid)
+      const group = kernel.proc(slot, P.Group)
+      const handled = handles(h, reader, answer)
+      onFirstWait(reader, () => {
+        kernel.killGroup(group, Signal.STOP)
+        send(h)
+        writes(f, writer, 1, OLD)
+        f.isTrue("it is not stopped", kernel.isStopped(slot))
+        kernel.killGroup(group, Signal.CONT)
+      })
+      reader.list([BUFFER, LITTLE])
+      if (answer === RAN) f.equal("the read that was stopped", reader.read(0), Errno.INTR)
+      reads(f, reader, 0, OLD)
+      f.equal("handlers that ran", handled(), 1)
+      f.equal("a file that the thread still keeps", kept(h), 0)
+      f.isWhole(h)
+      isInRust(f, h, "fd_read")
+    }
+  },
+  "a read that nobody stops gets what came before the handler runs"(f) {
+    const h = new Hand(false)
+    const [reader, writer] = [new Program(h), new Program(h)]
+    reader.pipe()
+    writer.by = childOf(h, h.task, WORKER)
+    const handled = handles(h, reader, RAN)
+    onFirstWait(reader, () => {
+      send(h)
+      writes(f, writer, 1, OLD)
+    })
+    reads(f, reader, 0, OLD)
+    f.equal("handlers that ran", handled(), 1)
+    f.isWhole(h)
   },
   "programs that read one pipe are woken in turns, so that each gets something"(f) {
     const h = new Hand(false)
@@ -811,7 +857,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_write")
   },
-  "a write with O_SYNC of nothing, or to a file in memory, does not wait"(f) {
+  "a write with O_SYNC of nothing does not wait"(f) {
     const h = new Hand(true)
     // A write that waits has no answer here.
     const program = new Program(h)
@@ -821,6 +867,11 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, 0])
     f.equal("nothing", program.write(fd), 0)
     f.equal("nothing, the count", program.moved, 0)
+    f.isWhole(h)
+  },
+  "a write with O_SYNC to a file in memory does not wait"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
     f.isTrue("a volume in memory", new Volumes(h.world.files).mount("/open/d") > FIRST_VOLUME)
     const inMemory = opensSaving(h, FdFlag.SYNC, "/open/d/file")
     program.list([BUFFER, LITTLE])

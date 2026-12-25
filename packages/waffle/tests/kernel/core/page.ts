@@ -3,10 +3,12 @@
  * step and somebody else goes on, the same with the page itself going on, and calls that would have to wait. In a process of its
  * own: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/page.ts [CASE...]`.
  */
+import { still } from "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
+import { Fate, isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
+import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import {
@@ -17,22 +19,39 @@ import {
   PageCore,
 } from "../../../kernel/core/page.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
+import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
+import { areaOf } from "../../../kernel/core/tables.ts"
+import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
 import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
 import { LocksInRust } from "../../../kernel/core/locks-in-rust.ts"
+import { QuestionsInRust } from "../../../kernel/core/questions-in-rust.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { CONSOLE_TERMINAL } from "../../../kernel/devices/number.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
+import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { FD_CLOEXEC, Kept } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { INOTIFY_BASE, Inotify } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import {
+  ALL_CHANGES,
+  Bit,
+  type FileWatches,
+  InotifyState,
+} from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
+import { Questions } from "../../../kernel/core-ts/late/questions.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import {
   Access,
   Errno,
+  F,
   FileType,
   G,
   Head,
@@ -53,6 +72,8 @@ import {
   PAGE_OWNER,
   PIPE_BASE,
   PIPE_BUF,
+  Proc,
+  type Question,
   ROOM_TRIES,
   ROOT_INO,
   type StoreStat,
@@ -77,21 +98,26 @@ import {
   type World,
   worldOn,
 } from "../world.ts"
+import { works } from "./event-stops.ts"
+import { eventsOf } from "./eventful.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { coreFile } from "./files.ts"
-import { type Case, runCases } from "./findings.ts"
+import { type Case, type Findings, runCases } from "./findings.ts"
 import { PAGE_PIPE_CASES } from "./page-pipes.ts"
 import { PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS } from "./page-sockets.ts"
 import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
+import { asText } from "./proc-scene.ts"
+import { mkdir, rename as renames, unlink, wait, write as writes } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
-import { chooseCore } from "./version.ts"
+import { chooseCore, memories } from "./version.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 /** More calls of a program that the page can make. */
 interface Calls extends PageCalls {
-  readonly runtime_proc: { pipe2(out: number, flags: number): number }
+  readonly runtime_proc: PageCalls["runtime_proc"] & {
+    pipe2(out: number, flags: number): number
+  }
   readonly wasi_snapshot_preview1: PageCalls["wasi_snapshot_preview1"] & {
-    fd_read(fd: number, pieces: number, count: number, out: number): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
   }
 }
@@ -119,6 +145,13 @@ class Page {
     this.sockets = new SocketsInRust(this.core, slot)
     this.terminals = new TerminalsInRust(this.core, terminalsOf(world.kernel))
     this.locks = new LocksInRust(this.core)
+  }
+  get events(): EventsInRust {
+    return new EventsInRust(this.core, this.slot)
+  }
+  /** With the descriptor of a watcher that the process has already. */
+  watches(fd?: number): WatchesInRust {
+    return new WatchesInRust(this.core, this.slot, fd)
   }
   /** What a call has put out, or an errno below zero. `undefined` when it is for TypeScript. */
   private ask(call: (calls: Calls) => number): number | undefined {
@@ -262,6 +295,9 @@ class Rival {
 }
 
 const NAMED_PIPE = "/open/fifo"
+/** The page brings the names in this directory. */
+const BROUGHT = "/open/net"
+const FEW_QUESTIONS = 5
 const LONGEST = `/${"d/".repeat(2047)}`
 const TOO_LONG = `${LONGEST.slice(0, 4095)}d`
 /** What Rust leaves to TypeScript. */
@@ -338,6 +374,41 @@ const before =
     makeSlot(h)
     act(pageOf(h.world, slot), h)
   }
+/** Where volumes are mounted, and what the page has read or been asked last. */
+const PLACE = "/open/d"
+let handle = 0
+/** The first process has the file too, because each open file belongs to somebody in the tables. */
+const openIn = (h: Hand, path: string): number => h.row(h.open(path), F.Target)
+let question: Question | undefined
+const mounted = (h: Hand): void => {
+  makeSlot(h)
+  if (new Volumes(h.world.files).mount(PLACE) < 0) throw new Error("no volume")
+}
+/** The first process wants to know this name in the root. */
+function asks({ world: { files }, task }: Hand): Question {
+  files.questions.tell = (asked) => void (question = asked)
+  files.questions.ask(task.slot, ROOT_INO, ROOT_INO, 77, { name: "wanted" })
+  files.questions.tell = undefined
+  if (!question) throw new Error("nobody asked")
+  return question
+}
+/** The first descriptors of a page that has made a pipe and then an `epoll`. */
+const [READ, WRITE, EPOLL] = [0, 1, 2] as const
+function pipeAndEpoll(page: Page, ...watched: readonly number[]): void {
+  page.pipe()
+  works(page.events.epoll())
+  for (const fd of watched) works(page.events.control(EPOLL, Ctl.ADD, fd, Ready.In | Ready.Out))
+}
+function wouldWait(answer: number | undefined): void {
+  if (answer !== BLOCK) throw new Error(`it didn't have to wait: ${answer}`)
+}
+/** The first descriptor of the page hears of all that happens to these. */
+function watching(page: Page, ...paths: readonly string[]): WatchesInRust {
+  const watches = page.watches()
+  works(watches.open())
+  for (const path of paths) works(watches.add(path, ALL_CHANGES))
+  return watches
+}
 const ofSockets = Object.entries(PAGE_SOCKET_STOPS).map(
   ([name, { prepare, call, several = false }]) => {
     const stop: Stop = {
@@ -409,6 +480,84 @@ const stops: Readonly<Record<string, Stop>> = {
       page.write(1, 100)
     }),
     call: onPage((page) => page.read(0)),
+  },
+  "make an epoll": { prepare: makeSlot, call: onPage((page) => works(page.events.epoll())) },
+  "watch a pipe": {
+    prepare: before((page) => pipeAndEpoll(page)),
+    call: onPage(({ events }) => works(events.control(EPOLL, Ctl.ADD, READ, Ready.In))),
+  },
+  "take what an epoll has": {
+    prepare: before((page) => {
+      pipeAndEpoll(page, READ, WRITE)
+      page.write(WRITE, 100)
+    }),
+    call: onPage(({ events }) => works(events.wait(EPOLL, 8, () => {}))),
+  },
+  "wait for an epoll that has nothing": {
+    prepare: before((page) => pipeAndEpoll(page, READ)),
+    call: onPage(({ events }) => wouldWait(events.wait(EPOLL, 8, () => {}))),
+  },
+  "wait for the end of a pipe": {
+    prepare: before((page) => page.pipe()),
+    call: onPage(({ events }) => wouldWait(events.hasEnded(WRITE, false))),
+  },
+  // The descriptor first, and then that it is the page's.
+  "make a watcher": {
+    prepare: makeSlot,
+    call: onPage((page) => works(page.watches().open())),
+    several: true,
+  },
+  "watch a file": {
+    prepare: before((page) => watching(page)),
+    call: onPage((page) => works(page.watches(0).add("/open/b", ALL_CHANGES))),
+  },
+  "watch a file no more": {
+    // With news already, so that this end of a watch wakes nobody.
+    prepare: before((page) => {
+      watching(page, "/open", "/open/a")
+      works(page.rename("/open/b", "/open/c"))
+    }),
+    call: onPage((page) => works(page.watches(0).remove(2))),
+  },
+  "take what has changed": {
+    prepare: before((page) => {
+      watching(page, "/open", "/open/a")
+      works(page.rename("/open/a", "/open/c"))
+    }),
+    call: onPage((page) => works(page.watches(0).take(new Uint8Array(BYTES_AT_ONCE)))),
+  },
+  mount: {
+    prepare: makeSlot,
+    call: onPage((page) => page.files.volumes.mount(PLACE, 0o755, 10)),
+  },
+  unmount: { prepare: mounted, call: onPage((page) => page.files.volumes.unmount(PLACE)) },
+  "free what was in a volume": {
+    prepare: (h) => {
+      mounted(h)
+      h.world.files.makeDirs(`${PLACE}/one/two`)
+      new Page(h.world, slot).files.volumes.unmount(PLACE)
+    },
+    call: onPage((page) => page.files.volumes.sweep()),
+    several: true,
+  },
+  // It counts how many are busy now and then.
+  "read a file of /proc": {
+    prepare: (h) => {
+      makeSlot(h)
+      h.addProc()
+      handle = openIn(h, "/proc/loadavg")
+    },
+    call: onPage((page) => page.files.textOf(handle)),
+    several: true,
+  },
+  // First the answer, then a wake.
+  "answer a question": {
+    prepare: (h) => {
+      makeSlot(h)
+      asks(h)
+    },
+    call: onPage((page) => new QuestionsInRust(page.core).answer(question!, -Errno.NOENT)),
+    several: true,
   },
   "make a terminal": { prepare: makeSlot, call: onPage((page) => page.makeTerminal()) },
   "make a terminal that nobody sees": {
@@ -508,6 +657,7 @@ const NEEDS_STEPS = new Set([
   "the page goes on where its call was cut off",
   "a write that finds the lock taken after a part says how much went in",
   "a write whose descriptor goes after a part says how much went in",
+  "a page that finds the lock taken after it has made its watcher goes on with that one",
 ])
 
 /** The exception of a full stack, or whatever else ends a call of the page and leaves the page alive. */
@@ -638,11 +788,105 @@ class ColdPage {
   }
 }
 
+/** The name of the error with which this ends, if it does. */
+function thrownBy(call: () => unknown): string | undefined {
+  try {
+    call()
+    return undefined
+  } catch (error) {
+    return (error as Error).constructor.name
+  }
+}
 /** How many processes there are. */
 const processesOf = ({ kernel, at }: World): number =>
   Array.from({ length: at.processes }, (_, slot) => kernel.proc(slot, P.State)).filter(
     (state) => state !== 0,
   ).length
+
+/** All that has changed for a watcher, in hexadecimal digits. */
+function newsOf(take: (into: Uint8Array) => number | undefined): string {
+  const room = new Uint8Array(BYTES_AT_ONCE)
+  let news = ""
+  for (let count = take(room); count !== 0; count = take(room)) {
+    works(count)
+    news += Buffer.from(room.subarray(0, count)).toString("hex")
+  }
+  return news
+}
+/** What is watched, by one watcher after the other. Some of it can't be. */
+const WATCHED: readonly (readonly [path: string, mask: number])[] = [
+  ["/open", ALL_CHANGES | Bit.RECURSIVE | Bit.MASK_ADD],
+  ["/open/a", ALL_CHANGES | Bit.MASK_ADD],
+  ["//open/./a", ALL_CHANGES],
+  ["open/b", ALL_CHANGES],
+  ["/open/b", ALL_CHANGES | Bit.ONLYDIR],
+  ["/etc/shadow", ALL_CHANGES],
+  ["/l1", ALL_CHANGES | Bit.DONT_FOLLOW],
+  ["/", ALL_CHANGES],
+  ["", ALL_CHANGES],
+  ["/etc/none", ALL_CHANGES],
+  ["/etc/passwd/x", ALL_CHANGES],
+  ["/loop1", ALL_CHANGES],
+  [LONGEST.slice(0, 4095), ALL_CHANGES],
+]
+/** How many bytes of all Workers still say whom to wake. There are none once the lock is free. */
+function wakesLeft({ kernel, at }: World): number {
+  const tables = memories.get(kernel.memory)!
+  const marksOf = (_: unknown, worker: number): Uint8Array =>
+    areaOf(tables, at, worker).subarray(AREA.WAKES, AREA.POSITION)
+  const marks = Array.from({ length: AREA.COUNT }, marksOf)
+  return marks.flatMap((bytes) => Array.from(bytes)).filter((byte) => byte !== 0).length
+}
+/** A watcher of the page in each language, on the same tables. */
+class TwoWatchers {
+  readonly h = new Hand(false)
+  readonly inRust: WatchesInRust
+  readonly number: number
+  private readonly page: Page
+  private readonly tables: FileWatches
+  private readonly other: number
+  constructor(private readonly f: Findings) {
+    const { h } = this
+    eventsOf(h.world)
+    this.page = pageOf(h.world, pageProcess(h.world))
+    this.tables = eventsOf(this.page.world).files
+    this.inRust = this.page.watches()
+    this.number = this.inRust.open()!
+    this.other = this.page.world.kernel.update(() => this.tables.open(InotifyState.PAGE))
+    works(this.number, this.other)
+  }
+  add(path: string, mask: number): void {
+    const { kernel, files } = this.page.world
+    const { tables, other } = this
+    const add = (): number => watchPath(files, tables, other, ROOT_INO, path, mask)
+    files.actFor(0, 0)
+    const want = files.withNames(() => kernel.update(add))
+    this.f.equal(`watch "${path.slice(0, 40)}"`, this.inRust.add(path, mask), want)
+  }
+  remove(number: number): void {
+    const { tables, other } = this
+    const want = this.page.world.kernel.update(() => tables.remove(other, number))
+    this.f.equal(`watch ${number} no more`, this.inRust.remove(number), want)
+  }
+  /** Both have heard the same, and of something. */
+  compare(what: string): void {
+    const { tables, other, f } = this
+    const { kernel } = this.page.world
+    const got = newsOf((into) => this.inRust.take(into))
+    const want = newsOf((into) => kernel.update(() => tables.takeFor(other, into)))
+    f.isTrue(`${what}: nobody heard of it`, want.length > 0)
+    f.equal(what, got, want)
+  }
+  /** How often the page was woken for the one in Rust. */
+  get wakes(): number {
+    return this.h.world.words[INOTIFY_BASE + this.number * Inotify.WORDS + Inotify.PageWake]!
+  }
+  isWhole(): void {
+    this.f.isWhole(this.h)
+    this.f.equal("the watches", this.tables.audit().join("; "), "")
+    this.f.equal("what still says whom to wake", wakesLeft(this.h.world), 0)
+  }
+}
 
 const PAGE = 4096
 /** For all files of a system that saves nothing. */
@@ -828,12 +1072,123 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the file with the new name", h.look("/open/c").ino, ino)
     f.isWhole(h)
   },
+  "a file of /proc says the same to the page as to a program"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    const page = pageOf(h.world, pageProcess(h.world))
+    const own = ["stat", "status", "statm", "comm", "cmdline"].map(
+      (name) => `${h.task.pid}/${name}`,
+    )
+    const ofMachine = ["cpuinfo", "loadavg", "meminfo", "stat", "uptime", "sys/kernel/pid_max"]
+    // Both read at the same moment.
+    const { now } = still
+    const moment = now()
+    still.now = () => moment
+    for (const name of ofMachine.concat(own)) {
+      const text = page.files.textOf(openIn(h, `/proc/${name}`))
+      const fd = page.open(`/proc/${name}`)
+      const bytes = page.read(fd)
+      f.equal(name, text instanceof Uint8Array ? asText(text) : text, asText(page.got(bytes)))
+      f.isTrue(`${name} is empty`, bytes > 0 || name.endsWith("cmdline"))
+      f.equal("the end", page.close(fd), 0)
+    }
+    still.now = now
+    f.isWhole(h)
+  },
+  "a file about a process that is gone says so to the page, and any other one is for TypeScript"(
+    f,
+  ) {
+    const h = new Hand(false)
+    h.addProc()
+    const { files, kernel } = h.world
+    const gone = childOf(h, h.task)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const open = openIn(h, `/proc/${gone.pid}/status`)
+    kernel.end(gone.slot, 0)
+    f.equal("its parent hears of it", wait(h), 0)
+    f.equal("the file", page.files.textOf(open), -Errno.SRCH)
+    f.equal(
+      "the same in TypeScript",
+      new Proc(kernel, files).readAt(open, new Uint8Array(100), 0),
+      -Errno.SRCH,
+    )
+    f.equal("another file", page.files.textOf(openIn(h, "/etc/passwd")), undefined)
+    f.equal("no file", page.files.textOf(0), undefined)
+    f.isWhole(h)
+  },
+  "programs see what the page mounts, and no more when it takes that away"(f) {
+    const h = new Hand(false)
+    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).files.volumes)
+    const before = h.look(PLACE).ino
+    f.isTrue("it is mounted", volumes.mount(PLACE, { pages: 10 }) > 0)
+    f.isTrue("a program sees the old directory", h.look(PLACE).ino !== before)
+    f.equal("the same again", volumes.mount(PLACE), -Errno.BUSY)
+    f.equal("the end", volumes.unmount(PLACE), 0)
+    f.equal("the directory afterwards", h.look(PLACE).ino, before)
+    f.equal("another end", volumes.unmount(PLACE), -Errno.INVAL)
+    f.isWhole(h)
+  },
+  "an answer wakes whoever has asked, and only once"(f) {
+    const h = new Hand(false)
+    const { kernel, files } = h.world
+    const page = pageOf(h.world, pageProcess(h.world))
+    const questions = new QuestionsInRust(page.core)
+    const { slot: asker } = h.task
+    const wakes = (): number => kernel.proc(asker, P.Wake)
+    const asked = asks(h)
+    const before = wakes()
+    f.equal(
+      "an answer to another question",
+      questions.answer({ ...asked, number: asked.number + 1 }, 0),
+      false,
+    )
+    f.equal("wakes", wakes(), before)
+    f.equal("the answer", questions.answer(asked, -Errno.IO), true)
+    f.isTrue("nobody was woken", wakes() !== before)
+    const after = wakes()
+    f.equal("the same again", questions.answer(asked, 0), false)
+    f.equal("wakes afterwards", wakes(), after)
+    f.equal("what the asker hears", files.questions.answerFor(asker, ROOT_INO, 77), -Errno.IO)
+    files.questions.withdraw(asker)
+    f.equal("that it is there", questions.answer(asks(h), 0), true)
+    f.equal("then the asker looks again", files.questions.stateOf(asker), -Errno.AGAIN)
+    f.isWhole(h)
+  },
+  "while the page has the lock, all of that is for TypeScript, and while another has it, nothing happens"(
+    f,
+  ) {
+    const h = new Hand(false)
+    h.addProc()
+    const page = pageOf(h.world, pageProcess(h.world))
+    const { mutex } = page.world.kernel
+    const open = openIn(h, "/proc/uptime")
+    const before = h.look(PLACE).ino
+    const calls = [
+      () => page.files.volumes.mount(PLACE, 0o755, 10),
+      () => page.files.volumes.unmount("/proc"),
+      () => page.files.textOf(open),
+    ]
+    mutex.take()
+    for (const call of calls) f.equal("with the page's lock", call(), undefined)
+    mutex.drop()
+    h.other.kernel.mutex.take()
+    for (const call of calls) f.equal("with another one's", thrownBy(call), "LockTaken")
+    h.other.kernel.mutex.drop()
+    f.equal("the directory", h.look(PLACE).ino, before)
+    f.isWhole(h)
+  },
   "another one goes on where the page stopped"(f) {
     const all = Object.entries(stops).flatMap(([name, stop]) =>
       [false, true].map((durable) => ({ name, stop, durable })),
     )
     for (const { name, stop, durable } of all) {
-      const { steps, bad } = tryAll(name, { ...stop, worker: PAGE_OWNER }, durable)
+      const { steps, bad } = tryAll(
+        name,
+        { ...stop, worker: PAGE_OWNER },
+        durable,
+        Fate.ENDS,
+        (world) => eventsOf(world).files.audit().concat(eventsOf(world).epolls.audit()),
+      )
       f.wrong.push(...bad)
       f.isTrue(`${name}: nothing to stop at`, steps > 0)
       console.log(`   ${name}${durable ? " (on disk)" : ""}: ${steps} steps`)
@@ -851,19 +1206,206 @@ const cases: Readonly<Record<string, Case>> = {
     const { mutex } = h.other.kernel
     mutex.take()
     const before = copyOf(tablesOf(h.world))
-    let error: unknown
-    try {
-      page.open("/open/fresh", Open.CREAT, true)
-    } catch (thrown) {
-      error = thrown
-    }
-    f.equal("what it throws", (error as Error | undefined)?.constructor.name, "LockTaken")
+    const thrown = thrownBy(() => page.open("/open/fresh", Open.CREAT, true))
+    f.equal("what it throws", thrown, "LockTaken")
     // It says that somebody wants the lock.
     const tables = copyOf(tablesOf(h.world))
     tables.store[Head.LOCK]! &= ~LOCK_WAITERS
     f.equal("changes", differences(tables, before).join("; "), "")
     mutex.drop()
     f.equal("the descriptor", page.open("/open/fresh", Open.CREAT, true), 0)
+    f.isWhole(h)
+  },
+  "the page learns that a pipe has no reader any more as from TypeScript"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const { kernel } = page.world
+    page.pipe()
+    const compare = (when: string): void => {
+      for (const fd of [READ, WRITE, 50]) {
+        const want = kernel.poll(page.slot, [{ fd, want: 0, revents: 0 }], true)
+        f.equal(`descriptor ${fd} ${when}`, page.events.hasEnded(fd, true), want)
+      }
+    }
+    compare("with both ends")
+    f.equal("nobody has gone", page.events.hasEnded(WRITE, true), 0)
+    f.equal("the wait", page.events.hasEnded(WRITE, false), BLOCK)
+    const wakes = kernel.proc(page.slot, P.Wake)
+    h.other.kernel.close(page.slot, READ)
+    f.isTrue("nobody woke the page", kernel.proc(page.slot, P.Wake) !== wakes)
+    f.equal("the wait afterwards", page.events.hasEnded(WRITE, false), 1)
+    compare("without the reader")
+    f.isWhole(h)
+  },
+  "the page's epoll says the same as TypeScript's"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const { kernel } = page.world
+    const { epolls } = eventsOf(page.world)
+    page.pipe()
+    const mine = page.events.epoll()!
+    const theirs = epolls.create(page.slot, true)
+    works(mine, theirs)
+    const edge = EpollBit.ET
+    for (const [how, fd, events] of [
+      [Ctl.ADD, READ, Ready.In | Ready.End | edge],
+      [Ctl.ADD, READ, Ready.In],
+      [Ctl.MOD, WRITE, Ready.Out],
+      [Ctl.ADD, WRITE, Ready.Out | edge],
+      [Ctl.MOD, WRITE, Ready.Out | EpollBit.ONESHOT],
+      [Ctl.ADD, 50, Ready.In],
+      [Ctl.DEL, 50, 0],
+      [9, READ, Ready.In],
+    ] as const) {
+      const want = epolls.control(page.slot, theirs, how, fd, events, fd, 0)
+      f.equal(`control ${how} of ${fd}`, page.events.control(mine, how, fd, events), want)
+    }
+    /** What both tell, until nothing is left. Then the page is woken by the next change. */
+    const compare = (when: string, isSomething = true): void => {
+      const [got, want]: string[][] = [[], []]
+      const tell = (fd: number, events: number): void => void got!.push(`${fd}: ${events}`)
+      let count = page.events.wait(mine, 1, tell)
+      while (count! > 0) count = page.events.wait(mine, 1, tell)
+      f.equal(`the last answer ${when}`, count, BLOCK)
+      epolls.wait(page.slot, theirs, 8, true, (_, events, fd) => want!.push(`${fd}: ${events}`))
+      f.equal(when, got!.join(), want!.join())
+      f.equal(`something ${when}`, want!.length > 0, isSomething)
+    }
+    compare("at the beginning")
+    compare("without a change", false)
+    const wakes = kernel.proc(page.slot, P.Wake)
+    page.write(WRITE, 100)
+    f.isTrue("nobody woke the page", kernel.proc(page.slot, P.Wake) !== wakes)
+    compare("after a write")
+    page.close(WRITE)
+    compare("at the end")
+    f.isWhole(h)
+    f.equal("the rows of epoll", epolls.audit().join("; "), "")
+  },
+  "many news of an epoll come in more than one call"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const { events } = page
+    pipeAndEpoll(page, READ, WRITE)
+    page.write(WRITE, 1)
+    const told: number[] = []
+    f.equal(
+      "room for one",
+      events.wait(EPOLL, 1, (fd) => told.push(fd)),
+      1,
+    )
+    f.equal(
+      "room for more than there is",
+      events.wait(EPOLL, 10_000, (fd) => told.push(fd)),
+      2,
+    )
+    f.equal("what was told", new Set(told).size, 2)
+    f.isWhole(h)
+  },
+  "the page hears of files as it does from TypeScript"(f) {
+    const both = new TwoWatchers(f)
+    const { h } = both
+    f.equal("the number of the first watcher", both.number, 0)
+    for (const [path, mask] of WATCHED) both.add(path, mask)
+    f.equal("before anything has happened", both.inRust.take(new Uint8Array(BYTES_AT_ONCE)), 0)
+    const before = both.wakes
+    works(-mkdir(h, "/open/more"), h.open("/open/more/file", { flags: Open.CREAT, write: true }))
+    works(-writes(h, 0, 100), -renames(h, "/open/a", "/open/more/a"), -unlink(h, "/open/b"))
+    f.isTrue("nobody woke the page", both.wakes !== before)
+    both.compare("changes")
+    for (const number of [1, 2, 2, 50]) both.remove(number)
+    both.compare("the ends of watches")
+    both.isWhole()
+  },
+  "news that need more than one read come whole and in their order"(f) {
+    const both = new TwoWatchers(f)
+    both.add("/open", ALL_CHANGES)
+    const { h } = both
+    const [short, long] = ["/open/a", `/open/${"n".repeat(200)}`]
+    for (let i = 0; i < 40; i++) works(-renames(h, short, long), -renames(h, long, short))
+    both.compare("many moves")
+    both.isWhole()
+  },
+  "a call for a watch that finds the lock taken has done nothing"(f) {
+    const both = new TwoWatchers(f)
+    const { h, inRust } = both
+    both.add("/open/a", ALL_CHANGES)
+    works(h.open("/open/a"))
+    const { mutex } = h.other.kernel
+    mutex.take()
+    const before = copyOf(tablesOf(h.world))
+    const errorOf = (call: () => unknown): string => {
+      try {
+        return String(call())
+      } catch (error) {
+        return (error as Error).constructor.name
+      }
+    }
+    f.equal(
+      "a new watch",
+      errorOf(() => inRust.add("/open/b", ALL_CHANGES)),
+      "LockTaken",
+    )
+    f.equal(
+      "the end of one",
+      errorOf(() => inRust.remove(1)),
+      "LockTaken",
+    )
+    // TypeScript is asked then, and finds the same.
+    f.equal(
+      "the news",
+      errorOf(() => inRust.take(new Uint8Array(BYTES_AT_ONCE))),
+      "undefined",
+    )
+    // It says that somebody wants the lock.
+    const tables = copyOf(tablesOf(h.world))
+    tables.store[Head.LOCK]! &= ~LOCK_WAITERS
+    f.equal("changes", differences(tables, before).join("; "), "")
+    mutex.drop()
+    both.compare("the news with the lock free")
+    both.isWhole()
+  },
+  "a page that finds the lock taken after it has made its watcher goes on with that one"(f) {
+    const h = new Hand(false)
+    const { words, at } = h.world
+    const { mutex } = h.other.kernel
+    const slot = pageProcess(h.world)
+    const hasOne = (): boolean => words[INOTIFY_BASE + Inotify.State] !== InotifyState.FREE
+    let isOver = false
+    const page = pageOf(h.world, slot, () => {
+      if (isOver || !hasOne() || words[at.base + Head.LOCK] !== 0) return
+      isOver = true
+      mutex.take()
+    })
+    const watches = page.watches()
+    let error: unknown
+    try {
+      watches.open()
+    } catch (thrown) {
+      error = thrown
+    }
+    f.equal("what it throws", (error as Error | undefined)?.constructor.name, "LockTaken")
+    mutex.drop()
+    f.equal("the watcher", watches.open(), 0)
+    f.equal("the next descriptor", page.open("/etc/passwd"), 1)
+    f.isWhole(h)
+  },
+  "while the page has the lock, its watches are for TypeScript"(f) {
+    const { h, inRust } = new TwoWatchers(f)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const { mutex } = page.world.kernel
+    const watches = page.watches()
+    f.equal("one that TypeScript has made", watches.add("/open/a", ALL_CHANGES), undefined)
+    mutex.take()
+    for (const [what, call] of [
+      ["a watcher", () => watches.open()],
+      ["a watch", () => page.watches(0).add("/open/a", ALL_CHANGES)],
+      ["the end of one", () => page.watches(0).remove(1)],
+      ["the news", () => page.watches(0).take(new Uint8Array(BYTES_AT_ONCE))],
+    ] as const)
+      f.equal(what, call(), undefined)
+    mutex.drop()
+    f.equal("the news afterwards", inRust.take(new Uint8Array(BYTES_AT_ONCE)), 0)
     f.isWhole(h)
   },
   "a read of an empty pipe is made again when there is something"(f) {
@@ -1254,6 +1796,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the question afterwards", cold.question, LoadState.NONE)
     f.equal("a new look", cold.look(), BLOCK)
     f.equal("its question", cold.question, LoadState.ASKED)
+  },
+  "the page asks nobody for a name that it would have to bring itself"(f) {
+    const h = new Hand(false)
+    const { files } = h.world
+    const page = pageOf(h.world, pageProcess(h.world))
+    files.makeDirs(BROUGHT)
+    files.awaitNames(BROUGHT)
+    const { request } = Questions.prototype
+    let asked = 0
+    Questions.prototype.request = function (this: Questions, ...question) {
+      if (++asked > FEW_QUESTIONS) throw new Error("the call asks without end")
+      return request.apply(this, question)
+    }
+    try {
+      const name = `${BROUGHT}/new`
+      f.equal("a look", page.files.stat(name, true, newStat()), -Errno.NOENT)
+      f.isTrue("a new file", page.open(name, Open.CREAT, true) >= 0)
+      f.equal("a look at what is there", page.files.stat(name, true, newStat()), 0)
+    } finally {
+      Questions.prototype.request = request
+    }
+    f.equal("questions", asked, 2)
+    f.isWhole(h)
   },
   // It goes away to wait, and makes the call from its start again. So the core counts for it.
   "the page asks for room only so often"(f) {

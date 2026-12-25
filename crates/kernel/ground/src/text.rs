@@ -21,6 +21,11 @@ impl Text {
         text.0.text_end().put(0);
         text
     }
+    /// The one that this Worker has begun.
+    #[inline(always)]
+    pub fn of(worker: Owner) -> Text {
+        Text(worker.area())
+    }
     /// More than `STAGE_BYTES` when it did not fit. What was too much is not there then.
     #[inline(always)]
     pub fn bytes(self) -> u32 {
@@ -66,6 +71,37 @@ impl Text {
             room.put_byte(place, b'0' + (left % TEN) as u8);
             left /= TEN;
         }
+    }
+    /// The same with a sign when it is below 0.
+    #[inline(never)]
+    pub fn signed(self, value: i32) {
+        if value < 0 {
+            self.byte(b'-');
+        }
+        self.number(value.unsigned_abs() as u64);
+    }
+    /// A number that ends in a certain column.
+    #[inline(never)]
+    pub fn number_in(self, columns: u32, value: u64) {
+        const TEN: u64 = 10;
+        let mut left = value / TEN;
+        for _ in 1..columns {
+            if left == 0 {
+                self.byte(b' ');
+            }
+            left /= TEN;
+        }
+        self.number(value);
+    }
+    /// Goes back to where the text had `bytes` bytes, to write what follows once more.
+    #[inline(always)]
+    pub fn back_to(self, bytes: u32) {
+        self.0.text_end().put(bytes);
+    }
+    /// The area of the Worker that writes it.
+    #[inline(always)]
+    pub fn area(self) -> &'static Area {
+        self.0
     }
     /// Bytes that are in the tables, such as a name.
     #[inline(never)]
