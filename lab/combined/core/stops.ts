@@ -11,10 +11,9 @@ import {
   STAT_BYTES,
 } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
-import { Network, NETWORK_BASE } from "../../../packages/waffle/kernel/core-ts/terminals/kernel/rows.ts"
+import { INOTIFY_BASE, Network, NETWORK_BASE } from "../../../packages/waffle/kernel/core-ts/terminals/kernel/rows.ts"
 import { Hand } from "./cases.ts"
 import {
-  AFTER_SOCKETS,
   allWritten,
   AT_CWD,
   broken,
@@ -56,9 +55,9 @@ export interface Stop {
 const isPage = (text: string): boolean => /^page \d/.test(text)
 const WAKE_WORDS = [W.Wake, W.Woken, W.Woken + 1].map((field) => OTHER * W.WORDS + field)
 /** The page sleeps on this word until somebody begins or ends to listen. */
-const LISTENERS = NETWORK_BASE + Network.Listeners - AFTER_SOCKETS
+const LISTENERS = NETWORK_BASE + Network.Listeners - INOTIFY_BASE
 const WAKES = new RegExp(
-  `^(process \\d+, word ${P.Wake}|workers and blocks 0, word (${WAKE_WORDS.join("|")})|after the sockets 0, word ${LISTENERS}): `,
+  `^(process \\d+, word ${P.Wake}|workers and blocks 0, word (${WAKE_WORDS.join("|")})|modules behind FIFOs 0, word ${LISTENERS}): `,
 )
 /** A word that only says that a process of Worker `OTHER` was woken, or that Worker. */
 export const isWake = (text: string): boolean => WAKES.test(text)

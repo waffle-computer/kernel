@@ -371,7 +371,6 @@ export function furnish(files: Furnished): void {
 
 const MOST = 12
 const AFTER_TERMINALS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
-export const AFTER_SOCKETS = SOCKET_BASE + MAX_SOCKETS * Socket.WORDS
 const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
 export interface Tables {
