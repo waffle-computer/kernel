@@ -123,7 +123,7 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         None => return elsewhere(Call::Read, 0, 0, make),
     };
     let mut tries = tries_for(total > READ_AT_ONCE);
-    let mut taken = None;
+    let mut taken: Option<Taken> = None;
     let mut moved = read_pieces(
         &mut tries,
         list,

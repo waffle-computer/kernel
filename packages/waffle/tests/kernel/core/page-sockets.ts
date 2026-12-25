@@ -12,7 +12,7 @@ import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import type { SocketLook } from "../../../kernel/core/host-calls.ts"
 import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { type Arrived, SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
-import { Errno, P } from "../core.ts"
+import { Errno, NONE, P } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
 import { BUFFER } from "./program.ts"
@@ -157,7 +157,7 @@ export const PAGE_SOCKET_CASES: Cases = {
     const first = here(page.write(mine, bytes))
     f.isTrue(`not cut: ${first}`, first > BYTES_AT_ONCE && first < TOO_MUCH)
     f.equal("the next write", page.write(mine, bytes.subarray(first)), BLOCK)
-    let came = new Uint8Array(0)
+    let came: Uint8Array = new Uint8Array(0)
     meeting.wakes("the program's recv", () => {
       came = meeting.takes(theirs, first)
     })
@@ -242,9 +242,11 @@ export const PAGE_SOCKET_CASES: Cases = {
       const { pid, uid, gid, gateway } = meeting.look(fd)
       return [pid, uid, gid, gateway].join()
     }
-    f.equal("who it is", whoOf(), [pid, 1000, 100, GATEWAY].join())
+    const known = [pid, 1000, 100, GATEWAY].join()
+    f.equal("who it is", whoOf(), known)
     kernel.end(slot, 0)
-    f.equal("who it was", whoOf().split(",")[0], String(pid))
+    const isThere = kernel.find(pid) !== NONE
+    f.equal("who it was", whoOf(), isThere ? known : [pid, NOBODY, NOBODY, 0].join())
     f.isTrue("it is gone", meeting.look(fd).isGone)
   },
   "datagrams come whole or cut, with whoever sent them"(f) {
