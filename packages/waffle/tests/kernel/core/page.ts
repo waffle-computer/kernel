@@ -1002,6 +1002,24 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the echo", page.look(), "x\r\n")
     f.isWhole(h)
   },
+  "what is typed and printed goes on at the beginning of its ring"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    withTerminal(page)
+    const [lineBytes, count] = [100, 30]
+    // All of it is longer than each of the rings, and no two lines are the same.
+    for (let round = 0; round < 12; round++) {
+      const lines = Array.from({ length: count }, (_, line) =>
+        `${round} ${line} `.padEnd(lineBytes - 1, "abcdefghijk"),
+      )
+      const ended = (end: string): string => lines.map((line) => line + end).join("")
+      f.equal(`round ${round}, typed`, page.type(ended("\r")), lineBytes * count)
+      f.isTrue(`round ${round}: another echo`, page.look() === ended("\r\n"))
+      const came = lines.map(() => new TextDecoder().decode(page.got(page.read(0))))
+      f.isTrue(`round ${round}: other lines`, came.join("") === ended("\n"))
+    }
+    f.isWhole(h)
+  },
   "the page types more than there is room for"(f) {
     const h = new Hand(false)
     const page = pageOf(h.world, pageProcess(h.world))

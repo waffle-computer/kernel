@@ -25,6 +25,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core])[] = [
   // Here each case has to fail, which shows that it sees its fault.
   ["repaired", Core.TYPESCRIPT],
   ["terminal-waits", Core.CHECKED],
+  ["terminal-waits", Core.RUST],
   ["polls", Core.CHECKED],
   ["polls", Core.RUST],
   ["times", Core.RUST],

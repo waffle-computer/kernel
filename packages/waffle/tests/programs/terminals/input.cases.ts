@@ -100,7 +100,9 @@ const cases: readonly Case[] = [
       'the next read: "cdef"',
       "status 0",
     ),
-    fails: { new: "a raw read that a signal ends says EINTR and leaves its bytes to the next one" },
+    fails: {
+      typescript: "a raw read that a signal ends says EINTR and leaves its bytes to the next one",
+    },
   },
   {
     name: "two processes that wait get one line each",
