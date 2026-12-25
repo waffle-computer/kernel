@@ -7,6 +7,7 @@ import contract from "../suites/contract.ts"
 import coreScripts from "../suites/core-scripts.ts"
 import costs from "../suites/costs.ts"
 import crash from "../suites/crash.ts"
+import cutOff from "../suites/cut-off.ts"
 import faults from "../suites/faults.ts"
 import forkTool from "../suites/fork-tool.ts"
 import forks from "../suites/forks.ts"
@@ -38,6 +39,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   package: packaged,
   programs,
   "c-programs": cPrograms,
+  "cut-off": cutOff,
   "no-memory": noMemory,
   scripts,
   terminals,
