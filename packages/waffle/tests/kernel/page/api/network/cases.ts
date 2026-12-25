@@ -11,6 +11,7 @@ import { type Client, Service } from "./service.ts"
 const DIALS = "/usr/bin/dials"
 const ADDRESSES = "/usr/bin/addresses"
 const CREW = "/usr/bin/crew"
+const IMAGES = "/usr/bin/images"
 const HOSTS = "/etc/hosts"
 const LOCALHOST = ["::1", "127.0.0.1"]
 /** Those that a program can reach here come first. */
@@ -29,6 +30,28 @@ const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
 const EXITED = { kind: "exited", code: 0, status: 0 }
 const CONNECTIONS = 100
+/** Every connection that `images` makes: a letter for each process, which program of it that is, and what it says. */
+const OF_IMAGES = [
+  ["A", 1, "the first program, its child, and the one after it"],
+  ["B", "none", "a child before exec"],
+  ["B", 1, "the program of that child"],
+  ["C", 1, "a spawned program"],
+  ["A", 1, "another thread"],
+  ["A", 2, "the second program"],
+  ["A", 3, "the third program"],
+] as const
+interface FromImages {
+  readonly pid: number
+  readonly image: number | undefined
+  readonly text: string
+}
+/** The same of those that a service has met. It may hear of two that connect at once in another order. */
+function rowsOf(met: FromImages[]): unknown[] {
+  const place = (text: string): number => OF_IMAGES.findIndex(([, , one]) => one === text)
+  met.sort((one, two) => place(one.text) - place(two.text))
+  const processes = Array.from(new Set(met.map(({ pid }) => pid)))
+  return met.map(({ pid, image, text }) => ["ABC"[processes.indexOf(pid)], image ?? "none", text])
+}
 /** Several times what a connection holds. */
 const BYTES = 300_000
 /** One program with a slow page. */
@@ -173,6 +196,47 @@ export const networkCases: readonly PageCase[] = [
       const answers = [await ask(), await ask()]
       await end(listener)
       return answers
+    },
+  },
+  {
+    name: "a service hears which program of a process has connected, whoever uses the connection later",
+    right: OF_IMAGES,
+    async got(place) {
+      const listener = await listen(place)
+      const seen: Promise<FromImages>[] = []
+      const everyone = Promise.withResolvers<void>()
+      new Service(listener.port, (client, { pid }, image) => {
+        seen.push(client.text().then((text) => ({ pid, image, text })))
+        if (seen.length === OF_IMAGES.length) everyone.resolve()
+      })
+      try {
+        const { exit } = await place.runtime.run(IMAGES, [PATH], { env: ENV })
+        if (exit?.kind !== EXITED.kind || exit.code !== 0) return exit
+        // The last program may end before the service has met it.
+        await everyone.promise
+        return rowsOf(await Promise.all(seen))
+      } finally {
+        await end(listener)
+      }
+    },
+  },
+  {
+    name: "process number 1 connects as the program that boot names",
+    right: { pid: 1, isNamed: true, text: "init" },
+    async got(place) {
+      const listener = await listen(place)
+      const met = Promise.withResolvers<{ pid: number; image: number | undefined; text: string }>()
+      new Service(listener.port, async (client, { pid }, image) =>
+        met.resolve({ pid, image, text: await client.text() }),
+      )
+      try {
+        const system = await place.runtime.boot(IMAGES, { args: [PATH, "once", "init"], env: ENV })
+        await system.result
+        const { pid, image, text } = await met.promise
+        return { pid, isNamed: image === system.initImageGeneration, text }
+      } finally {
+        await end(listener)
+      }
     },
   },
   {
