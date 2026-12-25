@@ -14,6 +14,7 @@ import {
   versionProblem,
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
+import { wantedBy } from "../../../kernel/worker/wanted.ts"
 import { HAS_MAXIMUM, joined, Kind, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { NONE } from "../core.ts"
 import { APART, sha256Of, type ForkList, packed } from "../packed.ts"
@@ -142,6 +143,10 @@ testReleased("the engine gets the file of a packed program as it is", async () =
     const [memory] = WebAssembly.Module.imports(module)
     expect(memory).toEqual({ module: "env", name: "memory", kind: "memory" })
     expect(WebAssembly.Module.imports(new WebAssembly.Module(bytes))[0]).toEqual(memory)
+    // The kernel would look for a call of that name otherwise, and the two ends of a lane number the calls.
+    const calls = wantedBy(module).map(({ name }) => name)
+    expect(calls).toContain("fd_write")
+    expect(calls).not.toContain("memory")
   }
 })
 const shared = (): Bytes =>

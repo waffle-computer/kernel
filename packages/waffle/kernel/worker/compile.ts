@@ -21,7 +21,8 @@ import {
   versionProblem,
 } from "./packed.ts"
 import { prepare, prepareCompanion } from "./prepare/prepare.ts"
-import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
+import type { Compiled, ForkParts } from "./program.ts"
+import { wantedBy } from "./wanted.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
 

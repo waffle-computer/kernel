@@ -24,6 +24,7 @@ import {
 } from "./first-memory.ts"
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
 import { host } from "./host-calls.ts"
+import { wantedBy } from "./wanted.ts"
 
 const COMPANION = ContinuationAbi.companion
 export const Mode = ContinuationAbi.modes
@@ -229,8 +230,6 @@ export interface CompiledFile {
   readonly key: string
   readonly compiled: Compiled
 }
-export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
-  WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(
   program: Program,
