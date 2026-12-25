@@ -47,6 +47,7 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_datasync"],
   [FS, "sync"],
   [FS, "path_filestat_ext"],
+  [FS, "fd_filestat_ext"],
   [FS, "path_open_mode"],
   [FS, "path_access"],
   [WASI, "path_link"],

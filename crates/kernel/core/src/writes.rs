@@ -98,14 +98,15 @@ fn write_elsewhere(
     if !spot.is_position() {
         return Err(without_places(row).into());
     }
-    let bytes = bytes.min(STAGE_BYTES);
+    let staged = bytes.min(STAGE_BYTES);
     match Behind::of(kind) {
-        Behind::Event => events::write(outside, me.number(), fd, bytes, step).unpack(),
+        Behind::Event => events::write(outside, me.number(), fd, staged, step).unpack(),
+        // This one has to know all that is left: a datagram goes as a whole, and what nobody reads any more is lost at once.
         Behind::Socket => sockets::write(outside, me.number(), fd, bytes, step).unpack(),
         Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Process => {
             Err(Errno::EINVAL.into())
         }
-        _ => pipes::write(outside, me, fd, bytes, step),
+        _ => pipes::write(outside, me, fd, staged, step),
     }
 }
 /// What `pwrite` hears of something that has no positions.
