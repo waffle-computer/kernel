@@ -224,8 +224,9 @@ it imports. One build has all of them, and is told with its start which one coun
 
 In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because
 both keep the same rules. Here that fails the run, whichever call it is, so these suites can't pass by
-looking at the other core. `tests/sim/rust/core.ts` lists the calls for which the same number means something
-else.
+looking at the other core. A Worker that was told to stop is the exception: its program may be gone with all
+its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists the calls for which
+the same number means something else.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
