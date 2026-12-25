@@ -346,15 +346,12 @@ impl Path {
     /// Nothing for one that is not in the memory.
     #[inline(always)]
     pub fn of(at: u32, bytes: u32) -> Option<Path> {
-        if bytes > area::LONGEST_PATH {
-            return Path::too_long(at, bytes);
-        }
-        let whole = if bytes <= REGISTERS {
-            REGISTERS
-        } else {
-            bytes.next_multiple_of(REGISTERS)
+        let whole = match bytes {
+            0..=REGISTERS => Some(REGISTERS),
+            _ if bytes <= area::LONGEST_PATH => Some(bytes.next_multiple_of(REGISTERS)),
+            _ => None,
         };
-        match Span::of(at, whole) {
+        match whole.and_then(|whole| Span::of(at, whole)) {
             Some(text) => Some(Path {
                 registers: Span {
                     at,
@@ -363,25 +360,23 @@ impl Path {
                 text,
                 bytes,
             }),
-            None => Path::at_the_end(at, bytes),
+            None => Path::in_no_pieces(at, bytes),
         }
     }
-    /// The kernel refuses this one by its length, between its other checks. So nobody reads the text.
-    #[inline(never)]
-    fn too_long(at: u32, bytes: u32) -> Option<Path> {
-        Some(Path {
-            registers: Span::of(at, bytes)?.first(REGISTERS),
-            text: Span::NONE,
-            bytes: area::LONGEST_PATH + 1,
-        })
-    }
-    /// One so close to the end of the memory that a whole piece cannot be read.
+    /// One so close to the end of the memory that a whole piece cannot be read, or one that is too long. The kernel refuses that by
+    /// its length, between its other checks, so nobody reads its text.
     #[inline(always)]
-    fn at_the_end(at: u32, bytes: u32) -> Option<Path> {
+    fn in_no_pieces(at: u32, bytes: u32) -> Option<Path> {
+        let whole = Span::of(at, bytes)?;
+        let (text, bytes) = match bytes {
+            0 => (Span::NONE, 0),
+            1..=area::LONGEST_PATH => (whole, bytes | ON_STAGE),
+            _ => (Span::NONE, area::LONGEST_PATH + 1),
+        };
         Some(Path {
             registers: Span::of(0, REGISTERS)?,
-            text: Span::of(at, bytes)?,
-            bytes: if bytes == 0 { 0 } else { bytes | ON_STAGE },
+            text,
+            bytes,
         })
     }
     /// How many, and whether they all are on the stage.

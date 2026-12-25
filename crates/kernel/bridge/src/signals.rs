@@ -44,8 +44,6 @@ mod slow {
         pub safe fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> i32;
         #[link_name = "runtime_proc.claim_signal"]
         pub safe fn claim_signal(info: u32) -> i32;
-        #[link_name = "runtime_proc.signal_pending"]
-        pub safe fn signal_pending(out: u32) -> i32;
         #[link_name = "runtime_proc.signal"]
         pub safe fn signal(signal: i32, mode: i32) -> i32;
     }
