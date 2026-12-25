@@ -4,6 +4,7 @@ import { unlessAborted } from "../../own/aborts.ts"
 import { tell } from "../../own/callbacks.ts"
 import type { RuntimeFilesystem } from "../../types/files.ts"
 import type { Page } from "../page.ts"
+import { Fate, tellOfVolume } from "./volume-news.ts"
 
 export type OwnershipApi = Pick<
   RuntimeFilesystem,
@@ -19,6 +20,7 @@ export class Ownership {
     if (this.isLost) return
     this.isLost = true
     if (this.onLost) tell(this.onLost, loss)
+    tellOfVolume({ fate: Fate.Lost, loss })
   }
 }
 export function ownershipOf({ ending, started, life }: Page): OwnershipApi {

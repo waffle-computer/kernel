@@ -130,10 +130,10 @@ export const DEVICE_LINKS = {
   stdout: "/proc/self/fd/1",
   stderr: "/proc/self/fd/2",
 }
-const DEVICE_PAGES = 64
+export const DEVICE_PAGES = 64
 
 /** One step of the installation, which may be done twice. */
-type Step = readonly [what: string, work: () => number]
+export type Step = readonly [what: string, work: () => number]
 
 /**
  * Put the programs, the devices and the usual directories into the tree. What a saved volume has stays. It never waits for room on
@@ -159,7 +159,6 @@ const stepsOf = (files: Files, image: SystemImage): Step[] =>
   directories(files).concat(
     volumes(files),
     devices(files),
-    terminals(files),
     programs(files, image),
     formerPrograms(files, image),
   )
@@ -185,7 +184,10 @@ function volumes(files: Files): Step[] {
     () => orThere(all.mount(path, options), -Errno.BUSY),
   ])
 }
-function devices(files: Files): Step[] {
+/** What is in `/dev`. */
+export const devices = (files: Files): Step[] => usualDevices(files).concat(terminals(files))
+
+function usualDevices(files: Files): Step[] {
   const nodes = Object.entries(DEVICES).map(([name, rdev]): Step => [
     name,
     () => files.device(`/dev/${name}`, rdev),

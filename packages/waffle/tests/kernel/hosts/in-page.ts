@@ -45,8 +45,12 @@ export class PageMachine implements Machine {
   audit = (): Promise<string[]> => this.ask("audit", [])
   describe = (): Promise<string> => this.ask("describe", [])
   dispose = (): Promise<void> => this.ask("dispose", [])
-  async open(argv: readonly string[], env?: Readonly<Record<string, string>>): Promise<Terminal> {
-    const at = await this.ask<number>("open", [argv, env])
+  async open(
+    argv: readonly string[],
+    env?: Readonly<Record<string, string>>,
+    limitMs?: number,
+  ): Promise<Terminal> {
+    const at = await this.ask<number>("open", [argv, env, limitMs])
     const on = <T>(method: TerminalMethod, ...args: unknown[]): Promise<T> =>
       // What is left out would arrive as null in Safari, and as a limit that is over at once.
       this.ask(

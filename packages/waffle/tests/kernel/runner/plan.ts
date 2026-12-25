@@ -13,6 +13,8 @@ export interface Plan {
   /** Cases that an earlier browser has done, or that ended it. */
   readonly done: readonly string[]
   readonly limitMs: number
+  /** For a case that is known to fail, as a whole. Without it only the usual limits of its programs count. */
+  readonly knownLimitMs?: number | undefined
   /** The run's folder, with everything that was built. */
   readonly folder: string
   readonly rows: string
@@ -60,4 +62,6 @@ export interface Result {
   readonly problem?: string
   /** Why it is known to fail. */
   readonly known?: string
+  /** It was ended after `knownLimitMs`. Nobody knows whether it would have been right later. */
+  readonly isCut?: boolean
 }
