@@ -907,13 +907,13 @@ export class System {
     const { files, own } = this
     const { volume, saveLimitMs = SAVE_LIMIT_MS } = this.options
     if (!volume) return true
-    if (!own) return isAllSaved(files.w)
+    if (!own) return isAllSaved(files)
     await this.finishReaping()
-    return own.close(files.w, saveLimitMs)
+    return own.close(files, saveLimitMs)
   }
   /**
-   * Deleted files are freed in steps, and each step is a change. One after the last save would look as if something were not
-   * saved. Nobody else is there any more, so only the lock could keep this from its end.
+   * Deleted files are freed in steps, and each step is a change. What the last save doesn't have of that is left to whoever
+   * opens the volume next. Nobody else is there any more, so only the lock could keep this from its end.
    */
   private async finishReaping(): Promise<void> {
     const { files } = this

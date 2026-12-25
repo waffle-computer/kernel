@@ -403,9 +403,8 @@ export class Caller implements LaneCalls, Cut {
   private buffers(iovs: number, count: number): Uint32Array | number {
     const { guest } = this
     if (count >>> 0 > MOST_PIECES) return EINVAL
-    const copy = guest.take(iovs, count * IOVEC_BYTES)
-    if (!copy) return EFAULT
-    const list = new Uint32Array(copy.buffer)
+    const list = guest.pieces(iovs, count)?.slice(0, count * 2)
+    if (!list) return EFAULT
     for (let i = 0; i < list.length; i += 2) if (!guest.holds(list[i]!, list[i + 1]!)) return EFAULT
     return list
   }

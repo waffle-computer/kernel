@@ -16,6 +16,7 @@ import {
 } from "../../../../../tools/program-build-tools.ts"
 import { loadWafflify } from "../../../interrupt/wafflify-prepare.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../../scripts/fixture-sysroot.ts"
+import { buildLibrary, libraryName, linked, wantedBy } from "./linked-guests.ts"
 import { fetchedSource, PACKAGE, type Remote } from "./places.ts"
 import { ran } from "./ran.ts"
 
@@ -29,6 +30,8 @@ export interface Guest {
   readonly source: string | Remote
   /** More files that belong to it. */
   readonly support?: readonly string[]
+  /** Libraries that become one module with it. */
+  readonly libraries?: readonly string[]
   readonly flags?: readonly string[]
   /** When its source includes the headers for threads and yet has none, or the other way round. */
   readonly isThreaded?: boolean
@@ -113,6 +116,9 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
       .filter((path) => existsSync(path))
     const raw = join(out, `${guest.name}.raw`)
     const command = [join(sdk, "bin/clang"), `--target=${target}`, `--sysroot=${sysroot}`]
+    const libraries = await Promise.all(
+      (guest.libraries ?? []).map((library) => buildLibrary(library, command, out)),
+    )
     await ran(
       command.concat(
         ["--no-wasm-opt", "-O2", `-Wl,--max-memory=${MOST_MEMORY[target]}`],
@@ -122,11 +128,13 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
         target === THREADS ? ["-pthread", "-Wl,--import-memory", "-Wl,--shared-memory"] : [],
         objects,
         needs.flatMap(({ flags }) => flags),
+        libraries.length > 0 ? wantedBy(libraries) : [],
         guest.flags ?? [],
         ["-o", raw],
       ),
     )
-    const made = await Bun.file(raw).bytes()
+    const core = await Bun.file(raw).bytes()
+    const made = libraries.length > 0 ? await linked(core, libraries) : core
     const profile = target === THREADS ? InterruptProfile.Supervised : InterruptProfile.Ordinary
     if (guest.usualForks)
       return { guest, receipt: await pack(guest.name, made, guest.usualForks, out) }
@@ -168,7 +176,23 @@ export async function buildForLinux(guests: readonly Guest[], out: string): Prom
     const command = ["cc", "-O2", "-D_GNU_SOURCE", "-pthread"]
     const to = join(out, pathOf(guest))
     await mkdir(dirname(to), { recursive: true })
-    await ran(command.concat(files, ["-lm", "-o", to]))
+    const libraries = guest.libraries ?? []
+    const shared = libraries.map((library) => join(dirname(to), `${libraryName(library)}.so`))
+    await Promise.all(
+      libraries.map((library, at) =>
+        ran(command.concat("-fPIC", "-shared", library, "-o", shared[at]!)),
+      ),
+    )
+    // The program needs none of their names itself, and they need some of its.
+    const joins = ["-Wl,--no-as-needed", "-rdynamic", "-Wl,-rpath,$ORIGIN"]
+    const more =
+      shared.length > 0
+        ? joins.concat(
+            shared.map((path) => `-l:${basename(path)}`),
+            `-L${dirname(to)}`,
+          )
+        : []
+    await ran(command.concat(files, ["-lm"], more, ["-o", to]))
   })
 }
 
