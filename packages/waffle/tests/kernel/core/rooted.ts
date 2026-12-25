@@ -387,6 +387,8 @@ const EXPECTED: ReadonlySet<string> = new Set(
     PageError.ENOTDIR,
     PageError.ENOTEMPTY,
     PageError.EPERM,
+    // It is told that the directory is another one by now.
+    PageError.ESTALE,
   ].map(errno),
 )
 
@@ -572,20 +574,23 @@ const cases: Cases = {
     f,
   ) {
     const results = new Map<string, number>()
-    for (const [name, work] of Object.entries(WORKS)) {
-      for (const [before, after] of SWAPS) {
-        const swap = (rival: Rival): void => rival.become(after)
-        for (let at = 0, goesOn = true; goesOn; at++) {
-          const own = f.wrong.length
-          const { isDisturbed, result } = await disturbed(f, work, before, swap, at)
-          if (f.wrong.length > own) f.wrong.push(`(${name}, ${before} to ${after}, moment ${at})`)
-          f.isTrue(`${name}: ${result}`, result === "done" || EXPECTED.has(result))
-          results.set(result, (results.get(result) ?? 0) + 1)
-          goesOn = isDisturbed && f.wrong.length < 20
-        }
+    const surprises = new Set<string>()
+    const pairs = Object.entries(WORKS).flatMap(([name, work]) =>
+      SWAPS.map(([before, after]) => ({ name, work, before, after })),
+    )
+    for (const { name, work, before, after } of pairs) {
+      const swap = (rival: Rival): void => rival.become(after)
+      for (let at = 0, goesOn = true; goesOn; at++) {
+        const own = f.wrong.length
+        const { isDisturbed, result } = await disturbed(f, work, before, swap, at)
+        if (f.wrong.length > own) f.wrong.push(`(${name}, ${before} to ${after}, moment ${at})`)
+        if (result !== "done" && !EXPECTED.has(result)) surprises.add(`${name}: ${result}`)
+        results.set(result, (results.get(result) ?? 0) + 1)
+        goesOn = isDisturbed && f.wrong.length < 20
       }
     }
     console.log(`   ${Array.from(results, ([what, count]) => `${what} ${count}`).join(", ")}`)
+    f.equal("what nobody expects", Array.from(surprises).join("; "), "")
     f.isTrue("the work is hardly ever done", (results.get("done") ?? 0) > 100)
     f.isTrue("a program is hardly ever refused", (results.get(errno(PageError.EACCES)) ?? 0) > 20)
   },

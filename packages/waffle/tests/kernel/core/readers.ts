@@ -315,22 +315,23 @@ class Trial {
     return true
   }
 }
+/** Stops one kind of change at each of its steps. Answers whether all was right. */
+function isRight(what: string, change: Change, takeOver: TakeOver, name: string): boolean {
+  const trial = new Trial(change, takeOver)
+  for (let stop = 0; trial.tryStop(stop); stop++);
+  const { result, wrong } = trial
+  for (const [happens, times] of Object.entries(result))
+    if (times === 0) wrong.push(`it never came to that: ${happens}`)
+  const said = `${chosen}, ${what}, taken back in ${name}: ${JSON.stringify(result)}`
+  console.log(`${said}, ${wrong.length} wrong`)
+  for (const line of wrong.slice(0, 10)) console.log(`WRONG: ${line.slice(0, 400)}`)
+  return wrong.length === 0
+}
 const asked = process.argv.slice(2)
-let isWrong = false
-for (const [name, takeOver] of [
-  ["Rust", inRust],
-  ["TypeScript", inTypeScript],
-] as const)
-  for (const [what, change] of Object.entries(CHANGES)) {
-    if (asked.length > 0 && !asked.includes(what)) continue
-    const trial = new Trial(change, takeOver)
-    for (let stop = 0; trial.tryStop(stop); stop++);
-    const { result, wrong } = trial
-    for (const [happens, times] of Object.entries(result))
-      if (times === 0) wrong.push(`it never came to that: ${happens}`)
-    isWrong ||= wrong.length > 0
-    const said = `${chosen}, ${what}, taken back in ${name}: ${JSON.stringify(result)}`
-    console.log(`${said}, ${wrong.length} wrong`)
-    for (const line of wrong.slice(0, 10)) console.log(`WRONG: ${line.slice(0, 400)}`)
-  }
-process.exit(isWrong ? 1 : 0)
+const wanted = Object.entries(CHANGES).filter(
+  ([what]) => asked.length === 0 || asked.includes(what),
+)
+const verdicts = Object.entries({ Rust: inRust, TypeScript: inTypeScript }).flatMap(
+  ([name, takeOver]) => wanted.map(([what, change]) => isRight(what, change, takeOver, name)),
+)
+process.exit(verdicts.length > 0 && verdicts.every(Boolean) ? 0 : 1)
