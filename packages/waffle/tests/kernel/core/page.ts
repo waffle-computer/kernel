@@ -7,6 +7,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
+import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import {
   BYTES_AT_ONCE,
@@ -17,6 +18,7 @@ import {
 } from "../../../kernel/core/page.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
+import { areaOf } from "../../../kernel/core/tables.ts"
 import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
@@ -74,7 +76,7 @@ import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { mkdir, rename as renames, unlink, write as writes } from "./programs.ts"
-import { chooseCore } from "./version.ts"
+import { chooseCore, memories } from "./version.ts"
 
 /** More calls of a program that the page can make. */
 interface Calls extends PageCalls {
@@ -493,6 +495,14 @@ const WATCHED: readonly (readonly [path: string, mask: number])[] = [
   ["/loop1", ALL_CHANGES],
   [LONGEST.slice(0, 4095), ALL_CHANGES],
 ]
+/** How many bytes of all Workers still say whom to wake. There are none once the lock is free. */
+function wakesLeft({ kernel, at }: World): number {
+  const tables = memories.get(kernel.memory)!
+  const marksOf = (_: unknown, worker: number): Uint8Array =>
+    areaOf(tables, at, worker).subarray(AREA.WAKES, AREA.POSITION)
+  const marks = Array.from({ length: AREA.COUNT }, marksOf)
+  return marks.flatMap((bytes) => Array.from(bytes)).filter((byte) => byte !== 0).length
+}
 /** A watcher of the page in each language, on the same tables. */
 class TwoWatchers {
   readonly h = new Hand(false)
@@ -540,6 +550,7 @@ class TwoWatchers {
   isWhole(): void {
     this.f.isWhole(this.h)
     this.f.equal("the watches", this.tables.audit().join("; "), "")
+    this.f.equal("what still says whom to wake", wakesLeft(this.h.world), 0)
   }
 }
 
@@ -808,6 +819,7 @@ const cases: Readonly<Record<string, Case>> = {
   "the page hears of files as it does from TypeScript"(f) {
     const both = new TwoWatchers(f)
     const { h } = both
+    f.equal("the number of the first watcher", both.number, 0)
     for (const [path, mask] of WATCHED) both.add(path, mask)
     f.equal("before anything has happened", both.inRust.take(new Uint8Array(BYTES_AT_ONCE)), 0)
     const before = both.wakes

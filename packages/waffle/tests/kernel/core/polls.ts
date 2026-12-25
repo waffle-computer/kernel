@@ -358,6 +358,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")
   },
+  "a poll asks its clock anew when something has woken it"(f) {
+    const h = new Hand(false)
+    const [program, other] = [new Program(h), new Program(h)]
+    program.pipe()
+    const untils: number[] = []
+    program.onPark = () => {
+      untils.push(h.task.deadline)
+      if (untils.length > 1) throw new Asleep("it waits again")
+      // Only a test can set this clock. A poll asks the computer's clock in the same way, and that one anybody can set.
+      setShared(performance.timeOrigin + LONG_MS)
+      writes(f, other, 1)
+      reads(f, other, 0)
+    }
+    try {
+      const asked = [toRead(0), atMoment(Clock.MONOTONIC, sharedNow() + 2 * LONG_MS)]
+      f.equal("a poll that has to wait", program.poll(...asked), undefined)
+    } finally {
+      setShared(performance.timeOrigin)
+    }
+    f.equal("how much sooner it looks again", Math.round(untils[0]! - untils[1]!), LONG_MS)
+    f.isWhole(h)
+    isInRust(f, h, "poll_oneoff")
+  },
   "every handler ends a poll"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
