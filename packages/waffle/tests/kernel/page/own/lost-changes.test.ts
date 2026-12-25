@@ -4,6 +4,7 @@ import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { setFileState } from "../../../../store/disk/disk-hold.ts"
 import { FileState, Head } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
+import { until } from "../api/tabs/played-site.ts"
 import { NAME, type Opening, type Page, Site } from "./played-pages.ts"
 
 const NOON = Date.UTC(2026, 11, 25, 12)
@@ -40,6 +41,43 @@ test("the next page tells what is missing, once", async () => {
   next.hearAll()
   await next.close()
   expect(await heard(await site.open())).toEqual([])
+})
+test("no start waits for what the browser has to read, and the page tells it a moment later", async () => {
+  const { site, page } = await changed()
+  await page.close()
+  const { storage } = site
+  storage.calls = 0
+  const next = await site.begin()
+  next.changes.started()
+  expect(storage.calls).toBe(0)
+  await until(() => next.told.length > 0, "the page tells it")
+  expect(next.told).toEqual([loss()])
+})
+test.each([true, false])(
+  "a page that has saved something and ends before that leaves it to the next one. Its start was over: %p",
+  async (isStarted) => {
+    const { site, page } = await changed()
+    await page.close()
+    const next = await site.begin()
+    next.change("/start")
+    next.save()
+    if (isStarted) next.changes.started()
+    await next.end()
+    expect(next.told).toEqual([])
+    expect(await heard(await site.open())).toEqual([loss()])
+    expect(notesIn(site)).toEqual([])
+  },
+)
+test("a page that is left may never go on, so it leaves that at once", async () => {
+  const { site, page } = await changed()
+  await page.close()
+  const next = await site.begin()
+  next.changes.started()
+  next.change("/later")
+  next.save()
+  next.changes.left()
+  const [note, ...others] = notesIn(site)
+  expect(others).toEqual([note!.replace("waffle-unsaved:", "waffle-missing:")])
 })
 test("the error says which workspace, and from when to when", () => {
   const { name, workspace, since, until, message } = loss()
@@ -138,6 +176,19 @@ test("what a start throws away from `/tmp` is no loss", async () => {
   page.changes.started()
   page.changes.left()
   expect(notesIn(site)).toEqual([])
+  page.create("/tmp/file")
+  page.changes.left()
+  expect(notesIn(site)).toEqual([])
+})
+test("neither is what a hidden page has written to `/tmp` after it has saved everything and given its file away", async () => {
+  const { site, page } = await changed()
+  page.save()
+  setFileState(page.w, FileState.CLOSED)
+  const other = await site.open()
+  page.create("/tmp/file")
+  await page.close()
+  other.hearAll()
+  expect(await heard(other)).toEqual([])
 })
 test("a disk Worker that finishes after its page leaves nothing to tell", async () => {
   const { site, page } = await changed()
@@ -277,6 +328,7 @@ test("a volume that was never saved is told as a loss of everything", async () =
   setSystemTime(CLOSED_AT)
   await page.close()
   const next = await site.begin()
+  next.changes.look()
   expect(await heard(next)).toEqual([loss(0)])
   expect(String((await heard(next))[0])).toContain("had not saved its changes")
 })
@@ -324,14 +376,36 @@ test.each([
     expect(await heard(page)).toEqual([])
   },
 )
-test.each(["", "{}", "null", "no JSON", '{"last":"x","since":1,"left":1}'])(
-  "a note that nobody can read (%p) goes away",
-  async (text) => {
-    const { site, page } = await changed()
-    await page.close()
-    const [note] = notesIn(site)
-    site.storage.entries.set(note!, text)
-    expect(await heard(await site.open())).toEqual([])
-    expect(notesIn(site)).toEqual([])
-  },
-)
+/** More than a `Date` can hold. */
+const NO_TIME = 1e300
+const noteWith =
+  (part: object) =>
+  (note: string): string =>
+    JSON.stringify({ ...JSON.parse(note), ...part })
+test.each<[string, (note: string) => string]>([
+  ["nothing", () => ""],
+  ["an empty object", () => "{}"],
+  ["null", () => "null"],
+  ["no JSON", () => "no JSON"],
+  ["a word for the last change", noteWith({ last: "x" })],
+  ["no time at which it was left", noteWith({ left: NO_TIME })],
+  ["a word for the time at which it was left", noteWith({ left: "2026" })],
+  ["no time until which all is saved", noteWith({ since: NO_TIME })],
+])("a note that nobody can read, with %s, goes away", async (_, change) => {
+  const { site, page } = await changed()
+  // So the note's own time would count.
+  setFileState(page.w, FileState.CLOSED)
+  await page.close()
+  const [[note, text]] = Array.from(site.storage.entries) as [[string, string]]
+  site.storage.entries.set(note, change(text))
+  expect(await heard(await site.open())).toEqual([])
+  expect(notesIn(site)).toEqual([])
+})
+test("a mark that is no time doesn't count, and the note does", async () => {
+  const { site, page } = await changed()
+  await page.close()
+  const [note] = notesIn(site)
+  site.storage.entries.set(note!.replace("waffle-unsaved:", "waffle-missing:"), String(NO_TIME))
+  expect(await heard(await site.open())).toEqual([loss()])
+  expect(notesIn(site)).toEqual([])
+})

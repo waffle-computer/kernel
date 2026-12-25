@@ -1,6 +1,7 @@
 /** What the next page tells of one that was closed before the disk had all of its changes. */
 import { Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import type { PageCase, Place } from "../case.ts"
+import { failStarts, reasons } from "./failing-starts.ts"
 import { openBeside, sh } from "./in-page.ts"
 import { FIRST, losingIn, type LosingPage, NextPage, notesOf, SECOND, type Told } from "./losing.ts"
 import { Eyes, isVolumeFree, leftBy, until } from "./tools.ts"
@@ -27,6 +28,8 @@ async function toldAfter<T>(
   return { first: all[0]!, second: all[1]!, left }
 }
 const nothing = (): undefined => undefined
+/** More than a `Date` can hold. */
+const NO_TIME = 1e300
 
 export const noteCases: readonly PageCase[] = [
   {
@@ -73,6 +76,60 @@ export const noteCases: readonly PageCase[] = [
         async (page) => void (await page.start("life-only-started", "dead")),
         nothing,
       ),
+  },
+  {
+    name: "a page that was closed when only /tmp had something new has lost nothing",
+    right: { first: { heard: [], found: FIRST }, second: { heard: [], found: FIRST }, left: {} },
+    got: (place) =>
+      toldAfter(
+        place,
+        "life-only-tmp",
+        async (page) => {
+          const runtime = await page.start("life-only-tmp", "hanging")
+          await sh(runtime, "echo saved >/work/first; sync")
+          await sh(runtime, `echo ${SECOND.trim()} >/tmp/scratch`)
+        },
+        nothing,
+      ),
+  },
+  {
+    name: "a loss is told by the first page that starts, however many starts have failed before",
+    right: [reasons, { heard: ["lost the last change of life-failed-starts"], found: FIRST }],
+    async got({ runtime }) {
+      await runtime.dispose()
+      const volume = "life-failed-starts"
+      const other = await openBeside()
+      const times = await losingIn(other.window).change(volume, "hanging")
+      other.close()
+      const said = await failStarts(volume, () => Promise.resolve())
+      const next = new NextPage(volume, times)
+      try {
+        return [said, await next.told()]
+      } finally {
+        await next.runtime.dispose()
+      }
+    },
+  },
+  {
+    name: "a note that says no time stops no start, and goes away",
+    right: { heard: [], found: "" },
+    async got({ runtime }) {
+      await runtime.dispose()
+      const volume = "life-no-time"
+      const about = { volume: "x", isOnDisk: false, isGivenUp: true, last: "9".repeat(19) }
+      const notes = [
+        { ...about, since: 1, left: NO_TIME },
+        { ...about, since: NO_TIME, left: 1 },
+      ]
+      for (const [at, note] of notes.entries())
+        localStorage.setItem(`waffle-unsaved:nobody:${at}:${volume}`, JSON.stringify(note))
+      const next = new NextPage(volume)
+      try {
+        return await next.told()
+      } finally {
+        await next.runtime.dispose()
+      }
+    },
   },
   {
     name: "a page that was closed before its workspace was saved for the first time has lost everything",

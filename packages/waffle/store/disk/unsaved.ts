@@ -2,6 +2,7 @@
 import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/core.ts"
 import { settledNsAt } from "../time.ts"
 import { Flag, NO_ERROR } from "./head-values.ts"
+import { onlyBelow } from "./only-below.ts"
 
 /** In `InodeField.DIRTY`: the list of changed inodes doesn't have this one. */
 const NOT_LISTED = 0
@@ -47,9 +48,13 @@ export interface LastChange {
  * computer's clock says, and a name that goes away changes its directory. A save takes all changes that there are. So the volume
  * has all of them exactly when its own latest one is not earlier than this, see `Index.latest`.
  *
+ * What is only below the folder `emptied` of the top directory doesn't count, because the next start throws it away.
+ *
  * It takes no lock, as `hasUnsaved`. A change that goes on meanwhile may count or not.
  */
-export function lastChange({ w, at }: StoreWords): LastChange {
+export function lastChange(store: StoreWords, emptied: string): LastChange {
+  const { w, at } = store
+  const isThrownAway = onlyBelow(store, emptied)
   let time = 0n
   let isDirty = false
   for (let ino = 0; ino < at.inodes; ino++) {
@@ -57,7 +62,7 @@ export function lastChange({ w, at }: StoreWords): LastChange {
     if (w[inode + InodeField.MODE] === 0 || w[inode + InodeField.NLINK] === 0) continue
     if (w[inode + InodeField.VOLUME] !== FIRST_VOLUME) continue
     const changed = settledNsAt(w, inode + InodeField.CTIME)
-    if (changed <= time) continue
+    if (changed <= time || isThrownAway(ino)) continue
     time = changed
     isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== NOT_LISTED
   }

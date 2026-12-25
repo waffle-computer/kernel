@@ -10,13 +10,26 @@
  */
 import { fileState, isDiskGone } from "../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
-import { type LastChange, lastChange, type StoreWords } from "../../../store/disk/unsaved.ts"
+import {
+  hasUnsaved,
+  type LastChange,
+  lastChange,
+  type StoreWords,
+} from "../../../store/disk/unsaved.ts"
 import { insist } from "../../../store/disk/web-locks.ts"
 import { msOf, settledNsAt } from "../../../store/time.ts"
 import { FileState, Head } from "../../core.ts"
+import { TEMPORARY } from "../../late/start-names.ts"
 import { ChangesLost } from "../disk-errors.ts"
 import type { FoundVolume } from "../disk-messages.ts"
 
+/** Each start throws away what is in there, so nobody has to hear that it is lost. */
+const EMPTIED = TEMPORARY.path.slice(1)
+/**
+ * The first look into `localStorage` keeps the page until the browser has read all that the site has there, and with 5 MB that can
+ * take longer than the whole start. So whatever a person waits for goes first.
+ */
+const LOOK_AFTER_MS = 1000
 const Prefix = { NOTE: "waffle-unsaved:", MISSING: "waffle-missing:" } as const
 
 interface Note {
@@ -64,14 +77,13 @@ export class LostChanges {
   private startedAt: bigint | undefined
   private count = 0
   private ownKey: string | undefined
+  private looking: ReturnType<typeof setTimeout> | undefined
+  private hasLooked = false
 
   constructor(private readonly options: LostChangesOptions) {
-    const { storage = () => globalThis.localStorage, hearNotes = hearOtherPages } = options
+    const { storage = () => globalThis.localStorage } = options
+    // This reads nothing yet.
     this.storage = orNothing(storage) ?? undefined
-    this.judgeAll()
-    // Another page may have this one's file, and save more. It hears of the note as well.
-    const hasFile = (): boolean => fileState(options.files.w) === FileState.OPEN
-    hearNotes((key) => void (hasFile() && this.judge(key)), this.over.signal)
   }
 
   // ---- The page that is left ----
@@ -79,14 +91,17 @@ export class LostChanges {
   /** The start is over. From here on, changes are those of the page and its programs. */
   started(): void {
     this.startedAt = settledNsAt(this.options.files.w, Head.LATEST)
+    this.looking = setTimeout(() => this.look(), LOOK_AFTER_MS)
   }
   /** The page is left, and has waited for its last save as long as it may. */
   left(): void {
+    this.look()
     this.back()
     const { files, volume, life } = this.options
     const { w } = files
-    if (this.startedAt === undefined || hasFailed(w)) return
-    const last = lastChange(files)
+    // Most pages have saved everything. Only for the others it is worth to look where each file is.
+    if (this.startedAt === undefined || hasFailed(w) || !hasUnsaved(files)) return
+    const last = lastChange(files, EMPTIED)
     if (!last.isUnsaved || last.time <= this.startedAt) return
     const key = `${Prefix.NOTE}${life}:${this.count++}:${volume}`
     orNothing(() => this.storage?.setItem(key, JSON.stringify(this.noteOf(last))))
@@ -113,12 +128,28 @@ export class LostChanges {
   reopened(): void {
     this.judgeAll()
   }
-  /** Nothing is told any more. What isn't told yet is for the next page. */
+  /** Nothing is told any more. What isn't told yet is for the next page. Before the last save, see `look`. */
   end(): void {
+    this.look()
     this.over.abort()
   }
 
   // ---- The next page ----
+
+  /**
+   * Looks for what other pages have noted, and hears of it from here on. A page that may be gone soon does so at once: when it has saved
+   * something and nobody has looked, the next one would think that the volume has everything.
+   */
+  look(): void {
+    if (this.hasLooked) return
+    this.hasLooked = true
+    clearTimeout(this.looking)
+    const { files, hearNotes = hearOtherPages } = this.options
+    // Another page may have this one's file, and save more. It hears of the note as well.
+    const hasFile = (): boolean => fileState(files.w) === FileState.OPEN
+    hearNotes((key) => void (hasFile() && this.judge(key)), this.over.signal)
+    this.judgeAll()
+  }
 
   private keys(): string[] {
     const { storage } = this
@@ -144,7 +175,7 @@ export class LostChanges {
   /** Changes after this time are missing. Undefined when none are. */
   private missingSince(key: string, note: Note): number | undefined {
     const told = orNothing(() => this.storage?.getItem(missingKey(key)))
-    if (told) return Number(told)
+    if (told && isTime(Number(told))) return Number(told)
     const { found } = this.options
     const isSame = note.volume === found.id
     // The site was cleared, or the volume erased. One that was never saved has left no volume, and the next page made a new one.
@@ -183,10 +214,13 @@ const missingKey = (key: string): string => Prefix.MISSING + key.slice(Prefix.NO
 const hasFailed = (w: Int32Array): boolean =>
   isDiskGone(w) || fileState(w) === FileState.CHANGED || fileState(w) === FileState.CLEARED
 
+/** Other scripts of the site can write into `localStorage` too, and a `Date` throws for a number that is no time. */
+const isTime = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(new Date(value).getTime())
 /** Throws when it isn't one. */
 function noteIn(text: string): Note {
   const note: Note = JSON.parse(text)
-  if (!Number.isFinite(note.since) || !Number.isFinite(note.left) || BigInt(note.last) <= 0n)
+  if (!isTime(note.since) || !isTime(note.left) || BigInt(note.last) <= 0n)
     throw new Error("not a note")
   return note
 }

@@ -2,10 +2,12 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test"
 import {
   Head,
+  newStat,
   OpenFlag,
   ROOT_INO,
   type SharedStore,
   type StoreSizes,
+  Time,
   Volumes,
 } from "../../kernel/core.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
@@ -23,7 +25,7 @@ const EMPTIED: Emptied = { name: "tmp", mode: 0o1777, owner: 1000 }
 afterEach(() => void setSystemTime())
 
 const wordsOf = ({ store }: Mounted) => ({ w: store.w, at: store.at })
-const inMemory = (tab: Mounted): bigint => lastChange(wordsOf(tab)).time
+const inMemory = (tab: Mounted): bigint => lastChange(wordsOf(tab), EMPTIED.name).time
 const onDisk = ({ disk }: Mounted): bigint => nsAt(disk.index.latest, 0)
 /** As a page finds it that opens the volume now. */
 const foundIn = (file: MemoryFile): bigint =>
@@ -74,7 +76,7 @@ function saved(file = new MemoryFile()): Mounted & { readonly file: MemoryFile }
 }
 /** Nothing is missing on the disk, neither for this page nor for the next one. */
 function expectSaved(tab: Mounted, file: MemoryFile): void {
-  expect(lastChange(wordsOf(tab)).isUnsaved).toBe(false)
+  expect(lastChange(wordsOf(tab), EMPTIED.name).isUnsaved).toBe(false)
   expect(onDisk(tab)).toBeGreaterThanOrEqual(inMemory(tab))
   expect(foundIn(file)).toBe(onDisk(tab))
 }
@@ -130,7 +132,7 @@ test("a change that the disk has refused is not on it, though it is in no list a
   expect(store.unlink(ROOT_INO, "/a/file")).toBe(0)
   expect(store.sync()).toBeLessThan(0)
   expect(inMemory(tab)).toBeGreaterThan(foundIn(file))
-  expect(lastChange(wordsOf(tab)).isUnsaved).toBe(true)
+  expect(lastChange(wordsOf(tab), EMPTIED.name).isUnsaved).toBe(true)
   file.isDiskFull = false
   expect(store.sync()).toBe(0)
   expectSaved(tab, file)
@@ -153,7 +155,18 @@ const PATHS = [
   "/m/file",
   "/m/z",
   "/tmp/x",
+  "/tmp/y",
+  "/tmp/d/z",
 ]
+const OWN = ["/", "/a", "/b"].concat(PATHS.filter((path) => !/^\/(m|tmp)\//.test(path)))
+/** The same as `lastChange` says, found by asking for each path that is not in `/tmp`. */
+function latestOf(store: SharedStore): bigint {
+  const stat = newStat()
+  const times = OWN.map((path) =>
+    store.stat(ROOT_INO, path, false, stat) < 0 ? 0n : nsAt(stat.times, Time.CHANGED),
+  )
+  return times.reduce((latest, time) => (time > latest ? time : latest))
+}
 
 /** Several visits, each with changes and saves in any order. The clock is set forward and back, also between two visits. */
 test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (seed) => {
@@ -169,17 +182,20 @@ test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (se
     now += [0, 0, 1, 40, DAY_MS, -DAY_MS, -3][random(7)]!
     setSystemTime(now)
     const { w } = tab.store
-    const changes = w[Head.CHANGES]!
+    const [before, changes] = [latestOf(tab.store), w[Head.CHANGES]!]
+    if (random(8) === 0) tab.store.mkdir(ROOT_INO, "/tmp/d", 0o755)
     CHANGES[names[random(names.length)]!]!(tab.store, path(), path())
-    isChanged ||= w[Head.CHANGES] !== changes
+    const latest = latestOf(tab.store)
+    expect(inMemory(tab)).toBe(latest)
+    isChanged ||= latest !== before
+    hasWritten ||= w[Head.CHANGES] !== changes
     // Each later than all that the disk has, or the page would think that it is there.
     if (isChanged) {
       expect(inMemory(tab)).toBeGreaterThan(found)
-      expect(lastChange(wordsOf(tab)).isUnsaved).toBe(true)
+      expect(lastChange(wordsOf(tab), EMPTIED.name).isUnsaved).toBe(true)
     }
     if (random(4) === 0) {
       expect(tab.store.sync()).toBe(0)
-      hasWritten ||= isChanged
       // A visit that has changed nothing writes nothing, so the file doesn't have the time at which it has emptied `/tmp`.
       if (hasWritten) expectSaved(tab, file)
       else expect(foundIn(file)).toBe(found)
@@ -191,6 +207,7 @@ test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (se
     file = new MemoryFile(file)
     tab = mounted(file, SIZES, EMPTIED)
     tab.disk.loader.names(ROOT_INO)
+    expect(new Volumes(tab.store).mount("/m")).toBeGreaterThan(0)
     isChanged = hasWritten = false
   }
 })

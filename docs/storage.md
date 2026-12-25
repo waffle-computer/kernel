@@ -338,8 +338,10 @@ While somebody can still go back to the old page, it has its changes, and nobody
 
 A closed page with unsaved changes leaves a note in `localStorage`, under a key that begins with
 `waffle-unsaved:`. The next one compares it with what is on the disk, so a save that ends after the page
-was closed is no loss. Nobody is told:
+was closed is no loss. Neither is what was only in `/tmp`, which every start empties. The next page looks for
+notes about a second after its start, so that nothing else waits for `localStorage`. Nobody is told:
 
+- of what a program still changes after its page was left, because the note is written before
 - when the page crashes, or the browser ends it while it is hidden, because it can't leave a note then
 - when the browser gives the page no `localStorage`, or that is full, or the app clears it
 - when Firefox itself ends within some seconds after the page, because it writes `localStorage` to the

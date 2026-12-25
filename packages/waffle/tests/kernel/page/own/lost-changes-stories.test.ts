@@ -56,6 +56,7 @@ class Story {
     for (const open of this.away.splice(0)) await this.close(open)
     if (this.holder) await this.close(this.holder)
     await this.open()
+    this.pages.at(-1)!.changes.look()
     await Bun.sleep(0)
   }
   /** When the pages were closed whose changes are lost, and when those were that somebody was told of. */
@@ -105,6 +106,7 @@ class Story {
     page.change(`/${this.changes++}`)
     if (this.random(2) === 0) this.save(open)
     page.changes.started()
+    if (this.random(2) === 0) page.changes.look()
   }
   private change(open: Open): void {
     open.page.change(`/${this.changes++}`)
@@ -116,6 +118,7 @@ class Story {
     this.saves++
   }
   private giveAway(open: Open): void {
+    open.page.changes.look()
     setFileState(open.page.w, FileState.CLOSED)
     open.awaySince = this.saves
     this.away.push(open)

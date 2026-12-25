@@ -101,6 +101,8 @@ export class Parking {
     if (!this.parksWhenHidden) return
     if (!this.w) return this.giveUp()
     this.isAway = true
+    // A phone may stop this page now, and never let it go on.
+    this.lostChanges?.look()
     letGo(this.w)
     tellOfVolume({ fate: Fate.Away })
   }

@@ -132,6 +132,7 @@ function withNotes(): { readonly machine: Machine; readonly calls: string[] } {
   }
   const lostChanges = {
     started: note("started"),
+    look: note("look"),
     left: note("left"),
     back: note("back"),
     reopened: note("reopened"),
@@ -148,17 +149,17 @@ test("a page that is left notes what it has not saved after it has waited for th
   eyes.see(Sight.Restored)
   expect(calls).toEqual(["started", "left, without its file", "back, without its file"])
 })
-test("a hidden page notes nothing, because it is still there, and notes it when it is closed", async () => {
+test("a hidden page notes nothing, because it is still there, and notes it when it is closed. It has looked for the notes of others while it had its file", async () => {
   const eyes = new Eyes()
   const { machine, calls } = withNotes()
   await running(eyes, saved("hidden"), machine)
   setFileState(machine.files.w, FileState.CLOSING)
   eyes.see(Sight.Hidden)
-  expect(calls).toEqual(["started"])
+  expect(calls).toEqual(["started", "look"])
   eyes.see(Sight.Left)
-  expect(calls).toEqual(["started", "left, without its file"])
+  expect(calls).toEqual(["started", "look", "left, without its file"])
 })
-test("a page looks for the notes of others once its file is open again, and not before", async () => {
+test("a page looks for the notes of others again once its file is open again, and not before", async () => {
   const story = news()
   const eyes = new Eyes()
   const { machine, calls } = withNotes()
@@ -167,10 +168,10 @@ test("a page looks for the notes of others once its file is open again, and not 
   setFileState(machine.files.w, FileState.CLOSED)
   eyes.see(Sight.Visible)
   await quiet()
-  expect(calls).toEqual(["started", "back, without its file"])
+  expect(calls).toEqual(["started", "look", "back, without its file"])
   setFileState(machine.files.w, FileState.OPEN)
   await until(() => story.includes(Fate.Back), "the volume is back")
-  expect(calls).toEqual(["started", "back, without its file", "reopened"])
+  expect(calls).toEqual(["started", "look", "back, without its file", "reopened"])
 })
 test("a page that is left while its runtime ends notes what is not saved", async () => {
   const eyes = new Eyes()

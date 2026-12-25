@@ -52,9 +52,10 @@ export async function startSystem(
   const system = await boot({ ...around, supplier }, onError, life)
   const { kernel, files } = system
   const { plan, signal } = life
-  // Before this page changes anything itself.
-  const lostChanges = lostChangesOf(system, life, onError)
+  let lostChanges: LostChanges | undefined
   try {
+    // Before this page changes anything itself.
+    lostChanges = lostChangesOf(system, life, onError)
     await furnish(new AsRoot(files), { zones, machineId: plan.machineId, signal, onError })
   } catch (error) {
     lostChanges?.end()

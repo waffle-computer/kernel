@@ -16,7 +16,9 @@ export class PlayedStorage implements NoteStorage {
   readonly entries = new Map<string, string>()
   /** The calls that throw. */
   refused: readonly (keyof NoteStorage)[] = []
+  calls = 0
   private allow(call: keyof NoteStorage): void {
+    this.calls++
     if (this.refused.includes(call)) throw new DOMException("no", "QuotaExceededError")
   }
   get length(): number {
@@ -51,12 +53,13 @@ export class Site {
   private readonly file = new MemoryFile()
   private pages = 0
 
-  /** A page with the site's workspace. Its start is over. It has changed something, and all of that is saved. */
+  /** A page with the site's workspace. Its start is over, and it has looked for notes. It has changed something, and all of that is saved. */
   async open(opening: Opening = {}): Promise<Page> {
     const page = await this.begin(opening)
     page.change(`/start${this.pages}`)
     page.save()
     page.changes.started()
+    page.changes.look()
     return page
   }
   async begin(opening: Opening = {}): Promise<Page> {
@@ -109,7 +112,7 @@ export class Page {
     this.create(`/tmp${path}`)
     this.create(path)
   }
-  private create(path: string): void {
+  create(path: string): void {
     const { store } = this.tab
     const file = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     expect(file).toBeGreaterThanOrEqual(0)
