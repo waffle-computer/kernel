@@ -403,26 +403,39 @@ pub extern "C" fn access(
     let given = Given::new(directory, follows, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
-            let question = given.by(locked.quiet(), me)?;
             let quiet = locked.quiet();
-            match find_node(quiet, question)? {
-                Node::Stored(inode) if TerminalName::at(inode.row()).is_some() => {
-                    terminals::may_use(question.who, inode.row(), wanted).unpack()
-                }
-                Node::Stored(inode) => Rights::of(inode.row()).let_use(question.who, wanted),
-                // The link of a pipe or a terminal, which leads to that itself.
-                Node::Computed(file) if follows && proc::is_link(file) => {
-                    tell_linked(quiet, caller, file).unpack()?;
-                    told_rights(me.area().out()).let_use(question.who, wanted)
-                }
-                Node::Computed(file) => Ok(proc::may_use(quiet, question.who.uid, file, wanted)?),
-            }
+            let question = given.by(quiet, me)?;
+            let node = find_node(quiet, question)?;
+            may_use(quiet, caller, question.who, node, follows, wanted).unpack()
         })
+    })
+}
+/// Whether this user may use what a path has led to. `follows` says whether a link at its end was to be followed.
+#[inline(never)]
+pub fn may_use(
+    quiet: Quiet,
+    caller: u32,
+    who: Who,
+    node: Node,
+    follows: bool,
+    wanted: i32,
+) -> Packed<Result<(), Refusal>> {
+    let area = Caller::of(caller).area();
+    Packed::new(match node {
+        Node::Stored(inode) if TerminalName::at(inode.row()).is_some() => {
+            terminals::may_use(who, inode.row(), wanted).unpack()
+        }
+        Node::Stored(inode) => Rights::of(inode.row()).let_use(who, wanted),
+        // The link of a pipe or a terminal, which leads to that itself.
+        Node::Computed(link) if follows && proc::is_link(link) => tell_linked(quiet, caller, link)
+            .unpack()
+            .and_then(|()| told_rights(area.out()).let_use(who, wanted)),
+        Node::Computed(file) => proc::may_use(quiet, who.uid, file, wanted).map_err(Refusal::from),
     })
 }
 /// Of an open file that isn't in the store, which `out` tells about. None of them is a directory.
 #[inline(always)]
-fn told_rights(out: &Found) -> Rights {
+pub fn told_rights(out: &Found) -> Rights {
     Rights {
         uid: out.uid().get(),
         gid: out.gid().get(),

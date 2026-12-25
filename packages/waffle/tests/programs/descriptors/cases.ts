@@ -435,7 +435,90 @@ const first: readonly Case[] = [
     fails: { typescript: "a link that was opened path-only can not be read" },
   },
 ]
+const AS_IT_IS_OPEN = "the name of a descriptor without a file is that very descriptor"
+const RANDOM =
+  "100000 bytes, each of the 256 is there: 1, the last are like the first: 0, at a place: 64, the same again: 0, none: 0, written: 3"
+const OPENS = "r ok w ok trunc ok creat ok excl EEXIST dir ENOTDIR nofollow ELOOP path ok"
+const every = (errno: string): string =>
+  `r ${errno} w ${errno} trunc ${errno} creat ${errno} excl EEXIST dir ENOTDIR nofollow ELOOP path ok`
+/** Names of descriptors for what has no name itself. */
+const without: readonly Case[] = [
+  {
+    name: "a pipe or a terminal opens by the name of its descriptor, and nothing else without a file does",
+    script: "itself ways",
+    out: lines(
+      `a pipe's end to read: ${OPENS}`,
+      `a pipe's end to write: ${OPENS}`,
+      `a socket: ${every("ENXIO")}`,
+      `a program's side of a terminal: ${OPENS}`,
+      `the other side: ${OPENS}`,
+      ...["an eventfd", "a timer", "signals", "an epoll", "an inotify"].map(
+        (what) => `${what}: ${every("EACCES")}`,
+      ),
+    ),
+    fails: { typescript: AS_IT_IS_OPEN },
+  },
+  {
+    name: "a pipe opens for both ways by the name of a descriptor",
+    script: "itself both-ways",
+    out: lines("a pipe for both: ok", "what it wrote: x"),
+    fails: { new: "an open file of a pipe is one of its ends" },
+  },
+  {
+    name: "a pipe that was opened by the name of a descriptor has flags of its own, and counts as an end",
+    script: "itself pipes",
+    out: lines(
+      "nonblock: the new one 1, the old one 0",
+      "what it wrote: x",
+      "with the new writer: EAGAIN",
+      "without: the end",
+      "with another one: EAGAIN",
+      "a write that nobody reads: EPIPE",
+      "and with a reader: ok",
+      "which has: a byte",
+    ),
+    fails: { typescript: AS_IT_IS_OPEN },
+  },
+  {
+    name: "a process opens a pipe that only its parent has",
+    script: "itself others",
+    out: lines("a pipe of the parent: ok", "what comes: x", "the child exited with 0"),
+    fails: { typescript: AS_IT_IS_OPEN },
+  },
+  {
+    name: "a terminal opens anew by the name of its descriptor, and its other side is a new terminal",
+    script: "itself terminals",
+    out: lines("nonblock: the new one 1, the old one 0", "what it wrote: x", "another number: 1"),
+    fails: { typescript: AS_IT_IS_OPEN },
+  },
+  {
+    name: "both devices of random bytes fill as much as is asked for, and never say the same again",
+    script: "itself random",
+    out: lines(`/dev/random: ${RANDOM}`, `/dev/urandom: ${RANDOM}`),
+  },
+  {
+    name: "nobody listens at a name in /proc, and whoever may not write there hears that first",
+    script: "itself connects",
+    out: lines("EACCES", "ECONNREFUSED", "ECONNREFUSED", "ECONNREFUSED"),
+  },
+  {
+    name: "a program watches names in /proc like others",
+    script: "itself watches",
+    out: lines(
+      "a directory: ok",
+      "a file for a directory: ENOTDIR",
+      "each has its own: 1",
+      "the same again: 1",
+      "nothing yet: EAGAIN",
+      "stop: ok",
+      "stop again: EINVAL",
+      "which one ended: 1, 8000",
+    ),
+    fails: { typescript: "only root can watch what is computed" },
+  },
+]
 const cases: readonly Case[] = first.concat(
+  without,
   reopens,
   [
     {

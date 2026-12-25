@@ -200,6 +200,11 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("with the other name", program.readlink("/proc/self/exe"), "/open/again")
     f.equal("unlink", unlink(h, "/open/again"), 0)
     f.equal("removed later", program.readlink("/proc/self/exe"), "/open/again (deleted)")
+    const like = "/open/x(deleted)"
+    f.equal("a name like that", link(h, PROGRAM, like), 0)
+    kernel.runs(h.task.slot, runs(like))
+    f.equal("unlink", unlink(h, like), 0)
+    f.equal("removed too", program.readlink("/proc/self/exe"), `${like} (deleted)`)
     f.isWhole(h)
   },
   "a path that leads nowhere stays, and what has no room is cut off"(f) {

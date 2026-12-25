@@ -56,7 +56,7 @@ impl TerminalName {
     }
     /// By which name a program has opened this side of a terminal. What it opened without one has the usual name.
     #[inline(always)]
-    fn of_open(file: &File) -> TerminalName {
+    pub fn of_open(file: &File) -> TerminalName {
         if file.kind().is(FileKind::Master) {
             return TerminalName::New;
         }

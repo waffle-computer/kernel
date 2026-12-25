@@ -415,8 +415,14 @@ impl Small for Ends {
 fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refusal> {
     let kept = kept_from(caller.process);
     let pipe = new_pipe(me, kept, 1).ok_or(Errno::ENFILE)?;
-    let reads = new_end(me, caller, FileKind::PipeRead, pipe, access::READ)?;
-    let writes = new_end(me, caller, FileKind::PipeWrite, pipe, access::WRITE)?;
+    let new = |end, access| {
+        let flags = FileFlags::new(0, access, false);
+        new_end(me, caller, end, pipe, flags, |new| {
+            note_maker(me, caller, new)
+        })
+    };
+    let reads = new(FileKind::PipeRead, access::READ)?;
+    let writes = new(FileKind::PipeWrite, access::WRITE)?;
     Ok(Ends {
         reads: bind(me, caller, reads, closes_with_exec)?,
         writes: bind(me, caller, writes, closes_with_exec)?,
@@ -483,19 +489,44 @@ fn free_pipe(quiet: Quiet, kept: u32) -> Option<Fresh<PipeId>> {
         .map(PipeId::at)
         .find_map(|pipe| Fresh::of(quiet, pipe).filter(|_| is_unwatched(pipe)))
 }
+/// `note_owner` puts in whose the pipe is.
 #[inline(always)]
 fn new_end(
     me: Locked,
     caller: Caller,
     end: FileKind,
     pipe: PipeId,
-    access: i32,
+    flags: FileFlags,
+    note_owner: impl FnOnce(Fresh<FileId>),
 ) -> Result<FileId, Errno> {
-    let flags = FileFlags::new(0, access, false);
     new_file(me, caller, end, flags, |new| {
         me.fill(new.field(File::pipe), pipe);
-        note_maker(me, caller, new);
+        note_owner(new);
     })
+}
+/// One more open file for the pipe that `open` is an end of. It is still the pipe of whoever has made it.
+#[inline(always)]
+pub fn open_end(
+    me: Locked,
+    caller: Caller,
+    open: &File,
+    flags: FileFlags,
+    closes_with_exec: bool,
+) -> Result<Fd, Errno> {
+    let pipe = open.pipe().get();
+    let (end, count) = match (flags.may_read(), flags.may_write()) {
+        (true, false) => (FileKind::PipeRead, pipe.row().readers()),
+        (false, true) => (FileKind::PipeWrite, pipe.row().writers()),
+        // Linux has open files that are both ends. Here only those of a FIFO are.
+        (true, true) => return Err(Errno::EACCES),
+        (false, false) => return Err(Errno::EINVAL),
+    };
+    let new = new_end(me, caller, end, pipe, flags, |new| {
+        me.fill(new.field(File::uid), open.uid().get());
+        me.fill(new.field(File::gid), open.gid().get());
+    })?;
+    me.add(count, 1);
+    bind(me, caller, new, closes_with_exec)
 }
 
 /// Which end of a pipe.

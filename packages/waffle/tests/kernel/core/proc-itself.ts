@@ -1,0 +1,278 @@
+/**
+ * What has no name of its own, opened by the link of its descriptor in `/proc`, and the devices of random bytes. The answers are
+ * those of Linux, which `tests/programs/descriptors/itself.c` asks. Here are those for other users, and what the tables say then.
+ * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-itself.ts [CASE...]`.
+ */
+import { still } from "./still-clock.ts"
+import { ENXIO, FdFlag, Open, RIGHT_READ, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
+import { Device } from "../../../kernel/core-ts/combined/devices.ts"
+import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
+import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { Errno, F, P } from "../core.ts"
+import { clock, stopClock } from "../world.ts"
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { Core, coreNamed } from "./builds.ts"
+import { eventsOf } from "./eventful.ts"
+import { coreFile } from "./files.ts"
+import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
+import { BUFFER, OUT } from "./program.ts"
+import {
+  bytesOf,
+  closesAtExec,
+  fstat,
+  moved,
+  ownerOf,
+  read,
+  readAt,
+  socketPair,
+} from "./programs.ts"
+import { childOf } from "./relatives.ts"
+import { chooseCore } from "./version.ts"
+import { WatchProgram } from "./watching-program.ts"
+
+const OPEN = "path_open_mode"
+const [USER, GROUP, OTHERS] = [1000, 100, 1001]
+/** More than one step of a read brings, how many bytes of its end count, and how many kinds of them are too few to be random. */
+const [MANY, LAST, FEW] = [20_000, 1000, 200]
+const nameOf = (fd: number, pid: number | string = "self"): string => `/proc/${pid}/fd/${fd}`
+
+/** A process with a pipe. */
+class Itself {
+  readonly h = new Hand(false)
+  readonly program: WatchProgram
+  readonly reads: number
+  readonly writes: number
+  constructor(readonly f: Findings) {
+    this.h.addProc()
+    this.program = new WatchProgram(this.h)
+    this.h.world.kernel.beFirst(0)
+    this.become(USER, GROUP)
+    f.equal("pipe", this.program.pipe(), 0)
+    this.reads = this.program.view.getInt32(OUT, true)
+    this.writes = this.program.view.getInt32(OUT + Int32Array.BYTES_PER_ELEMENT, true)
+  }
+  become(uid: number, gid: number): void {
+    const { kernel } = this.h.world
+    kernel.setProc(this.h.task.slot, P.Uid, uid)
+    kernel.setProc(this.h.task.slot, P.Gid, gid)
+  }
+  /** The new descriptor, or the errno with a minus. */
+  open(path: string, rights: number = RIGHT_READ, flags = 0, fdFlags = 0): number {
+    const errno = this.program.open(path, rights, fdFlags, flags)!
+    return errno === 0 ? this.program.opened! : -errno
+  }
+  word(fd: number, word: F): number {
+    const { kernel } = this.h.world
+    return kernel.fileWord(kernel.file(this.h.task.slot, fd), word)
+  }
+  /** Writes a letter, and the other end has it. */
+  carries(what: string, from: number, to: number): void {
+    const { f, program } = this
+    program.bytes[BUFFER] = 65
+    program.list([BUFFER, 1])
+    f.equal(`${what}: write`, program.write(from), 0)
+    program.bytes[BUFFER] = 0
+    f.equal(`${what}: read`, program.read(to), 0)
+    f.equal(what, program.bytes[BUFFER], 65)
+  }
+}
+
+const cases: Readonly<Record<string, Case>> = {
+  "each end of a pipe leads to both, and the new one is another open file"(f) {
+    const all = new Itself(f)
+    const { h, program } = all
+    for (const [name, end] of [
+      ["the end to read", all.reads],
+      ["the end to write", all.writes],
+    ] as const) {
+      const reads = all.open(nameOf(end), RIGHT_READ, Open.CLOEXEC)
+      const writes = all.open(nameOf(end), RIGHT_WRITE, Open.TRUNC | Open.CREAT, FdFlag.NONBLOCK)
+      all.carries(`${name}: from the new one`, writes, all.reads)
+      all.carries(`${name}: to the new one`, all.writes, reads)
+      f.equal(
+        `${name}: closes with exec`,
+        [reads, writes].map((fd) => closesAtExec(h, fd)).join(),
+        "1,0",
+      )
+      f.equal(`${name}: its flags`, all.word(end, F.Flags) & FdFlag.NONBLOCK, 0)
+      f.equal(
+        `${name}: the flags of the new one`,
+        all.word(writes, F.Flags) & FdFlag.NONBLOCK,
+        FdFlag.NONBLOCK,
+      )
+      f.equal("fstat", fstat(h, reads), 0)
+      f.equal(`${name}: whose it is`, ownerOf(h), `${USER},${GROUP}`)
+      for (const fd of [reads, writes]) f.equal("close", program.close(fd), 0)
+    }
+    all.carries("the first two, as before", all.writes, all.reads)
+    isInRust(f, h, OPEN)
+    f.isWhole(h)
+  },
+  "only the owner of a pipe opens it, and root"(f) {
+    const all = new Itself(f)
+    const { h, reads, writes } = all
+    // It still has both descriptors, and its links lead somewhere for itself.
+    for (const [uid, gid, answer] of [
+      [OTHERS, GROUP, Errno.ACCES],
+      [USER, GROUP + 1, 0],
+      [0, 0, 0],
+    ] as const) {
+      all.become(uid, gid)
+      const opened = [reads, writes].flatMap((fd) =>
+        [RIGHT_READ, RIGHT_WRITE].map((rights) => all.open(nameOf(fd), rights)),
+      )
+      const answers = opened.map((fd) => Math.min(fd, 0))
+      f.equal(
+        `${uid}:${gid} opens both ends for both`,
+        answers.join(),
+        Array(4).fill(-answer).join(),
+      )
+      for (const fd of opened.filter((each) => each >= 0)) {
+        f.equal("fstat", fstat(h, fd), 0)
+        f.equal("whose it is", ownerOf(h), `${USER},${GROUP}`)
+      }
+    }
+    isInRust(f, h, OPEN)
+    f.isWhole(h)
+  },
+  "a pipe of another process opens like an own one"(f) {
+    const all = new Itself(f)
+    const { h, program } = all
+    const child = childOf(h, h.task)
+    // The child has both ends, and the parent none.
+    for (const fd of [all.reads, all.writes]) f.equal("close", program.close(fd), 0)
+    const writes = all.open(nameOf(all.reads, child.pid), RIGHT_WRITE)
+    const reads = all.open(nameOf(all.writes, child.pid), RIGHT_READ)
+    all.carries("a pipe of the child", writes, reads)
+    h.world.kernel.end(child.slot, 0)
+    all.carries("after its end", writes, reads)
+    isInRust(f, h, OPEN)
+    f.isWhole(h)
+  },
+  "a new end keeps the pipe open, and the last one closes it"(f) {
+    const all = new Itself(f)
+    const { h, program, reads } = all
+    const writes = all.open(nameOf(reads), RIGHT_WRITE)
+    f.equal("close the old one", program.close(all.writes), 0)
+    all.carries("without the old one", writes, reads)
+    f.equal("close the new one", program.close(writes), 0)
+    program.list([BUFFER, 1])
+    f.equal("read", program.read(reads), 0)
+    f.equal("the end", program.moved, 0)
+    f.isWhole(h)
+  },
+  "what has no other end to give says why, also to root"(f) {
+    const all = new Itself(f)
+    const { h, program, reads, writes } = all
+    f.equal("socketpair", socketPair(h), 0)
+    const sockets = [writes + 1, writes + 2]
+    const event = program.eventfd(1)!
+    for (const [uid, refusal] of [
+      [USER, Errno.ACCES],
+      [0, ENXIO],
+    ] as const) {
+      all.become(uid, GROUP)
+      for (const rights of [RIGHT_READ, RIGHT_WRITE]) {
+        f.equal(`${uid}: an eventfd`, all.open(nameOf(event), rights), -refusal)
+        for (const fd of sockets) f.equal(`${uid}: a socket`, all.open(nameOf(fd), rights), -ENXIO)
+      }
+      for (const fd of [reads, event, ...sockets])
+        f.equal(
+          `${uid}: as a directory`,
+          all.open(nameOf(fd), RIGHT_READ, Open.DIRECTORY),
+          -Errno.NOTDIR,
+        )
+    }
+    f.equal("a pipe for both ways", all.open(nameOf(reads), RIGHT_READ | RIGHT_WRITE), -Errno.ACCES)
+    isInRust(f, h, OPEN)
+    f.isWhole(h)
+  },
+  "with O_PATH the descriptor is for the very same open file"(f) {
+    const all = new Itself(f)
+    const { h, reads } = all
+    const { kernel } = h.world
+    const same = all.open(nameOf(reads), 0, Open.PATH)
+    f.equal("its open file", kernel.file(h.task.slot, same), kernel.file(h.task.slot, reads))
+    f.equal("how many have it", all.word(reads, F.Refs), 2)
+    isInRust(f, h, OPEN)
+    f.isWhole(h)
+  },
+  "a watch on what has no row in the store says nothing, and goes again"(f) {
+    const all = new Itself(f)
+    const { h, program, reads } = all
+    const { words, at } = h.world
+    const { files } = eventsOf(h.world)
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const paths = ["/proc/self/status", "/proc/self", nameOf(reads)]
+    const numbers = [1, 2, 3]
+    const each = (mask: number): string =>
+      paths.map((path) => program.observe(fd, path, mask)).join()
+    f.equal("the first time", each(ALL_CHANGES), numbers.join())
+    f.equal("the second time", each(Change.READ), numbers.join())
+    f.equal(
+      "only directories",
+      each(Change.READ | Bit.ONLYDIR),
+      [-Errno.NOTDIR, 2, -Errno.NOTDIR].join(),
+    )
+    f.equal("the rows", files.audit().join("; "), "")
+    all.become(OTHERS, GROUP)
+    f.equal(
+      "a pipe of somebody else",
+      program.observe(fd, nameOf(reads), Change.READ),
+      -Errno.ACCES,
+    )
+    all.become(USER, GROUP)
+    const status = all.open("/proc/self/status")
+    f.equal("read", read(h, status, 1), 0)
+    f.equal("nothing is told", program.news(fd), Errno.AGAIN)
+    for (const number of numbers) f.equal("forget", program.forget(fd, number), 0)
+    f.equal("they have gone", program.news(fd), numbers.map((one) => `${one}:8000`).join(", "))
+    f.equal("nobody wants to hear", words[at.base + Head.WATCHED], 0)
+    f.equal("the rows afterwards", files.audit().join("; "), "")
+    isInRust(f, h, "inotify_add_watch", "inotify_rm_watch")
+    f.isWhole(h)
+  },
+  "a full table makes no end"(f) {
+    const all = new Itself(f)
+    const { h, program, reads, writes } = all
+    h.world.kernel.setProc(h.task.slot, P.FileLimit, Math.max(reads, writes) + 1)
+    f.equal("open", all.open(nameOf(reads), RIGHT_WRITE), -Errno.MFILE)
+    f.equal("close", program.close(writes), 0)
+    program.list([BUFFER, 1])
+    f.equal("read", program.read(reads), 0)
+    f.equal("nobody else writes", program.moved, 0)
+    f.isWhole(h)
+  },
+  "a device of random bytes fills all that is asked for"(f) {
+    const { h } = new Itself(f)
+    const ends = new Set<string>()
+    for (const [path, number] of [
+      ["/open/random", Device.RANDOM],
+      ["/open/urandom", Device.URANDOM],
+    ] as const) {
+      f.equal(`make ${path}`, h.world.files.device(path, number), 0)
+      const fd = h.open(path)
+      for (const [how, reads] of [
+        ["read", () => read(h, fd, MANY)],
+        ["pread", () => readAt(h, fd, 5, MANY)],
+      ] as const) {
+        f.equal(`${how} of ${path}`, reads(), 0)
+        f.equal("how many", moved(h), MANY)
+        const last = bytesOf(h).subarray(-LAST)
+        f.isTrue(`${how} of ${path} fills the end`, new Set(last).size > FEW)
+        f.isTrue("with others than before", !ends.has(last.join()))
+        ends.add(last.join())
+      }
+    }
+    isInRust(f, h, "fd_read", "fd_pread")
+    f.isWhole(h)
+  },
+}
+
+stopClock()
+still.now = () => clock.now
+await chooseCore(process.env.LAB_CORE, coreFile)
+const isOld = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
+await runCases(cases, () => isOld)

@@ -274,6 +274,11 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
       (name === "chdir" && IS_OPEN_FILE.test(path))) &&
     errnoOf(got) === Errno.NOTDIR &&
     errnoOf(want) === Errno.ACCES,
+  // Linux finds both directories first, and says when they are on two volumes. Then it looks at the last names.
+  "a last name that is too long, in a `rename` that can't be": ({ name }, { got, want }) =>
+    name === "path_rename" &&
+    errnoOf(want) === FileErrno.NAMETOOLONG &&
+    (errnoOf(got) === FileErrno.XDEV || errnoOf(got) === FileErrno.NOENT),
   "a link that nobody follows is no directory": ({ name }, { got, want }) =>
     name === "path_open_mode" && errnoOf(got) === Errno.NOTDIR && errnoOf(want) === Errno.LOOP,
   "the mode of a link itself": ({ name, args }, { got }) =>

@@ -229,6 +229,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a path that can't be the name of a socket, or isn't one"(f) {
     const h = new Hand(false)
+    h.addProc()
     const talker = new Talker(f, h)
     const { files } = h.world
     files.putNow("/open/file", new Uint8Array(1), 0o666)
@@ -246,6 +247,7 @@ const cases: Readonly<Record<string, Case>> = {
       ["/open/name/below", Errno.NOTDIR, Errno.NOTDIR],
       // A link to nothing: a socket doesn't make its file through one.
       ["/open/new", NetErrno.ADDRINUSE, Errno.NOENT],
+      ["/proc/self/status", NetErrno.ADDRINUSE, NetErrno.CONNREFUSED],
     ] as const) {
       f.equal(`bind to ${path}`, bind(path), named)
       f.equal(`connect to ${path}`, talker.connect(talker.socket(Domain.UNIX), unix(path)), reached)
