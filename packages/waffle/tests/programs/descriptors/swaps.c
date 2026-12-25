@@ -9,10 +9,10 @@
 #include <sys/file.h>
 
 /*
- * All races of a scene together take no longer than `ALL_MEETINGS_MS`, also when the threads never meet. When they
- * haven't met for `NEXT_MS`, they have come to share a core, and the other one begins anew.
+ * A race tries for `RACE_MS` to let both threads meet, so ten of them end in time also when they never do. After `TRY_MS` it
+ * begins anew: two threads that have come to share a core stay there. While they do meet, it goes on until `ENOUGH`.
  */
-enum { ROUNDS = 1500, CREATES = 200, ALL_MEETINGS_MS = 120000, NEXT_MS = 100 };
+enum { ROUNDS = 1500, CREATES = 200, ENOUGH = 1500, RACE_MS = 2500, TRY_MS = 50 };
 static int two[2], number;
 static atomic_int is_over, swaps, wrong;
 static int first_error;
@@ -27,44 +27,39 @@ static void swap_until_over(void) {
     swaps += result == number;
   }
 }
-/* Calls `rounds` times, and says how often there was a swap meanwhile. */
+/* Calls `rounds` times, and says how often a swap was made at the same time. */
 static int meetings(void (*call)(int), int rounds) {
   int met = 0;
   for (int round = 0; round < rounds; round++) {
     int before = swaps;
     call(round);
-    met += swaps != before;
+    met += is_meeting(swaps - before);
   }
   return met;
 }
-/*
- * The first thread calls, and the other swaps. Threads that only take turns never meet inside a call. So this goes on
- * until there were swaps during one call in twenty. `after` follows the calls of each turn.
- */
-static int meets(void (*call)(int), int rounds, void (*after)(void)) {
-  long long end = clock_ms() + NEXT_MS;
-  int is_at_once = 0;
+/* The first thread calls, and the other swaps. Answers how often they met. `after` follows the calls of each turn. */
+static int meets(void (*call)(int), int rounds, void (*after)(void), long long end) {
+  int met = 0;
   is_over = swaps = 0;
-  ask_beside(swap_until_over);
-  while (swaps < 2 && clock_ms() < end) continue;
+  ask_beside(swap_until_over, end);
+  long long next = clock_ms() + TRY_MS;
   do {
-    is_at_once = meetings(call, rounds) >= rounds / 20;
+    met += meetings(call, rounds);
     after();
-  } while (!is_at_once && clock_ms() < end);
+  } while (met < ENOUGH && clock_ms() < next);
   is_over = 1;
   await_done();
-  return is_at_once;
+  return met;
 }
-/* Again and again until both met. It says so when that never happens. */
-static long long last_end;
+/* Again and again until both met often. */
 static void race_with(const char *name, void (*call)(int), int rounds, void (*after)(void)) {
-  long long end = clock_ms() + MEETING_MS;
-  if (end > last_end) end = last_end;
+  long long end = clock_ms() + RACE_MS;
   wrong = 0;
-  int is_at_once = 0;
-  do is_at_once = meets(call, rounds, after);
-  while (!is_at_once && clock_ms() < end);
-  printf("%s: at once %d, wrong %d%s%s\n", name, is_at_once, wrong, wrong ? ", first " : "", wrong ? error_name(first_error) : "");
+  int met = 0;
+  do met += meets(call, rounds, after, end);
+  while (met < MEETINGS && clock_ms() < end);
+  say_if_untested(name, met, MEETINGS);
+  printf("%s: wrong %d%s%s\n", name, wrong, wrong ? ", first " : "", wrong ? error_name(first_error) : "");
   fflush(stdout);
 }
 
@@ -81,7 +76,23 @@ static void dups_from(int round) {
   check(fd);
   close(fd);
 }
-static void dups_to(int round) { check(dup2(number, 70)); }
+/*
+ * The C library of Wasm programs lets one thread at a time into `dup2`, because it keeps a list of folders beside the kernel.
+ * Two of them would never meet in the kernel, so this one asks it directly.
+ */
+#ifdef __wasi__
+__attribute__((import_module("runtime_proc"), import_name("fd_dup"))) int dup_in_kernel(int fd, int target, int flags);
+static int dup_onto(int fd, int target) {
+  enum { ONTO = 2 };
+  int result = dup_in_kernel(fd, target, ONTO);
+  if (result >= 0) return result;
+  errno = -result;
+  return -1;
+}
+#else
+static int dup_onto(int fd, int target) { return dup2(fd, target); }
+#endif
+static void dups_to(int round) { check(dup_onto(number, 70)); }
 static void sets_cloexec(int round) { check(fcntl(number, F_SETFD, round % 2 ? FD_CLOEXEC : 0)); }
 static void gets_cloexec(int round) { check(fcntl(number, F_GETFD)); }
 static void sets_flags(int round) { check(fcntl(number, F_SETFL, round % 2 ? O_APPEND : 0)); }
@@ -107,7 +118,6 @@ static void polls(int round) {
 }
 static void begin_swaps(void) {
   begin_helper();
-  last_end = clock_ms() + ALL_MEETINGS_MS;
   number = need(dup(two[0]), "dup");
 }
 static void begin_with_files(void) {
@@ -224,10 +234,10 @@ static void folders(void) {
 }
 
 /*
- * Many small writes of two threads through one description. Each of them moves the position for the other. Those that only
- * take turns change a few times, so this begins again until they changed often.
+ * Many small writes of two threads through one description. Each of them moves the position for the other. They met where one
+ * wrote only a few times before the other did.
  */
-enum { WRITES = 20000, OFTEN = 200 };
+enum { WRITES = 20000 };
 static void write_many(const char *two) {
   for (int round = 0; round < WRITES; round++) write(number, two, 2);
 }
@@ -240,41 +250,43 @@ static void writers(void) {
   static char text[WRITES * 4 + 1];
   number = need(open("f", O_RDWR | O_CREAT, 0644), "f");
   begin_helper();
-  int changes = 0, lost = 0, torn = 0;
+  int met = 0, lost = 0, torn = 0;
   long long end = clock_ms() + MEETING_MS;
   do {
     need(ftruncate(number, 0), "ftruncate");
     lseek(number, 0, SEEK_SET);
-    is_writing = changes = 0;
-    ask_beside(writes_there);
+    is_writing = 0;
+    ask_beside(writes_there, end);
     while (!is_writing) continue;
     write_many("aa");
     await_done();
     int count = pread(number, text, sizeof text, 0);
     lost += WRITES * 4 - count;
-    for (int each = 0; each + 1 < count; each += 2) {
+    for (int each = 0, last = 0; each + 1 < count; each += 2) {
       torn += text[each] != text[each + 1];
-      changes += each > 0 && text[each] != text[each - 2];
+      if (text[each] == text[last]) continue;
+      met += is_meeting((each - last) / 2);
+      last = each;
     }
-  } while (changes < OFTEN && clock_ms() < end);
-  printf("at once %d, lost bytes %d, torn %d\n", changes >= OFTEN, lost, torn);
+  } while (met < MEETINGS && clock_ms() < end);
+  say_if_untested("writes of two threads", met, MEETINGS);
+  printf("lost bytes %d, torn %d\n", lost, torn);
   end_helper();
 }
 
 /* Two threads open files and pipes at once. Each has to find its own bytes in its own descriptors. */
 enum { HOLDS = 30, LEAST_TURNS = 10 };
 static atomic_int opened_there;
-/* `met`: during how many of the opens the other thread opened something too. */
+/* `met` counts the opens during which the other thread opened something too. */
 static int opens_many(char mine, int *met) {
   char name[] = {mine, 0};
   int files[HOLDS], pipes[HOLDS][2], mistakes = 0;
-  *met = 0;
   for (int each = 0; each < HOLDS; each++) {
     int before = opened_there;
     files[each] = open(name, O_RDONLY);
     mistakes += files[each] < 0 || pipe(pipes[each]) != 0;
     if (mine == 'b') opened_there++;
-    *met += opened_there != before;
+    *met += is_meeting(opened_there - before);
   }
   for (int each = 0; each < HOLDS && !mistakes; each++) {
     tell(pipes[each][1], mine);
@@ -290,33 +302,31 @@ static int opens_many(char mine, int *met) {
 }
 static int mistakes_there;
 static void opens_there(void) {
-  int met;
+  int met = 0;
   while (!is_over && !mistakes_there) mistakes_there = opens_many('b', &met);
 }
 static int mistakes_here;
-static int opens_beside(void) {
-  long long end = clock_ms() + NEXT_MS;
-  int is_at_once = 0;
+static int opens_beside(long long end) {
+  int met = 0;
   is_over = 0;
-  ask_beside(opens_there);
-  for (int turn = 0; !mistakes_here && (turn < LEAST_TURNS || (!is_at_once && clock_ms() < end)); turn++) {
-    int met;
+  ask_beside(opens_there, end);
+  long long next = clock_ms() + TRY_MS;
+  for (int turn = 0; !mistakes_here && (turn < LEAST_TURNS || (met < MEETINGS && clock_ms() < next)); turn++)
     mistakes_here = opens_many('a', &met);
-    is_at_once |= met >= HOLDS / 3;
-  }
   is_over = 1;
   await_done();
-  return is_at_once;
+  return met;
 }
 static void own_numbers(void) {
   make("a", "a");
   make("b", "b");
   begin_helper();
-  int before = count_open(), is_at_once = 0;
+  int before = count_open(), met = 0;
   long long end = clock_ms() + MEETING_MS;
-  do is_at_once = opens_beside();
-  while (!is_at_once && !mistakes_here && !mistakes_there && clock_ms() < end);
-  printf("at once %d, mistakes: %d and %d\n", is_at_once, mistakes_here, mistakes_there);
+  do met += opens_beside(end);
+  while (met < MEETINGS && !mistakes_here && !mistakes_there && clock_ms() < end);
+  say_if_untested("opens of two threads", met, MEETINGS);
+  printf("mistakes: %d and %d\n", mistakes_here, mistakes_there);
   printf("no descriptor is left over: %d\n", count_open() == before);
   end_helper();
 }

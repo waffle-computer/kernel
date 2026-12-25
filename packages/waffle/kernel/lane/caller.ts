@@ -484,6 +484,8 @@ export class Caller implements LaneCalls, Cut {
     do {
       const bytes = Math.min(total - done, this.largest)
       const at = this.piece(fd, bytes)
+      // One empty piece is a `read` or `write`, and the kernel looks at more for those than for an empty list.
+      if (total === 0 && count !== 1 && !place) this.put(2, 0)
       place?.(WINDOW_START, done)
       if (!isRead) this.spread(list, done, bytes, at, false)
       const errno = this.ask(index)

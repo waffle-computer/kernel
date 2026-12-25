@@ -46,6 +46,12 @@ const cases: readonly Case[] = [
     out: OPENED,
   },
   {
+    // One call for one piece, one for two empty pieces, and one for none.
+    name: "only one empty piece is refused for a folder",
+    script: "empty",
+    out: lines("a folder: EISDIR 0 0", "closed: EBADF EBADF EBADF"),
+  },
+  {
     name: "an alarm while the program computes",
     script: "alarm-computes",
     out: lines("with a handler: rang 1", "in the next program: rang 1"),

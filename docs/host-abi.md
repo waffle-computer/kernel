@@ -3563,8 +3563,8 @@ reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
 | 8      | `f_blocks`  | u64 total blocks                                                         |
 | 16     | `f_bfree`   | u64 free blocks                                                          |
 | 24     | `f_bavail`  | u64 blocks free to an unprivileged process                               |
-| 32     | `f_files`   | u64 total inodes, always 0: the kernel keeps no count of them            |
-| 40     | `f_ffree`   | u64 free inodes, always 0 too                                            |
+| 32     | `f_files`   | u64 total inodes, or 0 where their number has no limit of its own        |
+| 40     | `f_ffree`   | u64 files that still fit, or 0 there too                                 |
 | 48     | `f_fsid`    | Two u32 words, always 0                                                  |
 | 56     | `f_namelen` | Longest file name, 255                                                   |
 | 60     | `f_frsize`  | Fragment size, equal to `f_bsize`                                        |
@@ -3574,7 +3574,8 @@ reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
 The volume that holds the inode answers:
 
 - a volume in memory reports `TMPFS_MAGIC` (`0x01021994`) and its limit in 4096-byte blocks. `/dev` is
-  one, and so are the names in `/dev/pts`, where Linux says devpts;
+  one, and so are the names in `/dev/pts`, where Linux says devpts. Beside a saved root it also reports how
+  many files [all volumes in memory may have together](vfs.md#mounts);
 - a saved volume reports `0x46464157` (the bytes `WAFF`) and
   [its room](storage.md#room-on-the-disk) in 4096-byte blocks;
 - `/proc` reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts.
