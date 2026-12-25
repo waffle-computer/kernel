@@ -13,12 +13,17 @@ export const standsFor = (number: number): Int32Array => newStat().source.fill(1
 export class Image implements Programs {
   /** How often somebody wanted bytes of them. */
   shown = 0
+  /** Another Worker does this once, while the next bytes are copied. */
+  meanwhile: (() => void) | undefined
   constructor(readonly programs: readonly Uint8Array[]) {}
   find(source: Int32Array): number {
     return this.programs.findIndex((_, i) => standsFor(i).every((word, at) => word === source[at]))
   }
   bytesOf(program: number): Uint8Array {
     this.shown++
+    const act = this.meanwhile
+    this.meanwhile = undefined
+    act?.()
     return this.programs[program]!
   }
   sourceOf(program: number): Int32Array {

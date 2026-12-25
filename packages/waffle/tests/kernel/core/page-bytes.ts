@@ -4,6 +4,7 @@
  */
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { ProgramFiles } from "../../../kernel/core-ts/combined/program-files.ts"
 import { Unfinished } from "../../../kernel/core-ts/combined/unfinished.ts"
@@ -183,6 +184,76 @@ const cases: Record<string, Case> = {
     want.fill(1, 5, 15)
     isSame(f, "the rest", page.readAll(reader), want)
     page.hasAsked(f)
+  },
+  "a read finds what others have done while it copied bytes of the image"(f) {
+    const happens: Readonly<Record<string, (page: System, fd: number) => readonly [string, Uint8Array]>> = {
+      "moved its position": ({ own, h, image }, fd) => {
+        own.calls.seek(h.task, fd, 100, Whence.SET)
+        return ["bytes from there", image.programs[0]!.slice(100, 110)]
+      },
+      // The contents are other ones here, so that it shows whose bytes these are.
+      "given the file contents of its own": ({ own, row, image }) => {
+        own.files.fillContents(row, standsFor(0), image.programs[1]!)
+        return ["these", image.programs[1]!.slice(0, 10)]
+      },
+      "put another file there": ({ own, h }, fd) => {
+        own.files.putNow("/open/other", CONTENTS, 0o666)
+        const other = own.calls.open(h.task, AT_CWD, "/open/other", true, 0, 1, 0, 0)
+        own.calls.dup(h.task, other, fd, true, false)
+        return ["its bytes", CONTENTS]
+      },
+    }
+    for (const [what, act] of Object.entries(happens)) {
+      const page = new System()
+      const { program, image } = page
+      program.open(TOOL)
+      const fd = program.opened!
+      let want: readonly [string, Uint8Array] = ["", CONTENTS]
+      image.meanwhile = () => void (want = act(page, fd))
+      program.list([BUFFER, 10])
+      f.equal(`read when somebody has ${what}`, program.read(fd), 0)
+      const [whose, bytes] = want
+      isSame(f, `${what}: ${whose}`, program.bytes.slice(BUFFER, BUFFER + program.moved!), bytes)
+      f.isWhole(page.h)
+    }
+  },
+  "a file that the page has replaced while it was open for writing is of no use any more"(f) {
+    const page = new System()
+    const { program } = page
+    program.open(TOOL, Rights.BOTH)
+    const fd = program.opened!
+    page.install(1)
+    program.list([BUFFER, 10])
+    f.equal("read", program.readAt(fd, 0), IO)
+    f.equal("read at the end", program.readAt(fd, LONG), 0)
+    f.equal("write", program.writeAt(fd, 0), IO)
+    program.list([BUFFER, 3 * 8192])
+    f.equal("long write", program.writeAt(fd, 0), IO)
+    f.equal("make it shorter", program.resize(fd, 1), IO)
+    isSame(f, "a new one", page.readFile(), page.image.programs[1]!)
+    f.equal("make it empty", program.resize(fd, 0), 0)
+    program.list([BUFFER, 10])
+    f.equal("write then", program.writeAt(fd, 0), 0)
+    f.equal("size", page.look(TOOL).size, 10)
+    page.hasAsked(f)
+  },
+  "an open for a child copies a program, and waits for the page"(f) {
+    const page = new System()
+    page.promise()
+    const { slot } = page.h.task
+    const core = page.h.world.kernel.core as RustCore
+    const order = { flags: 0, access: 3, follow: true, fdFlags: 0, mode: 0 }
+    f.equal("open of a program", core.open(slot, TOOL, order, new Unfinished(slot)), 0)
+    f.equal("its contents are elsewhere", page.isElsewhere, false)
+    isSame(f, "the program", page.readFile(), page.image.programs[0]!)
+    const by = new Unfinished(slot)
+    f.equal("open of what the page has", core.open(slot, PATH, order, by), BLOCK)
+    const [question] = page.questions
+    page.fill(question!)
+    page.answer(question!)
+    f.equal("open of what is there", core.open(slot, PATH, order, by), 1)
+    page.state = 0
+    page.hasAsked(f, "")
   },
   "an open file of the image stays that program when the page brings another one"(f) {
     const page = new System()
