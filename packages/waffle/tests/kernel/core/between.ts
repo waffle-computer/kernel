@@ -10,7 +10,7 @@ import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { F, Head, P, Task } from "../core.ts"
+import { Errno, F, Head, P, Task } from "../core.ts"
 import {
   copyOf,
   newProgramMemory,
@@ -234,33 +234,46 @@ function sendWhileReplaced(bad: string[]): string {
   })
 }
 
-/**
- * Two threads close the last use of a deleted file, or one closes it while the other puts another file there. Each number is closed
- * once, and nothing of the file stays.
- */
+/** The last use of a deleted file is at `OWN`, and another file at `NEXT`. */
+const NEXT = 1
+interface Race {
+  /** What the other thread closes. */
+  readonly closes: number
+  call(h: Hand): number | undefined
+  isRight(answer: number | undefined, theirs: number | undefined): boolean
+}
+/** Each number is closed once, and nothing of the file stays. */
+const RACES: Readonly<Record<string, Race>> = {
+  "close while another thread closes the file": {
+    closes: OWN,
+    call: (h) => close(h, OWN),
+    isRight: (errno, theirs) => [errno, theirs].filter((answer) => answer === 0).length === 1,
+  },
+  "dup2 onto a file that another thread closes": {
+    closes: OWN,
+    call: (h) => dupTo(h, NEXT, OWN, DupFlag.EXACT),
+    isRight: (errno) => errno === 0,
+  },
+  // TypeScript would find out too, so this asks the module, which has to know it by itself.
+  "dup2 of a file that another thread closes": {
+    closes: NEXT,
+    call: ({ task, world: { kernel } }) => kernel.core?.dup(task.slot, NEXT, OWN, true, false),
+    isRight: (fd) => fd === OWN || fd === -Errno.BADF,
+  },
+}
 function closeTogether(bad: string[]): string[] {
-  const NEXT = 1
-  const ways: Readonly<Record<string, (h: Hand) => number>> = {
-    close: (h) => close(h, OWN),
-    dup2: (h) => dupTo(h, NEXT, OWN, DupFlag.EXACT),
-  }
-  return Object.entries(ways).map(([name, call]) => {
+  return Object.entries(RACES).map(([name, { closes, call, isRight }]) => {
     const h = new Hand(false)
     hasDeleted(h)
     h.open("/etc")
     const helper = secondThread(h)
     let theirs: number | undefined
     const act = ({ world: { kernel } }: Hand): void =>
-      void (theirs = kernel.close(helper.slot, OWN))
-    const what = `${name} while another thread closes the file`
-    return atEachStep(what, h, OWN, act, (step) => {
-      const errno = call(h)
-      const both = `${errno} and ${theirs}`
-      const closed = [errno, theirs].filter((answer) => answer === 0).length
-      const isRight = name === "close" ? closed === 1 : errno === 0
-      // At the last step the other one didn't come.
-      if (!isRight && theirs !== undefined) bad.push(`${what}, at step ${step}: ${both}`)
-      if (h.world.files.w[Head.DYING] !== 0) bad.push(`${what}, at step ${step}: the file stays`)
+      void (theirs = kernel.close(helper.slot, closes))
+    return atEachStep(name, h, OWN, act, (step) => {
+      const answer = call(h)
+      if (!isRight(answer, theirs)) bad.push(`${name}, at step ${step}: ${answer} and ${theirs}`)
+      if (h.world.files.w[Head.DYING] !== 0) bad.push(`${name}, at step ${step}: the file stays`)
       theirs = undefined
     })
   })

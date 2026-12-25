@@ -6,13 +6,10 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { freeSlot } from "../../../kernel/core-ts/files/src/shared/changes.ts"
-import { DentryField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { bucketOf } from "../../../kernel/core-ts/files/src/shared/name-hash.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { G, Head, Job, NONE, P, Signal, THREAD_OVER } from "../core.ts"
-import { GONE, OTHER, runsFile } from "../world.ts"
+import { Errno, G, Head, Job, NONE, P, Signal, THREAD_OVER } from "../core.ts"
+import { forgetName, GONE, OTHER, runsFile } from "../world.ts"
 import { Flock } from "./added.ts"
 import type { Case } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
@@ -52,27 +49,11 @@ export function hasLongDeleted(h: Hand): void {
   makeFarApart(h, FILE)
   hasDeleted(h)
 }
-/** The only name in `directory` leaves memory, as when the disk Worker needs its place. */
-function forgetName(h: Hand, directory: string): void {
-  const { w, at } = h.world.files
-  const parent = h.look(directory).ino
-  const row = at.inode + parent * InodeField.WORDS
-  const name = w[row + InodeField.FIRST]!
-  const entry = at.dentry + name * DentryField.WORDS
-  let before = bucketOf(at, w[entry + DentryField.HASH]!, parent)
-  while (w[before] !== name)
-    before = at.dentry + w[before]! * DentryField.WORDS + DentryField.BUCKET_NEXT
-  w[before] = w[entry + DentryField.BUCKET_NEXT]!
-  w[at.inode + w[entry + DentryField.CHILD]! * InodeField.WORDS + InodeField.NAMED]!--
-  w[row + InodeField.FIRST] = w[row + InodeField.LAST] = 0
-  w[row + InodeField.ABSENT] = 1
-  freeSlot(w, at, name)
-}
 /** The first descriptor is the last use of a file that has a name only on the disk, if there is one. */
 function hasForgotten(h: Hand): void {
   mkdir(h, PLACE)
   link(h, FILE, `${PLACE}/other`)
-  if (h.durable) forgetName(h, PLACE)
+  if (h.durable) forgetName(h.world, PLACE)
   hasDeleted(h)
 }
 /** The working directory is the last use of one that is gone. */
@@ -264,6 +245,17 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
     f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
     f.isWhole(h)
   },
+  "nothing is open there, and Rust says so itself"(f) {
+    const NOWHERE = 50
+    const h = new Hand(false)
+    const { core } = h.world.kernel
+    const { slot } = h.task
+    f.equal("close", core?.close(slot, NOWHERE), -Errno.BADF)
+    f.equal("dup", core?.dup(slot, NOWHERE, 0, false, false), -Errno.BADF)
+    f.equal("dup2", core?.dup(slot, NOWHERE, 1, true, false), -Errno.BADF)
+    f.equal("fchdir", core?.fchdir(slot, NOWHERE), -Errno.BADF)
+    f.isWhole(h)
+  },
   "a thread waits at a deleted FIFO that another one closes, and the end of its read frees it"(f) {
     const h = new Hand(false)
     const { kernel, files } = h.world
@@ -308,6 +300,8 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
     core.lookAfter()
     f.isTrue("the file waits for whoever has the lock", files.w[Head.DYING] !== 0)
     mutex.drop()
+    // Every call of the module looks for notes once it has given the lock back.
+    h.other.kernel.core?.fork(h.task.slot)
     f.equal("notes that are left", kernel.words[G.Notes], 0)
     f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
     f.isWhole(h)
