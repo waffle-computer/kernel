@@ -14,10 +14,12 @@ import {
 import { progressTeller, ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { isOnceSaved } from "../../../../store/disk/disk-hold.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
-import { type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
+import { HandleLost } from "../../../../store/disk/disk-file.ts"
+import { MountOver, type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted } from "../../../store/mounted.ts"
+import { put } from "../../../store/one-value.ts"
 
 export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
 const DISK = 9
@@ -36,7 +38,14 @@ export const Moment = {
 } as const
 export type Moment = (typeof Moment)[keyof typeof Moment]
 /** What the device does with a write. A broken one takes it, and fails with the flush. */
-export const Device = { WELL: "well", FULL: "full", BROKEN: "broken", HANGS: "hangs" } as const
+export const Device = {
+  WELL: "well",
+  FULL: "full",
+  BROKEN: "broken",
+  HANGS: "hangs",
+  /** The browser ends the open file, and somebody else writes to the volume before it is open again. */
+  TAKEN: "taken over",
+} as const
 export type Device = (typeof Device)[keyof typeof Device]
 export interface RefusingDisk {
   readonly memory: SharedArrayBuffer
@@ -65,6 +74,8 @@ export const Told = {
   TAKEN: "taken",
   /** The device has finished something while the page waits for the file. */
   MOVED: "moved",
+  /** This mount can't go on. */
+  OVER: "over",
 } as const
 export type Told = (typeof Told)[keyof typeof Told]
 const tell = (what: Told): void => postMessage(what)
@@ -115,7 +126,7 @@ class LateProgram {
 }
 
 class RefusingFile extends MemoryFile implements OpenFile {
-  readonly isLost = false
+  isLost = false
   writes: Device[] = []
   rest: Device = Device.WELL
   constructor(private readonly program: LateProgram) {
@@ -124,6 +135,10 @@ class RefusingFile extends MemoryFile implements OpenFile {
   private ask(): void {
     const device = this.writes.shift() ?? this.rest
     if (device === Device.HANGS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
+    if (device === Device.TAKEN) {
+      this.isLost = true
+      throw new HandleLost("the browser has ended it")
+    }
     if (device !== Device.FULL) return
     this.limit = Infinity
     this.program.refused()
@@ -146,6 +161,10 @@ class RefusingFile extends MemoryFile implements OpenFile {
     return true
   }
   async reopen(): Promise<boolean> {
+    const { store } = mounted(this, SIZES)
+    put(store, "/theirs", 1)
+    if (store.sync() !== 0) throw new Error("nobody else could write to the volume")
+    this.isLost = false
     return true
   }
 }
@@ -181,7 +200,12 @@ async function serve({ memory, writes, rest, isTight, late }: RefusingDisk): Pro
   tell(Told.MOUNTED)
   const takeLock = async (): Promise<void> => tell(Told.TAKEN)
   const giveLockBack = async (): Promise<void> => tell(Told.GIVEN)
-  await runDisk({ w, at, owner: DISK, disk, file, takeLock, giveLockBack })
+  try {
+    await runDisk({ w, at, owner: DISK, disk, file, takeLock, giveLockBack })
+  } catch (error) {
+    if (!(error instanceof MountOver)) throw error
+    tell(Told.OVER)
+  }
 }
 if (!Bun.isMainThread)
   addEventListener("message", ({ data }: MessageEvent<RefusingDisk>) => void serve(data))

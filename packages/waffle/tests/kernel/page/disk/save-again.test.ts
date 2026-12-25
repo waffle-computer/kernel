@@ -132,6 +132,23 @@ test("a store that has failed for good is not tried again", async () => {
   expect([Atomics.load(words.w, Head.FAILED) !== 0, told]).toEqual([true, [Told.GIVEN]])
 })
 
+test.each([0, 1])(
+  "a volume that somebody else has changed is not tried again, and what was not saved by then is not saved. Refused before: %i",
+  async (refusals) => {
+    const refused = Array<Device>(refusals).fill(Device.FULL)
+    const { close, words, told, isFreed } = await page({
+      writes: refused.concat(Device.TAKEN),
+      rest: Device.WELL,
+    })
+    expect(await close(NEVER)).toBe(false)
+    expect(Atomics.load(words.w, Head.FILE_STATE)).toBe(FileState.CHANGED)
+    expect([told.filter((what) => what === Told.REFUSED).length, isFreed()]).toEqual([
+      refusals,
+      true,
+    ])
+  },
+)
+
 test.each([Sight.Hidden, Sight.Left])(
   "a page that is %s when its end begins gives the volume to others at once, although the disk refuses",
   async (sight) => {
