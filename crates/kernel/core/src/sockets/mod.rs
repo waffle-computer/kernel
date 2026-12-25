@@ -15,7 +15,7 @@ pub use streams::{read, write};
 use crate::calls::{Caller, begin};
 use crate::files::{bind, new_file};
 use crate::held::{Step, opened};
-use crate::pipes::{End, Ends, close_end, held, new_pipe_within};
+use crate::pipes::{self, End, Ends, close_end, held, new_pipe_within};
 use crate::waits::{MOST_BESIDE_WAKES, give_up_after, wait_if_it_may, wake_waiters};
 use abi::layout::socket_flag;
 use abi::layout::{Domain, Errno, FileKind, SocketState, SocketType, access, fd_flag, kernel};
@@ -291,7 +291,7 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
         me.savepoint();
     }
     let has_peer = if row.kind().is(SocketType::Stream) {
-        row.state().is(SocketState::Connected)
+        row.state().is(SocketState::Connected) && !is_over(row)
     } else {
         !row.peer_port().is(0)
     };
@@ -318,6 +318,14 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
         end_writing(me, peer.row());
     }
     Ok(())
+}
+/// Both sides of a connection of the internet have sent their last bytes. Linux has forgotten it by then, also when there is
+/// something left to read.
+#[inline(always)]
+fn is_over(row: &Socket) -> bool {
+    !row.domain().is(Domain::Unix)
+        && row.outgoing().get().is_none()
+        && row.incoming().get().is_none_or(pipes::is_over)
 }
 /// Nobody will read what this one sends. What it has sent stays there.
 #[inline(always)]

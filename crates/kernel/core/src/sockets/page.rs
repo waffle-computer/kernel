@@ -5,9 +5,10 @@ use super::datagrams::sender_of_first;
 use super::names::{set_name, staged};
 use super::{fail, wake_all, with_socket};
 use crate::groups::processes;
+use crate::pipes::is_broken;
 use abi::layout::{Domain, Errno, SocketState, SocketType, socket_facts};
 use abi::{Answer, Numbered, Small};
-use ground::ids::{PipeId, SocketId};
+use ground::ids::SocketId;
 use ground::lock::Locked;
 use ground::tables::processes::{Gid, Uid};
 use ground::tables::sockets::{Marks, Socket};
@@ -90,7 +91,7 @@ pub extern "C" fn look_at_socket(caller: u32, fd: i32) -> Answer {
             let (Uid(uid), Gid(gid)) = (process.uid().get(), process.gid().get());
             (uid, gid, process.gateway().get())
         });
-        let is_gone = row.outgoing().get().is_none_or(is_unread);
+        let is_gone = row.outgoing().get().is_none_or(is_broken);
         let host = row.name().part(0, row.name_length().get());
         stage.put_word(socket_facts::NUMBER, socket.word() as u32);
         stage.put_word(socket_facts::SHUT, row.shut().get().bits() as u32);
@@ -108,8 +109,3 @@ pub extern "C" fn look_at_socket(caller: u32, fd: i32) -> Answer {
 }
 /// The user that Linux names when it doesn't know one, because the process has ended.
 const NOBODY: i32 = 65_534;
-/// Nobody can read any more what goes into it.
-#[inline(always)]
-fn is_unread(pipe: PipeId) -> bool {
-    pipe.row().readers().is(0)
-}

@@ -264,6 +264,40 @@ export const socketCases: Cases = {
     f.equal("what poll says", server.program.heard, domain === Domain.UNIX ? "1 in" : "1 hup")
     f.isWhole(h)
   }),
+  ...ofBoth(
+    "a second shutdown fails only when both sides of the internet are over",
+    (f, domain) => {
+      const h = new Hand(false)
+      const talker = new Talker(f, h)
+      const ways = [
+        ["shut down", (fd: number) => talker.must("shutdown", fd, Shut.WRITE)],
+        ["closed", (fd: number) => f.equal("close", talker.program.close(fd), 0)],
+      ] as const
+      for (const [i, [what, end]] of ways.entries()) {
+        const [one, there] = ends(talker, domain, inet(PORT + i))
+        f.equal("send", talker.send(there, ONE), 0)
+        talker.must("shutdown", one, Shut.WRITE)
+        f.equal("shutdown of one side again", talker.net("shutdown", one, Shut.WRITE), 0)
+        end(there)
+        for (const how of [Shut.WRITE, Shut.READ, Shut.BOTH])
+          f.equal(
+            `the other side has ${what}, shutdown ${how}`,
+            talker.net("shutdown", one, how),
+            domain === Domain.UNIX ? 0 : NetErrno.NOTCONN,
+          )
+        talker.receives(one, ONE, 100)
+      }
+      f.isWhole(h)
+    },
+  ),
+  "a listener of this computer connects to nobody, and a new socket there receives nothing"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const address = addressFor(Domain.UNIX)
+    f.equal("connect", talker.connect(talker.listener(address), address), Errno.INVAL)
+    f.equal("receive", talker.receive(talker.socket(Domain.UNIX)), Errno.INVAL)
+    f.isWhole(h)
+  },
   "a listener of the internet that was shut down is as before its listen"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)

@@ -124,11 +124,18 @@ function bytesIn({ args, memory }: Call): number {
   const lengths = Array.from({ length: count }, (_, i) => words.getUint32(list + i * 8 + 4, true))
   return lengths.reduce((sum, length) => sum + length, 0)
 }
-/** TypeScript doesn't shut a listener down, and doesn't tell the other side of a local socket. A second time it wakes nobody. */
+/**
+ * TypeScript doesn't shut a listener down, and doesn't tell the other side of a local socket. A second time it wakes nobody, and it
+ * doesn't say that both sides of the connection are over.
+ */
 function isShutOtherwise(call: Call): boolean {
-  const { args, sockets, socket } = call
+  const { args, kernel, sockets, socket } = call
   const how = args[1]!
-  const isAgain = (sockets.get(socket, Socket.Shut) & how) === how
+  const shut = sockets.get(socket, Socket.Shut)
+  const from = sockets.get(socket, Socket.In) - 1
+  const hasAll = from >= 0 && kernel.words[PIPE_BASE + from * Pipe.WORDS + Pipe.Writers] === 0
+  const isOver = (shut & Shut.WRITE) !== 0 && hasAll
+  const isAgain = (shut & how) === how || isOver
   return domainOf(call) === Domain.UNIX || stateOf(call) === SocketState.LISTENING || isAgain
 }
 

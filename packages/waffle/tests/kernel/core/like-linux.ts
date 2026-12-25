@@ -349,27 +349,34 @@ const cases = {
       talker.socket(domain),
     ) as [number, number, number]
     const datagrams = talker.socket(Domain.INET4, SocketType.DGRAM)
+    const { IPV6, TCP } = OptionLevel
     f.equal("connect to IPv6", talker.connect(four, inet6(PORT)), NetErrno.AFNOSUPPORT)
     f.equal("bind to IPv6", bindErrno(talker, four, inet6(PORT)), NetErrno.AFNOSUPPORT)
     f.equal("a datagram to IPv6", talker.sendTo(datagrams, inet6(PORT), ONE), NetErrno.AFNOSUPPORT)
-    const option = (fd: number, level: OptionLevel, name: number): number | undefined => {
+    f.equal(
+      "a datagram to a local address",
+      talker.sendTo(datagrams, unix("\0there"), ONE),
+      NetErrno.AFNOSUPPORT,
+    )
+    type Asks = (fd: number, level: OptionLevel, name: number) => number | undefined
+    const get: Asks = (fd, level, name) => {
       putRoom(talker.program.place.memory!, 4)
       return talker.net("getsockopt", fd, level, name, VALUE, LENGTH)
     }
-    f.equal(
-      "TCP_NODELAY of a local one",
-      option(local, OptionLevel.TCP, TCP_NODELAY),
-      NetErrno.OPNOTSUPP,
-    )
-    f.equal(
-      "TCP_NODELAY for datagrams",
-      option(datagrams, OptionLevel.TCP, TCP_NODELAY),
-      ENOPROTOOPT,
-    )
-    f.equal("IPV6_V6ONLY of IPv4", option(four, OptionLevel.IPV6, IPV6_V6ONLY), ENOPROTOOPT)
-    f.equal("IPV6_V6ONLY of IPv6", option(six, OptionLevel.IPV6, IPV6_V6ONLY), 0)
+    const set: Asks = (fd, level, name) => {
+      talker.program.view.setInt32(VALUE, 1, true)
+      return talker.net("setsockopt", fd, level, name, VALUE, 4)
+    }
+    for (const [what, ask] of Object.entries({ get, set })) {
+      const says = (kind: string, said: number | undefined, errno: number): void =>
+        f.equal(`${what} ${kind}`, said, errno)
+      says("TCP_NODELAY of a local one", ask(local, TCP, TCP_NODELAY), NetErrno.OPNOTSUPP)
+      says("TCP_NODELAY for datagrams", ask(datagrams, TCP, TCP_NODELAY), ENOPROTOOPT)
+      says("IPV6_V6ONLY of IPv4", ask(four, IPV6, IPV6_V6ONLY), ENOPROTOOPT)
+      says("IPV6_V6ONLY of IPv6", ask(six, IPV6, IPV6_V6ONLY), 0)
+    }
     f.isWhole(h)
-    isInRust(f, h, "bind", "connect", "sendto", "getsockopt")
+    isInRust(f, h, "bind", "connect", "sendto", "getsockopt", "setsockopt")
   },
   "a listener for IPv6 alone leaves IPv4 and its port to others"(f) {
     const h = new Hand(false)
