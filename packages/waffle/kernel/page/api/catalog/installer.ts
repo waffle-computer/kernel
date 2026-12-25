@@ -42,7 +42,7 @@ interface Installed {
 export interface Registered {
   /** Settled when a command can find it, or when that failed. */
   readonly placed: Promise<void>
-  /** After the first command, loads and compiles it, unless it was released. */
+  /** After the first command, loads and compiles it, unless it was released, or the runtime has ended or lost its files. */
   readonly preload: () => Promise<void>
   readonly release: () => void
 }
@@ -127,7 +127,9 @@ export class Installer {
       gone ??= take()
     })
     const preload = async (): Promise<void> => {
+      const { ending, life } = this.page
       await afterFirstCommand(this.page)
+      if (ending.hasBegun || life.ownership.isLost) return
       // Another program may have its path by now.
       if (this.owners.at(program.path) === entry) await this.preload(program.path)
     }
