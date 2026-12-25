@@ -56,7 +56,7 @@ async function download(folder: string): Promise<void> {
   const python = families
     .flatMap((family) => family.payloads.map(({ name, filename }) => ({ family, name, filename })))
     .find(({ family, name }) => family.name === "python" && name === "stdlib")!
-  const filesOf = ({ id, wasm, copies = [] }: SmokeCatalogProgram): [string, string][] =>
+  const filesOf = ({ id, wasm, copies }: SmokeCatalogProgram): [string, string][] =>
     copies
       .map((file, at): [string, string] => [id + programCopySuffixes[at]!, file.wasm])
       .concat([[`${id}.wasm`, wasm]])
@@ -80,7 +80,7 @@ async function download(folder: string): Promise<void> {
     id,
     path,
     aliases,
-    copies: copies?.map((_, at) => id + programCopySuffixes[at]!),
+    copies: copies.map((_, at) => id + programCopySuffixes[at]!),
   }))
   await Bun.write(join(early, RECEIPTS), JSON.stringify(receipts))
   await Bun.write(join(early, MANIFEST), JSON.stringify({ programs: rows }))

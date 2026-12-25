@@ -17,9 +17,9 @@ Program releases publish a static, content-addressed `waffle-program-release/5` 
 
 - `catalog.json`: immutable manifest declaring `schema: "waffle-program-release/5"`, `tag`,
   `assetBase`, `runtime.waffleHostInterface`, `wafflify.revision`, every family's programs
-  (`id`, `path`, `aliases`, `wasm`, `prepared` receipt, optional symbol sidecar), `artifacts[]`
-  (matching `program.wasm` and auxiliary payloads such as `python-stdlib.tgz` to `filename`,
-  `bytes`, and `sha256`), effective SPDX expression, notice files, and corresponding-source archive
+  (`id`, `path`, `aliases`, `wasm`, `copies`, `prepared` receipt, optional symbol sidecar), `artifacts[]`
+  (matching `program.wasm`, the files in `copies` and auxiliary payloads such as
+  `python-stdlib.tgz` to `filename`, `bytes`, and `sha256`), effective SPDX expression, notice files, and corresponding-source archive
   digests.
 - `SHA256SUMS` and `SOURCE-SHA256SUMS`: digests for every published payload and corresponding-source
   tarball.
@@ -30,10 +30,25 @@ Each family lists its payload archives in `payloads[]` and its dependencies on o
 payloads in `requires[]`. The smoke test finds Python's `stdlib` payload by name, checks its root
 mount and matches its descriptor against the artifact before extracting the files.
 
+A program of this release is packed: the kernel starts it without preparing it again. Its `copies` are
+files with copies of its functions, which a forked process goes on in. The first has those that most
+forks need. The list is empty for a program that never forks, and for one like `dash`, whose few copies
+are inside its own file. An app tells the runtime where they are, in the receipt:
+
+```ts
+const prepared = {
+  ...bash.prepared,
+  copies: bash.copies.map((file: { wasm: string }) => new URL(file.wasm, catalog.assetBase).href),
+};
+```
+
+The runtime loads each file when a fork first needs it, and takes only the one whose SHA-256 the program
+has. Without the addresses `fork` works too, but the page makes the copies itself, which takes longer.
+
 Consumers pin the release tag and exact `catalog.json` SHA-256, verify the catalog digest before
 parsing JSON, check `runtime.waffleHostInterface` against their `@waffle-os/runtime` version, match
-each `program.wasm` (and auxiliary payload) to its `family.artifacts[]` entry by `filename`, and
-verify exact `bytes` and `sha256` before installation.
+each `program.wasm`, each `wasm` in `program.copies` and each auxiliary payload to its
+`family.artifacts[]` entry by `filename`, and verify exact `bytes` and `sha256` before installation.
 
 ## Host interface compatibility
 
