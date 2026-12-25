@@ -34,16 +34,10 @@ const KINDS = [FaultKind.TORN, FaultKind.TORN_ENDED] as const
 const range = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 type Visit = Pick<TornVisit, "tab" | "saves">
 /** The tab of the first save, or another one. Then that one comes back, or a new one opens the volume. */
-const FIRST_TABS = [0, 1] as const
-const shapes: readonly (readonly [number, Visit, Visit])[] = FIRST_SAVES.flatMap((firstSaves) =>
-  FIRST_TABS.flatMap((tab) =>
-    [1, 2, 3].flatMap((saves) =>
-      [tab, tab + 1].flatMap((next) =>
-        [1, 2].map((saves2) => [firstSaves, { tab, saves }, { tab: next, saves: saves2 }] as const),
-      ),
-    ),
-  ),
-)
+const shapes = FIRST_SAVES.flatMap((firstSaves) => [0, 1].map((tab) => ({ firstSaves, tab })))
+  .flatMap((shape) => [1, 2, 3].map((saves) => ({ ...shape, one: { tab: shape.tab, saves } })))
+  .flatMap((shape) => [shape.tab, shape.tab + 1].map((next) => ({ ...shape, next })))
+  .flatMap((shape) => [1, 2].map((saves) => ({ ...shape, two: { tab: shape.next, saves } })))
 const healthy = await prepareSubject(diskSuite)
 const turnsIn = async (input: DiskInput): Promise<readonly TurnNote[]> =>
   turnsOf(await runInput(healthy, input))
@@ -66,9 +60,11 @@ const whole = (visit: Visit): TornVisit => ({
   kind: FaultKind.TORN,
 })
 /** All pairs of one shape. A run without any harm says how many root records each of the two visits writes. */
-async function pairsOf([firstSaves, one, two]: (typeof shapes)[number]): Promise<
-  readonly (() => DiskInput)[]
-> {
+async function pairsOf({
+  firstSaves,
+  one,
+  two,
+}: (typeof shapes)[number]): Promise<readonly (() => DiskInput)[]> {
   const [, first, second] = await turnsIn(tornTwice(firstSaves, [whole(one), whole(two)]))
   const others = tears(two, second!.roots, [1, FOREVER], [FaultKind.TORN])
   return tears(one, first!.roots, [1, 2], KINDS).flatMap((torn) =>

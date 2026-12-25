@@ -167,7 +167,7 @@ const moment = fc.oneof(
   { weight: 4, arbitrary: aroundFlush },
   { weight: 3, arbitrary: atFlush },
   { weight: 5, arbitrary: inCommits },
-  { weight: 1, arbitrary: whileMounting },
+  { weight: 2, arbitrary: whileMounting },
 )
 /** When a tab is told to hide. */
 const hiding = fc.oneof({ weight: 2, arbitrary: aroundFlush }, { weight: 1, arbitrary: inCommits })
@@ -195,7 +195,7 @@ const {
   ENDED_FORGETTING,
   RESTARTED,
 } = FaultKind
-/** What the disk is like. Most have none, so that a refused call counts. */
+/** What the disk is like. Most have none, so that a refused call counts. A full one comes twice, because it can go on afterwards. */
 const DISKS: readonly (readonly FaultKind[])[] = [
   [],
   [],
@@ -205,6 +205,7 @@ const DISKS: readonly (readonly FaultKind[])[] = [
   [ENDED, ENDED_AFTER, RESTARTED],
   [ENDED_FORGETTING],
   [BROKEN, ENDED],
+  [FULL, SHORT],
   [FULL, SHORT],
   FAULTS,
 ]

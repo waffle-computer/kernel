@@ -40,6 +40,7 @@ import { fails, type Finding, findingOf, type Referee } from "./referee.ts"
 import { RefusingFile } from "./refusing-file.ts"
 import { cutPower, Told } from "./told.ts"
 import { tornMark } from "./torn-mark.ts"
+import { twoTornRecords } from "./torn-records.ts"
 import { youngFirstRecord } from "./young-volume.ts"
 
 // ---- A commit that a mount has wiped ----
@@ -380,6 +381,7 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
   },
   [FixedSearch.YOUNG_FIRST_RECORD]: { checks: [FixedCheck.SAVED], run: youngFirstRecord },
   [FixedSearch.TORN_MARK]: { checks: [FixedCheck.SAVED], run: tornMark },
+  [FixedSearch.TWO_TORN_RECORDS]: { checks: [FixedCheck.SAVED], run: twoTornRecords },
   [FixedSearch.CHANGE_DURING_SYNC]: {
     checks: [FixedCheck.SAVED, FixedCheck.ROOM],
     run: changeDuringSync,

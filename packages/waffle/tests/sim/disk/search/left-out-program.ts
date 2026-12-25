@@ -10,9 +10,8 @@ import { LeftOutCheck, LeftOutWitness } from "./checks.ts"
 import type { LeftOutInput } from "./left-out-input.ts"
 import { firstLoose, lastStep, look, replayed, save, storeOn, withoutTree } from "./recorded.ts"
 import { type Finding, findingOf, type Referee, Wrong } from "./referee.ts"
+import { half, TORN_RECORDS_MOST } from "./torn-records.ts"
 
-const HALF = 64
-const half = ({ at, bytes }: Write): Write => ({ at, bytes: bytes.slice(0, HALF) })
 /** `/old` as the mount after the second power cut finds it. Nobody changes it after that. */
 const OLD = 1
 
@@ -34,19 +33,12 @@ function firstOf(
 /** What came of a write at the power cut, the plainest first. */
 const Came = { WHOLE: "whole", NOT: "not", HALF: "half" } as const
 type Came = (typeof Came)[keyof typeof Came]
-function cameOf(write: Write, isTearing: boolean, referee: Referee): Came {
-  if (isTearing && isRoot(write) && referee.pick(5) === 4) return Came.HALF
+function cameOf(write: Write, canTear: boolean, referee: Referee): Came {
+  if (canTear && isRoot(write) && referee.pick(5) === 4) return Came.HALF
   return referee.pick(2) === 0 ? Came.WHOLE : Came.NOT
 }
 
-/**
- * Cut the power at any moment, with each of the last writes there or not, and look at what the volume is then.
- *
- * At most one root record arrives in half. The format says of a write: "Any 512-byte sector of it may be there, missing or torn
- * after a crash", and a record fits into one sector. But the power goes once, and then the disk is in the middle of one sector.
- * The store counts on that too, see `isRecordThereFrom`: two halves can leave no record at all. With one half, the volume always
- * has to open.
- */
+/** Cut the power at any moment, with each of the last writes there or not, and look at what the volume is then. */
 function cut(file: Recorder, referee: Referee): void {
   const end = lastStep(file) - referee.pick(file.steps.length)
   const sure = firstLoose(end)
@@ -55,7 +47,8 @@ function cut(file: Recorder, referee: Referee): void {
   left.truncate(file.getSize())
   for (const [step, writes] of file.steps.slice(0, end + 1).entries()) {
     for (const write of writes) {
-      const how = step < sure ? Came.WHOLE : cameOf(write, !came.includes(Came.HALF), referee)
+      const canTear = came.filter((one) => one === Came.HALF).length < TORN_RECORDS_MOST
+      const how = step < sure ? Came.WHOLE : cameOf(write, canTear, referee)
       came.push(how)
       if (how !== Came.NOT) left.write(how === Came.HALF ? half(write).bytes : write.bytes, write)
     }
