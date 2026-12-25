@@ -169,7 +169,7 @@ export class FreesAfterStop extends GoesOn {
 const seeks = (steps: number): Partial<Life> => ({
   times: 1,
   frees: true,
-  loads: 20,
+  loads: 1,
   seeks: true,
   cut: { change: 0, steps, whenDone: true },
 })
@@ -202,15 +202,16 @@ class SeeksAfterStop extends GoesOn {
     const before = this.accessesOf(VICTIM).findLast(({ step }) => step <= done)!
     return this.takes(VICTIM, this.givesBack(VICTIM, done)!.step)!.own - before.own - 1
   }
-  /** The page comes when the victim has just given the lock back because there is no such program. */
-  protected override pageComes(): Script {
+  /** The page comes each time that the victim is about to take the lock for something else than its change. */
+  private pageComesEachTime(): readonly Script[] {
     const begins = this.victimsTurn()
     this.look(begins)
-    const sought = this.givesBack(VICTIM, this.noted(VICTIM, N.TIDIED)!.step)!
-    return begins.concat([[VICTIM, sought.own + 1, PAGE]])
+    const takes = this.allTakes(VICTIM, this.noted(VICTIM, N.TIDIED)!.step)
+    return takes.map(({ own }) => begins.concat([[VICTIM, own, PAGE]]))
   }
   override *all(): Generator<Case<LivesPlan>> {
-    for (const script of this.victimGoesOn(this.pageComes())) yield* this.stopped(script)
+    for (const comes of this.pageComesEachTime())
+      for (const script of this.victimGoesOn(comes)) yield* this.stopped(script)
   }
 }
 export function seeksAfterStop(

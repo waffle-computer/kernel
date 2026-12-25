@@ -5,9 +5,11 @@ import { Guest } from "../../kernel/abi/wire.ts"
 import {
   beganIn,
   check,
+  COMPUTED,
   DentryField as D,
   Durable,
   END,
+  FileType,
   FIRST_VOLUME,
   HandleField as H,
   Head,
@@ -639,6 +641,20 @@ export function clearFreeHandles({ at, store }: Tables): void {
   for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++)
     if (!isFree.has(handle)) store[rowOf(handle) + H.NEXT] = 0
 }
+/**
+ * By which name a file was opened. Only Rust notes that, for `/proc/PID/fd/N`. The core in TypeScript says any name of the file, as it
+ * always did, because it goes when the last call is in Rust. `core/repaired.ts` has the cases for it.
+ */
+export function clearOpenedNames({ at, store }: Tables): void {
+  for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++) {
+    const row = at.handle + handle * H.WORDS
+    const ino = store[row + H.INODE]!
+    // Of a file of `/proc` this word says how far somebody has read.
+    if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
+  }
+}
+const isDirectoryIn = (store: Int32Array, at: Layout, ino: number): boolean =>
+  ino > 0 && ino < COMPUTED && store[at.inode + ino * I.WORDS + I.MODE]! >>> 16 === FileType.DIR
 /** Where an open directory was listed last is only a hint, and TypeScript stores it in no step. */
 export function clearListHints({ at, store }: Tables): void {
   for (let handle = 1; handle < at.handles; handle++)

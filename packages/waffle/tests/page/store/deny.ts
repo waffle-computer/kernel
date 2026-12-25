@@ -59,6 +59,7 @@ function pauseAtNames(): void {
     yield* keys.call(this)
   }
 }
+const full = (): Error => new DOMException("the test's disk is full", "QuotaExceededError")
 /** From the last words on nothing is written, until there is room. */
 function fillDisk(): void {
   const { write, flush, truncate, getSize } = FileSystemSyncAccessHandle.prototype
@@ -68,8 +69,7 @@ function fillDisk(): void {
   let given: Gate | undefined
   void gate.then((all) => (given = all))
   const refuseIf = (needsRoom: boolean): void => {
-    if (isFull && needsRoom && given && Atomics.load(given.room, 0) === 0)
-      throw new DOMException("the test's disk is full", "QuotaExceededError")
+    if (isFull && needsRoom && given && Atomics.load(given.room, 0) === 0) throw full()
   }
   FileSystemSyncAccessHandle.prototype.write = function (from, options) {
     const areHere = hasPage(from as Uint8Array, words)
@@ -85,6 +85,27 @@ function fillDisk(): void {
   FileSystemSyncAccessHandle.prototype.flush = function () {
     flush.call(this)
     if (areWritten) given?.gate.postMessage(undefined)
+  }
+}
+function refuseGrowth(): void {
+  const { truncate, getSize } = FileSystemSyncAccessHandle.prototype
+  FileSystemSyncAccessHandle.prototype.truncate = function (size) {
+    if (size > getSize.call(this)) throw full()
+    truncate.call(this, size)
+  }
+}
+/** The programs of a case, which also wait for reads, are done long before a deletion that needs dozens of them. */
+const READ_MS = 150
+function slowReads(): void {
+  const { read } = FileSystemSyncAccessHandle.prototype
+  const never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  let given: Gate | undefined
+  void gate.then((all) => (given = all))
+  FileSystemSyncAccessHandle.prototype.read = function (into, options) {
+    // Not at all once `room` is 1.
+    Atomics.wait(given?.room ?? never, 0, 0, READ_MS)
+    if (given) Atomics.add(given.reads, 0, 1)
+    return read.call(this, into, options)
   }
 }
 const directories = FileSystemDirectoryHandle.prototype
@@ -117,6 +138,8 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
     }
   },
   [Trouble.FULL]: fillDisk,
+  [Trouble.NO_GROWTH]: refuseGrowth,
+  [Trouble.SLOW]: slowReads,
   [Trouble.PAUSE_ROOT]: () => pauseAt(StorageManager.prototype, "getDirectory"),
   [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),
