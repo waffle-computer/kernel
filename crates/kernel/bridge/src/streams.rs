@@ -4,7 +4,6 @@
 //!
 //! What a call has moved stays so. So when a step fails, a call that has moved something ends with that. When a step is not for
 //! this module, the import that was there before goes on behind what is moved already.
-#[cfg(not(feature = "lane"))]
 use crate::messages;
 use crate::program::{Pieces, Span};
 use crate::saves::errno_of_saving;
@@ -182,7 +181,6 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         },
     );
     // A socket for datagrams says at the first try that it is one.
-    #[cfg(not(feature = "lane"))]
     let moved = if moved.has_begun() || tries.has_begun() {
         moved
     } else {
@@ -361,6 +359,10 @@ pub fn read_pieces(
         if is_end || done == total {
             break Some(Ok(()));
         }
+        // Any other read ends with its part where it would wait.
+        if ends_with == EndsWith::Nothing && tries.hands_on(done) {
+            break Some(Ok(()));
+        }
         tries.has_done_a_part(done);
     };
     Moved {
@@ -405,7 +407,6 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     }
     let mut moved = write_at_position(&mut tries, fd, list, total);
     // A socket for datagrams says at the first try that it is one.
-    #[cfg(not(feature = "lane"))]
     if !moved.has_begun() && !tries.has_begun() {
         tries.let_go();
         moved = messages::moved(messages::write_one(fd, pieces, count));

@@ -65,6 +65,14 @@ export const faults = [
     "if (need === 0 || bytes < need)",
     "if (need === 0 || bytes > need)",
   ),
+  // The others are called in time here. But this one keeps what it has from its program until somebody writes more.
+  fault(
+    "reader-waits-until-all-is-there",
+    PipeProperty.WAITS,
+    KERNEL,
+    "      this.wakeWaiters(row + I.WriteWait)\n    }\n    return count\n",
+    "      this.wakeWaiters(row + I.WriteWait)\n    }\n    if (count < length && words[row + I.Writers] !== 0) return this.waitOn(slot, row + I.ReadWait)\n    return count\n",
+  ),
   fault(
     "write-says-that-all-went-in",
     ANSWERS,

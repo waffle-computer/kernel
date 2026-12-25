@@ -2,6 +2,7 @@
 use crate::calls::{Caller, begin};
 use crate::limits;
 use crate::memory_groups::group_of;
+use crate::proc;
 use crate::signals::rows_in_use;
 use abi::layout::{Errno, Over, ProcessState, kept_rows, kernel};
 use abi::{Answer, Refusal};
@@ -169,7 +170,8 @@ fn is_program(row: &Process) -> bool {
 }
 
 /// As on Linux, the numbers begin again after the last one, and those that a process, a group, a session or a terminal still
-/// has are left out.
+/// has are left out. So are those that an open file of `/proc` is about: it says that its process is gone, and never tells about
+/// another one. On Linux such a file knows its process by more than the number.
 #[inline(always)]
 fn new_pid(me: Locked) -> Pid {
     let next = global::next_pid();
@@ -178,7 +180,7 @@ fn new_pid(me: Locked) -> Pid {
     } else {
         next.get()
     };
-    while global::pids_again().get() && is_pid_taken(pid) {
+    while global::pids_again().get() && is_pid_taken(me.quiet(), pid) {
         pid = after(pid);
     }
     if pid == LAST_PID {
@@ -200,9 +202,10 @@ fn after(pid: Pid) -> Pid {
     }
 }
 #[inline(never)]
-fn is_pid_taken(pid: Pid) -> bool {
+fn is_pid_taken(quiet: Quiet, pid: Pid) -> bool {
     Slot::first(global::proc_high().get()).any(|slot| has_number(slot.row(), pid))
         || is_in_foreground(pid)
+        || proc::has_open(quiet, pid)
 }
 fn has_number(row: &Process, pid: Pid) -> bool {
     // The leader of a session that lost its terminal still ends the group that was in its foreground.

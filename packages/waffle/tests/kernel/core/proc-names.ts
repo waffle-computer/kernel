@@ -102,6 +102,8 @@ interface Answers {
   readonly got: string
   /** The numbers of all threads but the first of each process. */
   readonly threads: ReadonlySet<string>
+  /** Those of the processes that have the user of whoever asks, and another group. */
+  readonly inOtherGroups: ReadonlySet<string>
 }
 /** How `readdir` counts `..`. What comes later has a higher number. */
 const DOTS = 2
@@ -143,9 +145,11 @@ function tellsSame({ got, want }: Answers, ...parts: readonly Part[]): boolean {
   )
   return one !== "" && one === other
 }
-/** Whether a path of the call, or that by which its file was opened, goes through the directory of a thread. */
-const isOfThread = ({ paths = [], opened = "" }: Attempt, { threads }: Answers): boolean =>
-  paths.concat(opened).some((path) => path.split("/").some((part) => threads.has(part)))
+/** Whether a path of the call, or that by which its file was opened, goes through the directory of one of these. */
+const goesThrough = ({ paths = [], opened = "" }: Attempt, numbers: ReadonlySet<string>): boolean =>
+  paths.concat(opened).some((path) => path.split("/").some((part) => numbers.has(part)))
+const isOfThread = (attempt: Attempt, { threads }: Answers): boolean =>
+  goesThrough(attempt, threads)
 /** Whether a link would have said more, if there had been room. */
 function isCut(answer: string, room: number): boolean {
   const [text = '""'] = /"(?:[^"\\]|\\.)*"$/.exec(answer) ?? []
@@ -194,6 +198,11 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
   // Linux has that rule as `protected_hardlinks`.
   "a second name for a file of somebody else": ({ name }, { got }) =>
     name === "path_link" && errnoOf(got) === Errno.PERM,
+  // As the rules of `ptrace` say. TypeScript looks only at the user.
+  "a link of a process that has the same user and another group": (
+    attempt,
+    { got, inOtherGroups },
+  ) => errnoOf(got) === Errno.ACCES && goesThrough(attempt, inOtherGroups),
   "a thread under its own number": (attempt, answers) => {
     const errno = errnoOf(answers.want)
     const isMissing = errno === Errno.NOENT
@@ -511,14 +520,23 @@ class Names extends Scene {
   }
   private isRight(got: string, want: string, attempt: Attempt): boolean {
     if (got === want) return true
-    const { threads } = this
-    if (Object.values(REPAIRED).some((is) => is(attempt, { got, want, threads }))) repaired++
+    const answers = { got, want, threads: this.threads, inOtherGroups: this.inOtherGroups }
+    if (Object.values(REPAIRED).some((is) => is(attempt, answers))) repaired++
     else wrong.push(`${show(attempt)} for ${this.h.task.pid}:\n  ${got}\n  instead of\n  ${want}`)
     return false
   }
   private get threads(): ReadonlySet<string> {
     const { kernel } = this.h.world
     const others = this.rows().filter((row) => kernel.proc(row, P.Home) !== row)
+    return new Set(others.map((row) => String(kernel.proc(row, P.Pid))))
+  }
+  private get inOtherGroups(): ReadonlySet<string> {
+    const { kernel } = this.h.world
+    const { slot } = this.h.task
+    const [user, group] = [kernel.proc(slot, P.Uid), kernel.proc(slot, P.Gid)]
+    const others = this.rows().filter(
+      (row) => kernel.proc(row, P.Uid) === user && kernel.proc(row, P.Gid) !== group,
+    )
     return new Set(others.map((row) => String(kernel.proc(row, P.Pid))))
   }
   private compare(attempt: Attempt): void {

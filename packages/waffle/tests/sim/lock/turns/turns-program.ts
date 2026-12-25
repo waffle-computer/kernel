@@ -3,19 +3,22 @@
  * gives up, and ends one of them. Two words change together under the lock, so whoever comes in while they differ sees a
  * change that is only half done.
  */
-import { Files, PAGE_OWNER, SharedLock, WORD_BYTES } from "../../../kernel/core.ts"
-import type { Context, Subject } from "../../threads.ts"
+import {
+  Condemned,
+  Files,
+  Kernel,
+  PAGE_OWNER,
+  SharedLock,
+  WORD_BYTES,
+} from "../../../kernel/core.ts"
+import { PairInRust } from "../../rust/core.ts"
+import type { Context, Subject, WasmContext } from "../../threads.ts"
+import { COUNT, FIRST, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
-import { LockWatch, Seen } from "../watch.ts"
+import { Seen } from "../watch.ts"
 import { Call, type End, mayGiveUp, N, type PageCall, pageOf, type TurnsPlan } from "./plan.ts"
 import { check } from "./rules.ts"
 
-/** The words that change together, in a memory of their own. */
-enum Pair {
-  FIRST = 0,
-  SECOND = 1,
-  WORDS = 2,
-}
 /** The real one looks less often after ten milliseconds. */
 const POLL_MS = 1
 /** The page asks again for as long as the real one. */
@@ -23,19 +26,31 @@ const LOCK_LIMIT_MS = 2000
 /** What a call of the page threw, once it had the lock. */
 class Refused extends Error {}
 
+/** What a change in Rust would say of itself. */
+class TurnsWatch extends PairWatch {
+  protected override enters(first: number, second: number): void {
+    const { watching } = this
+    watching.note(N.ENTER)
+    if (first !== second) watching.note(N.TORN, first, second)
+  }
+  protected override leaves(): void {
+    this.watching.note(N.LEAVE)
+  }
+}
+
 /** What everybody does with the lock in hand. */
 function change({ memories, note, pause }: Context<TurnsPlan>, steps = 0): void {
-  const pair = new Int32Array(memories[1]!)
+  const words = new Int32Array(memories[0]!)
   note(N.ENTER)
-  const [first, second] = [pair[Pair.FIRST]!, pair[Pair.SECOND]!]
+  const [first, second] = [words[FIRST]!, words[SECOND]!]
   if (first !== second) note(N.TORN, first, second)
-  pair[Pair.FIRST] = first + 1
+  words[FIRST] = first + 1
   for (let step = 0; step < steps; step++) pause()
-  pair[Pair.SECOND] = first + 1
+  words[SECOND] = first + 1
   note(N.LEAVE)
 }
-function lockOf({ me, memories, note, atRisk }: Context<TurnsPlan>): SharedLock {
-  const lock = new SharedLock(storeWords(memories[0]!), me + 1)
+/** Says when this Worker hears that it was told to stop. */
+function listened(lock: SharedLock, { note, atRisk }: Context<TurnsPlan>): SharedLock {
   const asBefore = lock.onRetired
   lock.chaos = atRisk
   lock.onRetired = () => {
@@ -44,6 +59,8 @@ function lockOf({ me, memories, note, atRisk }: Context<TurnsPlan>): SharedLock 
   }
   return lock
 }
+const lockOf = (context: Context<TurnsPlan>): SharedLock =>
+  listened(new SharedLock(storeWords(context.memories[0]!), context.me + 1), context)
 function write(context: Context<TurnsPlan>): void {
   const { plan, note } = context
   const lock = lockOf(context)
@@ -57,14 +74,35 @@ function write(context: Context<TurnsPlan>): void {
     note(N.ON)
   }
 }
-function want(context: Context<TurnsPlan>): void {
-  const { plan, note, pause } = context
+/** A change with a lock of its own. */
+function oneChange(context: Context<TurnsPlan>): () => void {
   const lock = lockOf(context)
+  return () => {
+    lock.take()
+    change(context, context.plan.inside)
+    lock.drop()
+  }
+}
+/** The same in Rust. It has no pauses in the middle but those of its accesses. */
+function oneInRust(context: Context<TurnsPlan>, wasm: WasmContext): () => void {
+  const { me, memories } = context
+  const kernel = new Kernel(memories[0]!, AT, me)
+  listened(kernel.mutex, context)
+  const pair = new PairInRust(kernel, wasm, FIRST * WORD_BYTES, seenBy(me) * WORD_BYTES)
+  return () => pair.change()
+}
+function want(context: Context<TurnsPlan>): void {
+  const { plan, note, pause, wasm } = context
+  const changeOnce = wasm ? oneInRust(context, wasm) : oneChange(context)
   for (let time = 0; time < plan.times; time++) {
     note(N.WANTS)
-    lock.take()
-    change(context, plan.inside)
-    lock.drop()
+    try {
+      changeOnce()
+    } catch (error) {
+      // A Worker of the kernel hears it so. One of the files alone never comes back.
+      if (error instanceof Condemned) return
+      throw error
+    }
     for (let rest = 0; rest < plan.rests; rest++) pause()
   }
 }
@@ -178,11 +216,14 @@ class Page {
   /** After its end, whatever that came of. */
   private async recover(who: number): Promise<void> {
     const { gone, note, memories } = this.context
-    const pair = new Int32Array(memories[1]!)
+    const words = new Int32Array(memories[0]!)
     await gone(who)
     const undo = (): true => {
-      const isHalf = pair[Pair.FIRST] !== pair[Pair.SECOND]
-      if (isHalf) pair[Pair.FIRST] = pair[Pair.SECOND]!
+      // A change in Rust is over once its undo log is empty, and before that both words may be new.
+      const isLogged = words[COUNT] !== 0
+      const isHalf = isLogged || words[FIRST] !== words[SECOND]
+      if (isHalf) words[FIRST] = words[SECOND] = words[isLogged ? seenBy(who) : SECOND]!
+      words[COUNT] = 0
       note(N.RECOVERED, who, Number(isHalf))
       this.lock.drop()
       this.lock.wakeAll()
@@ -201,7 +242,7 @@ class Page {
 }
 
 export const subject: Subject<TurnsPlan> = {
-  sizes: [TABLES_BYTES, Pair.WORDS * WORD_BYTES],
+  sizes: [TABLES_BYTES],
   setUp: ([memory]) => formatTables(memory!),
   async act(context) {
     const { me, plan, beMainThread, post } = context
@@ -214,11 +255,12 @@ export const subject: Subject<TurnsPlan> = {
     else want(context)
     if (me === plan.lost) post(page, "through")
   },
-  watch: (watching) => new LockWatch(watching),
-  check(rules, { plan, memories, notes }) {
-    const [first, second] = new Int32Array(memories[1]!)
-    check(rules, plan, notes, [first!, second!])
+  watch: (watching) => new TurnsWatch(watching),
+  isQuiet: (_memory, address) => isBehindTables(address),
+  check(rules, { plan, memories: [memory], notes }) {
+    const words = new Int32Array(memory!)
+    check(rules, plan, notes, [words[FIRST]!, words[SECOND]!])
   },
-  nameOf: (memory, address) => (memory === 0 ? nameOf(address) : Pair[address]!),
+  nameOf: (_memory, address) => namePair(address) ?? nameOf(address),
   noteOf: (kind) => Seen[kind] ?? N[kind]!,
 }

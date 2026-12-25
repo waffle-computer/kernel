@@ -41,14 +41,10 @@ mod kill;
 mod limits;
 mod listing;
 mod locks;
-// Nobody copies an address with its length or the lists of a `poll` into the room of the lanes yet. So all calls that only sockets and
-// terminals have, and `poll`, are for the import that was there before.
-#[cfg(not(feature = "lane"))]
 mod messages;
 mod names;
 mod notices;
 mod paths;
-#[cfg(not(feature = "lane"))]
 mod polls;
 mod positions;
 mod program;
@@ -56,17 +52,16 @@ mod registers;
 mod saves;
 mod signals;
 mod sleeps;
-#[cfg(not(feature = "lane"))]
 mod sockets;
 mod starts;
 mod streams;
-#[cfg(not(feature = "lane"))]
 mod terminals;
 mod threads;
 mod turns;
 mod waits;
 
-use abi::{Answer, Failure, LongAnswer, RefusalOf};
+use abi::layout::answer;
+use abi::{Answer, Failure, LongAnswer, RefusalOf, Reply};
 use program::Path;
 use starts::Starts;
 
@@ -95,7 +90,7 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         match call() {
             Ok(value) => return Some(Ok(value)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
-            // Calls with a path have `Starts` for that. Those of sockets go on in TypeScript, which asks the page.
+            // Calls with a path have `Starts` for that.
             Err(RefusalOf::NotHere | RefusalOf::FromPage) => return None,
             Err(RefusalOf::Busy) => host::wait_for_lock(),
             Err(RefusalOf::Needs) => {
@@ -126,6 +121,16 @@ fn with_path(
 #[inline(always)]
 fn errno_of<T>(result: Result<T, Failure>) -> i32 {
     result.map_or_else(Failure::number, |_| abi::layout::wire::SUCCESS)
+}
+/// What the kernel would have answered to a step, when somebody else has found out that it can't be made.
+#[inline(always)]
+fn replied(came: Here<Reply>) -> Reply {
+    let answer = match came {
+        Some(Ok(reply)) => return reply,
+        Some(Err(failure)) => -failure.number(),
+        None => answer::NOT_HERE,
+    };
+    Reply::with(Answer::from_number(answer), 0)
 }
 /// The result, or the errno below zero, as Waffle's own imports return it.
 #[inline(always)]
