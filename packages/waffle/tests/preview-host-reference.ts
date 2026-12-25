@@ -147,28 +147,32 @@ export function connectRequestAdapter(connect: PreviewServer["connect"]): Previe
       },
       request.method.toUpperCase() === HttpMethod.Head,
     )
-    connection = connect(port, {
-      data: (bytes) => {
-        if (done) return
-        parser.push(bytes)
-        return delivered
+    connection = connect(
+      port,
+      {
+        data: (bytes) => {
+          if (done) return
+          parser.push(bytes)
+          return delivered
+        },
+        end: () => {
+          if (!done) parser.end()
+        },
+        error: (message) => {
+          if (done) return
+          done = true
+          settle()
+          connection?.close()
+          if (!abandoned) sink.error(message)
+        },
       },
-      end: () => {
-        if (!done) parser.end()
-      },
-      error: (message) => {
-        if (done) return
-        done = true
-        settle()
-        connection?.close()
-        if (!abandoned) sink.error(message)
-      },
-    })
+      {},
+    )
     if (!connection) {
       settle()
       return false
     }
-    connection.write(raw)
+    void connection.write(raw)
     if (abandoned) connection.close()
     return true
   }
@@ -209,9 +213,13 @@ export function nativePreviewFixture(nativePort: number): {
     void socket.catch((error) => sink.error(String(error)))
     return {
       write(bytes) {
-        void socket.then((value) => {
-          if (!closed) value.write(bytes)
-        })
+        // Whoever reads hears of a socket that failed.
+        return socket.then(
+          (value) => {
+            if (!closed) value.write(bytes)
+          },
+          () => {},
+        )
       },
       close() {
         if (closed) return

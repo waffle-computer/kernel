@@ -1,16 +1,23 @@
 /** `filesystem.root()`: open files, links, locks, and files that are replaced in one step. */
+import { memoizeLoad } from "../../../core/control/memoize-load.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
 import type { Page } from "./page.ts"
 import type { Rooted } from "./rooted/start.ts"
 
 export type RootedApi = Pick<RuntimeFilesystem, "root" | "reconcile">
 
-export function rootedOf({ ending, started }: Page): RootedApi {
+type Code = Pick<typeof import("./rooted/start.ts"), "startRooted">
+
+export function rootedOf(
+  { ending, started }: Pick<Page, "ending" | "started">,
+  download = (): Promise<Code> => import("./rooted/start.ts"),
+): RootedApi {
   let rooted: Promise<Rooted> | undefined
-  const load = async (): Promise<Rooted> => {
-    const [all, { startRooted }] = await Promise.all([started, import("./rooted/start.ts")])
+  // A download that failed is asked for again.
+  const load = memoizeLoad(async () => {
+    const [all, { startRooted }] = await Promise.all([started, download()])
     return startRooted(all)
-  }
+  })
   // After the hooks of whoever uses the runtime, which may have a folder open, and before the files are saved.
   ending.onDispose(async () => {
     const all = await rooted?.catch(() => undefined)
@@ -18,7 +25,7 @@ export function rootedOf({ ending, started }: Page): RootedApi {
   })
   const running = (): Promise<Rooted> => {
     ending.mustHaveFiles()
-    return (rooted ??= load())
+    return (rooted = load())
   }
   return {
     root: async (path, options) => (await running()).root(path, options),
