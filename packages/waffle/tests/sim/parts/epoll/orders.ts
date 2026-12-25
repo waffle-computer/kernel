@@ -1,4 +1,7 @@
-/** Every change of an epoll, and a read of what its watches tell, with its program ended before each access that it makes, while the parent sleeps or has just heard. */
+/**
+ * Every change of an epoll, and a read of what its watches tell, with its program ended before each access that it makes, while the
+ * parent sleeps or has just heard.
+ */
 import { Ctl } from "../../../kernel/core.ts"
 import type { ThreadSuite } from "../../engine.ts"
 import { everyEndOf } from "../every-end.ts"

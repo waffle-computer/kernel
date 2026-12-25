@@ -1,6 +1,6 @@
 /**
- * A program changes one of the files that an epoll watches, or reads from it, and may end in the middle of that. Its parent, which has the same
- * epoll, waits for news all the while. All watches are of one end of a pipe, so they are neighbours on its list.
+ * A program changes one of the files that an epoll watches, or reads from it, and may end in the middle of that. Its parent, which
+ * has the same epoll, waits for news all the while. All watches are of one end of a pipe, so they are neighbours on its list.
  */
 import type { Checked } from "../../lock/changes.ts"
 import type { Ctl } from "../../../kernel/core.ts"
