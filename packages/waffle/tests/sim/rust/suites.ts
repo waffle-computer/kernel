@@ -37,19 +37,16 @@ const inRust = <Plan>(
 export const lockLivesInRust = inRust(lockLives, RustFaults.LIVES)
 /** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
 export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
-export const maskInRust = inRust(mask, RustFaults.MASK)
-export const fastCallsInRust = inRust(fastCalls, RustFaults.FAST)
-export const pipeInRust: typeof pipe = {
+const maskInRust = inRust(mask, RustFaults.MASK)
+const fastCallsInRust = inRust(fastCalls, RustFaults.FAST)
+const pipeInRust: typeof pipe = {
   ...inRust(pipe, RustFaults.PIPE),
   sometimes: pipe.sometimes.concat(BEGAN_ANEW),
 }
-export const epollInRust = inRust(epoll, RustFaults.EPOLL)
-export const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
-export const terminalInRust = inRust(terminal, RustFaults.TERMINAL)
-/** They need Rust's compiler, so they only run when somebody asks for them by name. */
-export const rustSuites: readonly AnySuite[] = [
-  lockTurnsInRust,
-  lockLivesInRust,
+const epollInRust = inRust(epoll, RustFaults.EPOLL)
+const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
+const terminalInRust = inRust(terminal, RustFaults.TERMINAL)
+export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,
   fastCallsInRust,
   pipeInRust,
@@ -57,6 +54,9 @@ export const rustSuites: readonly AnySuite[] = [
   fileLocksInRust,
   terminalInRust,
 ]
+const lockSuitesInRust: readonly AnySuite[] = [lockTurnsInRust, lockLivesInRust]
+/** They need Rust's compiler, so they only run when somebody asks for them by name. */
+export const rustSuites = lockSuitesInRust.concat(partSuitesInRust)
 
 const named = <Name extends string>(searches: Readonly<Record<Name, Search>>) =>
   Object.fromEntries(
