@@ -35,11 +35,11 @@ export const KEPT = {
   WORDS: 40,
 } as const
 const KEPT_BYTES = KEPT.WORDS * 4
-/** Processes to wake once the lock is given back, a bit each, and a word for whoever waits for the end of the system. */
+/** Processes to wake once the lock is given back, a bit each, and a word for whoever else waits, see `beside` in `ground/src/lock.rs`. */
 const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGNED
-const WAKES_SYSTEM = WAKES + MASK_WORDS * 4
+const WAKES_BESIDE = WAKES + MASK_WORDS * 4
 /** Whether any of these is there. */
-const ANY_WAKES = WAKES_SYSTEM + 4
+const ANY_WAKES = WAKES_BESIDE + 4
 /** Where the last step of a read left the position of its file, eight bytes. */
 const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 /** How long the text on the stage is. */
@@ -136,15 +136,18 @@ const FIRST_WOKEN = HAS_MADE + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
 const LOOK_AT = Math.ceil((FIRST_WOKEN + 4) / 8) * 8
 const LIMIT = LOOK_AT + 8
+/** Which `epoll`s one change has asked for news so far, and which of them had some, a bit for each. */
+const EPOLLS_ASKED = LIMIT + 8
+const EPOLLS_WITH_NEWS = EPOLLS_ASKED + 8
 /** The second text of a call that has two, while the first path is followed. */
-const ASIDE = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
+const ASIDE = Math.ceil((EPOLLS_WITH_NEWS + 8) / ALIGNED) * ALIGNED
 const BYTES = ASIDE + PATH_ROOM
 
 export const AREA = {
   STAGE: PATHS,
   STAGE_BYTES,
   WAKES,
-  WAKES_SYSTEM,
+  WAKES_BESIDE,
   ANY_WAKES,
   POSITION,
   TEXT_END,
@@ -177,6 +180,8 @@ export const AREA = {
   FIRST_WOKEN,
   LOOK_AT,
   LIMIT,
+  EPOLLS_ASKED,
+  EPOLLS_WITH_NEWS,
   ASIDE,
   COUNT,
   PATH_BYTES,

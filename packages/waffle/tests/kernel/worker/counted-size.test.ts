@@ -3,13 +3,11 @@
  * earlier run, or it was made larger ahead. For the kernel it ends where the program says, and what comes in there is zero.
  */
 import { expect } from "bun:test"
-import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { EFAULT } from "../../../kernel/abi/wire.ts"
-import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { testReleased } from "../program-tests.ts"
+import { testInRust, testReleased } from "../program-tests.ts"
 import { build, call, constant, DROP, global, type Shape } from "./module.ts"
 
 const PREVIEW_1 = "wasi_snapshot_preview1"
@@ -117,11 +115,9 @@ const BECOMES: Shape = {
 /** So many memories are made before one is handed on. */
 const SEVEN = 7
 async function boot(shapes: Readonly<Record<string, Shape>>, own = SEVEN) {
-  const admission = { admitter: async () => rewriteInterruptsOwned, outside: true }
   const host = await bootReleased({
     checked: true,
     kept: { slots: 12, pages: 480, grown: 32, own },
-    compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
   })
   host.files.makeDirs("/work")
   for (const [name, shape] of Object.entries(shapes))
@@ -129,7 +125,8 @@ async function boot(shapes: Readonly<Record<string, Shape>>, own = SEVEN) {
   return host
 }
 
-testReleased("a program in the memory of a larger one ends where it says", async () => {
+// Only that core hands memories on.
+testInRust("a program in the memory of a larger one ends where it says", async () => {
   const host = await boot({ large: LARGE, asks: asks() }, 0)
   await sh(host, "/work/large")
   const { passedOn } = host.slots.counts
@@ -141,7 +138,7 @@ const NEXT: Readonly<Record<string, string>> = {
   "its process goes on as another one": "/work/becomes",
 }
 for (const [when, script] of Object.entries(NEXT))
-  testReleased(`what a program wrote behind its end is gone when ${when}`, async () => {
+  testInRust(`what a program wrote behind its end is gone when ${when}`, async () => {
     const host = await boot({ large: LARGE, stray: STRAY, becomes: BECOMES, asks: asks() }, 0)
     await sh(host, "/work/large")
     const { passedOn } = host.slots.counts

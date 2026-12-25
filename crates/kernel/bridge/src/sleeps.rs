@@ -74,7 +74,7 @@ fn sleep(clock: i32, flags: i32, time: u32, left: u32) -> Here<u32> {
 }
 /// When the clock says so many milliseconds, on the clock of all time limits.
 #[inline(never)]
-fn moment_of(clock: Clock, time: f64) -> f64 {
+pub fn moment_of(clock: Clock, time: f64) -> f64 {
     if matches!(clock, Clock::Realtime) {
         host::of_wall(time)
     } else {

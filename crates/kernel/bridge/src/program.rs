@@ -118,6 +118,26 @@ impl Span {
     fn is_empty(self) -> bool {
         self.bytes == 0
     }
+    /// How many they are.
+    #[inline(always)]
+    pub fn bytes(self) -> u32 {
+        self.bytes
+    }
+    /// The first `bytes` of them, or all if there are fewer.
+    #[inline(always)]
+    pub fn first(mut self, bytes: u32) -> Span {
+        self.split_off(self.bytes.min(bytes))
+    }
+    /// Puts them onto the stage, at its start. There may not be more than it holds.
+    #[inline(always)]
+    pub fn to_stage(self) {
+        put(0, self);
+    }
+    /// Fills them from the start of the stage.
+    #[inline(always)]
+    pub fn fill_from_stage(self) {
+        take(0, self);
+    }
     /// Where this is for the module, for something that takes `bytes` bytes from there. Nothing else makes such an address.
     ///
     /// # Safety-usable invariant
@@ -136,7 +156,7 @@ impl Span {
     }
     /// The first `bytes` of them. This one goes on behind those.
     #[inline(always)]
-    fn split_off(&mut self, bytes: u32) -> Span {
+    pub fn split_off(&mut self, bytes: u32) -> Span {
         self.need(bytes);
         let first = Span { at: self.at, bytes };
         *self = Span {
@@ -169,6 +189,7 @@ macro_rules! loads {
 }
 loads! {
     byte: u8, u32 = "i32.load8_u";
+    half: u16, u32 = "i32.load16_u";
     word: u32, u32 = "i32.load";
     long: u64, u64 = "i64.load";
 }
@@ -217,6 +238,7 @@ macro_rules! stores {
 }
 stores! {
     put_byte: u8, u32 = "i32.store8";
+    put_half: u16, u32 = "i32.store16";
     put_word: u32, u32 = "i32.store";
     put_long: u64, u64 = "i64.store";
 }
@@ -254,7 +276,7 @@ fn is_for_javascript(bytes: u32) -> bool {
 
 /// Bytes of the program onto the stage.
 #[inline(never)]
-fn put(mut offset: u32, mut from: Span) {
+pub fn put(mut offset: u32, mut from: Span) {
     if is_for_javascript(from.bytes) {
         return stage::fill(from.at, offset, from.bytes);
     }
@@ -277,7 +299,7 @@ fn put(mut offset: u32, mut from: Span) {
 }
 /// Bytes from the stage into the program.
 #[inline(never)]
-fn take(mut offset: u32, mut to: Span) {
+pub fn take(mut offset: u32, mut to: Span) {
     if is_for_javascript(to.bytes) {
         return stage::empty(offset, to.at, to.bytes);
     }
@@ -396,7 +418,7 @@ fn send_whole(mut path: Span, mut offset: u32) {
 /// An address and a length.
 const PIECE_BYTES: u32 = 8;
 /// One call moves no more, as on Linux: the largest count that ends with a page.
-const LONGEST_CALL: u32 = 0x7fff_f000;
+pub const LONGEST_CALL: u32 = 0x7fff_f000;
 
 /// The list of a call, and how far the call has come in it. It reads each piece once, when it gets there, and keeps it.
 #[derive(Clone, Copy)]
@@ -427,6 +449,14 @@ impl Pieces {
             },
             total,
         ))
+    }
+    /// All bytes of a call that has no list.
+    #[inline(always)]
+    pub fn one(bytes: Span) -> Pieces {
+        Pieces {
+            list: Span::NONE,
+            current: bytes,
+        }
     }
     /// The next bytes that are together, `most` of them or fewer, and none at the end. A piece that another thread has put outside
     /// the memory since `of` looked ends the list.

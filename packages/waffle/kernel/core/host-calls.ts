@@ -16,6 +16,7 @@ import {
   OpenHas,
   OpenHow,
   PipeEnds,
+  SocketFacts,
   SpawnHow,
   Step,
   TakenOver,
@@ -79,12 +80,44 @@ export interface Waited {
   readonly value: number
   readonly status: number
 }
+/** What the page may know of one of its sockets. */
+export interface SocketLook {
+  /** The number that the file of its name has. */
+  readonly number: number
+  /** The bits of `Shut`. */
+  readonly shut: number
+  /** Nobody can read any more what it sends. */
+  readonly isGone: boolean
+  /**
+   * The process at the other end, or for datagrams the one that has sent the first that waits, or 0. Then its user, its group, and
+   * the number of the gateway that its own connections go through.
+   */
+  readonly pid: number
+  readonly uid: number
+  readonly gid: number
+  readonly gateway: number
+  /** Which program the process at the other end ran when it connected, as `P.Executed` counts them, or 0. */
+  readonly image: number
+  /** Where a connection to another computer goes. */
+  readonly port: number
+  readonly host: Uint8Array
+}
 /** What the module offers to the Worker around it. */
 export interface KernelExports {
   fork(caller: number, now: number): number
   spawn_child(caller: number, now: number, ...start: ChildWords): number
   end(caller: number, status: number, now: number): number
   give_pages_back(caller: number): number
+  look_after(caller: number): number
+  make_terminal(
+    caller: number,
+    rows: number,
+    columns: number,
+    owner: number,
+    unseen: number,
+  ): number
+  open_side(caller: number, terminal: number, flags: number): number
+  take_rest(caller: number, terminal: number): number
   forget_child(caller: number): number
   spawn_thread(
     caller: number,
@@ -156,6 +189,11 @@ export interface KernelExports {
   end_disk_waits(caller: number): number
   end_resting(caller: number, worker: number, stamp: number): number
   dismiss_all(caller: number): number
+  dial(caller: number, fd: number, bytes: number, server: number): number
+  open_gateway(caller: number, fd: number): number
+  settle(caller: number, fd: number, errno: number): number
+  bind_to_file(caller: number, fd: number, inode: number, bytes: number): number
+  look_at_socket(caller: number, fd: number): number
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
@@ -176,6 +214,11 @@ export interface WithoutLock {
   demand_worker(): undefined
   set_room(workers: number): undefined
   allow(worker: number, birth: number): undefined
+  type_keys(caller: number, terminal: number, bytes: number): number
+  look_at_terminal(caller: number, terminal: number, bytes: number): number
+  ask_size(terminal: number, rows: number, columns: number): undefined
+  ask_end(terminal: number): undefined
+  has_left(terminal: number): number
 }
 
 /** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
@@ -316,6 +359,62 @@ export abstract class HostCalls {
     const answer = this.call("end", this.caller(slot), status, sharedNow())
     return answer === undefined ? undefined : answer !== 0
   }
+  /** Looks after the terminals that somebody left a note about. It doesn't wait for the lock, and answers `BUSY` instead. */
+  protected lookAfterTerminals(): number {
+    return this.whole(() => this.calls.look_after(this.caller(0)))
+  }
+
+  // Terminals that the page holds. Who types, looks or asks for something needs no lock, but has to look after the notes then.
+
+  /** Answers how many of the bytes there was room for. */
+  typeKeys(terminal: number, bytes: Uint8Array): number {
+    const { stage } = this
+    const count = Math.min(bytes.length, stage.length)
+    stage.set(count < bytes.length ? bytes.subarray(0, count) : bytes)
+    return this.withoutLock("type_keys", this.caller(0), terminal, count)!
+  }
+  /** Copies output that nobody has seen yet. Zero says that there is none now. */
+  lookAt(terminal: number, into: Uint8Array): number {
+    let sum = 0
+    while (sum < into.length) {
+      const count = this.withoutLock(
+        "look_at_terminal",
+        this.caller(0),
+        terminal,
+        into.length - sum,
+      )!
+      if (count === 0) break
+      into.set(this.stage.subarray(0, count), sum)
+      sum += count
+    }
+    return sum
+  }
+  askSize(terminal: number, rows: number, columns: number): void {
+    this.withoutLock("ask_size", terminal, rows, columns)
+  }
+  askEnd(terminal: number): void {
+    this.withoutLock("ask_end", terminal)
+  }
+  hasLeft(terminal: number): boolean {
+    return this.withoutLock("has_left", terminal) !== 0
+  }
+  /** Its number or a negative errno. One that is `unseen` shows output as it was written, and its input is over from the start. */
+  makeTerminal(rows: number, columns: number, owner: number, unseen = false): number {
+    return this.ask("make_terminal", this.caller(0), rows, columns, owner, Number(unseen))
+  }
+  /** A descriptor of `slot` for the side that programs have, or a negative errno. `flags` are those of `PtyFlag`. */
+  openSide(slot: number, terminal: number, flags: number): number {
+    return this.ask("open_side", this.caller(slot), terminal, flags)
+  }
+  /**
+   * What was printed and not seen, as much as the stage holds. When it is less than that, the terminal is hung up in the same
+   * change, and otherwise nobody but `slot` prints until the next call. `undefined` when TypeScript has to do it.
+   */
+  takeRest(slot: number, terminal: number): Uint8Array<ArrayBuffer> | undefined {
+    const count = this.call("take_rest", this.caller(slot), terminal)
+    return count === undefined ? undefined : this.stage.slice(0, count)
+  }
+
   /** Tells the Worker `gone` to stop, and ends its programs. `undefined` when TypeScript has to do it. */
   condemn(gone: number): true | undefined {
     return this.call("condemn", this.caller(0), gone, sharedNow()) === undefined ? undefined : true
@@ -686,6 +785,49 @@ export abstract class HostCalls {
   }
   endEverybody(): number | undefined {
     return this.call("end_everybody", this.caller(0))
+  }
+
+  // Sockets of the page. Each answers a negative errno when it can't.
+
+  /**
+   * Connects to the listener with the number `server`, and to no other that has its port. `WOULD_BLOCK` when too many wait there
+   * already. Then the process is woken, and makes the call again.
+   */
+  dial(slot: number, fd: number, address: Uint8Array, server: number): number | undefined {
+    this.stage.set(address)
+    return this.call("dial", this.caller(slot), fd, address.length, server)
+  }
+  /** `fd` takes the connections to other computers from now on, of every process that has the number which this answers. */
+  openGateway(slot: number, fd: number): number {
+    return this.ask("open_gateway", this.caller(slot), fd)
+  }
+  /** The connection that a gateway has accepted as `fd` is made, or `errno` says why not. */
+  settle(slot: number, fd: number, errno: number): number {
+    return this.ask("settle", this.caller(slot), fd, errno)
+  }
+  /** Gives a Unix socket the name of a file, which has the number of the socket already. */
+  bindToFile(slot: number, fd: number, name: Uint8Array, inode: number): number {
+    this.stage.set(name)
+    return this.ask("bind_to_file", this.caller(slot), fd, inode, name.length)
+  }
+  lookAtSocket(slot: number, fd: number): SocketLook | number {
+    const errno = this.ask("look_at_socket", this.caller(slot), fd)
+    if (errno !== 0) return errno
+    const { stage, words } = this
+    const word = (at: number): number => words[stage.byteOffset / WORD_BYTES + at]!
+    const host = SocketFacts.HOST * WORD_BYTES
+    return {
+      number: word(SocketFacts.NUMBER),
+      shut: word(SocketFacts.SHUT),
+      isGone: word(SocketFacts.IS_GONE) !== 0,
+      pid: word(SocketFacts.PID),
+      uid: word(SocketFacts.UID),
+      gid: word(SocketFacts.GID),
+      gateway: word(SocketFacts.GATEWAY),
+      image: word(SocketFacts.IMAGE),
+      port: word(SocketFacts.PORT),
+      host: stage.slice(host, host + word(SocketFacts.HOST_BYTES)),
+    }
   }
 
   // What a Worker says about itself, and what the page tells it. None of these takes the lock.

@@ -2,7 +2,7 @@
 //! file with two names during a `rename`, or with none.
 use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, with_paths};
-use crate::create::{Maker, NewFile, put_link_text, runs_as_group};
+use crate::create::{make_named, runs_as_group};
 use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
 use crate::files::{find, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
@@ -14,7 +14,6 @@ use crate::writes::empty;
 use abi::layout::{Errno, FileType, may, mode_bit, store};
 use abi::{Answer, MAKE_FIFO, Refusal};
 use core::arch::wasm32::v128;
-use ground::bytes::Bytes;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
 use ground::ids::{EntryId, InodeId};
@@ -170,16 +169,12 @@ impl Aside {
         self.area.path(Side::First).take(text);
         count_links_anew(self.area);
     }
-    #[inline(always)]
-    fn text(self) -> &'static Bytes {
-        self.area.aside().part(0, self.bytes)
-    }
 }
 
 /// The directory for a new name and the name, which nobody has there yet. The path is laid out already. Only the name of a new
 /// directory may have a slash behind it.
 #[inline(always)]
-fn new_name(
+pub fn new_name(
     edit: Edit,
     question: Question,
     of_directory: bool,
@@ -233,18 +228,20 @@ fn make_node(outside: &mut Outside, me: Caller, given: Given, mode: u32) -> Resu
         unwatched()?;
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit, question, kind == FileType::Dir)?;
-        let new = NewFile::plan(edit, question.who, parent, name, 0)?;
-        new.make(
+        let mode = mode & from_mode & !me.process.umask().get();
+        make_named(
             edit,
-            Maker {
-                kind,
-                who: question.who,
-                permissions: mode & from_mode & !me.process.umask().get(),
-                ms,
-            },
-        );
-        Ok(())
+            me.number(),
+            question.who,
+            question.start,
+            question.bytes,
+            kind,
+            mode,
+            0,
+            ms,
+        )
+        .unpack()
+        .map(|_| ())
     })
 }
 #[inline(always)]
@@ -258,16 +255,19 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
         unwatched()?;
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit, question, false)?;
-        let new = NewFile::plan(edit, question.who, parent, name, text.bytes)?;
-        let maker = Maker {
-            kind: FileType::Link,
-            who: question.who,
-            permissions: EVERYTHING,
+        make_named(
+            edit,
+            me.number(),
+            question.who,
+            question.start,
+            question.bytes,
+            FileType::Link,
+            EVERYTHING,
+            text.bytes,
             ms,
-        };
-        put_link_text(edit, new.make(edit, maker), text.text());
-        Ok(())
+        )
+        .unpack()
+        .map(|_| ())
     })
 }
 /// Another name for a file. A link gets one itself.

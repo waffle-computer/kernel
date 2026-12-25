@@ -3,13 +3,13 @@ import { expect, spyOn, test } from "bun:test"
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { LocalService } from "../../../../../kernel/page/own/network/local-service.ts"
 import { Outside } from "../../../../../kernel/sockets/outside.ts"
+import { memoryFor, pageCore } from "../memory.ts"
 import {
   Domain,
   Errno,
   Kernel,
   kernelLayout,
   newAddress,
-  newMemory,
   PAGE_OWNER,
   SharedStore,
   SocketType,
@@ -21,9 +21,10 @@ const INODE = 5
 
 test("a program that is let in while the service ends is let go", async () => {
   const at = kernelLayout({ pages: 64 })
-  const memory = newMemory(at)
+  const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
-  const outside = await Outside.start(new Kernel(memory, at, PAGE_OWNER))
+  const page = new Kernel(memory, at, PAGE_OWNER)
+  const outside = await Outside.start(page, { core: pageCore(page, modules) })
   let named = 0
   const listener = await outside.listenAt(NAME, 8, (socket) => {
     named = socket

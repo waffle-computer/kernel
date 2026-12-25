@@ -9,6 +9,9 @@
  * write of the program itself does not trap there, and the program finds it again when it grows that far. Looking for one
  * at each step would make growing and filling a memory take half as long again.
  *
+ * The kernel makes the memory and gives it to the instance, because the part of the core beside the program needs it first.
+ * So what the program says about its memory becomes an import. That says the same, and is the first one.
+ *
  * One new function gives every global its first value. Another clears memory, and finds by itself where something was
  * written, so nothing depends on how a program uses its stack.
  *
@@ -56,10 +59,12 @@ import {
   Cursor,
   fail,
   FUNCREF,
+  HAS_MAXIMUM,
   I32,
   i32,
   joined,
   Kind,
+  limits,
   name,
   Op,
   type Part,
@@ -69,18 +74,18 @@ import {
 import {
   type Changeable,
   changeable,
+  type Defined,
   firstMemory,
-  HAS_MAXIMUM,
   importedMemory,
-  limits,
+  importMemory,
   Module,
   SHARED,
   smallTables,
   takeAnyMemory,
 } from "./wasm-module.ts"
 
-/** The code of a program with one memory of its own, and how many pages that has at first. */
-function ownMemory(module: Module): { readonly code: Part; readonly initial: number } {
+/** The code of a program with one memory of its own, and that memory. */
+function ownMemory(module: Module): { readonly code: Part; readonly memory: Defined } {
   const memory = module.part(Section.MEMORY)
   const code = module.part(Section.CODE)
   if (!memory || !code || module.count(Section.MEMORY, Kind.MEMORY) !== 1)
@@ -88,9 +93,10 @@ function ownMemory(module: Module): { readonly code: Part; readonly initial: num
   const cursor = new Cursor(module.source, memory.from)
   // How many memories there are, which a module may write in more than one byte.
   cursor.skip()
-  const { flags, initial } = limits(cursor)
+  const { at } = cursor
+  const { flags, initial, most } = limits(cursor)
   if (flags & ~HAS_MAXIMUM) fail(flags & SHARED ? "a shared memory" : "a memory of another kind")
-  return { code, initial }
+  return { code, memory: { initial, maximum: most, at, end: cursor.at } }
 }
 
 /**
@@ -105,7 +111,9 @@ export function inPieces(source: Uint8Array, checked = false, strict = false): I
   const module = new Module(source)
   const imported = importedMemory(module)
   if (imported) return prepareShared(module, imported, checked, strict)
-  const { code, initial } = ownMemory(module)
+  const { code, memory } = ownMemory(module)
+  const { initial, maximum } = memory
+  importMemory(module, memory)
   const pages = module.count(Section.GLOBAL, Kind.GLOBAL)
   const type = module.count(Section.TYPE)
   const size = module.count(Section.FUNCTION, Kind.FUNCTION)
@@ -161,6 +169,7 @@ export function inPieces(source: Uint8Array, checked = false, strict = false): I
   return {
     pieces: module.pieces,
     first: first ?? { pages: initial, from: 0, bytes: new Uint8Array(0), length: 0 },
+    outside: { initial, maximum },
     again,
     shared: false,
     long: functions.long,

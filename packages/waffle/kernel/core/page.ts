@@ -30,7 +30,7 @@ const WORD_BYTES = 4
 export const PAGE_ITSELF = -1
 /** The directory for a path that starts at the root anyway. */
 export const FROM_ROOT = -2
-/** What a `read` or `write` of the page can move, because `data` has no more room. */
+/** What one call of a program can move for the page, because `data` has no more room. */
 export const BYTES_AT_ONCE = AREA.STAGE_BYTES
 
 /** The imports of a program that the page uses, by the names of the contract. All others are there too: whoever needs one adds its line. */
@@ -78,6 +78,33 @@ export interface PageCalls {
       fdFlags: number,
       mode: number,
       out: number,
+    ): number
+  }
+  readonly runtime_net: {
+    socket(domain: number, type: number, protocol: number, out: number): number
+    bind(fd: number, address: number, bytes: number): number
+    listen(fd: number, most: number): number
+    accept4(fd: number, address: number, bytes: number, flags: number, out: number): number
+    setsockopt(fd: number, level: number, name: number, value: number, bytes: number): number
+    shutdown(fd: number, how: number): number
+    sendto(
+      fd: number,
+      from: number,
+      bytes: number,
+      flags: number,
+      address: number,
+      addressBytes: number,
+      out: number,
+    ): number
+    recvfrom(
+      fd: number,
+      into: number,
+      most: number,
+      flags: number,
+      address: number,
+      addressBytes: number,
+      out: number,
+      outFlags: number,
     ): number
   }
   readonly wasi_snapshot_preview1: {
@@ -307,6 +334,8 @@ export class PageCore {
       let_go: never,
       go_on_from() {},
       handles: never,
+      // Its calls never wait.
+      counts_from: never,
       // `enter` gives each call more than it can use up.
       pause: never,
       progress: ((bytes: number) => void (this.moved = bytes)) as WebAssembly.ImportValue,
@@ -390,7 +419,7 @@ export class PageCore {
     const { ready } = this
     return ready && call(ready)
   }
-  /** For the page's `Kernel`, whose calls ask for it each time. */
+  /** For the page's `Kernel`, and for a call of many steps. Nobody keeps it for the next call. */
   get ready(): RustCore | undefined {
     return this.current()?.core
   }

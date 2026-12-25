@@ -5,7 +5,7 @@
 import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
 import { THROWN } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
-import { bridgesAlone } from "./files.ts"
+import { bridgesAlone, withTheRest } from "./files.ts"
 
 const ORIGIN = 1_700_000_000_000
 /** Of the program's memory. */
@@ -114,7 +114,7 @@ function played(tries: readonly Try[]): readonly string[] {
       [THROWN[1]]: JS_TAG,
     },
   } as unknown as Imports
-  const { exports } = new WebAssembly.Instance(module, withTheRest(offered))
+  const { exports } = new WebAssembly.Instance(module, withTheRest(module, offered))
   const call = exports["wasi_snapshot_preview1.fd_read"] as (...args: number[]) => number
   made = 0
   const errno = call(FD, LIST, 1, OUT)
@@ -122,16 +122,6 @@ function played(tries: readonly Try[]): readonly string[] {
   equal("tries", made, tries.length - 1)
   equal("what the program gets", errno, last.answer < 0 ? -last.answer : 0)
   return wrong
-}
-/** Everything else that the module wants does nothing. */
-function withTheRest(offered: Imports): Imports {
-  const all: Imports = {}
-  for (const { module: from, name, kind } of WebAssembly.Module.imports(module)) {
-    const found = offered[from]?.[name]
-    if (!found && kind !== "function") throw new Error(`${from}.${name} is a ${kind}`)
-    all[from] = { ...all[from], [name]: found ?? ((() => 0) as unknown as WebAssembly.ImportValue) }
-  }
-  return all
 }
 
 let failed = 0
