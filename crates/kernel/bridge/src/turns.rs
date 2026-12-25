@@ -1,12 +1,21 @@
-//! Who is calling, and how often a program may call before it has to look at the clock. The host has all of it in globals.
+//! Who is calling, how often a program may call before it has to look at the clock, and how a call returns to its program. The host
+//! has the first two in globals.
+use crate::host;
 use core::arch::{asm, global_asm};
+
+mod kernel {
+    // SAFETY: the kernel's module offers a function with this type. It takes a number, and answers 0 or 1.
+    #[link(wasm_import_module = "kernel")]
+    unsafe extern "C" {
+        pub safe fn is_called(caller: u32) -> bool;
+    }
+}
 
 // `current` says who is calling: the process's row, and its Worker's number above that. The host sets it when a process enters
 // the instance. A program gets functions from this module and never the global.
 //
 // `budget` is how many more calls the programs of this Worker may make before the next look at the clock, as the host counts
-// them. The import that was there before looks at the clock, so the last call of each budget is its. `masks` is the same for
-// changes of the signal mask, which the host counts apart.
+// them. `masks` is the same for changes of the signal mask, which the host counts apart.
 global_asm!(
     ".globaltype current, i32",
     ".globl current",
@@ -58,21 +67,30 @@ global!(masks set_masks "masks");
 #[inline(always)]
 pub fn caller() -> u32 {
     let value: u32;
-    // SAFETY: as above. The host changes it only between two calls, so one look is as good as two.
+    // SAFETY: as above. While a call waits, another process may borrow the instance. The host sets this back before the call goes
+    // on, so within a call one look is as good as two.
     unsafe {
         asm!("global.get current", "local.set {}", out(local) value, options(pure, readonly, nostack))
     };
     value
 }
 
-/// Nothing when the program has to look at the clock. A long path counts as several calls.
+/// Each call begins with this. When the budget is used up, it looks at the clock and may let others run. A long path counts as
+/// several calls.
 #[inline(always)]
-pub fn turns(path_bytes: u32) -> Option<()> {
-    if budget() > units(path_bytes) {
-        Some(())
-    } else {
-        None
+pub fn turns(path_bytes: u32) {
+    if budget() <= units(path_bytes) {
+        give_way();
     }
+}
+/// Looks at the clock. When others have waited long enough they run now, and the host sets a new budget. This does not return to a
+/// program that has ended meanwhile.
+///
+/// Not inlined, because every call has it.
+#[inline(never)]
+pub fn give_way() {
+    set_budget(0);
+    host::pause(0);
 }
 #[inline(always)]
 fn units(path_bytes: u32) -> i32 {
@@ -85,29 +103,54 @@ const BYTES_PER_CALL_BITS: u32 = 14;
 pub fn spend(bytes: u32) {
     set_budget(budget() - (bytes >> BYTES_PER_CALL_BITS) as i32);
 }
-/// Nothing when a call that has moved so many bytes has to look at the clock before it moves more. It has not spent them yet.
+/// Whether a call that has moved so many bytes has to look at the clock before it moves more. It has not spent them yet.
 #[inline(always)]
-pub fn turns_after(bytes: u32) -> Option<()> {
-    if budget() > (bytes >> BYTES_PER_CALL_BITS) as i32 {
-        Some(())
-    } else {
-        None
-    }
+pub fn is_used_up_by(bytes: u32) -> bool {
+    budget() <= (bytes >> BYTES_PER_CALL_BITS) as i32
 }
+
+/// What an export of this module returns to its program. Nobody makes one but the functions below, and they first run the signal
+/// handlers that are due. So no call returns before a handler that waits has run, and nobody who writes one can forget it.
+///
+/// What a call tells the program has to be in its memory by then: a handler may look at it, and may never come back.
+#[repr(transparent)]
+#[must_use]
+pub struct Done(i32);
 /// Ends a call that needed no JavaScript, with its result.
 #[inline(always)]
-pub fn finish(call: Call, path_bytes: u32, result: i32) -> i32 {
-    taken(call);
+pub fn finish(call: Call, path_bytes: u32, result: i32) -> Done {
     set_budget(budget() - units(path_bytes));
-    result
+    taken(call);
+    returns(result)
 }
-/// Counts a change of the signal mask. Nothing when it is time to give way once.
+/// The import that was there before makes this call. For one with a path, that and its length.
 #[inline(always)]
-pub fn mask_turns() -> Option<()> {
+pub fn elsewhere(call: Call, path: u32, bytes: u32, make: impl FnOnce() -> i32) -> Done {
+    missed(call, path, bytes);
+    returns(make())
+}
+/// The end of every call. Whether something waits for the program is in the tables, and somebody may have sent it during the call.
+#[inline(always)]
+pub fn returns(result: i32) -> Done {
+    if kernel::is_called(caller()) {
+        host::run_handlers();
+    }
+    Done(result)
+}
+/// The end of a call with which the program says that no handler may run now, because it is about to call one, or has just done so.
+#[inline(always)]
+pub fn returns_quietly(result: i32) -> Done {
+    Done(result)
+}
+/// The same as [`turns`] for a change of the signal mask.
+#[inline(always)]
+pub fn mask_turns() {
     const A_TURN: i32 = 256;
     let made = masks() + 1;
     set_masks(if made < A_TURN { made } else { 0 });
-    if made < A_TURN { Some(()) } else { None }
+    if made == A_TURN {
+        give_way();
+    }
 }
 
 /// The calls, by the numbers that a test counts them with.
@@ -124,6 +167,66 @@ pub enum Call {
     Write = 8,
     Pipe = 9,
     Wait = 10,
+    Sleep = 11,
+    MakeDirectory = 12,
+    MakeDirectoryPrivately = 13,
+    Link = 14,
+    RemoveDirectory = 15,
+    Rename = 16,
+    Symlink = 17,
+    Unlink = 18,
+    StatShort = 19,
+    StatOpen = 20,
+    StatOpenShort = 21,
+    SetMode = 22,
+    SetModeOpen = 23,
+    SetTimes = 24,
+    SetTimesOpen = 25,
+    Access = 26,
+    List = 27,
+    ReadLink = 28,
+    Seek = 29,
+    Tell = 30,
+    SetSizeOpen = 31,
+    SetSize = 32,
+    ReadAt = 33,
+    WriteAt = 34,
+    Save = 35,
+    SaveData = 36,
+    SaveAll = 37,
+    Kill = 38,
+    KillGroup = 39,
+    Probe = 40,
+    Pid = 41,
+    Parent = 42,
+    Group = 43,
+    Session = 44,
+    SetGroup = 45,
+    NewSession = 46,
+    Signal = 47,
+    ThreadId = 48,
+    ThreadIdOf = 49,
+    ThreadKill = 50,
+    ThreadExit = 51,
+    WaitForWord = 52,
+    WaitForLong = 53,
+    Wake = 54,
+    CloseWithExec = 55,
+    FdStat = 56,
+    SetFlags = 57,
+    Renumber = 58,
+    Umask = 59,
+    Suspend = 60,
+    Pending = 61,
+    SpawnThread = 62,
+    TakeSignal = 63,
+    ClaimSignal = 64,
+    Limit = 65,
+    Flock = 66,
+    Lock = 67,
+    MakeFifo = 68,
+    GoTo = 69,
+    GoToOpen = 70,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.
@@ -137,7 +240,7 @@ pub fn taken(_call: Call) {
     #[cfg(feature = "checked")]
     tell(_call as i32, 0, 0, 0);
 }
-/// The import that was there before makes this call. For one with a path, that and its length.
+/// The same for one that did, and where its path is.
 #[inline(always)]
 pub fn missed(_call: Call, _path: u32, _bytes: u32) {
     #[cfg(feature = "checked")]

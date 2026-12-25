@@ -16,6 +16,8 @@ export interface StartRequest {
   readonly descriptors: readonly [number, number, number]
   /** The terminal that its session controls. Nobody else may have it. */
   readonly terminal?: number
+  /** Where its connections to other computers leave, see `Outside.gateway`. Without a number there are none. */
+  readonly gateway?: number
 }
 /** The same as the Worker finds it that starts the program. */
 export interface StartedAs {
@@ -25,11 +27,12 @@ export interface StartedAs {
 
 /** No string may have a zero in it. */
 export function packStart(request: StartRequest): Uint8Array {
-  const { path, argv, env, cwd, uid, gid, descriptors, terminal = NONE } = request
+  const { path, argv, env, cwd, uid, gid, descriptors, terminal = NONE, gateway = 0 } = request
   const head = new Int32Array(Start.WORDS)
   head[Start.Uid] = uid
   head[Start.Gid] = gid
   head[Start.Terminal] = terminal
+  head[Start.Gateway] = gateway
   head.set(descriptors, Start.Descriptors)
   const strings = pack(block([cwd, path].concat(argv)), block(environment(env)))
   const bytes = new Uint8Array(head.byteLength + strings.length)
