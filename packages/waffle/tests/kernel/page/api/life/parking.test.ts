@@ -90,6 +90,20 @@ test("a page that is left does not wait for good for a disk that hangs", async (
   eyes.see(Sight.Left)
   expect(fileState(w)).toBe(FileState.OPEN)
 })
+test("a page that is left while its disk Worker is still in line for the volume waits until it has left the line", async () => {
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved("hidden"))
+  setFileState(w, FileState.RETURNING)
+  // Another thread, because the page keeps this one busy.
+  const worker = new Worker(new URL("line-worker.ts", import.meta.url).href)
+  ends.push(async () => worker.terminate())
+  await new Promise((resolve) => {
+    worker.onmessage = resolve
+    worker.postMessage(w)
+  })
+  eyes.see(Sight.Left)
+  expect(fileState(w)).toBe(FileState.CLOSED)
+})
 test("a page that is left waits for its last save as long as it may", async () => {
   const eyes = new Eyes(true, false, PATIENT_MS)
   const { w } = await running(eyes, saved())
@@ -140,6 +154,31 @@ test("a start is over when its page is hidden, if it would have to give the volu
   expect(await readiness).toBe(HIDDEN)
   expect(eyes.listening).toBe(0)
 })
+test.each([
+  { park: "never", isPhone: true },
+  { park: "auto", isPhone: false },
+  { park: "hidden", isPhone: false },
+] as const)(
+  "a start is over when its page is left, whatever it does when hidden: %p",
+  async ({ park, isPhone }) => {
+    const story = news()
+    const eyes = new Eyes(true, isPhone)
+    const { readiness } = starting(eyes, saved(park))
+    eyes.see(Sight.Left)
+    expect(await readiness).toBe(HIDDEN)
+    expect(story).toEqual([Fate.Starting, Fate.GivenUp])
+    expect(eyes.listening).toBe(0)
+  },
+)
+test("a page that is left while its start is already ended says only that", async () => {
+  const story = news()
+  const eyes = new Eyes()
+  const { runtime, readiness } = starting(eyes, saved())
+  const ending = runtime.dispose()
+  eyes.see(Sight.Left)
+  await Promise.all([ending, readiness])
+  expect(story).toEqual([Fate.Starting, Fate.Ended])
+})
 test("a page that is hidden already does not even begin", async () => {
   const { readiness, starts } = starting(new Eyes(false, true), saved())
   expect(await readiness).toBe(HIDDEN)
@@ -185,24 +224,24 @@ test("whoever shares the volume with other tabs hears when a hidden page gives i
   const story = news()
   const eyes = new Eyes()
   const { runtime } = await running(eyes, saved("hidden"))
-  expect(story).toEqual([])
+  expect(story).toEqual([Fate.Starting])
   eyes.see(Sight.Hidden)
-  expect(story).toEqual([Fate.Away])
+  expect(story).toEqual([Fate.Starting, Fate.Away])
   eyes.see(Sight.Visible)
-  await until(() => story.length === 2, "the volume is back")
+  await until(() => story.length === 3, "the volume is back")
   const end = runtime.dispose()
-  expect(story).toEqual([Fate.Away, Fate.Back, Fate.Ended])
+  expect(story).toEqual([Fate.Starting, Fate.Away, Fate.Back, Fate.Ended])
   await Promise.all([end, runtime.dispose()])
-  expect(story).toHaveLength(3)
+  expect(story).toHaveLength(4)
 })
-test("a page that keeps its volume when it is hidden says nothing", async () => {
+test("a page that keeps its volume when it is hidden says nothing of it", async () => {
   const story = news()
   const eyes = new Eyes()
   await running(eyes, saved("never"))
   eyes.see(Sight.Hidden)
   eyes.see(Sight.Visible)
   await quiet()
-  expect(story).toEqual([])
+  expect(story).toEqual([Fate.Starting])
 })
 test("a page has its volume again only when its file is open", async () => {
   const story = news()
@@ -212,10 +251,10 @@ test("a page has its volume again only when its file is open", async () => {
   setFileState(w, FileState.CLOSED)
   eyes.see(Sight.Visible)
   await quiet()
-  expect(story).toEqual([Fate.Away])
+  expect(story).toEqual([Fate.Starting, Fate.Away])
   setFileState(w, FileState.OPEN)
-  await until(() => story.length === 2, "the volume is back")
-  expect(story).toEqual([Fate.Away, Fate.Back])
+  await until(() => story.length === 3, "the volume is back")
+  expect(story).toEqual([Fate.Starting, Fate.Away, Fate.Back])
 })
 test("a page that is hidden again before it had its volume does not say that it has it", async () => {
   const story = news()
@@ -227,14 +266,14 @@ test("a page that is hidden again before it had its volume does not say that it 
   eyes.see(Sight.Hidden)
   setFileState(w, FileState.OPEN)
   await quiet()
-  expect(story).toEqual([Fate.Away, Fate.Away])
+  expect(story).toEqual([Fate.Starting, Fate.Away, Fate.Away])
 })
 test("a start that ends because its page is hidden says so, and not that the runtime has ended", async () => {
   const story = news()
   const eyes = new Eyes()
   const { readiness } = starting(eyes, saved("hidden"))
   eyes.see(Sight.Hidden)
-  expect(story).toEqual([Fate.GivenUp])
+  expect(story).toEqual([Fate.Starting, Fate.GivenUp])
   await readiness
 })
 test("a volume that is lost is told once, with the reason", async () => {
