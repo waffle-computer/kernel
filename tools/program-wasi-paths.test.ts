@@ -179,7 +179,7 @@ int main(void) {
   TRY(unlink("../link"));
   int entries = 0;
   DIR *dir = opendir(".");
-  while (dir && readdir(dir)) entries++;
+  for (struct dirent *entry; dir && (entry = readdir(dir));) entries += entry->d_name[0] != '.';
   printf("entries: %d\\n", entries);
   TRY(rmdir("../dir"));
   TRY(open("/elsewhere", O_RDONLY) < 0);
@@ -232,7 +232,7 @@ test("a program finds its files from the working directory that it goes to", () 
       'chdir("again"): Not a directory',
       'chdir("missing"): No such file or directory',
       'unlink("../link"): ok',
-      "entries: 3",
+      "entries: 1",
       'rmdir("../dir"): Directory not empty',
       'open("/elsewhere", O_RDONLY) < 0: No such file or directory',
     ])
