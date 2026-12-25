@@ -335,7 +335,8 @@ export const recordWithoutFlush: DiskInput = {
 
 /**
  * One commit has the first pages of `/b`, whose contents come from elsewhere, and what is written `beside` them. The next one
- * has no contents, but a new root record, which says that the one before was saved. Only one flush at a time is not certain.
+ * has no contents, but the second root record of a new tree, which says that the one before was saved. Only one flush at a
+ * time is not certain.
  */
 const bringsPages = (...beside: readonly Op[]): DiskInput => ({
   ...scenario(
@@ -343,13 +344,13 @@ const bringsPages = (...beside: readonly Op[]): DiskInput => ({
     turn([write, sync]),
     turn(
       [op(OpKind.PEND, { path: "/b", length: MAPPED_BLOCKS * BLOCK }), sync].concat(
-        chmodAndSync(APART - 2),
+        chmodAndSync(APART - 1),
         begin(op(OpKind.BRING, { path: "/b", length: MAPPED_BLOCKS * BLOCK })),
         beside,
         sync,
         chmodAndSync(1),
       ),
-      { probes: 1 },
+      { ...NEW_TREES, probes: 1 },
     ),
   ),
   loose: 1,
