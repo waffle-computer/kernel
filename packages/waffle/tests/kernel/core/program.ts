@@ -286,14 +286,14 @@ export class Program {
   /** Until a time of the clock, or with `isLong` for so many milliseconds. */
   sleep(clock: Clock, milliseconds: number, isLong: boolean): number | undefined {
     const seconds = Math.floor(milliseconds / MS_PER_SECOND)
-    return this.sleepFor(clock, seconds, (milliseconds % MS_PER_SECOND) * NS_PER_MS, isLong)
+    const rest = (milliseconds % MS_PER_SECOND) * NS_PER_MS
+    return this.sleepFor(clock, seconds, rest, isLong ? 0 : TIMER_ABSTIME)
   }
-  /** The same with seconds and nanoseconds, as a program says it. */
-  sleepFor(clock: Clock, seconds: number, rest: number, isLong: boolean): number | undefined {
+  /** The same with seconds, nanoseconds and flags, as a program says it. */
+  sleepFor(clock: Clock, seconds: number, rest: number, flags: number): number | undefined {
     this.view.setBigInt64(TIME, BigInt(seconds), true)
     this.view.setInt32(TIME + 8, rest, true)
     this.view.setBigInt64(TIME_LEFT, -1n, true)
-    const flags = isLong ? 0 : TIMER_ABSTIME
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
   }
   startThread(argument: number): number | undefined {

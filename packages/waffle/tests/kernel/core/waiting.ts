@@ -17,6 +17,7 @@ import {
   Signal,
   SignalMode,
   Whence,
+  TIMER_ABSTIME,
 } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
@@ -82,7 +83,7 @@ const chosen = coreNamed(process.env.LAB_CORE)
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "programs that read one pipe are woken in turns, so that each gets something",
   "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
-  "a sleep for a time that is none",
+  "a sleep for a time that is none, or with an unknown flag",
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
   "a call that waits for a lock puts that aside for a handler",
@@ -1408,7 +1409,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "clock_nanosleep")
   },
-  "a sleep for a time that is none"(f) {
+  "a sleep for a time that is none, or with an unknown flag"(f) {
     const h = new Hand(false)
     const program = new Program(h)
     const times: readonly (readonly [seconds: number, nanoseconds: number])[] = [
@@ -1417,15 +1418,21 @@ const cases: Readonly<Record<string, Case>> = {
       [-1, 0],
       [-1, NS_PER_SECOND - 1],
     ]
-    for (const isLong of [true, false])
+    for (const flags of [0, TIMER_ABSTIME])
       for (const [seconds, rest] of times)
         f.equal(
           `${seconds} s and ${rest} ns`,
-          program.sleepFor(Clock.MONOTONIC, seconds, rest, isLong),
+          program.sleepFor(Clock.MONOTONIC, seconds, rest, flags),
           -Errno.INVAL,
         )
-    const last = program.sleepFor(Clock.MONOTONIC, 0, NS_PER_SECOND - 1, false)
+    const last = program.sleepFor(Clock.MONOTONIC, 0, NS_PER_SECOND - 1, TIMER_ABSTIME)
     f.equal("the last one of a second, long ago", last, 0)
+    for (const flags of [2, TIMER_ABSTIME | 2, -1])
+      f.equal(
+        `the unknown flags ${flags}`,
+        program.sleepFor(Clock.MONOTONIC, 0, 0, flags),
+        -Errno.INVAL,
+      )
     f.isWhole(h)
     isInRust(f, h, "clock_nanosleep")
   },

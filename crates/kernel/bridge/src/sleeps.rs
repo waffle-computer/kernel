@@ -33,7 +33,7 @@ pub const TIME_BYTES: u32 = 16;
 
 #[unsafe(export_name = "runtime_proc.clock_nanosleep")]
 pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) -> Done {
-    match sleep(clock, flags & wire::TIMER_ABSTIME != 0, time, left) {
+    match sleep(clock, flags, time, left) {
         Some(slept) => finish(Call::Sleep, 0, or_negative(slept)),
         None => elsewhere(Call::Sleep, 0, 0, || {
             slow::clock_nanosleep(clock, flags, time, left)
@@ -42,13 +42,16 @@ pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) 
 }
 /// Until a time of the clock, or for so long. `left` is where the rest goes when a signal ends it, or 0.
 #[inline(always)]
-fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
+fn sleep(clock: i32, flags: i32, time: u32, left: u32) -> Here<u32> {
     turns(0);
     let clock = Clock::from_number(clock)?;
     if !matches!(clock, Clock::Realtime | Clock::Monotonic) {
         return None;
     }
-    // Before the look at the clock, because the import that was there before accepts any time.
+    if flags & !wire::TIMER_ABSTIME != 0 {
+        return Some(Err(Errno::EINVAL.into()));
+    }
+    let is_absolute = flags != 0;
     let Some(time) = milliseconds(Span::of(time, TIME_BYTES)?) else {
         return Some(Err(Errno::EINVAL.into()));
     };
