@@ -174,14 +174,13 @@ test("a question without an answer may come from a clear, so the browser is list
   const sign = (await SiteSign.find(databases, MOST_MS))!
   await sign.isKept()
   const { looking } = sign
-  let isLate = false
-  setTimeout(() => (isLate = true), 1.5 * MOST_MS)
   await Bun.sleep(MOST_MS / 2)
+  const askedAt = performance.now()
   // It begins anew with each question.
   await sign.isKept()
   expect(sign.looking).toBe(looking)
   await looking
-  expect([isLate, sign.looking]).toEqual([true, undefined])
+  expect([performance.now() - askedAt >= MOST_MS, sign.looking]).toEqual([true, undefined])
   isOver()
   while (!sign.isOld) await Bun.sleep(1)
   expect([await sign.isKept(), sign.looking]).toEqual([true, undefined])
