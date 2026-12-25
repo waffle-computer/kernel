@@ -12,56 +12,63 @@ const CAT_URL = "/programs/cat.wasm"
 
 interface Scene {
   readonly path: string
-  /** Shell commands that make the links, before anything is asked for. */
-  readonly before: string
+  /** Where the first link stands, and where it leads. */
+  readonly link: readonly [path: string, target: string]
+  /** The directory of the program isn't there either. */
+  readonly isBare?: boolean
   /** Links that the page brings instead of a program. */
   readonly links?: Readonly<Record<string, string>>
   /** What the page is asked for, one name at a time. */
   readonly asked: readonly string[]
   readonly failing?: ErrnoCode
 }
-const PLACES = `mkdir -p ${PREFIX}/bin`
 const SCENES: Readonly<Record<string, Scene>> = {
   "a relative link": {
     path: "/tmp/cat",
-    before: `${PLACES}; ln -s ../opt/lazy/bin/cat /tmp/cat`,
+    link: ["/tmp/cat", "../opt/lazy/bin/cat"],
     asked: [PROGRAM],
   },
   "an absolute link": {
     path: "/tmp/cat",
-    before: `${PLACES}; ln -s ${PROGRAM} /tmp/cat`,
+    link: ["/tmp/cat", PROGRAM],
     asked: [PROGRAM],
   },
   "a link whose target's directory is missing too": {
     path: "/tmp/cat",
-    before: `ln -s ${PROGRAM} /tmp/cat`,
+    link: ["/tmp/cat", PROGRAM],
+    isBare: true,
     asked: [PREFIX, `${PREFIX}/bin`, PROGRAM],
   },
   "a link to the directory": {
     path: "/tmp/lazy/cat",
-    before: `${PLACES}; ln -s ${PREFIX}/bin /tmp/lazy`,
+    link: ["/tmp/lazy", `${PREFIX}/bin`],
     asked: [PROGRAM],
   },
   "a link that is brought too": {
     path: "/tmp/cat",
-    before: `${PLACES}; ln -s ${PREFIX}/alias /tmp/cat`,
+    link: ["/tmp/cat", `${PREFIX}/alias`],
     links: { [`${PREFIX}/alias`]: "bin/cat" },
     asked: [`${PREFIX}/alias`, PROGRAM],
   },
 }
 /** Answers the names that the page is asked for from now on. */
-async function prepare(place: Place, { before, links = {}, failing }: Scene): Promise<string[]> {
-  const { filesystem } = place.runtime
+async function prepare(
+  { runtime }: Place,
+  { link: [path, target], isBare = false, links = {}, failing }: Scene,
+): Promise<string[]> {
+  const { filesystem } = runtime
   const program = new Uint8Array(await (await fetch(CAT_URL)).arrayBuffer())
-  await place.sh(`printf '%s' '${TEXT}' >/tmp/text; ${before}`)
+  const root = await filesystem.root("/")
+  if (!isBare) await filesystem.mkdirp(`${PREFIX}/bin`)
+  await root.symlink(target, path.slice(1))
+  await filesystem.writeFile("/tmp/text", TEXT)
   await filesystem.writeFile(SCRIPT, new TextEncoder().encode("#!/tmp/cat\n"), { mode: 0o755 })
   const asked: string[] = []
-  const root = await filesystem.root("/")
   filesystem.registerLazyPaths({ prefixes: [PREFIX] }, async (path) => {
     asked.push(path)
     if (failing !== undefined) throw new VfsErrnoError(failing, "not for this test")
-    const target = links[path]
-    if (target) return void (await root.symlink(target, path.slice(1)))
+    const next = links[path]
+    if (next) return void (await root.symlink(next, path.slice(1)))
     if (path === PROGRAM) return filesystem.writeFile(path, program, { mode: 0o755 })
     if (PROGRAM.startsWith(`${path}/`)) return void (await filesystem.mkdirp(path))
   })
