@@ -16,6 +16,8 @@ export interface Attempt {
   readonly script?: string
   /** The lines that the script prints, in any order, or how it ends. */
   readonly ends: readonly string[] | Ends
+  /** It fills a GiB of memory, see `isLarge` in `tests/programs/case.ts`. */
+  readonly isLarge?: boolean
 }
 export const FOLDER = "/foreign"
 /** Where the programs start, and may do what they like. */
