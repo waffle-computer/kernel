@@ -8,6 +8,7 @@ import {
   type PreparedReceipt,
   WAFFLIFY_REVISION,
 } from "../../../../../core/wasi/prepared-receipt.ts"
+import type { FromWorker } from "../../../../../kernel/worker/messages.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { fails, ioError, isCutOff, isRight, startTwice } from "./first-load.ts"
@@ -161,20 +162,23 @@ class Watch {
   }
 }
 
-/** Settled when a Worker of the page has told it of a program that it compiled before anybody started that. */
-function compiledAhead(): { readonly done: Promise<void>; readonly stop: () => void } {
-  const { promise: done, resolve } = Promise.withResolvers<void>()
+/** What the page's Workers tell it of programs in files that they have compiled: the keys of those files, and `first` for the first one. */
+function compiledFiles() {
+  const { promise: first, resolve } = Promise.withResolvers<void>()
+  const files: string[] = []
   const { Worker } = globalThis
   class Heard extends Worker {
     constructor(...given: ConstructorParameters<typeof Worker>) {
       super(...given)
-      this.addEventListener("message", ({ data }: MessageEvent<object>) => {
-        if ("compiledFile" in data) resolve()
+      this.addEventListener("message", ({ data }: MessageEvent<FromWorker>) => {
+        if (!("compiledFile" in data)) return
+        files.push(data.compiledFile.key)
+        resolve()
       })
     }
   }
   globalThis.Worker = Heard
-  return { done, stop: () => void (globalThis.Worker = Worker) }
+  return { first, files, stop: () => void (globalThis.Worker = Worker) }
 }
 
 /** With the number of `ENOEXEC`. The bytes are in the file, and the Worker that should run them refuses them. */
@@ -206,13 +210,13 @@ const preparedCases: readonly PageCase[] = [
       const { bytes, receipt } = await builtProgram("prepared")
       const plain = new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer())
       const loadAhead = async (path: string, given: Uint8Array, prepared?: PreparedReceipt) => {
-        const ahead = compiledAhead()
+        const ahead = compiledFiles()
         let loads = 0
         const source = async (): Promise<Uint8Array> => (loads++, given)
         try {
           return await withOptions(place, {}, async (own) => {
             own.runtime.registerProgram(path, { source, prepared, preload: true })
-            await ahead.done
+            await ahead.first
             return [loads, await runIn(own, path), (await own.sh(inMany(`${path} b`))).out]
           })
         } finally {
@@ -237,6 +241,31 @@ const preparedCases: readonly PageCase[] = [
     async got(place) {
       await installPrograms(place.runtime, [await prepared("counting-threads")])
       return [await runIn(place, "/usr/bin/counting-threads")]
+    },
+  },
+  {
+    name: "each of two programs that the page doesn't know is compiled once, although their threads run in several Workers",
+    right: ["4000\n", "4000\n", 2, 2],
+    async got(place) {
+      const bytes = new Uint8Array(await (await fetch("/strange-threads.wasm")).arrayBuffer())
+      const { files, stop } = compiledFiles()
+      try {
+        return await withOptions(place, {}, async (own) => {
+          const { filesystem } = own.runtime
+          const said: string[] = []
+          for (const [before, name] of ["/tmp/one", "/tmp/other"].entries()) {
+            await filesystem.writeFile(name, bytes, PROGRAM)
+            const running = own.sh(`until [ -e ${name}.go ]; do sleep 0.01; done | ${name} waits`)
+            // The other Workers have heard of it by the time that it has threads.
+            await until(() => files.length > before)
+            await filesystem.writeFile(`${name}.go`, "")
+            said.push((await running).out)
+          }
+          return [...said, files.length, new Set(files).size]
+        })
+      } finally {
+        stop()
+      }
     },
   },
   {

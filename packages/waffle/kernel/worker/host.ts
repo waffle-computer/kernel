@@ -211,8 +211,7 @@ export abstract class Host implements Lifecycle {
 
   /** Another Worker compiled a program. */
   learn(compiled: Compiled): void {
-    const { id, key } = compiled
-    const program = key === undefined ? this.programs.of(id) : this.programs.in(key)
+    const program = this.programs.of(compiled.id)
     if (!program.module) {
       this.ready(program, compiled)
       this.askJobs()
@@ -378,7 +377,7 @@ export abstract class Host implements Lifecycle {
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
     // Its threads are about to start in other Workers. Without this each of those would prepare it again.
-    else if (program.shared) this.options.share?.({ ...compiled, key: program.name })
+    else if (program.shared) this.options.shareFile?.({ key: program.name, compiled })
   }
   /** Compile while this Worker waits for it. */
   protected loadNow(program: Program, bytes: Uint8Array): void {

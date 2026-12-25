@@ -1,4 +1,4 @@
-/* A program whose threads add to one number. */
+/* A program whose threads add to one number. With an argument it waits for the end of its input before it has any. */
 #include <pthread.h>
 #include <stdio.h>
 
@@ -17,7 +17,9 @@ static void *add(void *unused) {
   }
   return NULL;
 }
-int main(void) {
+int main(int count, char **arguments) {
+  (void)arguments;
+  while (count > 1 && getchar() != EOF) continue;
   pthread_t threads[THREADS];
   for (int i = 0; i < THREADS; i++)
     if (pthread_create(&threads[i], NULL, add, NULL) != 0) return 1;
