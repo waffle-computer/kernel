@@ -1,17 +1,17 @@
 //! Opening both sides of a terminal, and what is left of it when they close.
 use super::notes::show_page;
 use super::sessions::{NOBODY, control, leads, own};
-use crate::calls::{Caller, Given, begin};
-use crate::files::{Wanted, bind, device_of, free_file};
+use crate::calls::{Caller, begin};
+use crate::files::{bind, free_file};
 use crate::held::{Step, opened};
 use crate::pipes::{allocate, free_block};
 use crate::waits::wake_waiters;
 use abi::layout::{Device, Errno, FileKind, Master, access, fd_flag, kept_rows, pty, pty_flag};
 use abi::{Answer, Numbered, Refusal};
-use ground::edit::edit;
 use ground::free::Fresh;
 use ground::ids::{Fd, FileId, TerminalId};
-use ground::lock::{self, Locked, Outside};
+use ground::lock::{self, Locked};
+use ground::packed::Packed;
 use ground::tables::files::{File, FileFlags};
 use ground::tables::global;
 use ground::tables::processes::Uid;
@@ -53,41 +53,53 @@ impl How {
     }
 }
 
-/// `open` for a name that leads to a terminal. `NotHere` for every other file.
-#[inline(always)]
-pub fn open_named(
-    outside: &mut Outside,
-    me: Caller,
-    given: Given,
-    wanted: Wanted,
-) -> Result<Fd, Refusal> {
-    edit(outside, me.worker, |edit| {
-        let locked = *edit;
-        let device = device_of(edit, given.by(locked.quiet(), me)?, wanted)?;
-        let how = How {
-            flags: FileFlags::new(wanted.fd_flags, wanted.access, false),
-            closes_with_exec: wanted.closes_with_exec(),
-            takes: wanted.takes_terminal(),
-        };
+/// What the name of a terminal leads to.
+#[derive(Clone, Copy)]
+pub enum TerminalName {
+    /// `/dev/tty`: the terminal of the caller's session.
+    Own,
+    /// `/dev/ptmx`: a new one, and its master.
+    New,
+    Other(TerminalId),
+}
+impl TerminalName {
+    /// None for a device that is no terminal.
+    #[inline(always)]
+    pub fn of(device: i32) -> Option<TerminalName> {
         if device == Device::Tty.number() {
-            let terminal = own(me.process).ok_or(Errno::ENXIO)?;
-            return Ok(open_slave(
-                locked,
-                me,
-                terminal,
-                How {
-                    takes: false,
-                    ..how
-                },
-            )?);
+            return Some(TerminalName::Own);
         }
         if device == pty::PTMX {
-            return Ok(make(locked, me, how)?);
+            return Some(TerminalName::New);
         }
-        let number = device.wrapping_sub(pty::PTY_MAJOR);
-        let terminal = TerminalId::from_number(number).ok_or(Refusal::NotHere)?;
-        Ok(open_slave(locked, me, terminal, how)?)
-    })
+        TerminalId::from_number(device.wrapping_sub(pty::PTY_MAJOR)).map(TerminalName::Other)
+    }
+}
+/// `open` for a name that leads to a terminal. Not inlined, because every other `open` does without it.
+#[inline(never)]
+pub fn open_named(
+    locked: Locked,
+    caller: u32,
+    name: TerminalName,
+    flags: FileFlags,
+    closes_with_exec: bool,
+    takes: bool,
+) -> Packed<Result<Fd, Errno>> {
+    let how = How {
+        flags,
+        closes_with_exec,
+        takes: takes && !matches!(name, TerminalName::Own),
+    };
+    Packed::new(open_as(locked, Caller::of(caller), name, how))
+}
+#[inline(always)]
+fn open_as(locked: Locked, me: Caller, name: TerminalName, how: How) -> Result<Fd, Errno> {
+    let terminal = match name {
+        TerminalName::New => return make(locked, me, how),
+        TerminalName::Own => own(me.process).ok_or(Errno::ENXIO)?,
+        TerminalName::Other(terminal) => terminal,
+    };
+    open_slave(locked, me, terminal, how)
 }
 /// `posix_openpt`: a new terminal, and its master.
 #[unsafe(no_mangle)]

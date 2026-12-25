@@ -1,5 +1,5 @@
 //! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
-//! changed: terminals, and files whose bytes are elsewhere.
+//! changed: links to what is open without a name, and files whose bytes are elsewhere.
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::{can_close, put_descriptor};
@@ -10,6 +10,7 @@ use crate::notices::{is_told_of_end, name_behind, tell_opened};
 use crate::path::*;
 use crate::proc;
 use crate::stat::Question;
+use crate::terminals::{self, TerminalName};
 use crate::writes::empty;
 use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
@@ -66,15 +67,6 @@ impl Wanted {
         self.flags & flag != 0
     }
     #[inline(always)]
-    pub fn closes_with_exec(self) -> bool {
-        self.has(open::CLOEXEC)
-    }
-    /// A terminal may become the one of the caller's session.
-    #[inline(always)]
-    pub fn takes_terminal(self) -> bool {
-        !self.has(open::NOCTTY)
-    }
-    #[inline(always)]
     fn reads(self) -> bool {
         self.access & access::READ != 0
     }
@@ -127,6 +119,12 @@ pub fn open(
     let opened = edit_hot(outside, me.worker, |edit| {
         let question = given.by(edit.quiet(), me)?;
         let opening = Opening::plan(edit, me, question, wanted)?;
+        if let Way::Terminal(name) = opening.way {
+            let flags = FileFlags::new(wanted.fd_flags, wanted.access, false);
+            let (closes, takes) = (wanted.has(open::CLOEXEC), !wanted.has(open::NOCTTY));
+            let fd = terminals::open_named(*edit, me.number(), name, flags, closes, takes);
+            return Ok(Opened::At(fd.unpack()?.index()));
+        }
         opening.make(edit, me, question, wanted, ms)
     });
     charge_links(outside, me.area());
@@ -140,14 +138,33 @@ struct Opening {
     file: Fresh<FileId>,
     handle: Free<HandleId>,
     target: Target,
+    way: Way,
+}
+/// How a file opens.
+#[derive(Clone, Copy)]
+enum Way {
+    Whole,
     /// A FIFO waits for its other end, and has no descriptor before that.
-    is_half: bool,
+    Half,
+    /// A terminal has rows of its own, and needs none of the store.
+    Terminal(TerminalName),
 }
 #[derive(Clone, Copy)]
 enum Target {
     /// With its name, when that was looked up already.
-    There(Node, Option<EntryId>),
+    There(InodeId, Option<EntryId>),
+    /// A file of `/proc`.
+    Computed(ProcId),
     New(NewFile),
+}
+impl From<Node> for Target {
+    #[inline(always)]
+    fn from(node: Node) -> Target {
+        match node {
+            Node::Stored(inode) => Target::There(inode, None),
+            Node::Computed(file) => Target::Computed(file),
+        }
+    }
 }
 impl Opening {
     #[inline(always)]
@@ -170,26 +187,23 @@ impl Opening {
             find_or_plan(edit, question, wanted)?
         } else {
             let found = find_node(quiet, question)?;
-            Target::There(opened_itself(found, question.follow)?, None)
+            opened_itself(found, question.follow)?.into()
         };
-        let mut is_half = false;
-        match target {
-            Target::There(Node::Stored(inode), _) => {
-                may_open(question.who, inode.row(), wanted)?;
-                is_half = !wanted.has(flag::PATH) && inode.row().mode().get().is(FileType::Fifo);
-            }
-            Target::There(Node::Computed(file), _) => {
+        let way = match target {
+            Target::There(inode, _) => way_into(question.who, inode.row(), wanted)?,
+            Target::Computed(file) => {
                 proc::may_open(quiet, question.who.uid, file, wanted.for_store(true))?;
+                Way::Whole
             }
             // Whoever makes a file has it open as asked, whatever its mode says.
-            Target::New(_) => {}
-        }
+            Target::New(_) => Way::Whole,
+        };
         Ok(Opening {
             fd,
             file,
             handle,
             target,
-            is_half,
+            way,
         })
     }
     #[inline(always)]
@@ -206,17 +220,21 @@ impl Opening {
             file,
             handle,
             target,
-            is_half,
+            way,
         } = self;
         let mut left = 0;
-        let is_emptied = wanted.has(flag::TRUNC) && matches!(target, Target::There(..));
+        let is_emptied = wanted.has(flag::TRUNC) && !matches!(target, Target::New(_));
         let (inode, name) = match target {
-            Target::There(Node::Stored(inode), name) => {
+            Target::There(inode, name) => {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     left = empty(edit, inode, ms, Some(me.process));
                 }
-                let name = name.or_else(|| name_behind(edit.quiet(), question, inode));
+                // Not `or_else`, whose closure would put the whole question on a stack in memory.
+                let name = match name {
+                    Some(name) => Some(name),
+                    None => name_behind(edit.quiet(), question, inode),
+                };
                 (inode, name)
             }
             Target::New(new) => {
@@ -236,7 +254,7 @@ impl Opening {
                 );
                 (made.id(), Some(new.name()))
             }
-            Target::There(Node::Computed(node), _) => {
+            Target::Computed(node) => {
                 // Somebody has put it in the place of the long file that a call was to cut.
                 let fd = fd.ok_or(Refusal::NotHere)?;
                 let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
@@ -290,7 +308,7 @@ impl Opening {
         if fd.index() >= high.get() {
             marked.put(high, fd.index() + 1);
         }
-        if is_half {
+        if matches!(way, Way::Half) {
             fifos::attach(*edit, me.process, to)?;
             make_way(*edit, me);
             edit.set(me.thread.uses(), Some(to));
@@ -387,9 +405,9 @@ pub fn fill_handle(marked: Marked, new: Fresh<HandleId>, flags: i32, owner: Hand
     marked.fill(new.field(Handle::dir_at), 0);
     marked.fill(new.field(Handle::position), 0.0);
 }
-/// Whether the file at `row` can be opened as asked. `NotHere` when TypeScript has to do it.
+/// How the file at `row` opens, if that can be as asked. `NotHere` when TypeScript has to do it.
 #[inline(always)]
-fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
+fn way_into(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
     let mode = row.mode().get();
     let kind = mode.kind();
     let is_directory = kind == Some(FileType::Dir);
@@ -411,51 +429,26 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
     if kind == Some(FileType::Socket) && !only_name {
         return Err(Errno::ENXIO.into());
     }
-    let is_plain = match kind {
-        Some(FileType::Dir) => true,
-        Some(FileType::Char) => is_plain_device(row.aux().get()),
+    let way = match kind {
+        Some(FileType::Dir) => Some(Way::Whole),
+        Some(FileType::Char) => way_to_device(row.aux().get())
+            .filter(|way| matches!(way, Way::Whole) || !only_name && !wanted.is_for_call),
         // One whose bytes are in the system image, or still with the page, says so here.
-        Some(FileType::File) => row.aux().is(0),
-        Some(FileType::Fifo) => !wanted.is_for_call,
-        Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => false,
+        Some(FileType::File) => row.aux().is(0).then_some(Way::Whole),
+        Some(FileType::Fifo) if wanted.is_for_call => None,
+        Some(FileType::Fifo) => Some(if only_name { Way::Whole } else { Way::Half }),
+        Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => None,
     };
-    if is_plain {
-        Ok(())
-    } else {
-        Err(Refusal::NotHere)
-    }
+    way.ok_or(Refusal::NotHere)
 }
-/// The number of the device that a path leads to, for one that is more than its number. `NotHere` for every other file.
+/// Most devices are nothing but their number.
 #[inline(always)]
-pub fn device_of(edit: Edit, question: Question, wanted: Wanted) -> Result<i32, Refusal> {
-    let wanted = wanted.sane()?;
-    let target = if wanted.has(flag::CREAT) {
-        find_or_plan(edit, question, wanted)?
-    } else {
-        Target::There(find_node(edit.quiet(), question)?, None)
-    };
-    let Target::There(Node::Stored(inode), _) = target else {
-        return Err(Refusal::NotHere);
-    };
-    let row = inode.row();
-    match may_open(question.who, row, wanted) {
-        Err(Refusal::NotHere) => {}
-        Err(refusal) => return Err(refusal),
-        Ok(()) => return Err(Refusal::NotHere),
-    }
-    let is_device = row.mode().get().is(FileType::Char) && !wanted.has(flag::PATH);
-    if is_device {
-        Ok(row.aux().get())
-    } else {
-        Err(Refusal::NotHere)
-    }
-}
-/// A device that is nothing but its number. All others may be terminals.
-#[inline(always)]
-fn is_plain_device(number: i32) -> bool {
+fn way_to_device(number: i32) -> Option<Way> {
     match abi::Numbered::from_number(number) {
-        Some(Device::Null | Device::Zero | Device::Full | Device::Random | Device::Urandom) => true,
-        Some(Device::Tty) | None => false,
+        Some(Device::Null | Device::Zero | Device::Full | Device::Random | Device::Urandom) => {
+            Some(Way::Whole)
+        }
+        Some(Device::Tty) | None => TerminalName::of(number).map(Way::Terminal),
     }
 }
 #[inline(always)]
@@ -463,7 +456,7 @@ fn kind_of(kind: Option<FileType>) -> FileKind {
     match kind {
         Some(FileType::Dir) => FileKind::Directory,
         Some(FileType::Char) => FileKind::Device,
-        // `may_open` lets no other through, but for `O_PATH`, which needs only the name, and a FIFO, which `attach` makes one.
+        // `way_into` lets no other through, but for `O_PATH`, which needs only the name, and a FIFO, which `attach` makes one.
         Some(
             FileType::File | FileType::Link | FileType::Fifo | FileType::Socket | FileType::Unknown,
         )
@@ -497,7 +490,7 @@ pub fn find_stored(quiet: Quiet, question: Question) -> Result<InodeId, Refusal>
 fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target, Refusal> {
     let known = question.known().filter(|_| !wanted.has(flag::EXCL));
     if let Some(Led::To(inode)) = known.filter(is_no_directory) {
-        return Ok(Target::There(Node::Stored(inode), None));
+        return Ok(Target::There(inode, None));
     }
     question.lay_out();
     let mut at = question;
@@ -517,7 +510,7 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
             // This follows the path once more, and its links count once.
             at.area.links().put(links);
             let there = open_there(edit.quiet(), at, wanted)?;
-            return Ok(Target::There(there, None));
+            return Ok(there.into());
         };
         let Some(entry) = entry_of(edit, parent, name)? else {
             let new = NewFile::plan(edit, at.who, parent, name, 0)?;
@@ -532,7 +525,7 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
             return Err(Errno::EISDIR.into());
         }
         if !mode.is(FileType::Link) || !at.follow {
-            return Ok(Target::There(Node::Stored(inode), Some(entry)));
+            return Ok(Target::There(inode, Some(entry)));
         }
         count_link(at.area)?;
         at.bytes = size_of_link(inode).ok_or(Errno::ENOENT)?;
