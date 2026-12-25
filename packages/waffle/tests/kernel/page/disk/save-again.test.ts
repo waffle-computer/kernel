@@ -139,6 +139,13 @@ test("a site that is cleared while the end tries again ends it at once", async (
   expect(await ending.close(NEVER)).toBe(false)
   expect([Atomics.load(w, Head.FILE_STATE), ending.isFreed()]).toEqual([FileState.CLEARED, true])
 })
+test("a page that ends saves everything before it waits for what a doubt meant, because the browser may never say so", async () => {
+  const { close, words } = await page({ ...full(0), isSilent: true })
+  doubtFile(words.w)
+  // Whether it calls that saved depends on which of the two notices first that the time is over.
+  await close(SHORT_MS)
+  expect(hasUnsaved(words)).toBe(false)
+})
 test("a store that has failed for good is not tried again", async () => {
   const { close, words, told, untilGiven } = await page({ writes: [], rest: Device.BROKEN })
   expect(await close(NEVER)).toBe(false)

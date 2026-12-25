@@ -250,7 +250,7 @@ class DiskLoop {
    */
   private async workUntil(asking: Promise<void>, trustedUntil = 0): Promise<boolean> {
     const { file } = this.job
-    const answer = this.unlessGivenUp(asking)
+    const answer = this.answerUnless(() => this.isGivenUp, asking)
     let isOver = false
     const over = (): void => void (isOver = true)
     const answered = answer.then(over, over)
@@ -340,18 +340,14 @@ class DiskLoop {
     this.calm.reset()
   }
 
-  /** Nobody waits for the browser now, because the file has to go. Only a page that ends and has time waits for what a doubt meant. */
-  private get isInHurry(): boolean {
-    return this.isGivenUp && !(this.hasTime && isInDoubt(this.job.w))
-  }
-  /** Wait for the browser, but not `isInHurry`. False if it has not answered by then. */
-  private async unlessGivenUp(asking: Promise<void>): Promise<boolean> {
-    const givenUp = Promise.withResolvers<boolean>()
+  /** Wait for the browser, but not once `isOver`. False if it has not answered by then. */
+  private async answerUnless(isOver: () => boolean, asking: Promise<void>): Promise<boolean> {
+    const over = Promise.withResolvers<boolean>()
     const looks = setInterval(() => {
-      if (this.isInHurry) givenUp.resolve(false)
+      if (isOver()) over.resolve(false)
     }, LOOK_MS)
     try {
-      return await Promise.race([asking.then(() => true), givenUp.promise])
+      return await Promise.race([asking.then(() => true), over.promise])
     } finally {
       clearInterval(looks)
     }
@@ -372,9 +368,10 @@ class DiskLoop {
     await this.commit(true)
     if (file.isLost) return
     if (this.hasTime && (isInDoubt(w) || hasUnsaved(this.job))) {
-      // No save counts before it is known what a doubt meant, and the next turn finds that out. What was only changed during this
-      // save goes into another one at once.
-      if (!disk.isRefused || isInDoubt(w)) return
+      // No save counts before it is known what a doubt meant. The disk has it by now, because the page may end this Worker first.
+      if (isInDoubt(w)) return void (await this.answerUnless(() => !this.hasTime, this.ask()))
+      // What was only changed during this save goes into another one at once.
+      if (!disk.isRefused) return
       // The disk may soon take what it has refused.
       this.tellUnsaved()
       await this.wokenOrLate(wake)
