@@ -114,6 +114,12 @@ export const FILE_CASES: Cases = {
   },
   "make a file": { call: (p) => open(p.as(OWNER), "/home/u/fresh", CREATE) },
   "make a file through a link": { call: (p) => open(p.as(OWNER), "/open/new", CREATE) },
+  "make a file where only its owner may": {
+    call: (p) => open(p.as(GROUP), "/home/u/fresh", CREATE),
+  },
+  "make a file where nobody may look": {
+    call: (p) => open(p.as(OWNER), "/home/v/fresh", CREATE),
+  },
   "make a file with a long name": { call: (p) => open(p.as(OWNER), `/open/${LONG}2`, CREATE) },
   "make a file that is there": {
     call: (p) => open(p, "/open/a", { ...CREATE, flags: Open.CREAT | Open.EXCL }),
