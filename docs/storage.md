@@ -509,10 +509,12 @@ checkpoint are lost. Reload the page and create a new runtime, which formats a f
 
 A page that writes nothing reaches no checkpoint, so a runtime with a persistent root also checks its
 storage each time the window gets the focus, as it does when the user comes back from the browser's
-settings, its site information or the developer tools. It also keeps an empty IndexedDB database open,
-because browsers close its connection within milliseconds of a clear. A page without `indexedDB` has no
-such early sign. While idle, it notices the clear only with its next save or when its window is used
-again, and Firefox does not finish the clear before that.
+settings, its site information or the developer tools. The page and its disk Worker also keep a small
+IndexedDB database named `site-sign` open, because browsers close its connections within milliseconds
+of a clear. The Worker looks there at least once a second while something is saved, so it finds out
+also while the page is busy. A page without `indexedDB` has no such early sign. While idle, it notices
+the clear only with its next save or when its window is used again, and Firefox does not finish the
+clear before that.
 
 Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory
 while a sync handle is open below it, with `NoModificationAllowedError`. Clear site data can. A
