@@ -15,7 +15,6 @@ const later: Record<string, () => unknown> = {
   media: () => runtime.media(),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
   "mounts.bind": async () => mounts.bind(await filesystem.root("/"), "/x", { readOnly: true }),
-  shareTerminal: () => entry.shareTerminal({} as never),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {
   const error = await Promise.resolve()
