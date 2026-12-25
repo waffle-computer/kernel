@@ -1987,12 +1987,12 @@ const cases: Readonly<Record<string, Case>> = {
     const [one, two] = lockers(h, 2) as [Program, Program]
     f.equal("a byte of the first", one.lock(0, Command.SET, WRITE, 0, 1), 0)
     f.equal("one of the other", two.lock(0, Command.SET, WRITE, 1, 1), 0)
-    const handled = handles(h, one, RAN_AND_RESTARTS, () => {
+    // The signal comes between the call and its sleep. A call that is woken by one looks again first, and leaves no note then.
+    const handled = handlesEarly(h, one, false, () => {
       const answer = two.lock(0, Command.SET_WAIT, WRITE, 0, 1)
       f.equal("the other one waits, and closes no circle", answer, undefined)
       f.equal("unlock", two.lock(0, Command.SET, NONE_THERE), 0)
     })
-    onFirstWait(one, () => send(h))
     f.equal("the first gets on", one.lock(0, Command.SET_WAIT, WRITE, 1, 1), 0)
     f.equal("handlers that ran", handled(), 1)
     f.isWhole(h)
