@@ -117,7 +117,7 @@ export interface BlockingImport {
   readonly restart: Restart
   /** The result once the handlers that were due after the call have run. `restarts`: they let an interrupted call be made again. */
   readonly settled?: (result: number, restarts: boolean, a: number, b: number) => number
-  /** With this first argument no handler runs before the call returns, also when one is due. */
+  /** With this first argument no handler runs before the call has returned, also when one is due and the call waits. */
   readonly isQuiet?: (a: number) => boolean
   /** How many i32 arguments the import has. */
   readonly arity: number
@@ -214,7 +214,7 @@ export function jspiEntrance(once = true): Entrance {
   }
 }
 
-/** Whether a handler has to run before this call returns. */
+/** Whether a handler has to run now, while the call waits or before it returns. */
 const isDue = <P>(
   calls: Calls<P>,
   { proc }: Seat<P>,
@@ -350,9 +350,9 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (isLeft || !calls.deliverable(seat.proc)) await wait(seat.proc)
+        if (isLeft || !isDue(calls, seat, spec, a)) await wait(seat.proc)
         if (calls.gone(seat.proc)) throw LEAVE
-        const isUp = calls.deliverable(seat.proc)
+        const isUp = isDue(calls, seat, spec, a)
         const ran = isUp ? await handlers(seat) : 0
         isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
         // Made again before that wait, because what it waits for may have come meanwhile.
@@ -593,9 +593,9 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (isLeft || !calls.deliverable(seat.proc)) park(seat.proc)
+        if (isLeft || !isDue(calls, seat, spec, a)) park(seat.proc)
         if (calls.gone(seat.proc)) throw LEAVE
-        const isUp = calls.deliverable(seat.proc)
+        const isUp = isDue(calls, seat, spec, a)
         const ran = isUp ? handlers(seat) : 0
         isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
         result = repeats(spec.restart, ran)
