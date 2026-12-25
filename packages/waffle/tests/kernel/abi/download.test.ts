@@ -33,8 +33,8 @@ const other = (answers: number): Handler => ({ answers, asksToEnd: false })
 /** A kernel in which these signals come one after another while a call waits, each before the next wait. */
 function kernelWith(handlers: readonly (readonly Handler[])[]) {
   const due: Handler[] = []
-  const later = handlers.slice()
-  const comes = (): void => void due.push(...(later.shift() ?? []))
+  let waits = 0
+  const comes = (): void => void due.push(...(handlers[waits++] ?? []))
   let current: Handler | undefined
   const calls = {
     gone: () => false,
@@ -48,7 +48,7 @@ function kernelWith(handlers: readonly (readonly Handler[])[]) {
     current = due.shift()!
     return current.answers
   }
-  return { calls, comes, dispatch }
+  return { calls, comes, dispatch, waited: () => waits }
 }
 type Run = (call: WebAssembly.ImportValue) => Promise<unknown>
 const WAYS: Readonly<
@@ -66,10 +66,10 @@ const WAYS: Readonly<
     run: async (call) => (call as () => unknown)(),
   }),
 }
-/** The call is done at its third try. */
-function download(): BlockingImport {
-  let tries = 0
-  const call = (): number => (++tries < 3 ? BLOCK : DONE)
+/** It is there after the third wait. A call may look at it as often as it wants. */
+const WAITS = 3
+function download(waited: () => number): BlockingImport {
+  const call = (): number => (waited() < WAITS ? BLOCK : DONE)
   return { arity: 0, restart: Restart.DOWNLOAD, interrupted: () => CUT, call }
 }
 
@@ -86,22 +86,22 @@ const SCENES: Readonly<Record<string, [handlers: (readonly Handler[])[], result:
 for (const [way, make] of Object.entries(WAYS)) {
   for (const [name, [handlers, result]] of Object.entries(SCENES))
     test(`${way}, a download and ${name}`, async () => {
-      const { calls, comes, dispatch } = kernelWith(handlers)
+      const { calls, comes, dispatch, waited } = kernelWith(handlers)
       const { placement, run } = make(calls, comes)
       const seat = newSeat<Nobody>({})
       seat.dispatch = dispatch
-      expect(await run(placement.blocking(seat, download()))).toBe(result)
+      expect(await run(placement.blocking(seat, download(waited)))).toBe(result)
     })
 
   test(`${way}: without a dispatcher only a signal that asks ends the wait, and it stays`, async () => {
-    const { calls, comes } = kernelWith([[asks(RAN)]])
+    const { calls, comes, waited } = kernelWith([[asks(RAN)]])
     const { placement, run } = make(calls, comes)
-    expect(await run(placement.blocking(newSeat<Nobody>({}), download()))).toBe(CUT)
+    expect(await run(placement.blocking(newSeat<Nobody>({}), download(waited)))).toBe(CUT)
     expect(calls.deliverable({})).toBe(true)
   })
 
   test(`${way}: a signal that the program leaves where it is ends nothing, since its handler may restart calls`, async () => {
-    const { calls, comes } = kernelWith([[asks(RESTARTS)]])
+    const { calls, comes, waited } = kernelWith([[asks(RESTARTS)]])
     const { placement, run } = make(calls, comes)
     const seat = newSeat<Nobody>({})
     let looks = 0
@@ -109,7 +109,7 @@ for (const [way, make] of Object.entries(WAYS)) {
       looks++
       return 0
     }
-    expect(await run(placement.blocking(seat, download()))).toBe(DONE)
+    expect(await run(placement.blocking(seat, download(waited)))).toBe(DONE)
     expect(looks).toBeGreaterThan(0)
   })
 
@@ -118,7 +118,7 @@ for (const [way, make] of Object.entries(WAYS)) {
     ["leaves", LEAVE, ["aside"]],
   ] as const)
     test(`${way}: a handler that ${what} ${what === "leaves" ? "touches nothing" : "ends only its own call"}`, async () => {
-      const { calls, comes } = kernelWith([[other(RAN)]])
+      const { calls, comes, waited } = kernelWith([[other(RAN)]])
       const { placement, run } = make(calls, comes)
       const seat: Seat<Nobody> = newSeat<Nobody>({})
       const seen: string[] = []
@@ -129,7 +129,7 @@ for (const [way, make] of Object.entries(WAYS)) {
       seat.dispatch = () => {
         throw error
       }
-      const thrown = await run(placement.blocking(seat, download())).catch((caught) => caught)
+      const thrown = await run(placement.blocking(seat, download(waited))).catch((caught) => caught)
       expect(thrown).toBe(error)
       expect(seen).toEqual([...steps])
     })
