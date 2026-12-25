@@ -123,6 +123,8 @@ const startMachine: StartMachine = async ({ workers: sources }, onError, life) =
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
     placeCopies: (...given) => system.forkFiles.place(...given),
+    serveGraphics: () => {},
+    dropGraphics: () => {},
     compileAhead: (path) => system.compileAhead(path),
     packedProblem,
     stop: () => system.stop(),
