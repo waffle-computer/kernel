@@ -4,28 +4,30 @@ import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import type { Admission } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
+import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import { MemoryBudget, type MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
-import { type Image, PAGE } from "../../../kernel/worker/program.ts"
+import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { Kernel, kernelLayout, newMemory, OpenFlag, ROOT_INO } from "../core.ts"
-import { testReleased } from "../program-tests.ts"
+import { Kernel, kernelLayout, newMemory, NONE, OpenFlag, ROOT_INO } from "../core.ts"
+import { testInRust, testReleased } from "../program-tests.ts"
 import {
   build,
   call,
   constant,
   DROP,
   global,
-  instanceOf,
   memoryAt,
   padded,
   type Shape,
+  withMemory,
 } from "./module.ts"
+import { meeting, threaded } from "./threaded.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 const MIB = 1 << 20
-const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256 }
+const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256, shared: 1024 }
 const MANY = 100_000
 const SHARED = 3
 
@@ -65,7 +67,7 @@ function pagesOf(source: Bytes): readonly [number, number, number | undefined] {
   ))
     (imports[from] ??= {})[name] = () => 0
   // The engine takes only a memory that has the maximum of the import too.
-  const { memory } = instanceOf(prepared, imports).exports
+  const { memory } = withMemory(prepared, imports).exports
   const pages = (memory as WebAssembly.Memory).buffer.byteLength / PAGE
   return [prepared.first.pages, pages, prepared.outside?.maximum]
 }
@@ -104,27 +106,104 @@ test("a program may have as much data in pieces as an engine lets it", () => {
   expect(first.bytes.subarray(0, MANY)).toEqual(Uint8Array.from({ length: MANY }, (_, at) => at))
 })
 
+const HALF = MOST_ENTRIES / 2
+const FULL_PAGES = (MOST_ENTRIES * ENTRY_BYTES) / PAGE
+const KINDS: Readonly<Record<string, (more: Partial<Shape>) => Bytes>> = {
+  "a memory of its own": (more) =>
+    build({ functions: [{ code: [], export: "_start" }], pages: 1, ...more }),
+  threads: (more) => threaded({ main: [], thread: [], ...more }),
+}
+for (const [name, make] of Object.entries(KINDS))
+  test(`all tables of a program with ${name} have one limit together`, () => {
+    const pagesFor = (table: number, ...moreTables: readonly number[]): number =>
+      admitted(make({ table, moreTables }), rewriteInterruptsOwned, false).tables
+    expect(pagesFor(1000)).toBe(1)
+    expect(pagesFor(HALF, HALF - 2 * EMPTY_TABLE)).toBe(FULL_PAGES)
+    expect(() => pagesFor(HALF, HALF)).toThrow("too large")
+    const empty = Array<number>(MOST_ENTRIES / EMPTY_TABLE).fill(0)
+    expect(() => pagesFor(0, ...empty)).toThrow("too large")
+  })
+test("a program with more sections than any compiler writes is refused", () => {
+  const admit = (count: number): unknown =>
+    admitted(
+      ends({ customs: Array.from({ length: count }, () => ["", new Uint8Array(0)] as const) }),
+      rewriteInterruptsOwned,
+      false,
+    )
+  expect(admit(900)).toBeDefined()
+  expect(() => admit(1000)).toThrow("too many sections")
+})
+test("what is no module is refused, wherever its numbers end", () => {
+  const header = Array.from(ends({}).subarray(0, HEADER_BYTES))
+  const ON = 0x80
+  for (const rest of [
+    [1],
+    [1, ON],
+    [0, ON, ON, ON, ON, ON, ON, ON],
+    [0, 0xff, 0xff, 0xff, 0xff, 0xf],
+  ])
+    expect(() =>
+      admitted(new Uint8Array(header.concat(rest)), rewriteInterruptsOwned, false),
+    ).toThrow("not a valid module")
+})
+test("a program that calls a function it does not have is refused, although the kernel adds some", () => {
+  const code = constant(1).concat(call(2), DROP)
+  expect(() =>
+    admitted(build({ functions: [{ code, export: "_start" }] }), rewriteInterruptsOwned, false),
+  ).toThrow("not a valid module")
+})
+
 const budget = (checked: boolean): { readonly kernel: Kernel; readonly budget: MemoryBudget } => {
   const at = kernelLayout({})
   const kernel = new Kernel(newMemory(at), at, 0)
-  return { kernel, budget: new MemoryBudget(kernel, () => {}, LIMITS, checked) }
+  const limited = new MemoryBudget(
+    kernel,
+    () => 0,
+    () => {},
+    LIMITS,
+    checked,
+  )
+  return { kernel, budget: limited }
+}
+const ofPages = (pages: number): Program => {
+  const program = new Program("pages", NONE)
+  program.first = { ...program.first, pages }
+  return program
 }
 /** An instance of which only the size counts. */
 const withPages = (pages: number): Image =>
   ({ place: { guest: { bytes: { length: pages * PAGE } } } }) as unknown as Image
 test("an instance whose memory is not as large as it was counted is not used", () => {
   const { kernel, budget: counted } = budget(false)
-  expect(() => counted.made(1, () => withPages(8192))).toThrow(WebAssembly.CompileError)
+  expect(() => counted.made(ofPages(1), () => withPages(8192))).toThrow(WebAssembly.CompileError)
   expect(kernel.memoryHeld()).toBe(0)
-  counted.made(9, () => withPages(9))
+  counted.made(ofPages(9), () => withPages(9))
   expect(kernel.memoryHeld()).toBe(9)
 })
 test("without room no memory is made", () => {
   const { kernel, budget: counted } = budget(true)
   let made = 0
   const make = (): Image => withPages(++made)
-  expect(() => counted.made(LIMITS.pages, make)).toThrow(RangeError)
+  expect(() => counted.made(ofPages(LIMITS.pages), make)).toThrow(RangeError)
   expect([made, kernel.memoryHeld()]).toEqual([0, 0])
+})
+test("a memory that another program has left counts once, and no more when nothing begins in it", () => {
+  const { kernel, budget: counted } = budget(true)
+  const left = (): WebAssembly.Memory => {
+    counted.count(4)
+    return new WebAssembly.Memory({ initial: 4, maximum: 100 })
+  }
+  const memory = left()
+  counted.madeIn(memory, ofPages(6), () => withPages(6))
+  expect([kernel.memoryHeld(), memory.buffer.byteLength / PAGE]).toEqual([6, 6])
+  counted.count(-6)
+  const fails = (): Image => {
+    throw new WebAssembly.LinkError("no instance")
+  }
+  expect(() => counted.madeIn(left(), ofPages(6), fails)).toThrow("no instance")
+  expect(kernel.memoryHeld()).toBe(0)
+  expect(() => counted.madeIn(left(), ofPages(LIMITS.pages), fails)).toThrow("no memory left")
+  expect(kernel.memoryHeld()).toBe(0)
 })
 test("the checked build notices when a Worker gives back more than it had", () => {
   const { budget: counted } = budget(true)
@@ -142,6 +221,7 @@ test("what is held for a file counts until it is given back once", () => {
   expect(kernel.memoryHeld()).toBe(0)
 })
 
+const KILLED = 137
 const EXIT = {
   module: "wasi_snapshot_preview1",
   name: "proc_exit",
@@ -157,9 +237,9 @@ const ends = (more: Partial<Shape>): Bytes =>
 async function withFiles(
   memory: MemoryLimits,
   files: Readonly<Record<string, Bytes>>,
-  away?: Admission["away"],
+  more?: Parameters<typeof bootReleased>[0],
 ): Promise<SuspendHost> {
-  const host = await bootReleased({ memory, away, checked: true, diagnostic: () => {} })
+  const host = await bootReleased({ memory, checked: true, diagnostic: () => {}, ...more })
   host.files.makeDirs("/work")
   for (const [name, bytes] of Object.entries(files))
     await host.files.put(`/work/${name}`, bytes, 0o755)
@@ -184,12 +264,12 @@ testReleased(
   60_000,
 )
 testReleased("a program gets its memory only when the page has counted it", async () => {
-  const memory = { pages: LIMITS.pages, spare: 0, small: LIMITS.small }
+  const memory = { ...LIMITS, spare: 0 }
   const host = await bootReleased({ memory, checked: true })
   const clear = async (): Promise<number> =>
     (await sh(host, "", { argv: ["/usr/bin/clear"] })).status
   expect(await clear()).toBe(0)
-  const program = host.programOf(host.image.entries.findIndex(({ name }) => name === "clear"))
+  const program = host.programs.of(host.image.entries.findIndex(({ name }) => name === "clear"))
   const { initial, maximum } = program.outside!
   let made = 0
   program.outside = {
@@ -211,6 +291,88 @@ testReleased("a program gets its memory only when the page has counted it", asyn
   expect(made).toBe(1)
   isRight(host)
 })
+testReleased(
+  "the tables of a program count in every instance, also in those of its threads",
+  async () => {
+    const table = MOST_ENTRIES - EMPTY_TABLE
+    const host = await withFiles(LIMITS, {
+      own: ends({ table }),
+      few: meeting(3, { table }),
+      // The engine puts these into the memory with each instance, so the first thread needs two of them.
+      filled: meeting(3, { table, data: [{ at: 64, bytes: Uint8Array.of(1) }] }),
+      many: meeting(LIMITS.pages / FULL_PAGES, { table }),
+    })
+    const { kernel, slots } = host
+    expect(await started(host, "own")).toBe("0\n")
+    isRight(host)
+    expect(slots.held).toBeGreaterThan(FULL_PAGES)
+    expect(await started(host, "few")).toBe("0\n")
+    // Those of its threads are kept for the next time.
+    expect(kernel.memoryHeld()).toBeGreaterThan(slots.held + FULL_PAGES)
+    for (const [name, status] of [
+      ["filled", 0],
+      ["many", KILLED],
+      ["few", 0],
+    ] as const) {
+      expect(await started(host, name)).toEndWith(`${status}\n`)
+      slots.makeRoom()
+      expect(kernel.memoryHeld()).toBe(0)
+    }
+  },
+  60_000,
+)
+testReleased(
+  "a Worker keeps only some instances of programs with threads, and the tables of the others count no more",
+  async () => {
+    const programs = Array.from({ length: 8 }, (_, mark) => `threads${mark}`)
+    const host = await withFiles(
+      LIMITS,
+      Object.fromEntries(
+        programs.map((name, mark) => [
+          name,
+          meeting(1, { table: MANY, customs: [["mark", Uint8Array.of(mark)]] }),
+        ]),
+      ),
+    )
+    const { kernel, shared, slots } = host
+    const counted: number[] = []
+    for (const name of programs) {
+      expect(await started(host, name)).toBe("0\n")
+      counted.push(kernel.memoryHeld() - slots.held)
+    }
+    const [one, all] = [counted[0]!, counted.at(-1)!]
+    expect(one).toBeGreaterThan(0)
+    expect(shared.counts.made).toBe(2 * programs.length)
+    expect(all).toBeLessThan(one * programs.length)
+    slots.makeRoom()
+    expect(kernel.memoryHeld()).toBe(0)
+  },
+  60_000,
+)
+testInRust(
+  "a program that begins in the memory of another one has only its own tables",
+  async () => {
+    const table = MOST_ENTRIES - EMPTY_TABLE
+    const host = await withFiles(
+      LIMITS,
+      { first: ends({ table }), next: ends({ table, pages: 3 }), last: ends({ pages: 5 }) },
+      {
+        // Otherwise the first few would each get a memory of their own.
+        kept: { slots: 12, pages: 480, grown: 32, own: 0 },
+      },
+    )
+    const { kernel, slots } = host
+    for (const name of ["first", "next", "last"]) {
+      const { passedOn } = slots.counts
+      expect(await started(host, name)).toBe("0\n")
+      expect([name, slots.counts.passedOn > passedOn]).toEqual([name, name !== "first"])
+      isRight(host)
+    }
+    slots.makeRoom()
+    expect(kernel.memoryHeld()).toBe(0)
+  },
+  60_000,
+)
 /** Make the file of a program as long as this, without anything in it. */
 function lengthen({ files }: SuspendHost, name: string, bytes: number): void {
   const handle = files.open(ROOT_INO, `/work/${name}`, OpenFlag.WRITE, 0)
@@ -223,7 +385,10 @@ testReleased(
   async () => {
     const empty = ends({}).slice(0, HEADER_BYTES)
     // There is room for this one.
-    const large = await withFiles({ pages: 1 << 17, spare: 256, small: 256 }, { huge: empty })
+    const large = await withFiles(
+      { pages: 1 << 17, spare: 256, small: 256, shared: 1024 },
+      { huge: empty },
+    )
     lengthen(large, "huge", 1024 * MIB + 1)
     expect(await started(large, "huge")).toContain(NO_ROOM)
     isRight(large)
@@ -242,10 +407,11 @@ testReleased(
     const bad = good.slice()
     bad[HEADER_BYTES] = 0xff
     const held: number[] = []
-    const host = await withFiles(LIMITS, { good, bad }, async (source, checked) => {
+    const away: Admission["away"] = async (source, checked) => {
       held.push(host.kernel.memoryHeld() - host.slots.held)
       return admitted(source, rewriteInterruptsOwned, checked)
-    })
+    }
+    const host = await withFiles(LIMITS, { good, bad }, { away })
     expect(await started(host, "good")).toBe("0\n")
     isRight(host)
     expect(await started(host, "bad")).not.toBe("0\n")

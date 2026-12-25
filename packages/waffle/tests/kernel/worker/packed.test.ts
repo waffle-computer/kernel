@@ -4,7 +4,7 @@ import { WAFFLIFY_REVISION } from "../../../core/wasi/prepared-receipt.ts"
 import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { companionOf, compile, compileNow } from "../../../kernel/worker/compile.ts"
 import { withSection } from "../../../kernel/worker/pack.ts"
-import { prepare } from "../../../kernel/worker/prepare.ts"
+import { prepare } from "../../../kernel/worker/prepare/prepare.ts"
 import {
   filesBeside,
   OtherVersion,

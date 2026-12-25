@@ -9,6 +9,9 @@ interface NamedScript {
   readonly name: string
   readonly script: Script
 }
+/** A command that prints these bytes. */
+export const print = (bytes: Uint8Array): string =>
+  `printf '${Array.from(bytes, (byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("")}'`
 const NAME_LENGTH = 100
 /** A disk may be slow, and that is no hang. */
 const LIMIT_MS = 30_000

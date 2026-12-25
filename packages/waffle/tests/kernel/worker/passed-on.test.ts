@@ -2,19 +2,14 @@
  * Once a Worker has seven memories, that of a program that has run only once goes to the next new program. Only with the core
  * in Rust.
  */
-import { expect, test } from "bun:test"
+import { expect } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { MEMORY } from "../../../kernel/worker/memory-budget.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { Core, coreNamed } from "../core/builds.ts"
-import { testReleased } from "../program-tests.ts"
+import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { build, call, constant } from "./module.ts"
 
-const isInRust = coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
-const [testInRust, testInTypeScript] = isInRust
-  ? [testReleased, test.skip]
-  : [test.skip, testReleased]
 const boot = (more: Parameters<typeof bootReleased>[0] = {}) =>
   bootReleased({ checked: true, ...more })
 /** So many memories are made before one is handed on. */

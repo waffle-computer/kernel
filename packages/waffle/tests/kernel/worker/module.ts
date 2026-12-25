@@ -1,5 +1,5 @@
 /** Writes small Wasm modules by hand: valid ones that no compiler makes, and some that are not valid. */
-import type { Prepared } from "../../../kernel/worker/prepare.ts"
+import type { Prepared } from "../../../kernel/worker/first-memory.ts"
 import {
   Cursor,
   FUNCREF,
@@ -49,6 +49,8 @@ export interface Shape {
   readonly memoryExport?: string
   readonly globals?: readonly (readonly number[])[]
   readonly table?: number
+  /** How large the tables after that one are. */
+  readonly moreTables?: readonly number[]
   readonly elements?: readonly number[]
   /** Without an address, the program has to put it there itself. */
   readonly data?: readonly { readonly at?: number; readonly bytes: Uint8Array }[]
@@ -76,7 +78,7 @@ export const wide = (value: bigint): number[] => {
   }
 }
 /** An instance of a prepared program, which has a memory of the size that it asks for. */
-export const instanceOf = (
+export const withMemory = (
   { bytes, outside }: Prepared,
   imports: WebAssembly.Imports = {},
 ): WebAssembly.Instance =>
@@ -96,6 +98,7 @@ export function build(shape: Shape): Uint8Array<ArrayBuffer> {
     memoryExport = "memory",
     globals = [],
     table,
+    moreTables = [],
     elements,
     data = [],
     exports = [],
@@ -122,7 +125,9 @@ export function build(shape: Shape): Uint8Array<ArrayBuffer> {
     .concat(sharedMemory)
   if (imported.length > 0) section(Section.IMPORT, vector(imported))
   section(Section.FUNCTION, vector(functions.map((_, i) => u32(imports.length + i))))
-  if (table !== undefined) section(Section.TABLE, [1, FUNCREF, 0].concat(u32(table)))
+  const tables = table === undefined ? [] : [table].concat(moreTables)
+  if (tables.length > 0)
+    section(Section.TABLE, vector(tables.map((entries) => [FUNCREF, 0].concat(u32(entries)))))
   if (!shared)
     section(
       Section.MEMORY,
