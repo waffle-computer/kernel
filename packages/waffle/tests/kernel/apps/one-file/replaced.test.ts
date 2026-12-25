@@ -36,7 +36,7 @@ test(
         expect(await run(dir, PATH, NOTHING, 0)).toBe(OTHER)
       }
       await clear(files, dir)
-      isClean()
+      await isClean()
     }
     // Never a mixture of both. In the Worker that gets it, no call is left that could say why it can't run.
     const known: readonly number[] = [LOOKED_AT, OTHER, ETXTBSY, Errno.NOEXEC, Signal.KILL]
