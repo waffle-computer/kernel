@@ -19,6 +19,7 @@ import { pageFilesCases } from "./page-files/cases.ts"
 import { signalCases } from "./page-files/signal-cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
 import { streamCases } from "./streams/cases.ts"
+import { programCases } from "../../../page/programs/cases.ts"
 // For the suite `page-tabs`.
 import "./tabs/in-page.ts"
 
@@ -34,6 +35,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   network: networkCases,
   observe: observeCases,
   "page files": pageFilesCases.concat(signalCases),
+  programs: programCases,
   rooted: rootedCases,
   streams: streamCases,
 }
