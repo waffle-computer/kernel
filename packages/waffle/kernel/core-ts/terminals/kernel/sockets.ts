@@ -179,7 +179,9 @@ export class Sockets implements FileType {
     for (const [socket, from, to, peer] of [[one, back, there, otherSlot], [other, there, back, oneSlot]] as const) {
       this.put(socket, K.In, from + 1)
       this.put(socket, K.Out, to + 1)
-      this.put(socket, K.PeerPid, peer === NONE ? 0 : kernel.proc(kernel.homeOf(peer), P.Pid))
+      const home = peer === NONE ? NONE : kernel.homeOf(peer)
+      this.put(socket, K.PeerPid, home === NONE ? 0 : kernel.proc(home, P.Pid))
+      this.put(socket, K.PeerImage, home === NONE ? 0 : kernel.proc(home, P.Executed))
       this.put(socket, K.State, SocketState.CONNECTED)
     }
     return true

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test"
 import {
-  DiskHold,
   FileState,
   Head,
   layoutOf,
@@ -11,7 +10,7 @@ import {
   StoreErrno as Errno,
   type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
-import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
+import { fileState, isLetGo, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { runDisk } from "../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -80,15 +79,14 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
   const store = new SharedStore(memory, at, 1)
   const { w } = store
   const seen: Seen = { lastFlushes: 0, lastQuestions: 0, asked: 0 }
-  const isGivenUp = (): boolean => Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO
   file.flush = () => {
     data.flush()
-    if (!isGivenUp()) return
+    if (!isLetGo(w)) return
     seen.lastFlushes++
     duringLastFlush?.(store)
   }
   file.isCurrent = async () => {
-    if (isGivenUp()) seen.lastQuestions++
+    if (isLetGo(w)) seen.lastQuestions++
     return true
   }
   // Whoever asks the disk Worker for room waits until the file is back. Here that counts as not written.
