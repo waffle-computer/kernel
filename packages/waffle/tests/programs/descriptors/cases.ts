@@ -437,6 +437,21 @@ const cases: readonly Case[] = first.concat(
   redirects,
   [
     {
+      name: "a read or write of nothing may name any address, and one of a byte may not",
+      script: "nowhere",
+      out: lines(
+        "write nothing: 0",
+        "read nothing: 0",
+        "no pieces for readv: 0",
+        "no pieces for writev: 0",
+        "an empty piece between two others for writev: 2",
+        "and for readv: 2",
+        "it has read ab",
+        "write one byte: EFAULT",
+        "one piece for writev: EFAULT",
+      ),
+    },
+    {
       name: "the links of pipes, sockets and events say what they are",
       script: "fd-links kinds",
       out: lines(
