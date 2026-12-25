@@ -252,13 +252,14 @@ store. It still checks and records everything the rewrite path does:
 - the module's memory declaration, its thread declaration and its default-launcher summary;
 - with symbol diagnostics on, the module-name nonce and the source hash and function map.
 
-A mismatch at load time is `ENOEXEC`.
+A mismatch at load time is `ENOEXEC`. When the page loads the program of a package, the start fails with
+`EIO` instead, and `onLoad` gets the error with the code `ENOEXEC`.
 Prepared bytes can't be prepared again, so a receipt from another revision names the rebuild.
 
 Registration copies the receipt and freezes the copy, so a page that changes its receipt object
 afterwards doesn't change what the loader checks. Registration only copies it: a receipt that
 isn't plain data, such as one holding a function, is a `TypeError` when the program is
-registered, while a receipt with a wrong shape is `ENOEXEC` when the program loads.
+registered, while a receipt with a wrong shape is a mismatch when the program loads.
 
 A receipt pins the bytes, the way a subresource integrity hash does, but it does not prove they
 are the tool's output: that is the page's claim. The import check shows the instrumentation

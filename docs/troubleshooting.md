@@ -52,7 +52,7 @@ Inspect `exit.error`:
 | `ELOOP` | Resolve the symlink loop before retrying. |
 | `EAGAIN` | Check process and launch capacity. Reap children before retrying. |
 | `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                         |
-| `EIO`     | A URL fetch failed or the adapter launcher threw.                                                                                    |
+| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` gets the reason.                       |
 | `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                   |
 | `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage). |
 

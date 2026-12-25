@@ -375,7 +375,7 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
   expect(await world.exit("/bin/changed")).toMatchObject({ code: 0 })
   for (const [name, prepared] of Object.entries(wrong)) {
     await installPrograms(world.runtime, [one(name, { prepared })])
-    expect(await world.exit(`/bin/${name}`)).toMatchObject({ error: "ENOEXEC" })
+    expect(await world.exit(`/bin/${name}`)).toMatchObject({ error: "EIO" })
   }
   const code = failureOf(installPrograms(world.runtime, [one("code", { prepared: () => 1 })]))
   expect(await code).toBeInstanceOf(TypeError)
@@ -385,7 +385,7 @@ test("a program with a receipt is refused when the kernel can know no more", asy
   await installPrograms(world.runtime, [one("late", { prepared: await receiptFor(WASM) })])
   for (let number = 1; number <= MAX_PROGRAMS; number++)
     world.image.vouched.add(new Int32Array(SOURCE_WORDS).fill(number), 1)
-  expect(await world.exit("/bin/late")).toMatchObject({ error: "ENOEXEC" })
+  expect(await world.exit("/bin/late")).toMatchObject({ error: "EIO" })
 })
 test("the page vouches for a program with a receipt before its file has the bytes, and for no other one", async () => {
   const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })

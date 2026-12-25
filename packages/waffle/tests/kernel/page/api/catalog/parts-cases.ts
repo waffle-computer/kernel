@@ -6,6 +6,7 @@ import {
 } from "../../../../../programs/index.ts"
 import { describeProgram } from "../../../runner/linked-members.ts"
 import { type PageCase, textOf } from "../case.ts"
+import { fails, ioError, isCutOff, isRight, startTwice } from "./first-load.ts"
 
 /** As the test's build leaves them. Nobody has prepared either for the kernel. */
 const CORE_URL = "/parts.raw"
@@ -14,14 +15,14 @@ const PARTS = "/usr/bin/parts"
 const bytesOf = async (url: string, signal: AbortSignal): Promise<Uint8Array> =>
   new Uint8Array(await (await fetch(url, { signal })).arrayBuffer())
 
-/** The program, and which of its files the page has asked for. */
-function program(isBroken = false) {
+/** The program, and which of its files the page has asked for. `first` is what happens to its library. */
+function program(first = isRight) {
   const seen: string[] = []
   const get = (url: string) => async (signal: AbortSignal) => {
     const isFirst = !seen.includes(url)
     seen.push(url)
-    if (isBroken && isFirst && url === LIBRARY_URL) throw new Error("the first load fails")
-    return bytesOf(url, signal)
+    const bytes = await bytesOf(url, signal)
+    return isFirst && url === LIBRARY_URL ? first(bytes) : bytes
   }
   const source = linkedSource(
     describeProgram(get(CORE_URL), [{ id: "library", source: get(LIBRARY_URL) }]),
@@ -47,15 +48,23 @@ export const partsCases: readonly PageCase[] = [
     name: "a library that doesn't come ends one start, and the next one works",
     right: ["failed\nthe library: 6\n", 4],
     async got(place) {
-      const { pkg, seen } = program(true)
+      const { pkg, seen } = program(fails)
       await installPrograms(place.runtime, [pkg])
       const { out } = await place.sh("parts 2>/dev/null || echo failed; parts")
       return [out, seen.length]
     },
   },
   {
+    name: "a program whose library arrives cut off is no script for a shell, and the next start loads it again",
+    right: [{ out: "126\nthe library: 6\n", err: ioError(PARTS), refused: ["ENOEXEC"] }, 4],
+    async got(place) {
+      const { pkg, seen } = program(isCutOff)
+      return [await startTwice(place, PARTS, pkg), seen.length]
+    },
+  },
+  {
     name: "a library that is no module ends each start, and the page hears which part it is",
-    right: [["start-failed 8", "start-failed 8"], 2, true],
+    right: [["start-failed 5", "start-failed 5"], 2, true],
     async got({ runtime }) {
       const html = async () => new TextEncoder().encode("<!doctype html>")
       const core = (signal: AbortSignal) => bytesOf(CORE_URL, signal)

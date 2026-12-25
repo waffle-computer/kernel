@@ -3,9 +3,8 @@
  * a source that stands for nothing. Whoever wants the program asks for that one, and the load gives the files the right one.
  */
 import { ProgramConflictError, type ProgramLoadState } from "../../types/programs.ts"
-import { ExecutableFormatError } from "../../../../proc/start-errno.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
-import { Errno, NONE, SOURCE_WORDS } from "../../../core.ts"
+import { NONE, SOURCE_WORDS } from "../../../core.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import { isSameSource, sourceOf } from "../../../late/source.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
@@ -139,13 +138,16 @@ export class Payload {
     if (this.forget.has(contents)) return
     this.forget.set(contents, this.supplies.add(contents.source, this.bring))
   }
+  /**
+   * To a program, bytes that the page refuses are a file that can't be read. After `ENOEXEC` a shell would read the file as
+   * a script, and that could be the next load, with other bytes. Only `onLoad` hears why.
+   */
   private readonly bring = async (source: Int32Array): Promise<Uint8Array> => {
     try {
       return isSameSource(source, this.unknown.source)
         ? await this.first()
         : await this.again(source)
     } catch (error) {
-      if (error instanceof ExecutableFormatError) throw new CannotBring(Errno.NOEXEC)
       throw error instanceof KernelError ? new CannotBring(error.errno) : error
     }
   }
