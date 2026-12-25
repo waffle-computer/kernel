@@ -886,7 +886,7 @@ export abstract class Host implements Lifecycle {
     const child = this.child(parent, slot)
     const pages = pagesOf(image)
     const { program } = image
-    const copy = this.room.take(parent, program) ?? this.room.toCopy(child, program, pages)
+    const copy = this.room.take(parent, program, pages) ?? this.room.toCopy(child, program, pages)
     if (!copy) {
       child.over = signaled(Signal.KILL)
       this.kernel.forgetChild(slot)

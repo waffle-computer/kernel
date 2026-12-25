@@ -7,7 +7,7 @@ import { testReleased } from "../program-tests.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { brokenRules, Kernel, P, Task } from "../core.ts"
-import { spareMemory } from "../../../kernel/worker/program.ts"
+import { sizeOf, spareMemory } from "../../../kernel/worker/program.ts"
 import { EMPTY_TABLE, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import type { MemoryLimits } from "../../../kernel/worker/instances/memory-budget.ts"
 import { Room } from "../../../kernel/worker/instances/room.ts"
@@ -330,6 +330,25 @@ testReleased(
     isRight(host)
   },
 )
+
+testReleased("a program that has grown gets no instance from before that", async () => {
+  const host = await withPrograms({})
+  await sh(host, "(:); :")
+  const program = await host.programFor("dash")
+  const room = new Room(host.kernel, host.instances, undefined)
+  const [p, at] = [new Task(0, 1), { rounds: undefined }]
+  const [before, after] = [100, 300]
+  const reserve = (pages: number): number => room.toGoOn(p, program, at, pages)
+  // It has grown since it asked.
+  expect(reserve(before)).toBe(0)
+  expect([room.take(p, program, after) === undefined, room.has(p)]).toEqual([true, false])
+  // It asks again.
+  expect([reserve(before), reserve(after)]).toEqual([0, 0])
+  const image = room.take(p, program, after)!
+  expect(sizeOf(image)).toBe(after)
+  host.instances.give(image)
+  isRight(host)
+})
 
 testReleased("an instance whose first bytes find no room gives its memory back", async () => {
   let refusals = Infinity
