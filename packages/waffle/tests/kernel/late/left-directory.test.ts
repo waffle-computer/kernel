@@ -1,7 +1,6 @@
 /** A lookup that waits for a name goes on in the directory where it began, although another thread leaves that one meanwhile. */
 import { expect, test } from "bun:test"
-import { BLOCK } from "../../../kernel/abi/calls.ts"
-import { Stat } from "../../../kernel/abi/wire.ts"
+import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
 import { type CombinedCalls, P, type Question, ROOT_INO, type Task } from "../core.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
 import { thread } from "../compare/case.ts"

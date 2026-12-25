@@ -49,8 +49,6 @@ export enum Kept {
   Terminals = 4,
 }
 export const NONE = -1
-/** `AT_FDCWD` in Waffle's libc. */
-export const AT_CWD = -2
 export const ROOT_UID = 0
 /** The user and the group that Waffle's libc gives every program. */
 export const USER = 1000

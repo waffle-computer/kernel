@@ -11,13 +11,12 @@
  * 5. the path, name by name: not a directory, no permission to search it, a name above 255 bytes, no such name;
  * 6. `open`: a link, not a directory, a directory opened for writing, no permission.
  */
-import { GONE } from "../../abi/calls.ts"
+import { AT_CWD, GONE } from "../../abi/calls.ts"
 import { resultOf } from "../../abi/imports.ts"
 import type { Seat } from "../../abi/placement.ts"
 import type { Guest } from "../../abi/wire.ts"
 import { isUnfinished } from "../../files/src/shared/shared-store.ts"
 import type { CombinedCalls } from "../calls.ts"
-import { AT_CWD } from "../kernel/layout.ts"
 import type { Task } from "../task.ts"
 import { isElsewhere } from "./fast.ts"
 

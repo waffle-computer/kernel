@@ -13,6 +13,8 @@ import type { LentBytes, LentView } from "./guest.ts"
 
 export const BLOCK = -0x10000
 export const GONE = -0x10001
+/** `AT_FDCWD` in Waffle's libc. */
+export const AT_CWD = -2
 
 /** Filled in by `stat` and `fstat`. One record is reused for every call. */
 export class Stat {

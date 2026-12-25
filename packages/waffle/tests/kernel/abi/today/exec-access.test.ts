@@ -1,9 +1,9 @@
 /** `exec_access` waits for a file that is on its way, and ends for the same signals as `exec` does. */
 import { expect, test } from "bun:test"
-import { BLOCK, type Calls } from "../../../../kernel/abi/calls.ts"
+import { BLOCK, type Calls, type Stat } from "../../../../kernel/abi/calls.ts"
 import { makeImports } from "../../../../kernel/abi/imports.ts"
 import { Jspi, jspiPlacement, newSeat } from "../../../../kernel/abi/placement.ts"
-import { EINTR, FT_FILE, Guest, type Stat, writeByteString } from "../../../../kernel/abi/wire.ts"
+import { EINTR, FT_FILE, Guest, writeByteString } from "../../../../kernel/abi/wire.ts"
 
 type Nobody = object
 const PATH = "/late/tool"

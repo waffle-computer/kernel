@@ -1,6 +1,7 @@
 // The kernel's tables and the operations on them. Every Worker runs this code on the same shared
 // words. One lock guards all of it, and the file store too. Every change to a live word is first noted in the
 // undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
+import { AT_CWD } from "../../abi/calls.ts"
 import { sharedNow } from "../../../../store/clock.ts"
 import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock, type UnderLock } from "../../files/src/shared/lock.ts"
@@ -15,7 +16,6 @@ import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
 import {
   Access,
-  AT_CWD,
   BLOCK_BASE,
   BLOCK_BYTES,
   ChildNews,

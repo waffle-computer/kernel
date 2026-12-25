@@ -39,7 +39,7 @@ function kernelWith(handlers: readonly (readonly Handler[])[]) {
     spent: () => false,
     tick: () => 0,
     deliverable: () => due.length > 0,
-    handling: () => () => current!.asksToEnd,
+    handling: () => () => current?.asksToEnd === true,
     isAskedToEnd: () => due.some(({ asksToEnd }) => asksToEnd),
   } as unknown as Calls<Nobody>
   const dispatch = (): number => {
