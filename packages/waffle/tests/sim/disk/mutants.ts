@@ -64,7 +64,7 @@ export const OWN_RECORD_STRANGE: SuiteMutant = {
 export const FREED_BLOCK_USED: SuiteMutant = {
   name: "freed-block-used-at-once",
   file: diskFile("held.ts"),
-  find: "from: this.flushes + 1 + APART })",
+  find: "from: this.flushes + 1 + this.apart })",
   replace: "from: this.flushes + 1 })",
   caughtBy: OrderCheck.STATE,
 }
@@ -94,8 +94,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "block-reused-too-early",
     file: DISK,
-    find: "freed: (block: number) => void this.freed.push(block),",
-    replace: "freed: (block: number) => this.space.release(block),",
+    find: "      this.freed.push(block)\n",
+    replace: "      this.space.release(block)\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "refused-commit-frees-nothing",
   },
@@ -206,6 +206,8 @@ export const mutants: readonly DiskDefect[] = [
         this.writeRun(copies, done, run.count, run.block, list)
         done += run.count
         // Whoever needs a page from disk should not have to wait for all of a large commit.
+        if (done - served < pause) continue
+        served = done
         this.serveLoads(false)
       }
 `,

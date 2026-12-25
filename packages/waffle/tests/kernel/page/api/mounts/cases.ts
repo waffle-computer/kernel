@@ -1,6 +1,6 @@
 /** File systems beside the root in a real browser, with real programs in them and a real disk below. */
 import type { MountSpec } from "../../../../../kernel/page/types/mounts.ts"
-import type { RuntimeOptions } from "../../../../../runtime.ts"
+import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import type { PageCase } from "../case.ts"
 import { errnoOf, inOwn, saved } from "../files/cases.ts"
 import { openBeside, sh } from "../life/in-page.ts"
@@ -169,6 +169,40 @@ export const mountCases: readonly PageCase[] = [
           await write("/work/on-disk", 16),
         ]
       })
+    },
+  },
+  {
+    name: "without a saved workspace the budget is for / and /run together, however large it is",
+    right: ["4\n4\n", "none", "none", 28, 28, "none", "large", "none", "works\n"],
+    async got({ runtime }) {
+      await runtime.dispose()
+      const inBudget = <T>(tmpfsBytes: number, work: (own: Runtime) => Promise<T>): Promise<T> =>
+        inOwn({ filesystemBudget: { tmpfsBytes } }, ({ runtime: own }) => work(own))
+      const sizes = "fills-mount / /run"
+      const writeIn =
+        ({ filesystem }: Runtime) =>
+        (path: string, mib: number): Promise<unknown> =>
+          errnoOf(filesystem.writeFile(path, new Uint8Array(mib * MIB).fill(1)))
+      const small = await inBudget(4 * MIB, async (own) => {
+        const write = writeIn(own)
+        const all = [
+          await sh(own, sizes),
+          await write("/work/most", 2),
+          // The system itself has a few files.
+          await write("/run/much", 1.5),
+          await write("/run/rest", 1),
+          await write("/work/more", 1),
+        ]
+        await own.filesystem.remove("/work/most")
+        return all.concat(await write("/run/again", 1.5))
+      })
+      const large = await inBudget(Number.MAX_SAFE_INTEGER, async (own) => {
+        const blocks = (await sh(own, sizes)).trim().split("\n").map(Number)
+        const isLarge = blocks.length === 2 && blocks.every((count) => count > 2 ** 22)
+        return [isLarge ? "large" : blocks, await writeIn(own)("/work/file", 20)]
+      })
+      // Not even enough for what the system itself writes. It starts all the same.
+      return small.concat(large, await inBudget(1, (own) => sh(own, "echo works")))
     },
   },
   {

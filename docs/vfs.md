@@ -97,10 +97,10 @@ await mounts.unmount(cache.id)
 - **`list()`** answers at once, with an empty list until the runtime has started. It names each mount by the path that it has
   now. After the runtime has lost its workspace, it throws.
 - **Limits.** `filesystemBudget.tmpfsBytes` is what all `tmpfs` mounts may have together, and `maxBytes` what one of them may
-  have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB beside a saved
-  root. Without a saved root it is 8 MiB for now, whatever a larger budget says. A budget below 8 MiB counts for each mount
-  by itself.
-- **How many files.** Beside a saved root, all mounts in memory together may have 2,048 files, folders and links, and 4,096
+  have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB. Without a saved
+  root, the files of the root count too, see [Without storage](storage.md#without-storage). Beside a saved root, a budget
+  below 8 MiB counts for each mount by itself.
+- **How many files.** All mounts in memory together may have 2,048 files, folders and links, and 4,096
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
   their room. Deleting files makes room again. `statfs` tells how many still fit.

@@ -2,6 +2,7 @@ import {
   FileType,
   ROOT_INO,
   checksum,
+  Durable,
   failForGood,
   Head,
   type Layout,
@@ -187,7 +188,7 @@ function show(
     repeat: readOnly,
   })
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  w[Head.DURABLE] = 1
+  w[Head.DURABLE] = Durable.DISK
   failForGood(w)
   return { disk, missing }
 }

@@ -2,10 +2,10 @@
 import { readQuery } from "../../../../browser/net/dns-message.ts"
 import type { ConnectSource } from "../../../../browser/net/lookup/address-order.ts"
 import type { DnsExchange } from "../../../../browser/net/lookup/dns-send.ts"
-import { inetNtop } from "../../../../browser/net/lookup/inet-text.ts"
 import { IPV6_BYTES } from "../../../../browser/net/net-constants.ts"
 import { type LookupRequest, lookupName } from "./name-lookup.ts"
 import type { NetworkEgress } from "../../../../browser/net/outbound.ts"
+import { isOwnAddress } from "../../../../browser/net/own-address.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { Questions } from "../../../sockets/questions.ts"
 import type { RuntimeNetworkLookupResult } from "../../types/network.ts"
@@ -14,10 +14,6 @@ import { isErrno } from "../files/steps.ts"
 
 const HOSTS = "/etc/hosts"
 const MOST_HOSTS = 1 << 20
-/**
- * What a program's socket reaches without a way out. The kernel leads `0.0.0.0` and `::` here too, but not `::ffff:0.0.0.0`.
- */
-const HERE = /^(::1?$|0\.0\.0\.0$|(::ffff:)?127\.)/
 /** What a socket here has as its own address, whichever address of this computer it talks to. One of IPv6 has it for those of IPv4 too. */
 const OWN_V4 = Uint8Array.of(127, 0, 0, 1)
 const OWN_V6 = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
@@ -63,7 +59,7 @@ export class NameService {
 function sourceFor(egress: NetworkEgress | undefined): ConnectSource {
   return (address) => {
     const isV6 = address.length === IPV6_BYTES
-    if (HERE.test(inetNtop(address))) return isV6 ? OWN_V6 : OWN_V4
+    if (isOwnAddress(address)) return isV6 ? OWN_V6 : OWN_V4
     return egress?.datagram && new Uint8Array(address.length)
   }
 }

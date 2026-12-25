@@ -107,10 +107,13 @@ export {
 export {
   DiskHold,
   DiskState,
+  Durable,
+  END,
   FIRST_COOKIE,
   FIRST_VOLUME,
   FileState,
   Head,
+  InodeField,
   LOAD_NAMES,
   LOAD_ROOM,
   type Layout,
