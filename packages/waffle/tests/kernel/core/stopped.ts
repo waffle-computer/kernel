@@ -1004,6 +1004,14 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => write(h, 0, 5),
   },
+  "take the name of a process away": {
+    prepare: (h) => {
+      h.addProc()
+      h.world.kernel.commands.rename(h.task.slot, "its-old-name")
+      h.open("/proc/self/comm", { write: true })
+    },
+    call: (h) => write(h, 0, 0),
+  },
   mkdir: { call: (h) => mkdir(h, "/open/more") },
   "mkdir with a long name, where others were": {
     prepare: (h) => {
@@ -2125,8 +2133,11 @@ const READS_PROC = [
   "read it for the page",
 ]
 const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
-/** In TypeScript the page makes several calls for it. */
-const ONLY_IN_RUST = new Set(["the page's process begins in the root directory"])
+/** In TypeScript the page makes several calls for the first one, and half of the old name is there when the second one stops. */
+const ONLY_IN_RUST = new Set([
+  "the page's process begins in the root directory",
+  "take the name of a process away",
+])
 
 /** What the kernel does after a Worker that is lost, and has no name for outside of it. */
 interface Finishing {

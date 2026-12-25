@@ -263,6 +263,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   read_at: ["pread", "pread of several steps in a thread"],
   take_pages: ["long write", "long write in a thread"],
   write_pages: ["long write", "long write in a thread", "long write at the end of a full file"],
+  write_nothing: ["take the name of a process away"],
   give_pages_back: ["what an exception has left of a long write"],
   truncate: [
     "ftruncate to less",

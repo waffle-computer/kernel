@@ -1,5 +1,5 @@
 //! `statfs` and `fstatfs`: the kind of file system that a file is on, and its room.
-use crate::program::{Path, Span};
+use crate::program::{Path, Span, bad_address};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, registers};
@@ -71,7 +71,9 @@ fn tell_room(
         Ok(out) => out,
         Err(errno) => return Some(Err(errno.into())),
     };
-    let path = Path::of(path, bytes)?;
+    let Some(path) = Path::of(path, bytes) else {
+        return bad_address();
+    };
     let told = Starts::at(directory).find(|directory, _| {
         path.send();
         registers::statfs(directory, flags & wire::FOLLOW, path).result()

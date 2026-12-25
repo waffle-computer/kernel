@@ -105,11 +105,9 @@ export const FILE_CASES: Cases = {
   "open a device": { call: (p) => open(p, "/dev/null", { rights: READ_WRITE }) },
   "open a program of the image": { notInRust: true, call: (p) => open(p, "/bin/tool") },
   "open a path outside of the memory": {
-    notInRust: true,
     call: (p) => p.call("path_open_mode", CWD, FOLLOW, { at: FAR, length: 100 }, 0, 2, 0, 0, 0),
   },
   "open with no room for the descriptor": {
-    notInRust: true,
     call: (p) => p.call("path_open_mode", CWD, FOLLOW, "/etc", 0, 2, 0, 0, 0, { at: FAR }),
   },
   "make a file": { call: (p) => open(p.as(OWNER), "/home/u/fresh", CREATE) },
@@ -160,7 +158,6 @@ export const FILE_CASES: Cases = {
   "look at a file in vain": { call: (p) => stat(p.as(STRANGER), "/homel/file") },
   "look at a link": { call: (p) => stat(p, "/l1", 0) },
   "look with little room": {
-    notInRust: true,
     call: (p) => p.call("path_filestat_ext", CWD, FOLLOW, "/etc", STAT_BYTES - 8),
   },
   dup: { prepare: (p) => open(p, "/etc"), call: (p) => p.call("dup", 0) },
@@ -255,7 +252,6 @@ export const FILE_CASES: Cases = {
     call: (p) => p.read(0, 100),
   },
   "read into what is not there": {
-    notInRust: true,
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => p.call("fd_read", 0, { at: FAR, length: 1 }, { at: 0 }),
   },
@@ -423,7 +419,6 @@ export const FILE_CASES: Cases = {
     call: (p) => telling(p).write(0, 5000),
   },
   "write a file that is only read": {
-    notInRust: true,
     prepare: (p) => open(p, "/open/a"),
     call: (p) => p.write(0, 100),
   },

@@ -189,7 +189,6 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => p.call("fd_filestat_ext", 0, STAT_BYTES - 8),
   },
   "look at an open file with no room": {
-    notInRust: true,
     prepare: (p) => open(p, "/open/a"),
     call: (p) => p.call("fd_filestat_get", 0, { at: FAR }),
   },
@@ -378,7 +377,6 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => p.readAt(0, 100, 10),
   },
   "read at a place before the start": {
-    notInRust: true,
     prepare: (p) => file(p, 100),
     call: (p) => p.readAt(0, -1, 10),
   },
@@ -395,7 +393,6 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => p.readAt(0, 0, 10),
   },
   "read at a place in what is not open for that": {
-    notInRust: true,
     prepare: (p) => open(p, "/open/a", { rights: READ_WRITE & ~READ }),
     call: (p) => p.readAt(0, 0, 10),
   },

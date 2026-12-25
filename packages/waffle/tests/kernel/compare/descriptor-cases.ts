@@ -85,7 +85,6 @@ const FLAGS: Cases = {
   },
   "flags of one that is not open": { call: (p) => flagsOf(p, NOBODY_HAS) },
   "flags with a wrong pointer": {
-    notInRust: true,
     prepare: (p) => open(p, "/etc"),
     call: (p) => p.call("fd_fdstat_get", 0, { at: FAR }),
   },
@@ -254,7 +253,6 @@ const UMASK: Cases = {
     call: (p) => p.call("umask", 0o077),
   },
   "a umask with a wrong pointer": {
-    notInRust: true,
     call: (p) => p.call("umask", 0o077, { at: FAR + 6 }),
   },
 }

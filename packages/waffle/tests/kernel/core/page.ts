@@ -301,8 +301,6 @@ const BROUGHT = "/open/net"
 const FEW_QUESTIONS = 5
 const LONGEST = `/${"d/".repeat(2047)}`
 const TOO_LONG = `${LONGEST.slice(0, 4095)}d`
-/** What Rust leaves to TypeScript. */
-const FOR_TYPESCRIPT: readonly string[] = [TOO_LONG]
 /** Only Rust says for it what it says for a descriptor of it, which has a number of its own. `terminal-names.ts` has the cases. */
 const TERMINAL = "/dev/tty"
 const PATHS: readonly string[] = [
@@ -964,7 +962,7 @@ const cases: Readonly<Record<string, Case>> = {
       if (path === TERMINAL) [theirs.ino, theirs.volume] = [mine.ino, mine.volume]
       if (want === 0) f.equal(what, factsOf(mine), factsOf(theirs))
     }
-    f.equal("paths for TypeScript", Array.from(elsewhere).join(), FOR_TYPESCRIPT.join())
+    f.equal("paths for TypeScript", Array.from(elsewhere).join(), "")
   },
   async "while the page has the lock, nobody comes between its look and its change"(f) {
     const inTypeScript = (_: Page, files: PageFiles): number =>

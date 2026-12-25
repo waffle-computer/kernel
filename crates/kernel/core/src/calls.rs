@@ -352,6 +352,9 @@ impl Given {
     }
 }
 
+/// Before a call has the lock, another thread can put something else at its descriptor. Then the call begins anew.
+pub const ANOTHER_BY_NOW: Refusal = Refusal::Busy;
+
 /// No path is empty, and none is too long.
 #[inline(always)]
 pub fn can_be_path(bytes: u32) -> Result<(), Errno> {

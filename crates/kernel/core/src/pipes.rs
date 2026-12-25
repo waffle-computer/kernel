@@ -78,7 +78,7 @@ pub fn wait_for_room(me: Locked, pipe: PipeId) -> &'static WaitList {
 #[inline(always)]
 fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
     if !is_open {
-        return Err(Refusal::NotHere);
+        return Err(Errno::EBADF.into());
     }
     if row.kind().is(end) {
         return Ok(row.pipe().get());

@@ -114,7 +114,9 @@ fn with_path(
     call: impl Fn(i32, Path) -> Answer,
 ) -> Here<u32> {
     turns::turns(bytes);
-    let path = Path::of(path, bytes)?;
+    let Some(path) = Path::of(path, bytes) else {
+        return program::bad_address();
+    };
     Starts::at(directory).find(|directory, _| {
         path.send();
         call(directory, path).result()
