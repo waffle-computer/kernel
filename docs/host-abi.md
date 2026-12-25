@@ -2594,6 +2594,9 @@ therefore asks guests to stop through the process outcome, which they poll:
 - What to poll: `runtime_proc.signal(0, 4)` (or the link loader's injected fatal checkpoint,
   which reads the same state). Poll it periodically while running guest code with no host
   calls, such as from a JavaScript engine's interrupt handler.
+  Programs share Workers, so this call is also where such code lets the others run: when the
+  program's turn is over, the call returns after theirs. It can therefore suspend the program. In a
+  program that shares its Worker, no JavaScript may stand between this call and the program's entry.
 - What means stop: the call throws instead of returning `0` once the process outcome is
   `signaled`. It never consumes a handled signal, and it ignores the interrupt cell.
 - The interrupt cell is not a stop flag. It is one Int32 word in the process's shared control
