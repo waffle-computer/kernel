@@ -24,6 +24,7 @@ export {
   hasBegun,
   isBeginning,
   startFor,
+  startLocked,
 } from "./core-ts/combined/kernel/apps.ts"
 export {
   codeOf,

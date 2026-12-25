@@ -54,11 +54,11 @@ export class Starting {
     private readonly page: number,
     private readonly request: Uint8Array,
     /** Only for process number 1 of a system: how TypeScript starts that. */
-    private readonly startFirst?: typeof startFor,
+    private readonly startFirst?: typeof startLocked,
   ) {}
 
   begin(): number {
-    const { kernel, page, request, startFirst = start } = this
+    const { kernel, page, request, startFirst = startLocked } = this
     return this.beginInRust() ?? kernel.update(() => startFirst(kernel, page, request))
   }
   private beginInRust(): number | undefined {
@@ -111,7 +111,8 @@ export function appCount(kernel: Kernel, app: number): number {
   })
 }
 
-function start(kernel: Kernel, page: number, request: Uint8Array): number {
+/** The same as part of a change of the tables. What it has changed before it refuses, that change has to take back. */
+export function startLocked(kernel: Kernel, page: number, request: Uint8Array): number {
   if (request.length <= START_BYTES) return -Errno.INVAL
   const head = new Int32Array(request.slice(0, START_BYTES).buffer)
   const given = head.subarray(Start.Descriptors)

@@ -180,8 +180,9 @@ const REQUEST: StartRequest = {
 }
 const start = (p: Program, more: Partial<StartRequest> = {}): number =>
   startFor(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }))
-const startsFirst = (p: Program): number =>
-  new Starting(p.kernel, p.task.slot, packStart(REQUEST), startFirst).begin()
+const startFirstWith = (p: Program, more: Partial<StartRequest> = {}): number =>
+  new Starting(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }), startFirst).begin()
+const startsFirst = (p: Program): number => startFirstWith(p)
 /** An app of three processes. Answers its number. */
 function app(p: Program): number {
   page(p)
@@ -214,6 +215,11 @@ const APPS: Cases = {
       startsFirst(p)
     },
     call: startsFirst,
+  },
+  "start process number 1 with a descriptor that is not there": {
+    isInPieces: true,
+    prepare: page,
+    call: (p) => startFirstWith(p, { descriptors: [99, NONE, NONE] }),
   },
   "start a program after process number 1": {
     isInPieces: true,

@@ -185,17 +185,10 @@ export class PageProcess {
   }
   /** The same for process number 1. There is one in the life of a system. */
   async startFirst(plan: StartPlan, mustGoOn: () => void): Promise<Program | undefined> {
-    const { startFirst, forgetFirst } = await import("./first.ts")
+    const { startFirst } = await import("./first.ts")
     const { kernel, slot, ending } = this
     const starting = new Starting(kernel, slot, requestFor(plan), startFirst)
-    try {
-      return await this.begin(starting, plan, ending, mustGoOn)
-    } catch (error) {
-      const forget = this.unlessStopped(() => forgetFirst(kernel))
-      if (!(error instanceof KernelError && error.errno === Errno.EXIST))
-        await kernel.whenTaken(forget, undefined, this.isPointless)
-      throw error
-    }
+    return this.begin(starting, plan, ending, mustGoOn)
   }
   private async begin(
     starting: Starting,
