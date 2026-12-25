@@ -56,6 +56,10 @@ export class Tab {
   /** When the browser stopped it, its last save was not done, or it waited for the volume. See `Known.STOPPED_IN_LINE`. */
   stoppedSaving = false
   stoppedInLine = false
+  /** It was left while its runtime was starting. See `Known.KEPT_WHILE_STARTING`. */
+  leftStarting = false
+  /** The site's data went while it opened the volume. See `Known.CLEARED_WHILE_OPENING`. */
+  clearedOpening = false
 
   constructor(
     readonly page: Page<PageProgram>,
@@ -63,6 +67,12 @@ export class Tab {
     isHidden: boolean,
   ) {
     this.isSeen = !isHidden
+  }
+  /** The site's data is gone, and with it the files that its runtime has open. */
+  isCleared(): void {
+    this.clears++
+    if (this.words) this.runtimeClears++
+    this.clearedOpening ||= this.isStarting && !this.words
   }
   get name(): string {
     return this.page.actor.name
@@ -75,6 +85,10 @@ export class Tab {
   }
   get leads(): boolean {
     return this.state.role === Role.Leader
+  }
+  /** It has the volume, and its runtime is not ready yet. */
+  get isStarting(): boolean {
+    return this.leads && !this.isReady
   }
   /** Its page can do something now. */
   get isRunning(): boolean {

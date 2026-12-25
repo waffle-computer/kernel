@@ -16,5 +16,16 @@ export const Known = {
    * can have the volume until somebody looks at that tab again.
    */
   STOPPED_IN_LINE: "known.a-stopped-tab-gets-the-volume",
+  /**
+   * Somebody goes to another site in a tab whose runtime has the volume and is still starting. A page that isn't a phone's gives
+   * the volume up only once its runtime has started. So the browser keeps the page together with the volume, and nobody else can
+   * have it until the browser drops the page.
+   */
+  KEPT_WHILE_STARTING: "known.a-kept-tab-has-the-volume",
+  /**
+   * The site's data is cleared just while a tab opens the volume's file. The tab ends, as it has to, but with the browser's own
+   * error. Nothing tells the person to load the page again.
+   */
+  CLEARED_WHILE_OPENING: "known.a-clear-ends-a-start-with-the-browsers-error",
 } as const
 export type Known = (typeof Known)[keyof typeof Known]

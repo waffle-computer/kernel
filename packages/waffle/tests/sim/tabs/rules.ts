@@ -32,6 +32,8 @@ export interface Tabs {
   tabOf(id: string | undefined): Tab | undefined
 }
 
+const BROWSERS_ERROR = /^volume shared: (NotFound|Unknown)Error/
+
 type Reasons = readonly (readonly [says: RegExp, isTrue: (tab: Tab) => boolean])[]
 const waitFor = ({ isReady }: Tab): Wait | undefined => (isReady ? undefined : Wait.Leader)
 /** Its runtime is from before a clear of the site's data. */
@@ -82,6 +84,8 @@ export class Rules {
   ended(tab: Tab): void {
     const { error } = tab.state
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
+    if (tab.clearedOpening && BROWSERS_ERROR.test(error.message))
+      return this.reach(Known.CLEARED_WHILE_OPENING)
     const isTold = (tab.clears > 0 && /cleared/.test(error.message)) || tab.hasCrashed
     this.check(Rule.TELLS_WHY, isTold, `a presence ends with "${error.message}"`, tab)
   }
@@ -117,6 +121,8 @@ export class Rules {
     const givesUp = tab.kind.parks || tab.isKept
     const isWrong = givesUp && hasVolume && !tab.stoppedSaving
     if (isWrong && tab.stoppedInLine) return this.reach(Known.STOPPED_IN_LINE)
+    if (isWrong && tab.isKept && tab.leftStarting && !tab.kind.parks)
+      return this.reach(Known.KEPT_WHILE_STARTING)
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
   }
   private lookAtLeader(tab: Tab): void {

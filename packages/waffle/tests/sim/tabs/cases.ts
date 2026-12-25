@@ -4,6 +4,7 @@ import { Engine } from "./browser/browser.ts"
 import { Known } from "./known.ts"
 
 const PHONE = { parks: true, isNewer: false, startsHidden: false } as const
+const DESKTOP = { ...PHONE, parks: false } as const
 const step = (act: Act, tab: number, waitMs = 0, detail = 0): Step => ({ act, tab, detail, waitMs })
 /** Long enough for everything that is under way. */
 const REST_MS = 6000
@@ -18,6 +19,17 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 export const knownCases: Readonly<Record<Known, TabsInput>> = {
   // The first tab leads and the second one waits in line. Its last save is still under way when it is seen again.
   [Known.TWO_LEAD]: phone(step(Act.WRITE, 0, 3), step(Act.HIDE, 0, 30), step(Act.SHOW, 0, REST_MS)),
+  // The first tab has just got the volume, and its runtime takes a moment to start.
+  [Known.KEPT_WHILE_STARTING]: {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [step(Act.PUBLISH, 1, 30), step(Act.KEEP, 0, REST_MS)],
+  },
+  [Known.CLEARED_WHILE_OPENING]: {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [step(Act.PUBLISH, 1, 5), step(Act.CLEAR, 0, REST_MS)],
+  },
   // The first tab has given its volume to the second one. It asks for it, and is hidden and stopped before it has it.
   [Known.STOPPED_IN_LINE]: phone(
     step(Act.HIDE, 0, 1500),

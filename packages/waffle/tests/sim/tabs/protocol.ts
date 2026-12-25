@@ -39,6 +39,7 @@ export interface PageSetup {
   readonly parks: boolean
   /** So long the runtime needs once it has its files. */
   readonly installMs: number
+  readonly databases: Pick<IDBFactory, "open">
   startDisk(): Worker
   readonly hears: PageHears
 }

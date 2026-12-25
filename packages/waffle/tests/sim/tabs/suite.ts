@@ -55,8 +55,8 @@ const UNFURNISHED: Mutant = {
 const NEWER: Mutant = {
   name: "newer-messages",
   file: pageFile("api/tabs/messages.ts"),
-  find: "export const REVISION = 4\n",
-  replace: "export const REVISION = 5\n",
+  find: "export const REVISION = 5\n",
+  replace: "export const REVISION = 6\n",
 }
 
 const PAGE = join(import.meta.dir, "page-program.ts")

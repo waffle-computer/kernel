@@ -10,6 +10,7 @@ import {
   TICKS_PER_MS,
   type World,
 } from "../../engine.ts"
+import { SiteDatabases } from "./databases.ts"
 import { storageOf } from "./files.ts"
 import { PageWindow } from "./window.ts"
 
@@ -25,6 +26,8 @@ export type Engine = (typeof Engine)[keyof typeof Engine]
 /** How long, in ms, the browser may take to end a Worker, and then to free its files. */
 const STOP_MS = [0, 5, 300, 2000] as const
 const UNLOCK_MS = [0, 5, 90] as const
+/** The files are gone so long after the sign of a clear. */
+const CLEAR_MS = [0, 5, 300] as const
 /** So often a page that stands still looks whether it can go on. */
 const STAND_LOOK_MS = 1
 
@@ -43,6 +46,7 @@ interface Peer {
 export interface Page<Exports = unknown> extends Client {
   readonly actor: Actor<Exports>
   readonly window: PageWindow
+  readonly databases: Pick<IDBFactory, "open">
   /** The page as the site's channels know it. */
   readonly peer: Peer
   readonly workers: Worker[]
@@ -69,6 +73,7 @@ interface Writes {
 
 export class Browser {
   readonly origin: Origin
+  private readonly databases = new SiteDatabases((client, run) => this.post(client, run))
   private readonly clients = new Map<string, Client>()
 
   constructor(
@@ -86,6 +91,7 @@ export class Browser {
   }
   private post(client: string, run: () => void): void {
     const { actor } = this.clients.get(client)!
+    if (!actor.alive) return
     actor.post({ kind: "browser", queue: `browser:${client}`, delay: actor.transit(), run })
   }
   private clientOf(actor: Actor): Client {
@@ -121,6 +127,7 @@ export class Browser {
         ...client,
         actor,
         window,
+        databases: this.databases.factoryOf(actor.name),
         peer: { name: actor.name, suspended: false, closed: false },
         workers: [],
         isStopped: false,
@@ -241,7 +248,17 @@ export class Browser {
     else if (!page.isStopped && !page.standing) this.world.thaw(page.actor)
   }
 
-  clear(): void {
+  /** The browser gives a sign first. `onGone`: the files are gone now. */
+  clear(onGone: () => void): void {
+    if (this.databases.isClearing) return
+    this.databases.beginClear()
+    this.world.schedule("clear", this.pause("clear", CLEAR_MS), () => {
+      this.clearFiles()
+      onGone()
+      this.databases.endClear()
+    })
+  }
+  private clearFiles(): void {
     if (this.engine === Engine.Chromium) return this.origin.clearSiteData()
     this.origin.opfs.clearAndSever()
     this.origin.filesVersion++

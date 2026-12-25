@@ -15,8 +15,7 @@ import { lossOf, type OwnDisk } from "../../../kernel/page/own-disk.ts"
 import { unlessAborted } from "../../../kernel/page/own/aborts.ts"
 import { startOwnDisk } from "../../../kernel/page/start-own.ts"
 import type { LeaderRuntime, PresenceStartup } from "../../../kernel/page/types/tabs.ts"
-import { doubtFile } from "../../../store/disk/disk-hold.ts"
-import { lifeLock } from "../../../store/disk/disk-watch.ts"
+import { lifeLock, watchSite } from "../../../store/disk/disk-watch.ts"
 import { KeptLock, whenReleased } from "../../../store/disk/web-locks.ts"
 import { OPFS_VFS, OwnerLossReason, VfsError, VfsErrorCode } from "../../../vfs/runtime-error.ts"
 import { change, format } from "./light-tables.ts"
@@ -45,8 +44,6 @@ export const publish = (state: number): void => presence!.lease?.publish(state)
 export const seen = (): unknown => presence!.view?.state
 /** A program of this page changes a file. */
 export const write = (): void => void (words && change(words))
-/** The browser ends the connections to the site's databases when its data is cleared, and the page hears that at once. */
-export const databaseEnded = (): void => void (words && doubtFile(words))
 
 const listen = (signal: AbortSignal, hear: (reason: unknown) => void): void =>
   signal.addEventListener("abort", () => hear(signal.reason), { once: true })
@@ -98,7 +95,7 @@ const furnished = (machine: Machine): Started =>
 
 /** What `System` does for the volume, and nothing else of it. */
 async function startMachine(
-  { startDisk, installMs, hears }: PageSetup,
+  { startDisk, installMs, hears, databases }: PageSetup,
   onError: (error: unknown) => void,
   { plan, ownership, tellStage, memory, signal }: Life,
 ): Promise<Machine> {
@@ -108,10 +105,10 @@ async function startMachine(
   const pageLock = new KeptLock(navigator.locks, `page-${crypto.randomUUID()}`)
   const { name: life } = pageLock
   const setup = { memory: shared, at: AT, name: plan.volume!, life, pageLock: life, places: 0 }
-  let isStopped = false
+  const ended = new AbortController()
   let isLost = false
   const stop = async (own: OwnDisk): Promise<boolean> => {
-    isStopped = true
+    ended.abort()
     const isKept = await own.close(w, plan.shutdownTimeoutMs)
     const isFree = own.end()
     pageLock.release()
@@ -130,10 +127,11 @@ async function startMachine(
     hears.opens(w)
     const isGone = Promise.race([whenReleased(navigator.locks, lifeLock(life)), own.whenLost])
     const lost = isGone.then(() => {
-      if (isStopped) return
+      if (ended.signal.aborted) return
       isLost = true
       ownership.lose(lossOf(w, own.trouble))
     })
+    void watchSite(w, ended.signal, databases)
     // The runtime's first files, and its first programs.
     change(w)
     const installing = new Promise((resolve) => setTimeout(resolve, installMs))

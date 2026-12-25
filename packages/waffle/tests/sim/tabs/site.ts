@@ -105,6 +105,7 @@ export class Site {
   private setupOf(tab: Tab): PageSetup {
     return {
       parks: tab.kind.parks,
+      databases: tab.page.databases,
       installMs: this.one("install", INSTALL_MS),
       startDisk: () => this.startDisk(tab),
       hears: {
@@ -113,6 +114,8 @@ export class Site {
           this.rules.starts(tab)
           tab.isReady = tab.wasHidden = false
           tab.runtimeClears = 0
+          tab.clearedOpening = false
+          tab.words = undefined
         },
         ready: () => {
           tab.isReady = true
@@ -219,6 +222,7 @@ export class Site {
     const { window } = tab.page
     await this.runPage(tab, "leave the page", () => {
       tab.wasHidden = true
+      tab.leftStarting = tab.isStarting
       window.leave(isKept)
       window.see(true)
     })
@@ -254,12 +258,10 @@ export class Site {
     if (tab.isOpen) this.browser.setBusy(tab.page, false)
   }
   clear(): void {
-    this.browser.clear()
-    for (const tab of this.open) {
-      tab.clears++
-      if (tab.words) tab.runtimeClears++
-      void this.runPage(tab, "a database ends", (program) => program.databaseEnded())
-    }
+    this.browser.clear(() => {
+      this.world.note("the files are gone")
+      for (const tab of this.open) tab.isCleared()
+    })
   }
   publish(tab: Tab): void {
     void this.runPage(tab, "publish", (program) => {
