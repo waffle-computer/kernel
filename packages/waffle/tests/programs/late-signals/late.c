@@ -241,10 +241,20 @@ static int is_stopped(void) {
   printf("late %d\n", late);
   return 0;
 }
+/*
+ * Looks again and again and never waits. In a browser a new thread may get the Worker of a program that waits, and this one
+ * could send nothing while the thread computes there.
+ */
+static int has_begun(int from_child) {
+  struct pollfd child = {.fd = from_child, .events = POLLIN};
+  char byte;
+  while (poll(&child, 1, 0) == 0) continue;
+  return read(from_child, &byte, 1) == 1;
+}
 /* Sends a signal and a stop in each round, one before the other, and lets the other process go on once all of it stands still. */
 static int stops(char *name, int is_stop_first) {
   extern char **environ;
-  char *words[] = {name, "is-stopped", NULL}, byte;
+  char *words[] = {name, "is-stopped", NULL};
   int to_child[2], from_child[2], status;
   pid_t child;
   pipe(to_child);
@@ -255,7 +265,7 @@ static int stops(char *name, int is_stop_first) {
   close(FROM_PARENT);
   close(TO_PARENT);
   close(from_child[1]);
-  while (read(from_child[0], &byte, 1) == 1) {
+  while (has_begun(from_child[0])) {
     struct sent sent = {.from = now_us()};
     if (!is_stop_first) kill(child, SIGUSR1);
     kill(child, SIGSTOP);
