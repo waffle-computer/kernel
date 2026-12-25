@@ -701,8 +701,7 @@ fn place_for_copy(
     }
     Ok(place)
 }
-/// Onto a descriptor whose file takes more to close than `Dropped`. `dup` has looked at the numbers, but another thread may have
-/// closed the file since then.
+/// Onto a descriptor whose file takes more to close than `Dropped`. `dup` has looked at the numbers.
 #[inline(always)]
 fn dup_over(
     outside: &mut Outside,
@@ -711,7 +710,7 @@ fn dup_over(
     target: i32,
     closes_with_exec: bool,
 ) -> Result<Fd, Refusal> {
-    let to = Fd::from_program(target).ok_or(Refusal::NotHere)?;
+    let to = Fd::from_program(target).ok_or(Errno::EBADF)?;
     replace(outside, me.worker, me.process, to, fd, closes_with_exec)?;
     Ok(to)
 }
@@ -740,7 +739,8 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal
         _ => closed.map(|()| false),
     }
 }
-/// The same two calls for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`.
+/// The same two calls for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`. Another
+/// thread may have closed either of them since the first look.
 #[inline(never)]
 fn replace(
     outside: &mut Outside,
@@ -752,16 +752,16 @@ fn replace(
 ) -> Result<(), Refusal> {
     let descriptor = |fd: Fd| process.fds().at(fd.index());
     lock::with(outside, worker, |locked| {
-        if descriptor(place).is(None) {
-            return Err(Refusal::NotHere);
-        }
         let next = match Fd::from_program(from) {
             None => None,
             Some(from) => {
-                let file = descriptor(from).get().ok_or(Refusal::NotHere)?.file();
+                let file = descriptor(from).get().ok_or(Errno::EBADF)?.file();
                 Some(Descriptor::new(file, closes_with_exec))
             }
         };
+        if next.is_none() && descriptor(place).is(None) {
+            return Err(Errno::EBADF.into());
+        }
         put_descriptor(locked, process, descriptor(place), next);
         Ok(())
     })
