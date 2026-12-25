@@ -7,7 +7,6 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
-import { LONG_WRITE_PAGES } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Errno, FileType, Head, newStat, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
 import { answering, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
@@ -23,8 +22,8 @@ const SIZES = [0, 1, 100, PAGE - 1, PAGE, PAGE + 1, 8191, 8192, 8193, 20_000, 65
 const [ROUNDS, MOST_AT] = [600, 300_000] as const
 /** With so many pages one change can take 256 KiB. */
 const PAGES = 2048
-/** As many bytes as one change takes at most. */
-const LONGEST = LONG_WRITE_PAGES * PAGE
+/** As many bytes as one change takes at most: with so few pages it is a sixteenth of them. */
+const LONGEST = (PAGES / 16) * PAGE
 /** Enough for what the page writes from the stage, and too few for a write of 20,000 bytes at once. */
 const FEW = 3
 const [OLD, NEW, THEIRS] = [0x4f, 0x4e, 0x54] as const
