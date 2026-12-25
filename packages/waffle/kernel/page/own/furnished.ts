@@ -1,4 +1,4 @@
-/** The page's side of a system that has started. A page loads it, with all that it needs, only when a runtime starts. */
+/** The page's side of a system that has started. */
 import { ROOT_INO } from "../../core.ts"
 import type { Life, Machine, Started } from "../api/page.ts"
 import { PageWatches } from "../page-watch.ts"

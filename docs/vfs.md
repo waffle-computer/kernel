@@ -38,6 +38,21 @@ served files reports nothing, even after a real directory replaces them: open a 
 See the [process and device file reference](reference/procfs-devfs.md) for
 `/proc/self`, task statistics, byte devices and terminal paths.
 
+## The order of calls
+
+What a page starts or looks at finds what its earlier file calls did, also when nobody has awaited those:
+
+```ts
+runtime.filesystem.writeFile("/work/hello.sh", "echo hello\n")
+await runtime.run("/usr/bin/dash", ["/work/hello.sh"])
+```
+
+This is so for the calls of `runtime.filesystem` itself, such as `writeFile`, `mkdirp`, `move` and `remove`. Commands, `boot()`,
+`filesystem.root()`, `directoryHandle()`, `watch()`, mounts, installations and lookups wait until these calls are done with the
+files. They don't wait for the disk to save anything, and not for bytes that the app still has to bring for a `readFile`. If
+a call fails, only its own promise says so. Await a call when the next one depends on its success, or when both are file calls:
+`writeFile` calls run one after another, but a `move` right after a `writeFile` can come first.
+
 ## Mounts
 
 Without the option `mounts`, a runtime starts with these file systems beside its root:

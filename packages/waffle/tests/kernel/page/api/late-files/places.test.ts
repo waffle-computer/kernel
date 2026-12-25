@@ -1,6 +1,7 @@
 /** Where names may come later: what the page looks at, and when it needs its code for that. */
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { lazyPathsOf } from "../../../../../kernel/page/api/late-files.ts"
+import type { Started } from "../../../../../kernel/page/api/page.ts"
 import { Ending, type LastSteps } from "../../../../../kernel/page/own/ending.ts"
 import { type Place, Places } from "../../../../../kernel/page/own/late/places.ts"
 import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
@@ -27,6 +28,7 @@ function pageOf(started: Promise<{ readonly files: PageFiles }>) {
   const reported = spyOn(globalThis, "reportError").mockImplementation(() => {})
   const page = {
     started,
+    afterFileCalls: () => started as Promise<Started>,
     ending: new Ending(),
     supplies: new Supplies(),
     installed: Promise.resolve() as Promise<unknown>,

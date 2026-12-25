@@ -11,7 +11,7 @@ export type FoldersApi = Pick<RuntimeFilesystem, "directoryHandle">
 
 const LOST = "The runtime does not have its files any more"
 
-export function mountsOf({ ending, started, life }: Page): MountsApi {
+export function mountsOf({ ending, started, life, afterFileCalls }: Page): MountsApi {
   /** What `list` can answer with at once. */
   let now = (): Started | undefined => undefined
   started.then(
@@ -28,7 +28,7 @@ export function mountsOf({ ending, started, life }: Page): MountsApi {
   })
   const running = async (): Promise<Started> => {
     ending.mustHaveFiles()
-    return started
+    return afterFileCalls()
   }
   return {
     mounts: {

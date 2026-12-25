@@ -16,13 +16,16 @@ const DISK = "/disk-worker.js"
 const MANIFEST = "/programs/manifest.json"
 /** What starts the Workers. The page asks for it when a runtime starts. */
 const MACHINE = "/machine.js"
-/** Has asked for it. The browser doesn't say which file it waits for. */
+/** What the page's calls about files need. The page asks for it when a program has first said something, or with the first such call. */
+const FILE_CALLS = "/code.js"
+/** Has asked for them. The browser doesn't say which file it waits for. */
 const PAGE = "/page.js"
 const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
-type Answer = () => Response | Promise<Response>
+/** With nothing, the page gets the file. */
+type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
   readonly life: LifeOfPage
   kept?: string
@@ -87,6 +90,10 @@ const lateFileBesideOther = ([path, options]: readonly [
   Parameters<LifeOfPage["begin"]>[0],
 ]): ReturnType<LifeOfPage["lateFileBesideOther"]> =>
   (globalThis as unknown as InPage).life.lateFileBesideOther(path, options)
+
+const found = (kind: string): Promise<unknown> => (globalThis as unknown as InPage).life.found(kind)
+const write = (path: string): Promise<readonly string[] | undefined> =>
+  (globalThis as unknown as InPage).life.write(path)
 
 const unlike = (got: unknown, right: unknown): string | undefined =>
   JSON.stringify(got) === JSON.stringify(right)
@@ -298,6 +305,42 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
 
+/** As a page finds it that was loaded before the server got a newer version. */
+const fileCallsAreGone =
+  (answer: Answer) =>
+  async ({ tab, server }: Bench): Promise<string | undefined> => {
+    server.answer(FILE_CALLS, answer)
+    await tab.evaluate(begin, {})
+    const [name, reason, message] = (await tab.evaluate(write, "/tmp/file")) ?? []
+    server.behave()
+    const again = await tab.evaluate(write, "/tmp/file")
+    const said = await tab.evaluate(say, "cat /tmp/file")
+    return unlike(
+      [name, reason, message?.includes("Load the page again"), again, said],
+      ["RuntimeFileError", "other-version", true, undefined, "text"],
+    )
+  }
+const LINE_MS = 300
+/** What each kind of call says that comes right after a write, while the code for that is on its way. */
+const RIGHT_AFTER = {
+  command: "just written",
+  terminal: 0,
+  root: "found",
+  handle: "found",
+  mount: "found",
+  install: "Cannot install program at /tmp/a/b/file: another entry already exists",
+} as const
+type Kind = keyof typeof RIGHT_AFTER
+const KINDS = Object.keys(RIGHT_AFTER) as readonly Kind[]
+const fileCallsAreSlow =
+  (kind: Kind) =>
+  async ({ tab, server }: Bench): Promise<string | undefined> => {
+    server.answer(FILE_CALLS, () => Bun.sleep(LINE_MS).then(() => undefined))
+    await tab.evaluate(begin, {})
+    const got = await tab.evaluate(found, kind)
+    return unlike([got, await tab.evaluate(end, undefined)], [RIGHT_AFTER[kind], undefined])
+  }
+
 interface LifeCase {
   readonly name: string
   readonly work: (bench: Bench) => ReturnType<Work>
@@ -323,6 +366,14 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     { name: "a disk Worker that stays silent", work: firstIsSilent(DISK) },
     { name: "a server that never answers", work: neverComes(MANIFEST) },
     { name: "a server that never sends what starts the Workers", work: neverComes(MACHINE, PAGE) },
+    {
+      name: "the server has no script for calls about files any more",
+      work: fileCallsAreGone(GONE["is gone"]!),
+    },
+    {
+      name: "the server has something else in place of the script for calls about files",
+      work: fileCallsAreGone(GONE["is another file"]!),
+    },
     { name: "a server that needs longer than it may be silent", work: serverIsSlow },
     { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
     {
@@ -337,6 +388,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
     },
+    ...KINDS.map((kind) => ({
+      name: `what the page has just written is found by its next call, over a slow line: ${kind}`,
+      work: fileCallsAreSlow(kind),
+    })),
   )
 
 async function pageLife(run: TestRun): Promise<void> {

@@ -10,6 +10,7 @@ import {
   type WriteOrder,
   writeOrder,
 } from "./files/options.ts"
+import { unlessAborted } from "../own/aborts.ts"
 import { FilesState } from "./files/state.ts"
 import type { FileCalls } from "./files/calls.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
@@ -62,7 +63,10 @@ export function filesOf(page: Page): FilesApi {
     checkLimit(asked)
     const { signal, maxBytes } = asked
     signal?.throwIfAborted()
-    return run((all) => all.read(path, maxBytes, signal))
+    return unlessAborted(
+      run((all) => all.read(path, maxBytes, signal)),
+      signal,
+    )
   }
   const write = async (path: string, order: WriteOrder): Promise<void> =>
     run((all) => all.write(path, order))

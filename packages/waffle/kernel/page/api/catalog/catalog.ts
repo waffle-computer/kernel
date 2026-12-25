@@ -16,6 +16,7 @@ import type { Page } from "../page.ts"
 import type { Collection } from "./collection.ts"
 import type { Installer } from "./installer.ts"
 import { Owners } from "./owners.ts"
+import { cancelled, type InstallOrder, orderOf, pathsIn } from "./plan.ts"
 
 interface Parts {
   readonly installer: Installer
@@ -52,7 +53,17 @@ export class Catalog {
     packages: readonly ProgramPackage[],
     options?: InstallProgramsOptions,
   ): Promise<ProgramInstallation> {
-    return (await this.parts()).installer.install(packages, options)
+    const order = orderOf(this.owners, packages, options)
+    return (await this.installerFor(order)).carryOut(order)
+  }
+  /** When it can't be loaded, or nobody wants the programs any more, nothing of the call was done yet, and others get its paths. */
+  private async installerFor({ plans, signal }: InstallOrder): Promise<Installer> {
+    try {
+      return (await unlessAborted(this.parts(), signal)).installer
+    } catch (error) {
+      this.owners.free(pathsIn(plans))
+      throw signal?.aborted ? cancelled() : error
+    }
   }
   /** The programs are over by then. What a package releases may be files, which are still there. */
   async close(): Promise<void> {

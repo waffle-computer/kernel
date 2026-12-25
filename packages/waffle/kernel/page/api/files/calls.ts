@@ -22,6 +22,10 @@ export class FileCalls {
     const { files, steps, saving } = started
     this.store = new PageStore(files, steps, saving)
   }
+  /** Settled when the calls so far are done with the files. What the app or the disk still has to do for them is not waited for. */
+  done(): Promise<void> {
+    return this.started.steps.settled()
+  }
   async read(
     path: string,
     maxBytes: number | undefined,

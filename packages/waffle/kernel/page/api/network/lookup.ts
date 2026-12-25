@@ -6,7 +6,10 @@ import type { Later } from "../later.ts"
 import { lookupOf } from "./input.ts"
 
 /** The first lookup loads what it needs. */
-export function lookupIn(later: Pick<Later, "files">, ending: Ending): RuntimeNetwork["lookup"] {
+export function lookupIn(
+  later: Pick<Later, "files" | "calls">,
+  ending: Ending,
+): RuntimeNetwork["lookup"] {
   const load = memoizeLoad(async () => {
     const [{ store }, { NameService }] = await Promise.all([
       later.files(),
@@ -19,7 +22,7 @@ export function lookupIn(later: Pick<Later, "files">, ending: Ending): RuntimeNe
     try {
       const { request, egress, signal } = lookupOf(hostname, options)
       return settleGate(signal, ending.signal, async (stop) => {
-        const names = await load()
+        const [names] = await Promise.all([load(), later.calls.done()])
         return names.find(request, egress, stop)
       })
     } catch (error) {

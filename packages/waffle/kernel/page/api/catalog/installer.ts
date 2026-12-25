@@ -8,17 +8,14 @@ import {
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { ErrnoName } from "../../../../core/control/errno-name.ts"
 import { tell } from "../../own/callbacks.ts"
-import { refuse } from "../not-built.ts"
 import type { Machine, Page } from "../page.ts"
 import { afterFirstCommand } from "./first-command.ts"
 import { loadOf } from "./loads.ts"
 import { directoriesOf, type Owners } from "./owners.ts"
 import { Payload, type PayloadParts } from "./payload.ts"
 import { Places } from "./places.ts"
-import { plansOf, type ProgramPlan } from "./plan.ts"
+import { cancelled, type InstallOrder, orderOf, pathsIn, type ProgramPlan } from "./plan.ts"
 import { type Used, Users } from "./users.ts"
-
-const LATER_IN_OPTIONS = ["launcher", "launchInterpreter"] as const
 
 export interface Entry {
   readonly paths: readonly [string, ...string[]]
@@ -78,18 +75,15 @@ export class Installer {
 
   async install(
     packages: readonly ProgramPackage[],
-    options: InstallProgramsOptions = {},
+    options?: InstallProgramsOptions,
   ): Promise<ProgramInstallation> {
     this.page.ending.mustGoOn()
-    refuse(options, LATER_IN_OPTIONS)
-    const { signal, onLoad } = options
-    if (signal?.aborted) throw cancelled()
-    const plans = plansOf(packages.flatMap((pkg) => pkg.programs))
-    const entries = plans.map((plan) => this.entryOf(plan, onLoad))
-    const hooks = packages.flatMap(({ dispose }) => (dispose ? [dispose] : []))
+    return this.carryOut(orderOf(this.owners, packages, options))
+  }
+  /** What a package of the same name has prepared for others stays: whoever gives an order has its paths before anything is taken back. */
+  async carryOut({ plans, hooks, signal, onLoad }: InstallOrder): Promise<ProgramInstallation> {
+    const entries = this.entriesOf(plans, onLoad)
     const installed: Installed = { entries, hooks, made: [], kept: [] }
-    // What a package of the same name has prepared for others stays, so this comes before anything that is taken back.
-    this.claim(entries)
     const stop = (): void => {
       for (const { payload } of entries) payload.stop()
     }
@@ -139,7 +133,7 @@ export class Installer {
   async preload(path: string): Promise<void> {
     const entry = this.owners.at(path)
     if (!entry) throw new Error(`Program is not installed: ${path}`)
-    const { compileAhead, places } = await this.parts
+    const [{ compileAhead, places }] = await Promise.all([this.parts, this.page.afterFileCalls()])
     const chain = this.chainOf(entry)
     const { interpreter } = chain.at(-1)!
     // The file of an installed one may still wait for its bytes, and is there all the same.
@@ -180,19 +174,27 @@ export class Installer {
     return { paths: plan.paths, interpreter: program.script?.interpreter, payload }
   }
 
-  // The change
-
-  private claim(entries: readonly Entry[]): void {
+  /** Gives the paths of these plans to their programs. */
+  private entriesOf(
+    plans: readonly ProgramPlan[],
+    onLoad: InstallProgramsOptions["onLoad"],
+  ): readonly Entry[] {
+    const entries: Entry[] = []
     try {
-      this.owners.claim(entries.flatMap(({ paths }) => paths))
+      for (const plan of plans) entries.push(this.entryOf(plan, onLoad))
     } catch (error) {
       for (const { payload } of entries) void payload.close()
+      this.owners.free(pathsIn(plans))
       throw error
     }
     for (const entry of entries) this.owners.give(entry)
+    return entries
   }
+
+  // The change
+
   private async place(installed: Installed, signal: AbortSignal | undefined): Promise<void> {
-    const { places } = await this.parts
+    const [{ places }] = await Promise.all([this.parts, this.page.afterFileCalls()])
     for (const { paths, payload } of installed.entries)
       for (const path of paths) {
         this.page.ending.mustGoOn()
@@ -263,7 +265,6 @@ async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): 
   entry.compiling ??= compileAhead(path).finally(() => (entry.compiling = undefined))
   await entry.compiling
 }
-const cancelled = (): Error => new Error("Program installation was cancelled")
 /** Waits for all, and then fails if one did. */
 async function settleAll(all: readonly Promise<void>[]): Promise<void> {
   const failed = (await Promise.allSettled(all)).find(({ status }) => status === "rejected")

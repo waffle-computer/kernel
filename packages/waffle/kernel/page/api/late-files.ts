@@ -55,7 +55,7 @@ const serving =
 
 type NamesCode = typeof import("../own/late/names.ts")
 /** What lazy names need of a page. */
-interface NamesPage extends Pick<Page, "ending" | "supplies" | "installed"> {
+interface NamesPage extends Pick<Page, "ending" | "supplies" | "installed" | "afterFileCalls"> {
   readonly started: Promise<Pick<Started, "files">>
 }
 
@@ -75,7 +75,7 @@ export function lazyPathsOf(
   /** Every command waits for this, so it never fails. What a look could not do, the next one tries again. */
   const ready = async (): Promise<void> => {
     try {
-      const names = await load()
+      const [names] = await Promise.all([load(), page.afterFileCalls()])
       await names.ready()
     } catch (error) {
       const hasStarted = await started.then(
@@ -134,7 +134,7 @@ class Watch implements FilesystemWatchHandle {
   ): Promise<void> {
     const { recursive = true } = this.options
     try {
-      const watches = watchesOf(await page.started)
+      const watches = watchesOf(await page.afterFileCalls())
       const leave = await watches.watch(path, { recursive, onBatch: (batch) => this.hear(batch) })
       if (this.isClosed) return await leave()
       this.leave = leave

@@ -1,0 +1,45 @@
+/** A page of its own whose later code comes from the test. */
+import { mock } from "bun:test"
+import { catalogOf } from "../../../../kernel/page/api/catalog.ts"
+import { filesOf } from "../../../../kernel/page/api/files.ts"
+import type { Download } from "../../../../kernel/page/api/later.ts"
+import * as code from "../../../../kernel/page/api/later/code.ts"
+import { readLife } from "../../../../kernel/page/api/life/options.ts"
+import { live } from "../../../../kernel/page/api/life/run.ts"
+import type { ProgramsOptions } from "../../../../kernel/page/types/programs.ts"
+import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
+import { WASM } from "./catalog/world.ts"
+import { machineOf } from "./life/machine.ts"
+
+export const offline = new Error("offline")
+/** What a call says that waits for code which can't be loaded because of `offline`. */
+export const NOT_LOADED = { name: "RuntimeFileError", cause: offline }
+export const source = async (): Promise<Uint8Array> => WASM
+export const atOnce: Download = async () => code
+export const settled = (): Promise<void> => Bun.sleep(5)
+
+const ends: (() => Promise<void>)[] = []
+/** For the end of each test. */
+export async function endPages(): Promise<void> {
+  for (const end of ends.splice(0)) await end().catch(() => {})
+}
+export function begin(
+  given: Download,
+  programs: ProgramsOptions = {},
+  { limitMs, filesystem }: { limitMs?: number; filesystem?: RuntimeOptions["filesystem"] } = {},
+) {
+  const download = mock(given)
+  const { page, api } = live({ programs }, readLife({ filesystem }), {
+    start: async () => machineOf(),
+    view: undefined,
+    onError: () => {},
+    leavePage: () => {},
+    loadLater: download,
+    startLimit: limitMs === undefined ? undefined : { limitMs },
+  })
+  ends.push(api.dispose)
+  // `installPrograms` finds the runtime by its programs.
+  const catalog = Object.assign(catalogOf(page), { disposed: false }) as unknown as Catalog
+  return { page, download, end: api.dispose, files: filesOf(page), catalog }
+}
+type Catalog = ReturnType<typeof catalogOf> & Runtime

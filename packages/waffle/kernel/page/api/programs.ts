@@ -106,10 +106,10 @@ class Command implements RunningCommand {
     this.stopping.abort()
   }
 
-  /** The programs of the page's options have their files then, and this one finds what the page began to write just before. */
+  /** The programs of the page's options have their files then, and this one finds what the page has just written. */
   private async ready(): Promise<Started> {
-    const { installed, later, started } = this.page
-    await Promise.all([installed, later.calls.haveBegun()])
+    const { installed, afterFileCalls } = this.page
+    const [started] = await Promise.all([afterFileCalls(), installed])
     return started
   }
   private async go(): Promise<CommandResult> {

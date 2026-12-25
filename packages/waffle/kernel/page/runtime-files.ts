@@ -10,6 +10,11 @@ import {
 type Get<T> = (path: string, signal?: AbortSignal, onPiece?: () => void) => Promise<T>
 export type Load = <T>(get: Get<T>, path: string) => Promise<T>
 
+/** What `loading` may be told. */
+export interface HowToLoad {
+  readonly signal?: AbortSignal
+  readonly startLimit?: StartLimit
+}
 const urlOf = (path: string): URL => new URL(path, globalThis.location?.href ?? "file:///")
 
 /** Rejects with a `RuntimeFileError` that says what the page can do about it, or with the signal's reason. */
@@ -62,7 +67,7 @@ const told = (body: Body | null, onPiece: () => void): Body | null =>
  */
 export async function loading<T>(
   work: (load: Load) => Promise<T>,
-  { signal, startLimit }: { readonly signal?: AbortSignal; readonly startLimit?: StartLimit } = {},
+  { signal, startLimit }: HowToLoad = {},
 ): Promise<T> {
   const over = new AbortController()
   const missing = new Set<string>()
@@ -83,3 +88,38 @@ export async function loading<T>(
     over.abort()
   }
 }
+
+/** A page whose own script the server doesn't have any more is older than the server. */
+const GONE: readonly number[] = [404, 410]
+/**
+ * Why the script `by` couldn't get another one. The browser says neither which one that was nor what the server has answered, so this
+ * asks the server for `by` itself. When there is an answer to that, the connection is all right.
+ */
+async function whyNot(by: string, cause: unknown, signal?: AbortSignal): Promise<Error> {
+  const url = urlOf(by)
+  try {
+    const { ok, status, body } = await fetch(url, { cache: "no-store", signal })
+    await body?.cancel()
+    if (!ok && !GONE.includes(status))
+      return new RuntimeFileError(url, Failure.REFUSED, { status, cause })
+    return new RuntimeFileError(url, Failure.OTHER_VERSION, { cause })
+  } catch {
+    return new RuntimeFileError(url, Failure.UNREACHABLE, { cause })
+  }
+}
+/**
+ * `loading` for one script of the runtime, which `get` imports. `by` is the `import.meta.url` of whoever asks: the error names that
+ * one. The browser doesn't tell of pieces either, so the script has the limit for all of it.
+ */
+export const loadScript = <T>(get: () => Promise<T>, by: string, how?: HowToLoad): Promise<T> =>
+  loading(
+    (load) =>
+      load(async (_, signal) => {
+        try {
+          return await get()
+        } catch (cause) {
+          throw await whyNot(by, cause, signal)
+        }
+      }, by),
+    how,
+  )

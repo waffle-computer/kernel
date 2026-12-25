@@ -6,7 +6,7 @@
 import { memoizeLoad } from "../../../core/control/memoize-load.ts"
 import type { Ending } from "../own/ending.ts"
 import type { Supplies } from "../own/supplies.ts"
-import { loading } from "../runtime-files.ts"
+import { loadScript } from "../runtime-files.ts"
 import type { StartLimit } from "../start-limit.ts"
 import type { FileCalls } from "./files/calls.ts"
 import { ComingCalls } from "./files/coming.ts"
@@ -31,8 +31,7 @@ export class Later {
     get = download,
     startLimit?: StartLimit,
   ) {
-    // The browser doesn't say which file it waits for, so the error names this one, which has asked.
-    this.code = memoizeLoad(() => loading((load) => load(get, import.meta.url), { startLimit }))
+    this.code = memoizeLoad(() => loadScript(get, import.meta.url, { startLimit }))
     this.files = memoizeLoad(async () => {
       const [all, { FileCalls }] = await Promise.all([started, this.code()])
       return new FileCalls(all, supplies)

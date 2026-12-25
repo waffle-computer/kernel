@@ -81,8 +81,6 @@ const installation = await installPrograms(runtime, [myTools]);
 console.log(installation.executables);
 ```
 
-`installPrograms` claims its paths when the code that installs programs has loaded, not in the moment of the call. If `registerProgram` is called for the same path right after it, `registerProgram` gets the path and `installPrograms` rejects. Await the installation before you register anything at its paths.
-
 `runtime.programs.path` reflects every directory currently holding registered executables (including runtimes registered via `registerProgram`), in first-registration order.
 
 For prepared executable files outside the catalog, supply trusted receipts

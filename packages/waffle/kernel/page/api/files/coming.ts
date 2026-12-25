@@ -28,9 +28,10 @@ export class ComingCalls {
     const { answer } = await begun
     return await answer
   }
-  /** Settles when the calls so far have begun, or never will. */
-  async haveBegun(): Promise<void> {
-    await Promise.allSettled(this.waiting)
+  /** Settles when the calls so far are done with the files, or have failed. At once when there are none. */
+  async done(): Promise<void> {
+    if (this.waiting.size > 0) await Promise.allSettled(this.waiting)
+    await this.calls?.done()
   }
   /**
    * What the page wrote just before the end is still saved: calls that wait for their code get it, and have begun when this

@@ -1,11 +1,18 @@
 /** What a call says about its programs, checked and copied before it waits for anything. */
 import { readCopies } from "../../../../core/wasi/prepared-receipt.ts"
-import { type PackageProgram, ProgramConflictError } from "../../types/programs.ts"
+import {
+  type InstallProgramsOptions,
+  type PackageProgram,
+  ProgramConflictError,
+  type ProgramPackage,
+} from "../../types/programs.ts"
 import { refuse } from "../not-built.ts"
 import { pathsOf } from "./definition.ts"
+import type { Owners } from "./owners.ts"
 
 /** Programs with a Worker of their own need lanes, and `argv0` a word of the kernel's. */
 const LATER_IN_PROGRAM = ["launch", "argv0"] as const
+const LATER_IN_OPTIONS = ["launcher", "launchInterpreter"] as const
 
 export interface ProgramPlan {
   readonly program: PackageProgram
@@ -14,6 +21,29 @@ export interface ProgramPlan {
   /** What the build says that the bytes are. */
   readonly receipt: unknown
 }
+/** One call that installs programs. */
+export interface InstallOrder extends Pick<InstallProgramsOptions, "signal" | "onLoad"> {
+  readonly plans: readonly ProgramPlan[]
+  readonly hooks: readonly (() => Promise<void>)[]
+}
+
+export const cancelled = (): Error => new Error("Program installation was cancelled")
+/** Throws when something in it is wrong. Otherwise it has its paths from now on, and nobody else gets them. */
+export function orderOf(
+  owners: Owners,
+  packages: readonly ProgramPackage[],
+  options: InstallProgramsOptions = {},
+): InstallOrder {
+  refuse(options, LATER_IN_OPTIONS)
+  const { signal, onLoad } = options
+  if (signal?.aborted) throw cancelled()
+  const plans = plansOf(packages.flatMap((pkg) => pkg.programs))
+  const hooks = packages.flatMap(({ dispose }) => (dispose ? [dispose] : []))
+  owners.claim(pathsIn(plans))
+  return { plans, hooks, signal, onLoad }
+}
+export const pathsIn = (plans: readonly ProgramPlan[]): readonly string[] =>
+  plans.flatMap(({ paths }) => paths)
 
 /** Throws when something in it is wrong, or when two of them want the same path. */
 export function plansOf(programs: readonly PackageProgram[]): readonly ProgramPlan[] {

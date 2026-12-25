@@ -281,7 +281,7 @@ test.each([
   await system.diskLost
   expect(told.map(String).join()).toContain(message)
   expect(system.files.isLost).toBe(true)
-  const saving = new Saving(system.files, { admit: (work) => work() })
+  const saving = new Saving(system.files, { admitSaving: (work) => work() })
   expect(await saving.all().catch((error: VfsErrnoError) => error.errno)).toBe(Errno.EIO)
   await system.stop()
   expect([told.length, disks.length]).toEqual([1, 1])

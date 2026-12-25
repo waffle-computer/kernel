@@ -17,12 +17,12 @@ test("code that couldn't be loaded once is asked for again", async () => {
   const download = mock(() => Promise.resolve({ startRooted: () => rooted }))
   download.mockRejectedValueOnce(offline)
   // Only `startRooted` looks at it.
-  const started = Promise.resolve({} as Started)
+  const afterFileCalls = async (): Promise<Started> => ({}) as Started
   const { root, reconcile } = rootedOf(
-    { started, ending: new Ending(), supplies: new Supplies() },
+    { afterFileCalls, ending: new Ending(), supplies: new Supplies() },
     download,
   )
-  await expect(root("/")).rejects.toBe(offline)
+  await expect(root("/")).rejects.toMatchObject({ name: "RuntimeFileError", cause: offline })
   await expect(root("/")).rejects.toBe(refused)
   await expect(reconcile("0", "1")).rejects.toBe(refused)
   expect(download).toHaveBeenCalledTimes(2)

@@ -1,6 +1,6 @@
 /** Why one of the runtime's own files can't be used, as an app hears it. */
 import { afterAll, expect, test } from "bun:test"
-import { fetchBytes, fetchJson, loading } from "../../../kernel/page/runtime-files.ts"
+import { fetchBytes, fetchJson, loading, loadScript } from "../../../kernel/page/runtime-files.ts"
 
 /** The whole slow file takes much longer than the limit. */
 const STARTS = { startLimit: { limitMs: 200 } }
@@ -12,6 +12,7 @@ let open = 0
 const ANSWERS: Readonly<Record<string, (request: Request) => Response | Promise<Response>>> = {
   "/right.json": () => Response.json({ is: "right" }),
   "/refused.json": () => Response.json({ is: "an error of the server" }, { status: 503 }),
+  "/gone.js": () => new Response(null, { status: 404 }),
   "/other.json": () => new Response("<!doctype html><p>Not found"),
   "/never.json": ({ signal }) =>
     new Promise((resolve) => {
@@ -67,6 +68,31 @@ test("a server that isn't there is worth another try", async () => {
   const url = new URL("/right.json", gone.url).href
   await gone.stop(true)
   expect(await reasonOf(fetchJson(url))).toMatchObject({ url, reason: "unreachable" })
+})
+test.each([
+  ["has only that script", "/right.json", "other-version", undefined],
+  ["has neither script", "/gone.js", "other-version", undefined],
+  ["is in trouble", "/refused.json", "refused", 503],
+])(
+  "a script that can't be loaded: the server of the one that has asked %s",
+  async (_, path, reason, status) => {
+    const by = urlOf(path)
+    const cause = new TypeError("error loading dynamically imported module")
+    const error = await reasonOf(loadScript(() => Promise.reject(cause), by))
+    expect(error).toMatchObject({ name: "RuntimeFileError", url: by, reason, status, cause })
+    expect(String(error).includes("Load the page again")).toBe(reason === "other-version")
+  },
+)
+test("a script that can't be loaded without a network is worth another try", async () => {
+  const gone = Bun.serve({ port: 0, fetch: () => new Response() })
+  const by = new URL("/page.js", gone.url).href
+  await gone.stop(true)
+  const cause = new TypeError("error loading dynamically imported module")
+  expect(await reasonOf(loadScript(() => Promise.reject(cause), by))).toMatchObject({
+    url: by,
+    reason: "unreachable",
+    cause,
+  })
 })
 test("whoever stops waiting gets their own reason", async () => {
   const waiting = new AbortController()
