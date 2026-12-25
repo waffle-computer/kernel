@@ -2,11 +2,11 @@
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { EIO, ENOEXEC, ENOMEM } from "../abi/wire.ts"
 
-/** The page could not load the tool that makes the copies, and has told its owner why. */
-export class NoForkTool extends Error {
-  override readonly name = "NoForkTool"
+/** The page could not load a file that forks need. If it should have been there, the page has told its owner why it isn't. */
+export class NoForkFile extends Error {
+  override readonly name = "NoForkFile"
   constructor(readonly errno: number) {
-    super("the page has no tool for it")
+    super("the page has no file for it")
   }
 }
 /**
@@ -14,7 +14,7 @@ export class NoForkTool extends Error {
  * throws what `isFailedAllocation` knows, or an `InternalError`.
  */
 export function forkErrno(error: unknown): number {
-  if (error instanceof NoForkTool) return error.errno
+  if (error instanceof NoForkFile) return error.errno
   const isMemory = isFailedAllocation(error) || (error as Error)?.name === "InternalError"
   return isMemory ? ENOMEM : EIO
 }

@@ -6,9 +6,9 @@ import {
   readPreparedReceipt,
   type PreparedReceipt,
 } from "../../../../core/wasi/prepared-receipt.ts"
-import { NONE } from "../../../core.ts"
 import { wordsOf } from "../../../late/source.ts"
-import type { SystemImage } from "../../../late/system-image.ts"
+import type { Machine } from "../page.ts"
+import { vouchFor } from "./vouching.ts"
 
 /** Checked and copied at once, so a wrong one fails before anything starts, and a later change of the page's array means nothing. */
 export function receiptsOf(given: unknown = []): readonly PreparedReceipt[] {
@@ -20,21 +20,23 @@ export function receiptsOf(given: unknown = []): readonly PreparedReceipt[] {
     const other = known.get(sha256)
     if (other && !isSame(other, receipt))
       throw new TypeError(`Conflicting prepared receipts for output ${sha256}`)
-    known.set(sha256, receipt)
+    // Two packages can have the same program, each with files of its own.
+    if (!other?.copies) known.set(sha256, receipt)
   }
   return Array.from(known.values())
 }
 /** Each was read by the same code, so equal ones have their keys in the same order. */
 const isSame = (one: PreparedReceipt, other: PreparedReceipt): boolean =>
-  JSON.stringify(one) === JSON.stringify(other)
+  JSON.stringify({ ...one, copies: [] }) === JSON.stringify({ ...other, copies: [] })
 
 /** Before the first command, and before the page can write a file. */
-export function vouchForAll(image: SystemImage, receipts: readonly PreparedReceipt[]): void {
-  for (const { output } of receipts) {
-    const source = wordsOf(output.sha256)
-    // Every Worker has the system's own programs already, and vouches for them.
-    if (image.find(source) !== NONE) continue
-    if (!image.vouched.add(source, output.bytes))
+export function vouchForAll(
+  machine: Pick<Machine, "image" | "placeCopies">,
+  receipts: readonly PreparedReceipt[],
+): void {
+  for (const receipt of receipts) {
+    const { sha256, bytes } = receipt.output
+    if (!vouchFor(machine, { source: wordsOf(sha256), size: bytes }, receipt))
       throw new RangeError("preparedReceipts has more programs than the kernel can know")
   }
 }
