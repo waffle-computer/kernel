@@ -19,6 +19,8 @@ import {
   LoadField,
   LoadState,
   loseDisk,
+  P,
+  PROC_BASE,
   Signal,
   type Sizes,
 } from "../core.ts"
@@ -79,6 +81,7 @@ class Cold {
   readonly near: NearDisk
   /** How often the last call slept. */
   parks = 0
+  private isLost = false
   constructor(
     private readonly f: Findings,
     sizes?: Sizes,
@@ -112,6 +115,7 @@ class Cold {
   /** The disk Worker is gone, as the page finds out. */
   lose(): void {
     const { at, kernel } = this.h.world
+    this.isLost = true
     loseDisk(this.words, at, DISK_OWNER + 1)
     kernel.wakeDiskWaiters()
   }
@@ -148,6 +152,7 @@ class Cold {
     parking.park = () => {
       if (++this.parks > MOST_PARKS) throw new Error("it asks for ever")
       this.f.isTrue("it waits for nothing", this.isAsked || this.isToSave)
+      this.f.isTrue("nobody will answer it", !this.isLost)
       this.f.isTrue("nobody has woken the disk Worker", isTold || words[Head.DISK_WAKE] !== woken)
       isTold = false
       park()
@@ -159,7 +164,10 @@ class Cold {
     }
   }
   gives(what: string, call: (h: Hand) => number, want: number, park?: () => void): void {
-    this.f.equal(what, this.try(call, park), want)
+    const { f, h } = this
+    f.equal(what, this.try(call, park), want)
+    const kept = h.world.kernel.words[PROC_BASE + h.task.slot * P.WORDS + P.Uses]
+    f.equal(`${what}: the open file that it still keeps`, kept, 0)
   }
   /** The same with nothing in memory that can leave it. The call has to wait for that, and has to be made in Rust all the same. */
   cold(what: string, call: (h: Hand) => number, want: number, park?: () => void): void {
@@ -453,9 +461,12 @@ const cases: Cases = {
     f.equal("all bytes", moved(h), PAGES * PAGE_BYTES)
     cold.near.forget()
     cold.lose()
+    // A question that nobody answers would keep the next call waiting.
     for (const [what, call] of Object.entries({
       "a read": readsAll,
+      "another read": readsAll,
       "a write into one": () => fillAt(h, fd, 100, 50),
+      "another write into one": () => fillAt(h, fd, 100, 50),
     })) {
       cold.gives(`${what}, when the disk is gone`, call, Errno.IO)
       f.equal(`${what}, waits when the disk is gone`, cold.parks, 0)
@@ -473,7 +484,7 @@ const cases: Cases = {
       () => cold.lose(),
     )
     f.equal("waits", cold.parks, 1)
-    for (const path of ["/home/u/new", "/new"]) {
+    for (const path of ["/home/u/new", "/home/u/newer", "/new"]) {
       cold.gives(`mkdir ${path}`, (h) => mkdir(h, path), Errno.IO)
       f.equal(`waits for ${path}`, cold.parks, 0)
     }
@@ -533,6 +544,12 @@ const cases: Cases = {
       makes(`file ${i}`, (h) => symlink(h, `text ${i}`, `/many/${i >> 5}/${i}`), 0)
     }
     f.isTrue("it waited for rows", waits > 0)
+    // A second name needs a row for itself and none for a file.
+    makes("a file with many names", (h) => symlink(h, "text", "/first"), 0)
+    for (let i = 0; i < 2 * ROWS; i++)
+      makes(`name ${i}`, (h) => link(h, "/first", `/many/${i >> 5}/name${i}`), 0)
+    cold.gives("its text", (h) => readlink(h, "/first"), 0)
+    f.equal("its names", h.look("/first", { nofollow: true }).nlink, 2 * ROWS + 1)
     waits = 0
     const fd = cold.try((h) => open(h, "/open/long", Open.CREAT))
     for (let i = 0; i < 64; i++) {
