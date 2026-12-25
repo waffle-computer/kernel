@@ -25,6 +25,8 @@ export interface Entry {
   readonly paths: readonly [string, ...string[]]
   readonly interpreter: string | undefined
   readonly payload: Payload
+  /** While a Worker compiles it. All who want that wait for the same one. */
+  compiling?: Promise<void>
 }
 interface Parts extends PayloadParts, Pick<Machine, "compileAhead"> {
   readonly users: Users
@@ -245,13 +247,13 @@ export class Installer {
   }
 }
 
-async function preloadOne(
-  { paths: [path], payload, interpreter }: Entry,
-  compileAhead: Machine["compileAhead"],
-): Promise<void> {
-  await payload.preload()
+async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): Promise<void> {
+  const [path] = entry.paths
+  await entry.payload.preload()
   // A script has nothing to compile.
-  if (interpreter === undefined) await compileAhead(path)
+  if (entry.interpreter !== undefined) return
+  entry.compiling ??= compileAhead(path).finally(() => (entry.compiling = undefined))
+  await entry.compiling
 }
 const cancelled = (): Error => new Error("Program installation was cancelled")
 const directoriesOf = (paths: readonly string[]): readonly string[] =>

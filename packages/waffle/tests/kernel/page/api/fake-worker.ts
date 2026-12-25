@@ -292,6 +292,7 @@ export function makeRuntime(
     bring,
     async compileAhead(path) {
       compiled.push(path)
+      await Bun.sleep(1)
     },
     stop: () => {
       worker.stop()
