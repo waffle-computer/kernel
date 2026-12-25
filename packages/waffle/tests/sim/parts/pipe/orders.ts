@@ -1,12 +1,14 @@
 /** Two actors at one pipe: each goes on in the middle of the other one's calls, or one stands still there. */
 import { KEPT_BLOCKS } from "../../../kernel/core.ts"
-import type { Case, Pause } from "../../engine.ts"
+import type { Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"
 import { AT } from "../../lock/tables.ts"
+import { everyEndOf } from "../every-end.ts"
 import { everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
-import { borrowerOf, N, type PipePlan, readerOf } from "./plan.ts"
-import { GROWN, PipeMoment } from "./rules.ts"
+import { BEGAN_ANEW, TAKEN_BACK } from "./beginnings.ts"
+import { borrowerOf, N, ONE_STEP, type PipePlan, readerOf } from "./plan.ts"
+import { GROWN, OVERTAKEN, PipeMoment } from "./rules.ts"
 import { pipe } from "./suite.ts"
 
 const planFor = (writes: readonly number[]): PipePlan => ({
@@ -22,10 +24,12 @@ const turns = {
   plans: [plan, planFor([1])],
   first: readerOf(plan, 0),
   other: 0,
-  reaches: [PipeMoment.EMPTY],
+  reaches: [PipeMoment.EMPTY, PipeMoment.EARLY],
 } as const
 
 const [LONG, SHORT] = [0, 1] as const
+/** The writer fills the small ring and waits, and then nobody reads any more. */
+const leaving: PipePlan = { ...planFor([12_000]), free: 0, leavesAfter: 0 }
 /** Three times as much as the small ring holds. Somebody else writes as much as one read takes, and then a byte. */
 const lending: PipePlan = {
   isChecked: false,
@@ -34,6 +38,17 @@ const lending: PipePlan = {
   // The only block that a pipe may have.
   free: KEPT_BLOCKS + 1,
   borrows: 1,
+}
+/** The writer needs a block for its write, and somebody else still has something to write when it is gone. */
+const dying: PipePlan = { ...lending, writes: [[5000, 1], [1000]], borrows: 0, ends: LONG }
+/** It takes several steps for its read, and somebody else reads what is left when it is gone. */
+const reading: PipePlan = {
+  isChecked: false,
+  writes: [[12_000], [1000]],
+  reads: [20_000, 1000],
+  free: AT.blocks,
+  borrows: 0,
+  ends: readerOf(dying, 0),
 }
 const [READER, BORROWER] = [readerOf(lending, 0), borrowerOf(lending)] as const
 /** How long they stand still: the short writer before each of its writes, whoever has the block, and the reader. */
@@ -65,16 +80,71 @@ class Growing extends LockOrders<PipePlan> {
   }
 }
 
-export const pipeSearches = {
-  "every-turn-of-a-pipe": everyTurnOf(pipe, turns),
-  "every-two-turns-of-a-pipe": everyTwoTurnsOf(pipe, turns),
-  "every-turn-of-a-loan": everyTurnOf(pipe, {
+/** Both readers read twice, and the second one is the page. All that is written fits into a block. */
+const copying: PipePlan = {
+  ...planFor([65_536]),
+  reads: [1000, 20_000],
+  leavesAfter: 2,
+  pageReads: true,
+}
+const [OTHER, PAGE] = [readerOf(copying, 0), readerOf(copying, 1)] as const
+const OTHER_MS = 3
+/** The page stands still before one access of its first read after the other, and somebody else reads there meanwhile. */
+class Overtaking extends LockOrders<PipePlan> {
+  *all(): Generator<Case<PipePlan>> {
+    this.look([])
+    const isLate: Pause = [OTHER, this.accessesOf(OTHER)[0]!.own, OTHER_MS]
+    this.look([], { pauses: [isLate] })
+    const read = this.noted(PAGE, N.GOT)!
+    for (const { own, step } of this.accessesOf(PAGE))
+      if (step <= read.step) yield this.caseWith([], { pauses: [isLate, [PAGE, own, READER_MS]] })
+  }
+}
+
+/** Whichever core the suite has. */
+export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
+  "every-turn-of-a-pipe": everyTurnOf(suite, turns),
+  "every-two-turns-of-a-pipe": everyTwoTurnsOf(suite, turns),
+  "every-turn-of-a-loan": everyTurnOf(suite, {
     plans: [lending, { ...lending, borrows: 2 }],
     first: BORROWER,
     other: LONG,
     reaches: [PipeMoment.LENT],
   }),
-  "a-pipe-that-grows": searchOf(pipe, [GROWN], (runner) =>
-    new Growing(runner, pipe, lending, BORROWER).all(),
+  "every-turn-of-the-last-reader": everyTurnOf(suite, {
+    plans: [leaving, { ...leaving, leavesAfter: 1 }],
+    first: LONG,
+    other: readerOf(leaving, 0),
+    reaches: [PipeMoment.UNREAD, PipeMoment.DROPPED],
+  }),
+  "every-end-of-a-write": everyEndOf(suite, {
+    plans: [dying],
+    mortal: LONG,
+    first: LONG,
+    reaches: [PipeMoment.UNDONE],
+  }),
+  "every-end-of-a-read": everyEndOf(suite, {
+    plans: [{ ...dying, ends: readerOf(dying, 0) }, reading],
+    mortal: readerOf(dying, 0),
+    first: LONG,
+    reaches: [PipeMoment.UNDONE],
+  }),
+  "a-pipe-that-grows": searchOf(suite, [GROWN], (runner) =>
+    new Growing(runner, suite, lending, BORROWER).all(),
   ),
-}
+})
+/** Only for the core in Rust: an empty pipe begins anew there, and the page copies long pieces without the lock. */
+export const pipeSearchesOfRust = (suite: ThreadSuite<PipePlan>) => ({
+  // The writer comes when somebody has read the byte before its bytes.
+  "every-end-of-a-new-beginning": everyEndOf(suite, {
+    plans: [{ ...plan, writes: [[ONE_STEP], [1]], ends: LONG }],
+    mortal: LONG,
+    first: readerOf(dying, 0),
+    lateMs: READER_MS,
+    reaches: [BEGAN_ANEW, TAKEN_BACK],
+  }),
+  "every-stop-of-a-read-in-place": searchOf(suite, [OVERTAKEN], (runner) =>
+    new Overtaking(runner, suite, copying, LONG).all(),
+  ),
+})
+export const pipeSearches = pipeSearchesOf(pipe)

@@ -2,6 +2,7 @@
 import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { joinWorkspace } from "../../../../../kernel/page/api/tabs.ts"
+import { channelName, REVISION, Say } from "../../../../../kernel/page/api/tabs/messages.ts"
 import { Presence } from "../../../../../kernel/page/api/tabs/presence.ts"
 import { surroundingsOf } from "../../../../../kernel/page/api/tabs/surroundings.ts"
 import type {
@@ -68,6 +69,10 @@ const startIn =
       onStartupStage,
     })
     const made = view ? createRuntime(options, undefined, view) : createRuntime(options)
+    // An app may do so as soon as it hears of a loss. This tab has to follow the next leader all the same, or say that it can't.
+    made.filesystem.onStateChange = ({ status }) => {
+      if (status === "failed") void made.dispose().catch(() => {})
+    }
     try {
       await made.filesystem.ready()
     } catch (error) {
@@ -133,6 +138,28 @@ const inPage = {
   async begin(script: string): Promise<void> {
     const running = await live()
     void sh(running, script).catch(() => {})
+  },
+  /** What the leader answers when a tab asks. */
+  whoLeads(volume: string): Promise<JsonValue> {
+    const { promise, resolve } = Promise.withResolvers<JsonValue>()
+    const channel = new BroadcastChannel(channelName(volume))
+    channel.onmessage = ({ data }) => {
+      if (data.kind === Say.Here) resolve(data)
+    }
+    channel.postMessage({ kind: Say.Probe, rev: REVISION })
+    return promise.finally(() => channel.close())
+  },
+  /** Says this to every tab of the volume, also to this one, and waits until this one has heard it. */
+  async tellAll(volume: string, message: JsonValue): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const mouth = new BroadcastChannel(channelName(volume))
+    const ear = new BroadcastChannel(channelName(volume))
+    // Those who listened before hear it first.
+    ear.onmessage = () => resolve()
+    mouth.postMessage(message)
+    await promise
+    mouth.close()
+    ear.close()
   },
   publish: (state: JsonValue): void => joined().lease!.publish(state),
   leave: (): Promise<string | undefined> => codeOf(joined().leave()),

@@ -1,9 +1,16 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
+export { RustCore } from "../../kernel/core/core.ts"
+export { PageInRust } from "../../kernel/core/page-in-rust.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { ringAlarm } from "../../kernel/core-ts/combined/kernel/alarms.ts"
+export { LibcOpen } from "../../kernel/core-ts/combined/calls.ts"
 export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
-export { WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
+export {
+  type ChildStart,
+  type JobRequest,
+  WaitEvent,
+} from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   DupFlag,
   type FiveCalls,
@@ -11,12 +18,19 @@ export {
   STAT_BYTES,
 } from "../../kernel/core-ts/combined/core/five.ts"
 export {
+  BLOCK_BASE,
   BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
   FILE_BASE,
+  Futex,
   KEPT_BLOCKS,
+  M,
+  MAX_FDS,
   MAX_FILES,
+  MAX_MEMORIES,
+  MAX_THREADS,
+  MEMORY_BASE,
   MODULE_BASE,
   MOST_PROCS,
   QUEUE_BASE,
@@ -26,10 +40,12 @@ export {
   W,
   WORD_BYTES,
   WORKER_BASE,
+  WorkerState,
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
 export { beganIn, begin, FIRST_PROCESS_LOAD } from "../../kernel/core-ts/combined/kernel/memory.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
+  COLD_MAP,
   DIRECT_PAGES,
   DentryField,
   END,
@@ -45,8 +61,14 @@ export {
   MAX_WORKERS as MOST_STORE_OWNERS,
   ModeFlag,
   ONE_TURN,
+  ON_DISK,
   PAGE_WAITS,
+  PAGE_WORDS,
+  PLACES_LOST_LEAST,
   PageField,
+  PageState,
+  SiteState,
+  STEP_LOOKS,
   STEP_PAGES,
   type Sizes as StoreSizes,
   fileAt,
@@ -55,6 +77,8 @@ export {
   stayBit,
   stayWord,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
+export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
+export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.ts"
 export { LOCK_MISUSED, LockMisused, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { after as afterSteps, Mishap } from "../../../../lab/combined/core/mishap.ts"
@@ -62,9 +86,11 @@ export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { Waiter } from "../../kernel/core-ts/late/askings.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
+export { EVENT_BYTES as EPOLL_EVENT_BYTES } from "../../kernel/core-ts/terminals/event-calls.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
 export { Epolls } from "../../kernel/core-ts/terminals/kernel/epoll.ts"
+export { Flow, L as LineWord, RINGS } from "../../kernel/core-ts/terminals/kernel/line.ts"
 export {
   LockKind,
   LockMode,
@@ -72,16 +98,26 @@ export {
   Locks,
   NO_END,
 } from "../../kernel/core-ts/terminals/kernel/locks.ts"
-export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
+export { type Address, SocketState } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
-export { L as LineRow, RINGS } from "../../kernel/core-ts/terminals/kernel/line.ts"
-export { newRead, Terminals, Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
+export {
+  newRead,
+  PTY_MAJOR,
+  Terminals,
+  Y as TerminalRow,
+} from "../../kernel/core-ts/terminals/kernel/tty.ts"
 export {
   Cc,
   CC_BYTE,
   defaultTermios,
+  FlowCall,
   Flush,
   Iflag,
   Ioctl,
+  Lflag,
+  Oflag,
+  PtyFlag,
+  TermiosWord,
 } from "../../kernel/core-ts/terminals/kernel/termios.ts"
+export { MAX_SOCKETS, SOCKET_BASE } from "../../kernel/core-ts/terminals/kernel/rows.ts"

@@ -18,6 +18,7 @@ import { terminalCases } from "./terminals/cases.ts"
 import { pageTests } from "./terminals/page-tests.ts"
 import { lifeCases } from "./life/cases.ts"
 import { endCases } from "./life/end-cases.ts"
+import { leftCases } from "./life/left-cases.ts"
 import { lostCases } from "./life/lost-cases.ts"
 import { nameCases } from "./life/names-cases.ts"
 import { mountCases } from "./mounts/cases.ts"
@@ -42,7 +43,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   images: imagesCases,
   terminals: terminalCases.concat(pageTests),
   "start and end": startCases,
-  life: lifeCases.concat(endCases, lostCases, nameCases),
+  life: lifeCases.concat(endCases, leftCases, lostCases, nameCases),
   mounts: mountCases,
   network: networkCases,
   outside: outsideCases,
@@ -79,9 +80,9 @@ async function locks(): Promise<(string | undefined)[]> {
 }
 
 const pageCases = {
-  /** The names, each with the reason why the kernel fails it. */
-  names: (): [name: string, fails: string | undefined][] =>
-    Array.from(all, ([name, { fails }]) => [name, fails]),
+  /** `fails` is the reason why the kernel fails it. */
+  list: () =>
+    Array.from(all, ([name, { fails, isLarge = false }]) => ({ name, known: fails, isLarge })),
   /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!
@@ -105,7 +106,7 @@ const pageCases = {
   },
   /** No runtime has the page, so the next case can have one. */
   isFree: (): boolean => runtimeAvailability().state === "free",
-  describe: (): string => JSON.stringify(place?.counts()),
+  describe: (): string => JSON.stringify(place?.describe()),
 }
 export type PageCases = typeof pageCases
 Object.assign(globalThis, { pageCases })

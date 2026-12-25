@@ -1,6 +1,7 @@
 /** All lists of orders of the parts, and the faults that need them. */
 import type { Search } from "../lock/scripted.ts"
-import { epollSearches } from "./epoll/orders.ts"
+import { epollSearchesOf } from "./epoll/orders.ts"
+import { epoll } from "./epoll/suite.ts"
 import { fastSearches } from "./fast/orders.ts"
 import { fileLockSearches } from "./file-locks/orders.ts"
 import { maskSearches } from "./mask/orders.ts"
@@ -11,7 +12,7 @@ export const partSearches = {
   ...maskSearches,
   ...fastSearches,
   ...pipeSearches,
-  ...epollSearches,
+  ...epollSearchesOf(epoll),
   ...fileLockSearches,
   ...terminalSearches,
 } satisfies Readonly<Record<string, Search>>
@@ -24,6 +25,8 @@ export const SHORT_LISTS: readonly Name[] = [
   "taken-over-in-a-fast-call",
   "every-end-of-a-fast-call",
   "every-turn-of-a-pipe",
+  "every-turn-of-the-last-reader",
+  "every-end-of-a-write",
   "a-pipe-that-grows",
   "every-end-of-one-epoll-change",
   "every-turn-of-two-file-locks",
@@ -43,6 +46,7 @@ export const ONLY_IN_ORDERS = {
   "goes-on-after-its-mark": "taken-over-in-a-fast-call",
   "counts-one-more-before-it-is-noted": "every-end-of-a-fast-call",
   "moved-to-a-block-only-up-to-the-end-of-the-ring": "a-pipe-that-grows",
+  "added-watch-counted-without-a-note": "every-end-of-one-epoll-change",
   "wait-remembered-after-it-is-over": "every-turn-of-two-file-locks",
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change",
   "row-used-again-without-a-note": "every-end-of-a-lock-change",

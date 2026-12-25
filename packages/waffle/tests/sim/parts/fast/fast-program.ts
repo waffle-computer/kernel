@@ -4,8 +4,17 @@
  * one that stops has to leave it alone.
  */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import { Condemned, Head, KernelRows, P, PAGE_OWNER, ProcState } from "../../../kernel/core.ts"
+import {
+  Condemned,
+  Head,
+  type Kernel,
+  KernelRows,
+  P,
+  PAGE_OWNER,
+  ProcState,
+} from "../../../kernel/core.ts"
 import type { Context, Subject } from "../../threads.ts"
+import { tidy } from "../../lock/tidy.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -15,6 +24,7 @@ import {
   formatTables,
   PAGES_WORKER,
   rowOf,
+  type Tables,
   TABLES_BYTES,
   tablesFor,
   tablesForPage,
@@ -32,29 +42,90 @@ import {
 } from "./plan.ts"
 import { check, type Process } from "./rules.ts"
 
-function work({ me, plan, memories: [memory], note, atRisk }: Context<FastPlan>): void {
-  const tables = tablesFor(memory!, me)
+/** As in `System`. */
+const LAST_LOCK_MS = 1_000
+
+function tidied(kernel: Kernel, context: Context<FastPlan>): boolean {
+  const { plan, note } = context
+  if (plan.asks) note(N.ASKS)
+  const isTidy = tidy(kernel, context)
+  if (isTidy) note(N.TIDIED)
+  return isTidy
+}
+/** The calls of one round, which break down somewhere. Then the program closes the copy, if there is one, and makes them again. */
+function cutRound(
+  kernel: Kernel,
+  round: () => void,
+  close: () => void,
+  context: Context<FastPlan>,
+): void {
+  const { cutOff, wasCutOff, wasEnded, plan } = context
+  const { steps, again } = plan.cut!
+  cutOff(steps)
+  try {
+    round()
+  } catch (error) {
+    if (!wasCutOff(error) || wasEnded(error)) throw error
+    if (again !== undefined) cutOff(again)
+    const isTidy = tidied(kernel, context)
+    cutOff(Infinity)
+    if (plan.asks) kernel.heed()
+    // The host ends the process then. That finds the lock still taken by this very Worker, and repairs what is left.
+    if (!isTidy) kernel.awaitLock()
+  } finally {
+    cutOff(Infinity)
+  }
+  close()
+  round()
+}
+function work(context: Context<FastPlan>): void {
+  const { me, plan, memories, note, atRisk, wasEnded } = context
+  const tables = tablesFor(memories[0]!, me)
   const { kernel, files } = tables
   kernel.mutex.chaos = files.lock.chaos = atRisk
   const { dup, close } = fastCallsOf(tables)
   const slot = rowOfWorker(me)
+  const closeCopy = (): number => close(slot, COPY)
+  const round = (): void => {
+    note(N.COPIED, dup(slot, PIPE, COPY, 0))
+    note(N.CLOSED, closeCopy())
+    if (plan.isMixed) kernel.awaitLock()
+  }
   try {
     for (let time = 0; time < plan.times; time++) {
-      note(N.COPIED, dup(slot, PIPE, COPY, 0))
-      note(N.CLOSED, close(slot, COPY))
+      if (plan.cut?.worker === me && plan.cut.round === time)
+        cutRound(kernel, round, closeCopy, context)
+      else round()
     }
   } catch (error) {
-    if (!(error instanceof Condemned)) throw error
-    note(N.STOPPED)
+    const isTold = error instanceof Condemned
+    if (!isTold && !wasEnded(error)) throw error
+    if (isTold) note(N.STOPPED)
+    // This comes after every error, also after the one that tells this Worker to stop.
+    tidied(kernel, context)
   }
 }
-async function endFirst(context: Context<FastPlan>): Promise<void> {
+/** As `System.stop` does it. The change takes the lock by itself. The Workers may still be there when the page takes it once more. */
+async function giveUp({ kernel, files }: Tables, context: Context<FastPlan>): Promise<void> {
+  const { plan, note, terminate } = context
+  const dismiss = (): true => {
+    kernel.dismissAll()
+    note(N.GIVEN_UP)
+    return true
+  }
+  const isWhole = await kernel.whenFree(dismiss, LAST_LOCK_MS)
+  for (let worker = 0; worker < plan.workers; worker++) terminate(worker, plan.goesOn)
+  if (isWhole) await files.reapLater()
+}
+async function endThem(context: Context<FastPlan>): Promise<void> {
   const { plan, memories, note, terminate, gone, beMainThread, pause, atRisk } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(memories[0]!)
-  kernel.mutex.chaos = atRisk
+  const tables = tablesForPage(memories[0]!)
+  const { kernel, files } = tables
+  kernel.mutex.chaos = files.lock.chaos = atRisk
   for (let step = 0; step < plan.after; step++) pause()
-  const worker = { terminate: () => terminate(VICTIM) } as unknown as Worker
+  if (plan.givesUp) return giveUp(tables, context)
+  const worker = { terminate: () => terminate(VICTIM, plan.goesOn) } as unknown as Worker
   const target = { worker, number: VICTIM, gone: gone(VICTIM) }
   const { undone } = await new Undertaker(kernel, files).condemn(target)
   note(N.BURIED, undone)
@@ -62,7 +133,8 @@ async function endFirst(context: Context<FastPlan>): Promise<void> {
 
 const NOTED = AT.base + Head.UNDO
 class FastWatch extends CallWatch {
-  stored(address: number, old: number, now: number): void {
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
     if (address === NOTED && old === 0 && now > 1) this.watching.note(Saw.AT_ONCE, now)
     const slot = Math.floor((address - rowOf(0)) / P.WORDS)
     if (slot < 0 || slot >= AT.processes || address !== rowOf(slot) + P.Fds + COPY) return
@@ -82,7 +154,7 @@ export const subject: Subject<FastPlan> = {
       kernel.setProc(kernel.fork(host), P.Worker, worker)
     }
   },
-  act: (context) => (context.me === pageOf(context.plan) ? endFirst(context) : work(context)),
+  act: (context) => (context.me === pageOf(context.plan) ? endThem(context) : work(context)),
   watch: (watching) => new FastWatch(watching),
   check(rules, { plan, memories: [memory], notes }) {
     const { kernel } = tablesFor(memory!, PAGE_OWNER)

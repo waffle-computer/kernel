@@ -1,5 +1,5 @@
 /** One actor's side of a run: what it waits for, what happens to it, and the record of its accesses. */
-import type { Baton } from "./baton.ts"
+import { type Baton, Ended } from "./baton.ts"
 import { C, MAX_TRACED, Result, TRACE_AT, TRACE_WORDS } from "./control.ts"
 import type { Mail } from "./mail.ts"
 import type { Subject, Watch } from "./subject.ts"
@@ -15,7 +15,7 @@ export enum Op {
   WAIT = 5,
   WAIT_ASYNC = 6,
   NOTIFY = 7,
-  /** Half of a copy from the memory under test, or into it, and how many elements that was. */
+  /** Half of a copy from the memory under test, or into it. Its value is how many words that touched, from its address on. */
   READ_MANY = 8,
   WRITE_MANY = 9,
 }
@@ -57,14 +57,16 @@ export class Realm {
   /** Set for a page: its thread may not sleep. */
   private isMainThread = false
 
+  private readonly words: readonly Int32Array[]
+
   constructor(
     readonly baton: Baton,
     private readonly buffers: readonly SharedArrayBuffer[],
     readonly mail: Mail,
     private readonly quiet: Subject<unknown>["isQuiet"],
   ) {
-    const words = buffers.map((buffer) => new Int32Array(buffer))
-    baton.peek = (memory, address) => words[memory - 1]![address]!
+    this.words = buffers.map((buffer) => new Int32Array(buffer))
+    baton.peek = (memory, address) => this.words[memory - 1]![address]!
   }
   /** The number of a memory under test, or nothing for any other. */
   idOf(buffer: unknown): number | undefined {
@@ -78,25 +80,35 @@ export class Realm {
     if (baton.over) throw baton.over
     return quiet?.(id - 1, address) ?? false
   }
-  /** Notes an access that was made. Equal hashes stand for equal runs. */
-  saw(op: Op, id: number, address: number, value: number): void {
+  /** Notes an access that was made, and what stood there if `value` does not say it. Equal hashes stand for equal runs. */
+  saw(op: Op, id: number, address: number, value: number, found = value): void {
     const { c, me, steps } = this.baton
-    this.baton.saw(address, value)
+    this.baton.saw(address, found)
     const what = me | (op << 8) | (id << 16)
     const mixed = Math.imul(c[C.HASH_A]! ^ what, 0x9e3779b1) ^ address
     c[C.HASH_A] = Math.imul((mixed << 13) | (mixed >>> 19), 0x85ebca77) ^ value
-    c[C.HASH_B] = (Math.imul(c[C.HASH_B]!, 31) + c[C.HASH_A]!) | 0
+    c[C.HASH_B] = (Math.imul(c[C.HASH_B]! ^ found, 31) + c[C.HASH_A]!) | 0
     if (c[C.KEEP] === 0) return
     const at = TRACE_AT + (c[C.TRACED]!++ % MAX_TRACED) * TRACE_WORDS
     for (const [i, word] of [what, address, value, c[C.STEPS]!, steps].entries()) c[at + i] = word
   }
+  /** The same for half of a copy, which has touched so many words from this one on. */
+  sawMany(op: Op.READ_MANY | Op.WRITE_MANY, id: number, address: number, count: number): void {
+    const words = this.words[id - 1]!
+    let found = 0
+    for (let at = address; at < address + count; at++)
+      found = (Math.imul(found, 31) + words[at]!) | 0
+    this.saw(op, id, address, count, found)
+  }
   note(kind: number, a?: number, b?: number, d?: number): void {
     const { baton } = this
     if (baton.over) throw baton.over
+    baton.settle()
     baton.note(baton.me, kind, a, b, d)
   }
+  /** What nobody has caught ends the run. Only an actor's own end does not: nobody hears of an error in a Worker that is gone. */
   fail(error: unknown): void {
-    if (this.baton.over) return
+    if (this.baton.over || error instanceof Ended) return
     this.failure ??= { error }
     this.baton.report(error)
   }

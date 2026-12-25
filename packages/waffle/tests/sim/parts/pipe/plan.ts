@@ -1,5 +1,6 @@
 /** One pipe between processes in Workers of their own. They write, read, wait and end. */
 import type { Checked } from "../../lock/changes.ts"
+import { NOBODY } from "../../lock/owners.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 import { LETTERS } from "../runs.ts"
 
@@ -8,22 +9,37 @@ export interface PipePlan extends Checked {
   readonly writes: readonly (readonly number[])[]
   /** How much each reader takes at most in one call. */
   readonly reads: readonly number[]
+  /** After so many calls each reader closes its end, whether something is left or not. Otherwise it reads until the end. */
+  readonly leavesAfter?: number | undefined
   /** Blocks that nobody has at first. A pipe without one goes on with its small ring. */
   readonly free: number
   /** One more process takes as many blocks as were free so many times, and gives them back. An empty pipe has to let go of its own for that. */
   readonly borrows: number
+  /** This writer or reader ends somewhere, and the page undoes what it left half done and ends its process. */
+  readonly ends?: number | undefined
+  /** The last reader is the page, which may not sleep. With the core in Rust it copies long pieces by itself, without the lock. */
+  readonly pageReads?: boolean | undefined
 }
+/** The core in Rust moves so much with one step. */
+export const ONE_STEP = 8192
 /** Writers come first, then readers, then the one that borrows. */
 export const readerOf = ({ writes }: PipePlan, reader: number): number => writes.length + reader
 export const borrowerOf = (plan: PipePlan): number => readerOf(plan, plan.reads.length)
-export const actorsOf = ({ writes, reads, borrows }: PipePlan): number =>
+export const processesOf = ({ writes, reads, borrows }: PipePlan): number =>
   writes.length + reads.length + Number(borrows > 0)
+/** Who ends the process of the one that has ended. It comes last. */
+export const undertakerOf = (plan: PipePlan): number =>
+  plan.ends === undefined ? NOBODY : processesOf(plan)
+export const pageOf = (plan: PipePlan): number =>
+  plan.pageReads ? borrowerOf(plan) - 1 : undertakerOf(plan)
+export const actorsOf = (plan: PipePlan): number =>
+  processesOf(plan) + Number(plan.ends !== undefined)
 
 /** The first row belongs to the shell that has started the others. */
 export const slotOf = (actor: number): number => actor + 1
 
 export enum N {
-  /** A writer is about to write `a` bytes with one call, and `write` has answered `a`. */
+  /** A writer is about to put in the last `a` bytes of a write of `b`, and the kernel has answered that it took `a`. */
   WRITES = 1,
   WROTE = 2,
   /** `read` has answered `a`. After it come the `RUN`s that make up what it got. */
@@ -36,12 +52,19 @@ export enum N {
   ASKS = 6,
   BORROWED = 7,
   REFUSED = 8,
+  /** This process is about to close the end that gives bytes, and has done so. */
+  LEAVES = 9,
+  LEFT = 10,
+  /** The page begins to end the process of the one that has ended, and is through with that. */
+  BURIES = 11,
+  BURIED = 12,
 }
 /** What the simulator saw of the pipe's row. Each was `a` and is `b`. */
 export enum Saw {
   HEAD = FIRST_OF_PART,
   TAIL = FIRST_OF_PART + 1,
   BLOCK = FIRST_OF_PART + 2,
+  STATE = FIRST_OF_PART + 3,
 }
 
 export const letterOf = (writer: number, count: number): number =>

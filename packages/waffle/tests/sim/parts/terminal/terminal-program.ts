@@ -3,7 +3,7 @@ import {
   Head,
   Kernel,
   KernelRows,
-  LineRow as L,
+  LineWord as L,
   P,
   PAGE_OWNER,
   TermiosWord,

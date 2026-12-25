@@ -207,7 +207,7 @@ export class Output {
   /** What nobody will see of the end of the output. */
   private takeBack(length: number, change: Changed): void {
     if (length === 0) return
-    const taken = this.held.takeBack(length)
+    const taken = this.held.takeLast(length)
     this.end -= length
     this.rules.always(
       ECHO,

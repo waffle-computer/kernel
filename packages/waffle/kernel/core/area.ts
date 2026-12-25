@@ -1,23 +1,23 @@
-/** What each Worker's instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
-import { MASK_WORDS } from "../core-ts/combined/kernel/layout.ts"
+/** What each instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
+import { MASK_WORDS, PAGE_OWNER } from "../core-ts/combined/kernel/layout.ts"
+import { MAX_INOTIFY } from "../core-ts/terminals/kernel/rows.ts"
 
 const ALIGNED = 64
-/** Workers that run programs. The page and the disk Worker have no instance. */
-export const COUNT = 64
-/** The longest path that Rust takes, and room after it for the vector steps of a search. */
+/** The Workers that run programs, and the page, which has the number after theirs. The disk Worker has no instance. */
+export const COUNT = PAGE_OWNER + 1
+/** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */
 const PATH_BYTES = 4096
-const LONGEST_PATH = PATH_BYTES - 1
+export const LONGEST_PATH = PATH_BYTES - 1
 const PATH_ROOM = PATH_BYTES + ALIGNED
 /** Results that go back in more than one register, and the word whose store orders loads. */
 const OUT = 0
+/** How long the child has run that `wait` tells of. It comes behind the four words of its answer. */
+const CHILD_TIME = OUT + 16
 const FENCE = 56
 /** Bytes on their way between a program and the tables, in the place of the paths: no call has both. */
 const STAGE_BYTES = 8192
-/** One name, for `O_CREAT`. */
-const NAME = ALIGNED
-const NAME_ROOM = 256 + ALIGNED
-const PATHS = NAME + NAME_ROOM
-/** Two paths: a link's text goes into the one that is not being read. */
+/** The path of a call, and what a link on the way says. */
+const PATHS = ALIGNED
 const KEPT_AT = PATHS + 2 * PATH_ROOM
 /** Paths a Worker remembers. */
 const KEPT_BITS = 9
@@ -36,39 +36,194 @@ export const KEPT = {
   WORDS: 40,
 } as const
 const KEPT_BYTES = KEPT.WORDS * 4
-/** Processes to wake once the lock is given back, a bit each, and a word for whoever waits for the end of the system. */
+/** Processes to wake once the lock is given back, a bit each, and a word for whoever else waits, see `beside` in `ground/src/lock.rs`. */
 const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGNED
-const WAKES_SYSTEM = WAKES + MASK_WORDS * 4
+const WAKES_BESIDE = WAKES + MASK_WORDS * 4
+/** Which watchers of the page, a bit for each `Inotify`. */
+const WAKES_WATCHERS = WAKES_BESIDE + 4
 /** Whether any of these is there. */
-const ANY_WAKES = WAKES_SYSTEM + 4
+const ANY_WAKES = WAKES_WATCHERS + (MAX_INOTIFY / 32) * 4
 /** Where the last step of a read left the position of its file, eight bytes. */
 const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 /** How long the text on the stage is. */
 const TEXT_END = POSITION + 8
 /** Whether a call has found the lock taken. */
 const HAS_WAITED = TEXT_END + 4
-const BYTES = Math.ceil((HAS_WAITED + 4) / ALIGNED) * ALIGNED
+/** How much text of links was read that no program has paid for yet. */
+const LINKED = HAS_WAITED + 4
+/** How many links the path of a call has led through. */
+const LINKS = LINKED + 4
+/** The texts that wait while a link behind which they go on is read, two words each. No path follows more than 40 links. */
+const TRAIL = Math.ceil((LINKS + 4) / 8) * 8
+const TRAIL_ROOM = 64
+const TRAIL_BYTES = 8
+/** The inodes whose readers wait for a change of this Worker, how many these are, and what the end of the change has to do. */
+const OPENED = TRAIL + TRAIL_ROOM * TRAIL_BYTES
+const OPENED_ROOM = 8
+const OPENED_COUNT = OPENED + OPENED_ROOM * 4
+const AT_END = OPENED_COUNT + 4
+/** How many pages of the cache this Worker has taken since the disk Worker has saved everything, and which time that was. */
+const TAKEN = AT_END + 4
+const TAKEN_SINCE = TAKEN + 4
+/** How many bytes behind its first step a long read has taken, which begin at `POSITION`. */
+const REST = TAKEN_SINCE + 4
+/**
+ * For the pages that this Worker has taken for a long write: where the bytes of the program begin in the first one, how many
+ * JavaScript has copied, and the page where it goes on. Only the kernel writes the first word, and nobody but JavaScript counts.
+ */
+const HELD_FROM = REST + 4
+const COPIED = HELD_FROM + 4
+const COPY_TO = COPIED + 4
+/** What the disk has to bring before a call can be made: a row, a first page and how many, as in a row of `LOADS`. */
+const NEED_OF = COPY_TO + 4
+const NEED_FIRST = NEED_OF + 4
+const NEED_COUNT = NEED_FIRST + 4
+/**
+ * How often a call of the page has asked for that, and the ticket of the save that it waits for. The page goes away to wait, and then
+ * makes the call from its start again.
+ */
+const ASKED_BEFORE = NEED_COUNT + 4
+const ASKED_SAVE = ASKED_BEFORE + 4
+/**
+ * What the page says beside a call, because a program can't say it: for whom it acts (`ActsAs`), and something about each of its
+ * paths. Nobody looks at these in the area of a Worker.
+ */
+const ACTS_AS = ASKED_SAVE + 4
+/** What it says about one path, in words. */
+export const ASKED = {
+  /** The row of the directory where a path without a slash begins. Somebody has it open. */
+  FROM: 0,
+  /** Bits of `PathHow`. */
+  HOW: 1,
+  /** Which file the last name has to be, or 0. */
+  INO: 2,
+  VOLUME: 3,
+  /** The number of the directory that it has to be in, or 0. */
+  PARENT: 4,
+  /** What `Head.MOVED` was when the page saw where the directory `FROM` is. */
+  MOVED: 5,
+  /**
+   * How long that file was then, eight bytes, and when its contents had changed last. The page has read these when that isn't 0. And
+   * when anything about the file had changed last, or 0.
+   */
+  LENGTH: 6,
+  SINCE: 8,
+  CHANGED: 10,
+  /** The core answers here: the directory that a path with `IS_ROOTED` has led to. */
+  LED: 12,
+  WORDS: 14,
+} as const
+const ASKED_BYTES = ASKED.WORDS * 4
+/** What a start learns about the file of a program, from the start of the stage on, in words. */
+export const PROGRAM = {
+  /** When its contents changed last, and how many bytes they have, eight bytes each. */
+  CONTENTS: 0,
+  LENGTH: 2,
+  VOLUME: 4,
+  INO: 5,
+  /** Its row, and the handle when the call has opened it. */
+  ROW: 6,
+  HANDLE: 7,
+  /** Whether its contents are in the system image or with the page, and what stands for them then. */
+  IS_ELSEWHERE: 8,
+  SOURCE: 10,
+  WORDS: 18,
+} as const
+/** One for each path that a call can have. An open file has the first one. */
+const ASKED_ROOM = 2
+const ASKED_AT = Math.ceil((ACTS_AS + 4) / 8) * 8
+/** What the core says beside its answer: whether the last `open` of this Worker has made the file. */
+const HAS_MADE = ASKED_AT + ASKED_ROOM * ASKED_BYTES
+/** The process that was woken first when this Worker last woke several at once. */
+const FIRST_WOKEN = HAS_MADE + 4
+/** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
+const LOOK_AT = Math.ceil((FIRST_WOKEN + 4) / 8) * 8
+const LIMIT = LOOK_AT + 8
+/** Which `epoll`s one change has asked for news so far, and which of them had some, a bit for each. */
+const EPOLLS_ASKED = LIMIT + 8
+const EPOLLS_WITH_NEWS = EPOLLS_ASKED + 8
+/** The thread whose question to the page counts for the call that is being made, and the name that a call has missed, see `asks.rs`. */
+const ASKER = EPOLLS_WITH_NEWS + 8
+const WANTED = ASKER + 4
+/** Its directory, the number of that file, the hash of the name, and where its bytes are and how many. A word each. */
+export const WANTED_NAME = { DIRECTORY: 0, FILE: 1, HASH: 2, TEXT: 3, LENGTH: 4, WORDS: 5 } as const
+/** The second text of a call that has two, while the first path is followed. */
+const ASIDE = Math.ceil((WANTED + WANTED_NAME.WORDS * 4) / ALIGNED) * ALIGNED
+/** Hints: under which name a directory was found the last time. */
+const NAMED = ASIDE + PATH_ROOM
+const NAMES_KEPT = 256
+const BYTES = Math.ceil((NAMED + NAMES_KEPT * 4) / ALIGNED) * ALIGNED
 
 export const AREA = {
   STAGE: PATHS,
   STAGE_BYTES,
   WAKES,
-  WAKES_SYSTEM,
+  WAKES_BESIDE,
+  WAKES_WATCHERS,
   ANY_WAKES,
   POSITION,
   TEXT_END,
   HAS_WAITED,
+  LINKED,
+  LINKS,
+  TRAIL,
+  TRAIL_ROOM,
+  TRAIL_BYTES,
+  OPENED,
+  OPENED_ROOM,
+  OPENED_COUNT,
+  AT_END,
+  TAKEN,
+  TAKEN_SINCE,
+  REST,
+  HELD_FROM,
+  COPIED,
+  COPY_TO,
+  NEED_OF,
+  NEED_FIRST,
+  NEED_COUNT,
+  ASKED_BEFORE,
+  ASKED_SAVE,
+  ACTS_AS,
+  ASKED: ASKED_AT,
+  ASKED_BYTES,
+  ASKED_ROOM,
+  HAS_MADE,
+  FIRST_WOKEN,
+  LOOK_AT,
+  LIMIT,
+  EPOLLS_ASKED,
+  EPOLLS_WITH_NEWS,
+  ASKER,
+  WANTED,
+  ASIDE,
+  NAMED,
+  NAMES_KEPT,
   COUNT,
   PATH_BYTES,
   LONGEST_PATH,
   PATH_ROOM,
   OUT,
+  CHILD_TIME,
   FENCE,
-  NAME,
   PATHS,
   KEPT: KEPT_AT,
   KEPT_BITS,
   KEPT_BYTES,
   BYTES,
 } as const
-export const AREAS_BYTES = COUNT * BYTES
+const AREAS_BYTES = COUNT * BYTES
+
+/** What the page has in the place of a program's memory, for the paths and bytes of one call, see `page.ts`. */
+const ROOM_ANSWER = 1024
+export const ROOM = {
+  /** Behind the areas. */
+  FROM: AREAS_BYTES,
+  /** What the kernel answers, and lists of pieces. */
+  ANSWER: 0,
+  PATH: ROOM_ANSWER,
+  /** For a call with two paths. */
+  OTHER_PATH: ROOM_ANSWER + PATH_ROOM,
+  DATA: ROOM_ANSWER + 2 * PATH_ROOM,
+  BYTES: ROOM_ANSWER + 2 * PATH_ROOM + STAGE_BYTES,
+} as const

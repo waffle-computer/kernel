@@ -130,6 +130,21 @@ export const endCases: readonly PageCase[] = [
     },
   },
   {
+    name: "an end that couldn't save names the volume",
+    right: ["OWNER_LOST", true],
+    async got(place) {
+      await place.runtime.dispose()
+      const runtime = createRuntime(inVolume("save-named", { workers: { disk: fullDisk } }))
+      await sh(runtime, "sync")
+      await runtime.filesystem.writeFile(NEW, encoder.encode(MARK))
+      const failure = await runtime.dispose().then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      return [await codeOf(Promise.reject(failure)), String(failure).includes("save-named")]
+    },
+  },
+  {
     name: "a runtime that ends while it waits for a volume has lost nothing, and its start has not failed",
     right: ["opening lock-waiting", [], {}],
     async got(place) {

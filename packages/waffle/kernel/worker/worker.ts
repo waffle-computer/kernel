@@ -3,8 +3,8 @@
 import { admission } from "./admission/office.ts"
 import {
   auditFiles,
+  coreFrom,
   type Files,
-  Condemned,
   type Kernel,
   type MountOptions,
   Volumes,
@@ -16,6 +16,7 @@ import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
 import { compile } from "./compile.ts"
+import { tellFailures } from "./failures.ts"
 import { takeForkFile } from "./fork-files.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -25,8 +26,7 @@ export type { FromWorker, ToWorker }
 
 /** How this Worker compiles. A test may put something around it before the setup comes. */
 export const own: { compile: HostOptions["compile"] } = {
-  compile: (id, source, checked, signal) =>
-    compile(id, source, { ...admission, outside: host.core !== undefined }, checked, signal),
+  compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
 }
 let host: SuspendHost
 let kernel: Kernel
@@ -47,6 +47,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
+    core: coreFrom(options.core),
     ...own,
     companion,
     share: (compiled) => post({ compiled }),
@@ -105,8 +106,8 @@ export const ops = {
   awaitNames: (path: string) => files.patient(() => files.awaitNames(path)),
   /** Put an empty volume in memory on a directory, and take it away with all that is in it. */
   mount: (path: string, options?: MountOptions) =>
-    files.patient(() => new Volumes(files).mount(path, options)),
-  unmount: (path: string) => files.patient(() => new Volumes(files).unmount(path)),
+    files.patient(() => new Volumes(files, host.core).mount(path, options)),
+  unmount: (path: string) => files.patient(() => new Volumes(files, host.core).unmount(path)),
   compileAhead: (path: string) => host.compileAhead(path),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
@@ -144,12 +145,4 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   if (host) host.learn(data.compiled)
   else early.push(data.compiled)
 }
-addEventListener("error", (event) => {
-  // The page marked this Worker, so it touches nothing any more. Its end follows.
-  if ((event as ErrorEvent).error instanceof Condemned) event.preventDefault()
-})
-// The page hears of errors but not of these, and would wait for ever for a Worker that failed while it started.
-addEventListener("unhandledrejection", (event) => {
-  event.preventDefault()
-  reportError((event as PromiseRejectionEvent).reason)
-})
+tellFailures()

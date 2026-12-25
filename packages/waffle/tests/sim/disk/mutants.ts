@@ -115,6 +115,8 @@ const GAP_NOT_TOLD: SuiteMutant = {
 export interface DiskDefect extends SuiteMutant {
   /** A directed case that shows it. */
   readonly foundIn: CaseName
+  /** Others that have to show it too. */
+  readonly alsoIn?: readonly CaseName[]
 }
 
 /** Defects that the suite has to find. Each breaks one step that keeps saved data safe. */
@@ -126,6 +128,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "    const isHurt = !isWhole(last) && false\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "rejected-commit-comes-back",
+    alsoIn: ["rejected-long-commit-comes-back"],
   },
   {
     name: "block-reused-too-early",
@@ -170,6 +173,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "",
     caughtBy: DiskCheck.STATE,
     foundIn: "wipe-is-lost",
+    alsoIn: ["rejected-commit-comes-back", "rejected-long-commit-comes-back"],
   },
   {
     name: "built-on-unsaved-commit",
@@ -423,6 +427,32 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "programs-take-no-names-from-others",
   },
   {
+    // Whoever has tried to write its record, and finds none of it there, is still the only one.
+    name: "refused-record-counts-as-a-strange-one",
+    file: ROOT,
+    find: "    const known = hasLanded ? this.there.with(tried, attempt!) : this.there\n",
+    replace: `    if (attempt && !hasLanded) return false
+    const known = hasLanded ? this.there.with(tried, attempt!) : this.there
+`,
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "own-root-record-is-refused",
+  },
+  {
+    // Without a record, a file of whole segments counts as a volume that has lost its first commits.
+    name: "record-that-cannot-be-read-counts-as-none",
+    file: ROOT,
+    find: "    file.read(new Uint8Array(words.buffer), { at })\n    return words\n",
+    replace: `    try {
+      file.read(new Uint8Array(words.buffer), { at })
+    } catch {
+      words.fill(0)
+    }
+    return words
+`,
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "no-root-record-can-be-read",
+  },
+  {
     // An old piece in one of the two places is nobody's sign.
     name: "old-piece-counts-as-a-strange-record",
     file: ROOT,
@@ -568,6 +598,14 @@ export const orderMutants: readonly SuiteMutant[] = [
     find: "  const loss = hasRemains(file) ? lostAll(place) : undefined\n",
     replace: "  const loss = lostAll(place)\n",
     caughtBy: DiskCheck.OPENS,
+  },
+  {
+    // The disk has lost its length with its records, so it ends with a write that did arrive.
+    name: "new-volume-without-its-length-refused",
+    file: ROOT,
+    find: "file.getSize() % Int32Array.BYTES_PER_ELEMENT === 0\n",
+    replace: "file.getSize() % SEGMENT === 0\n",
+    caughtBy: OrderCheck.OPENS,
   },
   {
     name: "loss-of-both-records-not-told",

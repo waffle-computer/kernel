@@ -1,14 +1,42 @@
 /** A system with one version of the kernel's core, in which a case is tried. */
-import { G, P, PROC_BASE, QUEUE_BASE, W, WORD_BYTES, WORKER_BASE } from "../core.ts"
+import {
+  BLOCK_BASE,
+  BLOCK_BYTES,
+  Flow,
+  Futex,
+  G,
+  Head,
+  LineWord,
+  MAX_TERMINALS,
+  LoadField,
+  LoadState,
+  MAX_WORKERS,
+  P,
+  PROC_BASE,
+  QUEUE_BASE,
+  RINGS,
+  T,
+  TERMINAL_BASE,
+  TerminalRow,
+  W,
+  WORD_BYTES,
+  WORKER_BASE,
+} from "../core.ts"
 import {
   type Answering,
   answering,
   broken,
+  clearFreeFiles,
+  clearFreeHandles,
+  clearOldLinks,
   clock,
+  copyInto,
   copyOf,
+  joinWaiting,
   makeWorld,
   newWorker,
   OTHER,
+  restore,
   type Tables,
   tablesOf,
   WORKER,
@@ -28,25 +56,81 @@ const THEN = 1_700_000_000_000
 const NOW = THEN + 1_000_000_001
 /** No more than the cases need, because all tables are compared after each step. */
 const PAGES = 64
-const PROCESSES = 32
+const PROCESSES = 48
 /** Counters that say how much work it was, and nothing about the system. */
 const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 
-/** The tables without what the versions need not have in common: how often somebody was woken, and the time of day. */
-export function comparable(live: Tables): Tables {
-  const tables = copyOf(live)
+/** How often a thread was woken, and what its call on a terminal keeps for the next step. TypeScript keeps that in the Worker. */
+const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
+
+/**
+ * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
+ * for a word that doesn't any more, what is left of a step that is over, what free files and handles say, a question for the disk that
+ * nobody has asked yet, and how many changes the call was. TypeScript frees a file in a change of its own, after the one that takes
+ * its last name. They go to `into`, when somebody has room for them: to make some takes five times as long.
+ */
+export function comparable(live: Tables, into?: Tables): Tables {
+  const tables = into ?? copyOf(live)
+  if (into) copyInto(into, live)
   const { kernel: words, at } = tables
-  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
-  for (const worker of [WORKER, OTHER]) {
+  for (let slot = 0; slot < at.processes; slot++) {
+    const row = PROC_BASE + slot * P.WORDS
+    for (const word of OF_A_THREAD) words[row + word] = 0
+    if (words[row + P.Futex] !== Futex.Waiting)
+      words[row + P.FutexAt] = words[row + P.FutexTurn] = 0
+  }
+  for (let worker = 0; worker < MAX_WORKERS; worker++) {
     const row = WORKER_BASE + worker * W.WORDS
     words[row + W.Wake] = 0
     words.fill(0, row + W.Woken, row + W.Ran)
   }
+  for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
+    const row = TERMINAL_BASE + terminal * T.WORDS
+    // Whoever takes a free row fills it anew. Only its lists of who waits are always right.
+    if (words[row + T.State] === 0) words.fill(0, row, row + TerminalRow.ReadWait)
+    const rules = row + T.Rules
+    // While output runs, the rules begin each time with a new mark.
+    if (words[rules + LineWord.Flow] === Flow.RUNNING)
+      words.fill(0, rules + LineWord.MarkAt, rules + LineWord.MarkOrigin + 1)
+  }
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
+  clearNotAsked(tables)
+  clearFreeFiles(tables)
+  clearFreeHandles(tables)
+  clearOldLinks(tables)
+  tables.store[Head.CHANGES] = 0
+  joinWaiting(tables)
   return tables
 }
 
+const LINE_ENDS = RINGS.lines * WORD_BYTES
+/** The rings of a terminal, one behind the other in its block, and the words that say what is in them. */
+const RINGS_AT = [
+  { from: 0, bytes: LINE_ENDS, tail: LineWord.LineTail, head: LineWord.LineHead, unit: WORD_BYTES },
+  { from: LINE_ENDS, bytes: RINGS.raw, tail: LineWord.RawTail, head: LineWord.RawHead, unit: 1 },
+  {
+    from: LINE_ENDS + RINGS.raw,
+    bytes: RINGS.read,
+    tail: LineWord.ReadTail,
+    head: LineWord.EditHead,
+    unit: 1,
+  },
+  {
+    from: LINE_ENDS + RINGS.raw + RINGS.read,
+    bytes: RINGS.out,
+    tail: LineWord.OutTail,
+    head: LineWord.OutHead,
+    unit: 1,
+  },
+] as const
+
+/** What a call has written down of a question, before the word that asks it. The next question writes over that. */
+function clearNotAsked({ store, at }: Tables): void {
+  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
+    if (store[row + LoadField.STATE] === LoadState.NONE)
+      store.fill(0, row + LoadField.INODE, row + LoadField.ERRNO)
+}
 /** A system in which a case has made its preparations. */
 export class Side {
   readonly program: Program
@@ -54,6 +138,7 @@ export class Side {
   /** A Worker that goes on when the other one has ended. */
   private readonly judge: World
   private readonly slept: readonly number[]
+  private readonly changes: number
   constructor(
     readonly version: Version,
     private readonly tried: Case,
@@ -66,9 +151,11 @@ export class Side {
     this.program = new Program(world, isShared)
     if (tried.isLost) this.leaveAlone()
     tried.prepare?.(this.program)
+    this.program.goOn()
     this.live = tablesOf(world)
     this.judge = this.newWorker(OTHER)
     this.slept = this.wakeWords()
+    this.changes = this.live.store[Head.CHANGES]!
     clock.now = NOW
   }
   /** Everybody but the caller lives in the Worker that is not lost. */
@@ -96,14 +183,32 @@ export class Side {
   /** What another Worker makes of a Worker that has ended there. */
   async mend(): Promise<void> {
     const { files, kernel } = this.judge
-    if (this.tried.isLost) return void (await kernel.recover(WORKER))
+    if (this.tried.isLost) await kernel.recover(WORKER)
+    else this.takeOver()
+    if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
+    // TypeScript opens a file for a call that names it, and may have ended before it could close that.
+    for (const handle of files.orphansOf(WORKER)) files.close(handle)
+  }
+  /** Whoever gives the lock back looks after the terminals with a note, also when the Worker ended before it could do that. */
+  private takeOver(): void {
+    const { files, kernel } = this.judge
     const { lock } = files
-    if (!lock.takeOver(WORKER + 1)) return
-    files.mend()
+    if (lock.takeOver(WORKER + 1)) {
+      files.mend()
+      // As `recover` does it: every terminal is looked after, because the note about one may be lost with that Worker.
+      kernel.onRecovered?.()
+    } else lock.take()
     lock.drop()
   }
+  /** The check takes the lock, and whoever gives it back looks after the terminals with a note. That is for the calls to do. */
   broken(): readonly string[] {
-    return broken(this.judge)
+    const { words } = this.program.world
+    const notes = words[G.Notes]!
+    words[G.Notes] = 0
+    // A start has the file of its program open for its Worker.
+    const wrong = broken(this.judge, this.judge.files.orphansOf(WORKER))
+    words[G.Notes] = notes
+    return wrong
   }
   private wakeWords(): readonly number[] {
     const { kernel, at } = this.program.world
@@ -116,9 +221,50 @@ export class Side {
     )
     return moved.join() || "nobody"
   }
-  /** What is in the pipes. */
+  /** Answers what puts everything back as it is now: the tables, and what is in the blocks that are taken. */
+  keep(): () => void {
+    const { at, words, kernel } = this.program.world
+    const tables = copyOf(this.live)
+    const taken = Array.from({ length: at.blocks }, (_, block) => block)
+      .filter((block) => words[BLOCK_BASE + block] !== 0)
+      .map((block) => kernel.data(block, BLOCK_BYTES))
+      .map((live) => ({ live, was: live.slice() }))
+    return () => {
+      restore(this.live, tables)
+      for (const { live, was } of taken) live.set(was)
+    }
+  }
+  /** How much is typed or printed and not yet taken, and the bytes. The tables only say where it is, and no undo brings back what was there before. */
+  onTerminals(): Int32Array {
+    const { words, kernel } = this.program.world
+    const rows = Array.from({ length: MAX_TERMINALS }, (_, i) => TERMINAL_BASE + i * T.WORDS)
+    const parts = rows
+      .filter((row) => words[row + T.State] !== 0)
+      .flatMap((row) => {
+        const block = kernel.data(words[row + TerminalRow.Block]!, BLOCK_BYTES)
+        return RINGS_AT.map(({ from, bytes, tail, head, unit }) => {
+          const first = words[row + T.Rules + tail]! * unit
+          const length = Math.max(0, words[row + T.Rules + head]! * unit - first)
+          return Uint8Array.from({ length }, (_, i) => block[from + ((first + i) % bytes)]!)
+        })
+      })
+    const bytes = parts.flatMap((part) => Array.from(part))
+    return Int32Array.from([bytes.length].concat(bytes))
+  }
+  /** Whether there is something new for the disk since the preparations. */
+  hasChanged(): boolean {
+    return this.live.store[Head.CHANGES] !== this.changes
+  }
+  /** What is in the pipes, and in the blocks of programs that begin. Nobody reads what is left in a free block. */
   blocks(): Int32Array {
-    const { at, words } = this.program.world
-    return words.subarray(at.ringBytes / WORD_BYTES, at.base)
+    const { at, words, kernel } = this.program.world
+    const from = at.ringBytes / WORD_BYTES
+    const blocks = words.slice(from, at.base)
+    for (let block = 0; block < at.blocks; block++) {
+      if (words[BLOCK_BASE + block]) continue
+      const { byteOffset } = kernel.data(block, BLOCK_BYTES)
+      blocks.fill(0, byteOffset / WORD_BYTES - from, (byteOffset + BLOCK_BYTES) / WORD_BYTES - from)
+    }
+    return blocks
   }
 }

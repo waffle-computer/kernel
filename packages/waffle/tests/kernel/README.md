@@ -75,18 +75,19 @@ export default cases
 - In Bun the new kernel has one thread. Cases with threads run on it only in browsers. The runner sees that by the headers of the C program that a command starts, also behind `command`, `exec`, `env` and `watch`. For another program, such as Python, or one that a program starts, say `threads: true`.
 - Two threads may share a core for as long as a case lasts, and then they never do anything at once. A case doesn't fail for that. It writes a line to its error output that begins with `not tested: `, and the runner shows it. See `descriptors/helper.h`.
 - One program may check many small things and print a line for each. That is faster than many programs.
+- Say `isLarge: true` for a case that fills a GiB of memory. A run has only one such case at a time, however many parts it runs side by side.
 - All fields are in `tests/programs/case.ts`.
 
 **Then**
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
 2. Run it in `bun`, and at the end in `browsers`, with `--times 3`.
-3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary.
+3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary. With `typescript` in place of `new` it fails only with the core in TypeScript, because Rust does it. If the core in TypeScript fails it only in some runs, no reason fits: write `onlyInRust: "…"` instead, and the case runs only with the core in Rust.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
 ## A call in both versions of the core
 
-While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
+While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts`, `compare/name-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
 
 ```ts
 "rename a file onto another": {
@@ -136,9 +137,9 @@ When the TypeScript core goes, `compare/`, `hosts/compare.ts`, `suites/compare.t
 
 ## In CI
 
-- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox have a job each, WebKit and Bun share a third.
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is about half an hour of work. Chromium and Firefox have a job each, where three parts run at a time. WebKit and Bun share a third job, where two parts already keep all processors busy.
 - **Not in CI yet:** `night`, which is `late`, `takeover`, `contract`, `core-scripts`, `compare`, `forks` and `foreign-long`, and `change` with `--times 3`.
-- **When something of the core changes:** `contract`, `core-scripts` and `compare` in Bun, as many parts at a time as there are processors, and the unit tests with real programs on the Rust core. In Bun a part keeps one processor busy, and no result depends on how fast it is.
+- **When something of the core changes:** `contract`, `core-scripts` and `compare` in Bun, as many parts at a time as there are processors. Beside that, on a machine of their own, the unit tests with real programs on the Rust core. In Bun a part keeps one processor busy, and no result depends on how fast it is.
 - **What no test comes to:** in Bun, `core-scripts` and the parts of `contract` that stop or count look at each store of the Rust core. With `LAB_REACHED` they write down which lines they came to, and `core/listed.ts` then names the lines that change the tables and that nobody came to.
 - **Never on `today`.** Linux says what is right.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.

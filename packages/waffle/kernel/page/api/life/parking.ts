@@ -64,7 +64,7 @@ export class Parking {
     this.stopListening = view.listen((sight) => this.see(sight))
     if (view.isHidden()) this.hide()
   }
-  /** Aborted when the page is hidden before it has the volume. It would have to give it away at once. */
+  /** Aborted when the page is left, or hidden, before it has the volume. It would have to give it away at once. */
   get gaveUp(): AbortSignal {
     return this.start.signal
   }
@@ -73,10 +73,11 @@ export class Parking {
     this.w = w
   }
   /** The runtime ends. Only a page that is left still hurries its disk Worker: to take the volume back now would keep the end from its own. */
-  end(): void {
+  end(isLost: boolean): void {
     if (this.isEnding) return
     this.isEnding = true
-    tellOfVolume({ fate: Fate.Ended })
+    // Whoever shares the volume hears of the loss, perhaps only after this. For them it is no app that has finished.
+    if (!isLost) tellOfVolume({ fate: Fate.Ended })
   }
   stop(): void {
     this.isOver = true
@@ -100,11 +101,14 @@ export class Parking {
     tellOfVolume({ fate: Fate.Away })
   }
   private giveUp(): void {
+    // Its end ends the start too, and has told of itself.
+    if (this.isEnding) return
     tellOfVolume({ fate: Fate.GivenUp })
     this.start.abort(new Error(HIDDEN_START))
   }
   private leave(): void {
-    if (!this.w) return this.hide()
+    // The browser may keep the page, with a volume that nobody else can have then.
+    if (!this.w) return this.giveUp()
     this.isAway = true
     leaveVolume(this.w, this.view.lastSaveMs)
     tellOfVolume({ fate: Fate.Away })

@@ -8,7 +8,7 @@
 import { sharedNow } from "../../../store/clock.ts"
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { Access, F, FILE_ACCESS, FileKind, isStored, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
+import { Access, F, FILE_ACCESS, FileKind, isStored, LAST_PID, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
 import type { ComputedFiles } from "../files/src/shared/computed.ts"
 import { COMPUTED, InodeField as I, ModeFlag, MountField as M } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
@@ -30,9 +30,7 @@ export enum Entry {
   FD = 64,
 }
 /** More than `Entry.FD` and all descriptors. */
-const ENTRIES = 2048
-/** All numbers up to here have room between `COMPUTED` and the end of a word. */
-export const LAST_PID = COMPUTED / ENTRIES - 1
+export const ENTRIES = 2048
 const NS_PER_MS = 1e6
 /** What the store answers below this is no errno, and whoever asked it knows what to do then. */
 const LOWEST_ERRNO = -4095
@@ -121,8 +119,16 @@ export class Proc implements ComputedFiles {
   private rowOf(node: number): number {
     const { kernel } = this
     const number = this.pidOf(node)
-    if (!OF_THREADS.has(this.entryOf(node))) return kernel.find(number)
+    if (!OF_THREADS.has(this.entryOf(node))) return this.find(number)
     return this.rows().find((row) => kernel.proc(row, P.Pid) === number) ?? NONE
+  }
+  /** The slot of a program's process, or `NONE`. The page's own agents have rows too, but they are no processes for a program. */
+  private find(pid: number): number {
+    const slot = this.kernel.find(pid)
+    return slot === NONE || this.isPage(slot) ? NONE : slot
+  }
+  private isPage(slot: number): boolean {
+    return this.kernel.proc(slot, P.IsPage) !== 0
   }
   /** The slot of the file's process, or `NONE` when it is gone. */
   private slotOf(node: number): number {
@@ -194,7 +200,7 @@ export class Proc implements ComputedFiles {
   private numbered(pid: number, within: Entry, number: number): number {
     if (within === Entry.TOP) return number > 0 && number <= LAST_PID ? nodeOf(number, Entry.PROCESS) : ENOENT
     if (within === Entry.TASKS) return this.threads(pid).includes(number) ? nodeOf(number, Entry.TASK) : ENOENT
-    const isOpen = within === Entry.FDS && number < MAX_FDS && this.kernel.file(this.kernel.find(pid), number) >= 0
+    const isOpen = within === Entry.FDS && number < MAX_FDS && this.kernel.file(this.find(pid), number) >= 0
     return isOpen ? nodeOf(pid, Entry.FD + number) : ENOENT
   }
   parentOf(node: number): number {
@@ -235,19 +241,19 @@ export class Proc implements ComputedFiles {
     if (within === Entry.TASKS) return this.threads(pid)
     if (within === Entry.TOP) return this.slots().map((slot) => kernel.proc(slot, P.Pid)).sort((a, b) => a - b)
     if (within !== Entry.FDS) return []
-    const slot = kernel.find(pid)
+    const slot = this.find(pid)
     return slot === NONE ? [] : Array.from({ length: kernel.fdHigh(slot) }, (_, fd) => fd).filter((fd) => kernel.file(slot, fd) >= 0)
   }
   /** The numbers of a process's threads. */
   private threads(pid: number): number[] {
     const { kernel } = this
-    const slot = kernel.find(pid)
+    const slot = this.find(pid)
     return this.rows().filter((row) => slot !== NONE && kernel.proc(row, P.Home) === slot).map((row) => kernel.proc(row, P.Pid)).sort((a, b) => a - b)
   }
-  /** Every process and thread. */
+  /** Every process and thread of programs. */
   private rows(): number[] {
     const { kernel } = this
-    return Array.from({ length: kernel.at.processes }, (_, row) => row).filter((row) => (kernel.proc(row, P.State) as ProcState) !== ProcState.Free)
+    return Array.from({ length: kernel.at.processes }, (_, row) => row).filter((row) => (kernel.proc(row, P.State) as ProcState) !== ProcState.Free && !this.isPage(kernel.proc(row, P.Home)))
   }
   /** Every process. */
   slots(): number[] {

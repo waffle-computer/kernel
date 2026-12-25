@@ -8,9 +8,9 @@ import { Seen } from "../watch.ts"
 import { diskActor, type LivesPlan, N, PAGE } from "./plan.ts"
 
 export const LivesProperty = {
-  /** Only a Worker that the page ends is told to stop, and only that one stops. */
+  /** Only a Worker that the page ends is told to stop, and only that one stops. If it asks, it does nothing more. */
   STOPPED: "lives.stopped",
-  /** Nothing is left of an ended Worker: no note of a change, no mark, no names that readers wait for. */
+  /** Nothing is left of an ended Worker or a broken call: no note of a change, no mark, no names that readers wait for, no handle. */
   CLEARED: "lives.cleared",
   /** The page gets the lock when it gives up the system, and from then on no Worker changes anything. */
   GIVEN_UP: "lives.given-up",
@@ -22,17 +22,27 @@ export const LivesMoment = {
   UNDONE: "lives.undone",
   /** A Worker heard that it was told to stop. */
   HEARD: "lives.heard",
+  /** It heard that when it wanted to free the files that its last change had closed. */
+  HEARD_FREEING: "lives.heard-freeing",
   /** It was ended before it had begun. */
   REFUSED: "lives.refused",
   /** A call broke down in the middle of a change, and its Worker gave the lock back. */
   BROKEN_INSIDE: "lives.broken-inside",
   /** So did what tidies up after it, and the next change of the same Worker did that. */
   BROKEN_TWICE: "lives.broken-twice",
+  /** The browser ended a Worker in the middle of a change, and what tidies up there gave the lock back. */
+  ENDED_INSIDE: "lives.ended-inside",
   /** The page threw in the middle of a change. */
   THREW_INSIDE: "lives.threw-inside",
   /** The disk Worker was gone in the middle of a change. */
   DISK_INSIDE: "lives.disk-gone-inside",
 } as const
+
+/**
+ * A call broke down with the lock, which its Worker had won after it was told to stop. Hardly any seed comes to that, so only a list
+ * of orders has to.
+ */
+export const BROKEN_AFTER_STOP = "lives.broken-after-stop"
 
 export interface Left {
   readonly plan: LivesPlan
@@ -41,6 +51,8 @@ export interface Left {
   readonly noted: number
   /** `Head.NAMES`. */
   readonly names: number
+  /** Handles that calls have made only for themselves. */
+  kept(): number
   audit(): readonly string[]
 }
 
@@ -51,6 +63,18 @@ class Story {
   private readonly half = new Set<number>()
   /** Who broke down in the middle of a change and has not given the lock back since. */
   private readonly broken = new Set<number>()
+  /** Those of them for whom the first try to tidy up broke down as well. */
+  private readonly brokenAgain = new Set<number>()
+  /** Whose code was cut off by its end, and only tidies up. */
+  private readonly tidying = new Set<number>()
+  /** Who won the lock after it was told to stop, and broke down with it. One that asks first leaves that lock to the page. */
+  private readonly leftToPage = new Set<number>()
+  /** Who has asked whether it was told to stop, and was. */
+  private readonly askedInVain = new Set<number>()
+  /** Whose call broke down, and what tidies up after it has not come to its end since. */
+  readonly untidy = new Set<number>()
+  /** Whose last change has closed files. */
+  private readonly freeing = new Set<number>()
   changes = 0
   /** The page wants to give up the system. */
   givesUp = false
@@ -65,6 +89,7 @@ class Story {
   constructor(
     private readonly rules: Rules,
     private readonly disk: number,
+    private readonly asks: boolean,
   ) {
     this.lock = new LockRules(rules, PAGE)
   }
@@ -75,20 +100,23 @@ class Story {
     switch (kind) {
       case Happened.DIED:
         return void (this.inside === note.actor && this.half.add(note.actor))
-      case N.THROWS:
       case Happened.CUT_OFF:
+        return this.breakDown(note)
+      case N.THROWS:
         return void (this.inside === note.actor && this.broken.add(note.actor))
       case Seen.LOCK:
         return this.mend(note)
+      case N.STORED:
+        return this.stored(note)
+      case N.ASKS:
+        return void (this.told.has(a) && this.askedInVain.add(note.actor))
       case N.TIDIED:
-        return this.rules.always(
-          LockProperty.FREE,
-          this.lock.owners.holder !== note.actor,
-          "a call broke down, and its Worker still has the lock",
-          `actor ${note.actor} at step ${note.step}`,
-        )
+        return this.tidyUp(note)
       case N.ENTER:
+        this.freeing.delete(note.actor)
         return this.enter(note)
+      case N.FREES:
+        return void this.freeing.add(note.actor)
       case N.DONE:
         return this.leave(note)
       case N.STOPPED:
@@ -100,6 +128,7 @@ class Story {
       case N.FREED:
         if (d > 0 && this.half.has(a)) this.rules.sometimes(LivesMoment.UNDONE)
         this.ending.delete(b + 1)
+        this.untidy.delete(a)
         return this.lock.sleepers.forget(a)
       case N.DISK_LOST:
         return this.lock.sleepers.forget(a)
@@ -111,16 +140,67 @@ class Story {
         return this.mark(note)
     }
   }
+  private tidyUp({ actor, step }: Note): void {
+    this.untidy.delete(actor)
+    this.rules.always(
+      LockProperty.FREE,
+      this.lock.owners.holder !== actor,
+      "a call broke down, and its Worker still has the lock",
+      `actor ${actor} at step ${step}`,
+    )
+    this.rules.always(
+      LivesProperty.STOPPED,
+      !this.askedInVain.has(actor),
+      "somebody asked whether it has to stop, and tidied up although it has to",
+      `actor ${actor} at step ${step}`,
+    )
+  }
+  /** A call was cut off, or `a` is 1 and its Worker was ended. */
+  private breakDown({ actor, a }: Note): void {
+    this.untidy.add(actor)
+    const isEnded = a === 1
+    if (isEnded) this.tidying.add(actor)
+    const { holder, isStopped } = this.lock.owners
+    if (!isEnded && holder === actor && isStopped) {
+      this.rules.sometimes(BROKEN_AFTER_STOP)
+      if (this.asks) this.leftToPage.add(actor)
+    }
+    if (this.broken.has(actor)) this.brokenAgain.add(actor)
+    if (this.inside === actor) this.broken.add(actor)
+  }
+  /**
+   * Nobody is at work beside the one that has the lock, whether it knows that the lock was taken from it or not. From one that was
+   * told to stop anybody may take it, so that one is not at work either.
+   */
+  private stored({ actor, a: address, step }: Note): void {
+    const { holder, isStopped } = this.lock.owners
+    this.rules.always(
+      LockProperty.ALONE,
+      holder === actor && !isStopped,
+      holder === actor
+        ? "somebody changed the tables with a lock that others may take"
+        : "somebody changed the tables without the lock",
+      `actor ${actor} changed word ${address} at step ${step}, and ${holder} had the lock`,
+    )
+  }
   /** Whoever comes next sees whether the change was undone. */
   private mend({ actor, b: now }: Note): void {
     if (now !== 0 || !this.broken.delete(actor)) return
     this.inside = NOBODY
-    this.rules.sometimes(actor === PAGE ? LivesMoment.THREW_INSIDE : LivesMoment.BROKEN_INSIDE)
+    this.rules.sometimes(this.whatMended(actor))
+    this.brokenAgain.delete(actor)
+  }
+  private whatMended(actor: number): string {
+    if (actor === PAGE) return LivesMoment.THREW_INSIDE
+    if (this.tidying.has(actor)) return LivesMoment.ENDED_INSIDE
+    // Before its next change the core in Rust gives this lock back, and takes it anew. The one in TypeScript keeps it.
+    return this.brokenAgain.has(actor) ? LivesMoment.BROKEN_TWICE : LivesMoment.BROKEN_INSIDE
   }
   private enter({ actor, a: first, b: second, step }: Note): void {
     const { rules, lock, inside } = this
     const isOwn = inside === actor && this.broken.delete(actor)
     if (isOwn) rules.sometimes(LivesMoment.BROKEN_TWICE)
+    this.brokenAgain.delete(actor)
     const isAlone = inside === NOBODY || isOwn || lock.owners.isGone(inside)
     rules.always(
       LockProperty.ALONE,
@@ -168,6 +248,7 @@ class Story {
   private stop({ actor, kind, step }: Note): void {
     const { rules, lock } = this
     rules.sometimes(kind === N.STOPPED ? LivesMoment.HEARD : LivesMoment.REFUSED)
+    if (this.freeing.has(actor)) rules.sometimes(LivesMoment.HEARD_FREEING)
     rules.always(
       LivesProperty.STOPPED,
       this.givesUp || this.ended.has(actor),
@@ -176,7 +257,7 @@ class Story {
     )
     rules.always(
       LockProperty.FREE,
-      lock.owners.holder !== actor,
+      lock.owners.holder !== actor || this.leftToPage.has(actor),
       "somebody was told to stop and has the lock",
       `actor ${actor} at step ${step}`,
     )
@@ -184,10 +265,10 @@ class Story {
 }
 
 export function check(rules: Rules, notes: readonly Note[], left: Left): void {
-  const { plan, pair, noted, names, audit } = left
-  const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY)
+  const { plan, pair, noted, names, kept, audit } = left
+  const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY, plan.asks === true)
   for (const note of notes) story.add(note)
-  const { changes, givesUp, isGivenUp, told, lock } = story
+  const { changes, givesUp, isGivenUp, told, untidy, lock } = story
   const [first, second] = pair
   if (givesUp)
     rules.always(
@@ -214,6 +295,14 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
     marks === "",
     "a number is free, and its next Worker would be told to stop",
     marks,
+  )
+  // The next broken call of the same Worker would close it, or the page once the Worker is gone.
+  const open = kept()
+  rules.always(
+    LivesProperty.CLEARED,
+    open === 0 || untidy.size > 0,
+    "a call broke down, and the handle that it had for itself is still open",
+    `${open}`,
   )
   const [wrong] = audit()
   rules.always(LivesProperty.TABLES, wrong === undefined, "the tables do not fit together", wrong)

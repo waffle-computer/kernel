@@ -35,6 +35,17 @@ export class Queue<Piece extends Run> {
   some(isMeant: (run: Piece) => boolean): boolean {
     return this.runs.some(isMeant)
   }
+  /** Of what somebody took, so many bytes at its end were not taken after all, or none of it was. */
+  takeBack(runs: readonly Piece[], length = Infinity): void {
+    let left = length
+    for (const run of runs.toReversed()) {
+      if (left === 0) return
+      const count = Math.min(left, run.length)
+      this.runs.unshift({ ...run, first: run.first + run.length - count, length: count })
+      this.held += count
+      left -= count
+    }
+  }
   /** Takes the oldest bytes, or as many as there are. */
   take(length: number): readonly Piece[] {
     const taken: Piece[] = []
@@ -50,7 +61,7 @@ export class Queue<Piece extends Run> {
     return taken
   }
   /** Takes the newest bytes back out, or as many as there are. */
-  takeBack(length: number): readonly Piece[] {
+  takeLast(length: number): readonly Piece[] {
     const kept = this.take(Math.max(0, this.held - length))
     const taken = this.take(this.held)
     this.put(kept)

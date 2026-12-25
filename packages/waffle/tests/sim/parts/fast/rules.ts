@@ -3,12 +3,12 @@ import { IS_RETIRED, NONE } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { PartRules } from "../rules.ts"
-import { COPY, type FastPlan, N, pageOf, PIPE, rowOfWorker, Saw, VICTIM } from "./plan.ts"
+import { ByItself, COPY, type FastPlan, N, pageOf, PIPE, rowOfWorker, Saw, VICTIM } from "./plan.ts"
 
 export const FastProperty = {
   /** Every call does what it says, unless the page has ended the one that makes it. */
   ANSWERS: "fast.answers",
-  /** Only the Worker that was told to stop hears that it has to. */
+  /** Only Workers that were told to stop hear that they have to. One that asks does nothing more then. */
   STOPPED: "fast.stopped",
   /** Everybody has what they had at the beginning, and the one that was ended has nothing. */
   LEFT: "fast.left",
@@ -17,8 +17,8 @@ export const FastProperty = {
 export const HEARD = "fast.heard"
 /** The page undid a call that was half done. Only a list of orders has to come to it. */
 export const UNDONE = "fast.undone"
-/** A call took the lock by itself. Without that, all of them went the kernel's general way, and nothing here was tested. */
-export const BY_ITSELF = "fast.by-itself"
+/** Each of the two calls took the lock by itself. One that always goes the kernel's general way is not tested here. */
+export const BY_ITSELF = { COPY: "fast.copy-by-itself", CLOSE: "fast.close-by-itself" } as const
 
 export interface Process {
   readonly isRunning: boolean
@@ -36,8 +36,11 @@ const AT_FIRST = [PIPE, PIPE + 1]
 
 class Story {
   readonly parts: PartRules
-  /** The first Worker was told to stop. From then on its process is over, and nobody needs an answer. */
-  private isTold = false
+  /** Who was told to stop. From then on its process is over, and nobody needs an answer. */
+  private readonly told = new Set<number>()
+  /** Who has asked, and had to stop. */
+  private readonly askedInVain = new Set<number>()
+  isGivenUp = false
   /** What the copy of each Worker names, by the row of its process. */
   private readonly copies = new Map<number, number>()
   constructor(
@@ -51,16 +54,20 @@ class Story {
     const { kind, a, b } = note
     if (kind === N.STOPPED) this.parts.lock.leaves(note)
     else this.parts.add(note)
-    if (kind === Seen.MARK && a === VICTIM + 1 && b === IS_RETIRED) this.isTold = true
+    if (kind === Seen.MARK && b === IS_RETIRED) this.told.add(a - 1)
+    if (kind === N.GIVEN_UP) this.isGivenUp = true
     if (kind === N.BURIED) this.parts.buried(VICTIM)
     if (kind === N.BURIED && a > 0) this.rules.sometimes(UNDONE)
-    if (kind === Saw.AT_ONCE) this.rules.sometimes(BY_ITSELF)
+    if (kind === Saw.AT_ONCE && a === ByItself.COPY) this.rules.sometimes(BY_ITSELF.COPY)
+    if (kind === Saw.AT_ONCE && a === ByItself.CLOSE) this.rules.sometimes(BY_ITSELF.CLOSE)
     if (kind === Saw.NAMES) this.copies.set(a, b)
     if (kind === N.COPIED || kind === N.CLOSED) this.answers(note)
     if (kind === N.STOPPED) this.stops(note)
+    if (kind === N.ASKS && this.isOver(note.actor)) this.askedInVain.add(note.actor)
+    if (kind === N.TIDIED) this.tidiesUp(note)
   }
   private isOver(actor: number): boolean {
-    return actor === VICTIM && this.isTold
+    return this.told.has(actor)
   }
   private answers({ actor, kind, a, step }: Note): void {
     if (this.isOver(actor)) return
@@ -79,6 +86,14 @@ class Story {
       `that of Worker ${actor} names ${names} at step ${step}, and it is about ${this.file}`,
     )
   }
+  private tidiesUp({ actor, step }: Note): void {
+    this.rules.always(
+      FastProperty.STOPPED,
+      !this.askedInVain.has(actor),
+      "somebody asked whether it has to stop, and tidied up although it has to",
+      `actor ${actor} at step ${step}`,
+    )
+  }
   private stops({ actor, step }: Note): void {
     this.rules.sometimes(HEARD)
     this.rules.always(
@@ -94,6 +109,8 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
   const { plan, memory, processes, file } = left
   const story = new Story(rules, pageOf(plan), file)
   for (const note of notes) story.add(note)
+  // Nobody uses the tables of a system that was given up.
+  if (story.isGivenUp) return story.parts.lock.end(true)
   const isGone = notes.some(({ actor, kind }) => actor === VICTIM && kind === Happened.DIED)
   for (const [worker, { isRunning, open }] of processes.entries()) {
     const isEnded = worker === VICTIM && isGone

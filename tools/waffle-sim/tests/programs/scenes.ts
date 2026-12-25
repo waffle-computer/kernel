@@ -1,5 +1,5 @@
 /** Short plays for two actors. Each writes down what it saw. */
-import type { Context, Subject } from "../../threads/subject.ts"
+import type { Context, Subject, Watching } from "../../threads/subject.ts"
 import { forms, past } from "./forms.ts"
 
 export const Scene = {
@@ -16,7 +16,12 @@ export const Scene = {
   GONE_WITH_AN_ERROR: "gone with an error",
   COPIES: "copies",
   HALF_COPY: "half a copy",
+  CUT_IN_A_COPY: "cut off in a copy",
+  COPY_OF: "a copy of one value",
+  TOO_FAR: "a copy that goes too far",
+  FRACTIONS: "fractions",
   STORED: "stored",
+  HEARD: "heard",
   QUEUES: "queues",
   OLDEST: "oldest",
   NO_TIME: "no time",
@@ -27,13 +32,25 @@ export const Scene = {
   QUIET: "quiet",
   SETUP: "setup",
   CUT_OFF: "cut off",
+  TIDIES_UP: "tidies up",
+  TIDIES_NOTHING: "tidies nothing",
+  ENDS_IN_A_TIMER: "ends in a timer",
+  ENDS_IN_A_PROMISE: "ends in a promise",
+  SLEEPS_AT_ITS_END: "sleeps at its end",
 } as const
 /** Tasks of one kind come in the order in which they were asked for, or in that of their times. */
 export const Queue = { SAME_DELAY: 0, LATE: 1, CHANNEL: 2, WORD: 3 } as const
 /** How often two actors do something at the same time. */
 export const TIMES = 10
-/** What the `Watch` notes. */
-export const STORED = 100
+/** What the `Watch` hears. No scene notes numbers below zero itself. */
+export const Heard = {
+  CHANGED: -101,
+  STORED: -102,
+  LOADED: -103,
+  STAYS_AWAKE: -104,
+  SLEEPS: -105,
+  WAKES: -106,
+} as const
 export type Scene = (typeof Scene)[keyof typeof Scene]
 /**
  * Where an error can come up that nobody waits for. For one that rejects a promise there is a planted defect of `gate`, because
@@ -50,13 +67,15 @@ export type Place = (typeof Place)[keyof typeof Place]
 export interface ScenePlan {
   readonly scene: Scene
   readonly place?: Place
+  /** What `COPY_OF` copies. */
+  readonly value?: number
 }
 type Play = (context: Context<ScenePlan>, words: Int32Array) => void | Promise<void>
 
 /** Longer than any of these scenes takes otherwise. */
 const LONG_MS = 1000
 const SIZE = 64
-/** The watch tells of the words before this one. Those from here on may change more often than there is room for notes. */
+/** The watch tells of the words before this one, but not of word 0. The others may change more often than there is room for notes. */
 const UNTOLD = 8
 /** Words of a copy that somebody may find half done. */
 const LONG = 32
@@ -83,6 +102,23 @@ function isRefused(use: () => unknown): boolean {
   }
 }
 
+/** What it has worked, how much of that when it was cut off, and accesses for tidying up. */
+const [WORK, AT_END, TIDIED, NEVER_CHANGES] = [0, 1, 2, 3] as const
+/** Its end finds it at an access, or asleep. */
+function work(words: Int32Array): void {
+  if (Atomics.add(words, WORK, 1) === TIMES) Atomics.wait(words, NEVER_CHANGES, 0)
+}
+/** The first actor looks when the other one is gone, and once more after a while. */
+async function endsSecond(
+  { note, terminate, gone }: Context<ScenePlan>,
+  words: Int32Array,
+): Promise<void> {
+  terminate(1, TIMES)
+  await gone(1)
+  const [worked, tidied] = [words[WORK]!, words[TIDIED]!]
+  await later(LONG_MS)
+  note(Number(words[WORK] === worked && words[TIDIED] === tidied), tidied)
+}
 const errors: Readonly<Record<Place, (context: Context<ScenePlan>, fail: () => never) => void>> = {
   [Place.TIMER]: (_context, fail) => void setTimeout(fail, 1),
   [Place.MESSAGE]: ({ receive }, fail) => receive(fail),
@@ -108,6 +144,17 @@ const atTheEnds: readonly ((words: Int32Array) => unknown)[] = [
   (words) => words.copyWithin(2, -3, 20),
   (words) => words.fill(6, 6, 2),
   (words) => words.fill(7, -20, 2),
+  // A browser reads all of it before it writes, although the two have most of it in common.
+  (words) => words.subarray(2, 8).set(words.subarray(0, 6)),
+  (words) => words.subarray(0, 6).set(words.subarray(2, 8)),
+]
+/** Neither has room for these. */
+const tooFar: readonly ((words: Int32Array) => unknown)[] = [
+  (words) => words.set([1, 2], words.length - 1),
+  (words) => words.set(Int32Array.of(1, 2), words.length - 1),
+  (words) => words.set([], words.length + 1),
+  (words) => words.set([1], -1),
+  (words) => new Int32Array(2).set(words.subarray(0, 3)),
 ]
 const first: Readonly<Record<Scene, Play>> = {
   [Scene.TIME_LIMIT]({ note }, words) {
@@ -191,6 +238,37 @@ const first: Readonly<Record<Scene, Play>> = {
     await gone(1)
     note(1, Number(new Set(longPart(words).slice()).size > 1))
   },
+  [Scene.CUT_IN_A_COPY]({ note, cutOff, wasCutOff }, words) {
+    cutOff(1)
+    try {
+      longPart(words).fill(1)
+      note(0)
+      Atomics.load(words, 0)
+    } catch (error) {
+      note(1, Number(wasCutOff(error)))
+    }
+    note(2, new Set(longPart(words).slice()).size)
+  },
+  [Scene.COPY_OF]({ plan }, words) {
+    words.set([1, 2, plan.value!], 1)
+    words.slice(1, 4)
+  },
+  [Scene.TOO_FAR]({ note }, words) {
+    for (const copy of tooFar) note(Number(isRefused(() => copy(words))))
+    note(Math.max(...words.slice()))
+  },
+  [Scene.FRACTIONS]({ note }, words) {
+    const numbers = [0.5, 2 ** 40]
+    const shared = new Float64Array(words.buffer, 0, numbers.length)
+    shared.set(numbers)
+    for (const [i, number] of shared.slice().entries()) note(Number(number === numbers[i]))
+  },
+  [Scene.HEARD](_context, words) {
+    Atomics.load(words, 4)
+    Atomics.wait(words, 4, 1)
+    Atomics.wait(words, 4, 0, 2)
+    Atomics.notify(words, 4)
+  },
   [Scene.STORED](_context, words) {
     words[1] = 7
     words[1] = 7
@@ -254,6 +332,11 @@ const first: Readonly<Record<Scene, Play>> = {
   [Scene.SETUP]({ note }, words) {
     note(Atomics.load(words, 0))
   },
+  [Scene.SLEEPS_AT_ITS_END]: ({ gone, note }) => gone(1).then(() => note(2, performance.now())),
+  [Scene.TIDIES_UP]: endsSecond,
+  [Scene.TIDIES_NOTHING]: endsSecond,
+  [Scene.ENDS_IN_A_TIMER]: endsSecond,
+  [Scene.ENDS_IN_A_PROMISE]: endsSecond,
   [Scene.CUT_OFF]({ note, cutOff, wasCutOff }, words) {
     const add = (steps: number): void => {
       cutOff(steps)
@@ -271,7 +354,42 @@ const first: Readonly<Record<Scene, Play>> = {
     note(2, words[0]!)
   },
 }
+/** It works until its end throws, and then tidies up for longer than it may. */
+function tidiesUp({ note, wasEnded, wasCutOff }: Context<ScenePlan>, words: Int32Array): never {
+  try {
+    for (;;) work(words)
+  } catch (error) {
+    note(Number(wasEnded(error) && wasCutOff(error)))
+    words[AT_END] = words[WORK]!
+    for (;;) Atomics.add(words, TIDIED, 1)
+  }
+}
+/** Nobody wakes it, whether its end finds it at work or asleep. */
+function sleepsAtItsEnd({ note }: Context<ScenePlan>, words: Int32Array): void {
+  try {
+    for (;;) work(words)
+  } catch {
+    note(0)
+    Atomics.wait(words, NEVER_CHANGES, 0)
+    note(1)
+  }
+}
 const second: Partial<Record<Scene, Play>> = {
+  [Scene.SLEEPS_AT_ITS_END]: sleepsAtItsEnd,
+  [Scene.TIDIES_UP]: tidiesUp,
+  [Scene.TIDIES_NOTHING](_context, words) {
+    for (;;) work(words)
+  },
+  async [Scene.ENDS_IN_A_TIMER](_context, words) {
+    setTimeout(() => {
+      for (;;) work(words)
+    })
+    await later(LONG_MS)
+  },
+  async [Scene.ENDS_IN_A_PROMISE](_context, words) {
+    await later(1)
+    for (;;) work(words)
+  },
   async [Scene.MESSAGES]({ post }) {
     for (const data of [1, 2, 3]) post(0, data)
   },
@@ -316,6 +434,10 @@ const second: Partial<Record<Scene, Play>> = {
   [Scene.TOLD_CHANGE]: (_context, words) => changeAfterAWhile(words, true),
 }
 
+function tell(note: Watching["note"], what: number, address: number, a?: number, b?: number): void {
+  if (address > 0 && address < UNTOLD) note(what, address, a, b)
+}
+
 export const subject: Subject<ScenePlan> = {
   sizes: [SIZE * Int32Array.BYTES_PER_ELEMENT],
   setUp([memory], { scene }) {
@@ -328,12 +450,12 @@ export const subject: Subject<ScenePlan> = {
   },
   check() {},
   watch: ({ note }) => ({
-    changed() {},
-    stored(address, old, now) {
-      if (address < UNTOLD) note(STORED, address, old, now)
-    },
-    sleeps() {},
-    wakes() {},
+    changed: (address, old, now) => tell(note, Heard.CHANGED, address, old, now),
+    stored: (address, old, now) => tell(note, Heard.STORED, address, old, now),
+    loaded: (address, value) => tell(note, Heard.LOADED, address, value),
+    staysAwake: (address) => tell(note, Heard.STAYS_AWAKE, address),
+    sleeps: (address, ms) => tell(note, Heard.SLEEPS, address, ms),
+    wakes: (address, actors) => tell(note, Heard.WAKES, address, actors.length),
   }),
   isQuiet: (_memory, address) => address === QUIET,
 }

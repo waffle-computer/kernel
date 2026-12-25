@@ -13,6 +13,7 @@ import { Survival, type Medium, type Pick, type Survivors } from "./medium.ts"
 import type { Model, Op } from "./model.ts"
 import { liveOn } from "./order.ts"
 import { Reach } from "./reach.ts"
+import type { TurnNote } from "./trace.ts"
 import { type World } from "../engine.ts"
 import type * as volumeProgram from "./volume-program.ts"
 import { Writer } from "./writer.ts"
@@ -214,6 +215,7 @@ export class Tab {
     const { device, volume } = this
     const { world, medium } = this.session
     const { end, survivors } = this.turn
+    const hasMissed = end === End.POWER && !medium.has(survivors)
     device.isOver = true
     this.isGone = true
     if (volume && volume.trees > 0) world.sometimes(DiskWitness.NEW_TREE)
@@ -231,7 +233,7 @@ export class Tab {
       world.note(`${end}, ${describeSurvivors(survivors)}`)
       medium.cutPower(survivors, this.pick)
     } else world.note(End.KILL)
-    this.noteSteps()
+    this.noteTurn(hasMissed ? 1 : 0)
     this.turnOver.resolve()
   }
 
@@ -249,14 +251,20 @@ export class Tab {
     const { promise, resolve } = Promise.withResolvers<void>()
     this.giveLock = resolve
     this.session.world.note("hidden")
-    this.noteSteps()
+    this.noteTurn()
     this.turnOver.resolve()
     return promise
   }
 
-  /** A sweep reads from this how far it has to go. */
-  private noteSteps(): void {
-    this.session.world.note({ steps: this.device.steps, pauses: this.pauses })
+  /** A sweep reads from this how far it has to go, and a test whether all came that a case has planned. */
+  private noteTurn(missed = 0): void {
+    const { turnNote } = this.device
+    const note: TurnNote = {
+      ...turnNote,
+      pauses: this.pauses,
+      missed: turnNote.missed + missed,
+    }
+    this.session.world.note(note)
     this.pauses = 0
   }
 

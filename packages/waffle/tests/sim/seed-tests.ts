@@ -55,11 +55,15 @@ export function testSeeds(suite: AnySuite, count: number): void {
   )
 }
 
-/** Some seed finds each of these planted faults, with the check that is meant for it. */
+/**
+ * Some seed finds each of these planted faults, with the check that is meant for it.
+ * `from` is a seed that finds a rare one, so that the test is short. The search goes on after it when it no longer does.
+ */
 export function testFaults(
   suite: AnySuite,
   names: readonly string[] = suite.mutants.map(({ name }) => name),
   most = SEEDS_MOST,
+  from = 0,
 ): void {
   test.each(names)(
     `a seed of ${suite.name} finds %s`,
@@ -67,7 +71,7 @@ export function testFaults(
       const { caughtBy } = suite.mutants.find((fault) => fault.name === name)!
       const found = new Set<string>()
       await withRunner(suite, name, async (runSeed) => {
-        for (let seed = 0; seed < most && !found.has(caughtBy); seed++) {
+        for (let seed = from; seed < from + most && !found.has(caughtBy); seed++) {
           const { violation } = await runSeed(seed)
           if (violation) found.add(violation.property)
         }

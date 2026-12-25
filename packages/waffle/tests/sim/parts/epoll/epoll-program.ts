@@ -4,14 +4,16 @@ import {
   Ctl,
   EpollBit,
   Epolls,
-  F,
+  Errno,
   type Kernel,
+  KernelRows,
   ModuleRows,
   P,
   PAGE_OWNER,
   Ready,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
+import { pipesOfPage, useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -21,9 +23,9 @@ import {
   type Tables,
   tablesFor,
   tablesForPage,
-  untilAnswered,
   usedRows,
 } from "../tables.ts"
+import { type EpollCalls, epollCallsFor, pipeBehind } from "./calls.ts"
 import {
   type EpollPlan,
   N,
@@ -31,6 +33,7 @@ import {
   oldNumber,
   PARENT,
   PROGRAM,
+  Saw,
   Trigger,
   WATCHES,
 } from "./plan.ts"
@@ -47,44 +50,57 @@ const EVENTS: Readonly<Record<Trigger, number>> = {
   [Trigger.EDGE]: Ready.In | EpollBit.ET,
   [Trigger.ONESHOT]: Ready.In | EpollBit.ONESHOT,
 }
-/** More than there are watches. */
+/** More than there are watches, or bytes. */
 const MOST = 8
 /** Longer than anybody is put aside. By then everybody has done what they can. */
 const LONG_MS = 1000
 
+const NONBLOCK = 4
+/** As `fcntl` does it. The core in Rust asks the open file whether a read may wait. */
+function neverWaitFor(kernel: Kernel, fd: number): void {
+  const { FILE_BASE, F } = KernelRows
+  const word = FILE_BASE + kernel.file(PARENT_SLOT, fd) * F.WORDS + F.Flags
+  kernel.update(() => kernel.set(word, kernel.words[word]! | NONBLOCK))
+}
 const byte = new Uint8Array(1)
 const write = (kernel: Kernel): number =>
-  kernel.writePipe(
-    PARENT_SLOT,
-    kernel.fileWord(kernel.file(PARENT_SLOT, TO), F.Target),
-    false,
-    byte,
-  )
+  kernel.writePipe(PARENT_SLOT, pipeBehind(kernel, PARENT_SLOT, TO), false, byte)
 function heardNow(epolls: Epolls): readonly number[] {
   const heard: number[] = []
   epolls.wait(PARENT_SLOT, EPOLL, MOST, true, (_index, _events, number) => void heard.push(number))
   return heard
 }
 
-function change({ plan, note, atRisk }: Context<EpollPlan>, { kernel }: Tables): void {
-  const { how, which, now } = plan
-  const epolls = new Epolls(kernel)
-  kernel.mutex.chaos = atRisk
-  const [fd, number] = [fdOf(which), newNumber(which)]
-  note(N.CHANGED, epolls.control(PROGRAM_SLOT, EPOLL, how, fd, EVENTS[now], number, 0))
+/** Answers 0 when it got what was there. */
+function read(calls: EpollCalls, hasBytes: boolean): number {
+  const count = calls.read(FROM, new Uint8Array(MOST))
+  return count === (hasBytes ? 1 : -Errno.AGAIN) ? 0 : count
 }
-function hear({ note }: Context<EpollPlan>, { kernel }: Tables): void {
-  const epolls = new Epolls(kernel)
-  const tell = (_index: number, events: number, number: number) => note(N.TOLD, number, events)
-  const wait = () => epolls.wait(PARENT_SLOT, EPOLL, MOST, false, tell)
-  note(N.HEARD, untilAnswered(kernel, PARENT_SLOT, wait))
+function callsOf({ wasm }: Context<EpollPlan>, { kernel }: Tables, slot: number): EpollCalls {
+  if (wasm) useRust(kernel, wasm)
+  return epollCallsFor(kernel, slot, wasm !== undefined)
+}
+function change(context: Context<EpollPlan>, tables: Tables): void {
+  const { plan, note, atRisk } = context
+  const { reads, hasBytes, how, which, now } = plan
+  const calls = callsOf(context, tables, PROGRAM_SLOT)
+  tables.kernel.mutex.chaos = atRisk
+  if (reads) return note(N.CHANGED, read(calls, hasBytes))
+  note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], newNumber(which)))
+}
+function hear(context: Context<EpollPlan>, tables: Tables): void {
+  const { note } = context
+  const calls = callsOf(context, tables, PARENT_SLOT)
+  const tell = (number: number, events: number) => note(N.TOLD, number, events)
+  note(N.HEARD, calls.wait(EPOLL, MOST, tell))
 }
 async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
-  const { plan, memories, note, terminate, gone, beMainThread } = context
+  const { plan, memories, note, terminate, gone, beMainThread, wasm } = context
   const rest = () => new Promise((resolve) => void setTimeout(resolve, LONG_MS))
   beMainThread()
   const { kernel, files } = tablesForPage(memories[0]!)
   new Epolls(kernel)
+  if (wasm) useRustInPage(kernel, wasm)
   await rest()
   if (plan.ends) {
     terminate(PROGRAM)
@@ -93,7 +109,26 @@ async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
     await rest()
   }
   note(N.WRITES)
-  await kernel.whenTaken(() => write(kernel))
+  if (!wasm) return void (await kernel.whenTaken(() => write(kernel)))
+  const pipes = pipesOfPage(kernel, wasm, PARENT_SLOT)
+  await kernel.whenFree(() => pipes.write(TO, byte))
+}
+
+const { EPOLL_BASE, Epoll, MAX_EPOLLS, MAX_WATCHES, Watch, WATCH_BASE } = ModuleRows
+const isIn = (address: number, base: number, words: number): boolean =>
+  address >= base && address < base + words
+/** The first pipe is the only one. */
+const TAIL = KernelRows.PIPE_BASE + KernelRows.I.Tail
+class EpollWatch extends CallWatch {
+  /** Also from whoever undoes a change, with an atomic store for each word. */
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
+    const isAboutNews =
+      address === TAIL ||
+      isIn(address, EPOLL_BASE, MAX_EPOLLS * Epoll.WORDS) ||
+      isIn(address, WATCH_BASE, MAX_WATCHES * Watch.WORDS)
+    if (isAboutNews) this.watching.note(Saw.WORD, address)
+  }
 }
 
 export const subject: Subject<EpollPlan> = {
@@ -104,6 +139,7 @@ export const subject: Subject<EpollPlan> = {
     const epolls = new Epolls(kernel)
     const parent = kernel.createHost(PARENT)
     kernel.pipe(parent, false)
+    neverWaitFor(kernel, FROM)
     epolls.create(parent, false)
     for (let which = 0; which <= WATCHES; which++) {
       if (which > 0) kernel.dup(parent, FROM, 0, false, false)
@@ -120,7 +156,7 @@ export const subject: Subject<EpollPlan> = {
     if (me === PARENT) return hear(context, tablesFor(memories[0]!, me))
     return endAndWrite(context)
   },
-  watch: (watching) => new CallWatch(watching),
+  watch: (watching) => new EpollWatch(watching),
   check(rules, { plan, memories: [memory], notes }) {
     const { kernel } = tablesFor(memory!, PAGE_OWNER)
     const epolls = new Epolls(kernel)
@@ -132,7 +168,6 @@ export const subject: Subject<EpollPlan> = {
     // The program has the epoll too, unless it has ended already.
     if (!plan.ends) kernel.end(PROGRAM_SLOT, 0)
     kernel.end(PARENT_SLOT, 0)
-    const { EPOLL_BASE, Epoll, MAX_EPOLLS, MAX_WATCHES, Watch, WATCH_BASE } = ModuleRows
     const left = {
       epolls: usedRows(kernel.words, EPOLL_BASE, MAX_EPOLLS, Epoll.WORDS, Epoll.State),
       watches: usedRows(kernel.words, WATCH_BASE, MAX_WATCHES, Watch.WORDS, Watch.Epoll),
@@ -140,5 +175,5 @@ export const subject: Subject<EpollPlan> = {
     check(rules, notes, plan, memory!, { later, wrong, left })
   },
   nameOf: (_memory, address) => nameOf(address),
-  noteOf: (kind) => N[kind] ?? Called[kind] ?? Seen[kind]!,
+  noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,
 }

@@ -1122,8 +1122,8 @@ test("the WebKit job builds and checks the Rust sysroot bundle, cached by its in
 
 /** Which engines each browser job runs the kernel's tests in. */
 const kernelRuns = [
-  ["browser-parallel", browserParallelSteps, "${{ matrix.engine }}"],
-  ["browser-webkit", browserWebkitSteps, "webkit,bun"],
+  ["browser-parallel", browserParallelSteps, "${{ matrix.engine }}", 3],
+  ["browser-webkit", browserWebkitSteps, "webkit,bun", 2],
 ] as const
 
 test("the tests of process number 1 run where the WASI SDK is, and none is left out", () => {
@@ -1147,8 +1147,8 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
       ],
     },
   })
-  for (const [label, steps, engines] of kernelRuns) {
-    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side 2 --known-seconds 5`
+  for (const [label, steps, engines, sideBySide] of kernelRuns) {
+    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side ${sideBySide} --known-seconds 5`
     const at = steps.findIndex((step) => step.run === command)
     const step = record(steps[at])
     expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")
@@ -1850,6 +1850,41 @@ test("the kernel's tests have the programs that they start, with both cores", ()
   ])
 })
 
+test("both halves of the job for the kernel's core build it, and each of its checks runs in one of them", () => {
+  const { strategy } = kernelCoreJob
+  expect(record(record(strategy).matrix).include).toEqual([
+    { half: "calls", name: "calls" },
+    { half: "programs", name: "programs" },
+  ])
+  const stepsOf = (half: string) =>
+    kernelCoreSteps.filter((step) => step.if === `matrix.half == '${half}'`)
+  const commandsOf = (steps: typeof kernelCoreSteps): string =>
+    steps.map((step) => stringField(step.run)).join("\n")
+  const inBoth = commandsOf(kernelCoreSteps.filter((step) => step.if === undefined))
+  expect(inBoth).toContain("scripts/build-kernel.ts")
+  // What asks which lines had a test comes after all that have come to some, on the same machine.
+  const calls = commandsOf(stepsOf("calls"))
+  expect(calls.indexOf("core/listed.ts")).toBeGreaterThan(
+    calls.indexOf("run.ts contract,core-scripts,compare bun"),
+  )
+  const programs = commandsOf(stepsOf("programs"))
+  const checks = [
+    "cargo fmt",
+    "cargo clippy",
+    "test:sim:rust",
+    "LAB_CORE=rust ",
+    "LAB_CORE=rust-checked ",
+  ]
+  for (const check of checks) expect(programs, check).toContain(check)
+})
+
+/** One pattern at a time, because Bun finds nothing for braces that have a slash in them. */
+function testsOfKernel(files: string): string[] {
+  const pattern = `packages/waffle/tests/kernel/${files}.ts`
+  const found = Array.from(new Glob(pattern).scanSync(repositoryRoot))
+  expect(found, pattern).not.toEqual([])
+  return found
+}
 test("a change of the kernel's core or of what its tests need starts the job that builds and tries it", () => {
   const commands = kernelCoreSteps.map((step) => stringField(step.run)).join("\n")
   const entries = Array.from(commands.matchAll(/bun (packages\/waffle\/\S+\.ts)/g), (m) => m[1]!)
@@ -1859,13 +1894,18 @@ test("a change of the kernel's core or of what its tests need starts the job tha
       ["hosts/contract", "hosts/compare", "run"].map(
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
-      Array.from(
-        new Bun.Glob("packages/waffle/tests/kernel/{core/*,worker/*.test,apps/*.test}.ts").scanSync(
-          repositoryRoot,
-        ),
-      ),
+      [
+        "core/*",
+        "worker/*.test",
+        "apps/*.test",
+        "page/**/*.test",
+        "sockets/*.test",
+        "preview/*.test",
+      ].flatMap(testsOfKernel),
+      Array.from(new Glob("packages/waffle/tests/sim/rust/*.sim.ts").scanSync(repositoryRoot)),
     ),
   )
+  expect(commands).toContain("bun run test:sim:rust")
   expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")
   const crates = [
     "core/src/lib.rs",
