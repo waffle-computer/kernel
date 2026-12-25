@@ -171,15 +171,19 @@ testReleased("a shell forks when what its Worker only keeps is in the way", asyn
   isRight(host)
 })
 
-/** Another Worker that keeps `pages` until somebody needs them. It is on this thread, so it hears nothing while a call stops that. */
-function keeping({ kernel: { memory, at } }: SuspendHost, pages: number) {
+/**
+ * Another Worker that keeps `pages` until somebody needs them, and gives up `step` of them each time. It is on this thread, so it
+ * hears nothing while a call stops that.
+ */
+function keeping({ kernel: { memory, at } }: SuspendHost, pages: number, step = pages) {
   const kernel = new Kernel(memory, at, 1)
   kernel.countMemory(pages)
   const looks = setInterval(() => kernel.helpStarving(), 1)
   const kept = { pages, [Symbol.dispose]: () => clearInterval(looks) }
   kernel.onStarving = () => {
-    kernel.countMemory(-kept.pages)
-    kept.pages = 0
+    const given = Math.min(step, kept.pages)
+    kernel.countMemory(-given)
+    kept.pages -= given
   }
   return kept
 }
@@ -215,18 +219,16 @@ testReleased("a parent stays where it is while its child waits for room itself",
   // end, nobody moves for another reason on a busy computer.
   const { host, size } = await roomFor(3, Infinity)
   const { splits } = host.counters
-  using other = keeping(host, size)
+  // The other Worker has to be asked more than once.
+  const step = Math.ceil(size / 5)
+  using other = keeping(host, size, step)
   const { out, err } = await sh(
     host,
     `${GROWS}; (x=$(echo a); echo child $x); echo parent $? \${#y}`,
   )
   const moved = host.counters.splits - splits
-  expect({ out, err, kept: other.pages, moved }).toEqual({
-    out: "child a\nparent 0 16777216\n",
-    err: "",
-    kept: 0,
-    moved: 0,
-  })
+  expect({ out, err, moved }).toEqual({ out: "child a\nparent 0 16777216\n", err: "", moved: 0 })
+  expect(size - other.pages).toBeGreaterThan(step)
   host.slots.makeRoom()
   isRight(host)
 })
