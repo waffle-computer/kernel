@@ -37,6 +37,7 @@ import {
   HEADER_BYTES,
   I32,
   i32,
+  joined,
   Kind,
   Misc,
   name,
@@ -93,6 +94,10 @@ export interface Prepared {
   readonly shared: boolean
   /** Whether it asks if its turn is over, beside its loop checks. */
   readonly long: boolean
+}
+/** The same before it is put together, see `Module.pieces`. */
+export interface InPieces extends Omit<Prepared, "bytes"> {
+  readonly pieces: readonly Uint8Array[]
 }
 
 const ORDER = [
@@ -158,7 +163,8 @@ class Module {
   replace(id: Section, pieces: readonly Uint8Array[]): void {
     this.changed.set(id, pieces)
   }
-  get bytes(): Uint8Array<ArrayBuffer> {
+  /** What makes the changed module, in order. The parts that stay as they were are views of the source. */
+  get pieces(): readonly Uint8Array[] {
     const { source, changed } = this
     const chunks: Uint8Array[] = [source.subarray(0, HEADER_BYTES)]
     const add = (id: Section, pieces: readonly Uint8Array[]): void => {
@@ -180,7 +186,7 @@ class Module {
       }
       add(id, (id === Section.CUSTOM ? undefined : changed.get(id)) ?? [source.subarray(from, end)])
     }
-    return join(chunks)
+    return chunks
   }
 }
 function skipImport(cursor: Cursor, kind: Kind): void {
@@ -232,15 +238,6 @@ function limits(cursor: Cursor): {
   const flags = cursor.byte()
   const initial = cursor.u32()
   return { flags, initial, most: flags & HAS_MAXIMUM ? cursor.u32() : undefined }
-}
-function join(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0))
-  let at = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, at)
-    at += chunk.length
-  }
-  return bytes
 }
 
 const NO_LOCALS = 0
@@ -537,6 +534,7 @@ const WITH_NUMBER = 2
 function firstMemory(module: Module, pages: number): FirstMemory | undefined {
   const part = module.part(Section.DATA)
   const segments: { readonly at: number; readonly bytes: Uint8Array }[] = []
+  let [first, last] = [Infinity, 0]
   const cursor = new Cursor(module.source, part?.from)
   for (let left = part ? cursor.u32() : 0; left > 0; left--) {
     const flags = cursor.u32()
@@ -545,15 +543,16 @@ function firstMemory(module: Module, pages: number): FirstMemory | undefined {
     const at = flags === PASSIVE ? 0 : cursor.i32() >>> 0
     if (flags !== PASSIVE && cursor.byte() !== Op.END) return undefined
     const length = cursor.u32()
-    if (flags !== PASSIVE)
+    if (flags !== PASSIVE) {
       segments.push({ at, bytes: module.source.subarray(cursor.at, cursor.at + length) })
+      first = Math.min(first, at)
+      last = Math.max(last, at + length)
+    }
     cursor.pass(length)
   }
   if (segments.length === 0) return { pages, from: 0, bytes: new Uint8Array(0), length: 0 }
-  const from = Math.floor(Math.min(...segments.map(({ at }) => at)) / CLEAR_BLOCK) * CLEAR_BLOCK
-  const end =
-    Math.ceil(Math.max(...segments.map(({ at, bytes }) => at + bytes.length)) / CLEAR_BLOCK) *
-    CLEAR_BLOCK
+  const from = Math.floor(first / CLEAR_BLOCK) * CLEAR_BLOCK
+  const end = Math.ceil(last / CLEAR_BLOCK) * CLEAR_BLOCK
   if (end - from > MOST_FIRST) return undefined
   const all = new Uint8Array(end - from)
   for (const { at, bytes } of segments) all.set(bytes, at - from)
@@ -627,7 +626,10 @@ function ownMemory(module: Module): { readonly code: Part; readonly initial: num
   const code = module.part(Section.CODE)
   if (!memory || !code || module.count(Section.MEMORY, Kind.MEMORY) !== 1)
     fail("it needs one memory of its own")
-  const { flags, initial } = limits(new Cursor(module.source, memory.from + 1))
+  const cursor = new Cursor(module.source, memory.from)
+  // How many memories there are, which a module may write in more than one byte.
+  cursor.skip()
+  const { flags, initial } = limits(cursor)
   if (flags & ~HAS_MAXIMUM) fail(flags & SHARED ? "a shared memory" : "a memory of another kind")
   return { code, initial }
 }
@@ -637,6 +639,10 @@ function ownMemory(module: Module): { readonly code: Part; readonly initial: num
  * what a check needs to see every global. `strict` is for a program that nobody vouches for.
  */
 export function prepare(source: Uint8Array, checked = false, strict = false): Prepared {
+  const { pieces, ...about } = inPieces(source, checked, strict)
+  return { bytes: joined(pieces), ...about }
+}
+export function inPieces(source: Uint8Array, checked = false, strict = false): InPieces {
   const module = new Module(source)
   const imported = importedMemory(module)
   // Its start function, which nothing could stop, runs before the program does.
@@ -711,7 +717,7 @@ export function prepare(source: Uint8Array, checked = false, strict = false): Pr
   const first = firstMemory(module, initial)
   const again = !functions.lasting && first !== undefined
   return {
-    bytes: module.bytes,
+    pieces: module.pieces,
     first: first ?? { pages: initial, from: 0, bytes: new Uint8Array(0), length: 0 },
     again,
     shared: false,
@@ -757,7 +763,7 @@ function longWork(places: Places, type: number) {
 /** Calls a function of the kernel, which is in `table`. Its arguments are on the stack. */
 const throughTable = (call: SizeCall, type: number, table: number): number[] =>
   [Op.I32_CONST, call, Op.CALL_INDIRECT].concat(u32(type), u32(table))
-function prepareShared(module: Module, imported: Imported, checked: boolean): Prepared {
+function prepareShared(module: Module, imported: Imported, checked: boolean): InPieces {
   const { source } = module
   const code = module.part(Section.CODE)
   if (!code || module.part(Section.MEMORY)) fail("it needs one memory")
@@ -824,7 +830,7 @@ function prepareShared(module: Module, imported: Imported, checked: boolean): Pr
   // Bytes that the engine itself puts into the memory would be missing in the next run.
   const again = !functions.lasting && first !== undefined && first.bytes.length === 0
   return {
-    bytes: module.bytes,
+    pieces: module.pieces,
     first: { pages: imported.initial, from: 0, bytes: new Uint8Array(0), length: 0 },
     again,
     shared: true,
@@ -861,5 +867,5 @@ export function prepareCompanion(source: Uint8Array): Uint8Array<ArrayBuffer> {
   const functions = rewriteCode(module, code, { replace })
   if (functions.lasting) fail("a companion that changes a table")
   replaceCode(module, functions, [resetBody(changeable(module), [Op.I32_CONST, 0])])
-  return module.bytes
+  return joined(module.pieces)
 }

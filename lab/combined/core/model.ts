@@ -291,19 +291,21 @@ export class Model {
     return size
   }
   mkdir(p: Process, dirfd: number, path: string, mode: number): number {
-    return this.adding(p, dirfd, path, () => this.node(FileType.DIR, mode & ~p.umask & 0o1777, p))
+    return this.adding(p, dirfd, path, () => this.node(FileType.DIR, mode & ~p.umask & 0o1777, p), true)
   }
   symlinkAt(p: Process, text: string, path: string): number {
     return this.adding(p, AT_CWD, path, () => this.node(FileType.LINK, 0o777, p, { text, size: text.length }))
   }
-  private adding(p: Process, dirfd: number, path: string, make: () => Node | Failed): number {
+  private adding(p: Process, dirfd: number, path: string, make: () => Node | Failed, isDirectory = false): number {
     const from = this.base(p, dirfd, path)
-    return failed(from) ? from : this.addAt(p, from, path, make)
+    return failed(from) ? from : this.addAt(p, from, path, make, isDirectory)
   }
-  private addAt(person: Person, from: Node, path: string, make: () => Node | Failed): number {
+  private addAt(person: Person, from: Node, path: string, make: () => Node | Failed, isDirectory = false): number {
     const leaf = this.leaf(from, path, { person, links: 0 })
     if (failed(leaf)) return leaf
     if (["", ".", ".."].includes(leaf.name) || leaf.directory.names.has(leaf.name)) return -EXIST
+    // Only a directory gets a name with a slash behind it.
+    if (leaf.hasSlash && !isDirectory) return -ENOENT
     const made = this.add(person, leaf, make)
     return failed(made) ? made : 0
   }

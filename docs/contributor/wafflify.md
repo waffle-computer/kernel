@@ -62,10 +62,11 @@ runs in a private Wasm instance that owns the input and output buffers. It
 has two builds:
 
 - `wafflify.wasm` synthesizes the rewind companion of a prepared program. A
-  page loads it the first time such a program forks.
+  page loads it the first time a program forks that came
+  [without its copies](program-builds.md#make-the-copies-for-fork-in-the-build), or whose files of copies don't load.
 - `wafflify-prepare.wasm` also prepares programs and returns either a receipt
-  or a diagnostic. Build tools and tests load it. Add `--features prepare` to
-  build it.
+  or a diagnostic, and it can write a companion with some of the copies only.
+  Build tools and tests load it. Add `--features prepare` to build it.
 
 The companion build leaves out `wafflify`'s `full-checks` feature. Every
 operator of the program it reads still goes through `wasmparser`'s own rules, but
@@ -153,7 +154,9 @@ They account for instrumentation when running `process`.
 - JavaScriptCore's optimizing tier has a 100,000-byte cutoff. Above 96,000
   bytes Wafflify splits a rewind copy into restore and resume code.
   It also moves runs of large normal and resume bodies into separate
-  functions and splits large restore prologues.
+  functions and splits large restore prologues. A body that stays over the cutoff is
+  refused. `wasm-opt` can build such a body when it inlines a large function into its only
+  caller, and `--one-caller-inline-max-function-size` limits that.
 
 For experiments, use `--compact-captures-up-to`, `--split-copies-above` or
 `--outline-above` with byte counts. Inspect `cutoffBreaches` before using
@@ -162,10 +165,13 @@ requires the production thresholds, interval, policy and transform settings.
 
 ## Ship the receipt with the program
 
-Revision 8 receipts record `source` and `output` byte counts and SHA-256
+Receipts record `source` and `output` byte counts and SHA-256
 digests, the interrupt `profile`, `fork` set to `"continuation"` or `null`,
 and `functions` runs mapping output indices to source indices. The receipt
 revision and the continuation ABI revision (2) are separate numbers.
+
+A receipt can also have `copies`: the absolute addresses of the files that the build has made for `fork`. The generated
+`<name>-prepared.ts` [has them](program-builds.md#make-the-copies-for-fork-in-the-build), and the JSON files have not.
 
 Use `prepared` in a program descriptor or supply trusted `preparedReceipts`
 for [filesystem executables](../guides/configure-program-loading.md#run-an-executable-file).

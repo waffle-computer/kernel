@@ -8,6 +8,7 @@ import { LEAVE } from "../abi/trap.ts"
 import { EAGAIN } from "../abi/wire.ts"
 import {
   type BlockingImport,
+  causeOf,
   ENDLESS,
   clearSeat,
   type Placement,
@@ -39,6 +40,7 @@ import { Turns } from "../worker/turns.ts"
 import {
   Bell,
   Flag,
+  Handled,
   L,
   type LaneBuffers,
   makeLane,
@@ -446,7 +448,7 @@ export class LaneHost extends Host {
   private leave(runner: Runner, error: unknown): void {
     const p = runner.task
     if (!p) return
-    this.conclude(p, error)
+    this.conclude(p, runner.seat ? causeOf(runner.seat, error) : error)
     runner.task = undefined
     this.waiting.delete(p.slot)
     this.reply(runner, Reply.Gone, 0)
@@ -541,7 +543,11 @@ export class LaneHost extends Host {
     seat.proc = p
     p.isWatched = guest.isShared
     p.hears = true
-    seat.dispatch = () => this.dispatch(runner, p)
+    seat.dispatch = async () => {
+      const flags = await this.dispatch(runner, p)
+      if (flags === (Handled.NOBODY as number)) seat.dispatch = undefined
+      return flags
+    }
     runner.task = p
     runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {

@@ -11,6 +11,11 @@ const VOLUME = diskFile("volume.ts")
 const FLUSHES = diskFile("flushes.ts")
 const HELD = diskFile("held.ts")
 const LOG = diskFile("segment-log.ts")
+const LOOP = diskFile("disk-loop.ts")
+
+/** While the browser has not answered, and only with the room that is there. */
+const SAVE_WHILE_BUSY = "    disk.save(true, true)\n"
+const TRUSTED_UNTIL = "    const trustedUntil = this.askedAt + ASK_EVERY_MS\n"
 
 /** Every page that is read loses its last word. */
 const LAST_WORD_LOST: SuiteMutant = {
@@ -27,8 +32,8 @@ const LAST_WORD_LOST: SuiteMutant = {
 const ONE_FLUSH_LESS: SuiteMutant = {
   name: "freed-block-waits-for-one-flush-less",
   file: HELD,
-  find: "from: isThereFrom(this.flushes + 1) })",
-  replace: "from: isThereFrom(this.flushes) })",
+  find: "from: isThereFrom(this.flushes + 1, this.apart) })",
+  replace: "from: isThereFrom(this.flushes, this.apart) })",
   caughtBy: LateCheck.STATE,
 }
 /** Faults that the volume really had. Each of these but the last takes a repair away again. */
@@ -158,8 +163,8 @@ export const fixedMutants: readonly FixedMutant[] = [
     // The first save, and the blocks that the commit before it gave up: neither alone does any harm.
     name: "everything-waits-for-one-flush-less",
     file: FLUSHES,
-    find: "flush + APART\n",
-    replace: "flush + APART - 1\n",
+    find: "flush + apart\n",
+    replace: "flush + apart - 1\n",
     caughtBy: FixedCheck.SAVED,
     foundIn: FixedSearch.UNFLUSHED_COMMIT,
   },
@@ -229,7 +234,7 @@ export const fixedMutants: readonly FixedMutant[] = [
   },
   {
     name: "deletion-does-not-wake-a-full-disk",
-    file: diskFile("disk-loop.ts"),
+    file: LOOP,
     find: "const isGathering = unsaved && !disk.retries.waitsForNews\n",
     replace: "const isGathering = unsaved\n",
     caughtBy: FixedCheck.SOON,
@@ -309,6 +314,7 @@ export const fixedMutants: readonly FixedMutant[] = [
       FixedSearch.ROOM_AFTER_DELETION,
       FixedSearch.IDLE_FLUSHES,
       FixedSearch.ONE_MORE_TREE,
+      FixedSearch.PAGE_WITHOUT_TIME,
     ],
   },
   {
@@ -327,6 +333,116 @@ export const fixedMutants: readonly FixedMutant[] = [
     replace: "    else if (this.begin()) this.finishTree()\n",
     caughtBy: FixedCheck.ROOM,
     foundIn: FixedSearch.ONE_MORE_TREE,
+  },
+  {
+    // The site's data can be gone by then. Writes and flushes would go on without an error.
+    name: "any-answer-counts-while-the-page-has-no-time",
+    file: LOOP,
+    find: TRUSTED_UNTIL,
+    replace: "    const trustedUntil = Infinity\n",
+    caughtBy: FixedCheck.TRUST,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // From the one that the browser may never answer.
+    name: "trust-counts-from-the-open-question",
+    file: LOOP,
+    find: TRUSTED_UNTIL,
+    replace: "    const trustedUntil = performance.now() + ASK_EVERY_MS\n",
+    caughtBy: FixedCheck.TRUST,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // Before the disk Worker has looked, or could look, whether there is room by now.
+    name: "calls-do-not-ask-whether-there-is-room",
+    file: DISK,
+    find: "    this.answers.refuse(Errno.NOSPC, true)\n",
+    replace: "    this.answers.refuse(Errno.NOSPC, false)\n",
+    caughtBy: FixedCheck.ROOM,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // Whoever wants to add something asks with a sync, and takes that answer for a full disk.
+    name: "disk-is-called-full-while-the-page-has-no-time",
+    file: DISK,
+    find: " || !this.hasTakenOver || w[Head.FULL] !== 0) return false\n",
+    replace: " || !this.hasTakenOver) return false\n",
+    caughtBy: FixedCheck.ROOM,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // For what programs could write later.
+    name: "file-grows-while-the-page-has-no-time",
+    file: LOOP,
+    find: SAVE_WHILE_BUSY,
+    replace: "    disk.save(true)\n",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // The next save after the answer brings all of it, so only a power cut before that shows it.
+    name: "sync-is-answered-without-a-save-while-the-page-has-no-time",
+    file: LOOP,
+    find: SAVE_WHILE_BUSY,
+    replace: "",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // Its place in the file is used again while a power cut can still leave nothing newer.
+    name: "first-record-counts-as-old-at-once",
+    file: ROOT,
+    find: " = older[R.GENERATION] === 1 ? isThereFrom(0) : 0\n",
+    replace: " = 0\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.YOUNG_FIRST_RECORD,
+  },
+  {
+    // The first tab ended before its first flush, and the first flush of the next one can be the first that has the only record.
+    name: "only-record-counts-as-old-one-flush-early",
+    file: ROOT,
+    find: " ? isRecordThereFrom(1) : isThereFrom(1)\n",
+    replace: " ? isRecordThereFrom(1) : isRecordThereFrom(1)\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.YOUNG_FIRST_RECORD,
+  },
+  {
+    // The checksum fits, because it is made of what is written.
+    name: "last-page-of-a-run-is-the-one-before",
+    file: DISK,
+    find: "      const from = (this.at.page + page * PAGE_WORDS) * 4\n",
+    replace: `      const isLast = count > 1 && i === count - 1
+      const from = (this.at.page + (isLast ? copies[first + i - 1]!.page : page) * PAGE_WORDS) * 4
+`,
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.ONE_MORE_TREE,
+  },
+  {
+    // Whoever writes in the middle of the last save is not kept from it, only whoever does so after it.
+    name: "programs-write-on-during-the-last-flush",
+    file: DISK,
+    find: "      this.refuse(this.makeSure())\n      this.letNobodyAdd()\n",
+    replace: "      this.refuse(this.makeSure())\n",
+    caughtBy: FixedCheck.ROOM,
+    foundIn: FixedSearch.LAST_SAVE_WITHOUT_ROOM,
+  },
+  {
+    // Contents of a first save can be anywhere in a segment.
+    name: "only-the-start-of-a-segment-tells-of-a-lost-first-save",
+    file: ROOT,
+    find: "  const words = new Int32Array(SEGMENT / 4)\n  for (let segment = 0;",
+    replace: "  const words = new Int32Array(PAGE)\n  for (let segment = 0;",
+    caughtBy: FixedCheck.TOLD,
+    foundIn: FixedSearch.BIG_FIRST_SAVE,
+  },
+  {
+    // The first mount after it says so. The next ones have a root record, and that says nothing.
+    name: "loss-of-all-is-told-once",
+    file: VOLUME,
+    find: "  writeLoss(words, loss)\n  const tree = new Tree(",
+    replace: "  const tree = new Tree(",
+    caughtBy: FixedCheck.TOLD,
+    foundIn: FixedSearch.BIG_FIRST_SAVE,
   },
 ]
 export const leftOutMutants: readonly SuiteMutant[] = [LEFT_OUT_RECORD_STAYS]

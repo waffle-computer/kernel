@@ -5,7 +5,7 @@
  */
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
-import { Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -43,6 +43,7 @@ import {
   idle,
   newTask,
   newWorker,
+  nextDifference,
   type Tables,
   tablesFor,
   tablesOf,
@@ -192,6 +193,7 @@ class Side {
             wrapped(
               IMPORTS[name][2],
               place.imports[IMPORTS[name][0]]![IMPORTS[name][1]] as WebAssembly.ImportValue,
+              place.seat.broken,
             ),
           ),
         ]),
@@ -229,7 +231,7 @@ class Side {
     runner.calls[name](...(given as number[])).then(
       (result) => over(String(result)),
       (error) => {
-        over(error === LEAVE ? "left" : (error as Error).name)
+        over(error === LEAVE ? "left" : (causeOf(runner.place.seat, error) as Error).name)
         runner.hasFailed = error !== LEAVE && slot !== 0
       },
     )
@@ -672,12 +674,11 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
 }
 
 function isSame(one: Place, two: Place): boolean {
-  const [a, b] = [one, two].map(({ memory }) => new BigInt64Array(memory!.buffer)) as [
-    BigInt64Array,
-    BigInt64Array,
+  const [a, b] = [one, two].map(({ memory }) => new Int32Array(memory!.buffer)) as [
+    Int32Array,
+    Int32Array,
   ]
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
+  return nextDifference(a, b, 0, a.length) === a.length
 }
 function compareSteps(
   sides: readonly [Side, Side],

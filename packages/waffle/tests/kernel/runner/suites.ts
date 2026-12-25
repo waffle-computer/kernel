@@ -4,20 +4,26 @@ import cPrograms from "../suites/c-programs.ts"
 import clocks from "../suites/clocks.ts"
 import compare from "../suites/compare.ts"
 import contract from "../suites/contract.ts"
+import coreScripts from "../suites/core-scripts.ts"
 import costs from "../suites/costs.ts"
 import crash from "../suites/crash.ts"
+import cutOff from "../suites/cut-off.ts"
 import faults from "../suites/faults.ts"
 import forkTool from "../suites/fork-tool.ts"
 import forks from "../suites/forks.ts"
+import hostCalls from "../suites/host-calls.ts"
 import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
+import memoryFiles from "../suites/memory-files.ts"
 import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
 import pageLife from "../suites/page-life.ts"
 import packaged from "../suites/package.ts"
+import pagePlaces from "../../page/page-life/places.ts"
 import pageStore from "../../page/store/suite.ts"
+import pageTabs from "../suites/page-tabs.ts"
 import preview from "../suites/preview.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
@@ -34,12 +40,14 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   package: packaged,
   programs,
   "c-programs": cPrograms,
+  "cut-off": cutOff,
   "no-memory": noMemory,
   scripts,
   terminals,
   threads,
   lanes,
   late,
+  "memory-files": memoryFiles,
   tabs,
   takeover,
   kills,
@@ -52,11 +60,15 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   "fork-tool": forkTool,
   clocks,
   contract,
+  "core-scripts": coreScripts,
   sleepers,
   compare,
   "page-calls": pageCalls,
+  "host-calls": hostCalls,
   costs,
   "page-life": pageLife,
+  "page-places": pagePlaces,
+  "page-tabs": pageTabs,
   preview,
   speed,
   "runner-check": runnerCheck,

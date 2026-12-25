@@ -3,7 +3,7 @@
  * bytes in the file store, and every Worker changes both itself.
  */
 import {
-  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, Stat, type StringBlock,
+  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, NO_LIMIT, type PollEntry, type SignalInfo, type SpawnRequest, Stat, type StringBlock,
 } from "../abi/calls.ts"
 import { ofShared } from "../../../store/clock.ts"
 import { writeStat } from "../abi/imports.ts"
@@ -43,7 +43,7 @@ const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 /** Linux's limits have the numbers from 0 to 15. */
 const LAST_LIMIT = 15
-const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
+const UNLIMITED = [NO_LIMIT, NO_LIMIT] as const
 const SPACE_CHILD_STOP = 0x100
 const SPACE_CHILD_WAIT = 0x200
 /** `SignalMode.CRITICAL_ENTER` of a program that is about to call `vfork`. */
@@ -337,7 +337,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
    * very file, see `Kernel.keepProgram`. It takes no descriptor. Answers 0, or why it can't be.
    */
   keepProgram(slot: number, opened: number): number {
-    this.letGoOfLeftover(slot)
+    this.letGoOfKept(slot)
     const { files, kernel } = this
     files.begin()
     const file = kernel.freeFile(slot)
@@ -389,13 +389,16 @@ export class CombinedCalls implements Calls<Task>, Beside {
   /** The same for a descriptor that this call has made itself. When another thread has closed the one that the call began with, it can have that number. */
   madeFile(p: Task, fd: number): number {
     if (!p.threaded || !this.kernel.hasThreads(p.slot)) return this.kernel.file(p.home, fd)
-    if (p.uses.length === 0) this.letGoOfLeftover(p.slot)
+    if (p.uses.length === 0) this.letGoOfKept(p.slot)
     const file = this.kernel.useFile(p.slot, fd)
     if (file >= 0) p.uses.push({ fd, file })
     return file
   }
-  /** A call in Rust that an exception ended has left its file. */
-  private letGoOfLeftover(slot: number): void {
+  /**
+   * A call in Rust still keeps its file while it waits when the other threads have ended since it began. A handler that runs
+   * meanwhile needs the room for its own calls, and it may jump away.
+   */
+  letGoOfKept(slot: number): void {
     if (this.kernel.proc(slot, P.Uses) !== 0) this.kernel.releaseFiles(slot)
   }
   /** A call that has begun in Rust goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
@@ -572,7 +575,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
     out.fifo = pipe
     out.mode = 0o600
     out.nlink = 1
-    out.uid = out.gid = 0
+    out.uid = pipe ? kernel.fileWord(file, F.Uid) : 0
+    out.gid = pipe ? kernel.fileWord(file, F.Gid) : 0
     out.size = pipe ? kernel.held(object) : 0
     out.blocks = 0
     out.rdev = pipe || added ? 0 : TERMINAL_RDEV + object
@@ -772,7 +776,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const handle = kernel.handleOf(file)
     if (handle === 0) {
       out.kind = this.placeOf(kernel.fileWord(file, F.Kind))
-      out.blocks = out.free = out.available = 0
+      out.blocks = out.free = out.available = out.files = out.freeFiles = 0
       return 0
     }
     const errno = files.fstat(handle, this.found)
@@ -964,21 +968,22 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.close(p, opened)
     return moved
   }
-  getLimit(p: Task, which: number): readonly [number, number] {
+  getLimit(p: Task, which: number): readonly [bigint, bigint] {
     const { kernel } = this
-    if (which === RLIMIT_NOFILE) return [kernel.proc(p.home, P.FileLimit) || MAX_FDS, kernel.proc(p.home, P.FileLimitHard) || MAX_FDS]
-    if (which === RLIMIT_NPROC) return [this.kernel.at.processes, this.kernel.at.processes]
+    if (which === RLIMIT_NOFILE) return [BigInt(kernel.proc(p.home, P.FileLimit) || MAX_FDS), BigInt(kernel.proc(p.home, P.FileLimitHard) || MAX_FDS)]
+    if (which === RLIMIT_NPROC) return [BigInt(kernel.at.processes), BigInt(kernel.at.processes)]
     return p.limits.get(which) ?? UNLIMITED
   }
-  setLimit(p: Task, which: number, soft: number, hard: number): number {
+  setLimit(p: Task, which: number, soft: bigint, hard: bigint): number {
     if (soft > hard || which > LAST_LIMIT) return -EINVAL
     if (hard > this.getLimit(p, which)[1]) return -EPERM
     if (which !== RLIMIT_NOFILE) {
       p.limits.set(which, [soft, hard])
       return 0
     }
-    this.kernel.setProc(p.home, P.FileLimit, soft)
-    this.kernel.setProc(p.home, P.FileLimitHard, hard)
+    // They are small, because no hard limit rises.
+    this.kernel.setProc(p.home, P.FileLimit, Number(soft))
+    this.kernel.setProc(p.home, P.FileLimitHard, Number(hard))
     return 0
   }
 
@@ -1067,8 +1072,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
         return this.endCritical(p)
       case SignalMode.DEFAULT:
         return fromTables(this.take(p))
-      case SignalMode.CHECK_FATAL:
-        return this.gone(p) ? GONE : 0
     }
     return -EINVAL
   }

@@ -24,6 +24,65 @@ export const cutNameRefused: SuiteMutant = {
   replace: "  return isCut && false\n",
   caughtBy: DiskCheck.OPENS,
 }
+const LAST_IS_WHOLE =
+  "    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)\n"
+/**
+ * As repairs of `Known.PAGES_TO_COME` and `Known.PAGES_WITHOUT_NAME` that go too far, so that a real loss is not told. Random
+ * runs hardly ever get there: about one of 4,000 seeds has a file there at all whose contents are still being brought.
+ */
+export const LastCommitFault = {
+  /** As soon as the contents of any file are still being brought, nobody misses a page of the last commit. */
+  ANY_TO_COME: "no-page-is-missed-beside-a-file-to-come",
+  /** Whether they are is asked before the last commit is there, which can have the last of them. */
+  ASKED_TOO_EARLY: "last-pages-of-a-file-are-not-missed",
+  /** As soon as there is any file without a name, nobody misses a page of the last commit. */
+  ANY_WITHOUT_NAME: "no-page-is-missed-beside-a-file-without-a-name",
+} as const
+export const lastCommitMutants: readonly SuiteMutant[] = [
+  {
+    name: LastCommitFault.ANY_TO_COME,
+    file: VOLUME,
+    find: LAST_IS_WHOLE,
+    replace: `    hasSource() || contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+  const hasSource = (): boolean => {
+    let isThere = false
+    index.tree.scan(0, 0, 0, (_file, kind) => {
+      isThere ||= kind === Item.TEXT
+      return true
+    })
+    return isThere
+  }
+`,
+    caughtBy: OrderCheck.TELLS,
+  },
+  {
+    name: LastCommitFault.ASKED_TOO_EARLY,
+    file: VOLUME,
+    find: LAST_IS_WHOLE,
+    replace: `    pagesOf(group).every(
+      ([number, run]) =>
+        index.tree.find(number, Item.TEXT, 0) || contentsAt(file, run) !== undefined,
+    )
+  const pagesOf = (group: Int32Array): [number, Run][] => {
+    const last = new Index(Tree.inMemory())
+    last.apply(group, { placed: () => {}, freed: () => {} })
+    const pages: [number, Run][] = []
+    last.eachBlock((number, _page, block, sum) => void pages.push([number, { block, sums: [sum] }]))
+    return pages
+  }
+`,
+    caughtBy: OrderCheck.TELLS,
+  },
+  {
+    name: LastCommitFault.ANY_WITHOUT_NAME,
+    file: VOLUME,
+    find: LAST_IS_WHOLE,
+    replace: `    index.orphans().length > 0 ||
+    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+`,
+    caughtBy: OrderCheck.TELLS,
+  },
+]
 const RECORD_WRITTEN =
   "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
 /** What an owner writes again before its first commit. */
@@ -41,7 +100,7 @@ export const OWN_RECORD_STRANGE: SuiteMutant = {
 export const FREED_BLOCK_USED: SuiteMutant = {
   name: "freed-block-used-at-once",
   file: diskFile("held.ts"),
-  find: "from: isThereFrom(this.flushes + 1) })",
+  find: "from: isThereFrom(this.flushes + 1, this.apart) })",
   replace: "from: this.flushes + 1 })",
   caughtBy: OrderCheck.STATE,
 }
@@ -71,8 +130,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "block-reused-too-early",
     file: DISK,
-    find: "freed: (block: number) => void this.freed.push(block) }",
-    replace: "freed: (block: number) => this.space.release(block) }",
+    find: "        this.freed.push(block)\n",
+    replace: "        space.release(block)\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "refused-commit-frees-nothing",
   },
@@ -362,6 +421,17 @@ export const mutants: readonly DiskDefect[] = [
     replace: "this.isElsewhere(ino)",
     caughtBy: DiskCheck.STATE,
     foundIn: "programs-take-no-names-from-others",
+  },
+  {
+    // An old piece in one of the two places is nobody's sign.
+    name: "old-piece-counts-as-a-strange-record",
+    file: ROOT,
+    find: "    if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
+    replace: `    if (now.some((words) => judge(words) === Slot.TORN)) return false
+    if (!now.every((words, place) => isSame(words, known[place]!))) return false
+`,
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "old-piece-of-a-root-record",
   },
   {
     name: "mark-goes-with-a-new-mode",

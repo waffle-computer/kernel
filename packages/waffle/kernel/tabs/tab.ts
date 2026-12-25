@@ -7,13 +7,14 @@ import { createModuleWorker } from "../../browser/worker/source.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
 import { sourcesOf } from "../page/sources.ts"
 import { System, type SystemOptions } from "../page/system.ts"
-import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
+import { fileState, letGo, takeBack, tellSite } from "../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../store/disk/disk-watch.ts"
+import type { StoreWords } from "../../store/disk/unsaved.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
-import { FileState, Head } from "../core.ts"
+import { FileState, Head, SiteState } from "../core.ts"
 import { DiskLink, type DiskStarter } from "./disk-link.ts"
 import { DiskNews, type FromDisk } from "./news.ts"
-import { patiently } from "./patience.ts"
+import { patiently } from "../../store/patience.ts"
 import { type RecordBook, Records, type VolumeRecord } from "./record.ts"
 import { isOver, Losses, type NoteStore } from "./unsaved.ts"
 import { View } from "./view.ts"
@@ -50,7 +51,7 @@ export interface TabOptions extends SystemOptions {
 }
 /** What a tab needs of the system that runs its programs. */
 export interface TabSystem {
-  readonly files: { readonly w: Int32Array }
+  readonly files: StoreWords
   /** It ended without the lock, and nobody gives that back any more. */
   readonly isCutShort: boolean
   call<T>(op: string, args: readonly unknown[]): Promise<T>
@@ -135,6 +136,8 @@ export class Tab<S extends TabSystem = System> {
   private readonly root: FileSystemDirectoryHandle
   /** The number of commits when the file was last looked up. */
   private checkedAt: number | undefined
+  /** So many looks for the record are under way, each after a sign of a clear. */
+  private looks = 0
   /** A look that fails says nothing. */
   private readonly checks = setInterval(
     () => void this.checkFile().catch(() => undefined),
@@ -256,7 +259,8 @@ export class Tab<S extends TabSystem = System> {
       const system = await this.start(disk)
       if (!system) return
       this.system = system
-      this.losses.begin(system.files.w)
+      this.losses.begin(system.files)
+      if (this.isUnsure) this.tellSite()
       void this.watchFile(system)
     } catch (error) {
       if (this.disk === disk) this.startAgain(`the start failed: ${String(error)}`)
@@ -480,9 +484,19 @@ export class Tab<S extends TabSystem = System> {
    * told at once: Firefox does not finish a clear before it has come back from its sleep and heard that its file is closed.
    */
   private async lookAgain(): Promise<void> {
-    if (this.system) doubtFile(this.system.files.w)
+    this.looks++
+    this.tellSite()
     const isFound = await patiently(() => this.findAgain(), { limitMs: Infinity })
-    if (!isFound) await this.cleared()
+    this.looks--
+    if (!isFound) return this.cleared()
+    this.tellSite()
+  }
+  private tellSite(): void {
+    if (this.system)
+      tellSite(this.system.files.w, this.isUnsure ? SiteState.UNSURE : SiteState.KEPT)
+  }
+  private get isUnsure(): boolean {
+    return this.looks > 0
   }
   /** Whether the volume still has this tab's file. Nobody asks any more once the tab is closed. */
   private async findAgain(): Promise<boolean> {
@@ -501,7 +515,7 @@ export class Tab<S extends TabSystem = System> {
    */
   private async checkFile(): Promise<void> {
     const commits = this.system?.files.w[Head.COMMITS]
-    if (this.state !== TabState.LEADING || commits === this.checkedAt) return
+    if (this.state !== TabState.LEADING || this.isUnsure || commits === this.checkedAt) return
     this.checkedAt = commits
     const root = await this.browser.root()
     if (

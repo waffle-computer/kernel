@@ -223,8 +223,8 @@ const result = await runtime.run("/hello")
 ```
 
 The runtime snapshots the array and validates each receipt before starting workers. It rejects
-malformed or outdated receipts and conflicting entries for one output SHA-256. Identical
-entries are fine. The runtime checks execute permission and mount policy on each launch.
+malformed or outdated receipts and conflicting entries for one output SHA-256. Entries that are
+identical or differ only in `copies` are fine. The runtime checks execute permission and mount policy on each launch.
 On first use of a file revision it hashes the leased bytes and selects the receipt by
 `output.sha256`. Links and byte-identical copies work without path registration. Unknown
 bytes go through ordinary admission. A matching receipt that fails validation stops the
@@ -240,7 +240,9 @@ The receipt records:
 - `functions`: `[output, source, count]` runs saying which source function each output function
   came from. Rewind copies, the resume bodies split from large copies and the functions
   outlined from large bodies map to the function they come from; imports and generated
-  functions have no entry.
+  functions have no entry;
+- `copies`, only in the generated module: the absolute addresses of the files with the program's
+  [copies for `fork`](contributor/program-builds.md#make-the-copies-for-fork-in-the-build).
 
 The loader compiles prepared bytes without the interrupt rewrite and without the cross-reload
 store. It still checks and records everything the rewrite path does:
@@ -250,6 +252,7 @@ store. It still checks and records everything the rewrite path does:
 - the instrumentation imports the profile needs;
 - the `__wafflify_abi` export against `fork`;
 - the module's memory declaration, its thread declaration and its default-launcher summary;
+- the format and the tool revision that a packed program names, and the number of its files against `copies`;
 - with symbol diagnostics on, the module-name nonce and the source hash and function map.
 
 A mismatch at load time is `ENOEXEC`.
@@ -257,8 +260,8 @@ Prepared bytes can't be prepared again, so a receipt from another revision names
 
 Registration copies the receipt and freezes the copy, so a page that changes its receipt object
 afterwards doesn't change what the loader checks. Registration only copies it: a receipt that
-isn't plain data, such as one holding a function, is a `TypeError` when the program is
-registered, while a receipt with a wrong shape is `ENOEXEC` when the program loads.
+isn't plain data, such as one holding a function, or that has a relative address in `copies`, is a
+`TypeError` when the program is registered, while a receipt with a wrong shape is `ENOEXEC` when the program loads.
 
 A receipt pins the bytes, the way a subresource integrity hash does, but it does not prove they
 are the tool's output: that is the page's claim. The import check shows the instrumentation
@@ -286,8 +289,8 @@ a process owner and run without a memory group or graphics grant. The build tran
   the parent resumes with a negative WASI errno: `ENOMEM` when the browser has no memory left for
   the child, otherwise `EAGAIN`.
 
-The first `fork` in a page of a program that came without its rewind code downloads
-`wafflify.wasm`. If that fails or takes longer than 45 seconds, `fork_reserve` returns `-EIO`
+The first `fork` in a page of a program that came without its rewind code, or whose files of it do
+not load, downloads `wafflify.wasm`. If that fails or takes longer than 45 seconds, `fork_reserve` returns `-EIO`
 (`-29`), as [a spawn does](#process-admission) when a file it needs cannot be fetched, and the page
 gets [the reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct equivalent,
 because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for memory, and
@@ -1619,19 +1622,20 @@ real exits 126/127.
 
 Host/browser `ProcessExit` keeps a named `error`, Linux-style `code`, and
 `status: null` for startup failures. The shared atomic startup tag remains 3;
-it is separate from guest WaitResult kind 2. These are the nine produced errors:
+it is separate from guest WaitResult kind 2. These are the ten produced errors:
 
-| Error   | Host code | Guest WASI value | Cause                                                                                                                                                                                                                                                   |
-| ------- | --------: | ---------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ENOENT  |         2 |               44 | Missing executable or missing path component                                                                                                                                                                                                            |
-| EACCES  |        13 |                2 | Directory, non-regular node, non-executable regular file, file on a `noexec` mount, denied ancestor search, missing launchability, or command-root policy refusal (script, host command, host adapter, non-Wasm file, or disallowed cooperative module) |
-| ENOTDIR |        20 |               54 | A file used as a directory, including a trailing slash on a file                                                                                                                                                                                        |
-| ELOOP   |        40 |               32 | Symlink loop, bounded interpreter-script recursion, or an interpreter cycle                                                                                                                                                                             |
-| ENOEXEC |         8 |               45 | Executable regular file without a supported image/shebang on guest exec/spawn, invalid/unsupported Wasm at rewrite/compile, or absent/noncallable `_start` or non-memory `memory` export                                                                |
-| ENOMEM  |        12 |               48 | Allocation failure during loading or host/Worker setup                                                                                                                                                                                                  |
-| EAGAIN  |        11 |                6 | Process/setup resource capacity exhausted after reservation                                                                                                                                                                                             |
-| EIO     |         5 |               29 | Other loader or host setup failure                                                                                                                                                                                                                      |
-| ETXTBSY |        26 |               74 | Somebody wrote to the program's file while it was read                                                                                                                                                                                                  |
+| Error      | Host code | Guest WASI value | Cause                                                                                                                                                                                                                                                   |
+| ---------- | --------: | ---------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ENOENT     |         2 |               44 | Missing executable or missing path component                                                                                                                                                                                                            |
+| EACCES     |        13 |                2 | Directory, non-regular node, non-executable regular file, file on a `noexec` mount, denied ancestor search, missing launchability, or command-root policy refusal (script, host command, host adapter, non-Wasm file, or disallowed cooperative module) |
+| ENOTDIR    |        20 |               54 | A file used as a directory, including a trailing slash on a file                                                                                                                                                                                        |
+| ELOOP      |        40 |               32 | Symlink loop, bounded interpreter-script recursion, or an interpreter cycle                                                                                                                                                                             |
+| ENOEXEC    |         8 |               45 | Executable regular file without a supported image/shebang on guest exec/spawn, invalid/unsupported Wasm at rewrite/compile, or absent/noncallable `_start` or non-memory `memory` export                                                                |
+| ENOMEM     |        12 |               48 | Allocation failure during loading or host/Worker setup                                                                                                                                                                                                  |
+| EAGAIN     |        11 |                6 | Process/setup resource capacity exhausted after reservation                                                                                                                                                                                             |
+| EIO        |         5 |               29 | Other loader or host setup failure                                                                                                                                                                                                                      |
+| ETXTBSY    |        26 |               74 | Somebody wrote to the program's file while it was read                                                                                                                                                                                                  |
+| EADDRINUSE |        98 |                3 | Something that the start needs has the port already                                                                                                                                                                                                     |
 
 A start opens the file that the program's name leads to, once. Permissions, the interpreter line and
 the program itself all come from that open file, so what somebody does to a link or a name
@@ -2296,7 +2300,8 @@ blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
 set `SA_RESTART`, as on Linux, where only the first signal taken meets the interrupted call; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
-signal first or it is blocked, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
+signal first, it is blocked, or the dispatcher left it pending, as libc does while it holds a lock of
+its own, the wait resumes instead of returning `EINTR`, and its time limit still counts. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 
@@ -2583,6 +2588,9 @@ therefore asks guests to stop through the process outcome, which they poll:
 - What to poll: `runtime_proc.signal(0, 4)` (or the link loader's injected fatal checkpoint,
   which reads the same state). Poll it periodically while running guest code with no host
   calls, such as from a JavaScript engine's interrupt handler.
+  Programs share Workers, so this call is also where such code lets the others run: when the
+  program's turn is over, the call returns after theirs. It can therefore suspend the program. In a
+  program that shares its Worker, no JavaScript may stand between this call and the program's entry.
 - What means stop: the call throws instead of returning `0` once the process outcome is
   `signaled`. It never consumes a handled signal, and it ignores the interrupt cell.
 - The interrupt cell is not a stop flag. It is one Int32 word in the process's shared control
@@ -3238,6 +3246,8 @@ defers lazy rewind copies out of `main.wasm` into an on-demand companion module 
 Prepared programs from wafflify revision 8 require `waffleHostInterface` 11. Checking for a signal
 only in loops, once on every circle of calls and where many calls hang under a function, and filling
 and copying large ranges in pieces of 1 MiB, change `process()` output.
+A new format of packed programs (`PACK_VERSION` in `kernel/worker/packed.ts`) requires a new
+`waffleHostInterface` too, because a runtime runs only its own.
 
 Runtime instances that share memory must be the same build. A host page and a worker bundled
 with its own copy of `@waffle-os/runtime` (for example a prebundled shell worker) exchange pipe
@@ -3559,8 +3569,8 @@ reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
 | 8      | `f_blocks`  | u64 total blocks                                                         |
 | 16     | `f_bfree`   | u64 free blocks                                                          |
 | 24     | `f_bavail`  | u64 blocks free to an unprivileged process                               |
-| 32     | `f_files`   | u64 total inodes, always 0: the kernel keeps no count of them            |
-| 40     | `f_ffree`   | u64 free inodes, always 0 too                                            |
+| 32     | `f_files`   | u64 total inodes, or 0 where their number has no limit of its own        |
+| 40     | `f_ffree`   | u64 files that still fit, or 0 there too                                 |
 | 48     | `f_fsid`    | Two u32 words, always 0                                                  |
 | 56     | `f_namelen` | Longest file name, 255                                                   |
 | 60     | `f_frsize`  | Fragment size, equal to `f_bsize`                                        |
@@ -3570,7 +3580,8 @@ reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
 The volume that holds the inode answers:
 
 - a volume in memory reports `TMPFS_MAGIC` (`0x01021994`) and its limit in 4096-byte blocks. `/dev` is
-  one, and so are the names in `/dev/pts`, where Linux says devpts;
+  one, and so are the names in `/dev/pts`, where Linux says devpts. Beside a saved root it also reports how
+  many files [all volumes in memory may have together](vfs.md#mounts);
 - a saved volume reports `0x46464157` (the bytes `WAFF`) and
   [its room](storage.md#room-on-the-disk) in 4096-byte blocks;
 - `/proc` reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts.
@@ -4498,8 +4509,8 @@ below with musl's default `timeout:5` and `attempts:2` written out, and `/etc/ho
 `localhost` for both loopback families. A physical file at one of those paths replaces the
 synthetic one.
 
-The namespace reserves UDP and TCP port 53 when the network starts, so `bind` to port 53 on any
-loopback address, wildcard or family returns `EADDRINUSE`. A kernel DNS forwarder serves
+UDP and TCP port 53 belong to the kernel, so `bind` to port 53 on any loopback address, wildcard or
+family returns `EACCES`, as on Linux for a user who isn't root. A kernel DNS forwarder serves
 `127.0.0.1:53` (not `::1`), like Docker's embedded DNS or systemd-resolved's stub listener. It is
 not a listener: it never appears in listener snapshots or previews. It starts serving when the
 runtime serves its first socket lane or a page-side [name lookup](network-lookup.md) first needs

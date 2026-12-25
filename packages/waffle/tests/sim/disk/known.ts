@@ -9,6 +9,17 @@ export const Known = {
    * but this disk had kept nothing of it for certain. Without those pieces the volume opens and is empty.
    */
   FIRST_FLUSHES_LOST: "known.first-flushes-lost",
+  /**
+   * The flush of the last commit had returned, and a power cut has taken pages of it on a disk that loses its last flushes. All
+   * of them belong to files whose contents are still being brought. Nobody reads such a page, and after a mount all of them
+   * are brought again. But the mount says that something is missing, though nothing is.
+   */
+  PAGES_TO_COME: "known.pages-to-come",
+  /**
+   * The same with pages of a file that was deleted while a program had it open. After a mount nobody can read it any more, and
+   * the volume gives its pages away.
+   */
+  PAGES_WITHOUT_NAME: "known.pages-without-name",
 } as const
 
 const NAMES: readonly string[] = Object.values(Known)

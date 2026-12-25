@@ -12,6 +12,7 @@ import {
   rethrowStackExhaustion,
 } from "./core.ts"
 import { pageWaits, type WaitAsyncResult } from "./page-waits.ts"
+export { isFailedAllocation } from "./allocation.ts"
 export { MessageChannelConstructor } from "./channels.ts"
 
 const noArguments: readonly unknown[] = []
@@ -178,24 +179,6 @@ const arrayBufferByteLengthGetter = descriptor(ArrayBuffer.prototype, "byteLengt
 const arrayBufferResizable = descriptor(ArrayBuffer.prototype, "resizable")?.get
 const arrayBufferPrototype: object = ArrayBuffer.prototype
 export const RangeErrorConstructor = RangeError
-const rangeErrorPrototype = RangeError.prototype
-/** What Firefox throws, as a plain string, when an allocation runs out of memory. */
-const FIREFOX_OUT_OF_MEMORY = "out of memory"
-/**
- * Whether `error` is what an engine throws for an allocation it cannot make. Only the error's own
- * prototype counts: guest code can put `RangeError.prototype` behind any other error's prototype.
- */
-export function isFailedAllocation(error: unknown): boolean {
-  if (error === FIREFOX_OUT_OF_MEMORY) return true
-  if (typeof error !== "object" || error === null) return false
-  try {
-    return objectGetPrototypeOf(error) === rangeErrorPrototype
-  } catch (refusal) {
-    rethrowStackExhaustion(refusal)
-    // A revoked proxy refuses even this read. It is no failed allocation.
-    return false
-  }
-}
 /** The memory's current buffer through the captured native getter. */
 export function wasmMemoryBuffer(memory: WebAssembly.Memory): ArrayBuffer | SharedArrayBuffer {
   return apply(wasmMemoryBufferGetter, memory, noArguments)

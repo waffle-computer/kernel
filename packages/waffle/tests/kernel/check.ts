@@ -1,6 +1,8 @@
 /** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
 import { readFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
@@ -19,15 +21,8 @@ import { CheckedCore } from "./core/checked.ts"
 import { coreFile } from "./core/files.ts"
 import { CASES } from "./cases/shell-cases.ts"
 import type { Admit } from "../../kernel/worker/admission.ts"
-import {
-  type Admission,
-  companionOf,
-  compile,
-  forkFile,
-  forkInside,
-  isPacked,
-  packedOf,
-} from "../../kernel/worker/compile.ts"
+import { type Admission, companionOf, compile } from "../../kernel/worker/compile.ts"
+import { forkInside, isPackedModule, packedOf } from "../../kernel/worker/packed.ts"
 import { sh } from "../../kernel/worker/driver.ts"
 import { addFeatures } from "../../kernel/features.ts"
 import { nearDisk, openNear } from "./late/near-disk.ts"
@@ -92,7 +87,7 @@ const chosen = (name: string): number | undefined =>
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
-/** The same with these programs only. `fileOf` names the file of each, or is what would be in it. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
+/** The same with these programs only. `fileOf` names the file of each, or is what would be in it. Its copies for `fork` are beside the file. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
   rows: readonly ProgramRow[],
   fileOf: (id: string) => string | Uint8Array,
@@ -128,6 +123,12 @@ export async function bootWith(
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
+  const copiesOf = (module: WebAssembly.Module, file: number): Promise<Buffer> => {
+    const { id } = packedOf(module)
+    const from = fileOf(id)
+    if (typeof from !== "string") throw new Error(`nothing is beside ${id}, which is no file`)
+    return readFile(join(dirname(from), `${id}${programCopySuffixes[file]!}`))
+  }
   addFeatures()
   const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
     spread: Spread.NONE,
@@ -139,13 +140,11 @@ export async function bootWith(
     }),
     compile: (id, source, checked, signal) =>
       compile(id, source, { admitter, away, outside: core !== undefined }, checked, signal),
-    companion: async (source, module, file) =>
-      WebAssembly.compile(
-        forkInside(module) ??
-          (isPacked(source)
-            ? await readFile(`${PROGRAMS}/${forkFile(packedOf(module).id, file)}`)
-            : companionOf(source, (from) => synthesize(from).bytes)),
-      ),
+    companion: async ({ module, bytes }, file) => {
+      const built = isPackedModule(module) && (forkInside(module) ?? (await copiesOf(module, file)))
+      const copies = built || companionOf(bytes(), (from) => synthesize(from).bytes)
+      return { module: await WebAssembly.compile(copies), hasAll: !built }
+    },
     diagnostic: (text) => process.stderr.write(text),
     ...more,
   })

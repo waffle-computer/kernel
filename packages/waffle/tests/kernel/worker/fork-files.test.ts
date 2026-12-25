@@ -1,22 +1,19 @@
 /** Programs whose forks' copies come in two files, under Bun. The suite `forks` does much more of it in the browsers. */
 import { beforeAll, expect } from "bun:test"
-import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { bootWith } from "../check.ts"
+import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { companionOf } from "../../../kernel/worker/compile.ts"
+import type { PackedProgram } from "../../../kernel/worker/pack.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
-import { type ForkList, packed, type PackedProgram, usualAndRest } from "../packed.ts"
 import { engine } from "../../../kernel/worker/program.ts"
 import { Doing } from "../core.ts"
-import { FORK_TOOL, RELEASE, SCRATCH, WAFFLIFY } from "../places.ts"
-import { testSplit } from "../program-tests.ts"
+import { type ForkList, packed } from "../packed.ts"
+import { RELEASE, SCRATCH, WAFFLIFY } from "../places.ts"
+import { testReleased } from "../program-tests.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { undone } from "../../../kernel/worker/undo.ts"
 
-const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
-const make = {
-  all: (source: Uint8Array) => companionOf(source, (whole) => synthesize(whole).bytes),
-  parts: usualAndRest,
-}
 const usual = (await Bun.file(`${import.meta.dir}/fork-lists/bash.json`).json()) as ForkList
 /** On the stack for `x=$(...)`, and not for `(...)`. */
 const FOR_SUBSTITUTION = 596
@@ -24,11 +21,16 @@ const list = { ...usual, functions: usual.functions.filter((each) => each !== FO
 let source: Uint8Array<ArrayBuffer>
 let split: PackedProgram
 beforeAll(async () => {
-  if (RELEASE === "" || FORK_TOOL === "") return
+  if (RELEASE === "") return
   source = await Bun.file(`${RELEASE}/bash.wasm`).bytes()
-  split = await packed("bash", source, make, { list })
+  split = await packed("bash", source, { list })
 })
 
+/** As a page makes them of the packed program. */
+async function allCopies(): Promise<Uint8Array<ArrayBuffer>> {
+  const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
+  return companionOf(undone(split.bytes), (from) => synthesize(from).bytes)
+}
 async function start(
   files: PackedProgram,
   options: Partial<HostOptions> = {},
@@ -43,9 +45,9 @@ async function start(
     undefined,
     {
       diagnostic: () => {},
-      companion: async (_source, _module, at) => {
+      companion: async (_program, at) => {
         asked.push(at)
-        return WebAssembly.compile(files.copies[at]!)
+        return { module: await WebAssembly.compile(files.copies[at]!), hasAll: false }
       },
       ...options,
     },
@@ -58,13 +60,7 @@ async function start(
   }
 }
 
-testSplit("a list is used only for the build that it was made from", async () => {
-  expect(split.copies.length).toBe(2)
-  const old = await packed("bash", source, make, { list: { ...list, build: "0".repeat(64) } })
-  expect(old.copies.length).toBe(1)
-  expect(old.note).toContain("another build")
-})
-testSplit(
+testReleased(
   "what the program saved shows that a copy is missing, and nothing is forked before that is here",
   async () => {
     const { host, asked, run } = await start(split, { foresees: false })
@@ -76,7 +72,7 @@ testSplit(
     expect(host.kernel.audit()).toEqual([])
   },
 )
-testSplit("without room for that copy the program ends, and the next one goes on", async () => {
+testReleased("without room for that copy the program ends, and the next one goes on", async () => {
   const { host, asked, run } = await start(split, { foresees: false })
   expect((await run("(echo a); :")).out).toBe("a\n")
   const { doing } = engine
@@ -96,7 +92,7 @@ testSplit("without room for that copy the program ends, and the next one goes on
   expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
   expect(host.kernel.audit()).toEqual([])
 })
-testSplit(
+testReleased(
   "copies that come from another Worker just before the program unwinds are used",
   async () => {
     const { host, run } = await start(split, { foresees: false })
@@ -115,15 +111,15 @@ testSplit(
     expect(host.kernel.audit()).toEqual([])
   },
 )
-testSplit("a program that forks often gets all copies, and does not wait for them", async () => {
+testReleased("a program that forks often gets all copies, and does not wait for them", async () => {
   const arrives = Promise.withResolvers<void>()
   const asked: number[] = []
   const { host, run } = await start(split, {
     foresees: false,
-    companion: async (_source, _module, at) => {
+    companion: async (_program, at) => {
       asked.push(at)
       if (at === 1) await arrives.promise
-      return WebAssembly.compile(split.copies[at]!)
+      return { module: await WebAssembly.compile(split.copies[at]!), hasAll: false }
     },
   })
   const forks = (count: number): string =>
@@ -137,32 +133,44 @@ testSplit("a program that forks often gets all copies, and does not wait for the
   expect(asked).toEqual([0, 1])
   expect(host.programOf(0).isWhole).toBe(true)
 })
-testSplit("a stack that nobody can read before the fork needs all copies", async () => {
+testReleased("a stack that nobody can read before the fork needs all copies", async () => {
   // Bun shows no numbers of functions, so this kernel cannot know which ones are there.
   const { host, asked, run } = await start(split)
   expect((await run("(echo a); :")).out).toBe("a\n")
   expect(asked).toEqual([0, 1])
   expect(host.counters.unforeseen).toBe(0)
 })
-testSplit("copies for another build are refused, and the program goes on", async () => {
-  const dash = await Bun.file(`${RELEASE}/dash.wasm`).bytes()
-  // One more section, with the name "x".
-  const other = new Uint8Array(Buffer.concat([dash, new Uint8Array([0, 2, 1, 120])]))
-  const [ours, theirs] = (await Promise.all(
-    [dash, other].map((each) => packed("dash", each, make, { insideBytes: 0 })),
-  )) as [PackedProgram, PackedProgram]
-  let said = ""
-  const { run, host } = await start(
-    ours,
-    {
-      diagnostic: (text) => void (said += text),
-      companion: async () => WebAssembly.compile(theirs.copies[0]!),
-    },
-    "dash",
-  )
-  const got = await run("trap 'echo ends' EXIT; (echo a); :")
-  expect(got.err).toContain("Cannot fork")
-  expect(got.out).toBe("ends\n")
-  expect(said).toContain("from another build")
+testReleased("copies made in the page are all that a program needs", async () => {
+  for (const missing of [0, 1]) {
+    const asked: number[] = []
+    const { host, run } = await start(split, {
+      foresees: false,
+      companion: async (_program, at) => {
+        asked.push(at)
+        const isMade = at === missing
+        const copies = isMade ? await allCopies() : split.copies[at]!
+        return { module: await WebAssembly.compile(copies), hasAll: isMade }
+      },
+    })
+    expect((await run("(echo a); x=$(echo b); echo got $x")).out).toBe("a\ngot b\n")
+    expect(asked).toEqual([0, 1].slice(0, missing + 1))
+    expect(host.programOf(0).isWhole).toBe(true)
+    expect(host.kernel.audit()).toEqual([])
+  }
+})
+testReleased("a Worker with the first file takes all copies from one that made them", async () => {
+  const { host, asked, run } = await start(split, { foresees: false })
+  await run("(echo a); :")
+  const { module, first, again, shared, long, fork } = host.programOf(0)
+  const all = await WebAssembly.compile(await allCopies())
+  const known = { id: 0, module: module!, first, again, shared, long }
+  host.learn({ ...known, fork: { ...fork!, files: 1 }, companions: [all] })
+  expect(host.programOf(0).companions).toHaveLength(2)
+  expect(host.programOf(0).isWhole).toBe(true)
+  // One that is behind has nothing for this Worker any more.
+  host.learn({ ...known, fork, companions: [all, all] })
+  expect(host.programOf(0).companions).toHaveLength(2)
+  expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
+  expect(asked).toEqual([0])
   expect(host.kernel.audit()).toEqual([])
 })

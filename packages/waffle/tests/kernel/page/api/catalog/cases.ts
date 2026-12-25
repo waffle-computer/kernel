@@ -52,7 +52,7 @@ async function largeTool(): Promise<Uint8Array> {
   large.set(header, program.length)
   return large
 }
-const saved = (name: string): RuntimeOptions => ({ filesystem: { storage: "opfs", name } })
+export const saved = (name: string): RuntimeOptions => ({ filesystem: { storage: "opfs", name } })
 /** It comes from its URL. */
 const linked = (more: object = {}): ProgramPackage => ({
   name: "linked",
@@ -66,7 +66,7 @@ async function until(isTrue: () => boolean): Promise<void> {
   while (!isTrue()) await sleep(LOOK_MS)
 }
 /** A runtime of its own beside the case's. A page can have only one at a time. */
-async function withOptions<T>(
+export async function withOptions<T>(
   place: Place,
   options: RuntimeOptions,
   work: (place: Place) => Promise<T>,
@@ -83,7 +83,7 @@ async function withOptions<T>(
 // Programs that this repository's own tool has prepared for the test
 
 const RECEIPTS_URL = "/programs/receipts.json"
-const digestOf = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
+export const digestOf = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex()
 
 interface Built {
@@ -161,15 +161,15 @@ class Watch {
 }
 
 /** With the number of `ENOEXEC`, whether the page refuses it or the Worker that should run it. */
-const REFUSED = "start-failed 8"
+export const REFUSED = "start-failed 8"
 /**
  * What this program prints, or how it ended. Without a shell, because that one reads a program that is refused as a script.
  */
-async function runIn({ runtime }: Place, file: string): Promise<string> {
+export async function runIn({ runtime }: Place, file: string): Promise<string> {
   const { exit, stdout } = await runtime.run(file, ["a"])
   return exit!.code === 0 ? textOf(stdout.bytes) : `${exit!.kind} ${exit!.code}`
 }
-const PROGRAM = { mode: 0o755 }
+export const PROGRAM = { mode: 0o755 }
 
 const preparedCases: readonly PageCase[] = [
   {
@@ -394,7 +394,7 @@ const loadedCases: readonly PageCase[] = [
     name: "a program of 100 MB is loaded once and runs again",
     right: ["/usr/bin/large a\n", "large b\n", 1],
     got: (place) =>
-      withOptions(place, saved("catalog-large"), async (own) => {
+      withOptions(place, {}, async (own) => {
         let loads = 0
         const source = (): Promise<Uint8Array> => {
           loads++

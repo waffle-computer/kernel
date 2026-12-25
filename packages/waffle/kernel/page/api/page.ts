@@ -6,6 +6,7 @@ import type { CountedMemory } from "../counted-memory.ts"
 import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
 import type { LastCalls } from "../own/last-calls.ts"
+import type { Mounts } from "../own/mounts/mounts.ts"
 import type { Notices } from "../own/notices.ts"
 import type { PageProcess } from "../own/process.ts"
 import type { PageStore } from "../own/store.ts"
@@ -15,6 +16,7 @@ import type { PageWatches } from "../page-watch.ts"
 import type { LifePlan } from "./life/options.ts"
 import type { Ownership } from "./life/ownership.ts"
 import type { Stages } from "./life/stages.ts"
+import type { Use } from "./use.ts"
 
 /** A system with its Workers. A test may give one without any. */
 export interface Machine {
@@ -24,6 +26,13 @@ export interface Machine {
   readonly watches: () => FileWatches | undefined
   /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */
   readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
+  /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
+  readonly placeCopies: (program: number, addresses: readonly string[]) => void
+  /** Why a program can't run here, or not with these addresses. It is here because only a page that runs programs loads the code for that. */
+  readonly packedProblem: (
+    program: Uint8Array,
+    addresses: readonly string[] | undefined,
+  ) => string | undefined
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }
@@ -49,6 +58,7 @@ export type StartMachine = (
 export interface Started extends Machine {
   readonly process: PageProcess
   readonly store: PageStore
+  readonly mounts: Mounts
   readonly notices: Notices
   /** Not before somebody watches a file: from then on, each change costs a little. */
   readonly openWatches: () => PageWatches
@@ -60,6 +70,7 @@ export interface Page {
   readonly ending: Ending
   readonly life: Life
   readonly supplies: Supplies
+  readonly use: Use
   /** The directories that callers hold open by a number. All groups have the same ones, and the first need of them loads them. */
   readonly directories: () => Promise<Directories>
   /** Settled when the programs that the options name can be found. The first command waits for it. */

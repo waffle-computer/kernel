@@ -17,6 +17,7 @@ import {
 } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LOCK_NUMBER, UNDO_PAIRS } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
+import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type CombinedCalls, Head } from "../core.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -51,7 +52,8 @@ const WITHOUT_LOCK: Reasons = {
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {
   "undo::undo": "puts back what the list says",
-  "undo::settle": "the same for somebody who is gone",
+  "undo::settle": "the same after a call that was cut off",
+  "lock::abandon": "the word that says who is at work under the lock",
   "change::let_readers_in": "sequence words, once the change is done",
   "change::tell_disk": "the word on which the disk Worker sleeps, once the change is done",
   "change::count_change": "one change too many for the disk does no harm",
@@ -161,6 +163,18 @@ export async function checkStores(core: string | undefined): Promise<void> {
       if (!isFill(site)) say("something that is not written down")
       else if (isLost(word, site)) say("into a row that the same change has freed")
     }
+  }
+}
+/** The same for one of several parts in this process. What stores and may not is wrong in that part. */
+export async function withStoresChecked(part: () => Promise<PartResult>): Promise<PartResult> {
+  strayStores.clear()
+  await checkStores(Core.CHECKED)
+  try {
+    const { text, bad } = await part()
+    return { text, bad: bad.concat(Array.from(strayStores)) }
+  } finally {
+    watch.stores = undefined
+    await saveReached()
   }
 }
 /** For `listed.ts`, when it asks for that. Each process has a file of its own there. */

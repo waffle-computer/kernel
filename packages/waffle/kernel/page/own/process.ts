@@ -14,7 +14,6 @@ import {
   F,
   FD_CLOEXEC,
   FD_PREOPEN,
-  FILE_ACCESS,
   FileKind,
   type Kernel,
   type Lifecycle,
@@ -31,18 +30,20 @@ import {
 import type { SystemImage } from "../../late/system-image.ts"
 import type { PageFiles } from "../page-files.ts"
 import { KernelError } from "./kernel-error.ts"
+import { LOCK_LIMIT_MS } from "./lock-limit.ts"
 import type { Notices } from "./notices.ts"
 import type { PageTerminals } from "./terminals.ts"
 
 /** Input, output and errors. The root directory comes after them. */
 const STANDARD = 3
 const EMPTY = new Uint8Array(0)
-/** Whoever has the lock for longer never gives it back. */
-const LOCK_LIMIT_MS = 1_000
 
 /** Two descriptors of the page: the one to read from, and the one to write to. */
 export type PipePair = readonly [read: number, write: number]
-export type StartPlan = Omit<StartRequest, "uid" | "gid">
+export interface StartPlan extends Omit<StartRequest, "uid" | "gid"> {
+  /** Where its connections to other computers leave, see `Outside.gateway`. Without a number there are none. */
+  readonly gateway?: number
+}
 /** A process for a program, and all that it starts in turn. When the runtime ends first, its promises reject. */
 export interface Program {
   readonly pid: number
@@ -96,6 +97,8 @@ export class PageProcess {
   private readonly wakeAt: number
   private readonly leave: () => void
   private waiting: (() => void)[] = []
+  /** How often `goOn` was called. */
+  private wakes = 0
   /** By their numbers. The first process of each has not ended. */
   private readonly programs = new Map<number, Child>()
   /** Their first process has ended, and others of the tree have not. */
@@ -184,13 +187,36 @@ export class PageProcess {
     /** Throws when what the program would get is gone. Asked in the same step that starts it. */
     mustGoOn = (): void => {},
   ): Promise<Program | undefined> {
+    return this.begin(startFor, plan, signal, mustGoOn)
+  }
+  /** The same for process number 1. There is one in the life of a system. */
+  async startFirst(plan: StartPlan, mustGoOn: () => void): Promise<Program | undefined> {
+    const { startFirst, forgetFirst } = await import("./first.ts")
+    try {
+      return await this.begin(startFirst, plan, this.ending, mustGoOn)
+    } catch (error) {
+      if (!(error instanceof KernelError && error.errno === Errno.EXIST))
+        await this.unlessOver(() => forgetFirst(this.kernel))
+      throw error
+    }
+  }
+  private async begin(
+    enter: typeof startFor,
+    plan: StartPlan,
+    signal: AbortSignal,
+    mustGoOn: () => void,
+  ): Promise<Program | undefined> {
     const { kernel, slot, programs, ending } = this
     const request = packStart({ ...plan, uid: USER, gid: USER })
     const child = new Child()
     const pid = await this.change(() => {
       if (signal.aborted || ending.aborted) return 0
       mustGoOn()
-      const pid = startFor(kernel, slot, request)
+      // A program gets the gateway of the process that starts it. The page makes no connections itself.
+      kernel.set(rowOf(slot) + P.Gateway, plan.gateway ?? 0)
+      // The start is an update of its own, which would begin by undoing this.
+      kernel.savepoint()
+      const pid = enter(kernel, slot, request)
       if (pid > 0) programs.set(pid, child)
       return pid
     })
@@ -212,7 +238,7 @@ export class PageProcess {
   async endPrograms(): Promise<void> {
     const { kernel } = this
     const isDone = await kernel.whenTaken(() => (endEverybody(kernel), true), LOCK_LIMIT_MS)
-    if (!isDone) throw new KernelError(Errno.AGAIN, "somebody keeps the lock")
+    if (!isDone) throw isKept()
   }
 
   // Pipes
@@ -241,25 +267,34 @@ export class PageProcess {
   private newPair(): PipePair | number {
     const pipe = this.kernel.newPipe(this.slot)
     if (pipe === NONE) return -Errno.NFILE
-    const read = this.openEnd(pipe, FileKind.PipeRead, Access.Read)
+    const read = this.openEnd(pipe, FileKind.PipeRead)
     if (read < 0) return read
-    const write = this.openEnd(pipe, FileKind.PipeWrite, Access.Write)
+    const write = this.openEnd(pipe, FileKind.PipeWrite)
     return write < 0 ? write : [read, write]
   }
-  private openEnd(pipe: number, kind: FileKind, access: Access): number {
+  private openEnd(pipe: number, kind: FileKind.PipeRead | FileKind.PipeWrite): number {
     const { kernel, slot } = this
-    const file = kernel.newFile(kind, pipe, access << FILE_ACCESS, slot)
+    const file = kernel.newEnd(kind, pipe, slot)
     return file === NONE ? -Errno.NFILE : kernel.bind(slot, 0, file, FD_CLOEXEC)
   }
-  /** The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more. */
-  async take(fd: number, most: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  /**
+   * The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more, or when it is empty and that is
+   * enough. Whoever changes its mind about that calls `goOn`.
+   */
+  async take(
+    fd: number,
+    most: number,
+    isEnough = (): boolean => false,
+  ): Promise<Uint8Array<ArrayBuffer> | undefined> {
     const { kernel, slot } = this
     let bytes: Uint8Array<ArrayBuffer> = EMPTY
     const count = await this.until(() => {
       const pipe = this.pipeOf(fd)
       if (pipe === NONE) return -Errno.BADF
       bytes = new Uint8Array(Math.min(most, kernel.held(pipe)))
-      return kernel.readPipe(slot, pipe, false, bytes)
+      const isLast = isEnough()
+      const count = kernel.readPipe(slot, pipe, isLast, bytes)
+      return isLast && count === -Errno.AGAIN ? 0 : count
     })
     return must(count, "read") > 0 ? bytes : undefined
   }
@@ -306,15 +341,23 @@ export class PageProcess {
   private async loadTerminals(): Promise<PageTerminals> {
     const { kernel, slot, notices } = this
     const { PageTerminals } = await import("./terminals.ts")
-    return new PageTerminals({ kernel, slot, notices, change: (work) => this.change(work) })
+    return new PageTerminals({
+      kernel,
+      slot,
+      notices,
+      change: (work, limitMs) => this.change(work, limitMs),
+    })
   }
 
   // Waiting. The page may not sleep, so it waits for the lock and for everything else in its own way.
 
-  /** `work` makes one change of the kernel's tables. Whoever still waits for the lock at the end goes on then, and gets an error. */
-  private async change<T>(work: UnderLock<T>): Promise<T> {
-    const done = await this.whenTaken(work)
-    if (!done) throw isOver()
+  /**
+   * `work` makes one change of the kernel's tables. Whoever still waits for the lock at the end, or after `limitMs`, goes on then
+   * and gets an error.
+   */
+  private async change<T>(work: UnderLock<T>, limitMs?: number): Promise<T> {
+    const done = await this.whenTaken(work, limitMs)
+    if (!done) throw this.isStopped ? isOver() : isKept()
     return done.answer
   }
   /** The same for a change that nobody needs any more when the runtime has ended. */
@@ -322,11 +365,14 @@ export class PageProcess {
     await this.whenTaken(work)
   }
   /** Nothing once the page's process is over. A Worker may keep the lock for good, so whoever waits for it asks that too. */
-  private whenTaken<T>(work: UnderLock<T>): Promise<{ readonly answer: T } | undefined> {
+  private whenTaken<T>(
+    work: UnderLock<T>,
+    limitMs?: number,
+  ): Promise<{ readonly answer: T } | undefined> {
     const isPointless = (): boolean => this.isStopped
     return this.kernel.whenTaken(
       () => (this.isStopped ? undefined : { answer: work() }),
-      undefined,
+      limitMs,
       isPointless,
     )
   }
@@ -342,14 +388,17 @@ export class PageProcess {
   private async until(work: () => number): Promise<number> {
     for (;;) {
       const seen = Atomics.load(this.words, this.wakeAt)
+      const { wakes } = this
       const result = await this.change(work)
       if (result !== WOULD_BLOCK) return result
-      // The end wakes those who wait already, and may have come since the look.
-      if (!this.isStopped && Atomics.load(this.words, this.wakeAt) === seen)
+      // `goOn` wakes those who wait already, and may have been called since the look.
+      if (this.wakes === wakes && Atomics.load(this.words, this.wakeAt) === seen)
         await new Promise<void>((resolve) => this.waiting.push(resolve))
     }
   }
-  private goOn(): void {
+  /** All calls that wait look again. */
+  goOn(): void {
+    this.wakes++
     for (const go of this.waiting.splice(0)) go()
   }
   private look(): void {
@@ -397,6 +446,7 @@ export class PageProcess {
 }
 
 const isOver = (): KernelError => new KernelError(Errno.SRCH, "the page's process is over")
+const isKept = (): KernelError => new KernelError(Errno.AGAIN, "somebody keeps the lock")
 const rowOf = (slot: number): number => PROC_BASE + slot * P.WORDS
 /** A result that isn't an errno. */
 function must(result: number, what: string): number {

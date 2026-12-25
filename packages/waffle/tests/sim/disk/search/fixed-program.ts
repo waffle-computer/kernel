@@ -1,5 +1,6 @@
 import {
   OpenFlag,
+  PAGE,
   ROOT_INO,
   type SharedStore,
   StoreErrno as Errno,
@@ -9,6 +10,7 @@ import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../../../store/recorder.ts"
+import { pageWithoutTime } from "./busy-page.ts"
 import { FixedCheck } from "./checks.ts"
 import { type FixedInput, FixedSearch } from "./fixed-input.ts"
 import {
@@ -36,6 +38,7 @@ import {
 import { fails, type Finding, findingOf, type Referee } from "./referee.ts"
 import { RefusingFile } from "./refusing-file.ts"
 import { cutPower, Told } from "./told.ts"
+import { youngFirstRecord } from "./young-volume.ts"
 
 // ---- A commit that a mount has wiped ----
 
@@ -176,7 +179,10 @@ function lostBeginning(): void {
 const FIRST_PAGES = 600
 const SMALL: StoreSizes = { inodes: 64, dentries: 128, handles: 8, pages: 128 }
 const WIDE: StoreSizes = { ...SMALL, pages: 1024 }
-/** The first power cut takes both root records and all but one write. From then on every mount has to tell the page of it. */
+/**
+ * The first power cut takes both root records and all but one write, or all but the last page of one. From then on every mount
+ * has to tell the page of it.
+ */
 function bigFirstSave(): void {
   const whole = new Recorder()
   const { store } = tabOn(whole, WIDE)
@@ -184,9 +190,19 @@ function bigFirstSave(): void {
     throw new Error("the first save fails")
   if (isTold(tabOn(whole.after(() => false))))
     fails(FixedCheck.TOLD, "the page hears of a loss, and nothing was there")
-  for (const only of whole.steps.flat().filter((write) => !isRoot(write)))
-    goOnWithout(new Recorder(whole.after((_, { at }) => at === only.at)), only.at)
+  for (const write of whole.steps.flat().filter((one) => !isRoot(one)))
+    for (const only of [write, lastPageOf(write)]) {
+      const left = new MemoryFile()
+      left.truncate(whole.getSize())
+      left.write(only.bytes, only)
+      left.flush()
+      goOnWithout(new Recorder(left), only.at)
+    }
 }
+const lastPageOf = ({ at, bytes }: Write): Write => ({
+  at: at + bytes.length - PAGE,
+  bytes: bytes.subarray(-PAGE),
+})
 /** Save something else, and cut the power again. */
 function goOnWithout(file: Recorder, only: number): void {
   const told = new Told()
@@ -332,6 +348,7 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
     checks: [FixedCheck.SAVED, FixedCheck.TOLD],
     run: bigFirstSave,
   },
+  [FixedSearch.YOUNG_FIRST_RECORD]: { checks: [FixedCheck.SAVED], run: youngFirstRecord },
   [FixedSearch.CHANGE_DURING_SYNC]: {
     checks: [FixedCheck.SAVED, FixedCheck.ROOM],
     run: changeDuringSync,
@@ -349,6 +366,10 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
     run: idleFlushes,
   },
   [FixedSearch.ONE_MORE_TREE]: { checks: [FixedCheck.SAVED, FixedCheck.ROOM], run: oneMoreTree },
+  [FixedSearch.PAGE_WITHOUT_TIME]: {
+    checks: [FixedCheck.SAVED, FixedCheck.ROOM, FixedCheck.SOON, FixedCheck.TRUST],
+    run: pageWithoutTime,
+  },
 }
 export function play({ search }: FixedInput, referee: Referee): Promise<Finding | undefined> {
   const { checks, run } = SEARCHES[search]

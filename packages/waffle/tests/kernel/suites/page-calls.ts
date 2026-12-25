@@ -2,31 +2,53 @@
 import { join } from "node:path"
 import type { PageCases } from "../page/api/browser.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
+import { kernelGuests } from "../runner/kernel-guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
-import { When } from "../runner/names.ts"
+import { Kernel, When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
+import { planned } from "../runner/plan.ts"
+import { ran } from "../runner/ran.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
-/** The page brings these itself, as it would programs from somewhere else. All but the first are prepared, and have a receipt. */
+/** The page brings these itself, as it would programs from somewhere else. All but the first and the last are prepared, and have a receipt. */
 const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
   guestOf(join(API, "catalog/counting-threads.c")),
+  // The page gets its two files, `/parts.raw` and `/parts.side`, and joins them itself.
+  {
+    ...guestOf(join(API, "catalog/parts.c")),
+    libraries: [join(API, "catalog/parts.library.c")],
+    isUnprepared: true,
+  },
 ].map((guest) => ({ ...guest, isApart: true }))
-const GUESTS = BROUGHT.concat(
-  [
-    "commands/tree.c",
-    "network/dials.c",
-    "rooted/rival.c",
-    "streams/yes.c",
-    "terminals/glass.c",
-  ].map((file) => guestOf(join(API, file))),
-)
+/** What the groups' cases run beside the system's programs, in a page as in Node and Bun. */
+export const OF_CASES: readonly Guest[] = [
+  "../../../fixtures/pid1-boot-guest.c",
+  "../../guests/memory/many-files.c",
+  "boot/first.c",
+  "commands/tree.c",
+  "life/ticking-threads.c",
+  "life/zone-calls.c",
+  "mounts/fills-mount.c",
+  "mounts/service.c",
+  "network/addresses.c",
+  "network/crew.c",
+  "network/dials.c",
+  "network/serves.c",
+  "rooted/rival.c",
+  "streams/yes.c",
+  "terminals/glass.c",
+]
+  .map((file) => guestOf(join(API, file)))
+  .concat(kernelGuests("names"))
+const GUESTS = BROUGHT.concat(OF_CASES)
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",
@@ -42,7 +64,7 @@ const WITH_RUN = [
   "s2a-sigchld-waitid",
   "s2b-sigpipe",
 ].map((name) => `linux/${name}`)
-const olderPrograms = async (): Promise<MainProgram[]> =>
+export const olderPrograms = async (): Promise<MainProgram[]> =>
   (await mainPrograms()).filter(({ name }) => WITH_RUN.includes(name))
 /** The page's name for `PageCases`. */
 const READY = "pageCases"
@@ -62,15 +84,30 @@ async function pageCalls(run: TestRun): Promise<void> {
     name: `run: ${program.name}`,
     work: () => check(tab, program),
   }))
-  for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs))))
+  for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs)))) {
     await run.test(name, work, {
       limitMs: HANG_MS,
       describe: () => tab.evaluate(describeInPage, undefined),
-      recover: () => tab.reload(),
+      recover: () => startAnew(tab),
     })
+    // One that failed can leave a runtime behind, and then no other case could have one. A page that has crashed answers nothing.
+    const isFree = await tab.evaluate(isFreeInPage, undefined).catch(() => false)
+    if (!isFree) await startAnew(tab)
+  }
+  await noteDiskUse(run, tab)
 }
-async function check(tab: TestPage, { guest, expected }: MainProgram): Promise<string | undefined> {
-  const got = await tab.evaluate(startInPage, pathOf(guest))
+async function startAnew(tab: TestPage): Promise<void> {
+  await tab.reload()
+  await emptyDisk(tab)
+}
+const check = (tab: TestPage, program: MainProgram): Promise<string | undefined> =>
+  checkOutput(program, (path) => tab.evaluate(startInPage, path))
+/** What is wrong with the output and the status of an older program, or nothing. */
+export async function checkOutput(
+  { guest, expected }: MainProgram,
+  start: (path: string) => Promise<string>,
+): Promise<string | undefined> {
+  const got = await start(pathOf(guest))
   const wanted = JSON.stringify([await Bun.file(expected!).text(), 0])
   return got === wanted ? undefined : `got ${got}, not ${wanted}`
 }
@@ -79,6 +116,7 @@ const startInPage = (path: string): Promise<string> =>
   (globalThis as unknown as InPage).pageCases.start(path)
 const runInPage = (name: string): Promise<string | undefined> =>
   (globalThis as unknown as InPage).pageCases.run(name)
+const isFreeInPage = (): boolean => (globalThis as unknown as InPage).pageCases.isFree()
 const describeInPage = (): string => (globalThis as unknown as InPage).pageCases.describe()
 
 const suite: Suite = {
@@ -90,6 +128,12 @@ const suite: Suite = {
   when: When.Change,
   site: () => Site.Calls,
   guests: async () => GUESTS.concat((await olderPrograms()).map(({ guest }) => guest)),
+  build: (folder) =>
+    ran([
+      process.execPath,
+      join(import.meta.dir, "../runner/shell-package.ts"),
+      planned.programs(folder, Kernel.New),
+    ]),
   run: pageCalls,
 }
 export default suite

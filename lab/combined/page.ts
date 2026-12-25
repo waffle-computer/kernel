@@ -61,9 +61,9 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async suspend() {
     locks!.suspend()
   },
-  /** What the Workers found in kept instances, with the option `checked`, and how many they kept. */
+  /** What the Workers found in kept instances, with the option `checked`, and how many they kept. One that still starts has none. */
   async leftovers() {
-    const all = await Promise.all(Array.from(system!.remotes.keys()).filter((number) => number !== LANES).map((number) => system!.call<SlotCounts>("memories", [], undefined, number)))
+    const all = await Promise.all(Array.from(system!.remotes.values()).filter(({ works, number }) => works && number !== LANES).map(({ number }) => system!.call<SlotCounts>("memories", [], undefined, number)))
     const sum = (what: "made" | "reused" | "dropped" | "checked"): number => all.reduce((total, counts) => total + counts[what], 0)
     return { made: sum("made"), reused: sum("reused"), dropped: sum("dropped"), checked: sum("checked"), wrong: all.flatMap(({ wrong }) => wrong) }
   },
@@ -76,6 +76,10 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   async pageAudit() {
     return system!.audit()
+  },
+  /** How many pages of 64 KiB count for the programs of all Workers together. */
+  async memoryHeld() {
+    return system!.kernel.memoryHeld()
   },
   async storm(plan: StormPlan) {
     return storm(system!, plan)
@@ -98,7 +102,8 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Settled when a system with a process number 1 is over. */
   async over() {
-    return whenOver(system!.kernel)
+    // The page that asks never stops its system in another way.
+    return whenOver(system!.kernel, { signal: new AbortController().signal })
   },
   /** End the disk Worker in the middle of whatever it does. */
   async killDisk() {

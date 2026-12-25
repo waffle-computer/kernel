@@ -1,5 +1,4 @@
 import {
-  Head,
   OpenFlag,
   PAGE,
   ROOT_INO,
@@ -207,8 +206,9 @@ class LateHistory {
     return result
   }
   private save(): void {
-    this.at.disk.save(true)
-    const errno = this.at.store.w[Head.SYNC_ERRNO]!
+    const { disk } = this.at
+    disk.save(true)
+    const errno = disk.refusal
     if (errno === 0) {
       this.saved()
       return
@@ -224,8 +224,9 @@ class LateHistory {
   /** Contents go to the disk before their commit. Without a flush nothing of it is saved. */
   private putDown(): void {
     const { flushes } = this.medium
-    this.at.disk.putDown()
-    if (this.medium.flushes > flushes && this.at.store.w[Head.SYNC_ERRNO] === 0) this.saved()
+    const { disk } = this.at
+    disk.putDown()
+    if (this.medium.flushes > flushes && disk.refusal === 0) this.saved()
     else this.referee.note("room is made in memory")
   }
   private state(isLoose: boolean): Commit {
@@ -285,12 +286,15 @@ class LateHistory {
 
   /** `onItsWay`: what is being saved. */
   private look(onItsWay: readonly Commit[] = []): void {
-    const { flushes } = this.medium
-    const first = this.commits.findLastIndex(
-      (commit) => !commit.isLoose && commit.flushes <= flushes - APART,
-    )
-    const last = this.since(first).concat(onItsWay)
+    const last = this.possible.concat(onItsWay)
     this.medium.afterCut(this.referee, (file, cut) => this.judge(file, cut, last))
+  }
+  /** What a power cut now may leave, with the oldest one first, which it has to leave. */
+  private get possible(): readonly Commit[] {
+    const { flushes } = this.medium
+    return this.since(
+      this.commits.findLastIndex((commit) => !commit.isLoose && commit.flushes <= flushes - APART),
+    )
   }
   /** `last`: what may be there, with the oldest commit that has to be there at the front. */
   private judge(file: DiskFile, cut: Cut, last: readonly Commit[]): void {
@@ -324,7 +328,8 @@ class LateHistory {
       const [value, saved] = [found.get(name)!, last[i]!.files.get(name)!]
       if (isSame(value, saved)) return true
       const isChanged = saved !== last[0]!.files.get(name)
-      const isMissing = value === UNREADABLE && isChanged && !cut.hasAll(saved)
+      // A file that this commit has deleted has no contents that could be missing.
+      const isMissing = value === UNREADABLE && isChanged && saved > 0 && !cut.hasAll(saved)
       if (isMissing) this.referee.sometimes(LateWitness.UNREADABLE)
       return isMissing
     })
@@ -358,10 +363,12 @@ class LateHistory {
   private goOn({ checkpointAt }: LateAct): void {
     const { flushes } = this.medium
     if (!this.commits.some((commit) => commit.flushes <= flushes - APART)) return
-    const { data, arrived } = this.medium.afterCut(this.referee, (file, cut) => ({
-      data: file.data.slice(),
-      arrived: cut.arrived,
-    }))
+    const last = this.possible
+    const { data, arrived } = this.medium.afterCut(this.referee, (file, cut) => {
+      const data = file.data.slice()
+      this.judge(file, cut, last)
+      return { data, arrived: cut.arrived }
+    })
     this.medium = this.watched(new LateMedium(this.files, data))
     this.isAfterCut = true
     this.referee.note(`the power is cut, and of the last flushes came: ${arrived.join(", ")}`)

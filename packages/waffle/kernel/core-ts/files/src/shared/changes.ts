@@ -140,6 +140,8 @@ export class Changes {
       page = next
     }
     w[Head.DIRTY_PAGES] = END
+    // The disk Worker counts them only once they are written. Until then nobody else gets their room.
+    Atomics.sub(w, Head.DISK_FREE, w[Head.DIRTY_PAGE_COUNT]!)
     w[Head.DIRTY_PAGE_COUNT] = 0
     w[Head.PAGE_AGAIN] = 0
     // The list is newest first. Turned round, what was written in a row gets blocks in a row.

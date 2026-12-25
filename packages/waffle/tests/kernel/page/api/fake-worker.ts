@@ -7,6 +7,7 @@ import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
   Errno,
@@ -248,8 +249,12 @@ export interface Made {
   readonly worker: Kernel
   /** What the Workers would know about programs. */
   readonly image: SystemImage
+  /** Where the page says that files of copies for `fork` are, by the number of the program. */
+  readonly placed: readonly (readonly [number, readonly string[]])[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
+  /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
+  stopWorker(): void
 }
 /** `beside` is there before the page makes its first call. The page itself installs the programs in `later`. */
 export function makeRuntime(
@@ -264,7 +269,7 @@ export function makeRuntime(
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
-  for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
+  for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
   kernel.mutex.mayPark = false
@@ -279,17 +284,28 @@ export function makeRuntime(
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
+  const placed: (readonly [number, readonly string[]])[] = []
   const machine: Machine = {
     kernel,
     files,
     image,
     watches: () => addedTo(kernel).watches,
     bring,
+    placeCopies: (...given) => void placed.push(given),
+    packedProblem,
     stop: () => {
       worker.stop()
       return Promise.resolve(true)
     },
   }
   Promise.resolve(beside?.(memory, at)).then(() => resolve(machine), reject)
-  return { runtime, files, worker: own, image, started: worker.started }
+  return {
+    runtime,
+    files,
+    worker: own,
+    image,
+    placed,
+    started: worker.started,
+    stopWorker: () => worker.stop(),
+  }
 }

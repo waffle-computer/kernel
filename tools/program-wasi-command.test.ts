@@ -497,7 +497,7 @@ test("JSON staging replaces both TypeScript references and retains validated sym
       const options = { emitSymbols: true, emitReferences, prepare }
       const staged = stageProgram(input, destination, {}, undefined, options)
       const files = readdirSync(out).sort()
-      assert.deepEqual(files, stagedProgramFiles("guest", options).toSorted())
+      assert.deepEqual(files, stagedProgramFiles("guest", options, 0).toSorted())
       assert.equal(files.includes("guest-prepared.ts"), emitReferences)
       assert.equal(files.includes("guest-symbols.ts"), emitReferences)
       const symbols = readFileSync(resolve(out, "guest-symbols.json"))

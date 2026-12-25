@@ -1,4 +1,5 @@
 import {
+  Durable,
   ROOT_INO,
   checksum,
   FIRST_VOLUME,
@@ -40,6 +41,9 @@ import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 
+/** The largest number that a word of the tables can have. A larger budget says only that there shall be no limit. */
+const MOST_PAGES = 0x7fffffff
+
 /**
  * The disk Worker's part of opening a volume, which is one file: get `memory` ready for it, or make it new. Reads the log
  * and what that changes in the tree, and of the contents only those that came with the last commit. Names come when a
@@ -65,9 +69,27 @@ export function openVolume(
   if (!found.index.tree.find(ROOT_INO, Item.INODE, 0))
     putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
   for (const file of found.index.orphans()) leftovers.push(Record.DROP, file)
-  w[Head.DURABLE] = 1
-  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += places
+  w[Head.DURABLE] = Durable.DISK
+  const limit = mountRow(FIRST_VOLUME) + MountField.LIMIT
+  w[limit] = Math.min(w[limit]! + places, MOST_PAGES)
   return new SharedDisk(memory, at, owner, { ...found, leftovers: leftovers.taken() }, places)
+}
+
+/**
+ * The same for a page without storage, whose files are in `file` as long as this Worker lives. `memory` has a new file system
+ * already, and programs may have used it for some time: whatever they made counts as changed. All files together may have
+ * `most` blocks.
+ */
+export function openInMemory(
+  memory: SharedArrayBuffer,
+  at: Layout,
+  owner: number,
+  file: DiskFile,
+  places: number,
+): SharedDisk {
+  const space = new Space(file, places)
+  const found = { ...create(file, space), held: new Held(space, 0) }
+  return new SharedDisk(memory, at, owner, { ...found, leftovers: new Int32Array(0) }, places)
 }
 
 /**
@@ -112,8 +134,7 @@ export const startIndex = (index: Index, root: Int32Array): void =>
   index.startFrom(root[R.NEXT_FILE]!, root.subarray(R.LATEST, R.LATEST + TIME_WORDS))
 export const idOf = (root: Int32Array): LogId => [root[R.VOLUME]!, root[R.VOLUME + 1]!]
 
-function create(file: DiskFile): Found {
-  const space = new Space(file)
+function create(file: DiskFile, space = new Space(file)): Found {
   const segment = space.takeSegment()
   space.freeSegment(segment)
   const words = firstRoot(segment * SEGMENT_BLOCKS)

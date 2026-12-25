@@ -9,6 +9,7 @@ import { live } from "../kernel/page/api/life/run.ts"
 import type { RuntimeFilesystem } from "../kernel/page/types/files.ts"
 import { rootedOf } from "../kernel/page/api/rooted.ts"
 import { Errno, VfsErrnoError } from "../vfs/errno.ts"
+import type { RuntimeOptions } from "../runtime.ts"
 import { memoryMachine } from "./memory-machine.ts"
 
 export interface TestFilesystemOptions {
@@ -30,6 +31,8 @@ export interface TestFilesystem extends Pick<RuntimeFilesystem, "root" | "sync" 
   dispose(): Promise<void>
 }
 
+/** It is empty: no other file system begins in it. */
+const NOTHING_ELSE: RuntimeOptions = { mounts: [{ at: "/", type: "tmpfs" }] }
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 const SOME_DISK_BYTES = 8 * 1024 * 1024
 
@@ -41,7 +44,7 @@ interface Live extends Calls {
 async function start({ storage, maxBytes }: TestFilesystemOptions): Promise<Live> {
   const isOnDisk = storage === "disk"
   const most = maxBytes ?? (isOnDisk ? SOME_DISK_BYTES : DEFAULT_MAX_BYTES)
-  const { page, api } = live({}, readLife({}), {
+  const { page, api } = live({}, readLife(NOTHING_ELSE), {
     start: async (_options, _onError, { lastCalls }) => memoryMachine(isOnDisk, most, lastCalls),
     view: undefined,
     onError: reportError,

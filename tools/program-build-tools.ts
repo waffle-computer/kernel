@@ -43,8 +43,16 @@ import {
   transformationProvenance,
   validateProgramDerivation,
   type ProgramPreparation,
+  type ProgramStepFile,
   type ProgramStepOperation,
 } from "./program-derivation.ts"
+import {
+  packedPreparation,
+  programCopySuffixes,
+  type PackedProgramOperation,
+  type PackingRuntime,
+  type ProgramPackOptions,
+} from "./program-pack.ts"
 import {
   programSymbols,
   programSymbolsExtractorSha256,
@@ -116,6 +124,7 @@ export {
   type TarEntry,
 } from "./tar-gz.ts"
 export type { WafflifyProcessOperation } from "./program-preparation.ts"
+export type { PackedProgramOperation, ProgramCopies, ProgramPackOptions } from "./program-pack.ts"
 export type { ForkProfileVerification, WasiLibcPin, WasiTarget }
 export { hasSysrootOutputs, readWasiLibcPin, wasiSysrootOutputs }
 import { fileURLToPath } from "node:url"
@@ -850,6 +859,23 @@ export async function loadWafflifyPreparation() {
   return preparationContract(preparingRuntime, await loadWafflify()).wafflifyPreparation
 }
 
+/** Loads what a program's preparation is wrapped with, so that `stageProgram` also does what a page
+ * would do before the program's first start and its first `fork`. */
+export async function loadProgramPacking() {
+  const runtime = runtimeRequire()
+  const { pack, forkable }: Pick<PackingRuntime, "pack" | "forkable"> =
+    runtime("./kernel/worker/pack.js")
+  const { loadWafflifyCopies }: { loadWafflifyCopies(): Promise<PackingRuntime["copy"]> } = runtime(
+    "./interrupt/wafflify-prepare.js",
+  )
+  const copy = await loadWafflifyCopies()
+  return (
+    preparation: ProgramPreparation<WafflifyProcessOperation>,
+    options: ProgramPackOptions,
+  ): ProgramPreparation<PackedProgramOperation> =>
+    packedPreparation({ pack, copy, forkable }, preparation, options)
+}
+
 /** Check all staged identities and return the parsed receipt and runtime_proc instrumentation. */
 export function validatePreparedProgram(
   derivation: unknown,
@@ -882,18 +908,21 @@ export interface StageProgramOptions {
 }
 
 /** The files `stageProgram` publishes for `<base>.wasm` under these options, the program
- * included. tools/program-wafflify.test.ts checks the list against what staging writes. */
+ * included. The tests of the preparation and the packing check the list against what staging
+ * writes. `copies` is the number of files that a packed program has for `fork`, as many as its operation's
+ * `packed.copies`. Any other program has none. */
 export function stagedProgramFiles(
   base: string,
-  options: Pick<StageProgramOptions, "emitSymbols" | "emitReferences" | "prepare"> = {},
+  options: Pick<StageProgramOptions, "emitSymbols" | "emitReferences" | "prepare">,
+  copies: number,
 ): readonly string[] {
   const symbols = options.emitSymbols ? [`${base}-symbols.json`] : []
   if (options.emitSymbols && options.emitReferences !== false) symbols.push(`${base}-symbols.ts`)
   const companion = stagedCompanion(options)
-  return [`${base}.wasm`, `${base}.wasm.gz`, `${base}.wasm.br`, `${base}-program.json`].concat(
-    symbols,
-    companion ? [`${base}${companion.suffix}`] : [],
-  )
+  const modules = [".wasm"].concat(programCopySuffixes.slice(0, copies))
+  return modules
+    .flatMap((suffix) => ["", ".gz", ".br"].map((encoding) => `${base}${suffix}${encoding}`))
+    .concat(`${base}-program.json`, symbols, companion ? [`${base}${companion.suffix}`] : [])
 }
 
 type BytesIdentity = ReturnType<typeof programBytesIdentity>
@@ -957,7 +986,7 @@ export function stageProgram(
     const stripped = stripWasmNames(named)
     // Names exist only in the candidate deleted below, so the sidecar is read here or never.
     const symbols = options.emitSymbols ? programSymbols(named, stripped) : undefined
-    const step = options.prepare?.prepare(stripped)
+    const step = options.prepare?.prepare(stripped, named)
     const bytes = step?.bytes ?? stripped
     const output = programBytesIdentity(bytes)
     const receipt = {
@@ -1001,6 +1030,7 @@ export function stageProgram(
       symbols,
       emitReferences: options.emitReferences !== false,
       companion: step && companionOutput(options, step.operation),
+      files: step?.files ?? [],
     }
     const namedDirectory = process.env.WAFFLE_NAMED_PROGRAMS_DIR
     if (namedDirectory) {
@@ -1082,12 +1112,37 @@ function publishCompanion(scratch: string, destination: string, companion?: Comp
   renameSync(staged, resolve(dirname(destination), `${base}${companion.suffix}`))
 }
 
+/** Writes the step's modules, and removes those of an earlier program that had more of them. */
+function publishFiles(scratch: string, destination: string, files: readonly ProgramStepFile[]) {
+  const base = resolve(dirname(destination), basename(destination, ".wasm"))
+  const published = new Set(files.map(({ suffix }) => suffix))
+  for (const suffix of programCopySuffixes)
+    if (!published.has(suffix))
+      for (const encoding of ["", ".gz", ".br"])
+        rmSync(`${base}${suffix}${encoding}`, { force: true })
+  for (const { suffix, bytes } of files) publishModule(scratch, `${base}${suffix}`, bytes)
+}
+
+function publishModule(scratch: string, path: string, source: Uint8Array) {
+  const { bytes, gzip, brotli } = compressedProgramOutputs(source)
+  const staged = resolve(scratch, "module.wasm")
+  for (const [encoding, content] of [
+    ["", bytes],
+    [".gz", gzip],
+    [".br", brotli],
+  ] as const) {
+    writeFileSync(staged, content)
+    renameSync(staged, `${path}${encoding}`)
+  }
+}
+
 function publishProgram(
   destination: string,
   outputs: ReturnType<typeof compressedProgramOutputs> & {
     symbols?: Uint8Array
     emitReferences: boolean
     companion?: CompanionOutput
+    files: readonly ProgramStepFile[]
   },
   receipt: unknown,
 ) {
@@ -1103,6 +1158,7 @@ function publishProgram(
     writeFileSync(metadata, JSON.stringify(receipt, null, 2) + "\n")
     publishSymbols(scratch, destination, outputs.emitReferences, outputs.symbols)
     publishCompanion(scratch, destination, outputs.companion)
+    publishFiles(scratch, destination, outputs.files)
     if (!outputs.emitReferences)
       rmSync(
         resolve(dirname(destination), `${basename(destination, ".wasm")}${preparedModuleSuffix}`),

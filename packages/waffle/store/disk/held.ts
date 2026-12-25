@@ -1,5 +1,5 @@
 import { PAGE } from "../../kernel/core.ts"
-import { isThereFrom } from "./flushes.ts"
+import { APART, isThereFrom } from "./flushes.ts"
 import { SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /**
@@ -12,12 +12,16 @@ export class Held {
   private lists: { blocks: readonly number[]; readonly from: number }[] = []
   private flushes = 0
   count = 0
-  constructor(private readonly space: Space) {}
+  /** `apart`: so many of the last flushes can be missing after a power cut. */
+  constructor(
+    private readonly space: Space,
+    private readonly apart = APART,
+  ) {}
 
   /** The next flush saves the commit that gave these up. */
   add(blocks: readonly number[]): void {
     if (blocks.length === 0) return
-    this.lists.push({ blocks, from: isThereFrom(this.flushes + 1) })
+    this.lists.push({ blocks, from: isThereFrom(this.flushes + 1, this.apart) })
     this.count += blocks.length
   }
 

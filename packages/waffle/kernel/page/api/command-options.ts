@@ -1,3 +1,4 @@
+import { type NetworkEgress, snapshotEgress } from "../../../browser/net/outbound.ts"
 import { CommandLeaderExit } from "../../../proc/types.ts"
 import type { CommandOptions, CommandOutputOptions } from "../types/commands.ts"
 import type { RuntimeTerminal } from "../types/terminals.ts"
@@ -30,6 +31,12 @@ function leaderExit({ onLeaderExit = CommandLeaderExit.JOIN }: CommandOptions): 
   if (onLeaderExit !== CommandLeaderExit.JOIN && onLeaderExit !== CommandLeaderExit.STOP)
     throw new TypeError('Command onLeaderExit must be "join" or "stop"')
   return onLeaderExit
+}
+
+function wayOut(egress: NetworkEgress | undefined): NetworkEgress | undefined {
+  if (egress === undefined) return undefined
+  if (!egress || typeof egress !== "object") throw new TypeError("Invalid command networkEgress")
+  return snapshotEgress(egress)
 }
 
 const isTerminal = (value: unknown): value is RuntimeTerminal => heldAs(value) !== undefined
@@ -87,6 +94,7 @@ export function snapshotCommand(executable: string, options: CommandOptions): Co
     ...(graphics === undefined ? {} : { graphics }),
     ...(audio === undefined ? {} : { audio }),
     ...(media === undefined ? {} : { media }),
+    networkEgress: wayOut(options.networkEgress),
     terminal,
     args: argv,
     cwd,
