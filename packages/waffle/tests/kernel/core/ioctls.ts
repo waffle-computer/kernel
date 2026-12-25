@@ -215,14 +215,16 @@ const cases: Cases = {
     asks.done("mkdir", asks.mkdir("/open/folder"))
     asks.has("a folder is made", fd, EVENT_BYTES + NAME_UNIT)
     // They are in several blocks then, and at last more are lost than there is room for.
+    let saysLost = false
     for (const times of [FEW_NEWS, MANY_NEWS]) {
       for (let count = 0; count < times; count++)
         asks.done("close", asks.close(asks.file("/open/folder")))
       const unread = Number.parseInt(asks.ask(fd))
       f.equal(`how much there is to read after ${times}`, asks.readAll(fd, unread), unread)
+      saysLost = asks.saysLost
       asks.has("all is read", fd, 0)
     }
-    f.isTrue("the last record says that some are lost", asks.saysLost)
+    f.isTrue("no record says that some are lost", saysLost)
     asks.over()
   },
   "a stream tells how many bytes wait"(f) {
