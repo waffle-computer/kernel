@@ -121,6 +121,7 @@ function program(name: string, moved: number, where: Where): Shape {
   }
 }
 
+/** So large a part of the calls has to go well with low addresses. */
 const MOST = 0.8
 const isPlace = (value: Argument): boolean => typeof value === "object"
 const PLACES = [Where.LOW, Where.LAST_PAGE, Where.BEHIND, Where.FAR]
@@ -165,8 +166,6 @@ testReleased(
     expect(host.files.symlink("file", ROOT_INO, Name.LINK)).toBe(0)
     const all: { at: string; said: number[] }[] = []
     for (const name of Object.keys(CALLS)) all.push(...(await answers(host, name)))
-    if (process.env.SHOW)
-      console.log(all.map(({ at, said }) => `${at}: ${said.join(" ")}`).join("\n"))
     const wrong = all.filter(({ said: [low, last, behind, far] }) => low !== last || behind !== far)
     expect(wrong).toEqual([])
     // A call that is refused for another reason may say nothing about its address.
