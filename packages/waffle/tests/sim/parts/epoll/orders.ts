@@ -43,7 +43,7 @@ export const epollSearchesOf = (suite: ThreadSuite<EpollPlan>) => ({
     plans: [plan!, ...plans],
     mortal: PROGRAM,
     first: PARENT,
-    // Not every change is news.
+    // Not every change is news for the parent.
     reaches: [EpollMoment.UNDONE, KEPT],
   }),
 })

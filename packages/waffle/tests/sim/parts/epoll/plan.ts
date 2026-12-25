@@ -53,6 +53,6 @@ export enum N {
 }
 /** What the simulator saw. */
 export enum Saw {
-  /** Somebody has changed the word `a` of the epoll or its watches, or has read from the pipe. */
+  /** Somebody has changed the word `a` of the epoll or its watches, or how far the pipe is read. */
   WORD = FIRST_OF_PART,
 }

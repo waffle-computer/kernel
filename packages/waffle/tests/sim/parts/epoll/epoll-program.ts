@@ -120,6 +120,7 @@ const isIn = (address: number, base: number, words: number): boolean =>
 /** The first pipe is the only one. */
 const TAIL = KernelRows.PIPE_BASE + KernelRows.I.Tail
 class EpollWatch extends CallWatch {
+  /** Also from whoever undoes a change, with an atomic store for each word. */
   override stored(address: number, old: number, now: number): void {
     super.stored(address, old, now)
     const isAboutNews =
