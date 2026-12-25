@@ -2,7 +2,7 @@
 import { expect } from "bun:test"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
+import { Spread } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import type { SystemImage } from "../../../kernel/late/system-image.ts"
@@ -18,7 +18,6 @@ interface Given {
   readonly instead?: Instead
   /** One more Worker may come once the kernel traces such a call. */
   readonly roomFrom?: string
-  readonly options?: Pick<HostOptions, "sliceMs">
 }
 
 /** The next copy of a whole program of the image finds no memory. */
@@ -40,7 +39,7 @@ function failCopyOnce(image: SystemImage, name: string): void {
 }
 
 /** Runs a script on a new kernel where something else happens when `cat` is compiled. */
-async function run(script: string, { prepare, instead, roomFrom, options }: Given = {}) {
+async function run(script: string, { prepare, instead, roomFrom }: Given = {}) {
   const rows = await releasedPrograms(RELEASE)
   const admission = { admitter: () => Promise.reject(new Error("no program comes from outside")) }
   const trace = (line: string): void => {
@@ -48,13 +47,13 @@ async function run(script: string, { prepare, instead, roomFrom, options }: Give
   }
   const host = await bootReleased({
     diagnostic: () => {},
-    spread: roomFrom ? Spread.BUSY : Spread.NONE,
+    // The shell gets an instance of its own when a turn ends, and on a busy computer that can be before `cat` is compiled.
+    ...(roomFrom ? { spread: Spread.BUSY } : { spread: Spread.NONE, sliceMs: Infinity }),
     trace,
     compile: (id, source, checked, signal) =>
       instead && rows[id]?.id === "cat"
         ? instead(signal)
         : compile(id, source, admission, checked, signal),
-    ...options,
   })
   prepare?.(host)
   const { out, status } = await sh(host, script)
@@ -63,9 +62,7 @@ async function run(script: string, { prepare, instead, roomFrom, options }: Give
 }
 
 testReleased("the first pipeline needs no second instance of the shell", async () => {
-  // On a busy computer turns end between these commands, and then the shell gets an instance of its own.
-  const options = { sliceMs: Infinity }
-  const { host, out } = await run("echo hello | cat | cat | wc -c", { options })
+  const { host, out } = await run("echo hello | cat | cat | wc -c")
   expect(out).toBe("6\n")
   expect(host.counters.splits).toBe(0)
 })
