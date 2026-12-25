@@ -212,7 +212,7 @@ async function opened(
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   return { disk, memory }
 }
-interface RunOptions extends Partial<Pick<DiskJob, "onUnsaved" | "takeLock">> {
+interface RunOptions extends Partial<Pick<DiskJob, "onUnsaved" | "takeLock" | "unsureMostMs">> {
   readonly sizes?: Sizes
   /** What a program does before the disk Worker's first turn. In its first pause it writes the last commit once more. */
   readonly before?: (store: SharedStore) => void
@@ -1647,6 +1647,67 @@ test("a sign of a clear also ends the syncs that were done while the page had no
     expect(valueOf(afterCrash(file.memory), "/after")).toBe(2)
   })
   expect(how).toBe(FINISHED)
+})
+
+test("a sync that was being saved when the sign came is not done, also while the page had no time", async () => {
+  const file = new AskingFile(new MemoryFile())
+  let wasSaving = false
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    yield* untilBusy(system, file)
+    expect(yield* isAnswered(system, () => put(store, "/before", 1))).toBe(true)
+    const flush = file.flush.bind(file)
+    spyOn(file, "flush").mockImplementationOnce(() => {
+      flush()
+      tellSite(w, SiteState.UNSURE)
+      wasSaving = true
+    })
+    expect(yield* isAnswered(system, () => put(store, "/during", 2))).toBe(false)
+    expect([wasSaving, file.isBusy]).toEqual([true, true])
+    tellSite(w, SiteState.KEPT)
+    file.isBusy = false
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/during")).toBe(2)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("after a sign of a clear a program hears only from the disk Worker that everything is saved", async () => {
+  const how = await run(new EndingFile(new MemoryFile()), function* (system) {
+    const { store, w } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    expect(store.isClean()).toBe(true)
+    tellSite(w, SiteState.UNSURE)
+    expect(store.isClean()).toBe(false)
+    let isKept = false
+    setTimeout(() => {
+      isKept = true
+      tellSite(w, SiteState.KEPT)
+    }, PAGE_LOOKS_MS)
+    yield* sync(system)
+    expect(isKept).toBe(true)
+    expect(store.isClean()).toBe(true)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("a page that never finds out what a sign meant keeps no sync waiting for ever", async () => {
+  const file = new CountingFile(new MemoryFile())
+  const program: Program = function* (system) {
+    const { store, w } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    const { asked } = file
+    const from = performance.now()
+    tellSite(w, SiteState.UNSURE)
+    put(store, "/a", 2)
+    yield* sync(system)
+    expect(performance.now() - from).toBeGreaterThanOrEqual(PAGE_LOOKS_MS)
+    expect(file.asked).toBeGreaterThan(asked)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(2)
+  }
+  expect(await run(file, program, undefined, { unsureMostMs: PAGE_LOOKS_MS })).toBe(FINISHED)
 })
 
 test("programs read from the disk while the page looks into a sign of a clear", async () => {

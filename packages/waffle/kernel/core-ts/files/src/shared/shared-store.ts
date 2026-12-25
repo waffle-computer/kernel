@@ -5,7 +5,7 @@ import type { ComputedFiles } from "./computed.ts"
 import {
   BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, OVERFLOW_WORDS,
-  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
+  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, SiteState, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
 import { isSaved, type Room, roomOf } from "./disk-state.ts"
 import { SharedLock, type UnderLock } from "./lock.ts"
@@ -2169,10 +2169,15 @@ export class SharedStore implements Store {
     }
   }
 
-  /** True when every finished change is on the disk already, and no other tab can take back what this one has found there. */
+  /**
+   * True when every finished change is on the disk already, and no other tab can take back what this one has found there. While
+   * the site's data may be gone, only the disk Worker can say so.
+   */
   isClean(): boolean {
     this.enter()
-    const clean = isSaved(this.w) && load(this.w, Head.MARKED) !== 0
+    const { w } = this
+    const clean =
+      isSaved(w) && load(w, Head.MARKED) !== 0 && load(w, Head.SITE) === SiteState.KEPT
     this.lock.drop()
     return clean
   }

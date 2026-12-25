@@ -1,6 +1,6 @@
 import { loseDisk, type Layout, SiteState } from "../../kernel/core.ts"
 import { answerOf } from "../database.ts"
-import { LIMIT_MS, patiently } from "../patience.ts"
+import { patiently } from "../patience.ts"
 import { tellSite } from "./disk-hold.ts"
 import { type GiveBack, holdLock, isTaken, whenReleased } from "./web-locks.ts"
 
@@ -60,6 +60,8 @@ export function watchDisk(
 
 /** A database of its own with a random text in it. After a clear there is none, or a new one with another text. */
 export const SITE_SIGN = "site-sign"
+/** A page whose databases always fail waits this long for its first look, and so does its first sync. */
+const FIRST_LOOK_MS = 1000
 interface Sign {
   readonly database: IDBDatabase
   readonly text: unknown
@@ -93,6 +95,7 @@ export async function watchSite(
   w: Int32Array,
   signal: AbortSignal,
   databases: Databases = indexedDB,
+  firstLookMs = FIRST_LOOK_MS,
 ): Promise<void> {
   const open = async (): Promise<unknown> => {
     const { database, text } = await findOrMakeSign(databases)
@@ -118,7 +121,7 @@ export async function watchSite(
   /** A clear ends a look that is under way. Then this page has no text from before, and only the file itself can tell. */
   const firstLookFailed = async (): Promise<unknown> => {
     try {
-      return await openAgain(LIMIT_MS)
+      return await openAgain(firstLookMs)
     } finally {
       tellSite(w, SiteState.KEPT)
     }

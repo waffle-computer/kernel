@@ -815,3 +815,52 @@ test("a system that starts while the tab looks into a sign of a clear waits too"
   while (siteState(w) === SiteState.UNSURE) await settle()
   expect(siteState(w)).toBe(SiteState.KEPT)
 })
+
+/** The browser finds the records only when the test says so, each time that a tab opens them. */
+function findsLater(): PromiseWithResolvers<void>[] {
+  const looks: PromiseWithResolvers<void>[] = []
+  const { openRecords } = browser
+  browser.openRecords = async (onLost) => {
+    const records = await openRecords.call(browser, onLost)
+    const look = Promise.withResolvers<void>()
+    looks.push(look)
+    return { ...records, find: (volume) => look.promise.then(() => records.find(volume)) }
+  }
+  return looks
+}
+
+test("a tab that hears of a second sign while it looks into the first one is sure only after both looks", async () => {
+  await browser.lead()
+  const { w } = browser.system
+  const looks = findsLater()
+  browser.loseRecords()
+  await settle()
+  browser.loseRecords()
+  await settle()
+  expect(looks).toHaveLength(2)
+  looks[0]!.resolve()
+  await settle()
+  expect(siteState(w)).toBe(SiteState.UNSURE)
+  looks[1]!.resolve()
+  await settle()
+  expect(siteState(w)).toBe(SiteState.KEPT)
+})
+
+/** A tab looks for its file this often. */
+const FILE_CHECK_MS = 5000
+test("a tab does not look for its file while it looks into a sign of a clear", async () => {
+  const clocks = spyOn(globalThis, "setInterval")
+  await browser.lead()
+  const [checkFile] = clocks.mock.calls.find(([, ms]) => ms === FILE_CHECK_MS)!
+  clocks.mockRestore()
+  const looks = findsLater()
+  const root = spyOn(browser, "root")
+  browser.loseRecords()
+  await settle()
+  checkFile()
+  expect(root).not.toHaveBeenCalled()
+  looks[0]!.resolve()
+  await settle()
+  checkFile()
+  expect(root).toHaveBeenCalledTimes(1)
+})

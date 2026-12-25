@@ -133,6 +133,15 @@ test("when the page's first look at its database fails, the disk Worker waits fo
   expect(databases.isOpen).toBe(false)
 })
 
+test("a page whose databases always fail waits for them only for a moment, and then the disk Worker asks for the file", async () => {
+  const databases = new PlayedDatabases()
+  const w = tables()
+  databases.failures = Infinity
+  const watching = watchSite(w, new AbortController().signal, databases)
+  expect(await watching.catch((error: Error) => error.name)).toBe("UnknownError")
+  expect(told(w)).toEqual([SiteState.KEPT, 2])
+})
+
 test("after a clear a page isn't misled by the database of a new page", async () => {
   const databases = new PlayedDatabases()
   const page = new AbortController()

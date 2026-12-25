@@ -59,6 +59,8 @@ export interface DiskJob {
   readonly disk: SharedDisk
   readonly file: OpenFile
   readonly sleep?: DiskSleep
+  /** Wait this long at most for a page that does not know whether the site's data was cleared. */
+  readonly unsureMostMs?: number
   /** The volume's lock: take it, which can take as long as another tab lives, or give it back. */
   takeLock(): Promise<void>
   giveLockBack(): Promise<void>
@@ -103,6 +105,7 @@ class DiskLoop {
   private doubts = 0
   /** Since when the page has not known whether the site's data was cleared. */
   private unsureAt: number | undefined
+  private readonly unsureMostMs: number
   private losses = 0
   /** When the last commit was made that a program waited for. */
   private syncedAt = 0
@@ -113,6 +116,7 @@ class DiskLoop {
     const { w, disk } = job
     this.calm = new Calm(w, disk)
     this.sleep = job.sleep ?? ((wake, limitMs) => sleep(w, Head.DISK_WAKE, wake, limitMs))
+    this.unsureMostMs = job.unsureMostMs ?? UNSURE_MOST_MS
   }
   private rest(wake: number, limitMs: number): void {
     this.tellUnsaved()
@@ -269,8 +273,9 @@ class DiskLoop {
     disk.save(true, true)
     this.syncedAt = performance.now()
     this.tellUnsaved()
-    // What did not work, or took too long, is tried again once the browser has answered.
+    // What did not work, or took too long, is tried again once the browser has answered. So is a save in which a sign of a clear came.
     if (file.isLost || w[Head.SYNC_ERRNO] !== NO_ERROR || this.syncedAt > trustedUntil) return
+    if (this.hasToWait()) return
     disk.answer(want)
     this.calm.reset()
   }
@@ -292,7 +297,7 @@ class DiskLoop {
       throw new MountOver(FileState.CLEARED, "the site's data was cleared")
     if (state === SiteState.KEPT) this.unsureAt = undefined
     else this.unsureAt ??= performance.now()
-    return this.unsureAt !== undefined && performance.now() - this.unsureAt < UNSURE_MOST_MS
+    return this.unsureAt !== undefined && performance.now() - this.unsureAt < this.unsureMostMs
   }
   /** Programs get what they read meanwhile. Firefox finishes the clear only if its messages reach this Worker. */
   private async waitForPage(wake: number): Promise<void> {
