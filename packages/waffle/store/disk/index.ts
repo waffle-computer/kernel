@@ -258,7 +258,7 @@ export class Index implements Changes {
     const bad: string[] = []
     const inodes = new Map<number, Int32Array>()
     const names = new Map<number, number>()
-    const wanted = new Map<number, string>()
+    const wanted = new Map<number, string[]>()
     const texts = new Map<number, number>()
     this.tree.scan(NO_FILE, 0, 0, (file, kind, arg, words, at, length) => {
       if (file === NO_FILE) return true
@@ -267,16 +267,20 @@ export class Index implements Changes {
       else if (!inodes.has(file)) bad.push(`item ${kind} ${arg} of ${file}, which has no inode`)
       if (kind !== Item.NAME) return true
       names.set(file, (names.get(file) ?? 0) + 1)
-      wanted.set(words[at + SavedName.CHILD]!, `name ${arg} in ${file}`)
+      const child = words[at + SavedName.CHILD]!
+      wanted.set(child, (wanted.get(child) ?? []).concat(`name ${arg} in ${file}`))
       return true
     })
     for (const [child, what] of wanted)
-      if (!inodes.has(child)) bad.push(`${what} leads to ${child}, which has no inode`)
+      if (!inodes.has(child)) bad.push(`${what.join(", ")} leads to ${child}, which has no inode`)
     const orphans = new Set(this.orphans())
     for (const [file, inode] of inodes) {
       if (((inode[Saved.NLINK] ?? 0) === 0) !== orphans.has(file))
         bad.push(`file ${file} is ${orphans.has(file) ? "" : "not "}listed as one without a name`)
       const type = inode[Saved.MODE]! >>> TYPE_SHIFT
+      const [nlink, led] = [inode[Saved.NLINK] ?? 0, wanted.get(file)?.length ?? 0]
+      const isReached = type === FileType.DIR ? file === ROOT_INO || nlink === 0 || led === 1 : nlink === led
+      if (!isReached) bad.push(`${led} names lead to file ${file}, which counts ${nlink}`)
       const source = (inode[Saved.AUX] ?? 0) === 0 ? 0 : SOURCE_WORDS
       if (type === FileType.FILE && (texts.get(file) ?? 0) !== source)
         bad.push(`file ${file} has ${texts.get(file) ?? 0} words of text, wants ${source}`)

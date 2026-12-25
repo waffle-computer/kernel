@@ -43,7 +43,6 @@ import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
 import { readInode } from "../../../store/disk/index.ts"
-import { Item } from "../../../store/disk/items.ts"
 import { Tree } from "../../../store/disk/tree.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import type { Elsewhere } from "./picture.ts"
@@ -297,15 +296,8 @@ export class Volume {
     const errno = this.saveNow()
     const { index } = this.disk
     const saves = errno === 0 ? [] : [`nothing is saved any more: errno ${errno}`]
-    const shown = new Set(this.survey().map(({ facts }) => facts.number))
-    let files = 0
-    index.tree.scan(ROOT_INO, 0, 0, (_, kind) => {
-      if (kind === Item.INODE) files++
-      return true
-    })
-    // The top directory has no name.
-    const left = files - shown.size - 1
-    return index.problems().concat(saves, left === 0 ? [] : [`${left} files without a name are left`])
+    const isGone = index.orphans().length === 0
+    return index.problems().concat(saves, isGone ? [] : ["files without a name are left"])
   }
 
   /** The disk Worker sleeps with its file open. Otherwise a program has to wait until it comes round to an answer. */

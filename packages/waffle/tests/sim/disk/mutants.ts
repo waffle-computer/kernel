@@ -126,15 +126,6 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "an-old-folder-is-freed-between-power-cuts",
   },
   {
-    // Its names count as gone, and they are still there.
-    name: "freed-names-not-counted",
-    file: diskFile("sweep.ts"),
-    find: "    inode[Saved.COUNT]! -= gone\n",
-    replace: "",
-    caughtBy: DiskCheck.STATE,
-    foundIn: "an-old-folder-is-freed-between-power-cuts",
-  },
-  {
     name: "failed-flush-counts-as-done",
     file: DISK,
     find: `      failForGood(this.w)

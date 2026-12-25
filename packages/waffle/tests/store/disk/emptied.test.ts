@@ -11,9 +11,11 @@ import {
   ROOT_INO,
   SharedStore,
   StoreErrno,
+  Time,
   USER,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
+import { nsAt } from "../../../store/time.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -53,6 +55,11 @@ function statOf(store: SharedStore, path: string) {
   const stat = newStat()
   const errno = store.stat(ROOT_INO, path, false, stat)
   return errno < 0 ? errno : stat
+}
+function changedAt(store: SharedStore, path: string): bigint {
+  const stat = newStat()
+  expect(store.stat(ROOT_INO, path, false, stat)).toBe(0)
+  return nsAt(stat.times, Time.MODIFIED)
 }
 function statOfOpen(store: SharedStore, handle: number) {
   const stat = newStat()
@@ -106,8 +113,11 @@ function isRight(system: System): void {
 }
 
 test("a start finds an empty folder, and everything else as it was", () => {
-  const system = open(used())
+  const file = used()
+  const before = changedAt(open(file, undefined).store, "/")
+  const system = open(file)
   const { store, disk } = system
+  expect(changedAt(store, "/")).toBeGreaterThan(before)
   expect(namesIn(store, "/tmp")).toEqual([])
   expect(statOf(store, "/tmp")).toMatchObject({ type: FileType.DIR, mode: MODE, uid: USER, gid: USER, nlink: 2 })
   expect(statOf(store, "/home/mine")).toMatchObject({ size: 3 * PAGE })
@@ -175,8 +185,14 @@ const OTHERS: Readonly<Record<string, (store: SharedStore) => void>> = {
     put(store, "/other/kept")
     expect(store.symlink("/other", ROOT_INO, "/tmp")).toBe(0)
   },
-  "a folder that others may not write to": (store) =>
-    expect(store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0),
+  "a folder that others may not write to": (store) => {
+    expect(store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0)
+    expect(store.chown(ROOT_INO, "/tmp", USER, USER)).toBe(0)
+  },
+  "a folder of somebody else": (store) => {
+    expect(store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0)
+    expect(store.chmod(ROOT_INO, "/tmp", MODE)).toBe(0)
+  },
 }
 test.each(Object.entries(OTHERS))("%s at the place becomes an empty folder", (_, make) => {
   const file = new MemoryFile()
@@ -185,7 +201,7 @@ test.each(Object.entries(OTHERS))("%s at the place becomes an empty folder", (_,
   rest(before)
   const others = namesIn(before.store, "/").filter((name) => name !== "tmp")
   const system = open(new MemoryFile(file))
-  expect(statOf(system.store, "/tmp")).toMatchObject({ type: FileType.DIR, mode: MODE })
+  expect(statOf(system.store, "/tmp")).toMatchObject({ type: FileType.DIR, mode: MODE, uid: USER })
   expect(namesIn(system.store, "/tmp")).toEqual([])
   expect(namesIn(system.store, "/").toSorted()).toEqual(others.concat("tmp").toSorted())
   rest(system)
@@ -210,14 +226,14 @@ test("without such a name nothing changes", () => {
 function linked(files = FILES): MemoryFile {
   return used((store) => {
     put(store, "/tmp/shared", 2)
-    for (const path of ["/home/shared", "/tmp/a/again"])
+    for (const path of ["/home/shared", "/tmp/twin", "/tmp/a/again"])
       expect(store.link(ROOT_INO, "/tmp/shared", ROOT_INO, path)).toBe(0)
   }, files)
 }
 test.each([false, true])("a file with a name elsewhere keeps that one, in memory: %p", (isInMemory) => {
   const file = linked()
   const system = open(file)
-  if (isInMemory) expect(statOf(system.store, "/home/shared")).toMatchObject({ nlink: 3 })
+  if (isInMemory) expect(statOf(system.store, "/home/shared")).toMatchObject({ nlink: 4 })
   rest(system)
   expect(statOf(system.store, "/home/shared")).toMatchObject({ nlink: 1, size: 2 * PAGE })
   isRight(system)
@@ -312,11 +328,12 @@ test("a start with an unfinished folder can be rescued too", () => {
 
 // ---- Many files ----
 
-/** More than one step takes, and more than there is room for in the tables. */
+/** More than one step takes, and more than there is room for in the tables. All of them are in the tree on the disk. */
 const MANY = 1500
 function many(): MemoryFile {
   const file = new MemoryFile()
   const { store, disk } = open(file, undefined)
+  disk.checkpointAt = 1
   expect(store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0)
   put(store, "/mine")
   for (let i = 0; i < MANY; i++) {
@@ -343,20 +360,31 @@ test("old files don't come into the tables, and programs go on between the steps
   isRight(system)
 })
 
-test("on a full device the old files make room for whoever waits", () => {
-  const file = many()
-  file.limit = file.getSize()
-  const system = open(file)
-  const { store } = system
-  // Nobody has made a step yet. A program writes more than there is room for without the old files.
-  const pages = Math.floor(MANY / 4)
-  const chunk = 32
-  const handle = store.open(ROOT_INO, "/large", NEW, 0o644)
-  expect(handle).toBeGreaterThan(0)
-  const bytes = new Uint8Array(chunk * PAGE).fill(7)
-  for (let at = 0; at < pages; at += chunk) expect(store.write(handle, bytes, at * PAGE)).toBe(bytes.length)
-  expect(store.sync()).toBe(0)
+/** Pages of old files, and of a new one that has no room beside them. A file keeps some segments ahead, which are about 1500. */
+const [OLD_PAGES, NEW_PAGES, CHUNK] = [5000, 4000, 100]
+function writeLarge(store: SharedStore, path: string, pages: number): number {
+  const handle = store.open(ROOT_INO, path, NEW, 0o644)
+  if (handle < 0) return handle
+  const bytes = new Uint8Array(CHUNK * PAGE).fill(7)
+  let result = 0
+  for (let at = 0; at < pages && result >= 0; at += CHUNK) result = store.write(handle, bytes, at * PAGE)
   expect(store.close(handle)).toBe(0)
+  return result < 0 ? result : store.sync()
+}
+test("on a full device the old files make room for whoever waits", () => {
+  const file = new MemoryFile()
+  const before = open(file, undefined)
+  expect(before.store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0)
+  expect(writeLarge(before.store, "/tmp/large", OLD_PAGES)).toBe(0)
+  rest(before)
+  file.limit = file.getSize()
+  const full = new MemoryFile(file)
+  full.limit = file.limit
+  expect(writeLarge(open(full, undefined).store, "/large", NEW_PAGES)).toBe(-StoreErrno.NOSPC)
+
+  // Nobody has made a step yet.
+  const system = open(file)
+  expect(writeLarge(system.store, "/large", NEW_PAGES)).toBe(0)
   rest(system)
   isRight(system)
 })
@@ -372,14 +400,16 @@ test("damage anywhere in the old folder stops neither the start nor a commit", (
     file.write(whole.bytesAt(at, PAGE).map((byte) => byte ^ 0x55), { at })
     outcomes[outcomeOf(file)]++
   }
-  // One block is the top of the tree, and without that no volume opens.
-  expect(outcomes).toMatchObject({ closed: 1, readOnly: 0 })
+  expect(outcomes.right).toBeGreaterThan(outcomes.closed)
+  expect(outcomes.readOnly).toBe(0)
 })
 function outcomeOf(file: MemoryFile): "closed" | "right" | "readOnly" {
   let system: System
   try {
     system = open(file)
   } catch {
+    // Without anything to give away it does not open either.
+    expect(() => namesIn(open(file, undefined).store, "/")).toThrow()
     return "closed"
   }
   const { store, disk } = system
