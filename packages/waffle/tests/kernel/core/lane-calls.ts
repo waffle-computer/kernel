@@ -45,6 +45,7 @@ import {
   Errno,
   Head,
   I as Pipe,
+  InodeField,
   MaskChange,
   ModuleRows,
   P,
@@ -56,9 +57,17 @@ import { AT_CWD, OTHER, WORKER } from "../world.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Cases, ColdFile, type Findings, hearOf, runCases } from "./findings.ts"
+import {
+  answerAll,
+  type Case,
+  type Cases,
+  ColdFile,
+  type Findings,
+  hearOf,
+  runCases,
+} from "./findings.ts"
 import { makeFarApart } from "./programs.ts"
-import { childOf } from "./relatives.ts"
+import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const { Fifo, FIFO_BASE } = ModuleRows
@@ -112,6 +121,7 @@ const COPIED: ReadonlySet<Kind> = new Set([
 ])
 const WASI = "wasi_snapshot_preview1"
 const [FS, PROC] = ["runtime_fs", "runtime_proc"]
+const MAKE_DIRECTORY = `${WASI}.path_create_directory`
 const bytesOf = buildOf(Core.RUST, coreFile)
 const module = await WebAssembly.compile(await bytesOf(LANES_FILE))
 const NAMES = offeredBy(module)
@@ -291,6 +301,9 @@ class Behind {
     const how = [flags, BigInt(rights), 0n, writes, 0o666, OUT] as const
     return this.call(FS, "path_open_mode", AT_CWD, FOLLOW, ...this.text(PATH, path), ...how)
   }
+  makeDirectory(path: string): number | Promise<number> {
+    return this.call(WASI, "path_create_directory", AT_CWD, ...this.text(PATH, path))
+  }
   sleep(milliseconds: number): number | Promise<number> {
     this.view.setBigUint64(TIME, 0n, true)
     this.view.setUint32(TIME + 8, milliseconds * 1e6, true)
@@ -376,6 +389,17 @@ function longFile({ h }: Lanes): Uint8Array {
   const all = counted(5 * PAGE)
   h.world.files.putNow(LONG, all, 0o666)
   return all
+}
+/** From now on only the disk knows what is in this empty directory. Answers what to do when it has told. */
+function forgetNames(h: Hand, path: string): () => void {
+  const { w, at } = h.world.files
+  const row = at.inode + h.look(path).ino * InodeField.WORDS
+  const tell = (names: number): void => {
+    w[row + InodeField.ABSENT] = names
+    w[row + InodeField.COUNT] = names
+  }
+  tell(1)
+  return () => tell(0)
 }
 /** Each step of this call finds that somebody else has the lock, and is made again when that is over. */
 function busyAt(lanes: Lanes, call: string): void {
@@ -821,6 +845,34 @@ const cases: Cases = {
     f.equal("the next read", await lanes.through(first.read(fd, 10)), ENOSYS)
     f.equal("and that one is in TypeScript", lanes.missed.join(), `${WASI}.fd_read`)
     f.isWhole(lanes.h)
+  },
+  // Another thread goes to another directory meanwhile. When TypeScript goes on with the call, it has to begin there too.
+  async "a path starts in the directory where the program was when the call began"(f) {
+    for (const goesOn of [false, true]) {
+      const what = goesOn ? "in TypeScript" : "in Rust"
+      const { lanes, first } = two(new Lanes(true))
+      const { h } = lanes
+      const { task, world } = h
+      const other = secondThread(h)
+      f.equal(`${what}: mkdir`, first.makeDirectory("/open/cold"), 0)
+      const isThere = forgetNames(h, "/open/cold")
+      const { ino } = h.look("/open")
+      f.equal(`${what}: chdir`, world.calls.chdir(task, "/open"), 0)
+      const making = first.makeDirectory("cold/new")
+      f.isTrue(`${what}: it waits for the names`, typeof making !== "number")
+      await lanes.settle()
+      f.equal(`${what}: chdir of the other thread`, world.calls.chdir(other, "/"), 0)
+      if (goesOn) hearOf(h, Change.CREATED)
+      isThere()
+      answerAll(h)
+      f.equal(`${what}: what it answers`, await lanes.through(making), goesOn ? ENOSYS : 0)
+      f.equal(`${what}: calls there`, lanes.missed.join(), goesOn ? MAKE_DIRECTORY : "")
+      if (goesOn) f.equal("where TypeScript begins", world.calls.cwd(task), ino)
+      world.calls.letGo(task, 0)
+      f.equal(`${what}: a kept file`, world.kernel.proc(task.slot, P.Uses), 0)
+      f.equal(`${what}: the new one`, h.stat("/open/cold/new"), goesOn ? -Errno.NOENT : 0)
+      f.isWhole(h)
+    }
   },
   // As the Worker of the lanes ends it. The error has to come back as it is, or the program would end with it.
   async "a handler that jumps away ends the call that waits, and only that"(f) {

@@ -57,7 +57,7 @@ import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { kill, Rights, setpgid, signal, threadKill } from "./programs.ts"
-import { childOf, NEXT, START, thread } from "./relatives.ts"
+import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -118,13 +118,6 @@ const CLAIM = "claim_signal"
 const EXITED_WITH_3 = 3 << 8
 
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
-/** A second thread of the first process. */
-function secondThread(h: Hand): Task {
-  const { kernel } = h.world
-  const slot = thread(h, h.task, true)
-  h.task.threaded = true
-  return new Task(slot, h.task.pid, h.task.slot, kernel.proc(slot, P.Thread))
-}
 /** A program that takes the place of the one that runs. */
 const NEXT_PROGRAM = {
   kind: Job.Exec,
