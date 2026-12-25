@@ -27,6 +27,7 @@ import { toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
 import { kill } from "./programs.ts"
 import { chooseCore } from "./version.ts"
+import { pageSide } from "./page-terminals.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
@@ -781,18 +782,18 @@ const cases: Readonly<Record<string, Case>> = {
       const { kernel } = h.world
       const { words } = kernel
       const program = new Program(h)
-      const terminals = terminalsOf(kernel)
+      const page = pageSide(kernel)
       const fd = pageTerminal(h, false)
       program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
       const keys = new Uint8Array(KEY_RING).fill(0x61)
-      while (terminals.type(FIRST, keys) > 0) continue
+      while (page.type(FIRST, keys) > 0) continue
       words[G.Screens] = 0
       const wakes = words[G.ScreenWake]!
       program.list([BUFFER, KEY_RING])
       f.equal("the call", takesInput(program, fd), 0)
       f.equal("the terminal that the page looks at", words[G.Screens], 1 << FIRST)
       f.equal("wakes of the page", words[G.ScreenWake]! - wakes, 1)
-      f.equal("whether it can paste more", terminals.type(FIRST, keys) > 0, true)
+      f.equal("whether it can paste more", page.type(FIRST, keys) > 0, true)
       f.isWhole(h)
       isInRust(f, h)
     }
@@ -801,17 +802,35 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { kernel } = h.world
     const program = new Program(h)
-    const terminals = terminalsOf(kernel)
+    const page = pageSide(kernel)
     const fd = pageTerminal(h, false)
     program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
     program.list([BUFFER, OUT_RING + 100])
+    const wake = (): number => kernel.proc(h.task.slot, P.Wake)
     const waits = onWaits(program, () => {
-      f.equal("what the page sees", terminals.look(FIRST, new Uint8Array(OUT_RING)), OUT_RING)
+      f.equal("its wake word while nobody looks", wake(), kernel.parkedAt)
+      f.equal("what the page sees", page.look(FIRST, new Uint8Array(OUT_RING)), OUT_RING)
+      f.isTrue("nobody wakes it for the room", wake() !== kernel.parkedAt)
     })
     f.equal("write", program.write(fd), 0)
     f.equal("waits", waits(), 1)
-    f.equal("the page types", terminals.type(FIRST, new TextEncoder().encode("key")), 3)
+    f.equal("the page types", page.type(FIRST, new TextEncoder().encode("key")), 3)
     f.equal("read", program.readText(fd), "key")
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "keys whose echo finds no room come once the page has looked"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const page = pageSide(h.world.kernel)
+    const fd = pageTerminal(h, false)
+    program.list([BUFFER, OUT_RING])
+    f.equal("write", program.write(fd), 0)
+    f.equal("the page types", page.type(FIRST, new TextEncoder().encode("line\r")), 5)
+    f.equal("a poll before the page has looked", program.poll(toRead(fd)), undefined)
+    f.equal("what the page sees", page.look(FIRST, new Uint8Array(OUT_RING)), OUT_RING)
+    f.equal("the poll", program.poll(toRead(fd)), 0)
+    f.equal("read", program.readText(fd), "line\n")
     f.isWhole(h)
     isInRust(f, h)
   },

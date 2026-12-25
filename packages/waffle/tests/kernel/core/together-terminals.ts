@@ -1,5 +1,5 @@
 /** Random programs that work with terminals, for `together.ts`. */
-import { FILE_ACCESS, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Kind } from "../../../kernel/core-ts/terminals/kernel/kinds.ts"
 import {
   Cc,
@@ -12,10 +12,8 @@ import {
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { RustCore } from "../../../kernel/core/core.ts"
-import { PageCore } from "../../../kernel/core/page.ts"
-import { type PageSide, TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
-import { Disposition, F, type Kernel, MAX_TERMINALS, P, ProcState, T } from "../core.ts"
+import { Disposition, F, MAX_TERMINALS, P, ProcState, T } from "../core.ts"
+import { makeForPage, pageSide } from "./page-terminals.ts"
 import {
   BUFFER,
   type Choose,
@@ -33,7 +31,6 @@ import {
 import { terminalsOf } from "./with-terminals.ts"
 
 const SETTINGS = 3072
-const READ_WRITE = 3 << FILE_ACCESS
 /** What people type and programs print, as bytes. */
 const TEXTS = [
   "a",
@@ -160,39 +157,6 @@ function textFrom(dice: Dice, side: Side, slot: number): Uint8Array {
 }
 const told = (bytes: Uint8Array): string =>
   JSON.stringify(String.fromCharCode(...bytes.subarray(0, 60))) + ` (${bytes.length})`
-
-/** What the page has in Rust, in a kernel that has its core in Rust. */
-interface InRust {
-  readonly core: RustCore
-  readonly terminals: PageSide
-}
-const known = new WeakMap<Kernel, InRust>()
-function inRust(kernel: Kernel): InRust | undefined {
-  const { core } = kernel
-  if (!(core instanceof RustCore)) return undefined
-  const seen = known.get(kernel)
-  if (seen) return seen
-  const fail = (error: unknown): never => {
-    throw error
-  }
-  const page = new PageCore(kernel, core.modules, fail, () => core)
-  const made = { core, terminals: new TerminalsInRust(page, terminalsOf(kernel)) }
-  known.set(kernel, made)
-  return made
-}
-const pageSide = (kernel: Kernel): PageSide => inRust(kernel)?.terminals ?? terminalsOf(kernel)
-/** Two changes, as the page makes them: a terminal, and then a descriptor for the side that programs have. */
-function makeForPage(kernel: Kernel, slot: number): number {
-  const rust = inRust(kernel)?.core
-  const terminals = terminalsOf(kernel)
-  const made = rust
-    ? rust.makeTerminal(24, 80, 0)
-    : kernel.update(() => terminals.createForPage(24, 80, 0, false))
-  if (made < 0) return made
-  return rust
-    ? rust.openSide(slot, made, 0)
-    : kernel.update(() => terminals.open(slot, made, READ_WRITE, 0, true))
-}
 
 /** The terminals of the page. */
 function pageStep(dice: Dice, from: Side, slot: number): Step {
