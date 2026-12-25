@@ -49,7 +49,7 @@ import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
-import type { Compiled } from "../worker/program.ts"
+import type { Compiled, CompiledFile } from "../worker/program.ts"
 import type { ToolRequest } from "../worker/fork-tool.ts"
 import { reasonOf } from "../worker/script-error.ts"
 import { type ImageData, installImage, loadImage, SystemImage } from "../late/system-image.ts"
@@ -152,6 +152,8 @@ export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwa
 /** What a memory of a program with threads may grow to. The released programs ask for that. */
 const MOST_PAGES = 4096
 const GIVEN_UP = "this system was given up"
+/** Compiled ahead, that Workers which start later hear of. No Worker keeps more of them. */
+const MOST_FILES = 32
 
 async function loadPrograms(load: Load, guests: readonly string[]): Promise<ImageData> {
   const programs = await programRows(load)
@@ -185,6 +187,7 @@ export class System {
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
+  private readonly compiledFiles: CompiledFile[] = []
   private readonly memories: KnownMemory[] = []
   /** The Web Locks of all Workers that may still be there. */
   private readonly lockNames = new Set<string>()
@@ -401,6 +404,7 @@ export class System {
       else if ("spent" in data) this.runners!.end(data.spent)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
+      else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
       else if ("forkTool" in data) this.hearAboutTool(remote, data)
@@ -417,6 +421,7 @@ export class System {
       pageLock: pageLock.name,
       options: this.host,
       known: this.compiled,
+      knownFiles: this.compiledFiles,
       memories: this.memories,
       bell: this.bell,
     }
@@ -490,12 +495,24 @@ export class System {
     // It comes again when it has forked, with what others need to go on with a child.
     if (at >= 0 && copiesOf(this.compiled[at]!) >= copiesOf(compiled)) return
     this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
+    this.tellOthers({ compiled }, from)
+  }
+  private shareFile(compiledFile: CompiledFile, from: number): void {
+    this.compiledFiles.push(compiledFile)
+    if (this.compiledFiles.length > MOST_FILES) this.compiledFiles.shift()
+    this.tellOthers({ compiledFile }, from)
+  }
+  private tellOthers(message: ToWorker & ToLaneWorker, from: number): void {
     for (const remote of this.remotes.values()) {
       if (remote.number === from) continue
-      this.send(remote, { compiled })
+      this.send(remote, message)
       // It sleeps, and reads its messages when it is woken.
       if (remote.number === LANES) this.kernel.wakeWorker(remote.number)
     }
+  }
+  /** Compiles the program in a file for all Workers. Resolves also when that was not possible: its first start tries again. */
+  async compileAhead(path: string): Promise<void> {
+    await this.call("compileAhead", [path], undefined, this.anyNumber).catch(() => {})
   }
   /** The browser gives no Worker for a program behind a lane. */
   private tellLost({ worker, number }: Remote, lost: number): void {

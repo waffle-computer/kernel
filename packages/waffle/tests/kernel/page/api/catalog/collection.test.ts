@@ -348,6 +348,66 @@ test("a registered program that finds another file tells its listener", async ()
   expect(await heard.promise).toBeInstanceOf(ProgramConflictError)
   expect(await world.runtime.filesystem.readText("/bin/tool")).toBe("mine")
 })
+test("a registered program is loaded and compiled before anybody starts it, if the page wants that", async () => {
+  const world = new World({ "/bin/early": tell, "/bin/late": tell })
+  const kinds: string[] = []
+  const onLoad = ({ kind }: { kind: string }): void => void kinds.push(kind)
+  let loads = 0
+  const source = async (): Promise<Uint8Array> => (loads++, WASM)
+  register(world, "/bin/late", { source: () => expect.unreachable("nobody wants it") })
+  register(world, "/bin/early", { source, preload: true, onLoad })
+  await until(() => world.compiled.length > 0)
+  expect(world.compiled).toEqual(["/bin/early"])
+  expect(kinds).toEqual(["preparing", "loaded"])
+  expect(world.started).toEqual([])
+  expect(await world.print("/bin/early")).toBe("/bin/early")
+  expect(loads).toBe(1)
+})
+test("a first start tries a preload again that failed, and nobody waits for one", async () => {
+  const world = new World({ "/bin/tool": tell, "/bin/other": tell })
+  const kinds: string[] = []
+  const arrives = Promise.withResolvers<Uint8Array>()
+  let loads = 0
+  const source = async (): Promise<Uint8Array> => {
+    if (++loads === 1) throw new Error("the source is not available")
+    return WASM
+  }
+  register(world, "/bin/tool", {
+    source,
+    preload: true,
+    onLoad: ({ kind }) => void kinds.push(kind),
+  })
+  register(world, "/bin/slow", { source: () => arrives.promise, preload: true })
+  register(world, "/bin/other", { source: WASM })
+  expect(await world.print("/bin/other")).toBe("/bin/other")
+  await until(() => kinds.includes("error"))
+  expect(await world.print("/bin/tool")).toBe("/bin/tool")
+  expect(kinds).toEqual(["preparing", "error", "preparing", "loaded"])
+  arrives.resolve(WASM)
+})
+test("a program that is released while it is loaded ahead is not compiled", async () => {
+  const world = new World()
+  const arrives = Promise.withResolvers<Uint8Array>()
+  let isAsked = false
+  const source = (): Promise<Uint8Array> => ((isAsked = true), arrives.promise)
+  const release = register(world, "/bin/tool", { source, preload: true })
+  await until(() => isAsked)
+  release()
+  arrives.resolve(WASM)
+  await settle()
+  expect(world.compiled).toEqual([])
+  expect(await world.mode("/bin/tool")).toBeUndefined()
+})
+test("a preload of the collection compiles the program too, and of a script what runs it", async () => {
+  const world = new World()
+  const script = { interpreter: "/bin/runs", source: async () => "" }
+  const programs = [
+    { path: "/bin/script", script },
+    { path: "/bin/runs", source: async () => WASM },
+  ]
+  await world.runtime.programs.preload({ name: "both", programs })
+  expect(new Set(world.compiled)).toEqual(new Set(["/bin/runs"]))
+})
 test("an adapter is refused by name", () => {
   const world = new World()
   expect(() => register(world, "/bin/tool", { source: WASM, adapter: "bun" })).toThrow("adapter")

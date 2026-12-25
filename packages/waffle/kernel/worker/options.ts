@@ -3,7 +3,7 @@ import type { Around, CoreModules, Question, RustCore } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission.ts"
 import type { MemoryLimits } from "./memory-budget.ts"
-import type { Compiled } from "./program.ts"
+import type { Compiled, CompiledFile } from "./program.ts"
 import type { SlotLimits } from "./slots.ts"
 
 /** When a program goes to another Worker instead of the one its parent is in. */
@@ -51,6 +51,8 @@ export interface HostOptions {
   readonly traceLanes?: boolean
   /** Tell the other Workers about a program that this one compiled. */
   readonly share?: (compiled: Compiled) => void
+  /** The same for a file that was compiled before anybody started it. */
+  readonly shareFile?: (file: CompiledFile) => void
   /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
   readonly shareMemory?: (known: KnownMemory) => void
   readonly mostPages?: number

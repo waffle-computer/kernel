@@ -8,7 +8,7 @@ import { nsAt } from "../../store/time.ts"
 import type { Held, MemoryBudget } from "./memory-budget.ts"
 
 /** Of a program's file at a time. Its pages have to be in memory together. */
-const READ_BYTES = 1 << 18
+export const READ_BYTES = 1 << 18
 /** No engine compiles a module that is longer: https://webassembly.github.io/spec/js-api/#limits */
 const MOST_BYTES = 1 << 30
 

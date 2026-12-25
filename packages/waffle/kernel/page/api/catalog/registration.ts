@@ -8,7 +8,7 @@ import type { Installer } from "./installer.ts"
 export const registering =
   (page: Page, installer: Installer) =>
   (path: string, definition: ProgramDefinition): (() => void) => {
-    const { adapter, script, source, prepared, onLoad } = definition
+    const { adapter, script, source, prepared, preload, onLoad } = definition
     if (adapter !== undefined) throw new NotBuiltYet("registerProgram with an adapter")
     if (script || !source) throw new NotBuiltYet("registerProgram with a script")
     // The page may change its own bytes later.
@@ -22,5 +22,7 @@ export const registering =
       onLoad && ((_: PackageProgram, state: Parameters<typeof onLoad>[0]) => onLoad(state))
     const { placed, release } = installer.register(program, hear)
     page.installed = Promise.all([page.installed, placed])
+    // `onLoad` hears of a failure, and the first start tries again.
+    if (preload) placed.then(() => installer.preload(path)).catch(() => {})
     return release
   }

@@ -10,7 +10,7 @@ import {
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { tell } from "../../own/callbacks.ts"
 import { refuse } from "../not-built.ts"
-import type { Page } from "../page.ts"
+import type { Machine, Page } from "../page.ts"
 import { directoryOf, pathsOf } from "./definition.ts"
 import { loadOf } from "./loads.ts"
 import { Payload, type PayloadParts } from "./payload.ts"
@@ -26,7 +26,7 @@ export interface Entry {
   readonly interpreter: string | undefined
   readonly payload: Payload
 }
-interface Parts extends PayloadParts {
+interface Parts extends PayloadParts, Pick<Machine, "compileAhead"> {
   readonly users: Users
 }
 /** One call. */
@@ -54,9 +54,10 @@ export class Installer {
 
   constructor(private readonly page: Page) {
     this.parts = page.started.then((started) => {
-      const { files, image, store, bring } = started
+      const { files, image, store, bring, compileAhead } = started
       const users = new Users(started)
-      return { files, image, store, bring, places: new Places(files, image), users }
+      const places = new Places(files, image)
+      return { files, image, store, bring, compileAhead, places, users }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
@@ -118,11 +119,12 @@ export class Installer {
     })
     return { placed, release }
   }
-  /** Loads the program at `path`, and what runs it if that was installed too. */
+  /** Loads and compiles the program at `path`, and what runs it if that was installed too. */
   async preload(path: string): Promise<void> {
     const entry = this.owners.get(path)
     if (!entry) throw new Error(`Program is not installed: ${path}`)
-    await settleAll(this.chainOf(entry).map(({ payload }) => payload.preload()))
+    const { compileAhead } = await this.parts
+    await settleAll(this.chainOf(entry).map((each) => preloadOne(each, compileAhead)))
   }
   /** The runtime ends, and no program runs any more. What was installed stays in a saved volume, but nothing goes on for it. */
   async close(): Promise<void> {
@@ -243,6 +245,14 @@ export class Installer {
   }
 }
 
+async function preloadOne(
+  { paths: [path], payload, interpreter }: Entry,
+  compileAhead: Machine["compileAhead"],
+): Promise<void> {
+  await payload.preload()
+  // A script has nothing to compile.
+  if (interpreter === undefined) await compileAhead(path)
+}
 const cancelled = (): Error => new Error("Program installation was cancelled")
 const directoriesOf = (paths: readonly string[]): readonly string[] =>
   Array.from(new Set(paths.map(directoryOf)))
