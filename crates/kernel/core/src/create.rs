@@ -119,17 +119,22 @@ impl NewFile {
         marked.fill(new.field(Inode::volume), directory.volume().get());
         marked.fill(new.field(Inode::file), number.file);
         marked.fill(new.field(Inode::above), 0);
+        // Words that mean one thing for a directory and another for the rest are filled once, for both. The compiler would join two
+        // fills of the same word, and then no test can tell any more that it was one.
+        let (up, cookie) = if is_directory {
+            (Some(parent), store::FIRST_COOKIE)
+        } else {
+            (None, 0)
+        };
+        // Or `aux`, which is 0, and `named`.
+        marked.fill(new.field(Inode::parent), up);
+        marked.fill(new.field(Inode::count), 0);
+        marked.fill(new.field(Inode::cookie), cookie);
         if is_directory {
             marked.fill(new.field(Inode::first), None);
             marked.fill(new.field(Inode::last), None);
-            marked.fill(new.field(Inode::parent), Some(parent));
-            marked.fill(new.field(Inode::count), 0);
-            marked.fill(new.field(Inode::cookie), store::FIRST_COOKIE);
         } else {
             marked.fill(new.field(Inode::contents), times.latest);
-            marked.fill(new.field(Inode::aux), 0);
-            marked.fill(new.field(Inode::named), 0);
-            marked.fill(new.field(Inode::cookie), 0);
         }
         dirty_inode(edit, inode.id);
         entry.give(edit, inode.id);

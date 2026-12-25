@@ -3,14 +3,14 @@
  * several changes in Rust. Whoever finds it cut short buries that Worker again, and `ends` in `core/stopped.ts` shows that nothing
  * is lost by that.
  */
-import { BLOCK_BYTES, F, FILE_BASE, G, Job, NONE, P, PROC_BASE } from "../core.ts"
+import { BLOCK_BYTES, F, FILE_BASE, G, Job, LockKind, NONE, P, PROC_BASE } from "../core.ts"
 import { GONE, newWorker, type World } from "../world.ts"
-import { type Cases, childOf, open, pipe, thread } from "./case.ts"
+import { type Cases, childOf, lockAll, open, pipe, thread } from "./case.ts"
 import type { Program } from "./program.ts"
 
 const [SOME_PAGES, SOME_PROCESSES] = [100, 3] as const
 /** The second end of the first pipe, and what is opened after it. */
-const [WRITES, FILE] = [1, 2] as const
+const [WRITES, FILE, OWN_FILE] = [1, 2, 3] as const
 
 const workerOf = (p: Program, number: number): World => {
   const { kernel, at, tasks } = p.world
@@ -27,6 +27,9 @@ function lives(p: Program): void {
   thread(theirs)
   childOf(theirs)
   open(theirs, "/open/b")
+  // The locks go at once, and the files only when the Worker has stopped. The first of these is somebody else's too.
+  lockAll(p, lost.slot, FILE, LockKind.FLOCK)
+  for (const kind of [LockKind.PROCESS, LockKind.FLOCK]) lockAll(p, lost.slot, OWN_FILE, kind)
   const { kernel } = world
   kernel.addMemory(lost.slot, SOME_PAGES)
   if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
@@ -96,7 +99,7 @@ export const BURIAL_CASES: Cases = {
   "bury a Worker that was closing files": {
     isInPieces: true,
     buries: GONE,
-    prepare: (p) => [pipe(p), open(p, "/open/a")],
+    prepare: (p) => [pipe(p), open(p, "/open/a"), lockAll(p, p.task.slot, FILE, LockKind.FLOCK)],
     call: (p) => {
       for (const fd of [WRITES, FILE]) letsGo(p, fd)
       return bury(p)

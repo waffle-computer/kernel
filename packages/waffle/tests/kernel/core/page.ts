@@ -4,7 +4,7 @@
  * own: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/page.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
+import { isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -17,6 +17,8 @@ import {
   PageCore,
 } from "../../../kernel/core/page.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
+import { LocksInRust } from "../../../kernel/core/locks-in-rust.ts"
+import { addedTo } from "../../../kernel/core-install.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
@@ -24,6 +26,7 @@ import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import {
+  Access,
   Errno,
   FileType,
   G,
@@ -33,7 +36,11 @@ import {
   LoadField,
   LoadState,
   LOCK_WAITERS,
+  LockErrno,
+  LockKind,
+  LockMode,
   newStat,
+  NO_END,
   OpenFlag,
   P,
   PAGE_OWNER,
@@ -41,6 +48,7 @@ import {
   PIPE_BUF,
   ROOT_INO,
   type StoreStat,
+  Task,
 } from "../core.ts"
 import {
   answering,
@@ -90,6 +98,7 @@ const coreOf = ({ kernel }: World): PageCore => {
 class Page {
   readonly core: PageCore
   readonly files: FilesInRust
+  readonly locks: LocksInRust
   constructor(
     readonly world: World,
     readonly slot: number,
@@ -98,6 +107,7 @@ class Page {
     kernel.mutex.mayPark = files.lock.mayPark = false
     this.core = coreOf(world)
     this.files = new FilesInRust(this.core, slot)
+    this.locks = new LocksInRust(this.core)
   }
   /** What a call has put out, or an errno below zero. `undefined` when it is for TypeScript. */
   private ask(call: (calls: Calls) => number): number | undefined {
@@ -175,6 +185,14 @@ class Page {
     const list = this.list(bytes)
     return this.make(({ wasi_snapshot_preview1: wasi }) => wasi.fd_write(fd, list, 1, answer))
   }
+  flock(mode: LockMode, mayWait = false): number | undefined {
+    const request = { kind: LockKind.FLOCK, mode, start: 0, end: NO_END }
+    return this.locks.change(this.slot, 0, request, mayWait)
+  }
+  lock(mode: LockMode, [start, end]: Range, mayWait = false): number | undefined {
+    const request = { kind: LockKind.PROCESS, mode, start, end }
+    return this.locks.change(this.slot, 0, request, mayWait)
+  }
   /** The bytes of the last `read`. */
   got(bytes: number): Uint8Array {
     const { data } = this.core
@@ -192,6 +210,33 @@ function pageProcess({ kernel }: World, { uid, gid }: User = USERS[0]!): number 
 /** The page's objects on the tables of `world`. `step` runs at every step of what they do. */
 const pageOf = (world: World, slot: number, step?: () => void): Page =>
   new Page(newWorker(world.kernel.memory, world.at, PAGE_OWNER, world.tasks, step), slot)
+
+type Range = readonly [start: number, end: number]
+const [LOCKED, ALL_BYTES] = ["/open/a", [0, NO_END] as const]
+/** The first descriptor of a process is this file, so that it can have locks there. */
+const openLocked = (page: Page): number => page.open(LOCKED, 0, true)
+/** A process of another Worker, which has that file open and wants locks there too. */
+class Rival {
+  private readonly slot: number
+  private readonly file: number
+  constructor(private readonly h: Hand) {
+    const { kernel } = h.other
+    this.slot = kernel.createHost(OTHER)
+    h.other.actFor(this.slot)
+    const task = new Task(this.slot, kernel.proc(this.slot, P.Pid), this.slot)
+    const fd = h.other.open(task, AT_CWD, LOCKED, true, 0, Access.Read | Access.Write, 0, 0)
+    if (fd !== 0) throw new Error(`the rival can't open the file: ${fd}`)
+    this.file = kernel.file(this.slot, fd)
+  }
+  lock(kind: LockKind, mode: LockMode, [start, end]: Range, mayWait = false): number {
+    const request = { kind, inode: this.h.look(LOCKED).ino, mode, start, end }
+    const { locks } = addedTo(this.h.other.kernel)
+    return locks.change(this.slot, this.file, request, mayWait)
+  }
+  waitsForAll(): number {
+    return this.lock(LockKind.PROCESS, LockMode.WRITE, ALL_BYTES, true)
+  }
+}
 
 const NAMED_PIPE = "/open/fifo"
 const LONGEST = `/${"d/".repeat(2047)}`
@@ -314,6 +359,55 @@ const stops: Readonly<Record<string, Stop>> = {
     }),
     call: onPage((page) => page.read(0)),
   },
+  flock: { prepare: before(openLocked), call: onPage((page) => page.flock(LockMode.WRITE)) },
+  "flock that has to wait": {
+    prepare: (h) => {
+      new Rival(h).lock(LockKind.FLOCK, LockMode.WRITE, ALL_BYTES)
+      before(openLocked)(h)
+    },
+    call: onPage((page) => page.flock(LockMode.WRITE, true)),
+  },
+  "give up a wait for a lock": {
+    prepare: (h) => {
+      new Rival(h).lock(LockKind.PROCESS, LockMode.WRITE, ALL_BYTES)
+      before((page) => {
+        openLocked(page)
+        page.lock(LockMode.WRITE, [5, 9], true)
+      })(h)
+    },
+    call: onPage((page) => page.locks.giveUp(slot)),
+  },
+  "lock bytes in the middle of others": {
+    prepare: before((page) => {
+      openLocked(page)
+      page.lock(LockMode.READ, [0, 99])
+    }),
+    call: onPage((page) => page.lock(LockMode.WRITE, [30, 39])),
+  },
+  "drop the ranges of a file": {
+    prepare: (h) => {
+      before((page) => {
+        openLocked(page)
+        for (const start of [0, 20]) page.lock(LockMode.READ, [start, start + 9])
+      })(h)
+      new Rival(h).waitsForAll()
+    },
+    call: (h) => onPage((page) => page.locks.unlockRanges(slot, h.look(LOCKED).ino))(h),
+    wakes: true,
+  },
+  "close a file with locks": {
+    prepare: (h) => {
+      before((page) => {
+        openLocked(page)
+        page.flock(LockMode.WRITE)
+        page.lock(LockMode.READ, [0, 9])
+      })(h)
+      new Rival(h).waitsForAll()
+    },
+    call: onPage((page) => page.locks.close(slot, 0)),
+    wakes: true,
+    several: true,
+  },
 }
 
 /** These stop a call in the middle, which only the build for tests can. */
@@ -329,7 +423,7 @@ class Cut extends Error {}
 /** Cuts a call at every step. Then the same page makes its next one, and that puts everything right. */
 function goOnAfterEach(
   equal: (what: string, got: unknown, want: unknown) => void,
-  { prepare, call, several = false }: Stop,
+  { prepare, call, several = false, wakes = false }: Stop,
 ): number {
   const h = new Hand(false)
   prepare?.(h)
@@ -361,7 +455,9 @@ function goOnAfterEach(
     equal(`the tables after step ${steps}`, broken(h.world).slice(0, 3).join("; "), "")
     // How much was ever taken back is counted, and stays.
     live.kernel[G.WordsUndone] = old.kernel[G.WordsUndone]!
-    const [notOld, notDone] = [old, done].map((tables) => differences(live, tables, true))
+    const [notOld, notDone] = [old, done].map((tables) =>
+      differences(live, tables, true).filter((text) => !wakes || !isWake(text)),
+    )
     if (several || notOld!.length === 0 || notDone!.length === 0) continue
     equal(`the change after step ${steps}`, notOld!.concat("or", notDone!).join("; "), "")
   }
@@ -499,26 +595,46 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
     }
   },
-  async "a core that can't start costs no process, and is tried again after a while"(f) {
+  "a core that can't start costs no process, and is tried again after a while"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
     const { modules } = kernel.core as RustCore
     const told: unknown[] = []
-    let tries = 0
+    let [tries, now, works] = [0, 0, false]
     const start = (): RustCore => {
-      if (tries++ === 0) throw new Error("no memory")
+      tries++
+      if (!works) throw new Error("no memory")
       return kernel.core as RustCore
     }
-    const files = new FilesInRust(new PageCore(kernel, modules, (e) => told.push(e), start))
+    const core = new PageCore(
+      kernel,
+      modules,
+      (e) => told.push(e),
+      start,
+      () => now,
+    )
+    const files = new FilesInRust(core)
     const look = (): number | undefined => files.stat("/etc/passwd", true, newStat())
     const before = processesOf(h.world)
-    for (let i = 0; i < 100; i++) f.equal("a look without the core", look(), undefined)
-    f.equal("tries", tries, 1)
-    f.equal("what was told", told.join(), "Error: no memory")
+    // How long nothing is tried after each start that fails, in seconds.
+    const pauses: number[] = []
+    for (let since = 0; pauses.length < 9; since = now) {
+      f.equal("a look without the core", look(), undefined)
+      const sofar = tries
+      while (tries === sofar) {
+        now += 500
+        f.equal("a look in the pause", look(), undefined)
+      }
+      pauses.push((now - since) / 1000)
+    }
+    f.equal("pauses", pauses.join(), "1,2,4,8,16,32,60,60,60")
+    f.equal("tries", tries, pauses.length + 1)
+    f.equal("times it was told", told.length, tries)
+    f.equal("what was told", String(told[0]), "Error: no memory")
     f.equal("processes", processesOf(h.world), before)
-    for (let i = 0; i < 50 && look() === undefined; i++) await Bun.sleep(100)
+    works = true
+    now += 60_000
     f.equal("a look with the core", look(), 0)
-    f.equal("tries in all", tries, 2)
     f.equal("processes with the page's", processesOf(h.world), before + 1)
     f.isWhole(h)
   },
@@ -696,6 +812,76 @@ const cases: Readonly<Record<string, Case>> = {
     w[question + LoadField.STATE] = LoadState.DONE
     f.equal("the read afterwards", page.read(fd), 100)
     f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
+    f.isWhole(h)
+  },
+  "a lock that somebody has is there for the page when they give it back"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const page = pageOf(h.world, pageProcess(h.world))
+    const rival = new Rival(h)
+    const wakes = (): number => kernel.proc(page.slot, P.Wake)
+    openLocked(page)
+    const all = [
+      { kind: LockKind.FLOCK, ask: (mayWait: boolean) => page.flock(LockMode.WRITE, mayWait) },
+      {
+        kind: LockKind.PROCESS,
+        ask: (mayWait: boolean) => page.lock(LockMode.WRITE, [5, 9], mayWait),
+      },
+    ]
+    for (const { kind, ask } of all) {
+      f.equal(`${kind}: the other one's lock`, rival.lock(kind, LockMode.WRITE, [0, 5]), 0)
+      f.equal(`${kind}: without waiting`, ask(false), -LockErrno.AGAIN)
+      f.equal(`${kind}: the first try`, ask(true), BLOCK)
+      const before = wakes()
+      rival.lock(kind, LockMode.NONE, ALL_BYTES)
+      f.isTrue(`${kind}: nobody woke the page`, wakes() !== before)
+      f.equal(`${kind}: the second try`, ask(true), 0)
+      f.equal(`${kind}: the other one`, rival.lock(kind, LockMode.READ, [9, 9]), -LockErrno.AGAIN)
+    }
+    f.isWhole(h)
+  },
+  "the page's locks wait until the tables are free, and are for TypeScript under its own lock"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const { ino } = h.look(LOCKED)
+    openLocked(page)
+    page.lock(LockMode.WRITE, [0, 9])
+    new Rival(h).lock(LockKind.PROCESS, LockMode.WRITE, [50, 59])
+    f.equal("the wait", page.lock(LockMode.WRITE, [40, 50], true), BLOCK)
+    const calls: Readonly<Record<string, () => unknown>> = {
+      "give up": () => page.locks.giveUp(page.slot),
+      flock: () => page.flock(LockMode.READ, true),
+      "lock bytes": () => page.lock(LockMode.WRITE, [20, 29]),
+      "drop the ranges": () => page.locks.unlockRanges(page.slot, ino),
+      close: () => page.locks.close(page.slot, 0),
+    }
+    const { mutex } = h.other.kernel
+    const before = copyOf(tablesOf(h.world))
+    const same = (what: string): void => {
+      const tables = copyOf(tablesOf(h.world))
+      // It says that somebody wants the lock.
+      tables.store[Head.LOCK]! &= ~LOCK_WAITERS
+      f.equal(what, differences(tables, before).join("; "), "")
+    }
+    for (const [name, call] of Object.entries(calls)) {
+      mutex.take()
+      let error: unknown
+      try {
+        call()
+      } catch (thrown) {
+        error = thrown
+      }
+      f.equal(
+        `${name}: what it throws`,
+        (error as Error | undefined)?.constructor.name,
+        "LockTaken",
+      )
+      mutex.drop()
+      same(`${name}: changes while the lock was taken`)
+      const { kernel } = page.world
+      f.equal(`${name}: under the page's lock`, kernel.update(call), undefined)
+      same(`${name}: changes under the page's lock`)
+    }
     f.isWhole(h)
   },
   "names that are only on the disk are a reason to wait"(f) {

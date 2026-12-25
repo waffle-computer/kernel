@@ -360,7 +360,7 @@ fn can_resize(row: &File) -> Result<(), Refusal> {
     match Behind::of(kind.get()) {
         Behind::Store if kind.is(FileKind::Regular) && row.flags().get().may_write() => Ok(()),
         Behind::Store if !kind.is(FileKind::Computed) => Err(Errno::EINVAL.into()),
-        Behind::Pipe(_) | Behind::Terminal => Err(Errno::EINVAL.into()),
+        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => Err(Errno::EINVAL.into()),
         Behind::Store | Behind::Elsewhere => Err(Refusal::NotHere),
     }
 }

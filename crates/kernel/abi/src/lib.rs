@@ -7,6 +7,7 @@
 pub mod fdstat;
 #[allow(dead_code)]
 pub mod layout;
+pub mod locks;
 pub mod stored;
 pub mod times;
 use layout::{Errno, answer, open, open_has};
@@ -219,6 +220,9 @@ impl<T: Small> From<Result<T, Refusal>> for Answer {
         result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
     }
 }
+/// `mknod` finds this in the mode when it is to make a FIFO and not a directory. No permission has this bit.
+pub const MAKE_FIFO: u32 = 1 << 16;
+
 /// As an [`Answer`], for a result that doesn't fit into one: a place in a file, or two numbers. It is below 2⁶³.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -362,30 +366,36 @@ pub const TO_SAVE: u32 = 1 << 31;
 
 /// What the kernel's `open` has made.
 #[derive(Clone, Copy)]
-pub struct Opened {
+pub enum Opened {
     /// The new descriptor. With `open_how::FOR_CALL` there is none, and this is 0.
-    pub fd: u32,
-    /// `O_TRUNC` has taken only a part of a long file away. The kernel's `truncate` goes on with it.
-    pub is_too_long: bool,
+    At(u32),
+    /// The same, but `O_TRUNC` has taken only a part of a long file away. The kernel's `truncate` goes on with it.
+    TooLong(u32),
+    /// It is on a FIFO, and the thread keeps it. The kernel's `finish_open` gives it a descriptor, which closes with `exec` or not.
+    Half { closes_with_exec: bool },
 }
+const _: () = assert!(open_has::HALF >= layout::kernel::MAX_FDS as u32);
 impl Opened {
     #[inline(always)]
     pub fn from_small(small: u32) -> Opened {
-        Opened {
-            fd: small & !open_has::TOO_LONG,
-            is_too_long: small & open_has::TOO_LONG != 0,
+        if small >= open_has::TOO_LONG {
+            return Opened::TooLong(small - open_has::TOO_LONG);
         }
+        if small >= open_has::HALF {
+            let closes_with_exec = small != open_has::HALF;
+            return Opened::Half { closes_with_exec };
+        }
+        Opened::At(small)
     }
 }
 impl Small for Opened {
     #[inline(always)]
     fn small(self) -> u32 {
-        let too_long = if self.is_too_long {
-            open_has::TOO_LONG
-        } else {
-            0
-        };
-        self.fd | too_long
+        match self {
+            Opened::At(fd) => fd,
+            Opened::TooLong(fd) => open_has::TOO_LONG + fd,
+            Opened::Half { closes_with_exec } => open_has::HALF + closes_with_exec as u32,
+        }
     }
 }
 /// The bit of a call's number that says to follow a link at the end of the path. It is above whatever else the number says.

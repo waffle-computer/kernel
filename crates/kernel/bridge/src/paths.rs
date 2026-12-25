@@ -1,10 +1,11 @@
 //! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
+use crate::fifos;
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free, positions};
+use crate::{Here, errno_of, once_free};
 use abi::layout::{Errno, FileType, access, open, open_how, stat_has, wire};
-use abi::{Opened, makes_directory};
+use abi::makes_directory;
 
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
@@ -165,17 +166,13 @@ impl Wanted {
             return makes_directory(self.flags).then_some(Err(Errno::EINVAL.into()));
         };
         let how = self.how();
-        let opened = once_free(|| {
-            path.send();
-            registers::open(self.directory, self.flags, how, self.mode, path)
+        let opened = fifos::whole(|| {
+            once_free(|| {
+                path.send();
+                registers::open(self.directory, self.flags, how, self.mode, path)
+            })
         })?;
-        Some(opened.map(|opened| {
-            let Opened { fd, is_too_long } = Opened::from_small(opened);
-            if is_too_long {
-                positions::empty(fd as i32);
-            }
-            out.put_word::<0>(fd);
-        }))
+        Some(opened.map(|fd| out.put_word::<0>(fd)))
     }
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_open")]

@@ -21,9 +21,9 @@ global_asm!(
     ".functype open (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module open, kernel",
     ".import_name open, open",
-    ".functype mkdir (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
-    ".import_module mkdir, kernel",
-    ".import_name mkdir, mkdir",
+    ".functype mknod (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module mknod, kernel",
+    ".import_name mknod, mknod",
     ".functype chdir (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module chdir, kernel",
     ".import_name chdir, chdir",
@@ -284,8 +284,8 @@ macro_rules! with_path {
     )+};
 }
 with_path! {
-    /// The number is the mode.
-    mkdir;
+    /// The number is the mode, with `MAKE_FIFO` for a FIFO instead of a directory.
+    mknod;
     /// The number says whether it is a directory.
     remove;
     /// The number is the mode.

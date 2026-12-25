@@ -12,6 +12,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["refused", Core.CHECKED],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
+  ["meeting", Core.CHECKED],
   ["waiting", Core.CHECKED],
   ["waiting", Core.RUST],
   ["waiting", Core.TYPESCRIPT],

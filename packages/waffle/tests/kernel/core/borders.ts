@@ -22,6 +22,8 @@ import {
   MAX_EPOLLS,
   MAX_WATCHES,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { PTY_MAJOR } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
+import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -51,6 +53,7 @@ import {
   WOULD_BLOCK,
 } from "../core.ts"
 import { answering, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
@@ -63,10 +66,18 @@ import {
   identityOf,
   joinApp,
   list,
+  modeOf,
+  openAs,
   pipe,
+  resize,
+  Rights,
+  save,
+  seek,
   setLimits,
   stat,
+  toldOf,
   truncate,
+  write,
 } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { epollsOf, Watching } from "./watching.ts"
@@ -705,6 +716,40 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`stat by the name of ${fd}`, stat(h, `/proc/self/fd/${fd}`), 0)
       f.equal(`what the name of ${fd} leads to`, identityOf(h), opened)
     }
+    f.isWhole(h)
+  },
+  // As `terminals/terminal-calls.ts` and `devices/console.ts` answer, which this small kernel lacks.
+  "the name of a terminal tells what that says itself, and so does the name of the console"(f) {
+    const h = new Hand(false)
+    const { calls, files } = h.world
+    const [PERMISSIONS, ITS_OWN] = [0o777, 0o620] as const
+    for (const [path, number] of [
+      ["/open/terminal", PTY_MAJOR + 3],
+      ["/open/console", CONSOLE],
+    ] as const) {
+      f.equal(`make ${path}`, files.device(path, number), 0)
+      calls.deviceStats.set(number, (out) => void (out.mode = ITS_OWN))
+      f.equal(`stat of ${path}`, stat(h, path), 0)
+      f.equal("its mode", modeOf(h) & PERMISSIONS, ITS_OWN)
+      f.equal("fstat of its name", fstat(h, h.open(path, { flags: Open.PATH })), 0)
+      f.equal("the mode then", modeOf(h) & PERMISSIONS, ITS_OWN)
+    }
+    f.isWhole(h)
+  },
+  "a descriptor of a FIFO tells what its name does, and has no place and no size of its own"(f) {
+    const h = new Hand(false)
+    makeFifo(h.world)
+    pipe(h)
+    const fd = openAs(h, FIFO, Rights.BOTH)
+    f.isTrue("open", fd > 0)
+    write(h, fd, 1)
+    f.equal("stat", stat(h, FIFO), 0)
+    const named = toldOf(h)
+    f.equal("fstat", fstat(h, fd), 0)
+    f.equal("what it tells", toldOf(h), named)
+    f.equal("lseek", seek(h, fd, 0), Errno.SPIPE)
+    f.equal("fsync", save(h, fd), Errno.INVAL)
+    f.equal("ftruncate", resize(h, fd, 0), Errno.INVAL)
     f.isWhole(h)
   },
   // An `epoll` is still made in TypeScript, and the limit may have been set in Rust.

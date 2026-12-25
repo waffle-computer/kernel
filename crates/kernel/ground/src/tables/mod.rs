@@ -2,7 +2,9 @@
 pub mod apps;
 pub mod area;
 pub mod events;
+pub mod fifos;
 pub mod files;
 pub mod global;
+pub mod locks;
 pub mod processes;
 pub mod store;

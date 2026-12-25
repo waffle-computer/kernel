@@ -84,7 +84,7 @@ export interface SystemOptions extends Sizes {
   readonly startLimit?: StartLimit
   /** How long the disk may take nothing at the end, before what isn't saved is given up. */
   readonly saveLimitMs?: number
-  /** How long calls about files may still wait at the end. Without it, nobody has begun that end. */
+  /** How long calls about files may still wait at the end. Without it, for `saveLimitMs` after `stop()`. */
   readonly lastCalls?: LastCalls
   /** Ends the start, with all that it has begun. After that, it says that no Worker is to be started any more. */
   readonly signal?: AbortSignal
@@ -224,7 +224,8 @@ export class System {
       onError,
       limitMs: options.forkToolMs,
     })
-    const lastCalls = options.lastCalls ?? new LastCalls(SAVE_LIMIT_MS)
+    const { saveLimitMs = SAVE_LIMIT_MS } = options
+    const { lastCalls = new LastCalls(saveLimitMs, this.ended.signal) } = options
     this.core = core && new PageCore(this.kernel, core, onError)
     this.kernel.pageCore = this.core
     this.files = new PageFiles(memory, at, lastCalls, this.core && new FilesInRust(this.core))
