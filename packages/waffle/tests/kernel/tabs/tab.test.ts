@@ -291,15 +291,15 @@ test("on a computer a start goes on in a hidden tab, but not in one that is left
 
 test("a tab that is hidden again while it takes its file back gives it up also if it has the lock already", async () => {
   const tab = await browser.lead()
-  const { system, disk } = browser
+  const { system } = browser
   tab.setHidden(true)
   await system.is(FileState.CLOSED)
   tab.setHidden(false)
+  await system.is(FileState.RETURNING)
   expect(tab.state).toBe(TabState.RETURNING)
   expect(system.w[Head.DISK_HOLD]).toBe(DiskHold.KEEP)
   tab.setHidden(true)
   expect(tab.state).toBe(TabState.AWAY)
-  expect(disk.count("withdraw")).toBe(1)
   expect(system.w[Head.DISK_HOLD]).toBe(DiskHold.LET_GO)
 })
 

@@ -57,8 +57,8 @@ export interface Starter<T> {
 }
 /**
  * Starts the Worker once it is needed, and again as long as none could begin. In between there is only as much room as the shared
- * memory has. Rejects when `signal` ends it, or when a Worker has begun and failed. The signal ends the Worker too later, also
- * while it starts.
+ * memory has. Rejects when `signal` ends it, or when a Worker has begun and failed. The signal tells a Worker that is there to let
+ * go of its file, but doesn't end it.
  */
 export async function startWhenNeeded<T>(
   w: Int32Array,

@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import type { CompiledFile } from "../../../kernel/worker/program.ts"
+import type { Compiled, CompiledFile } from "../../../kernel/worker/program.ts"
 import { keyOf } from "../../../kernel/worker/program-file.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
@@ -21,11 +21,13 @@ const STRANGER = build({ functions: [{ code: [], export: "_start" }], pages: 1 }
 async function worker(failures: readonly Error[] = []) {
   const compiled: number[] = []
   const told: CompiledFile[] = []
+  const shared: Compiled[] = []
   const host = await bootWith(
     [{ id: "dash", path: "/usr/bin/dash", aliases: [] }],
     () => `${RELEASE}/dash.wasm`,
     undefined,
     {
+      share: (each) => void shared.push(each),
       shareFile: (file) => void told.push(file),
       diagnostic: () => {},
       compile(id, source, checked, signal) {
@@ -41,7 +43,7 @@ async function worker(failures: readonly Error[] = []) {
     const { out, status } = await sh(host, script)
     return { out, status }
   }
-  return { host, compiled, told, run }
+  return { host, compiled, shared, told, run }
 }
 const put = (host: SuspendHost, bytes: Uint8Array): Promise<unknown> =>
   host.files.put(PATH, bytes, 0o755)
@@ -105,6 +107,22 @@ testReleased("one that the page vouches for keeps its number", async () => {
   expect(await run(`echo alpha | ${PATH} a`)).toEqual({ out: "alpha\n", status: 0 })
   expect(compiled).toHaveLength(1)
 })
+testReleased(
+  "what is kept about the file of a program that can fork has none of its bytes",
+  async () => {
+    const { host, shared, told } = await worker()
+    const bytes = await Bun.file(`${RELEASE}/bash.wasm`).bytes()
+    host.image.vouched.add(await sourceOf(bytes), bytes.length)
+    await put(host, bytes)
+    await host.compileAhead(PATH)
+    const [other] = shared.filter(({ id }) => id !== 0)
+    // Whoever has to make its copies gets them here.
+    expect(other?.source).toHaveLength(bytes.length)
+    expect(told.map(({ compiled: { id, source } }) => [id, source])).toEqual([
+      [other!.id, undefined],
+    ])
+  },
+)
 testReleased("a start that comes meanwhile waits for the same work", async () => {
   const { host, compiled, run } = await worker()
   await put(host, STRANGER)

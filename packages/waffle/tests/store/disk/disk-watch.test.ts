@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Head, layoutOf, SiteState } from "../../kernel/core.ts"
 import { siteState } from "../../../store/disk/disk-hold.ts"
-import { freeVolume, watchSite } from "../../../store/disk/disk-watch.ts"
+import { freeVolume, isVolumeWith, watchSite } from "../../../store/disk/disk-watch.ts"
 
 /** What the browser has for the page's one database. It answers when the test lets it. */
 class PlayedDatabases {
@@ -207,6 +207,20 @@ test.each([
   { what: "nobody, and the Worker is gone", held: [] },
 ])("it is left alone when it belongs to $what", async ({ held }) => {
   const { taken, locks } = lockManager(held)
+  expect(await isVolumeWith("one", "mine", locks)).toBe(false)
   await freeVolume("one", "mine", locks)
   expect(taken).toEqual([])
+})
+test("who has a volume is asked again when the browser gives no answer", async () => {
+  const { locks } = lockManager([
+    { name: LIFE, clientId: "a" },
+    { name: VOLUME, clientId: "a" },
+  ])
+  let asked = 0
+  const query = async (): Promise<LockManagerSnapshot> => {
+    if (asked++ === 0) throw new DOMException("the page was suspended", "AbortError")
+    return locks.query()
+  }
+  expect(await isVolumeWith("one", "mine", { query })).toBe(true)
+  expect(asked).toBe(2)
 })

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test"
 import { type Compared, SHORT, RowSeries, Verdict } from "./comparison.ts"
 import { requestFrom } from "./request.ts"
 import { ROWS } from "./rows.ts"
+import { usedSince } from "./worker-time.ts"
 
 const ROW = ROWS[0]!
 const MOST_ROUNDS = 500
@@ -61,6 +62,20 @@ describe("rounds", () => {
     expect(used.verdict).toBe(Verdict.Same)
     expect(passed.verdict).toBe(Verdict.Slower)
   })
+})
+
+test("a Worker of the last page that ends meanwhile takes no time from the others", () => {
+  const before = new Map([
+    ["last page", 50],
+    ["last page, as it is read", 50],
+    ["this page", 10],
+  ])
+  const now = new Map([
+    ["last page, as it is read", 0],
+    ["this page", 14],
+    ["a new one", 3],
+  ])
+  expect(usedSince(before, now)).toBe(7)
 })
 
 describe("the words of the command", () => {

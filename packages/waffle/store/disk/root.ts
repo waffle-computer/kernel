@@ -201,9 +201,10 @@ export class Root {
   ) {
     this.record = newest?.slice()
     this.there = wordsOf(file)
-    // The next flush can be the first one that has the newest record. If that one goes missing, the older one counts. Without
-    // one, as when the first tab of a volume ended before its first flush, it takes one flush more.
-    const isThere = older ? isRecordThereFrom(1) : isThereFrom(1)
+    // The next flush can be the first one that has the newest record. The file doesn't say what that one went over: nothing, or
+    // a record whose tree is missing. So nobody counts on that. A first save without a gap never waits for this number, because its
+    // own record goes over the newest one at once.
+    const isThere = isThereFrom(1)
     // When this goes on with the older one, commits soon take the blocks of the tree that the newest one leads to.
     if (newest)
       this.safeFrom[placeOf(newest[R.GENERATION]!)] = leadsToSame(newest, words) ? isThere : NEVER

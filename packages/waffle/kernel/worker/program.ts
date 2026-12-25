@@ -221,7 +221,8 @@ export interface Compiled {
 /** Which file has a compiled program. Its key also says which contents, so nobody has to read them to know. */
 export interface CompiledFile {
   readonly key: string
-  readonly compiled: Compiled
+  /** Without `source`: whoever hears of a program with a number here has heard of it as `Compiled` before. */
+  readonly compiled: Compiled & { readonly source?: undefined }
 }
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))

@@ -53,6 +53,7 @@ function scene() {
     remotes: new Map(),
     pending: { stop: () => {} },
     ended: new AbortController(),
+    keeperEnd: new AbortController(),
     pageLock: { release: () => {} },
   }) as unknown as System
   return { page, files, undertaker, eager, slot, system }

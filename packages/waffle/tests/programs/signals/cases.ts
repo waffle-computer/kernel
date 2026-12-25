@@ -156,6 +156,17 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     out: lines("the first one: 10", "the second one: ended by 10"),
   },
   {
+    name: "a handler keeps out of the locals of a function that it interrupts",
+    script: "keeps-locals",
+    out: lines("locals: kept", "locals aligned to 128: kept"),
+    fails: { new: "the C library's dispatcher writes right below the stack pointer" },
+  },
+  {
+    name: "a handler that jumps out leaves the stack as deep as it was",
+    script: "keeps-locals jumps",
+    out: lines("every jump left the stack as deep as before"),
+  },
+  {
     name: "each change of the mask, and one that isn't there",
     script: "pending mask",
     out: lines(

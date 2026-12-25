@@ -24,7 +24,7 @@ export function hasUnsaved({ w, at }: StoreWords): boolean {
     if (left === 0 || w[inode + InodeField.NLINK] !== 0) return true
     ino = Atomics.load(w, inode + InodeField.DIRTY)
   }
-  // Last, because a save says that it goes on before it empties the list.
+  // Last, because a save says that it goes on before it empties the list. One that failed still says so when the mount is over.
   return Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
 }
 

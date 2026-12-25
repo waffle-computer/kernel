@@ -1,6 +1,7 @@
 /** A disk Worker over a file in memory, whose store another program changes while the last save is being flushed. */
 import { layoutOf, OpenFlag, ROOT_INO, SharedStore, type StoreSizes } from "../core.ts"
-import { DiskHold, Head, isDirty } from "../../../kernel/core.ts"
+import { isDirty } from "../../../kernel/core.ts"
+import { isLetGo } from "../../../store/disk/disk-hold.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -40,7 +41,7 @@ class LateFile extends MemoryFile implements OpenFile {
     const { memory, late } = this.save
     const w = new Int32Array(memory)
     // A save can flush before it takes what has changed.
-    const isLast = Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO && !isDirty(w)
+    const isLast = isLetGo(w) && !isDirty(w)
     if (!isLast || this.wasLate) return
     this.wasLate = true
     if (late === Late.WRITES) writeFile(memory, Owner.PROGRAM, "/late")

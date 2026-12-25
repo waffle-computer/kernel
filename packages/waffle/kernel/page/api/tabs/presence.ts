@@ -3,7 +3,8 @@
  * which one that is: it has one lock for each volume. The others start nothing. They wait for that lock as long as somebody looks
  * at them, and whoever finds it free starts its own runtime.
  *
- * What tabs say to each other only tells who leads. A tab that looks for its leader believes it only while the lock is taken.
+ * What tabs say to each other only tells who leads. A word can be old, so a tab follows somebody new only when the browser says that
+ * this one has the lock.
  */
 import { RuntimeAvailabilityState } from "../../../../core/control/page-owner.ts"
 import { OPFS_VFS, OwnerLossReason, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
@@ -49,7 +50,8 @@ export class Presence implements WorkspacePresence {
   private readonly stopListening: readonly (() => void)[]
   private isSeen: boolean
   private question: Question | undefined
-  private lastHere: Here | undefined
+  /** The last word of each tab that says it leads, until the browser has said whether that is so. */
+  private readonly words = new Map<string, Here>()
   /** This tab's place in line behind the leader. */
   private place: AbortController | undefined
   private leader: LeaderView | undefined
@@ -58,6 +60,10 @@ export class Presence implements WorkspacePresence {
   private starts: Promise<void> = Promise.resolve()
   private readonly ends = new Set<Promise<void>>()
   private ending: Promise<void> | undefined
+  /** The app waits for the end, and hears from it what went wrong. */
+  private isAwaited = false
+  /** What the end of a runtime has said since this tab began to leave: not all files are saved. */
+  private failure: { readonly error: unknown } | undefined
 
   constructor(
     private readonly options: JoinWorkspaceOptions,
@@ -82,8 +88,10 @@ export class Presence implements WorkspacePresence {
   get view(): RuntimeView | undefined {
     return this.leader
   }
-  leave(): Promise<void> {
-    return this.end()
+  async leave(): Promise<void> {
+    this.isAwaited = true
+    await this.end()
+    if (this.failure) throw this.failure.error
   }
 
   // Who leads
@@ -99,15 +107,15 @@ export class Presence implements WorkspacePresence {
   }
   /** Nobody has to be waited for when the lock is free. */
   private async look(question: Question): Promise<void> {
-    const isTaken = await this.isTaken()
+    const isTaken = await this.asked(this.around.lock.isTaken())
     if (this.question !== question) return
     if (!isTaken) return this.nobodyLeads()
     question.patience = setTimeout(() => this.nobodyLeads(), this.around.answerMs)
   }
   /** A site that may have no locks can't share anything. */
-  private async isTaken(): Promise<boolean> {
+  private async asked(answer: Promise<boolean>): Promise<boolean> {
     try {
-      return await this.around.lock.isTaken()
+      return await answer
     } catch (error) {
       void this.end(error)
       return false
@@ -132,28 +140,38 @@ export class Presence implements WorkspacePresence {
   }
   private sayHere(): void {
     const { turn, around } = this
-    if (!turn?.lease) return
+    if (!turn?.lease || !turn.life) return
     this.channel.post({
       kind: Say.Here,
       rev: around.revision,
       leaderId: around.id,
+      life: turn.life,
       phase: turn.runtime ? Phase.Ready : Phase.Starting,
       published: turn.lease.published,
       isServing: turn.lease.isServing,
     })
   }
   /**
-   * A tab that hears its leader, or the next one, needs no look at the lock: it stands in line for it. Any other does. The word may
-   * be old, or from a tab that was open when the site's data was cleared, and whose lock means nothing here.
+   * The word may be old: a page that was busy answers before it hears that its disk Worker has ended. Or it is from a tab that was
+   * open when the site's data was cleared, and whose lock means nothing here. The leader that this tab follows can only repeat
+   * itself, so its word needs no look at the lock.
    */
   private async hearLeader(here: Here): Promise<void> {
-    this.lastHere = here
-    if (this.current.role === Role.Follower) return this.follow(here)
-    if (!this.isSeeking || !(await this.isTaken())) return
-    if (!this.isSeeking || this.lastHere !== here) return
+    const { words, around } = this
+    const { leaderId, life } = here
+    words.set(leaderId, here)
+    const isTrue = this.isFollowing(leaderId) || (await this.asked(around.lock.isWith(life)))
+    // A later word of the same tab says more.
+    if (words.get(leaderId) !== here) return
+    words.delete(leaderId)
+    if (!isTrue || !(this.isSeeking || this.current.role === Role.Follower)) return
     this.stopAsking()
     this.endTurn(ANOTHER_LEADER)
     this.follow(here)
+  }
+  private isFollowing(id: string): boolean {
+    const { role, leaderId } = this.current
+    return role === Role.Follower && leaderId === id
   }
   /** It joins or starts, and has no volume. */
   private get isSeeking(): boolean {
@@ -282,7 +300,7 @@ export class Presence implements WorkspacePresence {
     this.update({ role: Role.Leader, leaderId: this.around.id })
   }
   private async started(turn: Turn, runtime: LeaderRuntime): Promise<void> {
-    if (this.turn !== turn) return dispose(runtime)
+    if (this.turn !== turn) return this.dispose(runtime)
     turn.answered(runtime)
     if (turn.hasEnded) return void this.end()
     if (this.current.role !== Role.Starting) return this.sayHere()
@@ -301,7 +319,8 @@ export class Presence implements WorkspacePresence {
     const { turn } = this
     // Before the app's start is called, it is about the runtime that the page had before.
     if (!turn?.isLaunched) return
-    if (news.fate === Fate.GivenUp) turn.giveUp()
+    if (news.fate === Fate.Starting) turn.life = news.life
+    else if (news.fate === Fate.GivenUp) turn.giveUp()
     else if (news.fate === Fate.Away) this.park(turn)
     else if (news.fate === Fate.Back) this.comeBack(turn)
     else if (news.fate === Fate.Lost) this.lose(news.loss)
@@ -335,8 +354,17 @@ export class Presence implements WorkspacePresence {
     const { turn } = this
     if (!turn) return
     this.turn = undefined
-    if (turn.runtime) this.keepUntil(dispose(turn.runtime))
+    if (turn.runtime) this.keepUntil(this.dispose(turn.runtime))
     turn.end(reason)
+  }
+  /** Somebody always hears that something was not saved: whoever calls `leave()`, or else the page's error handler. */
+  private async dispose(runtime: LeaderRuntime): Promise<void> {
+    try {
+      await runtime.dispose()
+    } catch (error) {
+      if (this.ending) this.failure ??= { error }
+      if (!this.isAwaited || this.failure?.error !== error) reportLater(error)
+    }
   }
   private keepUntil(end: Promise<void>): void {
     this.ends.add(end)
@@ -387,12 +415,3 @@ const errorOf = ({ reason, message }: OwnerLoss): Error =>
     : new Error(message)
 const asError = (error: unknown): Error =>
   error instanceof Error ? error : new Error(String(error))
-
-/** Nobody else may hear that something was not saved. */
-async function dispose(runtime: LeaderRuntime): Promise<void> {
-  try {
-    await runtime.dispose()
-  } catch (error) {
-    reportLater(error)
-  }
-}

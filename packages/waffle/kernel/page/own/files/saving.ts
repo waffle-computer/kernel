@@ -1,7 +1,7 @@
 /** What the disk has of the page's files. */
-import { fileState } from "../../../../store/disk/disk-hold.ts"
+import { isClosed } from "../../../../store/disk/disk-hold.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
-import { FileState, FIRST_VOLUME, Head, StoreErrno, volumesOf } from "../../../core.ts"
+import { FIRST_VOLUME, Head, StoreErrno, volumesOf } from "../../../core.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { canceled } from "../last-calls.ts"
 import type { Notices } from "../notices.ts"
@@ -65,7 +65,7 @@ export class Saving {
 
   /** The disk is closed for another tab or while the page is hidden. Programs live on. */
   get isParked(): boolean {
-    return fileState(this.files.w) === FileState.CLOSED
+    return isClosed(this.files.w)
   }
   /** Calls `look` when `isParked` may have changed. Answers how to end that. */
   watch(notices: Notices, look: () => void): () => void {

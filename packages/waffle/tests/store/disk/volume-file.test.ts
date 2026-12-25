@@ -147,6 +147,22 @@ test("one wrong comparison and lookups that fail for a while are no clear", asyn
   expect(await file.reopen()).toBe(true)
 })
 
+test("a file that is given up while the browser's storage fails is not looked for any more", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  file.close()
+  storage.failing = Infinity
+  const over = new AbortController()
+  const opening = file.reopen(over.signal)
+  over.abort("given up")
+  await expect(opening).rejects.toBe("given up")
+  storage.failing = 0
+  storage.calls.length = 0
+  await Bun.sleep(20)
+  expect(storage.calls).toEqual([])
+  expect(await file.reopen()).toBe(true)
+})
+
 test("whoever waited for the volume through a clear does not open it", async () => {
   const storage = new FakeStorage()
   const root = await VolumeFile.root(storage)

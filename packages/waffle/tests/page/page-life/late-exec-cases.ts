@@ -10,6 +10,7 @@ import {
   Downloads,
   Fate,
   type Handling,
+  LATE,
   NO_HANDLER,
   OTHER,
   SETTLE_MS,
@@ -313,6 +314,20 @@ export const lateExecCases: readonly PageCase[] = endingCases.concat(otherCases,
       await running.result
       await until("its words", () => said.includes("yes"))
       return [said, downloads.count(TOOL)]
+    },
+  },
+  {
+    name: "a shell looks in the next folder of PATH when the page can't bring the program from the first",
+    right: ["found\n", "", 1],
+    async got(place) {
+      const downloads = await Downloads.of(place.runtime)
+      await place.runtime.filesystem.writeFile("/tmp/text", "found\n")
+      const over = place.sh(`PATH=${LATE}:/usr/bin; cat /tmp/text`)
+      const first = `${LATE}/cat`
+      await downloads.whenAsked(first)
+      downloads.fail(first, Errno.EIO)
+      const { out, err } = await over
+      return [out, err, downloads.count(first)]
     },
   },
 ])

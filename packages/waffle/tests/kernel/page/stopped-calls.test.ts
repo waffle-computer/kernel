@@ -1,4 +1,4 @@
-/** What becomes of a page's call about a file when its system is stopped. Nobody has told this one of an end that begins before. */
+/** What a system without a volume does when it is stopped while somebody has the lock. Nobody has told this one of an end that begins before. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
@@ -15,7 +15,7 @@ const LIMIT_MS = 50
 /** Somebody has the lock and never gives it back. */
 const STUCK = 99
 
-test("a call that waits for a lock that never comes ends a while after its system was stopped", async () => {
+async function booted(): Promise<System> {
   const worker = new PlayedWorker()
   const booting = System.boot({
     locks: new PlayedLocks(),
@@ -24,7 +24,10 @@ test("a call that waits for a lock that never comes ends a while after its syste
   })
   while (!worker.onmessage) await Bun.sleep(1)
   worker.onmessage({ data: { ready: true } })
-  const system = await booting
+  return booting
+}
+test("a call that waits for a lock that never comes ends a while after its system was stopped", async () => {
+  const system = await booted()
   const { files } = system
   Atomics.store(files.w, Head.LOCK, STUCK)
   const call = files
@@ -34,4 +37,11 @@ test("a call that waits for a lock that never comes ends a while after its syste
   expect(await Promise.race([call, Bun.sleep(4 * LIMIT_MS)])).toBeUndefined()
   await system.stop()
   expect(await call).toBe(Errno.ECANCELED)
+})
+test("a system whose files are only in memory has saved all that there was to save, also when somebody keeps the lock", async () => {
+  const system = await booted()
+  Atomics.store(system.files.w, Head.LOCK, STUCK)
+  expect(await system.stop()).toBe(true)
+  // It did end without the lock.
+  expect(system.isCutShort).toBe(true)
 })

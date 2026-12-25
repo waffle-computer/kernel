@@ -15,6 +15,7 @@ export const FixedSearch = {
   ONE_MORE_TREE: "one more tree",
   PAGE_WITHOUT_TIME: "page without time",
   YOUNG_FIRST_RECORD: "young first record",
+  TORN_MARK: "torn mark",
 } as const
 export type FixedSearch = (typeof FixedSearch)[keyof typeof FixedSearch]
 export interface FixedInput {

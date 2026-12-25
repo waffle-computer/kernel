@@ -35,6 +35,8 @@ export interface Here {
   readonly kind: typeof Say.Here
   readonly rev: number
   readonly leaderId: string
+  /** The name of the leader's runtime. The browser knows by it whether that one still has the volume. */
+  readonly life: string
   /** Missing when the leader has another revision. */
   readonly phase?: Phase
   readonly published?: Published | undefined
@@ -64,11 +66,12 @@ const isName = (value: unknown): value is string => typeof value === "string" &&
 /** Another tab may have any version of this code. What this one doesn't understand is nothing. */
 export function readMessage(data: unknown, revision: number): Message | undefined {
   const fields = fieldsOf(data) ?? {}
-  const { kind, rev, leaderId } = fields
+  const { kind, rev, leaderId, life } = fields
   if (typeof rev !== "number") return undefined
   if (kind === Say.Probe) return { kind, rev }
   if (!isName(leaderId)) return undefined
-  if (kind === Say.Here) return readHere(fields, { kind, rev, leaderId }, rev === revision)
+  if (kind === Say.Here && isName(life))
+    return readHere(fields, { kind, rev, leaderId, life }, rev === revision)
   const { viewer } = fields
   if (kind !== Say.Show || rev !== revision || !isName(viewer)) return undefined
   return { kind, rev, leaderId, viewer }

@@ -12,7 +12,7 @@ const FORBIDDEN = "SecurityError"
  * A request that fails proves nothing. WebKit ends every request of a page that it suspends, and the holder of the lock
  * goes on. So it is made again until there is an answer.
  */
-async function insist<T>(ask: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function insist<T>(ask: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   for (;;) {
     try {
       return await ask()
@@ -56,6 +56,19 @@ export function isTaken(locks: Locks, name: string): Promise<boolean> {
   return insist(() =>
     locks.request(name, { ifAvailable: true, mode: "shared" }, (lock) => lock === null),
   )
+}
+
+/** Whether one and the same page or Worker has both locks now. */
+export async function haveSameHolder(
+  locks: Pick<LockManager, "query">,
+  one: string,
+  other: string,
+): Promise<boolean> {
+  const { held = [] } = await locks.query()
+  const holderOf = (name: string): string | undefined =>
+    held.find((lock) => lock.name === name)?.clientId
+  const holder = holderOf(one)
+  return holder !== undefined && holder === holderOf(other)
 }
 
 /**

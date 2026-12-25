@@ -1,5 +1,4 @@
 import {
-  DiskHold,
   FileState,
   Head,
   isDirty,
@@ -8,7 +7,7 @@ import {
   StoreErrno as Errno,
   type StoreSizes,
 } from "../../../kernel/core.ts"
-import { fileState, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { fileState, isLetGo, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../../store/disk/space.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { isLog, Recorder, type Write } from "../../../store/recorder.ts"
@@ -166,7 +165,7 @@ async function deletedAfterLastSave(start: Start, then: Then): Promise<void> {
     if (then === Then.LAST_FLUSH)
       file.flushed = () => {
         // The flushes before that one come while everything that has changed still waits.
-        if (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO || isDirty(w)) return
+        if (!isLetGo(w) || isDirty(w)) return
         told.put(store, "/large", 2, LARGE_PAGES)
       }
     yield* waitFor(FileState.CLOSED)

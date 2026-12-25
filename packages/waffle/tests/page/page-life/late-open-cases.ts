@@ -11,11 +11,12 @@ const HANDLED = "handled\n"
 const MOVED = "moved\n"
 const encoder = new TextEncoder()
 const TEXT = "brought\n"
-const { SIGCONT, SIGSTOP, SIGUSR1 } = Signal
+const LENGTH = `${TEXT.length} bytes\n`
+const { SIGALRM, SIGCHLD, SIGCONT, SIGINT, SIGSTOP, SIGUSR1 } = Signal
 
-async function opening({ runtime }: Place, way: string) {
+async function opening({ runtime }: Place, ...way: string[]) {
   const downloads = await Downloads.of(runtime)
-  const program = new Watched(runtime, OPENS, [way])
+  const program = new Watched(runtime, OPENS, way)
   await downloads.whenAsked(FILE)
   return { downloads, program }
 }
@@ -25,6 +26,13 @@ async function readsIt({ downloads, program }: Awaited<ReturnType<typeof opening
   const fates = downloads.fates(FILE)
   await downloads.bring(FILE, encoder.encode(TEXT))
   return [fates].concat((await program.ended()) as never)
+}
+/** Each one once the handler of the last one has run. */
+async function sendAll(program: Watched, signals: readonly Signal[]): Promise<void> {
+  for (const [at, signal] of signals.entries()) {
+    await program.send(signal)
+    await program.whenSaid(HANDLED.repeat(at + 1))
+  }
 }
 const moves = (way: string, name: string): PageCase => ({
   name,
@@ -36,7 +44,66 @@ const moves = (way: string, name: string): PageCase => ({
     return readsIt(scene)
   },
 })
-export const lateOpenCases: readonly PageCase[] = [
+interface Call {
+  readonly call: string
+  readonly way: string
+  /** What the program says when the file is there. */
+  readonly found: string
+  /** Why the kernel fails a case, for now. */
+  readonly failsOthers?: string
+  readonly failsInterrupt?: string
+}
+/** The two calls that wait for a name. */
+const CALLS: readonly Call[] = [
+  {
+    call: "open",
+    way: "plain",
+    found: TEXT,
+    failsOthers: "any handler without SA_RESTART ends an open that waits for a download",
+  },
+  {
+    call: "stat",
+    way: "stat",
+    found: LENGTH,
+    failsInterrupt: "no handler ends a stat that waits for a download, so Ctrl-C can't stop it",
+  },
+]
+/** The handlers have no SA_RESTART. */
+const ONCE = "once"
+
+const signalled = CALLS.flatMap(({ call, way, found, failsOthers, failsInterrupt }): PageCase[] => [
+  {
+    name: `${call} waits for the same download while handlers with SA_RESTART take one signal after the other`,
+    right: [[Fate.GOES_ON], HANDLED.repeat(3) + found, 0],
+    async got(place) {
+      const scene = await opening(place, way)
+      await sendAll(scene.program, [SIGINT, SIGCHLD, SIGALRM])
+      return readsIt(scene)
+    },
+  },
+  {
+    name: `${call} goes on waiting after SIGCHLD and SIGALRM, whatever their handlers say`,
+    right: [[Fate.GOES_ON], HANDLED.repeat(2) + found, 0],
+    fails: failsOthers,
+    async got(place) {
+      const scene = await opening(place, way, ONCE)
+      await sendAll(scene.program, [SIGCHLD, SIGALRM])
+      return readsIt(scene)
+    },
+  },
+  {
+    name: `${call} ends with EINTR, and so does the download, when a handler without SA_RESTART takes SIGINT`,
+    right: [`${HANDLED}EINTR\n`, 0, [Fate.ABORTED]],
+    fails: failsInterrupt,
+    async got(place) {
+      const { downloads, program } = await opening(place, way, ONCE)
+      await program.send(SIGINT)
+      await downloads.whenAborted(FILE)
+      return (await program.ended()).concat([downloads.fates(FILE)])
+    },
+  },
+])
+export const lateOpenCases: readonly PageCase[] = signalled.concat([
   moves(
     "chdir",
     "an open from the working directory still finds its file when another thread has left that one",
@@ -79,4 +146,4 @@ export const lateOpenCases: readonly PageCase[] = [
       return readsIt(scene)
     },
   },
-]
+])
