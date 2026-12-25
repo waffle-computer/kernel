@@ -7,6 +7,7 @@ interface InPage {
   readonly siteDisk: SiteDisk
 }
 const BYTES_IN_MIB = 1024 * 1024
+const mib = (bytes: number): string => `${Math.round(bytes / BYTES_IN_MIB)} MiB`
 // These run in the page.
 const emptyInPage = (): Promise<string | undefined> =>
   (globalThis as unknown as InPage).siteDisk.removeOthers([])
@@ -18,11 +19,8 @@ export const emptyDisk = (tab: TestPage): Promise<string | undefined> =>
   tab.evaluate(emptyInPage, undefined)
 
 export async function noteDiskUse(run: TestRun, tab: TestPage): Promise<void> {
-  const { most, now, quota } = await tab.evaluate(useInPage, undefined)
-  const [mostMiB, nowMiB, quotaMiB] = [most, now, quota].map((bytes) =>
-    Math.round(bytes / BYTES_IN_MIB),
-  )
+  const use = await tab.evaluate(useInPage, undefined)
   run.note(
-    `the site's disk: ${mostMiB} MiB used at most after a case, ${nowMiB} MiB at the end, of ${quotaMiB} MiB`,
+    `the site's files: ${mib(use.most)} at most after a case, ${mib(use.now)} at the end. The browser counts ${mib(use.counted)} of ${mib(use.quota)}`,
   )
 }
