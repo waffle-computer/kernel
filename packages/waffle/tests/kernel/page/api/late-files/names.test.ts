@@ -249,6 +249,24 @@ test("directories that others make below a prefix are lazy too", async () => {
   expect(questions()).toBe(1)
 })
 
+test("a look that failed is made again, although no name has changed since", async () => {
+  const reader = await start()
+  const { filesystem, program, files, pageFiles } = reader
+  await filesystem.mkdirp("/lib")
+  const { asked, load } = loaderOf(reader, { "/lib/own/file": "text" })
+  filesystem.registerLazyPaths({ prefixes: ["/lib"] }, load)
+  await program("stat", "/lib")
+  await looked()
+  const reads = spyOn(pageFiles, "readdir").mockReturnValueOnce(-StoreErrno.IO)
+  files.actFor(USER, USER)
+  expect(files.mkdir(ROOT_INO, "/lib/own", 0o755)).toBe(0)
+  await soon(() => reads.mock.calls.length > 0)
+  expect(reads.mock.results[0]?.value).toBe(-StoreErrno.IO)
+  await looked()
+  expect(await program("cat", "/lib/own/file")).toBe("text")
+  expect(asked).toEqual(["/lib/own/file"])
+})
+
 test("wrong registrations are refused, and a runtime ends while a loader never does", async () => {
   const { filesystem, program, runtime, calls } = await stuck(["/lib"])
   const { registerLazyPaths } = filesystem
