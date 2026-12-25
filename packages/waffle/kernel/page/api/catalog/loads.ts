@@ -5,7 +5,6 @@ import {
 } from "../../../../core/wasi/prepared-receipt.ts"
 import type { PackageProgram } from "../../types/programs.ts"
 import { hexOf } from "../../../late/source.ts"
-import { filesBeside, isPacked, packedIn, versionProblem } from "../../../worker/packed.ts"
 import { unlessAborted } from "../../own/aborts.ts"
 import { downloadOf } from "./download.ts"
 import type { Contents } from "./places.ts"
@@ -68,19 +67,7 @@ export function check(
   if (startsWith(bytes, SCRIPT)) return receipt
   if (!startsWith(bytes, WASM)) throw new NotRunnable(path, "is neither WebAssembly nor a script")
   if (!isWhole(bytes)) throw new NotRunnable(path, "is cut off")
-  if (receipt && isPacked(bytes)) checkPacked(path, bytes, receipt)
   return receipt
-}
-/** What the build has written into a program counts only when its receipt has shown whose bytes these are. */
-function checkPacked(path: string, bytes: Uint8Array, { copies }: PreparedReceipt): void {
-  const problem = versionProblem(packedIn(bytes))
-  if (problem) throw new NotRunnable(path, problem)
-  const files = filesBeside(bytes)
-  if (copies && copies.length !== files)
-    throw new NotRunnable(
-      path,
-      `comes with ${files} files of copies for fork, and its receipt has ${copies.length} addresses`,
-    )
 }
 const startsWith = (bytes: Uint8Array, magic: readonly number[]): boolean =>
   magic.every((byte, at) => bytes[at] === byte)

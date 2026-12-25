@@ -197,6 +197,7 @@ test("a Worker that ends while others wait for another file changes nothing for 
   expect(await stays.answer).toHaveProperty("module")
   // What nobody waited for any more was no failure.
   expect(await ask(wanted()).answer).toHaveProperty("module")
-  expect(requests.map(({ cache }) => cache)).not.toContain("reload")
+  const copies = at("/tool.fork.wasm?build=new")
+  expect(requests).toEqual([copies, at("/wafflify.wasm"), copies])
   expect(told).toEqual([])
 })

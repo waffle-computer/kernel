@@ -7,6 +7,7 @@ import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
   Errno,
@@ -291,6 +292,7 @@ export function makeRuntime(
     watches: () => addedTo(kernel).watches,
     bring,
     placeCopies: (program, addresses) => void placed.set(program, addresses),
+    packedProblem,
     stop: () => {
       worker.stop()
       return Promise.resolve(true)

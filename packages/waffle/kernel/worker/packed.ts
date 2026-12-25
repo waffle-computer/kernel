@@ -79,6 +79,18 @@ export function filesBeside(source: Uint8Array): number {
   )
   return fork && !isInside ? fork.files : 0
 }
+/** Why the kernel can't run a program that its build has packed, or not with these addresses of its files of copies. */
+export function packedProblem(
+  source: Uint8Array,
+  addresses: readonly string[] | undefined,
+): string | undefined {
+  if (!isPacked(source)) return undefined
+  const problem = versionProblem(packedIn(source))
+  if (problem) return problem
+  const files = filesBeside(source)
+  if (!addresses || addresses.length === files) return undefined
+  return `comes with ${files} files of copies for fork, and its receipt has ${addresses.length} addresses`
+}
 export const forkInside = (module: WebAssembly.Module): ArrayBuffer | undefined =>
   WebAssembly.Module.customSections(module, FORK_SECTION)[0]
 /** Which build a file of copies is from. */

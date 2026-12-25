@@ -16,7 +16,10 @@ import { check, type Load, NotRunnable } from "./loads.ts"
 import type { Contents, Places } from "./places.ts"
 import { vouchFor } from "./vouching.ts"
 
-export interface PayloadParts extends Pick<Machine, "image" | "bring" | "placeCopies"> {
+export interface PayloadParts extends Pick<
+  Machine,
+  "image" | "bring" | "placeCopies" | "packedProblem"
+> {
   readonly places: Places
   readonly store: PageStore
 }
@@ -105,7 +108,10 @@ export class Payload {
     const [path] = paths
     const prepared = check(path, bytes, contents, receipt)
     const parts = await this.parts
-    const { image, bring } = parts
+    const { image, bring, packedProblem } = parts
+    // What the build has written into a program counts only when its receipt has shown whose bytes these are.
+    const problem = prepared && packedProblem(bytes, prepared.copies)
+    if (problem) throw new NotRunnable(path, problem)
     // Before a file has the bytes, or a Worker could take them for those of a stranger.
     if (prepared && !vouchFor(parts, contents, prepared))
       throw new NotRunnable(path, "is one more than the kernel can know")

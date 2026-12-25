@@ -5,6 +5,7 @@ import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
 import { SystemImage } from "../../late/system-image.ts"
 import type { Life, Machine } from "../api/page.ts"
+import { packedProblem } from "../../worker/packed.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
 import { AsRoot } from "./as-root.ts"
@@ -31,6 +32,7 @@ export async function startMachine(
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
     placeCopies: (...given) => system.forkFiles.place(...given),
+    packedProblem,
     // Whoever has lost the volume was told of it, and has nothing left to save.
     stop: async () => (await system.stop()) || system.loss !== undefined,
   }
