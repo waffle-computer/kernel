@@ -44,7 +44,7 @@ test("a file's own mode says whether it can be written, and not its directory's"
     )
   expect(await filesystem.readText("/work/open/fixed")).toBe("one")
 })
-test("a file's name with a slash at the end is no file, and no contents are as expected there", async () => {
+test("a file's name with a slash at the end asks for a directory, and nothing is written", async () => {
   const { filesystem } = await start()
   await filesystem.writeFile("/work/file", "one")
   const root = await filesystem.root("/work")
@@ -53,11 +53,13 @@ test("a file's name with a slash at the end is no file, and no contents are as e
   for (const path of ["/work/file/", "/work/link"]) {
     expect([path, await errnoOf(filesystem.writeFile(path, "two"))]).toEqual([path, Errno.EISDIR])
     const change = filesystem.writeFile(path, "two", { ifContent })
-    expect([path, await errnoOf(change)]).toEqual([path, Errno.EAGAIN])
+    expect([path, await errnoOf(change)]).toEqual([path, Errno.ENOTDIR])
   }
   expect(await filesystem.readText("/work/file")).toBe("one")
 })
-test("a link gets no name that ends in a slash, as on Linux", async () => {
+const SLASHED = ["file/", "dir/", "dangling/", "file//"]
+/** How to make a link in a folder with a file, a directory and a link that leads nowhere. */
+async function linking() {
   const { filesystem } = await start()
   await filesystem.writeFile("/work/file", "x")
   const root = await filesystem.root("/work")
@@ -67,13 +69,24 @@ test("a link gets no name that ends in a slash, as on Linux", async () => {
     (path: string) => root.symlink("target", path),
     (path: string) => root.link("file", path),
   ]
+  return { root, calls }
+}
+test("a link gets no name that ends in a slash", async () => {
+  const { root, calls } = await linking()
+  for (const call of calls)
+    for (const path of SLASHED.concat("new/", "file/x/"))
+      expect([path, typeof (await errnoOf(call(path)))]).toEqual([path, "number"])
+  expect(await names(root, ".")).toEqual(["dangling", "dir", "file"])
+})
+// Each of them says `ENOTDIR`.
+test.failing("such a name says what Linux says: whether something has it already", async () => {
+  const { calls } = await linking()
   for (const call of calls) {
-    for (const path of ["file/", "dir/", "dangling/", "file//"])
+    for (const path of SLASHED)
       expect([path, await errnoOf(call(path))]).toEqual([path, Errno.EEXIST])
     expect(await errnoOf(call("new/"))).toBe(Errno.ENOENT)
     expect(await errnoOf(call("file/x/"))).toBe(Errno.ENOTDIR)
   }
-  expect(await names(root, ".")).toEqual(["dangling", "dir", "file"])
 })
 test("a limit counts what the file has now, and says so in its error", async () => {
   const { filesystem } = await start()

@@ -9,17 +9,19 @@ afterEach(endAll)
 
 /** Two of these in a row are longer than the 4,096 bytes of a path. */
 const LEVELS = Array.from({ length: 1_500 }, () => "d").join("/")
+/** A listing has them in any order, so one of them alone could come after the volume. */
+const NEIGHBORS = Array.from({ length: 16 }, (_, at) => `n${10 + at}`)
 const PAGES = 16_384
 const FEW_PAGES = 512
 const PIECE = 1 << 14
 const LIMIT_MS = 60_000
 
-/** `/work/tree` has an empty directory, and below `z` more levels than a path can name. The last one may have a volume in it. */
+/** `/work/tree` has some empty directories, and below `z` more levels than a path can name. The last one may have a volume in it. */
 async function deepTree(hasVolume: boolean): Promise<RootedFilesystem> {
   const { filesystem, files } = await start({ pages: PAGES })
   const work = await filesystem.root("/work")
   await work.mkdir(`tree/z/${LEVELS}`, { recursive: true })
-  await work.mkdir("tree/a-first")
+  for (const name of NEIGHBORS) await work.mkdir(`tree/${name}`)
   await work.mkdir(`lower/${LEVELS}`, { recursive: true })
   if (hasVolume) await mountAt(files, `/work/lower/${LEVELS}/disk`)
   await work.rename("lower", `tree/z/${LEVELS}/lower`)
@@ -40,7 +42,7 @@ test(
   async () => {
     const work = await deepTree(true)
     expect(await errnoOf(work.unlink("tree", { recursive: true }))).toBe(Errno.EBUSY)
-    expect(await names(work, "tree")).toEqual(["a-first", "z"])
+    expect(await names(work, "tree")).toEqual(NEIGHBORS.concat("z"))
   },
   LIMIT_MS,
 )

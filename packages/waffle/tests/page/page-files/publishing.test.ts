@@ -70,7 +70,7 @@ for (const [what, ask] of Object.entries(ASKS))
 test("a request whose save failed is never called saved, and the next page knows nothing of it", async () => {
   const file = new Moments()
   const { runtime, filesystem } = await fileRuntime({ disk: Disk.CALM, file })
-  onTestFinished(() => runtime.dispose().catch(() => {}))
+  onTestFinished(() => runtime.dispose())
   const root = await filesystem.root("/")
   await root.replaceFile("b", bytesOf("saved"), durable("earlier"))
   const ask = (durability: Durability) =>
@@ -90,7 +90,7 @@ test("a request whose save failed is never called saved, and the next page knows
   expect(await errnoOf(filesystem.writeFile("/c", "late"))).toBe(Errno.EIO)
   expect(await errnoOf(root.sync())).toBe(Errno.EIO)
   const left = new MemoryFile(file.crashed(() => false))
-  await expect(runtime.dispose()).rejects.toThrow()
+  await runtime.dispose()
 
   const next = await start({ disk: Disk.CALM, file: left })
   const again = await next.filesystem.root("/")

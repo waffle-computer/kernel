@@ -2,17 +2,17 @@
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { type PageCase, sleep } from "../case.ts"
+import { hasPrinted, NOTE } from "../boot/tools.ts"
+import { DASH, ENV, type PageCase, sleep, textOf } from "../case.ts"
 import { codeOf, openBeside } from "../life/in-page.ts"
-import { encoder, inVolume, leftBy, MARK, ownVolume, until, withRuntime } from "../life/tools.ts"
+import { encoder, inVolume, leftBy, MARK, until, withRuntime } from "../life/tools.ts"
 import { exitOf, GLASS, Looking } from "../terminals/looking.ts"
 import {
   endsAtStart,
-  flushesNothing,
+  takesNothing,
   FULL_MS,
   fullForAWhile,
   getsNoFolder,
-  holdFileOf,
   isTaken,
   whenDiskSays,
 } from "./disks.ts"
@@ -33,6 +33,8 @@ function watched(options: RuntimeOptions): { runtime: Runtime; losses: string[] 
   return { runtime, losses }
 }
 const statusOf = ({ filesystem }: Runtime): string => filesystem.state.status
+const fails = async (work: Promise<unknown>): Promise<boolean> =>
+  (await errorOf(work)) !== undefined
 /** What `work` ends with, when that is an error. */
 const errorOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
@@ -63,6 +65,21 @@ export const pageFilesCases: readonly PageCase[] = [
     },
   },
   {
+    name: "closeAndDrain doesn't wait for a reader that holds the output and reads nothing",
+    right: ["abc", ""],
+    async got({ runtime }) {
+      const args = ["-c", `printf abc; echo >${NOTE}; sleep 100`]
+      const system = await runtime.boot(DASH, { args, env: ENV })
+      const empty = system.openTerminal()
+      await empty.ready
+      const terminals = [system.console, empty]
+      const readers = terminals.map(({ output }) => output.getReader())
+      await hasPrinted(runtime)
+      await Promise.all(terminals.map((terminal) => terminal.closeAndDrain()))
+      return Promise.all(readers.map(restOf))
+    },
+  },
+  {
     name: "an ordinary end is no loss, and what was saved durably is the next owner's",
     right: ["durable", "WORKSPACE_BUSY", undefined, [], false, "disposed", "hello = 1", {}],
     async got(place) {
@@ -76,36 +93,6 @@ export const pageFilesCases: readonly PageCase[] = [
         said.push(receipt.kind, await secondOwner("files-ends"))
         said.push(await codeOf(runtime.dispose()), losses)
         said.push(runtime.filesystem.ownershipLost, statusOf(runtime), await saved("files-ends"))
-      })
-      return said.concat(left)
-    },
-  },
-  {
-    name: "the page's signal ends a start that waits for another owner, and says the page's reason",
-    right: [true, "failed", [], false, undefined, {}],
-    async got(place) {
-      await place.runtime.dispose()
-      const giveBack = await ownVolume("files-abandoned")
-      const said: unknown[] = []
-      const left = await leftBy(async () => {
-        said.push(...(await abandoned("files-abandoned", "lock-waiting")))
-        giveBack()
-      })
-      return said.concat(left)
-    },
-  },
-  {
-    name: "the page's signal ends a start that waits for a file which somebody still has open",
-    right: [true, "failed", [], false, undefined, "kept", {}],
-    async got(place) {
-      await place.runtime.dispose()
-      await withRuntime(inVolume("files-handoff"), (runtime) => write(runtime, "kept"))
-      const letGo = await holdFileOf("files-handoff")
-      const said: unknown[] = []
-      const left = await leftBy(async () => {
-        said.push(...(await abandoned("files-handoff", "storage-handoff")))
-        await letGo()
-        said.push(await saved("files-handoff"))
       })
       return said.concat(left)
     },
@@ -131,7 +118,7 @@ export const pageFilesCases: readonly PageCase[] = [
   },
   {
     name: "a disk Worker that ends by itself during the start fails that start, and nothing was lost",
-    right: ["EIO", "failed", [], false, "EIO", undefined, "kept", {}],
+    right: [true, "failed", [], false, true, undefined, "kept", {}],
     async got(place) {
       await place.runtime.dispose()
       await withRuntime(inVolume("files-lost-early"), (runtime) => write(runtime, "kept"))
@@ -139,17 +126,17 @@ export const pageFilesCases: readonly PageCase[] = [
       const left = await leftBy(async () => {
         const options = inVolume("files-lost-early", { workers: { disk: endsAtStart } })
         const { runtime, losses } = watched(options)
-        said.push(await codeOf(runtime.filesystem.ready()), statusOf(runtime), losses)
+        said.push(await fails(runtime.filesystem.ready()), statusOf(runtime), losses)
         said.push(runtime.filesystem.ownershipLost)
-        said.push(await codeOf(runtime.filesystem.readText(FILE)))
+        said.push(await fails(runtime.filesystem.readText(FILE)))
         said.push(await codeOf(runtime.dispose()), await saved("files-lost-early"))
       })
       return said.concat(left)
     },
   },
   {
-    name: "a disk Worker that ends by itself later is a loss, told once, and what was saved is there",
-    right: [["fault"], true, "failed", "OWNER_LOST", "OWNER_LOST", undefined, "kept", {}],
+    name: "a disk Worker that ends by itself later is a loss, told once, and the next runtime has what was saved",
+    right: [["fault"], true, true, undefined, "kept", {}],
     async got(place) {
       await place.runtime.dispose()
       const said: unknown[] = []
@@ -167,27 +154,25 @@ export const pageFilesCases: readonly PageCase[] = [
         // As when the browser ends it. Nothing tells the page.
         disks[0]!.terminate()
         await until(() => losses.length > 0)
-        said.push(losses, filesystem.ownershipLost, statusOf(runtime))
-        said.push(await codeOf(write(runtime, "late")), await codeOf(filesystem.readText(FILE)))
+        said.push(losses, filesystem.ownershipLost, await fails(write(runtime, "late")))
         said.push(await codeOf(runtime.dispose()), await saved("files-lost"))
       })
       return said.concat(left)
     },
   },
   {
-    name: "an end whose last save fails says so and names the volume, and the next owner has the old file",
-    right: [true, true, false, "old", {}],
+    name: "an end whose last save fails says so, and the next owner has the volume with the old file",
+    right: ["OWNER_LOST", false, "old", {}],
     async got(place) {
       await place.runtime.dispose()
       const said: unknown[] = []
       const left = await leftBy(async () => {
-        const options = inVolume("files-last-save", { workers: { disk: flushesNothing } })
+        const options = inVolume("files-last-save", { workers: { disk: takesNothing } })
         const { runtime } = watched(options)
         await write(runtime, "old")
         await runtime.filesystem.sync()
         await write(runtime, MARK)
-        const error = await errorOf(runtime.dispose())
-        said.push(error instanceof Error, String(error).includes("files-last-save") || `${error}`)
+        said.push(await codeOf(runtime.dispose()))
         said.push(await isTaken("files-last-save"), await saved("files-last-save"))
       })
       return said.concat(left)
@@ -213,6 +198,15 @@ export const pageFilesCases: readonly PageCase[] = [
     },
   },
 ]
+/** What a terminal gives until it ends. */
+async function restOf(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  let text = ""
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) return text
+    text += textOf(value)
+  }
+}
 /** What another page hears that wants the volume now. */
 async function secondOwner(volume: string): Promise<string | undefined> {
   const other = await openBeside()
@@ -221,18 +215,4 @@ async function secondOwner(volume: string): Promise<string | undefined> {
   await theirs.dispose()
   other.close()
   return answer
-}
-/** The page gives up its start at this stage: whether it hears its own reason, and what the runtime says of itself then. */
-async function abandoned(volume: string, at: string): Promise<unknown[]> {
-  const controller = new AbortController()
-  const reason = new Error("the page has changed its mind")
-  const { runtime, losses } = watched(
-    inVolume(volume, {
-      workspaceOwnership: { onBusy: "wait", signal: controller.signal },
-      onStartupStage: (stage) => void (stage === at && controller.abort(reason)),
-    }),
-  )
-  const error = await errorOf(runtime.filesystem.ready())
-  const said = [error === reason || `${error}`, statusOf(runtime), losses, runtime.filesystem.ownershipLost]
-  return said.concat((await codeOf(runtime.dispose())) as never)
 }

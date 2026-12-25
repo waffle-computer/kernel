@@ -1,4 +1,4 @@
-/** Disk Workers that go wrong in a way that the test chooses, and somebody who keeps a volume's file open. */
+/** Disk Workers that go wrong in a way that the test chooses. */
 import { MARK, volumeLock } from "../life/tools.ts"
 
 const CHANNEL = "played-disk"
@@ -36,11 +36,12 @@ export const getsNoFolder = playedDisk(`
     say()
     return new Promise(() => {})
   }`)
-/** Once it was given the marked text, no flush works. */
-export const flushesNothing = playedDisk(`
+/** From the marked text on, the device takes nothing any more. */
+export const takesNothing = playedDisk(`
+  let isGone = false
   prototype.write = function (from, options) {
-    if (isMarked(from))
-      prototype.flush = () => { throw new DOMException("the device is gone", "UnknownError") }
+    isGone ||= isMarked(from)
+    if (isGone) throw new DOMException("the device is gone", "UnknownError")
     return write.call(this, from, options)
   }`)
 /** Once it was given the marked text, it is full for a second. */
@@ -62,30 +63,6 @@ export function whenDiskSays(): Promise<void> {
   })
 }
 
-/** Keeps the file of a volume open, as a page that is closing does, until the answer is called. */
-export async function holdFileOf(volume: string): Promise<() => Promise<void>> {
-  const worker = started(`
-    const root = await navigator.storage.getDirectory()
-    let handle
-    for await (const name of root.keys())
-      if (name.startsWith(${JSON.stringify(`${volume}.`)}))
-        handle = await (await root.getFileHandle(name)).createSyncAccessHandle()
-    onmessage = () => {
-      handle.close()
-      postMessage("closed")
-    }
-    postMessage(handle ? "held" : "there is no volume")`)
-  const answer = (): Promise<unknown> =>
-    new Promise((resolve) => (worker.onmessage = ({ data }) => resolve(data)))
-  const first = await answer()
-  if (first !== "held") throw new Error(String(first))
-  return async () => {
-    const closed = answer()
-    worker.postMessage("close")
-    await closed
-    worker.terminate()
-  }
-}
 export const isTaken = async (volume: string): Promise<boolean> => {
   const { held = [] } = await navigator.locks.query()
   return held.some(({ name }) => name === volumeLock(volume))
