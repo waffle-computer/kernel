@@ -1,5 +1,5 @@
 /** A lookup that waits for a name goes on in the directory where it began, although another thread leaves that one meanwhile. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
 import {
   type CombinedCalls,
@@ -33,6 +33,12 @@ const CALLS: Readonly<Record<string, (world: World, task: Task) => number>> = {
   stat: ({ calls }, task) => calls.stat(task, AT_CWD, NAME, true, stat),
   access: ({ calls }, task) => calls.access(task, AT_CWD, NAME, 0, true),
   link: ({ calls }, task) => calls.link(task, AT_CWD, NAME, false, AT_CWD, "linked"),
+}
+
+type PathCall = (world: World, task: Task, path: (name: string) => string) => number
+const PATHS: Readonly<Record<string, (name: string) => string>> = {
+  "a relative": (name) => name,
+  "an absolute": (name) => `${BEFORE}/${name}`,
 }
 
 /** A process with two threads whose page can bring names into `/open`. */
@@ -69,6 +75,44 @@ for (const { name, call, endsToo } of ways)
     expect(kept(world, task)).toBe(0)
     expect(calls.getcwd(task)).toBe(AFTER)
   })
+
+/** How often a call that need not wait takes the lock: only for what it changes. */
+const TURNS: Readonly<Record<string, readonly [turns: number, call: PathCall]>> = {
+  stat: [0, ({ calls }, task, path) => calls.stat(task, AT_CWD, path(NAME), true, stat)],
+  access: [0, ({ calls }, task, path) => calls.access(task, AT_CWD, path(NAME), 0, true)],
+  mkdir: [1, ({ calls }, task, path) => calls.mkdir(task, AT_CWD, path("made"), 0o777)],
+  link: [
+    1,
+    ({ calls }, task, path) => calls.link(task, AT_CWD, path(NAME), false, AT_CWD, path("linked")),
+  ],
+  rename: [
+    1,
+    ({ calls }, task, path) => calls.rename(task, AT_CWD, path(NAME), AT_CWD, path("renamed")),
+  ],
+}
+for (const [name, [turns, call]] of Object.entries(TURNS))
+  for (const [way, path] of Object.entries(PATHS))
+    test(`with threads, ${name} with ${way} path takes the lock ${turns} times when it need not wait`, async () => {
+      const { world, calls, task } = scene(true)
+      await world.files.put(`${BEFORE}/${NAME}`, new Uint8Array(3), 0o666)
+      const taken = spyOn(world.kernel.mutex, "noteWork")
+      expect(letGo(calls, task, call(world, task, path))).toBe(0)
+      expect(taken).toHaveBeenCalledTimes(turns)
+    })
+
+test("a call that waits begins in the new directory when the other thread leaves the old one before it is kept", async () => {
+  const { world, calls, task, asked } = scene(true)
+  const { files } = world
+  files.questions.tell = (question) => {
+    asked.push(question)
+    if (asked.length === 1) calls.enter(task.home, ROOT_INO, AFTER)
+  }
+  expect(letGo(calls, task, CALLS.stat!(world, task))).toBe(BLOCK)
+  expect(kept(world, task)).toBe(0)
+  await files.put(`${AFTER}/${NAME}`, new Uint8Array(3), 0o666)
+  expect(letGo(calls, task, CALLS.stat!(world, task))).toBe(0)
+  expect(kept(world, task)).toBe(0)
+})
 
 test("a call that begins anew after a handler begins where the process is by then", async () => {
   const { world, calls, task, asked } = scene(true)

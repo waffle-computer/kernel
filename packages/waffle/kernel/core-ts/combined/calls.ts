@@ -274,6 +274,23 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (kept !== 0) return kept
     return this.kernel.hasThreads(p.slot) ? this.keepFile(p, AT_CWD) + 1 : this.kernel.proc(p.home, P.Cwd)
   }
+  /**
+   * The same for a call that changes nothing before it waits. Most never wait, and to keep a file takes the lock twice. So
+   * this one is kept when the call has to wait, see `letGo`.
+   */
+  private startCwd(p: Task): number {
+    const kept = p.threaded ? this.keptCwd(p) : 0
+    if (kept !== 0) return kept
+    const cwd = this.kernel.proc(p.home, P.Cwd)
+    if (p.threaded) p.startedIn = cwd
+    return cwd
+  }
+  /** Nothing has happened yet. So if another thread has left the directory just now, the call begins in the new one. */
+  private keepStart(p: Task): void {
+    const { startedIn } = p
+    p.startedIn = 0
+    if (startedIn !== 0 && startedIn === this.kernel.proc(p.home, P.Cwd)) this.keepCwd(p)
+  }
   /** The one that the call has kept already, or 0. */
   keptCwd(p: Task): number {
     return (p.uses.find(({ fd }) => fd === AT_CWD)?.file ?? NONE) + 1
@@ -297,7 +314,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.followed(path.length)
     const first = path.charCodeAt(0)
     if (first === SLASH) return this.fast.base(p.slot, dirfd, first, 0)
-    if (dirfd === AT_CWD) return this.fast.base(p.slot, dirfd, first, this.keepCwd(p))
+    if (dirfd === AT_CWD) return this.fast.base(p.slot, dirfd, first, this.startCwd(p))
     const file = this.fileOf(p, dirfd)
     return file < 0 ? -EBADF : this.fast.base(p.slot, dirfd, first, file + 1)
   }
@@ -334,6 +351,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
 
   open(p: Task, dirfd: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number): number {
+    // It can make the file and then wait, so it stays in one directory from the start.
+    if (dirfd === AT_CWD && path.charCodeAt(0) !== SLASH) this.keepCwd(p)
     const dir = this.base(p, dirfd, path)
     return this.files.waited(dir < 0 ? dir : this.openIn(p, dir, path, follow, oflags, access, fdflags, mode))
   }
@@ -438,7 +457,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   /** What an import answers. Unless it has to wait, its open files are not used any more. */
   letGo<Result>(p: Task, result: Result): Result {
-    if (p.uses.length === 0 || result === BLOCK) return result
+    if (result === BLOCK) {
+      this.keepStart(p)
+      return result
+    }
+    p.startedIn = 0
+    if (p.uses.length === 0) return result
     p.uses.length = 0
     this.kernel.releaseFiles(p.slot)
     return result

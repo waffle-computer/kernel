@@ -95,6 +95,8 @@ export class Task {
    * over. The tables know them too, as `P.Uses`. Empty when the process has one thread.
    */
   readonly uses: { readonly fd: number; readonly file: number }[] = []
+  /** The working directory where the call has begun without keeping it, as a row plus one, or 0, see `CombinedCalls.startCwd`. */
+  startedIn = 0
   /** The program that it waited for last. */
   awaited: Program | undefined
   /** What a second or later thread began with. A child that it forks has it too. */
