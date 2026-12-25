@@ -72,7 +72,7 @@ const WITHOUT_LOCK: Reasons = {
   "lock::wake_everybody": "the same",
   "edit::wake_disk": "the word on which the disk Worker sleeps",
   "terminals::page::type_keys": "only the page types on a terminal that it holds",
-  "terminals::page::look_at":
+  "terminals::page::look_at_terminal":
     "only the page looks at it, and a swap leaves alone what a program has thrown away",
   "terminals::page::ask_size": "what the page asks for, which only whoever has the lock takes away",
   "terminals::page::ask_end": "the same, and it stays",

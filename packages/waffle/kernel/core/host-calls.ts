@@ -114,7 +114,7 @@ export interface WithoutLock {
   set_room(workers: number): undefined
   allow(worker: number, birth: number): undefined
   type_keys(caller: number, terminal: number, bytes: number): number
-  look_at(caller: number, terminal: number, bytes: number): number
+  look_at_terminal(caller: number, terminal: number, bytes: number): number
   ask_size(terminal: number, rows: number, columns: number): undefined
   ask_end(terminal: number): undefined
   has_left(terminal: number): number
@@ -188,7 +188,12 @@ export abstract class HostCalls {
   lookAt(terminal: number, into: Uint8Array): number {
     let sum = 0
     while (sum < into.length) {
-      const count = this.withoutLock("look_at", this.caller(0), terminal, into.length - sum)!
+      const count = this.withoutLock(
+        "look_at_terminal",
+        this.caller(0),
+        terminal,
+        into.length - sum,
+      )!
       if (count === 0) break
       into.set(this.stage.subarray(0, count), sum)
       sum += count

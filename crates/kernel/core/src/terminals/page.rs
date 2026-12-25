@@ -35,7 +35,7 @@ pub extern "C" fn type_keys(caller: u32, terminal: u32, bytes: u32) -> u32 {
 }
 /// What was printed and nobody has seen yet goes onto the page's stage, up to `bytes` of it. Answers how much that is.
 #[unsafe(no_mangle)]
-pub extern "C" fn look_at(caller: u32, terminal: u32, bytes: u32) -> u32 {
+pub extern "C" fn look_at_terminal(caller: u32, terminal: u32, bytes: u32) -> u32 {
     let terminal = TerminalId::at(terminal);
     let row = terminal.row();
     let out_tail = row.ends().out_tail();
