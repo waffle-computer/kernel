@@ -20,6 +20,8 @@ export interface ForkList {
 export interface PackTestOptions extends Pick<PackOptions, "checked" | "insideBytes"> {
   readonly list?: ForkList | undefined
 }
+/** These functions are on the stack for `x=$(...)`, and not for `(...)`. */
+export const FOR_SUBSTITUTION = { dash: 14, bash: 596 } as const
 /** Up to this many bytes, so none: all copies are files. */
 export const APART = { insideBytes: 0 } as const
 

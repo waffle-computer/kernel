@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { after, before, test } from "node:test"
 import { resolve } from "node:path"
+import { pathToFileURL } from "node:url"
+import { readPreparedReceipt } from "../packages/waffle/core/wasi/prepared-receipt.ts"
 import { ContinuationAbi } from "../packages/waffle/interrupt/continuation-abi.ts"
 import {
   loadProgramPacking,
@@ -46,10 +48,7 @@ function staged(
   mkdirSync(out, { recursive: true })
   const path = resolve(out, "program.wasm")
   const prepare = packing(wafflify, { id: "program", ...options })
-  const receipt = stageProgram(source, path, verification, undefined, {
-    prepare,
-    emitReferences: false,
-  })
+  const receipt = stageProgram(source, path, verification, undefined, { prepare })
   const bytes = readFileSync(path)
   validatePreparedProgram(receipt, bytes)
   const { packed } = receipt.operations.at(-1) as PackedProgramOperation
@@ -59,11 +58,7 @@ function staged(
     assert.deepEqual(programBytesIdentity(copies), identity)
     assert.ok(WebAssembly.validate(copies))
   }
-  const files = stagedProgramFiles(
-    "program",
-    { prepare, emitReferences: false },
-    packed.copies.length,
-  )
+  const files = stagedProgramFiles("program", { prepare }, packed.copies.length)
   assert.deepEqual(readdirSync(out).toSorted(), files.toSorted())
   return { ...packed, output: receipt.output }
 }
@@ -94,6 +89,28 @@ test("another list gives another program, so a page never takes files of both", 
   assert.deepEqual(again, often)
   assert.deepEqual(seldom!.program, often!.program)
   assert.notEqual(seldom!.output.sha256, often!.output.sha256)
+})
+
+/** What a package's index imports. Each call reads the file again. */
+async function generated() {
+  const { href } = pathToFileURL(resolve(directory, "dist/program-prepared.ts"))
+  const { prepared } = (await import(`${href}?${++imports}`)) as { prepared: unknown }
+  return readPreparedReceipt(prepared)
+}
+let imports = 0
+
+test("the generated module says where the files of copies are", async () => {
+  const { output } = staged(forking, { ...apart, usualForks: ["often"] })
+  const prepared = await generated()
+  assert.deepEqual({ ...prepared.output }, output)
+  assert.deepEqual(
+    prepared.copies,
+    [".fork.wasm", ".fork-rest.wasm"].map(
+      (suffix) => pathToFileURL(resolve(directory, `dist/program${suffix}`)).href,
+    ),
+  )
+  staged(forking, {})
+  assert.equal((await generated()).copies, undefined)
 })
 
 test("staging removes the files that an earlier program had more", () => {

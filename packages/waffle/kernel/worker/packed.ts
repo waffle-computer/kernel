@@ -7,7 +7,7 @@ import type { FirstMemory } from "./first-memory.ts"
 import type { ForkParts } from "./program.ts"
 import { Cursor, Section, sections } from "./wasm-code.ts"
 
-/** Of what `pack` makes of a program. Another one may mean other things, so each kernel runs only its own. */
+/** Of what `pack` makes of a program. Another one may mean other things, so each kernel runs only its own. A new one needs a new `waffleHostInterface`, see `docs/host-abi.md`. */
 export const PACK_VERSION = 1
 
 /** What the kernel has to know about a packed program. It is the last section of its file, so a copy of the file still runs. */
@@ -37,8 +37,7 @@ export const BUILD_SECTION = "waffle.build"
 const textOf = (bytes: AllowSharedBufferSource | undefined): string =>
   new TextDecoder().decode(bytes)
 
-export const isPacked = (source: Uint8Array): boolean =>
-  textOf(source.slice(-LAST.length)) === LAST
+export const isPacked = (source: Uint8Array): boolean => textOf(source.slice(-LAST.length)) === LAST
 /** The name and the content of that section. */
 export const sectionOf = (
   about: Omit<Packed, "version" | "tool">,
