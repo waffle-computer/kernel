@@ -5,7 +5,12 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
-import { FD_CLOEXEC } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import {
+  FD_CLOEXEC,
+  FILE_BASE,
+  FileKind,
+  PROC_BASE,
+} from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
@@ -18,7 +23,7 @@ import {
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Disposition, Errno, F, P, Signal } from "../core.ts"
-import { stopClock } from "../world.ts"
+import { OTHER, stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -516,6 +521,45 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("close one in the middle", program.close(second), 0)
     tells(f, program, third, "nothing comes through", "")
     tells(f, program, first, "below it all is as before", "6 in")
+    isGood(f, h)
+  },
+  "a chain of epolls that grows at its lower end"(f) {
+    const [h, program] = programOf()
+    const epolls = Array.from({ length: 6 }, () => program.epoll()!)
+    const said = epolls.slice(1).map((inner, i) => program.watch(epolls[i]!, inner))
+    f.equal("each one below the last", said.join(), `0,0,0,0,${-Errno.LOOP}`)
+    f.isWhole(h)
+    isInRust(f, h, "epoll_ctl")
+  },
+  "a file closes that has all watches there are"(f) {
+    const [h, program] = programOf()
+    const event = program.eventfd(1)!
+    const epolls = [program.epoll()!, program.epoll()!, program.epoll()!]
+    let watches = 0
+    // The same file under one number after the other, and each epoll watches all of them.
+    for (let fd = event; watches < rows.MAX_WATCHES; fd = program.dup(event, 0)!)
+      for (const epoll of epolls) if (program.watch(epoll, fd) === 0) watches++
+    const others = h.world.kernel.proc(h.task.home, P.FdHigh)
+    for (let fd = epolls.at(-1)! + 1; fd < others; fd++) program.close(fd)
+    f.equal("the last holder closes it", program.close(event), 0)
+    for (const epoll of epolls) tells(f, program, epoll, "nothing is left", "")
+    f.equal("a new watch", program.watch(epolls[0]!, program.eventfd(1)!), 0)
+    isGood(f, h)
+  },
+  "a watched file without a holder closes when a Worker is lost"(f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const [epoll, event] = [program.epoll()!, program.eventfd(1)!]
+    program.watch(epoll, event)
+    const file = kernel.file(h.task.home, event)
+    // As TypeScript leaves it when a call breaks down before the watches are gone.
+    kernel.update(() => {
+      kernel.set(PROC_BASE + h.task.home * P.WORDS + P.Fds + event, 0)
+      kernel.set(FILE_BASE + file * F.WORDS + F.Refs, 0)
+    })
+    void kernel.recover(OTHER)
+    f.equal("what it is now", kernel.fileWord(file, F.Kind), FileKind.Free)
+    tells(f, program, epoll, "its news are gone too", "")
     isGood(f, h)
   },
   "a file that closes, and an epoll that closes"(f) {

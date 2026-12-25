@@ -66,6 +66,13 @@ export class ColdFile {
   }
 }
 
+/** Somebody wants to hear of `changes` from now on, and nobody listens. For calls that go other ways then. */
+export function hearOf({ world: { files } }: Hand, changes: number): void {
+  const tell = (): void => {}
+  files.witness = { tell, tellOpen: tell, tellGone: tell, spread: tell }
+  files.w[Head.WATCHED] = changes
+}
+
 /** That no call of these names needed the TypeScript core. */
 export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): void {
   const { core } = h.world.kernel

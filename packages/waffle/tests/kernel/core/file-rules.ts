@@ -26,7 +26,7 @@ import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, ColdFile, type Findings, isInRust, runCases } from "./findings.ts"
+import { type Cases, ColdFile, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   access,
@@ -773,7 +773,7 @@ const cases: Cases = {
   "only who has opened a directory to read it gets its names"(f) {
     showsNamesToReaders(f, new Hand(false))
   },
-  "the same while the page watches files, when TypeScript opens the directory"(f) {
+  "the same while the page watches files"(f) {
     const h = new Hand(false)
     hearOf(h, Change.READ)
     showsNamesToReaders(f, h)
