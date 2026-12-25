@@ -44,7 +44,6 @@ and the sections below that describe them say how they will behave.
 - `runtime_audio`: `open`, `write`, `read`, `wait`, `status`, `control`, `close`
 - `runtime_media`: `open`, `append`, `completions`, `arena_write`, `arena_read`, `close`
 - `runtime_gpu`: `open`, `append`, `completions`, `payload`, `close`
-- `runtime_window`: `surfaces`, `surface_info`
 
 Every guest address, length and count these imports and `wasi_snapshot_preview1` take is an unsigned 32-bit value. A shared memory can grow past 2 GiB, where an `i32` argument reaches JavaScript as a negative number, so each handler reads it with `>>> 0` before use. An iovec array that does not fit in memory is `EFAULT`.
 
@@ -134,9 +133,8 @@ that was running at the revocation had a GPU, so its next `open` returns `-EPIPE
 
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that
-connection. Dispose it before rebinding a resized window. A direct grant lists its initial
-surfaces through `runtime_window`. It can also add a commit-aligned window with
-`grant.bind(connection, surface, resizeGeneration)`. The runtime admits 16 active GPU bindings.
+connection. Dispose it before rebinding a resized window. A direct grant can also add a
+commit-aligned window with `grant.bind(connection, surface, resizeGeneration)`. The runtime admits 16 active GPU bindings.
 
 `surface.configure` takes the present mode `fifo` or `mailbox`. An undefined mode means
 `fifo`, and any other is refused.
@@ -223,8 +221,8 @@ const result = await runtime.run("/hello")
 ```
 
 The runtime snapshots the array and validates each receipt before starting workers. It rejects
-malformed or outdated receipts and conflicting entries for one output SHA-256. Identical
-entries are fine. The runtime checks execute permission and mount policy on each launch.
+malformed or outdated receipts and conflicting entries for one output SHA-256. Entries that are
+identical or differ only in `copies` are fine. The runtime checks execute permission and mount policy on each launch.
 On first use of a file revision it hashes the leased bytes and selects the receipt by
 `output.sha256`. Links and byte-identical copies work without path registration. Unknown
 bytes go through ordinary admission. A matching receipt that fails validation stops the
@@ -240,7 +238,9 @@ The receipt records:
 - `functions`: `[output, source, count]` runs saying which source function each output function
   came from. Rewind copies, the resume bodies split from large copies and the functions
   outlined from large bodies map to the function they come from; imports and generated
-  functions have no entry.
+  functions have no entry;
+- `copies`, only in the generated module: the absolute addresses of the files with the program's
+  [copies for `fork`](contributor/program-builds.md#make-the-copies-for-fork-in-the-build).
 
 The loader compiles prepared bytes without the interrupt rewrite and without the cross-reload
 store. It still checks and records everything the rewrite path does:
@@ -250,15 +250,17 @@ store. It still checks and records everything the rewrite path does:
 - the instrumentation imports the profile needs;
 - the `__wafflify_abi` export against `fork`;
 - the module's memory declaration, its thread declaration and its default-launcher summary;
+- the format and the tool revision that a packed program names, and the number of its files against `copies`;
 - with symbol diagnostics on, the module-name nonce and the source hash and function map.
 
-A mismatch at load time is `ENOEXEC`.
+A mismatch at load time is `ENOEXEC`. When the page loads the program of a package, the start fails with
+`EIO` instead, and `onLoad` gets the error with the code `ENOEXEC`.
 Prepared bytes can't be prepared again, so a receipt from another revision names the rebuild.
 
 Registration copies the receipt and freezes the copy, so a page that changes its receipt object
 afterwards doesn't change what the loader checks. Registration only copies it: a receipt that
-isn't plain data, such as one holding a function, is a `TypeError` when the program is
-registered, while a receipt with a wrong shape is `ENOEXEC` when the program loads.
+isn't plain data, such as one holding a function, or that has a relative address in `copies`, is a
+`TypeError` when the program is registered, while a receipt with a wrong shape is a mismatch when the program loads.
 
 A receipt pins the bytes, the way a subresource integrity hash does, but it does not prove they
 are the tool's output: that is the page's claim. The import check shows the instrumentation
@@ -286,8 +288,8 @@ a process owner and run without a memory group or graphics grant. The build tran
   the parent resumes with a negative WASI errno: `ENOMEM` when the browser has no memory left for
   the child, otherwise `EAGAIN`.
 
-The first `fork` in a page of a program that came without its rewind code downloads
-`wafflify.wasm`. If that fails or takes longer than 45 seconds, `fork_reserve` returns `-EIO`
+The first `fork` in a page of a program that came without its rewind code, or whose files of it do
+not load, downloads `wafflify.wasm`. If that fails or takes longer than 45 seconds, `fork_reserve` returns `-EIO`
 (`-29`), as [a spawn does](#process-admission) when a file it needs cannot be fetched, and the page
 gets [the reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct equivalent,
 because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for memory, and
@@ -2275,8 +2277,8 @@ These imports do not deliver as they return:
 - `spawn` and `wait_job`, which deliver during the call: `spawn` before it writes its diagnostic, and
   `wait_job` in every mode but `CLEANUP`.
 - The fork imports, `sleep_reserve` and `sleep_resume`, while the guest's stack is being copied or restored.
-- `runtime_gpu` and `runtime_window`, which are not system calls: a handler that jumped out of one could
-  leave a drawing sequence half done.
+- `runtime_gpu`, which is no system call: a handler that jumped out of one could leave a drawing sequence
+  half done.
 - `wasi.thread-spawn`, which libc calls while it holds a lock.
 - `runtime_fs.cwd_route`, which returns a constant and never enters the kernel.
 
@@ -2298,7 +2300,7 @@ set `SA_RESTART`, as on Linux, where only the first signal taken meets the inter
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
 signal first, it is blocked, or the dispatcher left it pending, as libc does while it holds a lock of
-its own, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
+its own, the wait resumes instead of returning `EINTR`, and its time limit still counts. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 
@@ -3243,6 +3245,8 @@ defers lazy rewind copies out of `main.wasm` into an on-demand companion module 
 Prepared programs from wafflify revision 8 require `waffleHostInterface` 11. Checking for a signal
 only in loops, once on every circle of calls and where many calls hang under a function, and filling
 and copying large ranges in pieces of 1 MiB, change `process()` output.
+A new format of packed programs (`PACK_VERSION` in `kernel/worker/packed.ts`) requires a new
+`waffleHostInterface` too, because a runtime runs only its own.
 
 Runtime instances that share memory must be the same build. A host page and a worker bundled
 with its own copy of `@waffle-os/runtime` (for example a prebundled shell worker) exchange pipe

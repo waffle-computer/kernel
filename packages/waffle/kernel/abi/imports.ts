@@ -71,6 +71,8 @@ const SIGINFO_BYTES = 24
 const KERNEL_CWD = 1
 /** Seconds in 8 bytes, then nanoseconds in 4. */
 const TIMESPEC_BYTES = 12
+/** Linux counts nanoseconds in 63 bits, so nobody hears of more than that, about 292 years. More would be a negative number of seconds. */
+const LONGEST_REST_MS = 9_223_372_036_000
 /** A signal mask, or one of the two halves of a limit. */
 const LONG_BYTES = 8
 const NO_DISPATCH = 0x100
@@ -188,7 +190,7 @@ const SELDOM_WAIT = new Set([
 ])
 /** Handlers run at once, and the call goes on after them. */
 export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
-/** Imports that have no result or that are stubs with fewer arguments than the guest passes. */
+/** Stubs with fewer arguments than the guest passes. */
 const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
 export type AnyImport = (...args: never[]) => unknown
@@ -471,7 +473,7 @@ export function makeImports<P>(
     _request: number,
     remaining: number,
   ): number {
-    const left = Math.max(0, seat.deadline - performance.now())
+    const left = Math.min(Math.max(0, seat.deadline - performance.now()), LONGEST_REST_MS)
     seat.deadline = NO_DEADLINE
     if (remaining && !(flags & TIMER_ABSTIME)) {
       if (!guest.holds(remaining >>> 0, TIMESPEC_BYTES)) return -EFAULT
@@ -541,7 +543,7 @@ export function makeImports<P>(
       return EFAULT
     if (!guest.copyTo(askedBytes, 0, inPtr, count * Sub.BYTES)) return EFAULT
     const { entries, timed, timeout, since } = pollEntries(count)
-    const ready = calls.poll(seat.proc, entries, timeout, isMasked)
+    const ready = calls.poll(seat.proc, entries, timeout, isMasked && !seat.isLeft)
     // Each clock has a time of its own, so what stays on the seat is when the call began.
     seat.deadline = ready === BLOCK ? since : NO_DEADLINE
     if (ready === BLOCK) return BLOCK

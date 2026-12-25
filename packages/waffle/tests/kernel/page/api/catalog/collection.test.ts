@@ -5,6 +5,7 @@ import {
   ProgramConflictError,
   type ProgramDefinition,
   type ProgramHandle,
+  type ProgramLoadState,
   type ProgramPackage,
 } from "../../../../../kernel/page/types/programs.ts"
 import {
@@ -25,6 +26,8 @@ import {
 } from "./world.ts"
 import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../../../core.ts"
 import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
+import { withSection } from "../../../../../kernel/worker/pack.ts"
+import { PACK_VERSION, sectionOf } from "../../../../../kernel/worker/packed.ts"
 
 afterEach(endWorlds)
 
@@ -375,17 +378,76 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
   expect(await world.exit("/bin/changed")).toMatchObject({ code: 0 })
   for (const [name, prepared] of Object.entries(wrong)) {
     await installPrograms(world.runtime, [one(name, { prepared })])
-    expect(await world.exit(`/bin/${name}`)).toMatchObject({ error: "ENOEXEC" })
+    expect(await world.exit(`/bin/${name}`)).toMatchObject({ error: "EIO" })
   }
   const code = failureOf(installPrograms(world.runtime, [one("code", { prepared: () => 1 })]))
   expect(await code).toBeInstanceOf(TypeError)
+})
+test("a receipt with a relative address is refused at once, and any other one belongs to the bytes", async () => {
+  const world = new World({ "/bin/good": tell, "/bin/again": tell })
+  const receipt = await receiptFor(WASM)
+  const relative = one("bad", { prepared: { ...receipt, copies: ["./bad.fork.wasm"] } })
+  const refused = await failureOf(installPrograms(world.runtime, [relative]))
+  expect(refused).toBeInstanceOf(TypeError)
+  expect(String(refused)).toContain("copies must be an array of absolute addresses")
+  const addressesOf = (page: string): string[] => [`https://a.example/${page}/tool.fork.wasm`]
+  for (const name of ["good", "again"]) {
+    const prepared = { ...receipt, copies: addressesOf(name) }
+    await installPrograms(world.runtime, [one(name, { prepared })])
+    expect(await world.exit(`/bin/${name}`)).toMatchObject({ code: 0 })
+  }
+  // It is one program, so it has one number.
+  expect(world.placed).toEqual(["good", "again"].map((name) => [0, addressesOf(name)]))
+})
+test("a packed program has to be for this kernel, and its receipt has to name all of its files", async () => {
+  const names = ["right", "without", "few", "many", "older", "newer"] as const
+  const world = new World(Object.fromEntries(names.map((name) => [`/bin/${name}`, tell])))
+  const packedAs = (more: object = {}): Uint8Array<ArrayBuffer> => {
+    const copies = ["0", "1"].map((digit) => ({ bytes: 1, sha256: digit.repeat(64) }))
+    const fork = { copies, stackPointer: 0, started: 0, setMode: 0 }
+    const first = { pages: 1, from: 0, length: 0 }
+    const about = { id: "tool", first, again: true, shared: false, long: false, fork }
+    const [section, text] = sectionOf({ ...about, ...more })
+    return withSection(WASM, section, bytesOf(text))
+  }
+  const files = ["a", "b", "c"].map((name) => `https://a.example/${name}.wasm`)
+  const given: Record<(typeof names)[number], readonly [object, readonly string[] | undefined]> = {
+    right: [{}, files.slice(0, 2)],
+    without: [{}, undefined],
+    few: [{}, files.slice(0, 1)],
+    many: [{}, files],
+    older: [{ version: PACK_VERSION - 1 }, undefined],
+    newer: [{ tool: WAFFLIFY_REVISION + 1 }, undefined],
+  }
+  const heard: Record<string, string> = {}
+  const onLoad = ({ path }: { readonly path: string }, state: ProgramLoadState): void => {
+    if (state.kind === "error") heard[path] = String(state.error)
+  }
+  for (const name of names) {
+    const [more, copies] = given[name]
+    const bytes = packedAs(more)
+    const prepared = { ...(await receiptFor(bytes)), copies }
+    const pkg = one(name, { source: async () => bytes, prepared })
+    await installPrograms(world.runtime, [pkg], { onLoad })
+  }
+  const ends = await Promise.all(names.map((name) => world.exit(`/bin/${name}`)))
+  const failed = names.filter((_, at) => ends[at]?.kind === "start-failed")
+  expect(failed).toEqual(["few", "many", "older", "newer"])
+  const counted = "comes with 2 files of copies for fork, and its receipt has"
+  const other = "was prepared for another version of this runtime"
+  expect(heard).toEqual({
+    "/bin/few": expect.stringContaining(`${counted} 1 addresses`),
+    "/bin/many": expect.stringContaining(`${counted} 3 addresses`),
+    "/bin/older": expect.stringContaining(`${other} (format ${PACK_VERSION - 1}, `),
+    "/bin/newer": expect.stringMatching(/wafflify revision 9; .*Build it again with/),
+  })
 })
 test("a program with a receipt is refused when the kernel can know no more", async () => {
   const world = new World({ "/bin/late": tell })
   await installPrograms(world.runtime, [one("late", { prepared: await receiptFor(WASM) })])
   for (let number = 1; number <= MAX_PROGRAMS; number++)
     world.image.vouched.add(new Int32Array(SOURCE_WORDS).fill(number), 1)
-  expect(await world.exit("/bin/late")).toMatchObject({ error: "ENOEXEC" })
+  expect(await world.exit("/bin/late")).toMatchObject({ error: "EIO" })
 })
 test("the page vouches for a program with a receipt before its file has the bytes, and for no other one", async () => {
   const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })

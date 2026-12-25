@@ -10,7 +10,7 @@ import {
   LARGE,
   longestFor,
   MINUTE_MS,
-  shareOf,
+  partOf,
   shares,
   type Suite,
   withThreads,
@@ -24,7 +24,8 @@ const LOOK_MS = 20
 const UNTESTED = "not tested: "
 
 async function programs(run: TestRun): Promise<void> {
-  const chosen = run.choose(withThreads(run, partOf(run, await findCases(run.plan.wanted))))
+  const cases = partOf(run, await findCases(run.plan.wanted), ({ each }) => each.isLarge)
+  const chosen = run.choose(withThreads(run, cases))
   if (chosen.length === 0) return
   const machine = await machineFor(run)
   await machine.boot()
@@ -41,11 +42,6 @@ async function programs(run: TestRun): Promise<void> {
   await machine.dispose()
 }
 
-function partOf(run: TestRun, all: readonly FoundCase[]): FoundCase[] {
-  const isLarge = run.plan.part === LARGE
-  const some = all.filter(({ each }) => (each.isLarge ?? false) === isLarge)
-  return isLarge ? some : shareOf(run, some)
-}
 interface Trial {
   readonly known?: string | undefined
   readonly note: (text: string) => void
