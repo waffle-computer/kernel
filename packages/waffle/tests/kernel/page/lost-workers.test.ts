@@ -1,0 +1,345 @@
+/** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { System, type SystemOptions } from "../../../kernel/page/system.ts"
+import type { Locks } from "../../../store/disk/web-locks.ts"
+import { HOME, Kernel, LANES, newStat, P, ProcState, ROOT_INO } from "../core.ts"
+import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+
+const SECOND = 1
+/** So long nothing happens by itself. */
+const QUIET_MS = 20
+const READY = { data: { ready: true } }
+
+let restore = (): void => {}
+let system: System
+let workers: PlayedWorker[]
+let failures: string[]
+beforeEach(() => {
+  restore = playNoPrograms()
+  workers = []
+  failures = []
+})
+afterEach(async () => {
+  await system.stop()
+  restore()
+})
+const until = async (isTrue: () => boolean): Promise<void> => {
+  while (!isTrue()) await Bun.sleep(1)
+}
+/** The Worker that the page starts as number `count` can take programs. */
+async function ready(count: number): Promise<void> {
+  await until(() => workers.length >= count)
+  workers[count - 1]!.onmessage!(READY)
+}
+/** With two Workers for programs, or as many as `warm` says. */
+async function boot({ locks = new PlayedLocks(), ...options }: SystemOptions = {}): Promise<void> {
+  const program = (): Worker => {
+    const worker = new PlayedWorker()
+    workers.push(worker)
+    return worker as unknown as Worker
+  }
+  const booting = System.boot({
+    warm: 2,
+    workers: 2,
+    locks,
+    sources: { program, lanes: program },
+    onError: (error) => failures.push(String(error)),
+    ...options,
+  })
+  const count = (options.warm ?? 2) + Number(options.host?.lanes !== undefined)
+  for (let worker = 1; worker <= count; worker++) await ready(worker)
+  system = await booting
+}
+const numbers = (): number[] => Array.from(system.remotes.keys()).toSorted((a, b) => a - b)
+const lost = (number: number): string =>
+  `Error: Worker ${number} has ended by itself, and its programs with it`
+/** What a call to the first Worker comes to. */
+const answered = (): Promise<string> =>
+  system.call("describe", []).then(
+    () => "an answer",
+    (error: Error) => error.message,
+  )
+
+test("a call to the first Worker fails when the browser ends it, and the next one reaches another Worker", async () => {
+  await boot()
+  const call = answered()
+  workers[HOME]!.vanish()
+  expect(await call).toBe("Worker 0 was ended")
+  expect(await answered()).toBe("there is no Worker 0 now")
+  await ready(3)
+  await until(() => system.remotes.get(HOME)?.works === true)
+  const next = answered()
+  workers[2]!.onmessage!({ data: { id: 1, value: "" } })
+  expect(await next).toBe("an answer")
+  expect({ failures, numbers: numbers() }).toEqual({
+    failures: [lost(HOME)],
+    numbers: [HOME, SECOND],
+  })
+})
+test("a Worker that ends with the kernel's lock in its hand gives it back, and its programs end", async () => {
+  await boot()
+  const inside = new Kernel(system.memory, system.at, SECOND)
+  inside.begin()
+  const slot = inside.createHost(SECOND)
+  inside.lock()
+  workers[SECOND]!.vanish()
+  await until(() => !system.remotes.has(SECOND) && system.kernel.mutex.holder === 0)
+  expect(system.kernel.proc(slot, P.State)).not.toBe(ProcState.Running)
+  expect(await system.audit()).toEqual([])
+  expect(failures).toEqual([lost(SECOND)])
+})
+test("the Worker that answers lanes is started again when the browser ends it", async () => {
+  await boot({ host: { lanes: ["none"] } })
+  // It comes after the first one for programs.
+  workers[1]!.vanish()
+  await ready(4)
+  await until(() => system.remotes.get(LANES)?.works === true)
+  expect({ failures, numbers: numbers() }).toEqual({
+    failures: [lost(LANES)],
+    numbers: [HOME, SECOND, LANES],
+  })
+})
+test("a Worker that the page ends is not reported, nor are those of a system that ends", async () => {
+  await boot()
+  await system.kill(SECOND)
+  await system.stop()
+  await Bun.sleep(QUIET_MS)
+  expect(failures).toEqual([])
+  expect(workers).toHaveLength(2)
+})
+test("a Worker that ends in the moment in which its system ends is not replaced", async () => {
+  await boot()
+  workers[SECOND]!.vanish()
+  const stopping = system.stop()
+  workers[HOME]!.vanish()
+  await stopping
+  await Bun.sleep(QUIET_MS)
+  expect(failures).toEqual([])
+  expect(workers).toHaveLength(2)
+})
+test("a browser that ends the page's wait for a lock says nothing about the Worker", async () => {
+  const all = new PlayedLocks()
+  const ends: (() => void)[] = []
+  const asked = new Set<string>()
+  // As WebKit does when it suspends the page.
+  const locks: Locks = {
+    request: (name, options, use) => {
+      asked.add(name)
+      const suspended = Promise.withResolvers<never>()
+      ends.push(() => suspended.reject(new DOMException("suspended", "AbortError")))
+      return Promise.race([all.request(name, options, use), suspended.promise])
+    },
+  }
+  await boot({ locks })
+  asked.clear()
+  for (const end of ends.splice(0)) end()
+  await until(() => numbers().every((number) => asked.has(system.remotes.get(number)!.lockName)))
+  expect({ failures, numbers: numbers() }).toEqual({ failures: [], numbers: [HOME, SECOND] })
+  workers[SECOND]!.vanish()
+  await until(() => failures.length > 0)
+  expect(failures).toEqual([lost(SECOND)])
+})
+test("an error in a Worker that goes on is reported", async () => {
+  await boot()
+  workers[SECOND]!.onerror!({ message: "RangeError: boom" })
+  expect(failures).toHaveLength(1)
+  expect(failures[0]).toContain("RangeError: boom")
+  expect(numbers()).toEqual([HOME, SECOND])
+})
+
+/** Only the first Worker for programs, and beside it perhaps the one that answers lanes. */
+const FEWEST: SystemOptions = { warm: 1, workers: 1 }
+const KINDS: readonly [string, number, SystemOptions][] = [
+  ["only Worker for programs", HOME, FEWEST],
+  ["Worker that answers lanes", LANES, { ...FEWEST, host: { lanes: ["none"] } }],
+]
+const SHORT_MS = 250
+const LONGEST_MS = 10_000
+
+/** Ends Workers of a system that has a played clock, and looks how long it waits before it starts the next one. */
+class Losses {
+  readonly clock = new PlayedClock()
+  private readonly kills = spyOn(system, "kill")
+  /** Workers that there were when the last one ended. */
+  private before = 0
+  constructor(private readonly number: number) {}
+  /** The page looks at what it has to do now and then, and always when somebody asks for a Worker. */
+  private async look(): Promise<void> {
+    const { looks } = this.clock
+    system.kernel.demandWorker()
+    await until(() => this.clock.looks > looks)
+  }
+  /** Until the page is done with the last one of this number, which `end` ends. */
+  async lose(): Promise<void> {
+    const { length } = this.kills.mock.calls
+    this.before = workers.length
+    workers.at(-1)!.vanish()
+    await until(() => this.kills.mock.calls.length > length)
+    await this.kills.mock.results.at(-1)!.value
+  }
+  /** The last one says something else than that it is ready. */
+  async failStart(say: (worker: PlayedWorker) => void): Promise<void> {
+    this.before = workers.length
+    const { length } = this.kills.mock.results
+    say(workers.at(-1)!)
+    await until(() => !system.remotes.has(this.number))
+    // Only a silent one has to be ended.
+    await this.kills.mock.results.at(length)?.value
+    await Bun.sleep(0)
+  }
+  /** How far the clock has to go on until there is another Worker. */
+  async pause(): Promise<number> {
+    const start = this.clock.now
+    await this.look()
+    while (workers.length === this.before && this.clock.now - start < 2 * LONGEST_MS) {
+      this.clock.now += SHORT_MS
+      await this.look()
+    }
+    return this.clock.now - start
+  }
+  async ready(): Promise<void> {
+    workers.at(-1)!.onmessage!(READY)
+    await until(() => system.remotes.get(this.number)?.works === true)
+  }
+  end(): void {
+    this.clock.end()
+  }
+}
+const inRow = (count: number, reason: string): string =>
+  `Error: ${count} Workers in a row have ended or could not be started. The last one: ${reason}`
+
+test.each(KINDS)(
+  "when each new %s ends at once, the pause before the next one grows, and few of them are reported",
+  async (_kind, number, options) => {
+    await boot(options)
+    const losses = new Losses(number)
+    try {
+      const pauses: number[] = []
+      for (let count = 0; count < 8; count++) {
+        await losses.lose()
+        pauses.push(await losses.pause())
+        await losses.ready()
+      }
+      expect(pauses).toEqual([SHORT_MS, 500, 1000, 2000, 4000, 8000, LONGEST_MS, LONGEST_MS])
+      const reason = lost(number).replace("Error: ", "")
+      expect(failures).toEqual([lost(number), inRow(7, reason), inRow(8, reason)])
+      // This one lives for long.
+      losses.clock.now += LONGEST_MS + 1
+      await losses.lose()
+      expect(await losses.pause()).toBe(SHORT_MS)
+      expect(failures.slice(3)).toEqual([lost(number)])
+    } finally {
+      losses.end()
+    }
+  },
+)
+/** Long enough for a Worker that says something. */
+const LIMIT_MS = 200
+const FAILURES: readonly [string, (worker: PlayedWorker) => void][] = [
+  ["breaks down", (worker) => worker.onerror!({ message: "RangeError: Out of memory" })],
+  ["stays silent", () => {}],
+]
+const FAILED_KINDS = KINDS.flatMap(([kind, number, options]) =>
+  FAILURES.map(([what, say]) => [kind, what, { number, options, say }] as const),
+)
+test.each(FAILED_KINDS)(
+  "the %s comes back after a pause also when the first one that is to replace it %s",
+  async (_kind, _what, { number, options, say }) => {
+    await boot({ ...options, startLimit: { limitMs: LIMIT_MS } })
+    const losses = new Losses(number)
+    try {
+      await losses.lose()
+      const pauses = [await losses.pause()]
+      await losses.failStart(say)
+      pauses.push(await losses.pause())
+      await losses.ready()
+      expect(pauses).toEqual([SHORT_MS, 500])
+      expect(failures).toEqual([lost(number)])
+    } finally {
+      losses.end()
+    }
+  },
+)
+test.each([
+  ["breaks down", (worker: PlayedWorker) => worker.onerror!({ message: "boom" }), "Worker 0: boom"],
+  [
+    "has other locks than the page",
+    (worker: PlayedWorker) => worker.onmessage!({ data: { otherLocks: true } }),
+    "Worker 0 could not be started",
+  ],
+])("a call to a Worker that %s while it starts fails", async (_what, say, reason) => {
+  await boot(FEWEST)
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    await losses.pause()
+    const call = answered()
+    await losses.failStart(say)
+    expect(await call).toBe(reason)
+  } finally {
+    losses.end()
+  }
+})
+const LATE = { bytes: new Uint8Array([1]), source: new Int32Array(8).fill(1) }
+const WITH_LATE: SystemOptions = { supplier: { contents: async () => LATE.bytes } }
+/** Somebody wants a file whose contents have just come. */
+async function bringLate(signal = new AbortController().signal): Promise<number> {
+  const { files, pending } = system
+  const { bytes, source } = LATE
+  expect(await files.patient(() => files.imageFile("/late", source, bytes.length))).toBe(0)
+  const stat = newStat()
+  files.stat(ROOT_INO, "/late", true, stat)
+  return pending.bringContents(stat.row, source, signal)
+}
+/** The Worker is asked to write them, and has. */
+async function fill(worker: PlayedWorker): Promise<void> {
+  await until(() => worker.asked.length > 0)
+  const { id, op } = worker.asked[0]!
+  expect(op).toBe("fillPending")
+  worker.onmessage!({ data: { id, value: 0 } })
+}
+test("while the first Worker is away, another one writes contents that come late", async () => {
+  await boot(WITH_LATE)
+  const losses = new Losses(HOME)
+  try {
+    workers[HOME]!.vanish()
+    await until(() => !system.remotes.has(HOME))
+    const brought = bringLate()
+    await fill(workers[SECOND]!)
+    expect(await brought).toBe(0)
+  } finally {
+    losses.end()
+  }
+})
+test("contents that come late wait for the next Worker when there is none, also for more than a second", async () => {
+  await boot({ ...FEWEST, ...WITH_LATE })
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    const calls = spyOn(system, "call")
+    const brought = bringLate()
+    // Twenty times in a second.
+    await until(() => calls.mock.calls.length > 20)
+    await losses.pause()
+    await losses.ready()
+    await fill(workers.at(-1)!)
+    expect(await brought).toBe(0)
+  } finally {
+    losses.end()
+  }
+})
+test("contents that nobody wants any more wait for no Worker", async () => {
+  await boot({ ...FEWEST, ...WITH_LATE })
+  const losses = new Losses(HOME)
+  const wish = new AbortController()
+  try {
+    await losses.lose()
+    const calls = spyOn(system, "call")
+    const brought = bringLate(wish.signal)
+    await until(() => calls.mock.calls.length > 0)
+    wish.abort()
+    await expect(brought).rejects.toThrow("there is no Worker 0 now")
+  } finally {
+    losses.end()
+  }
+})
