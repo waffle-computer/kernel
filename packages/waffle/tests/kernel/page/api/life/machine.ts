@@ -35,6 +35,8 @@ export function machineOf(
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
+    placeCopies: () => {},
+    packedProblem: () => undefined,
     stop,
   }
 }

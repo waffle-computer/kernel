@@ -58,10 +58,19 @@ export class Installer {
     private readonly owners: Owners,
   ) {
     this.parts = page.started.then((started) => {
-      const { files, image, bring, compileAhead } = started
+      const { files, image, bring, placeCopies, packedProblem, compileAhead } = started
       const users = new Users(started)
       const places = new Places(files, image)
-      return { files, image, later: page.later, bring, compileAhead, places, users }
+      return {
+        image,
+        later: page.later,
+        bring,
+        placeCopies,
+        packedProblem,
+        compileAhead,
+        places,
+        users,
+      }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})

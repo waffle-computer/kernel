@@ -1,6 +1,7 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { fileState, isAway, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
+import { NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
 import { FileState, Head } from "../core.ts"
@@ -21,7 +22,6 @@ import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-vo
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
-const NO_ERROR = 0
 
 export interface DiskHooks {
   readonly source: WorkerSource
@@ -150,7 +150,8 @@ export class OwnDisk {
   private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {
     const { w } = store
     const wasClosed = hadLastSave(w)
-    // The file closes also when the disk has refused its last save. A volume that doesn't come back puts an error of its own there.
+    // The file closes also when the disk has refused its last save, and only a save that a sync waited for leaves its error. A volume
+    // that doesn't come back puts one of its own there.
     const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
     await this.whileIn(w, isComingBack, limitMs)
     if (wasClosed && !isOpen(w)) return wasSaved && !hasUnsaved(store)

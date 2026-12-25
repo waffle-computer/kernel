@@ -36,15 +36,17 @@ export class World {
   readonly runtime: Runtime
   readonly files: Files
   readonly image: SystemImage
+  readonly placed: readonly (readonly [number, readonly string[]])[]
   readonly started: readonly string[]
   readonly compiled: readonly string[]
   readonly sent: readonly number[]
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
     const made = makeRuntime({}, options, undefined, later)
-    const { runtime, files, image, started, compiled, sent } = made
+    const { runtime, files, image, placed, started, compiled, sent } = made
     this.runtime = runtime
     this.files = files
     this.image = image
+    this.placed = placed
     this.started = started
     this.compiled = compiled
     this.sent = sent

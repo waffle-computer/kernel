@@ -17,7 +17,7 @@ import {
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { Item } from "../../../store/disk/items.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
-import { APART } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { setSource } from "../elsewhere.ts"
 import { MemoryFile } from "../memory-file.ts"

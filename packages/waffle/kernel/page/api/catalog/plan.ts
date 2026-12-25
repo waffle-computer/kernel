@@ -1,4 +1,5 @@
 /** What a call says about its programs, checked and copied before it waits for anything. */
+import { readCopies } from "../../../../core/wasi/prepared-receipt.ts"
 import { type PackageProgram, ProgramConflictError } from "../../types/programs.ts"
 import { refuse } from "../not-built.ts"
 import { pathsOf } from "./definition.ts"
@@ -27,12 +28,12 @@ export function plansOf(programs: readonly PackageProgram[]): readonly ProgramPl
 }
 function planOf(program: PackageProgram): ProgramPlan {
   refuse(program, LATER_IN_PROGRAM)
-  const { path, aliases = [], prepared } = program
+  const { path, aliases = [] } = program
   return {
     program,
     paths: [path, ...aliases],
     // The page may change its own one later. This throws a `TypeError` when it isn't plain data.
-    receipt: copyOf(prepared),
+    receipt: receiptOf(program),
   }
 }
 const isCanonical = (path: string): boolean =>
@@ -47,4 +48,10 @@ function copyOf(receipt: unknown): unknown {
   } catch (cause) {
     throw new TypeError("A prepared program's receipt must be plain data", { cause })
   }
+}
+/** A relative address would be one of the page, and not of the package, so it is a mistake in the package. */
+function receiptOf({ prepared }: PackageProgram): unknown {
+  const receipt = copyOf(prepared) as PackageProgram["prepared"]
+  if (receipt?.copies !== undefined) readCopies(receipt.copies)
+  return receipt
 }
