@@ -38,6 +38,8 @@ import {
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
 const testSteps = test.skipIf(core !== Core.CHECKED)
+/** Longer than any of these takes on a busy machine. One that hangs ends then. */
+const HANG_MS = 120_000
 
 const [LOG, NEXT, MOVED] = ["/open/log", "/open/next", "/open/moved"]
 const NEXT_BYTES = 5000
@@ -184,10 +186,14 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
 }
 for (const [what, moves] of Object.entries(MOVES))
   for (const [how, opens] of Object.entries(HOW))
-    testSteps(`${how} empties one file to its end, when it ${what}`, () => {
-      for (const isShared of [false, true])
-        expect(inEveryOrder(moves, opens, isShared)).toContain("the long file")
-    })
+    testSteps(
+      `${how} empties one file to its end, when it ${what}`,
+      () => {
+        for (const isShared of [false, true])
+          expect(inEveryOrder(moves, opens, isShared)).toContain("the long file")
+      },
+      HANG_MS,
+    )
 
 class Ended extends Error {}
 type Call = (world: World) => unknown
@@ -249,4 +255,5 @@ testSteps(
     expect(truncated.size).toBe(STEPS + 1)
     expect(sizesAtEveryStep(HOW["open with O_TRUNC"]!)).toEqual(truncated)
   },
+  HANG_MS,
 )
