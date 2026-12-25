@@ -29,7 +29,6 @@ import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts
 import { Host, mapOf, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
-import { lastWordsOf } from "../abi/last-words.ts"
 import type { ProgramFile } from "./program-file.ts"
 import { arenaOf, type Image, Mode, type Program, rewind, type Snapshot } from "./program.ts"
 import { LEAVE } from "../abi/trap.ts"
@@ -678,12 +677,8 @@ export class SuspendHost extends Host {
     try {
       return step()
     } catch (error) {
-      return this.broke(image, error)
+      return this.left(image, error)
     }
-  }
-  private broke(image: Image, error: unknown): Image | undefined {
-    if (error instanceof Condemned) throw error
-    return this.left(image, error)
   }
   private runOne(image: Image): Image | undefined {
     const p = image.place.seat.proc
@@ -725,8 +720,10 @@ export class SuspendHost extends Host {
   private go(image: Image | undefined): void {
     if (image) this.enter(image)
   }
-  private left(image: Image, error: unknown): Image | undefined {
-    const { proc } = image.place.seat
+  private left(image: Image, thrown: unknown): Image | undefined {
+    const { seat } = image.place
+    const error = this.cameBack(seat, thrown)
+    const { proc } = seat
     if (proc.isAway) this.comeBack(proc)
     this.stopsComputing(proc)
     if (error === undefined && this.captured(image)) {
@@ -740,12 +737,6 @@ export class SuspendHost extends Host {
     const text = this.lastWords(proc, error)
     if (text === "") return this.depart(image, error)
     return this.inTurns(image, this.breakDown(image, error, text))
-  }
-  /** Nothing when it ends for another reason than what it threw. */
-  private lastWords(p: Task, error: unknown): string {
-    if (error === undefined || error === LEAVE) return ""
-    if (p.over !== undefined || p.next || p.moved || this.calls.gone(p)) return ""
-    return lastWordsOf(error)
   }
   /** Answers what runs next. */
   private async breakDown(image: Image, error: unknown, text: string): Promise<Image | undefined> {
@@ -795,7 +786,7 @@ export class SuspendHost extends Host {
   private inTurns(image: Image, step: Promise<Image | undefined>): undefined {
     void step.then(
       (next) => this.go(next),
-      (error: unknown) => this.go(this.broke(image, error)),
+      (error: unknown) => this.go(this.left(image, error)),
     )
   }
   /**

@@ -4,7 +4,7 @@
  */
 import { BLOCK, type ExecRequest, GONE, type SpawnRequest } from "../abi/calls.ts"
 import { candidates } from "../abi/exec-request.ts"
-import { causeOf, clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
+import { causeOf, clearSeat, type Entrance, type Placement, type Seat } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ENOEXEC, ENOMEM, SignalMode } from "../abi/wire.ts"
 import { type StartedAs, unpackStart } from "./start-request.ts"
@@ -659,31 +659,36 @@ export abstract class Host implements Lifecycle {
 
   // What a program did when it left its instance
 
-  /** The status it ended with, when it did. `error` is what it threw, or undefined when it returned. */
-  protected outcome(image: Image, error: unknown): void {
-    const p = image.place.seat.proc
-    if (error !== undefined && error !== LEAVE) image.spoiled = true
-    this.conclude(p, causeOf(image.place.seat, error))
-  }
-  /** The program of `p` is no longer in any call. `error` as in `outcome`. */
-  protected conclude(p: Task, error: unknown): void {
-    if (error !== undefined && error !== LEAVE) this.abandonCall()
-    if (p.over !== undefined || p.next || p.moved) return
-    const told = this.toldStatus(p)
-    if (told !== undefined) p.over = told
-    else if (error === undefined) p.over = p.slot === p.home ? exited(0) : THREAD_OVER
-    else p.over = this.fault(p, error)
-  }
   /**
-   * Whatever cut a program off, such as a full stack, may have done so in the middle of a call. Then others wait for its lock,
-   * and what it has noted here would count for the next call of somebody else.
+   * Why the program of `seat` came back with `thrown`. Whatever cut it off, such as a full stack, may have done so in the middle of
+   * a call. Then others wait for its lock, and what it has noted here would count for the next call of somebody else. So a host
+   * asks this before it does anything else about it. A Worker that was told to stop does nothing at all.
    */
+  protected cameBack(seat: Seat<Task>, thrown: unknown): unknown {
+    const error = causeOf(seat, thrown)
+    if (error instanceof Condemned) throw error
+    if (error !== undefined && error !== LEAVE) this.abandonCall()
+    return error
+  }
   private abandonCall(): void {
     this.files.waiter = Waiter.NOBODY
     this.calls.halfOpen = 0
     this.core?.abandon()
     this.kernel.abandon()
     this.files.closeKept()
+  }
+  /** The status it ended with, when it did. `error` is what `cameBack` says. */
+  protected outcome(image: Image, error: unknown): void {
+    if (error !== undefined && error !== LEAVE) image.spoiled = true
+    this.conclude(image.place.seat.proc, error)
+  }
+  /** The program of `p` is no longer in any call. `error` as in `outcome`. */
+  protected conclude(p: Task, error: unknown): void {
+    if (p.over !== undefined || p.next || p.moved) return
+    const told = this.toldStatus(p)
+    if (told !== undefined) p.over = told
+    else if (error === undefined) p.over = p.slot === p.home ? exited(0) : THREAD_OVER
+    else p.over = this.fault(p, error)
   }
   /** How it ends, when a signal or another thread has told it to. */
   private toldStatus({ slot }: Task): number | undefined {
@@ -696,12 +701,19 @@ export abstract class Host implements Lifecycle {
     this.options.diagnostic?.(`process ${p.pid}: ${String(error)}\n`)
     return isOverflow(error) ? signaled(Signal.SEGV) : exited(FAULT_STATUS)
   }
+  /** What is written for `p` when it broke down by `error`. Nothing when it ends for another reason. */
+  protected lastWords(p: Task, error: unknown): string {
+    if (error === undefined || error === LEAVE) return ""
+    if (p.over !== undefined || p.next || p.moved || this.calls.gone(p)) return ""
+    return lastWordsOf(error)
+  }
   /** What fails in the last `step` for `p` is no fault of its own, and it ends in any case. */
   protected async lastly(p: Task, step: () => Promise<void>): Promise<void> {
     try {
       await step()
     } catch (error) {
       if (error instanceof Condemned) throw error
+      this.abandonCall()
       this.options.diagnostic?.(`no last words of process ${p.pid}: ${String(error)}\n`)
     }
   }
@@ -1013,9 +1025,8 @@ export abstract class Host implements Lifecycle {
     ) {
       try {
         return this.resume(image, lender)
-      } catch (error) {
-        if (error instanceof Condemned) throw error
-        this.outcome(image, error)
+      } catch (thrown) {
+        this.outcome(image, this.cameBack(image.place.seat, thrown))
         clearSeat(image.place.seat)
         lender.proc.image = undefined
         if (image.lenders.length > 0) this.returnMemory(image, lender.proc)
@@ -1433,6 +1444,7 @@ export abstract class Host implements Lifecycle {
   }
   /** Something went wrong before `p` ran here. */
   private failed(p: Task, error: unknown): undefined {
+    this.abandonCall()
     p.next = undefined
     this.conclude(p, error)
     const { image } = p

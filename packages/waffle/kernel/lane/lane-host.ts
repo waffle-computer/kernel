@@ -8,7 +8,6 @@ import { LEAVE } from "../abi/trap.ts"
 import { EAGAIN } from "../abi/wire.ts"
 import {
   type BlockingImport,
-  causeOf,
   ENDLESS,
   clearSeat,
   type Placement,
@@ -369,11 +368,11 @@ export class LaneHost extends Host {
     if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
     if (index === Special.Ended) return this.ended(runner)
     const served = runner.served[index]
-    if (!served) return this.leave(runner, new Error(`call ${index}`))
+    if (!served) return this.broke(runner, new Error(`call ${index}`))
     try {
       this.serve(runner, served, argumentsOf(served.shape, words, wide))
     } catch (error) {
-      this.leave(runner, error)
+      this.broke(runner, error)
     }
   }
   /**
@@ -389,7 +388,7 @@ export class LaneHost extends Host {
       .then((result) =>
         result === BLOCK ? this.serve(runner, served, args) : this.done(runner, result),
       )
-      .catch((error: unknown) => this.leave(runner, error))
+      .catch((error: unknown) => this.broke(runner, error))
   }
   /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
   private done(runner: Runner, result: number): void {
@@ -433,7 +432,7 @@ export class LaneHost extends Host {
   }
   private handled(runner: Runner, flags: number): void {
     const done = runner.handling.pop()
-    if (!done) return this.leave(runner, new Error("no handler ran"))
+    if (!done) return this.broke(runner, new Error("no handler ran"))
     runner.moving = true
     done(flags)
   }
@@ -442,13 +441,22 @@ export class LaneHost extends Host {
     if (this.options.traceLanes)
       console.log(`${runner.task?.pid} ends, signal ${signal}, status ${runner.words[L.Args + 2]!}`)
     const over = signal === 0 ? exited(runner.words[L.Args + 2]!) : signaled(signal)
-    const text = this.lastWords(runner)
-    if (text === "") return this.endWith(runner, over)
-    const p = runner.task!
-    void this.lastly(p, () => this.writeLast(p, text)).then(() => this.endWith(runner, over))
+    this.say(runner, this.sentWords(runner), () => this.endWith(runner, over))
+  }
+  /** One of its calls broke down here, or it asked for one that there is not. That ends it like a trap of its own. */
+  private broke(runner: Runner, thrown: unknown): void {
+    const { task, seat } = runner
+    if (!task) return
+    const error = this.cameBack(seat!, thrown)
+    this.say(runner, this.lastWords(task, error), () => this.leave(runner, error))
+  }
+  /** Writes `text` for the program, and `then` ends it. */
+  private say({ task }: Runner, text: string, then: () => void): void {
+    if (text === "") return then()
+    void this.lastly(task!, () => this.writeLast(task!, text)).then(then)
   }
   /** What `Caller.end` has put into the window. */
-  private lastWords({ words, lane }: Runner): string {
+  private sentWords({ words, lane }: Runner): string {
     const [at, bytes] = [words[L.Args + 4]!, words[L.Args + 6]!]
     return new TextDecoder().decode(new Uint8Array(lane.window).slice(at, at + bytes))
   }
@@ -457,11 +465,11 @@ export class LaneHost extends Host {
     if (!this.calls.gone(runner.task!)) runner.task!.over = over
     this.leave(runner, LEAVE)
   }
-  /** The process is over, or goes on with another program. */
+  /** The process is over, or goes on with another program. `error` as in `outcome`. */
   private leave(runner: Runner, error: unknown): void {
     const p = runner.task
     if (!p) return
-    this.conclude(p, runner.seat ? causeOf(runner.seat, error) : error)
+    this.conclude(p, error)
     runner.task = undefined
     this.waiting.delete(p.slot)
     this.reply(runner, Reply.Gone, 0)
