@@ -122,8 +122,21 @@ pub const MOST_BESIDE_WAKES: i32 = store::UNDO_PAIRS - MOST_OF_WAKES;
 /// watches of `epoll` stay on it.
 pub fn wake_waiters(me: Locked, list: &WaitList) {
     wake_threads(me, list);
+    tell_watchers(me, list);
+}
+/// The same for those alone who watch it with an `epoll`.
+#[inline(always)]
+pub fn tell_watchers(me: Locked, list: &WaitList) {
     if let Some(first) = list.watch.get() {
-        tell_watches(me, list, first, Told::NOBODY);
+        tell_watches::<true>(me, list, first, Told::NOBODY);
+    }
+}
+/// Nothing is new, but the moment until which somebody sleeps is another one now. So whoever waits here, or for an `epoll` that
+/// watches this, wakes up and looks at it.
+pub fn look_again(me: Locked, list: &WaitList) {
+    wake_threads(me, list);
+    if let Some(first) = list.watch.get() {
+        tell_watches::<false>(me, list, first, Told::NOBODY);
     }
 }
 #[inline(always)]
@@ -148,13 +161,18 @@ impl Told {
     const NOBODY: Told = Told(0);
 }
 #[inline(never)]
-fn tell_watches(me: Locked, list: &WaitList, first: WatchId, mut told: Told) -> Told {
+fn tell_watches<const IS_NEW: bool>(
+    me: Locked,
+    list: &WaitList,
+    first: WatchId,
+    mut told: Told,
+) -> Told {
     let mut next = Some(first);
     for _ in 0..WatchId::MOST {
         let Some(watch) = next else {
             break;
         };
-        told = tell_watch(me, watch, told);
+        told = tell_watch::<IS_NEW>(me, watch, told);
         next = watch.after_on(list);
     }
     told
@@ -163,23 +181,27 @@ fn tell_watches(me: Locked, list: &WaitList, first: WatchId, mut told: Told) -> 
 /// one, but not in a circle.
 #[inline(always)]
 pub fn make_ready(me: Locked, watch: WatchId) {
-    tell_watch(me, watch, Told::NOBODY);
+    tell_watch::<true>(me, watch, Told::NOBODY);
 }
-/// Nobody waits in an `epoll` that had something to tell before. But others that watch it may want to hear of each change.
+/// Nobody waits in an `epoll` that had something to tell before. But others that watch it may want to hear of each change. When
+/// nothing `IS_NEW`, this only wakes whoever waits.
 #[inline(always)]
-fn tell_watch(me: Locked, watch: WatchId, told: Told) -> Told {
+fn tell_watch<const IS_NEW: bool>(me: Locked, watch: WatchId, told: Told) -> Told {
     let row = watch.row();
     let Some(epoll) = row.epoll().get().filter(|_| row.events().get().is_any()) else {
         return told;
     };
     let list = epoll.row().wait();
-    if let Some(neighbours) = watch.neighbours(me.quiet()) {
+    let neighbours = watch.neighbours(me.quiet()).filter(|_| IS_NEW);
+    if let Some(neighbours) = neighbours {
         put_last(me, watch, epoll.row(), neighbours);
+    }
+    if neighbours.is_some() || !IS_NEW {
         wake_threads(me, list);
     }
     match list.watch.get() {
         Some(first) if told.0 & epoll.bit() == 0 => {
-            tell_watches(me, list, first, Told(told.0 | epoll.bit()))
+            tell_watches::<IS_NEW>(me, list, first, Told(told.0 | epoll.bit()))
         }
         _ => told,
     }

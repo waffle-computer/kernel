@@ -32,7 +32,7 @@ import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
-import { openAs, Rights } from "./programs.ts"
+import { kill, openAs, Rights } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { inet, unix } from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
@@ -586,10 +586,10 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, epoll, "the other one", "2 in")
     tells(f, program, epoll, "it is told as long as it is so", "2 in")
     program.take(later)
-    kernel.kill(h.task.pid, Signal.INT)
+    kill(h, h.task.pid, Signal.INT)
     tells(f, program, epoll, "a signal", "3 in")
     f.equal("read it", program.takeSignals(signals), "2 0 0 0")
-    onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+    onWaits(program, () => void kill(h, h.task.pid, Signal.INT))
     f.equal("a wait for a signal", program.wait(epoll, -1), 0)
     f.equal("the signal", program.told, "3 in")
     isGood(f, h)

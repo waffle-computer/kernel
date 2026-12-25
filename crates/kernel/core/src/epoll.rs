@@ -136,15 +136,11 @@ fn look_at_quiet(locked: Locked, thread: Slot, now: Now, epoll: EpollId) -> Resu
         let row = watch.row();
         let ready = readiness(locked, thread, now, row.file().get(), Want::READ).unpack()?;
         let news = row.events().get().of(ready);
-        if news.is_any() && !row.is_ready().get() {
-            // Whoever wants to hear only of changes has heard of it: looking at a timer that is due tells its list. Only signals
-            // tell nobody.
-            let kind = row.file().get().row().kind().get();
-            let is_known =
-                row.events().get().is_edge() && !matches!(Behind::of(kind), Behind::Signals);
-            if !is_known {
-                make_ready(locked, watch);
-            }
+        // Whoever wants to hear only of changes has heard of it: looking at a timer that is due tells its list, and so does whoever
+        // sends a signal.
+        let is_known = row.is_ready().get() || row.events().get().is_edge();
+        if news.is_any() && !is_known {
+            make_ready(locked, watch);
         }
         next = watch.link_on(looked).after.get();
     }
@@ -187,11 +183,11 @@ fn first_with_news(
     }
     Ok(next)
 }
-/// What looking at all files writes down beside the wakes. A timer that comes due has three words, and may have somebody in every
-/// word of its list. In `tell_no_more_before` each watch has one, and each `epoll` two. A watch that asks for room in a pipe once more
+/// What looking at all files writes down beside the wakes. A timer that comes due has one word, and may have somebody in every word
+/// of its list. In `tell_no_more_before` each watch has one, and each `epoll` two. A watch that asks for room in a pipe once more
 /// has another one, but no timer has woken that, so it takes it from its wake.
 const MOST_OF_LOOKS: i32 =
-    feature::MAX_TIMERS * (3 + kernel::MASK_WORDS) + feature::MAX_WATCHES + 2 * feature::MAX_EPOLLS;
+    feature::MAX_TIMERS * (1 + kernel::MASK_WORDS) + feature::MAX_WATCHES + 2 * feature::MAX_EPOLLS;
 // A `poll` also has three for each file that it waits for.
 const _: () = assert!(MOST_BESIDE_WAKES >= MOST_OF_LOOKS + 3 * polls::MOST as i32);
 

@@ -240,13 +240,41 @@ row! {
         is_used: Word<bool> = STATE;
         /// Which clock the program has named.
         clock: Word<i32> = CLOCK;
-        /// When its time comes next.
+        /// When its time comes next, or came first since it was counted.
         due: Word<OrNever> = DUE;
         /// How long after that the one after it comes, or no time at all when there is none.
         period: Word<Milliseconds> = PERIOD;
-        /// How often its time has come since somebody has read it.
-        ticks: Word<i32> = TICKS;
+        ticks: Word<Ticks> = TICKS;
         wait: WaitList = WAIT;
+    }
+}
+/// How often the time of a timer has come since somebody has read it, as far as that is counted. And whether those who wait know that
+/// it has come once more since then: they hear of it once, and `due` stays until somebody reads the timer or asks what it is set to.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Ticks(i32);
+crate::abi::stored_as! { Ticks: i32, Ticks, |ticks: Ticks| ticks.0; }
+impl Ticks {
+    /// This is more than 0, so TypeScript, which makes the `poll` behind a lane, takes such a timer for a due one.
+    const TOLD: i32 = 1 << 30;
+    /// It counts no further.
+    const MOST: i32 = Ticks::TOLD - 1;
+    pub const NONE: Ticks = Ticks(0);
+    #[inline(always)]
+    pub fn of(count: u64) -> Ticks {
+        Ticks(count.min(Ticks::MOST as u64) as i32)
+    }
+    #[inline(always)]
+    pub fn count(self) -> u64 {
+        (self.0 & Ticks::MOST) as u64
+    }
+    #[inline(always)]
+    pub fn is_told(self) -> bool {
+        self.0 & Ticks::TOLD != 0
+    }
+    #[inline(always)]
+    pub fn told(self) -> Ticks {
+        Ticks(self.0 | Ticks::TOLD)
     }
 }
 const _: () = assert!(feature::TIMER_BASE % 2 == 0);
@@ -265,7 +293,7 @@ row! {
     SignalFile at signal_file, signal_file::WORDS, aligned 4 {
         is_used: Word<bool> = STATE;
         mask: Word<SignalSet> = MASK;
-        /// For a change of the mask. A signal wakes its process without a list.
+        /// For a change of the mask, and for those who watch it. A signal wakes its process without a list.
         wait: WaitList = WAIT;
     }
 }

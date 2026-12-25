@@ -67,6 +67,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["nested-epolls", Core.CHECKED],
   ["nested-epolls", Core.RUST],
   ["nested-epolls", Core.TYPESCRIPT],
+  ["only-changes", Core.CHECKED],
+  ["only-changes", Core.RUST],
   ["watched", Core.CHECKED],
   ["watched", Core.RUST],
   ["masked", Core.CHECKED],

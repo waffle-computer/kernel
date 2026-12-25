@@ -2,7 +2,7 @@
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { EVENT_BYTES } from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { EVENT_BYTES, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { Argument, Made, Turns } from "./caller.ts"
 import { type Asked, inTime, putQuestions, toRead } from "./polling.ts"
@@ -11,6 +11,8 @@ const [WASI, PROC] = ["wasi_snapshot_preview1", "runtime_proc"] as const
 export const EVENT_CALLS = [
   [WASI, "poll_oneoff"],
   [PROC, "eventfd"],
+  [PROC, "timerfd_create"],
+  [PROC, "timerfd_settime"],
   [PROC, "epoll_create1"],
   [PROC, "epoll_ctl"],
   [PROC, "epoll_pwait"],
@@ -34,6 +36,8 @@ interface Woken {
 
 const FILES = 8
 const MOST_EVENTS = 64
+/** How a timer is set: its period and its first time, each in seconds and nanoseconds. */
+const TIME_WORDS = 4
 const FOR_EVER = -1n
 
 export function eventCosts(program: Program, woken: Woken): Readonly<Record<string, Turns>> {
@@ -41,7 +45,10 @@ export function eventCosts(program: Program, woken: Woken): Readonly<Record<stri
   const out = program.room(4)
   const view = new DataView(program.memory.buffer)
   /** A call that makes a descriptor. */
-  const made = (name: "eventfd" | "epoll_create1", ...args: readonly number[]): number => {
+  const made = (
+    name: "eventfd" | "epoll_create1" | "timerfd_create",
+    ...args: readonly number[]
+  ): number => {
     program.once({ ...program.call(name, ...args), into: out })
     return program.word(out)
   }
@@ -80,6 +87,11 @@ export function eventCosts(program: Program, woken: Woken): Readonly<Record<stri
   program.once(add(told))
   const hearsOne = finds(1, wait(hears!, 0n))
   program.once(take(told))
+  // Its time has always come once more.
+  const [timer, always] = [made("timerfd_create", Clock.MONOTONIC, 0), program.room(TIME_WORDS * 8)]
+  for (let word = 0; word < TIME_WORDS; word++) view.setBigInt64(always + word * 8, 0n, true)
+  for (const nanoseconds of [1, 3]) view.setBigInt64(always + nanoseconds * 8, 1n, true)
+  program.once(program.call("timerfd_settime", timer, TimerFlag.ABSTIME, always, 0))
   return {
     "poll, one file that is ready": { calls: [finds(1, poll(toRead(ready)))] },
     "poll, nine files, the last is ready": {
@@ -94,6 +106,9 @@ export function eventCosts(program: Program, woken: Woken): Readonly<Record<stri
     "epoll_wait that waits and is woken": { calls: [wait(waits!, FOR_EVER), woken.read] },
     "eventfd, written and read": { calls: [add(alone), take(alone)] },
     "eventfd, written, told by an epoll and read": { calls: [add(told), hearsOne, take(told)] },
+    "timer whose time has come, asked and read": {
+      calls: [finds(1, poll(toRead(timer))), take(timer)],
+    },
     "epoll_ctl, add and take away": {
       calls: [watch(waits!, ready), program.call("epoll_ctl", waits!, Ctl.DEL, ready, 0)],
     },
