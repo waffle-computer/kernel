@@ -11,7 +11,7 @@ export const stuckAt = (worker: number): number => WORKER_BASE + worker * W.WORD
 /** How a stack names a function of a Wasm module: in browsers, and in Bun. */
 const IN_WASM = /wasm-function|^\s*at unknown$/m
 /**
- * `depth`: the host itself calls a core in Wasm, for `fork` or the end of a process, so its frames are not a program's.
+ * `depth`: the host itself calls a core in Wasm, so the first frames of Wasm are not a program's.
  * `traps`: how many there were. Each may leave the lock with this Worker, until its next change takes the unfinished one back.
  */
 export const ownWork = { depth: 0, traps: 0 }
