@@ -19,8 +19,8 @@ const EBUSY = 16
 const EINVAL = 22
 /** `sync-write.c`, and where the page puts it. */
 export const SYNC_WRITE = "sync-write"
-const PROGRAM = "/tmp/sync-write"
-const WRITTEN = "/tmp/written"
+const PROGRAM = "/work/sync-write"
+const WRITTEN = "/work/written"
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
 

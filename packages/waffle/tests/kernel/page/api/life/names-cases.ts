@@ -81,10 +81,10 @@ export const nameCases: readonly PageCase[] = [
       return oneByOne("names-moved", [
         (owner) => owner.move("/etc", "/etc.old"),
         async (owner) => {
-          await owner.move("/etc", "/tmp/real")
-          await owner.link("/tmp/real", "/etc")
-          await owner.remove("/tmp/real/hosts")
-          await owner.remove("/tmp/real/localtime")
+          await owner.move("/etc", "/work/real")
+          await owner.link("/work/real", "/etc")
+          await owner.remove("/work/real/hosts")
+          await owner.remove("/work/real/localtime")
         },
         nothing,
       ])

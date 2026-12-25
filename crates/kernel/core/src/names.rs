@@ -16,12 +16,13 @@ use abi::layout::{Errno, FileType, may, mode_bit, store, told};
 use abi::{Answer, MAKE_FIFO, Refusal};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
+use ground::free::Listed;
 use ground::host;
-use ground::ids::{EntryId, InodeId, Node};
+use ground::ids::{EntryId, HandleId, InodeId, Node};
 use ground::lock::{Locked, Outside, Quiet};
 use ground::tables::area::{Area, Side};
 use ground::tables::processes::Uid;
-use ground::tables::store::{Mode, head};
+use ground::tables::store::{Mode, OpenedBy, head};
 use ground::word::Named;
 
 /// Makes a directory, or a FIFO when the mode has [`abi::MAKE_FIFO`].
@@ -407,9 +408,11 @@ fn move_name(
         // First, because it may not get the row of a name that goes.
         let renamed = new.give(edit, inode);
         tell_of_move(*edit, inode, entry, renamed);
+        pass_name(edit, inode, entry, renamed.into());
         take_away(edit, entry);
         if let Some((there, old)) = over {
             keep_last_name(*edit, there, old);
+            pass_name(edit, old, there, OpenedBy::REMOVED);
             take_away(edit, there);
         }
         let times = Times::take(quiet, ms);
@@ -559,12 +562,30 @@ fn remove_name(
         edit.open_names(Names::Move, parent, inode);
         tell(*edit, told::DELETED, inode, By::Name(entry), 0);
         keep_last_name(*edit, entry, inode);
+        pass_name(edit, inode, entry, OpenedBy::REMOVED);
         take_away(edit, entry);
         let times = Times::take(edit.quiet(), ms);
         let is_gone = lose_name(edit, parent, inode, times);
         touch_directory(edit, parent, times);
         Ok(is_gone && reap_step(edit, ms))
     })
+}
+/// Whoever has this file open by the name `from` has it by `to` from now on. So its name is still known when it has several. The undo
+/// has room for all handles that there can be.
+#[inline(always)]
+fn pass_name(edit: Edit, inode: InodeId, from: EntryId, to: OpenedBy) {
+    if !inode.row().opens().is(0) && !is_directory(inode) {
+        pass_to_handles(edit, inode, from, to);
+    }
+}
+#[inline(never)]
+fn pass_to_handles(edit: Edit, inode: InodeId, from: EntryId, to: OpenedBy) {
+    let handles = (1..HandleId::high().get() as i32).filter_map(HandleId::from_word);
+    for row in handles.map(HandleId::row) {
+        if row.node().is(Some(Node::Stored(inode))) && row.opened_by().is(from.into()) {
+            edit.set(row.opened_by(), to);
+        }
+    }
 }
 /// `parent` has lost a name of this one. Answers whether nothing names or holds it any more.
 #[inline(always)]
