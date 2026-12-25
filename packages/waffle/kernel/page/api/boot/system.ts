@@ -25,7 +25,8 @@ export async function bootSystem(
   const terminals = new BootedTerminals(page)
   const console = terminals.add(size)
   const start = async (): Promise<Kernel> => {
-    await page.installed
+    // It finds what the page began to write just before.
+    await Promise.all([page.installed, page.later.calls.haveBegun()])
     const { kernel, files, process } = await page.started
     await makeConsole(new AsRoot(files))
     await startFirst(page, process, console, executable, command)

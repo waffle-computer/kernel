@@ -9,6 +9,7 @@ import type { Supplies } from "../own/supplies.ts"
 import { loading } from "../runtime-files.ts"
 import type { StartLimit } from "../start-limit.ts"
 import type { FileCalls } from "./files/calls.ts"
+import { ComingCalls } from "./files/coming.ts"
 import type { Started } from "./page.ts"
 
 export type LaterCode = typeof import("./later/code.ts")
@@ -20,6 +21,8 @@ export class Later {
   readonly code: () => Promise<LaterCode>
   /** For all groups the same, because it lets those who use whole files in one after another. */
   readonly files: () => Promise<FileCalls>
+  /** The page's own calls. */
+  readonly calls: ComingCalls
 
   constructor(
     started: Promise<Started>,
@@ -34,6 +37,7 @@ export class Later {
       const [all, { FileCalls }] = await Promise.all([started, this.code()])
       return new FileCalls(all, supplies)
     })
+    this.calls = new ComingCalls(this.files)
     started.then(({ process }) => process.spoken.then(this.prepare)).catch(() => {})
   }
   /** For calls that may come. When it fails, the first of them tries again. */

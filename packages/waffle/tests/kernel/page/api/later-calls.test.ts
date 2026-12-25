@@ -1,5 +1,6 @@
 /** The code of the page's calls about files and programs comes later than what a first prompt needs. */
-import { afterEach, expect, mock, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { bootOf } from "../../../../kernel/page/api/boot.ts"
 import { catalogOf } from "../../../../kernel/page/api/catalog.ts"
 import { filesOf } from "../../../../kernel/page/api/files.ts"
 import type { Download, LaterCode } from "../../../../kernel/page/api/later.ts"
@@ -7,6 +8,8 @@ import * as code from "../../../../kernel/page/api/later/code.ts"
 import { readLife } from "../../../../kernel/page/api/life/options.ts"
 import { live } from "../../../../kernel/page/api/life/run.ts"
 import type { Page } from "../../../../kernel/page/api/page.ts"
+import { programsOf } from "../../../../kernel/page/api/programs.ts"
+import { openStreams } from "../../../../kernel/page/api/streams.ts"
 import type { ProgramLoadState, ProgramsOptions } from "../../../../kernel/page/types/programs.ts"
 import type { RuntimeOptions } from "../../../../runtime.ts"
 import { Errno } from "../../../../vfs/errno.ts"
@@ -142,6 +145,46 @@ test("a program whose registration couldn't load it says so, and leaves its path
   await page.installed
   expect(await files.listFiles("/bin")).toEqual(["/bin/tool"])
 })
+const TOOL = "/tmp/tool"
+const starts: Readonly<Record<string, (page: Page) => Promise<unknown>>> = {
+  command: (page) => programsOf(page, openStreams, noNetwork).spawn(TOOL).result,
+  system: (page) => bootOf(page).boot(TOOL),
+}
+const noNetwork = (): Promise<never> => Promise.reject(offline)
+/** Whether the program is there when it is started, which then fails. */
+async function whenStarted(page: Page): Promise<{ readonly errno: Promise<number> }> {
+  const { process, files } = await page.started
+  const { promise: errno, resolve } = Promise.withResolvers<number>()
+  const look = async (): Promise<never> => {
+    resolve(files.stat(ROOT_INO, TOOL, true, newStat()))
+    throw offline
+  }
+  spyOn(process, "start").mockImplementation(look)
+  spyOn(process, "startFirst").mockImplementation(look)
+  return { errno }
+}
+for (const [name, start] of Object.entries(starts)) {
+  test(`a ${name} finds the program that the page began to write just before`, async () => {
+    const { promise, resolve } = Promise.withResolvers<LaterCode>()
+    const { page, files } = begin(() => promise)
+    const { errno } = await whenStarted(page)
+    const writing = files.writeFile(TOOL, WASM)
+    const starting = failureOf(start(page))
+    await settled()
+    resolve(code)
+    expect(await errno).toBe(0)
+    await Promise.all([writing, starting])
+  })
+  test(`a ${name} starts although the code for an earlier call can't be loaded`, async () => {
+    const { page, files } = begin(() => Promise.reject(offline))
+    const { errno } = await whenStarted(page)
+    const writing = failureOf(files.writeFile(TOOL, WASM))
+    const starting = failureOf(start(page))
+    expect(await errno).toBeLessThan(0)
+    expect(await writing).toBe(offline)
+    await starting
+  })
+}
 test("what the page writes just before the end is written, also when the code for it comes later", async () => {
   const { promise, resolve } = Promise.withResolvers<LaterCode>()
   const { page, files, end } = begin(() => promise)
