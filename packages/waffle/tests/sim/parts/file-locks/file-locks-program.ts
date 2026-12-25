@@ -5,6 +5,7 @@ import {
   F,
   FILE_ACCESS,
   FileKind,
+  type Kernel,
   KernelRows,
   LockKind,
   type LockRequest,
@@ -76,22 +77,30 @@ function requestOf(kind: LockKind, inode: number, { mode, from, to }: Request): 
   return { kind, inode, mode, start: from, end: to === LAST_BYTE ? NO_END : to }
 }
 
+/** Answers 0, or minus an error number. */
+function closeCopy(kernel: Kernel, slot: number, fd: number): number {
+  const copy = kernel.dup(slot, fd, 0, false, false)
+  return copy < 0 ? copy : kernel.close(slot, copy)
+}
 function run(context: Context<FileLocksPlan>, { kernel, files }: Tables): void {
   const { me, plan, note, pause, atRisk } = context
   const [locks, slot] = [new Locks(kernel), slotOf(me)]
+  const { kind, requests } = plan.programs[me]!
   kernel.mutex.chaos = atRisk
   for (let fd = 0; fd < FILES; fd++) {
     const file = kernel.file(slot, fd)
-    const owner = plan.kind === LockKind.PROCESS ? kernel.proc(slot, P.Pid) : file
+    const owner = kind === LockKind.PROCESS ? kernel.proc(slot, P.Pid) : file
     note(N.OWNS, fd, owner, files.inoOf(kernel.fileWord(file, F.Target)))
   }
-  let held = new Held(plan.kind)
-  for (const [number, request] of plan.programs[me]!.entries()) {
+  let held = new Held(kind)
+  for (const [number, request] of requests.entries()) {
     const file = kernel.file(slot, request.file)
-    const wanted = requestOf(plan.kind, files.inoOf(kernel.fileWord(file, F.Target)), request)
+    const wanted = requestOf(kind, files.inoOf(kernel.fileWord(file, F.Target)), request)
     const mayWait = held.mayWait(request)
     note(N.ASKS, number)
-    const answer = untilAnswered(kernel, slot, () => locks.change(slot, file, wanted, mayWait))
+    const answer = request.closes
+      ? closeCopy(kernel, slot, request.file)
+      : untilAnswered(kernel, slot, () => locks.change(slot, file, wanted, mayWait))
     held = answer === 0 ? held.after(request) : held.afterRefusal(request)
     if (answer === 0) note(N.GOT, number)
     else note(N.REFUSED, number, -answer)

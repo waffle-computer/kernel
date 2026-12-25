@@ -36,6 +36,27 @@ export const faults = [
     "      if (slot < 0 || words[waitOf(slot) + Q.Pid] !== pid) return steps > 0\n",
   ),
   fault(
+    "flock-in-the-way-of-bytes",
+    REFUSED,
+    FILE_LOCKS,
+    "      if ((other === LockKind.FLOCK) !== (kind === LockKind.FLOCK)) continue\n",
+    "",
+  ),
+  fault(
+    "close-takes-the-locks-on-every-file",
+    ROWS,
+    FILE_LOCKS,
+    "this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === inode",
+    "this.isRow(row, LockKind.PROCESS, pid)",
+  ),
+  fault(
+    "given-up-by-a-close-and-nobody-told",
+    WAITS,
+    FILE_LOCKS,
+    "    if (this.dropAll((row) => this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === inode)) this.wake(inode)\n",
+    "    this.dropAll((row) => this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === inode)\n",
+  ),
+  fault(
     "refused-by-its-own-lock",
     REFUSED,
     FILE_LOCKS,

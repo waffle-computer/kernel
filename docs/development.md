@@ -140,7 +140,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   parent has to hear of what was watched before, or of what is watched after the change. `epoll/orders.ts`
   ends the program before each access of every change.
 - `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
-  have. In some runs three or four of them wait for each other in a circle, and one has to be refused. In
+  have. They also close a second descriptor of a file, which costs a process its own locks there. In some
+  runs three or four of them wait for each other in a circle, and one has to be refused. In
   `file-locks/orders.ts` two of them want each other's bytes, or one ends before each access of its calls
   while another one waits.
 
@@ -149,7 +150,7 @@ Some things do not happen in these suites yet:
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
 - `epoll`: no watched file is closed, replaced or read empty, nobody hears of a hangup, and all watches wait
   for bytes in a pipe.
-- `file-locks`: all programs of a run use the same kind of lock, and none closes a file before it ends.
+- `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and

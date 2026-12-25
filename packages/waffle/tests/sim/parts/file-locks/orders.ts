@@ -24,8 +24,7 @@ const CUTS = [
 ]
 const planFor = (kind: LockKind): FileLocksPlan => ({
   isChecked: false,
-  kind,
-  programs: [CUTS, [request(LockMode.WRITE, 0, 0)]],
+  programs: [CUTS, [request(LockMode.WRITE, 0, 0)]].map((requests) => ({ kind, requests })),
   ends: true,
 })
 const plans = [LockKind.PROCESS, LockKind.FILE, LockKind.FLOCK].map(planFor)
@@ -48,11 +47,10 @@ class EveryEnd extends LockOrders<FileLocksPlan> {
 /** Each has one byte and wants the other one. The first program gives its own up before it asks, or does not. */
 const turnsFor = (gives: readonly Request[]): FileLocksPlan => ({
   isChecked: false,
-  kind: LockKind.PROCESS,
   programs: [
     [request(LockMode.WRITE, 0, 0)].concat(gives, request(LockMode.WRITE, 1, 1)),
     [request(LockMode.WRITE, 1, 1), request(LockMode.WRITE, 0, 0)],
-  ],
+  ].map((requests) => ({ kind: LockKind.PROCESS, requests })),
   ends: false,
 })
 
