@@ -50,6 +50,7 @@ export async function startSystem(
   return {
     kernel,
     files,
+    core: system.core,
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
@@ -63,11 +64,12 @@ export async function startSystem(
 async function boot(
   given: Surroundings & Pick<SystemOptions, "supplier">,
   onError: (error: unknown) => void,
-  { plan, ownership, tellStage, memory, signal, lastCalls, makeWorker }: Life,
+  { name, plan, ownership, tellStage, memory, signal, lastCalls, makeWorker }: Life,
 ): Promise<System> {
   try {
     return await System.boot({
       ...given,
+      name,
       volume: plan.volume,
       ...placesOf(plan),
       patience: patienceIn(plan),

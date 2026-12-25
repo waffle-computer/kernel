@@ -1,0 +1,14 @@
+/** Where the kernel's core in Rust is. */
+import { join } from "node:path"
+
+export const CRATES = join(import.meta.dir, "../../../../../crates/kernel")
+/** The files in which the simulator changes something. */
+export const Crate = {
+  LOCK: join(CRATES, "ground/src/lock.rs"),
+  BURIAL: join(CRATES, "core/src/burial.rs"),
+  PIPES: join(CRATES, "core/src/pipes.rs"),
+  READS: join(CRATES, "core/src/reads.rs"),
+  WRITES: join(CRATES, "core/src/writes.rs"),
+  WAITS: join(CRATES, "core/src/waits.rs"),
+  FILE_LOCKS: join(CRATES, "core/src/locks.rs"),
+} as const

@@ -9,8 +9,14 @@
 import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { BridgeSection, CORE_FILE } from "../kernel/core/core.ts"
-import { type Allowed, finishModule, withNet, withSection } from "./kernel-module.ts"
+import { BRIDGE_SECTION, CORE_FILE } from "../kernel/core/core.ts"
+import {
+  type Allowed,
+  finishModule,
+  withMemoryPlace,
+  withNet,
+  withSection,
+} from "./kernel-module.ts"
 
 const TARGET = "wasm32-unknown-unknown"
 const CRATES = "crates/kernel"
@@ -20,7 +26,16 @@ const MADE = "target"
 const PAUSES = "pauses"
 
 export const KERNEL: Allowed = {
-  imports: ["kernel.memory", "at.*", "host.now", "host.woken", "host.ring", "host.notes"],
+  imports: [
+    "kernel.memory",
+    "at.*",
+    "host.now",
+    "host.moment",
+    "host.woken",
+    "host.ring",
+    "host.notes",
+    "host.spend",
+  ],
   variables: [],
 }
 const BRIDGE: Allowed = {
@@ -38,14 +53,6 @@ interface Module {
   readonly features: readonly string[]
   readonly allowed: Allowed
 }
-/** They end up in `CORE_FILE`, each in a section of its own. */
-const BRIDGES: readonly {
-  readonly section: BridgeSection
-  readonly features: readonly string[]
-}[] = [
-  { section: BridgeSection.OWN, features: [] },
-  { section: BridgeSection.SHARED, features: ["shared"] },
-]
 const MODULES: readonly Module[] = [
   { name: CORE_FILE, crate: "core", features: [], allowed: KERNEL },
   // Never in a page: a second module on the same tables.
@@ -65,9 +72,10 @@ export function compile(
   repository: string,
   crate: string,
   features: readonly string[],
+  target = process.env.CARGO_TARGET_DIR ?? MADE,
 ): Uint8Array {
   const cwd = join(repository, CRATES)
-  const output = resolve(cwd, process.env.CARGO_TARGET_DIR ?? MADE)
+  const output = resolve(cwd, target)
   const args = [
     "build",
     "--locked",
@@ -95,6 +103,17 @@ function writeTables(root: string): void {
   execFileSync(process.execPath, [join(root, "tooling/kernel-tables.ts")], { stdio: "inherit" })
 }
 
+/** Answers where the program is that puts pauses into a module. */
+export function buildPauses(repository: string): string {
+  const tool = join(repository, CRATES, PAUSES)
+  // From the root, because the settings beside the crates would make a module of it.
+  execFileSync(
+    "cargo",
+    ["build", "--release", "--locked", "--manifest-path", join(tool, "Cargo.toml")],
+    { cwd: repository, stdio: "inherit" },
+  )
+  return join(process.env.CARGO_TARGET_DIR ?? join(tool, MADE), "release/waffle-kernel-pauses")
+}
 /** Makes the three builds in `out`. */
 function buildKernel(root: string, out: string): void {
   const repository = resolve(root, "../..")
@@ -105,31 +124,21 @@ function buildKernel(root: string, out: string): void {
   }
   for (const { name, crate, features, allowed } of MODULES)
     save("plain", name, finishModule(name, compile(repository, crate, features), allowed))
-  /** Compiles both, and puts them into the core of these builds. */
-  const addBridges = (
+  /** Puts the small module beside programs into the core of these builds. */
+  const addBridge = (
     builds: readonly string[],
-    more: readonly string[],
+    features: readonly string[],
     allowed: Allowed,
   ): void => {
-    const made = BRIDGES.map(({ section, features }) => {
-      const bytes = compile(repository, "bridge", more.concat(features))
-      return { section, bytes: withNet(finishModule(section, bytes, allowed)) }
-    })
+    const compiled = compile(repository, "bridge", features)
+    const bridge = withMemoryPlace(withNet(finishModule(BRIDGE_SECTION, compiled, allowed)))
     for (const build of builds) {
       const core = readFileSync(join(out, build, CORE_FILE))
-      const add = (whole: Uint8Array, { section, bytes }: (typeof made)[number]): Uint8Array =>
-        withSection(whole, section, bytes)
-      save(build, CORE_FILE, made.reduce(add, core))
+      save(build, CORE_FILE, withSection(core, BRIDGE_SECTION, bridge))
     }
   }
-  addBridges(["plain"], [], BRIDGE)
-  const tool = join(repository, CRATES, PAUSES)
-  // From the root, because the settings beside the crates would make a module of it.
-  execFileSync(
-    "cargo",
-    ["build", "--release", "--locked", "--manifest-path", join(tool, "Cargo.toml")],
-    { cwd: repository, stdio: "inherit" },
-  )
+  addBridge(["plain"], [], BRIDGE)
+  const tool = buildPauses(repository)
   /** With names, so that a pause can say where it is. */
   const named = (crate: string): string => {
     const file = join(out, `named-${crate}.wasm`)
@@ -139,18 +148,14 @@ function buildKernel(root: string, out: string): void {
   const [core, checks] = [named("core"), named("checks")]
   const pause = (input: string, build: string, name: string, options: readonly string[]): void => {
     const made = [input, join(out, build, `${name}.wasm`), join(out, build, `${name}-sites.json`)]
-    execFileSync(
-      join(process.env.CARGO_TARGET_DIR ?? join(tool, MADE), "release/waffle-kernel-pauses"),
-      made.concat(options),
-      { stdio: "inherit" },
-    )
+    execFileSync(tool, made.concat(options), { stdio: "inherit" })
   }
   for (const [build, options] of Object.entries(PAUSED)) {
     mkdirSync(join(out, build), { recursive: true })
     pause(core, build, "kernel", options)
     pause(checks, build, "checks", options)
   }
-  addBridges(Object.keys(PAUSED), ["checked"], COUNTING)
+  addBridge(Object.keys(PAUSED), ["checked"], COUNTING)
 }
 
 if (import.meta.main) {

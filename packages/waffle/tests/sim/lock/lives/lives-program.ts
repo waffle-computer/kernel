@@ -25,10 +25,12 @@ import {
   WORD_BYTES,
   WORKER_BASE,
 } from "../../../kernel/core.ts"
+import { PairInRust, useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
+import { FIRST, foundAt, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { tidy } from "../tidy.ts"
-import { LockWatch, Seen } from "../watch.ts"
+import { Seen } from "../watch.ts"
 import {
   actorOf,
   type Cut,
@@ -41,7 +43,7 @@ import {
   PAGE,
 } from "./plan.ts"
 import { check } from "./rules.ts"
-import { FIRST, isGuarded, SECOND } from "./words.ts"
+import { isGuarded } from "./words.ts"
 
 /** What a Worker does, by its own row. It says itself that it has begun, and the page that it is gone. */
 const isState = (address: number): boolean => {
@@ -51,13 +53,16 @@ const isState = (address: number): boolean => {
 /** No Worker has it. */
 const NO_BIRTH = 0
 /** Writes down every change that needs the lock, whoever makes it, and whatever the program says of itself. */
-class LivesWatch extends LockWatch {
-  stored(address: number): void {
+class LivesWatch extends PairWatch {
+  override stored(address: number, old: number, now: number): void {
     if (isGuarded(address)) this.watching.note(N.STORED, address)
+    super.stored(address, old, now)
   }
-  override changed(address: number, old: number, now: number): void {
-    super.changed(address, old, now)
-    this.stored(address)
+  protected override enters(first: number, second: number): void {
+    this.watching.note(N.ENTER, first, second)
+  }
+  protected override leaves(): void {
+    this.watching.note(N.DONE)
   }
 }
 /** For one that should have ended by itself long ago, and was done before. */
@@ -76,6 +81,8 @@ const rest = (ms: number): void => {
 interface Tables {
   readonly kernel: Kernel
   readonly files?: Files | undefined
+  /** With the core in Rust. */
+  readonly pair?: PairInRust | undefined
 }
 /** `inside` runs in the middle of the change. */
 function change(
@@ -98,6 +105,11 @@ function change(
   }
   kernel.commit()
 }
+/** One in which nothing else happens. A Worker makes it in Rust when it has the core in Rust. */
+function changeAlone({ kernel, pair }: Tables, context: Context<LivesPlan>): void {
+  if (pair) pair.change()
+  else change(kernel, context)
+}
 class Halfway extends Error {}
 /** Two open files without a name, as a program has them that nobody else shall find. Each has a page, which is free again after it. */
 const NAMELESS = 2
@@ -118,8 +130,9 @@ function openNameless(files: Files, me: number): readonly number[] {
   return handles
 }
 /** Each of its changes, which may close files that nobody names. */
-function nextChange({ kernel, files }: Tables, context: Context<LivesPlan>, frees = false): void {
-  if (!frees || !files) return change(kernel, context)
+function nextChange(tables: Tables, context: Context<LivesPlan>, frees = false): void {
+  const { kernel, files } = tables
+  if (!frees || !files) return changeAlone(tables, context)
   const handles = openNameless(files, context.me)
   change(kernel, context, () => {
     for (const handle of handles) files.release(handle)
@@ -154,10 +167,10 @@ function tidied({ kernel, files }: Tables, context: Context<LivesPlan>): boolean
 /** A change that is cut off somewhere. */
 function cutChange(tables: Tables, cut: Cut, context: Context<LivesPlan>): void {
   const { kernel } = tables
-  const { cutOff, wasCutOff, wasEnded } = context
+  const { plan, cutOff, wasCutOff, wasEnded } = context
   cutOff(cut.steps)
   try {
-    change(kernel, context)
+    changeAlone(tables, context)
   } catch (error) {
     if (!wasCutOff(error) || wasEnded(error)) throw error
     kernel.chaos = undefined
@@ -165,14 +178,15 @@ function cutChange(tables: Tables, cut: Cut, context: Context<LivesPlan>): void 
     if (tidied(tables, context)) return
     // It may have heard there that it has to stop, before it was cut off again. That would hit the change instead.
     cutOff(Infinity)
+    if (plan.asks) kernel.heed()
     // This change finds the lock still taken by this very Worker, and repairs what it has left.
-    change(kernel, context)
+    changeAlone(tables, context)
   } finally {
     cutOff(Infinity)
   }
 }
 async function work(context: Context<LivesPlan>): Promise<void> {
-  const { me, plan, note, receive, atRisk, memories } = context
+  const { me, plan, note, receive, atRisk, memories, wasm } = context
   const { number, birth } = await new Promise<Letter>((resolve) =>
     receive((_, data) => resolve(data as Letter)),
   )
@@ -183,10 +197,14 @@ async function work(context: Context<LivesPlan>): Promise<void> {
   kernel.handles = files
   kernel.mutex.chaos = files.lock.chaos = atRisk
   if (!kernel.isAllowed(birth)) return note(N.REFUSED)
+  if (wasm) useRust(kernel, wasm)
+  const pair = wasm && new PairInRust(kernel, wasm, FIRST * WORD_BYTES, seenBy(number) * WORD_BYTES)
   kernel.begin()
-  const loading = life.loads && load(files, life.loads, context)
-  await changeAll({ kernel, files }, life, context)
-  await loading
+  // Both at once, so that somebody waits for either when it fails. Bun's test runner ends a thread for an error that nobody hears.
+  await Promise.all([
+    life.loads && load(files, life.loads, context),
+    changeAll({ kernel, files, pair }, life, context),
+  ])
 }
 /** All its changes, or as many as it gets to make. */
 async function changeAll(
@@ -206,7 +224,7 @@ async function changeAll(
     const isTold = error instanceof Condemned
     if (!isTold && !wasEnded(error)) throw error
     if (isTold) note(N.STOPPED)
-    // The host does so after every error, also after the one that tells this Worker to stop.
+    // This comes after every error, also after the one that tells this Worker to stop.
     tables.kernel.chaos = undefined
     tidied(tables, context)
   }
@@ -245,6 +263,7 @@ class Page {
     watchesFor(this.kernel, files)
     this.kernel.mutex.mayPark = false
     this.kernel.mutex.chaos = files.lock.chaos = context.atRisk
+    if (context.wasm) useRustInPage(this.kernel, context.wasm)
     this.undertaker = new Undertaker(this.kernel, files)
   }
   async run(): Promise<void> {
@@ -324,7 +343,7 @@ class Page {
       note(N.TIDIED)
     }
   }
-  /** As `System.stop` does it. */
+  /** As `System.stop` does it. The change takes the lock by itself. */
   private async giveUp(afterMs: number): Promise<void> {
     const { plan, note, isGone } = this.context
     const { kernel, undertaker } = this
@@ -336,7 +355,7 @@ class Page {
       note(N.GIVEN_UP)
       return true
     }
-    const isWhole = await kernel.whenTaken(dismiss, LAST_LOCK_MS)
+    const isWhole = await kernel.whenFree(dismiss, LAST_LOCK_MS)
     for (let actor = 1; actor < diskActor(plan); actor++) if (!isGone(actor)) this.terminate(actor)
     if (isWhole) await this.closeVolume()
   }
@@ -362,7 +381,11 @@ export const subject: Subject<LivesPlan> = {
   watch: (watching) => new LivesWatch(watching),
   // To undo what one Worker has done, the page reads all tables of the kernel. Nobody else uses the other words here.
   isQuiet: (_memory, address) =>
-    address < AT.base && address !== FIRST && address !== SECOND && !isState(address),
+    (address < AT.base || isBehindTables(address)) &&
+    address !== FIRST &&
+    address !== SECOND &&
+    !isState(address) &&
+    foundAt(address) === undefined,
   check(rules, { plan, memories: [memory], notes }) {
     const kernel = new Kernel(memory!, AT, PAGE_OWNER)
     const w = storeWords(memory!)
@@ -377,9 +400,6 @@ export const subject: Subject<LivesPlan> = {
           .concat(w[Head.LOCK] === 0 ? checkFiles(new Files(memory!, AT, PAGE_OWNER + 1)) : []),
     })
   },
-  nameOf(_memory, address) {
-    if (address === FIRST) return "first"
-    return address === SECOND ? "second" : nameOf(address)
-  },
+  nameOf: (_memory, address) => namePair(address) ?? nameOf(address),
   noteOf: (kind) => Seen[kind] ?? N[kind]!,
 }

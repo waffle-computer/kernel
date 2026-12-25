@@ -39,9 +39,9 @@ export const faults = [
   fault(
     "system-given-up-without-the-lock",
     ALONE,
-    LIVES,
-    "    const isWhole = await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n",
-    "    const isWhole = dismiss()\n",
+    KERNEL,
+    "    if (!this.core?.dismissAll()) this.change(this, this.dismissAllLocked)\n",
+    "    this.dismissAllLocked()\n",
   ),
   fault(
     "given-up-while-one-is-gone-with-the-lock",

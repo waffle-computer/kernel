@@ -1,6 +1,6 @@
 /** Two actors at one pipe: each goes on in the middle of the other one's calls, or one stands still there. */
 import { KEPT_BLOCKS } from "../../../kernel/core.ts"
-import type { Case, Pause } from "../../engine.ts"
+import type { Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"
 import { AT } from "../../lock/tables.ts"
@@ -70,34 +70,36 @@ class Growing extends LockOrders<PipePlan> {
   }
 }
 
-export const pipeSearches = {
-  "every-turn-of-a-pipe": everyTurnOf(pipe, turns),
-  "every-two-turns-of-a-pipe": everyTwoTurnsOf(pipe, turns),
-  "every-turn-of-a-loan": everyTurnOf(pipe, {
+/** Whichever core the suite has. */
+export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
+  "every-turn-of-a-pipe": everyTurnOf(suite, turns),
+  "every-two-turns-of-a-pipe": everyTwoTurnsOf(suite, turns),
+  "every-turn-of-a-loan": everyTurnOf(suite, {
     plans: [lending, { ...lending, borrows: 2 }],
     first: BORROWER,
     other: LONG,
     reaches: [PipeMoment.LENT],
   }),
-  "every-turn-of-the-last-reader": everyTurnOf(pipe, {
+  "every-turn-of-the-last-reader": everyTurnOf(suite, {
     plans: [leaving, { ...leaving, leavesAfter: 1 }],
     first: LONG,
     other: readerOf(leaving, 0),
     reaches: [PipeMoment.UNREAD, PipeMoment.DROPPED],
   }),
-  "every-end-of-a-write": everyEndOf(pipe, {
+  "every-end-of-a-write": everyEndOf(suite, {
     plans: [dying],
     mortal: LONG,
     first: LONG,
     reaches: [PipeMoment.UNDONE],
   }),
-  "every-end-of-a-read": everyEndOf(pipe, {
+  "every-end-of-a-read": everyEndOf(suite, {
     plans: [{ ...dying, ends: readerOf(dying, 0) }],
     mortal: readerOf(dying, 0),
     first: LONG,
     reaches: [PipeMoment.UNDONE],
   }),
-  "a-pipe-that-grows": searchOf(pipe, [GROWN], (runner) =>
-    new Growing(runner, pipe, lending, BORROWER).all(),
+  "a-pipe-that-grows": searchOf(suite, [GROWN], (runner) =>
+    new Growing(runner, suite, lending, BORROWER).all(),
   ),
-}
+})
+export const pipeSearches = pipeSearchesOf(pipe)

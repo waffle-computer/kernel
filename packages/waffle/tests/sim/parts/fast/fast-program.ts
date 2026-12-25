@@ -62,6 +62,7 @@ function cutRound(
     if (again !== undefined) cutOff(again)
     const isTidy = tidy(kernel, context)
     cutOff(Infinity)
+    if (plan.asks) kernel.heed()
     // The host ends the process then. That finds the lock still taken by this very Worker, and repairs what is left.
     if (!isTidy) kernel.awaitLock()
   } finally {
@@ -93,7 +94,7 @@ function work(context: Context<FastPlan>): void {
     const isTold = error instanceof Condemned
     if (!isTold && !wasEnded(error)) throw error
     if (isTold) note(N.STOPPED)
-    // The host does so after every error, also after the one that tells this Worker to stop.
+    // This comes after every error, also after the one that tells this Worker to stop.
     tidy(kernel, context)
   }
 }
@@ -125,7 +126,8 @@ async function endThem(context: Context<FastPlan>): Promise<void> {
 
 const NOTED = AT.base + Head.UNDO
 class FastWatch extends CallWatch {
-  stored(address: number, old: number, now: number): void {
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
     if (address === NOTED && old === 0 && now > 1) this.watching.note(Saw.AT_ONCE, now)
     const slot = Math.floor((address - rowOf(0)) / P.WORDS)
     if (slot < 0 || slot >= AT.processes || address !== rowOf(slot) + P.Fds + COPY) return

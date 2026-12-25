@@ -46,15 +46,15 @@ export const faults = [
     "close-takes-the-locks-on-every-file",
     ROWS,
     FILE_LOCKS,
-    "this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === inode",
+    "this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === place",
     "this.isRow(row, LockKind.PROCESS, pid)",
   ),
   fault(
     "given-up-by-a-close-and-nobody-told",
     WAITS,
     FILE_LOCKS,
-    "    if (this.dropAll((row) => this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === inode)) this.wake(inode)\n",
-    "    this.dropAll((row) => this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === inode)\n",
+    "    if (this.dropAll((row) => this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === place)) this.wake(place)\n",
+    "    this.dropAll((row) => this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === place)\n",
   ),
   fault(
     "refused-by-its-own-lock",

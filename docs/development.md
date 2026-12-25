@@ -108,10 +108,12 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
   middle of a change, and the page undoes what they leave half done. For others only the call breaks down, as
   with a full stack, or a change of the page throws halfway. Then the lock has to be free again at once, with
   nothing changed.
-  A Worker that was told to stop may go on until it is ended, as the kernel's host does: it tidies up after
-  the call that said "stop", and may still want to free files that nothing names any more. It must not change
-  the tables beside somebody else then. In some runs even its end is an error that its code can catch. WebKit
-  was not seen to do that, but the lock has to hold all the same.
+  A Worker that was told to stop may go on until it is ended. In half of the runs it asks first whether it
+  was told so, as the kernel's host does after a broken call, and then leaves everything to the page, also the
+  lock. In the others it tidies up without asking, as the kernel does when a change breaks down in what
+  follows it. It may also want to free files that nothing names any more. It must not change the tables beside
+  somebody else then. In some runs even its end is an error that its code can catch. WebKit was not seen to do
+  that, but the lock has to hold all the same.
 
 Neither suite checks when a call of the page gives up that has a time limit.
 
@@ -187,6 +189,41 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 - `Object.getOwnPropertyDescriptor(a, 5)` and `Object.defineProperty(a, 5, { value: 1 })`
 - `f.apply(null, a)`, and a method of some other array that is called on `a`
 - `a.toLocaleString()`, `new Blob([a])`, `new Response(a)` and `new TextEncoder().encodeInto(text, a)`
+
+### Simulate threads with the core in Rust
+
+The suites of the lock, of pipes and of file locks are there once more, with the same plans and the same rules:
+`lock-lives-in-rust`, `lock-turns-in-rust`, `pipe-in-rust` and `file-locks-in-rust`. There the Workers make
+their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it
+does not have the lock itself. The lists of orders are there too, with `-in-rust` behind their names. All of
+them need the compiler from `rust-toolchain.toml`, so they run by name only:
+
+```sh
+bun run sim --suite lock-lives-in-rust --seed 0x40
+bun packages/waffle/tests/sim/try-orders.ts last-win-in-rust
+bun run test:sim:rust                       # what the CI job of the core runs
+bun run sim:long --only in-rust --jobs 4    # many more seeds, and all lists
+```
+
+`crates/kernel/pauses` puts a call before each access in the finished module, and `threads/wasm.ts` in the
+simulator makes a step of it. The planted faults are in `tests/sim/rust/`, in `planted.ts` and the files that
+it imports. One build has all of them, and is told with its start which one counts.
+
+A run that finds nothing says less there than the words "the core passes" would:
+
+- Nobody comes in between in the middle of `memory.copy` or `memory.fill`, and whoever ends there has done
+  all of it or nothing.
+- In the suites of the lock the only change of a Worker is one of two words, made by a function that is there
+  for tests. Besides that the page tells Workers to stop, clears away what they leave, and gives up the system.
+- Of all that programs can ask for, the other two suites have only `read` and `write` at a pipe, file locks,
+  `close` and the end of a process. They also take blocks and give them back, and the page clears away one
+  program. The rest of the kernel has no suite on this core. `epoll` can't have one yet, because it is still
+  TypeScript.
+- Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
+  does for a pipe and a file lock what that part does: it moves the bytes, waits, and makes a call again. A
+  fault in the real part would not show.
+- Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
+  makes with the lock in hand, waiting for the lock, and writers that step aside.
 
 ### Run the simulator for hours
 

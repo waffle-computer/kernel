@@ -60,6 +60,8 @@ class Story {
   readonly stream = new Queue()
   /** Bytes that each writer has put in. */
   private readonly sent: number[]
+  /** How many bytes the whole write has that an actor is in. */
+  private readonly whole = new Map<number, number>()
   /** What the call that an actor is in has moved so far. */
   private readonly moved = new Map<number, number>()
   /** What a reader should have got with its last call, and what it says of it. */
@@ -100,7 +102,7 @@ class Story {
       case Called.SLEEPS:
         return this.sleeps(actor)
       case N.WRITES:
-        return void (this.waits.isUnread && this.tooLate.add(actor))
+        return this.begins(note)
       case N.WROTE:
         return this.wrote(note)
       case N.GOT:
@@ -151,6 +153,10 @@ class Story {
   private get hasFullBlock(): boolean {
     return this.waits.block !== NONE && this.stream.held > 0
   }
+  private begins({ actor, b }: Note): void {
+    this.whole.set(actor, b)
+    if (this.waits.isUnread) this.tooLate.add(actor)
+  }
   private sleeps(actor: number): void {
     if (this.waits.isWriter(actor)) this.rules.sometimes(PipeMoment.FULL)
     else this.rules.sometimes(PipeMoment.EMPTY)
@@ -160,7 +166,7 @@ class Story {
     this.isNeeded ||= this.hasFullBlock
   }
   private puts({ actor, a, b, step }: Note): void {
-    const [bytes, wanted] = [b - a, this.waits.wants.get(actor)!]
+    const [bytes, wanted] = [b - a, this.whole.get(actor)!]
     this.stream.put([{ writer: actor, first: this.sent[actor]!, length: bytes }])
     this.sent[actor]! += bytes
     this.move(actor, bytes)

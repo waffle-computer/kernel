@@ -55,6 +55,8 @@ class Story {
   private readonly half = new Set<number>()
   /** Who broke down in the middle of a change and has not given the lock back since. */
   private readonly broken = new Set<number>()
+  /** Those of them for whom the first try to tidy up broke down as well. */
+  private readonly brokenAgain = new Set<number>()
   /** Whose code was cut off by its end, and only tidies up. */
   private readonly tidying = new Set<number>()
   /** Whose last change has closed files. */
@@ -85,6 +87,7 @@ class Story {
         return void (this.inside === note.actor && this.half.add(note.actor))
       case Happened.CUT_OFF:
         if (a === 1) this.tidying.add(note.actor)
+        if (this.broken.has(note.actor)) this.brokenAgain.add(note.actor)
         return void (this.inside === note.actor && this.broken.add(note.actor))
       case N.THROWS:
         return void (this.inside === note.actor && this.broken.add(note.actor))
@@ -140,16 +143,20 @@ class Story {
   private mend({ actor, b: now }: Note): void {
     if (now !== 0 || !this.broken.delete(actor)) return
     this.inside = NOBODY
-    this.rules.sometimes(this.whoMended(actor))
+    this.rules.sometimes(this.whatMended(actor))
+    this.brokenAgain.delete(actor)
   }
-  private whoMended(actor: number): string {
+  private whatMended(actor: number): string {
     if (actor === PAGE) return LivesMoment.THREW_INSIDE
-    return this.tidying.has(actor) ? LivesMoment.ENDED_INSIDE : LivesMoment.BROKEN_INSIDE
+    if (this.tidying.has(actor)) return LivesMoment.ENDED_INSIDE
+    // Before its next change the core in Rust gives this lock back, and takes it anew. The one in TypeScript keeps it.
+    return this.brokenAgain.has(actor) ? LivesMoment.BROKEN_TWICE : LivesMoment.BROKEN_INSIDE
   }
   private enter({ actor, a: first, b: second, step }: Note): void {
     const { rules, lock, inside } = this
     const isOwn = inside === actor && this.broken.delete(actor)
     if (isOwn) rules.sometimes(LivesMoment.BROKEN_TWICE)
+    this.brokenAgain.delete(actor)
     const isAlone = inside === NOBODY || isOwn || lock.owners.isGone(inside)
     rules.always(
       LockProperty.ALONE,

@@ -2,13 +2,16 @@
 //! kernel, such as `/proc`, can be a module like this one.
 #![no_std]
 
-use abi::layout::{ProcessState, caller};
+use abi::layout::{Errno, FileType, ProcessState, caller};
 use abi::{Answer, Refusal, Reply};
-use ground::ids::{Slot, WorkerId};
+use ground::edit::{Edit, Names, edit};
+use ground::ids::{InodeId, Owner, Slot};
 use ground::lock::{self, Locked, Outside};
 use ground::say;
 use ground::tables::global;
+use ground::tables::store::Mode;
 use ground::text::Text;
+use ground::word::{Own, Word};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -18,8 +21,8 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 /// The start of a call that takes the lock.
 #[inline(always)]
 #[expect(clippy::disallowed_methods, reason = "this is the start of the call")]
-fn begin(worker: u32) -> (WorkerId, Outside) {
-    (WorkerId::at(worker), Outside::at_the_start())
+fn begin(worker: u32) -> (Owner, Outside) {
+    (Owner::at(worker), Outside::at_the_start())
 }
 /// Repairs what the Worker `gone` left half done, and gives its lock back. Answers how many words were put back, or a number that
 /// is no count when the lock is somebody else's.
@@ -32,7 +35,7 @@ pub unsafe extern "C" fn take_over(worker: u32, gone: u32) -> i32 {
     const NOT_THEIRS: i32 = i32::MIN;
     let (worker, mut outside) = begin(worker);
     // SAFETY: by the contract of this function `gone` has stopped. `worker` is at the start of its call, so without the lock.
-    unsafe { lock::take_over(&mut outside, worker, WorkerId::at(gone)) }.unwrap_or(NOT_THEIRS)
+    unsafe { lock::take_over(&mut outside, worker, Owner::at(gone)) }.unwrap_or(NOT_THEIRS)
 }
 /// Changes a word that nothing else uses and stops before it is finished, with the lock taken: what a Worker leaves that is ended
 /// there.
@@ -45,6 +48,87 @@ pub extern "C" fn stop_half_way(worker: u32, value: i32) -> Answer {
         ground::trap()
     })
     .into()
+}
+/// Two words that only change together.
+#[repr(C)]
+pub struct Pair {
+    first: Word<i32>,
+    second: Word<i32>,
+}
+/// What the last change of one Worker has found there, and how many of its changes have got so far.
+#[repr(C)]
+pub struct Seen {
+    first: Own<i32>,
+    second: Own<i32>,
+    times: Own<i32>,
+}
+/// Adds one to both words of a pair, as one change. A simulator ends its caller at any step, or lets others go on there.
+///
+/// # Safety
+///
+/// The caller must ensure that a `Pair` and a `Seen` of its own begin at these addresses in the tables, and that nothing else uses
+/// these words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn change_pair(worker: u32, pair: u32, seen: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    // SAFETY: by the contract of this function both are there, and any bits are a value of their words.
+    let (pair, seen) = unsafe { (&*(pair as *const Pair), &*(seen as *const Seen)) };
+    lock::with(&mut outside, worker, move |locked| -> Result<(), Refusal> {
+        let (first, second) = (pair.first.get(), pair.second.get());
+        seen.first.put(first);
+        seen.second.put(second);
+        seen.times.put(seen.times.get().wrapping_add(1));
+        locked.set(&pair.first, first.wrapping_add(1));
+        locked.set(&pair.second, second.wrapping_add(1));
+        Ok(())
+    })
+    .into()
+}
+/// How [`two_steps`] ends its second step. The test has the same numbers.
+mod ending {
+    pub const WHOLE: u32 = 0;
+    pub const REFUSED: u32 = 1;
+}
+/// Gives the uppermost directory the rights `first`, and in a second step of the same change `second`. That step is done, refused,
+/// or the Worker ends in it with the lock.
+#[unsafe(no_mangle)]
+pub extern "C" fn two_steps(worker: u32, first: u32, second: u32, how: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    edit(&mut outside, worker, move |edit| {
+        change_root(edit, first);
+        edit.savepoint();
+        change_root(edit, second);
+        match how {
+            ending::WHOLE => Ok(()),
+            ending::REFUSED => Err(Refusal::Errno(Errno::EXDEV)),
+            _ => ground::trap(),
+        }
+    })
+    .into()
+}
+/// The mistake that [`Edit::savepoint`] is there for: a function for any change calls the savepoint that knows nothing of readers.
+#[unsafe(no_mangle)]
+pub extern "C" fn step_while_open(worker: u32, first: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    edit(&mut outside, worker, move |edit| {
+        change_root(edit, first);
+        end_step(*edit);
+        Err::<(), Refusal>(Errno::EXDEV.into())
+    })
+    .into()
+}
+#[inline(always)]
+fn end_step(locked: Locked) {
+    locked.savepoint();
+}
+#[inline(always)]
+fn change_root(edit: Edit, permissions: u32) {
+    edit.open_names(Names::Move, InodeId::ROOT, InodeId::ROOT);
+    edit.set(
+        InodeId::ROOT.row().mode(),
+        Mode::new(FileType::Dir, permissions),
+    );
+    edit.is_for_disk();
 }
 /// Every process as a line on the stage, all from one moment. Answers how many bytes.
 #[unsafe(no_mangle)]
@@ -60,7 +144,7 @@ pub extern "C" fn processes(caller: u32) -> Reply {
 /// A text whose two parts say that they are longer than any can be. Answers how long all of it is.
 #[unsafe(no_mangle)]
 pub extern "C" fn endless_text(worker: u32, first: u32, second: u32) -> u32 {
-    let text = Text::begin(WorkerId::at(worker));
+    let text = Text::begin(Owner::at(worker));
     text.part(u64::MAX, first);
     text.part(u64::MAX, second);
     text.bytes()

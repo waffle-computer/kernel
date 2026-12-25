@@ -1,5 +1,6 @@
 /** What a program for several threads looks like. It is bundled with the code under test and runs in the thread of every actor. */
 import type { PropertyLedger } from "../properties.ts"
+import type { StepImports } from "./wasm.ts"
 
 /** The kinds of notes that the scheduler makes by itself. A program has others, from 0 on. */
 export enum Happened {
@@ -28,10 +29,21 @@ export interface Note {
   readonly at: number
 }
 
+/** Code in WebAssembly that the suite brings along, and the first memory under test, which it shares. */
+export interface WasmContext {
+  readonly memory: WebAssembly.Memory
+  /** `sim` is what the module imports under that name, so that its accesses are steps. */
+  readonly codes: Readonly<
+    Record<string, { readonly module: WebAssembly.Module; readonly sim: StepImports }>
+  >
+  readonly numbers: Readonly<Record<string, number>>
+}
 export interface Context<Plan> {
   readonly me: number
   readonly plan: Plan
   readonly memories: readonly SharedArrayBuffer[]
+  /** Only in a suite that has such code. */
+  readonly wasm?: WasmContext | undefined
   note(kind: number, a?: number, b?: number, d?: number): void
   /** Sends a message to another actor's event loop, and says what to do with those that come. */
   post(to: number, data: unknown): void
@@ -108,4 +120,7 @@ export interface Watch {
 export interface Watching {
   /** As in `Context`, for what no program can say of itself. */
   note(kind: number, a?: number, b?: number, d?: number): void
+  atRisk(): void
+  /** What a word says, which is no step. */
+  peek(address: number): number
 }

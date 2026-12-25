@@ -1,0 +1,129 @@
+/** Faults in the pipes of the core in Rust. Those with the name of one in `parts/pipe/faults.ts` do the same. */
+import { ThreadProperty } from "../engine.ts"
+import { fault } from "../lock/changes.ts"
+import { PipeProperty } from "../parts/pipe/rules.ts"
+import { PartProperty } from "../parts/rules.ts"
+import { Crate } from "./crates.ts"
+
+const { LOCK, PIPES, READS, WRITES } = Crate
+const { ANSWERS, BLOCKS, END, LEFT, ORDER, WAITS, WHOLE } = PipeProperty
+
+export const pipeFaults = [
+  fault(
+    "block-taken-back-with-bytes-in-it",
+    ORDER,
+    PIPES,
+    "row.is_used().get() && held(row) == 0",
+    "row.is_used().get()",
+  ),
+  fault(
+    "moved-to-a-block-only-up-to-the-end-of-the-ring",
+    ORDER,
+    PIPES,
+    "        position = position.wrapping_add(count);\n",
+    "        position = head;\n",
+  ),
+  fault(
+    "block-given-back-and-still-used",
+    PartProperty.TABLES,
+    PIPES,
+    "        free(me, block);\n        me.set(row.block(), None);\n        me.set(row.bytes(), SMALL_BYTES);\n",
+    "        free(me, block);\n",
+  ),
+  fault(
+    "no-block-taken-back-from-an-empty-pipe",
+    BLOCKS,
+    PIPES,
+    "        if take_back(me) {\n            free_run(me.quiet(), count, is_for_page)\n        } else {\n            None\n        }\n",
+    "            None\n",
+  ),
+  fault(
+    "small-write-goes-in-where-it-fits",
+    WHOLE,
+    PIPES,
+    "if step.is_whole() { bytes } else { 1 }",
+    "1",
+  ),
+  fault(
+    "reader-called-only-when-there-is-much",
+    WAITS,
+    PIPES,
+    "        locked.add_hot(row.head(), count as i32);\n        wake_waiters(locked, row.read_wait());\n",
+    "        locked.add_hot(row.head(), count as i32);\n        if there + count >= PIPE_BUF || room - count < PIPE_BUF {\n            wake_waiters(locked, row.read_wait());\n        }\n",
+  ),
+  fault(
+    "writer-called-only-when-all-is-read",
+    WAITS,
+    PIPES,
+    "need != 0 && room < need && room + count >= need",
+    "need != 0 && there == count",
+  ),
+  fault(
+    "writers-called-only-when-the-largest-fits",
+    WAITS,
+    PIPES,
+    "need == 0 || least < need",
+    "need == 0 || least > need",
+  ),
+  fault(
+    "write-says-that-all-went-in",
+    ANSWERS,
+    WRITES,
+    "pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step)",
+    "pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step).map(|_| bytes.min(STAGE_BYTES))",
+  ),
+  fault(
+    "end-told-while-bytes-are-left",
+    END,
+    PIPES,
+    "        let count = there.min(bytes).min(STAGE_BYTES);\n",
+    "        let count = if row.writers().is(0) { 0 } else { there.min(bytes).min(STAGE_BYTES) };\n",
+  ),
+  fault(
+    "end-told-when-nothing-is-left",
+    END,
+    PIPES,
+    "row.writers().is(0) || step.is_later()",
+    "row.writers().is(0) || step.is_later() || !row.tail().is(0)",
+  ),
+  fault(
+    "closed-with-its-block",
+    LEFT,
+    PIPES,
+    "    if let Some(block) = row.block().get() {\n        free(me, block);\n    }\n",
+    "",
+  ),
+  fault(
+    "wait-noted-after-letting-others-in",
+    ThreadProperty.PROGRESS,
+    READS,
+    "pipes::read(outside, me, fd, bytes, step)",
+    "pipes::read(outside, me, fd, bytes, step).map_err(|stop| match stop { Stop::NotYet(_) => Stop::NotYet(crate::waits::wait_alone(me.slot)), other => other })",
+  ),
+  fault(
+    "worker-called-before-its-process",
+    ThreadProperty.PROGRESS,
+    LOCK,
+    `    row.wake().add_one();
+    match row.worker().load() {
+        Lives::Nowhere => {}
+        Lives::Elsewhere(_) => row.wake().notify(u32::MAX),
+        Lives::In(worker) if Owner::from(worker) == own => host::woken(slot),
+        Lives::In(worker) => {
+            let there = worker.row();
+            there
+                .woken()
+                .at(slot.index() / u32::BITS)
+                .set_bits(bit_of(slot));
+            wake_worker(worker);
+        }
+    }
+`,
+    `    match row.worker().load() {
+        Lives::In(worker) if Owner::from(worker) != own => wake_worker(worker),
+        _ => {}
+    }
+    row.wake().add_one();
+`,
+  ),
+]

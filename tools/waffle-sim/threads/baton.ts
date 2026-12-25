@@ -136,7 +136,9 @@ export class Baton {
     throw new CutOff("cut off")
   }
   /** Set by code that has looked at something and acts on it with its next access. */
-  isAtRisk = false
+  private isAtRisk = false
+  /** See `Context.atRisk`. */
+  readonly atRisk = (): void => void (this.isAtRisk = true)
   /** Before an access. Somebody else may go on first, and this actor may die here. `isTold` when the access tells others something. */
   step(odds: C.PLAIN_ODDS | C.ATOMIC_ODDS, isTold = false): void {
     const { c, t, row } = this
@@ -208,12 +210,23 @@ export class Baton {
   private count(): number {
     const { c, row } = this
     if (this.over) throw this.over
+    this.settle()
     c[C.STEPS]!++
     if (this.isSpinning) c[C.SPINS]!++
     const isEndless =
       c[C.STEPS]! - c[C.SPINS]! > c[C.LIMIT]! || c[C.SPINS]! > c[C.LIMIT]! * SPINS_PER_STEP
     if (isEndless || this.clock > MOST_MS) this.finish(End.ENDLESS)
     return ++c[row + A.STEPS]!
+  }
+  /**
+   * Tells what the last access of code in WebAssembly has done. Such code asks before it, and nothing comes back afterwards, so this
+   * runs before anything else happens.
+   */
+  pending: (() => void) | undefined
+  settle(): void {
+    const { pending } = this
+    this.pending = undefined
+    pending?.()
   }
   /** What an access found or left. */
   saw(address: number, value: number): void {
@@ -559,12 +572,14 @@ export class Baton {
     throw new Ended("ended by the browser")
   }
   die(): never {
+    this.settle()
     this.bury(this.me)
     this.pass("ended by the browser")
     throw this.over!
   }
   /** The actor's program has returned. */
   end(): void {
+    this.settle()
     const { c, row } = this
     c[row + A.STATUS] = Status.DONE
     if (c[row + A.UNFINISHED]) c[C.UNFINISHED]!--
