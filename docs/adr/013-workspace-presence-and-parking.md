@@ -115,12 +115,17 @@ browser refuses one. These rules replace those below about the liveness lock, th
   from a page whose locks a clear split off, starts nothing, stops nothing and brings no follower back.
   Only the leader that a page follows already is believed without that look.
 - Only disk Workers ask for the workspace lock. A browser also grants a lock to a page that is busy or
-  frozen, and as long as that page doesn't answer, nobody else could have the workspace. So a page that
-  joins only looks at `navigator.locks.query()`, and two that look at the same moment may both start. One
-  of them gets the lock and leads, and the other follows it.
-- A disk Worker holds one more lock while it has the workspace, `turn:` and a new random name each time.
-  Followers wait for that one, in shared mode, and look again once they have it. When they have it doesn't
-  matter to anybody else, because its name is never used again. A follower waits only while it is visible.
+  frozen, and as long as that page doesn't answer, nobody else could have the workspace. So a disk Worker
+  holds two more locks while it has the workspace: `owner:` and the workspace's name, and `turn:` and a new
+  random name each time.
+- A page that joins asks for the `owner:` lock with `ifAvailable`, in shared mode. A disk Worker doesn't wait
+  for that one before it opens the files, so a page that is busy with the answer keeps nobody out. Two pages
+  that ask at the same moment may both start. One of them gets the workspace and leads, and the other follows
+  it. `navigator.locks.query()` would tell the same, but it makes Chromium drop every page of the site that
+  holds a lock from its back/forward cache, and the programs of those pages with them.
+- Followers wait for the `turn:` lock, in shared mode, and look again once they have it. When they have it
+  doesn't matter to anybody else, because its name is never used again. A follower waits only while it is
+  visible.
 - A page takes the workspace lock away from its own disk Worker when that one doesn't end. The browser can
   still end the Worker between the page's look and that request, and then the request hits the next owner.
   So a page holds `taking:` and the workspace's name while it looks and takes. A disk Worker that has just got

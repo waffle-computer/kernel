@@ -1,10 +1,11 @@
 /** The locks by which one disk Worker has a volume, and pages hear when it has it no more. */
 import { expect, test } from "bun:test"
 import { FakeLocks } from "../../../../../tools/waffle-sim/origin/locks.ts"
+import { realmTasks } from "../../../../../tools/waffle-sim/origin/tasks.ts"
 import {
   freeVolume,
+  hasVolumeOwner,
   holdVolume,
-  isVolumeTaken,
   lifeLock,
   whenVolumeLeft,
 } from "../../../store/disk/disk-watch.ts"
@@ -13,31 +14,34 @@ import { HeldTasks } from "../../fixtures/held-tasks.ts"
 
 const VOLUME = "one"
 const LOCK = `volume:${VOLUME}`
+/** The one that pages look at. */
+const OWNER = `owner:${VOLUME}`
 const LIFE = "mine"
 const isTurn = (name: string): boolean => name.startsWith("turn:")
 /** Longer than any answer takes here. */
 const settled = (): Promise<void> => Bun.sleep(5)
 
-test("while a disk Worker has a volume it has one more lock, each time with another name, and gives that back last", async () => {
+test("while a disk Worker has a volume it has two more locks, one each time with another name, and gives that back last", async () => {
   const locks = new FakeLocks()
   const disk = locks.manager("disk")
   const names = new Set<string>()
   for (let i = 0; i < 3; i++) {
     const giveBack = await holdVolume(VOLUME, undefined, disk)
-    const [turn, ...more] = locks.heldNames().filter((name) => name !== LOCK)
-    expect([isTurn(turn!), more, locks.held(LOCK)]).toEqual([true, [], true])
+    const [turn, ...more] = locks.heldNames().filter(isTurn)
+    expect([more, locks.held(LOCK), locks.held(OWNER)]).toEqual([[], true, true])
     names.add(turn!)
-    const isFreeFirst = locks.whenFree(turn!).then(() => !locks.held(LOCK))
+    const heldThen = locks.whenFree(turn!).then(() => Array.from(locks.heldNames()))
     await giveBack()
-    expect(await isFreeFirst).toBe(true)
+    expect(await heldThen).toEqual([])
     expect(locks.heldNames()).toEqual([])
   }
   expect(names.size).toBe(3)
 })
-test("the other lock is asked for first, so whoever sees the volume taken sees that too", async () => {
+test("the other locks are asked for first, so whoever sees the volume taken sees them too", async () => {
   const locks = new FakeLocks()
   await holdVolume(VOLUME, undefined, locks.manager("disk"))
-  expect(locks.requested.map(isTurn)).toEqual([true, false, false])
+  // It asks for one more once it has the volume.
+  expect(locks.requested.indexOf(LOCK)).toBe(2)
 })
 test("who gives up waiting for a volume leaves nothing behind", async () => {
   const locks = new FakeLocks()
@@ -51,22 +55,45 @@ test("who gives up waiting for a volume leaves nothing behind", async () => {
   await giveBack()
   expect(locks.heldNames()).toEqual([])
 })
-test("a browser that refuses the other lock keeps nobody from the volume, or from giving it back", async () => {
+test("a browser that refuses the other locks keeps nobody from the volume, or from giving it back", async () => {
   const locks = new FakeLocks()
-  locks.refuse = isTurn
+  locks.refuse = (name) => isTurn(name) || name === OWNER
   const giveBack = await holdVolume(VOLUME, undefined, locks.manager("disk"))
   expect(locks.heldNames()).toEqual([LOCK])
   await giveBack()
   expect(locks.heldNames()).toEqual([])
 })
-test("who looks whether a volume is taken never has its lock, not even for a moment", async () => {
+test("a page that looks whether a volume is taken never has its lock, and doesn't ask who has which lock", async () => {
   const locks = new FakeLocks()
   const page = locks.manager("page")
-  expect(await isVolumeTaken(VOLUME, page)).toBe(false)
+  expect(await hasVolumeOwner(VOLUME, page)).toBe(false)
   const giveBack = await holdVolume(VOLUME, undefined, locks.manager("disk"))
-  expect(await isVolumeTaken(VOLUME, page)).toBe(true)
+  expect(await hasVolumeOwner(VOLUME, page)).toBe(true)
   await giveBack()
-  expect(locks.requested.filter((name) => name === LOCK)).toEqual([LOCK])
+  expect(await hasVolumeOwner(VOLUME, page)).toBe(false)
+  // At that question Chromium ends the pages that it keeps for going back.
+  expect([locks.requested.filter((name) => name === LOCK), locks.queries]).toEqual([[LOCK], 0])
+})
+test("a page that is busy when it hears that a volume is free keeps nobody from it, and other pages hear who has it", async () => {
+  const later: (() => void)[] = []
+  const locks = new FakeLocks({
+    post: (client, task, why) => {
+      if (client === "busy") later.push(task)
+      else realmTasks.post(client, task, why)
+    },
+  })
+  const page = locks.manager("page")
+  const isLate = hasVolumeOwner(VOLUME, locks.manager("busy"))
+  // It has the lock that pages look at, and hasn't heard of that.
+  expect([locks.holder(OWNER), await hasVolumeOwner(VOLUME, page)]).toEqual(["busy", false])
+  const giveBack = await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  expect([locks.holder(LOCK), await hasVolumeOwner(VOLUME, page)]).toEqual(["disk", true])
+  await giveBack()
+  expect([locks.entries("disk"), await hasVolumeOwner(VOLUME, page)]).toEqual([0, false])
+  for (const task of later) task()
+  expect(await isLate).toBe(false)
+  await settled()
+  expect(locks.heldNames()).toEqual([])
 })
 
 test("a wait that is given up just as the lock comes is over only when others can have the lock", async () => {

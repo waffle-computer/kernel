@@ -160,6 +160,16 @@ test("a tab in line asks the browser once, and a hidden one never", async () => 
   await Bun.sleep(LOOKS_MS)
   expect(all.locks.queries).toBe(before)
 })
+test("a tab that joins and leads doesn't ask who has which lock, because Chromium then ends pages that it keeps for going back", async () => {
+  const all = site()
+  const a = all.open("a", { parks: true })
+  await a.leads()
+  a.hide()
+  await quiet()
+  a.show()
+  await a.leads()
+  expect(all.locks.queries).toBe(0)
+})
 test("where the leader has nothing that a page could wait for, a tab looks now and then, but not while it is hidden", async () => {
   const all = site()
   all.locks.refuse = (name) => name.startsWith("turn:")
