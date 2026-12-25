@@ -2,11 +2,11 @@
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { newBroken, wrapped } from "../abi/gate.ts"
-import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
 import { takePageClock } from "../worker/page-clock.ts"
+import { wantedBy } from "../abi/wanted.ts"
 import { type Adapter, makerAt, textOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
@@ -47,8 +47,7 @@ async function prepare(
   try {
     const [make] = await Promise.all([makerAt(url), connects ? connect(caller) : undefined])
     const adapter = make(guest, caller)
-    const wanted = WebAssembly.Module.imports(module) as readonly GuestImport[]
-    const own = caller.imports(wanted.concat(ALWAYS), argv, environ)
+    const own = caller.imports(wantedBy(module).concat(ALWAYS), argv, environ)
     const exit = own.wasi_snapshot_preview1!.proc_exit as Ready["exit"]
     const imports = joined(own, adapter.imports)
     closeRealm()

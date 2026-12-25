@@ -387,13 +387,7 @@ export abstract class Host implements Lifecycle {
     try {
       this.compiled(
         program,
-        compileNow(
-          program.id,
-          bytes.slice(),
-          this.options.admit,
-          this.options.checked,
-          this.core !== undefined,
-        ),
+        compileNow(program.id, bytes.slice(), this.options.admit, this.options.checked),
       )
       this.prepareFork(program)
     } catch (error) {
@@ -465,7 +459,8 @@ export abstract class Host implements Lifecycle {
 
   private made(program: Program): Image {
     const { first } = program
-    const memory = this.slots.takeMemory(program)
+    // Nobody has measured yet whether this is faster with the core in TypeScript too.
+    const memory = this.core && this.slots.takeMemory(program)
     const make = (): Image => this.make(program, memory)
     const image = memory
       ? this.budget.madeIn(memory, program, make)

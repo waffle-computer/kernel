@@ -16,6 +16,7 @@ import {
   type KernelLayout,
   kernelLayout,
   type BytesOf,
+  compileForLanes,
   loadCore,
   newMemory,
   wordsOf,

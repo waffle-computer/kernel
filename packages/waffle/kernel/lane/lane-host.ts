@@ -22,7 +22,6 @@ import {
   type Kernel,
   Doing,
   exited,
-  type Limits,
   hasBegun,
   isBeginning,
   NONE,
@@ -33,6 +32,7 @@ import {
   sleep,
 } from "../core.ts"
 import { ofShared } from "../../store/clock.ts"
+import type { OutsideMemory } from "../worker/first-memory.ts"
 import { unpack, unpackState } from "../worker/hand-over.ts"
 import { Host } from "../worker/host.ts"
 import type { HostOptions } from "../worker/options.ts"
@@ -85,8 +85,8 @@ export interface RunnerStart {
   /** The path that it was started by, for reports. */
   readonly name: string
   readonly module: WebAssembly.Module
-  /** The memory that it wants from outside. */
-  readonly outside: Limits | undefined
+  /** The memory that its instance gets. */
+  readonly outside: OutsideMemory | undefined
   readonly adapter: NumberedAdapter
   readonly argv: StringBlock
   readonly environ: StringBlock
@@ -103,7 +103,7 @@ export interface LaneOptions extends HostOptions {
   readonly spare: number
   /** How long to look for the next call before going to sleep, in tries. */
   readonly spins?: number
-  /** For the calls that the core in Rust makes. Without it TypeScript makes them all. */
+  /** Makes these calls for the core in Rust. A Worker without that core needs none. */
   readonly module?: WebAssembly.Module | undefined
 }
 type Answer = number | Promise<number>
@@ -238,11 +238,15 @@ export class LaneHost extends Host {
       return WAITS
     }
     const { core } = this
-    if (core && own.module)
-      this.rust = new LaneCore(core, own.module, this.calls, waits, {
+    if (core) {
+      const { module } = own
+      // TypeScript would make all these calls then, and nobody would notice.
+      if (!module) throw new Error("the page has not sent what makes these calls in Rust")
+      this.rust = new LaneCore(core, module, this.calls, waits, {
         note,
         take: () => this.takeLate(),
       })
+    }
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>

@@ -7,7 +7,6 @@ import {
   type Beside,
   type CombinedCalls,
   Doing,
-  type Limits,
   NONE,
   type RustCore,
   type Task,
@@ -15,9 +14,17 @@ import {
   waitsOf,
 } from "../core.ts"
 import { makeGuestImports } from "../calls/imports.ts"
-import { Ask, type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
+import {
+  Ask,
+  type FirstMemory,
+  type OutsideMemory,
+  RESET,
+  SIZE_CALLS,
+  SizeCall,
+} from "./first-memory.ts"
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
 import { host } from "./host-calls.ts"
+import { wantedBy } from "../abi/wanted.ts"
 
 const COMPANION = ContinuationAbi.companion
 export const Mode = ContinuationAbi.modes
@@ -71,7 +78,7 @@ export interface Place {
   readonly wake: (address: number, count: number, offset: number) => number
   /** Makes the function that asks whether this program's turn is over, see `long-work.ts`. */
   readonly pause: () => WebAssembly.ImportValue
-  /** With a core in Wasm: the memory of the program, and the part of the core beside it. */
+  /** The memory of the program, and with a core in Wasm the part of the core beside it. */
   readonly memory: WebAssembly.Memory | undefined
   readonly beside: Beside | undefined
 }
@@ -90,8 +97,8 @@ export class Program {
   looks = 0
   /** Processes that waited for more copies in vain, and why, as an errno. */
   readonly forkFailures = new WeakMap<Task, number>()
-  /** The memory that it wants from outside. */
-  outside: Limits | undefined
+  /** The memory that each instance gets. Undefined when it is shared. */
+  outside: OutsideMemory | undefined
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
   /** Whether an instance can run it more than once. */
   again = false
@@ -210,7 +217,7 @@ export interface Compiled {
   readonly long: boolean
   readonly tables: number
   readonly fork: ForkParts | undefined
-  readonly outside?: Limits | undefined
+  readonly outside: OutsideMemory | undefined
   /** Only once a process of it has forked, and it may come again with more. */
   readonly companions?: readonly WebAssembly.Module[]
   /** See `Program`. The Workers share these. */
@@ -222,8 +229,6 @@ export interface CompiledFile {
   /** Without `source`: whoever hears of a program with a number here has heard of it as `Compiled` before. */
   readonly compiled: Compiled & { readonly source?: undefined }
 }
-export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
-  WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(
   program: Program,
