@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { isKnown } from "./disk/known.ts"
-import { formatSeed, printCampaign, runCampaign, type Seed, type Suite } from "./engine.ts"
+import { type AnySuite, formatSeed, printCampaign, runCampaign, type Seed } from "./engine.ts"
 
 /** What the processes of a campaign start. It knows every suite. */
 const MAIN = join(import.meta.dir, "main.ts")
@@ -45,7 +45,7 @@ async function inBatches(
 }
 
 /** The next `count` seeds of a suite. All of them have to pass, and together to reach every rare state. */
-export const seedsOf = (suite: Suite, count: number): Part => ({
+export const seedsOf = (suite: AnySuite, count: number): Part => ({
   name: suite.name,
   async run(run) {
     const { seed, jobs, out } = run
@@ -85,7 +85,7 @@ export const seedsOf = (suite: Suite, count: number): Part => ({
 })
 
 /** Some of the first `most` seeds find a planted fault. They are always the same ones, so only a change of the code can miss it. */
-export const faultIn = (suite: Suite, fault: string, most: number, main = MAIN): Part => ({
+export const faultIn = (suite: AnySuite, fault: string, most: number, main = MAIN): Part => ({
   name: `${suite.name} finds ${fault}`,
   async run(run) {
     const { jobs, out } = run

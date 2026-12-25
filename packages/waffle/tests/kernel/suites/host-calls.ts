@@ -14,7 +14,7 @@ import { Engine, When } from "../runner/names.ts"
 import { PACKAGE } from "../runner/places.ts"
 import { programFile } from "../runner/programs.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
-import type { TestRun } from "../runner/test-run.ts"
+import { answerOf, type TestRun } from "../runner/test-run.ts"
 import { checkOutput, OF_CASES, olderPrograms } from "./page-calls.ts"
 
 const Host = { Bun: "bun", Node: "node" } as const
@@ -23,8 +23,8 @@ const API = join(PACKAGE, "tests/kernel/page/api")
 const Script = { Host: "host", Apps: "apps" } as const
 type Script = (typeof Script)[keyof typeof Script]
 const sourceOf = (script: Script): string => join(API, "node", `${script}.ts`)
-/** One case starts 30 runtimes one after the other, which takes a busy computer longer than half a minute. */
-const HANG_MS = 2 * MINUTE_MS
+/** One case starts 60 runtimes one after the other, which takes a busy computer longer than a minute. */
+const HANG_MS = 4 * MINUTE_MS
 const LEAVE_MS = 10_000
 /**
  * The files of a runtime are in memory here, and these cases are about a disk, but for the last ones: two get their program from
@@ -33,6 +33,8 @@ const LEAVE_MS = 10_000
 const ONLY_IN_PAGE: readonly string[] = [
   "boot: a system that restarts itself finds its files again",
   "life: when a Worker ends by itself while its programs write, their files stay whole and are saved",
+  "life: a file of the volume goes before the page's, which comes back once that is gone",
+  "life: an /etc that is missing or a link has the page's files after the next start",
   "files: saved files are there in the next runtime, whole and with their modes",
   "files: a durable write is on the disk before the page goes on",
   "files: nothing is left after the end, although calls still ran",
@@ -238,7 +240,7 @@ async function hostCalls(run: TestRun): Promise<void> {
     known: undefined,
     work: () => host.leave(),
   }
-  const describe = () => host.ask<string>("describe")
+  const describe = () => answerOf(host.ask<string>("describe"))
   for (const { name, work, known } of run.choose(cases.concat(last))) {
     const isRight = await run.test(name, work, { limitMs: HANG_MS, known, describe })
     // It may still have its runtime.

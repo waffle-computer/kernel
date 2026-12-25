@@ -4,11 +4,14 @@ import type { PageCases } from "../page/api/browser.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
 import { kernelGuests } from "../runner/kernel-guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
-import { When } from "../runner/names.ts"
+import { Kernel, When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
+import { planned } from "../runner/plan.ts"
+import { ran } from "../runner/ran.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
@@ -36,6 +39,7 @@ export const OF_CASES: readonly Guest[] = [
   "../../../page/network/saves.c",
   "../../../page/network/thread-ways.c",
   "../../../page/network/ways.c",
+  "../../guests/memory/many-files.c",
   "boot/first.c",
   "commands/tree.c",
   "life/ticking-threads.c",
@@ -93,13 +97,22 @@ async function pageCalls(run: TestRun): Promise<void> {
     known: undefined,
     work: () => check(tab, program),
   }))
-  for (const { name, work, known } of run.choose(shareOf(run, inPage.concat(programs))))
+  for (const { name, work, known } of run.choose(shareOf(run, inPage.concat(programs)))) {
     await run.test(name, work, {
       limitMs: HANG_MS,
       known,
-      describe: () => tab.evaluate(describeInPage, undefined),
-      recover: () => tab.reload(),
+      describe: () => tab.describe(describeInPage),
+      recover: () => startAnew(tab),
     })
+    // One that failed can leave a runtime behind, and then no other case could have one. A page that has crashed answers nothing.
+    const isFree = await tab.evaluate(isFreeInPage, undefined).catch(() => false)
+    if (!isFree) await startAnew(tab)
+  }
+  await noteDiskUse(run, tab)
+}
+async function startAnew(tab: TestPage): Promise<void> {
+  await tab.reload()
+  await emptyDisk(tab)
 }
 const check = (tab: TestPage, program: MainProgram): Promise<string | undefined> =>
   checkOutput(program, (path) => tab.evaluate(startInPage, path))
@@ -117,6 +130,7 @@ const startInPage = (path: string): Promise<string> =>
   (globalThis as unknown as InPage).pageCases.start(path)
 const runInPage = (name: string): Promise<string | undefined> =>
   (globalThis as unknown as InPage).pageCases.run(name)
+const isFreeInPage = (): boolean => (globalThis as unknown as InPage).pageCases.isFree()
 const describeInPage = (): string => (globalThis as unknown as InPage).pageCases.describe()
 
 const suite: Suite = {
@@ -128,6 +142,12 @@ const suite: Suite = {
   when: When.Change,
   site: () => Site.Calls,
   guests: async () => GUESTS.concat((await olderPrograms()).map(({ guest }) => guest)),
+  build: (folder) =>
+    ran([
+      process.execPath,
+      join(import.meta.dir, "../runner/shell-package.ts"),
+      planned.programs(folder, Kernel.New),
+    ]),
   run: pageCalls,
 }
 export default suite

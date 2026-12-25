@@ -1,0 +1,103 @@
+/** Lists of orders: cases in which somebody has written down when one thread goes on after another. */
+import {
+  type Access,
+  type Case,
+  type Outcome,
+  Policy,
+  type RunReport,
+  type Switch,
+  ThreadRunner,
+  type ThreadSuite,
+} from "../engine.ts"
+
+/** Makes the cases of one plan. Each depends on what the ones before it have done. */
+export class Scripted<Plan> {
+  /** Decides what a script leaves open, such as when a browser has stopped a Worker. */
+  protected seed = 1
+  constructor(
+    protected readonly runner: ThreadRunner<Plan>,
+    private readonly suite: ThreadSuite<Plan>,
+    private readonly plan: Plan,
+    private readonly first: number,
+  ) {}
+  protected caseWith(switches: readonly Switch[], more: Partial<Case<Plan>> = {}): Case<Plan> {
+    const { suite, first, seed } = this
+    const { plan = this.plan } = more
+    return {
+      seed,
+      plan,
+      actors: suite.actorsOf(plan),
+      globals: suite.globals!.valuesFor(plan),
+      schedule: { policy: Policy.SCRIPT, first, switches },
+      deaths: [],
+      pauses: [],
+      stepMs: suite.stepMs,
+      limit: suite.limit,
+      ...more,
+    }
+  }
+  /** Afterwards `accesses` has what it did. */
+  protected run(one: Case<Plan>): Outcome<Plan> {
+    return this.runner.lab.run(one, true)
+  }
+  protected accesses(): Iterable<Access> {
+    return this.runner.lab.accesses()
+  }
+}
+
+interface OrdersReport {
+  readonly runs: number
+  /** False when the time was over before the end of the list. */
+  readonly isWhole: boolean
+  /** The first run that went wrong ends the search. */
+  readonly failure: RunReport | undefined
+  /** What no run has come to although the search is made for it. Only the whole list can say that. */
+  readonly missing: readonly string[]
+}
+interface OrdersOptions {
+  readonly mutant?: string | undefined
+  readonly seconds?: number
+}
+export interface Search {
+  /** The name of the suite whose cases these are. */
+  readonly suite: string
+  /** Every order of the list, or as many as there is time for. */
+  tryAll(options?: OrdersOptions): Promise<OrdersReport>
+}
+
+/** What at least one run must have come to. A list that comes to nothing has tested nothing, so each names something. */
+export type Reaches = readonly [string, ...string[]]
+export const searchOf = <Plan>(
+  suite: ThreadSuite<Plan>,
+  reaches: Reaches,
+  casesOf: (runner: ThreadRunner<Plan>) => Iterable<Case<Plan>>,
+): Search => ({
+  suite: suite.name,
+  async tryAll({ mutant, seconds = Infinity } = {}) {
+    const until = performance.now() + seconds * 1000
+    const runner = await ThreadRunner.open(suite, mutant)
+    try {
+      return tryCases(runner, casesOf(runner), reaches, until)
+    } finally {
+      runner.close()
+    }
+  },
+})
+function tryCases<Plan>(
+  runner: ThreadRunner<Plan>,
+  cases: Iterable<Case<Plan>>,
+  reaches: readonly string[],
+  until: number,
+): OrdersReport {
+  const reached = new Set<string>()
+  const missing = () => reaches.filter((state) => !reached.has(state))
+  let runs = 0
+  for (const one of cases) {
+    if (performance.now() >= until)
+      return { runs, isWhole: false, failure: undefined, missing: missing() }
+    const report = runner.runCase(BigInt(++runs), one)
+    for (const state of Object.keys(report.coverage.sometimes)) reached.add(state)
+    if (report.violation) return { runs, isWhole: false, failure: report, missing: missing() }
+  }
+  return { runs, isWhole: true, failure: undefined, missing: missing() }
+}

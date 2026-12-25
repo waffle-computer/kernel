@@ -6,13 +6,15 @@ import { readFile } from "node:fs/promises"
 import { isMainThread, parentPort, workerData } from "node:worker_threads"
 import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
-import { type ImageData, loadImage } from "../../../../../kernel/late/system-image.ts"
+import { loadImage } from "../../../../../kernel/late/system-image.ts"
+import type { Programs } from "../../../../../kernel/page/system.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { bootCases } from "../boot/cases.ts"
 import { bootEndCases } from "../boot/end-cases.ts"
 import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
 import { breaking, lostCases } from "../life/lost-cases.ts"
+import { nameCases } from "../life/names-cases.ts"
 import { here } from "../life/tools.ts"
 import { mountCases } from "../mounts/cases.ts"
 import { networkCases } from "../network/cases.ts"
@@ -23,6 +25,7 @@ import { streamCases } from "../streams/cases.ts"
 import { terminalCases } from "../terminals/cases.ts"
 import { breakerInHost } from "./breaker.ts"
 import { hostCases, type Outside, outside, type Second, second } from "./cases.ts"
+import { largeCases } from "./large-cases.ts"
 import { running } from "./running.ts"
 import { threadCases } from "./thread-cases.ts"
 
@@ -48,8 +51,12 @@ const setup = JSON.parse(await readFile(setupFile, "utf8")) as HostSetup
 const bytesOf = async (id: string): Promise<Uint8Array> =>
   new Uint8Array(await readFile(setup.files[id]!))
 /** The programs of the system come from this process. A runtime that ends while it starts doesn't wait for them. */
-let loading: Promise<ImageData> | undefined
-const programs = (): Promise<ImageData> => (loading = loadImage(setup.rows, bytesOf))
+let loading: Promise<unknown> | undefined
+async function programs(): Promise<Programs> {
+  const image = loadImage(setup.rows, bytesOf)
+  loading = image
+  return { rows: setup.rows, image: await image }
+}
 Place.start = here.start = startWithPrograms(programs)
 breaking.begin = () => breakerInHost(programs)
 here.leftBy = async (work) => {
@@ -72,7 +79,8 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
   files: filesCases,
   host: hostCases,
-  life: lostCases,
+  large: largeCases(programs),
+  life: lostCases.concat(nameCases),
   mounts: mountCases,
   network: networkCases,
   outside: outsideCases,
