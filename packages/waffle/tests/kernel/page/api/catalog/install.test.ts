@@ -1,5 +1,6 @@
 /** Packages that a page installs, on real tables and with a Worker that this thread plays. */
 import { afterEach, expect, spyOn, test } from "bun:test"
+import { linkedSource } from "../../../../../kernel/linking/linked-source.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
   ProgramConflictError,
@@ -8,6 +9,7 @@ import {
   type ProgramPackage,
   ProgramRollbackError,
 } from "../../../../../kernel/page/types/programs.ts"
+import { core, coreMember, library, member } from "../../../linking/members.ts"
 import {
   endWorlds,
   bytesOf,
@@ -65,7 +67,7 @@ test("bytes that are no program are refused each time, and never stay in the fil
   const world = new World(toolBehaviours(tell))
   const tool = new Tool({ bytes: bytesOf("<!doctype html>") })
   await installPrograms(world.runtime, [tool.pkg])
-  const refused = { kind: "start-failed", error: "ENOEXEC" }
+  const refused = { kind: "start-failed", error: "EIO" }
   expect(await world.exit("/usr/bin/tool")).toMatchObject(refused)
   expect(await world.exit("/usr/bin/tool")).toMatchObject(refused)
   expect(tool.loads).toBe(2)
@@ -79,10 +81,30 @@ test("a program that arrives cut off is refused, and loaded again by the next st
   const source = async (): Promise<Uint8Array> => parts[loads++] ?? whole
   await installPrograms(world.runtime, [one("tool", { source })])
   while (loads < parts.length)
-    expect(await world.exit("/bin/tool")).toMatchObject({ kind: "start-failed", error: "ENOEXEC" })
+    expect(await world.exit("/bin/tool")).toMatchObject({ kind: "start-failed", error: "EIO" })
   expect(await world.exit("/bin/tool")).toMatchObject({ kind: "exited", code: 0 })
   expect(await world.runtime.filesystem.readFile("/bin/tool")).toEqual(whole)
   expect(loads).toBe(4)
+})
+test("the page hears which part of a program doesn't come or doesn't fit, and the program can't be read", async () => {
+  const world = new World({ "/bin/joined": tell })
+  const errors: unknown[] = []
+  let part = async (): Promise<Uint8Array> => {
+    throw new TypeError("offline")
+  }
+  const libraries = [{ ...member("engine", library()), source: () => part() }]
+  const source = linkedSource({ core: coreMember(core()), libraries, reserve: "reserve" })
+  await installPrograms(world.runtime, [one("joined", { source })], {
+    onLoad: (_, state) => void (state.kind === "error" && errors.push(state.error)),
+  })
+  const unread = { kind: "start-failed", error: "EIO" }
+  expect(await world.exit("/bin/joined")).toMatchObject(unread)
+  part = async () => bytesOf("<!doctype html>")
+  expect(await world.exit("/bin/joined")).toMatchObject(unread)
+  const refused = { code: "ENOEXEC", message: expect.stringMatching(/^link engine: /) as string }
+  expect(errors).toMatchObject([{ message: "offline" }, refused])
+  part = async () => library()
+  expect(await world.exit("/bin/joined")).toMatchObject({ kind: "exited", code: 0 })
 })
 test("another name never gets what somebody writes to the first one meanwhile", async () => {
   const world = new World(toolBehaviours(tell))
@@ -425,6 +447,6 @@ test("each program of a package has its own bytes", async () => {
   }
   await installPrograms(world.runtime, [pkg])
   expect(await world.exit("/bin/one")).toMatchObject({ code: 0 })
-  expect(await world.exit("/bin/two")).toMatchObject({ error: "ENOEXEC" })
+  expect(await world.exit("/bin/two")).toMatchObject({ error: "EIO" })
   expect(WASM).toHaveLength(8)
 })

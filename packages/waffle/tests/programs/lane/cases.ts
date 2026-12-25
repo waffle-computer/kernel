@@ -12,6 +12,11 @@ export const OPENED = lines(
 )
 /** What it prints about a name that the page has to be asked for. */
 export const INTERRUPTED = lines("without SA_RESTART: EINTR", "with SA_RESTART: ENOENT")
+/** What `rings.c` prints when an alarm has ended its command. */
+export const RANG = {
+  waits: lines("the other half: signal 14"),
+  reads: lines("its pipe has ended", "the other half: signal 14"),
+}
 /** Something comes only after the program has begun to wait for it. */
 const LATER = "(sleep 0.4; echo x) |"
 const UNTAKEN_MS = 20_000
@@ -61,6 +66,11 @@ const cases: readonly Case[] = [
     name: "a program that starts another one",
     script: "starts echo hello",
     out: lines("hello", "exit 0"),
+  },
+  {
+    name: "an alarm that ends a child",
+    script: "rings wait sh -c 'while :; do :; done'; rings read sleep 100",
+    out: RANG.waits + RANG.reads,
   },
 ]
 export default cases

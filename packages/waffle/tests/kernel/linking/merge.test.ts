@@ -118,6 +118,21 @@ test("a library that puts its data into the memory itself does so before its con
   const bytes = await mergeLinked(plan)
   expect(told(bytes)).toEqual(run.begins.concat(run.library(1024, 3, 5), run.ends))
 })
+test("a library finds its memory empty, also when the core has used it before", async () => {
+  const { exports } = new WebAssembly.Instance(new WebAssembly.Module(await merged()), {
+    host: { check: () => {}, tell: () => {} },
+  })
+  const [begins, length] = [1024, 32]
+  // One byte more, which is the core's.
+  const bytes = new Uint8Array((exports.memory as WebAssembly.Memory).buffer, begins, length + 1)
+  bytes.fill(255)
+  const start = exports._start as () => void
+  start()
+  // Its text, the address of its `triple` and that of its text. It has put nothing anywhere else.
+  const own = [0, 0, 0, 0].concat([97, 98, 99, 0], [4, 0, 0, 0], [4, 4, 0, 0])
+  const rest = Array.from({ length: length - own.length }, () => 0)
+  expect(Array.from(bytes)).toEqual(own.concat(rest, 255))
+})
 test("a library's start function runs once its data may be there, and before all that the plan names", async () => {
   const bytes = await merged(core(), [library({ fills: true, start: FILL })])
   expect(told(bytes)).toEqual(run.begins.concat(run.library(1024, 3, 5), run.ends))
@@ -174,5 +189,5 @@ test("a core that is made for a memory group is refused", async () => {
 })
 test("a library that needs something its core does not have is refused by name", async () => {
   const plan = { core: coreMember(core()), libraries: [], reserve: "missing" }
-  await expect(mergeLinked(plan)).rejects.toThrow("link core: export missing")
+  await expect(mergeLinked(plan)).rejects.toThrow("link core: exports no function missing")
 })

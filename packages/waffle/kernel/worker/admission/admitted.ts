@@ -1,10 +1,10 @@
 /** Programs that nobody vouches for: they are checked, and they get what lets others have their turn. */
-import { InterruptProfile, type InterruptRewriteProfile } from "../../core/interrupt-profile.ts"
-import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
-import type { Prepared } from "./first-memory.ts"
-import { prepare } from "./prepare/prepare.ts"
-import { sharesMemory } from "./prepare/shared.ts"
-import { HEADER_BYTES } from "./wasm-code.ts"
+import { InterruptProfile, type InterruptRewriteProfile } from "../../../core/interrupt-profile.ts"
+import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
+import type { Prepared } from "../first-memory.ts"
+import { prepare } from "../prepare/prepare.ts"
+import { sharesMemory } from "../prepare/shared.ts"
+import { HEADER_BYTES } from "../wasm-code.ts"
 
 /**
  * Adds the checks that let the kernel stop a program, also in the middle of a loop. In a program with threads the kernel
