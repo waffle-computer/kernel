@@ -8,6 +8,7 @@ import { createRuntime, startWith } from "../../../kernel/page/api/start.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { FirstWorkers } from "../../../kernel/page/first-workers.ts"
 import { System } from "../../../kernel/page/system.ts"
+import { packedProblem } from "../../../kernel/worker/packed.ts"
 import type { RuntimeOptions } from "../../../runtime.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
@@ -121,6 +122,8 @@ const startMachine: StartMachine = async ({ workers: sources }, onError, life) =
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
+    placeCopies: (...given) => system.forkFiles.place(...given),
+    packedProblem,
     stop: () => system.stop(),
   }
 }
