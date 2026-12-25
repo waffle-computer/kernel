@@ -12,7 +12,6 @@ import {
 } from "../../core.ts"
 import { progressTeller, ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { isOnceSaved } from "../../../../store/disk/disk-hold.ts"
-import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { HandleLost } from "../../../../store/disk/disk-file.ts"
 import { MountOver, type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
@@ -50,8 +49,6 @@ export interface RefusingDisk {
   readonly writes: readonly Device[]
   /** What any later one finds. */
   readonly rest: Device
-  /** There is no room for what programs could still write, and the file can't grow before the disk has refused once. */
-  readonly isTight?: boolean
   readonly late?: LateFile
 }
 export interface LateFile {
@@ -137,7 +134,6 @@ class RefusingFile extends MemoryFile implements OpenFile {
       throw new HandleLost("the browser has ended it")
     }
     if (device !== Device.FULL) return
-    this.limit = Infinity
     this.program.refused()
     tell(Told.REFUSED)
     throw new DOMException("no room for now", "QuotaExceededError")
@@ -166,16 +162,7 @@ class RefusingFile extends MemoryFile implements OpenFile {
   }
 }
 
-/** Take blocks for nobody, until a store has just the room that it promises to its programs. The next page that is saved needs a longer file. */
-function fill(disk: SharedDisk, file: MemoryFile, w: Int32Array): void {
-  file.limit = file.getSize()
-  const left = (): number => {
-    disk.learnRoom(0)
-    return Atomics.load(w, Head.DISK_AVAILABLE)
-  }
-  for (let blocks = left(); blocks > 0; blocks = left()) disk.space.take(blocks)
-}
-async function serve({ memory, writes, rest, isTight, late }: RefusingDisk): Promise<void> {
+async function serve({ memory, writes, rest, late }: RefusingDisk): Promise<void> {
   const at = layoutOf(SIZES)
   const w = new Int32Array(memory)
   const device = new RefusingFile(new LateProgram(memory, late))
@@ -187,7 +174,6 @@ async function serve({ memory, writes, rest, isTight, late }: RefusingDisk): Pro
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
   disk.commit()
-  if (isTight) fill(disk, device, w)
   Object.assign(device, { writes: writes.slice(), rest })
   tell(Told.MOUNTED)
   const takeLock = async (): Promise<void> => tell(Told.TAKEN)

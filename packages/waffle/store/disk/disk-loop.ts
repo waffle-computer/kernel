@@ -346,7 +346,7 @@ class DiskLoop {
     // If saving throws, that is the error that counts.
     early?.catch(() => undefined)
     const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
-    disk.save(isSync, isLast && !this.mayRetryLast)
+    disk.save(isSync, isLast)
     if (isSync) this.syncedAt = performance.now()
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
@@ -381,7 +381,7 @@ class DiskLoop {
     const { w } = this.job
     return isOnceSaved(w) && Atomics.load(w, Head.FAILED) === Flag.DOWN
   }
-  /** The disk has refused the last save, and can have another try. The page is there meanwhile, so the file can grow. */
+  /** The disk has refused the last save, and can have another try. */
   private get mayRetryLast(): boolean {
     return this.hasTime && this.job.disk.isRefused
   }

@@ -20,6 +20,8 @@ import {
 /** Only for one that does not end. */
 const NEVER = 60_000
 const SHORT_MS = 100
+/** More than a disk Worker that rests between its tries has in so short a time. */
+const MANY_TRIES = 20
 
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
@@ -109,14 +111,12 @@ test.each([0, 1, 2, 3])(
     expect(isFreed()).toBe(false)
   },
 )
-test("a disk that has room again gets a longer file for the next try", async () => {
-  const { close, words } = await page({ ...full(1), isTight: true })
-  expect([await close(NEVER), isAllKept(words)]).toEqual([true, true])
-})
 test("a disk that never takes it is given up in time, the page says so, and others can have the volume", async () => {
-  const { close, words, untilGiven, isFreed } = await page(FULL)
+  const { close, words, told, untilGiven, isFreed } = await page(FULL)
   expect([await close(SHORT_MS), isAllKept(words)]).toEqual([false, false])
   await untilGiven()
+  // One try and the last one, and each asks twice at most. Without a pause between them there would be hundreds.
+  expect(told.filter((one) => one === Told.REFUSED).length).toBeLessThan(MANY_TRIES)
   expect(isFreed()).toBe(false)
 })
 test("a disk that refuses once and then hangs is given up too", async () => {
