@@ -1,9 +1,6 @@
 /** The disk Worker that ships, on a disk with a flaw that the test chooses. */
 import { MARK } from "../../kernel/page/api/life/tools.ts"
 
-/** The channel on which a troubled disk tells of its failure. */
-export const TROUBLED = "the disk has failed once"
-
 const moduleOf = (script: string): string =>
   URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
 /** `change` runs before the Worker opens a file, and may replace methods of `prototype`. `first` runs before the Worker's own code. */
@@ -17,25 +14,26 @@ function changedDisk(change: string, first = ""): Worker {
     ${change}`
   return new Worker(moduleOf(script), { type: "module" })
 }
-/** Fails the first time that it is given the marked text, and never again. */
-export const troubledDisk = (): Worker =>
-  changedDisk(`
-    let hasFailed = false
-    prototype.write = function (from, options) {
-      if (hasFailed || !isMarked(from)) return write.call(this, from, options)
-      hasFailed = true
-      new BroadcastChannel(${JSON.stringify(TROUBLED)}).postMessage(undefined)
-      throw new DOMException("failed once", "QuotaExceededError")
-    }`)
-/** Refuses everything from the marked text on, until `room` is 1. The Worker sleeps between its jobs and hears no message then, so it looks there. */
+/** What a disk without room does next. */
+export const Room = {
+  NONE: 0,
+  /** It refuses one more write, and takes the others. */
+  AFTER_ONE_MORE: 1,
+  FREE: 2,
+} as const
+/** A word that the page and the disk Worker share. */
+export const noRoom = (): Int32Array =>
+  new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+/** Refuses everything from the marked text on, as long as `room` says so. The Worker sleeps between its jobs and hears no message then, so it looks there. */
 export function fullForNow(room: Int32Array): Worker {
   const worker = changedDisk(
     `
     let isFull = false
     prototype.write = function (from, options) {
       isFull ||= isMarked(from)
-      if (isFull && Atomics.load(self.room, 0) === 0) throw new DOMException("full", "QuotaExceededError")
-      return write.call(this, from, options)
+      if (!isFull || Atomics.load(self.room, 0) === ${Room.FREE}) return write.call(this, from, options)
+      Atomics.compareExchange(self.room, 0, ${Room.AFTER_ONE_MORE}, ${Room.FREE})
+      throw new DOMException("full", "QuotaExceededError")
     }`,
     `
     addEventListener("message", (event) => {

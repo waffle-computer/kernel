@@ -13,39 +13,55 @@ import {
   until,
   withRuntime,
 } from "../../kernel/page/api/life/tools.ts"
-import { fullForNow, slowDisk } from "./disks.ts"
+import { fullForNow, noRoom, Room, slowDisk } from "./disks.ts"
 
 const NEW = "/work/new"
 const FILES = 6
 /** Each call of the slow disk takes this long. A save needs more than two, so all of them take longer than the limit, and none does alone. */
 const SLOW_MS = 700
 const LIMIT_MS = 1_400
-/** Shorter than the kernel waits before it saves by itself. */
-const SHORT_MS = 100
+/** After a refusal the kernel waits a second before it asks the disk again. An end that only waited for that would find nothing saved. */
+const SHORT_MS = 500
+/** Time for something that should not happen. */
+const SETTLE_MS = 100
 export const saved = (name: string, script: string): Promise<string> =>
   withRuntime(inVolume(name), (runtime) => sh(runtime, script))
 
-export const endCases: readonly PageCase[] = [
-  {
-    name: "what a full disk has refused is saved at the end when there is room again",
-    right: ["ENOSPC", undefined, `${MARK}\n`, {}],
-    async got(place) {
-      await place.runtime.dispose()
-      const said: unknown[] = []
-      const room = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-      const left = await leftBy(async () => {
-        const runtime = createRuntime(
-          inVolume("save-later", { workers: { disk: () => fullForNow(room) } }),
-        )
-        await sh(runtime, "sync")
-        await runtime.filesystem.writeFile(NEW, encoder.encode(`${MARK}\n`))
-        said.push(await codeOf(runtime.filesystem.sync()))
-        Atomics.store(room, 0, 1)
-        said.push(await codeOf(runtime.dispose()), await saved("save-later", `cat ${NEW}`))
-      })
-      return said.concat(left)
-    },
+/** Each case has a volume of its own, or it could find the file of another one. */
+const savedAfterRefusal = (
+  name: string,
+  volume: string,
+  filesystem: RuntimeOptions["filesystem"] = {},
+): PageCase => ({
+  name,
+  right: ["ENOSPC", undefined, `${MARK}\n`, {}],
+  async got(place) {
+    await place.runtime.dispose()
+    const said: unknown[] = []
+    const room = noRoom()
+    const left = await leftBy(async () => {
+      const options = { workers: { disk: () => fullForNow(room) }, filesystem }
+      const runtime = createRuntime(inVolume(volume, options))
+      await sh(runtime, "sync")
+      await runtime.filesystem.writeFile(NEW, encoder.encode(`${MARK}\n`))
+      said.push(await codeOf(runtime.filesystem.sync()))
+      Atomics.store(room, 0, Room.FREE)
+      said.push(await codeOf(runtime.dispose()), await saved(volume, `cat ${NEW}`))
+    })
+    return said.concat(left)
   },
+})
+
+export const endCases: readonly PageCase[] = [
+  savedAfterRefusal(
+    "what a full disk has refused is saved at the end when there is room again",
+    "save-later",
+  ),
+  savedAfterRefusal(
+    "also with a limit that is over before the disk would be asked again",
+    "save-short",
+    { shutdownTimeoutMs: SHORT_MS },
+  ),
   {
     name: "a disk that needs longer than the limit in all, but not for one call, saves everything",
     right: [true, undefined, `${FILES}\n`, {}],
@@ -65,23 +81,6 @@ export const endCases: readonly PageCase[] = [
         const ended = await codeOf(runtime.dispose())
         said.push(performance.now() - started > LIMIT_MS, ended)
         said.push(await saved("save-slow", `grep -l '${MARK}' /work/* | wc -l`))
-      })
-      return said.concat(left)
-    },
-  },
-  {
-    name: "a limit shorter than the pause before a save still saves to a healthy disk",
-    right: [undefined, "new\n", {}],
-    async got(place) {
-      await place.runtime.dispose()
-      const said: unknown[] = []
-      const options = { filesystem: { shutdownTimeoutMs: SHORT_MS } }
-      const left = await leftBy(async () => {
-        const runtime = createRuntime(inVolume("save-short", options))
-        await sh(runtime, "sync")
-        await runtime.filesystem.writeFile(NEW, encoder.encode("new\n"))
-        said.push(await codeOf(runtime.dispose()))
-        said.push(await saved("save-short", `cat ${NEW}`))
       })
       return said.concat(left)
     },
@@ -126,7 +125,7 @@ export const endCases: readonly PageCase[] = [
         await waiting
         giveBack()
         // Whatever comes too late comes now.
-        await sleep(SHORT_MS)
+        await sleep(SETTLE_MS)
       })
       return [stages.join(" "), losses, left]
     },
@@ -141,7 +140,7 @@ export const endCases: readonly PageCase[] = [
         throw new Error("no Worker for you")
       }
       const left = await leftBy(async () => {
-        const runtime = createRuntime({ workers: { program } })
+        const runtime = createRuntime(inVolume("no-worker", { workers: { program } }))
         said.push(await codeOf(runtime.filesystem.ready()), await codeOf(runtime.dispose()))
         said.push(await withRuntime({}, (next) => sh(next, "echo hi")))
       })

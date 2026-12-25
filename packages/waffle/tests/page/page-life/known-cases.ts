@@ -2,15 +2,8 @@
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { type PageCase, Place } from "../../kernel/page/api/case.ts"
 import { codeOf, sh } from "../../kernel/page/api/life/in-page.ts"
-import {
-  encoder,
-  fullDisk,
-  inVolume,
-  leftBy,
-  MARK,
-  until,
-} from "../../kernel/page/api/life/tools.ts"
-import { TROUBLED, troubledDisk } from "./disks.ts"
+import { encoder, fullDisk, inVolume, leftBy, MARK } from "../../kernel/page/api/life/tools.ts"
+import { fullForNow, noRoom, Room } from "./disks.ts"
 import { saved } from "./end-cases.ts"
 
 const NEW = "/work/new"
@@ -18,31 +11,28 @@ interface KnownCase extends PageCase {
   /** What is wrong in the kernel. */
   readonly known: string
 }
-const count = (channel: BroadcastChannel): { calls: number } => {
-  const seen = { calls: 0 }
-  channel.onmessage = () => void seen.calls++
-  return seen
-}
 const CASES: readonly KnownCase[] = [
   {
     name: "a save that fails once at the end is tried again",
     known: "the end saves once, and whatever that save hears is final",
-    right: [true, undefined, `${MARK}\n`, {}],
+    right: ["ENOSPC", true, undefined, `${MARK}\n`, {}],
     async got(place) {
       await place.runtime.dispose()
-      const channel = new BroadcastChannel(TROUBLED)
-      const seen = count(channel)
+      const room = noRoom()
       const said: unknown[] = []
       const left = await leftBy(async () => {
-        const runtime = createRuntime(inVolume("save-again", { workers: { disk: troubledDisk } }))
-        await sh(runtime, "echo first >/work/first; sync")
+        const options = { workers: { disk: () => fullForNow(room) } }
+        const runtime = createRuntime(inVolume("save-again", options))
+        await sh(runtime, "sync")
         await runtime.filesystem.writeFile(NEW, encoder.encode(`${MARK}\n`))
+        // The next try by itself is a second away now, so the end has the one that is refused.
+        said.push(await codeOf(runtime.filesystem.sync()))
+        Atomics.store(room, 0, Room.AFTER_ONE_MORE)
         const ended = await codeOf(runtime.dispose())
-        // Without the failure this case would show nothing.
-        said.push(await until(() => seen.calls === 1), ended)
+        // Without that refusal this case would show nothing.
+        said.push(Atomics.load(room, 0) === Room.FREE, ended)
         said.push(await saved("save-again", `cat ${NEW}`))
       })
-      channel.close()
       return said.concat(left)
     },
   },

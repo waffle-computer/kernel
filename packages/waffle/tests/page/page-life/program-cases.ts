@@ -77,6 +77,16 @@ export const programCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a page may change its bytes as soon as a program is registered with them",
+    right: "/usr/bin/app x\n",
+    async got(place) {
+      const source = await fetched(TOOL_URL)
+      place.runtime.registerProgram(APP, { source })
+      source.fill(0)
+      return run(place, APP, ["x"])
+    },
+  },
+  {
     name: "a release that is called again takes nothing from the program that came after it",
     right: ["x\n", "x\n", 0, 1],
     async got(place) {
