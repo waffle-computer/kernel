@@ -28,6 +28,18 @@ pub extern "C" fn run_time(caller: u32, is_whole: i32) -> Answer {
     let told = units.map(|units| me.tell_time(0, Milliseconds(units as f64 / UNITS_PER_MS)));
     told.into()
 }
+/// Puts onto the stage how long the children have run that the caller's process has waited for, with those that they waited for, in
+/// the units of the tables. A child leaves all of its time at once, which can be days, so its word and its byte have to fit.
+#[unsafe(no_mangle)]
+pub extern "C" fn children_time(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |_| {
+        let time = time_of(me.process, LongTime::Children);
+        me.area().stage().put_long(0, time);
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
 /// How long all threads of a process have run, also those that have left.
 #[inline(always)]
 pub fn time_together(quiet: Quiet, home: Slot) -> u64 {

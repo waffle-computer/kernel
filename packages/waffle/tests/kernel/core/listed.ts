@@ -452,6 +452,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   is_of_host: "it only reads",
   advise: "it only looks at the open file",
   run_time: "it only reads",
+  children_time: "it only reads",
   sysinfo: "the three numbers of `/proc/loadavg`, which mean nothing to anybody else",
   thread_id: "it only reads",
   has_left: "it only reads",

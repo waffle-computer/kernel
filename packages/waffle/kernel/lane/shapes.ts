@@ -97,6 +97,7 @@ const NET: Readonly<Record<string, string>> = {
 }
 const PROC: Readonly<Record<string, string>> = {
   __waffle_fatal: "",
+  children_cpu_time: "*8",
   claim_signal: "*24",
   clock_nanosleep: "i i *16 *16",
   dup: "i",
@@ -156,15 +157,19 @@ const PROC: Readonly<Record<string, string>> = {
   tty_open_peer: "i i *4",
   tty_openpt: "i *4",
 }
-/** They answer a negative errno, as all of `runtime_proc` does, and the others of their module a positive one. */
+/** It answers a positive errno, and the others of its module a negative one. */
+const POSITIVE = "runtime_proc.children_cpu_time"
+/** They answer a negative errno, as nearly all of `runtime_proc` does, and the others of their module a positive one. */
 const NEGATIVE: ReadonlySet<string> = new Set([
   "runtime_fs.inotify_add_watch",
   "runtime_fs.inotify_init1",
   "runtime_fs.inotify_rm_watch",
 ])
 /** An errno as this import answers it. */
-export const failureOf = (key: string, errno: number): number =>
-  key.startsWith("runtime_proc.") || NEGATIVE.has(key) ? -errno : errno
+export function failureOf(key: string, errno: number): number {
+  const isNegative = key.startsWith("runtime_proc.") ? key !== POSITIVE : NEGATIVE.has(key)
+  return isNegative ? -errno : errno
+}
 
 /** Calls that every lane has, also when the program does not import them, for the code that it brings along. */
 const FOR_ADAPTERS: Readonly<Record<string, readonly string[]>> = {

@@ -1,10 +1,11 @@
 /** The cases of `repaired.ts` for small calls that ask about the system, a file or the alarm. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Open } from "../../../kernel/abi/wire.ts"
+import { Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Program } from "../compare/program.ts"
 import { clock } from "../world.ts"
 import { Errno, W, WORKER_BASE } from "../core.ts"
 import type { Cases } from "./findings.ts"
+import { childOf, NEXT, secondThread, START } from "./relatives.ts"
 import { still } from "./still-clock.ts"
 
 const NO_ADVICE = 6
@@ -19,6 +20,9 @@ const ONE = 2 ** 16
 /** The clock of `setitimer` that `alarm` has too. */
 const REAL = 0
 const TIMER_BYTES = 32
+/** An hour in the units of 0.01 ms in which the kernel counts. A word of 32 bits has room for 12 of them. */
+const HOUR = 360_000_000
+const NS_PER_UNIT = 10_000n
 /** Longer than the test takes. */
 const LONG = 1000n
 const NO_TIME = [0n, 0n] as const
@@ -88,5 +92,53 @@ export const smallCases: Cases = {
       left.every((byte) => byte === 0),
     )
     f.isWhole(h)
+  },
+  "`children_cpu_time` tells the time of all children that somebody has waited for"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h.world, false)
+    const says = (what: string, units: number): void => {
+      f.equal(what, program.call("children_cpu_time"), 0)
+      const told = new DataView(program.memory.buffer).getBigUint64(program.out, true)
+      f.equal(`${what}, the time`, told, BigInt(units) * NS_PER_UNIT)
+    }
+    const waits = (pid: number, options: number): void =>
+      f.equal("wait", program.call("waitid", WaitId.PID, pid, options), 0)
+    says("without children", 0)
+    const child = childOf(h, h.task)
+    const below = childOf(h, child)
+    kernel.setTime(below.slot, 50 * HOUR + 1)
+    kernel.end(below.slot, 0)
+    program.as(child)
+    waits(below.pid, WaitOption.EXITED)
+    says("a child that has one of its own", 50 * HOUR + 1)
+    program.as(h.task)
+    kernel.setTime(child.slot, 20 * HOUR + 2)
+    says("while it runs", 0)
+    kernel.end(child.slot, 0)
+    waits(child.pid, WaitOption.EXITED | WaitOption.NOWAIT)
+    says("while it only has ended", 0)
+    waits(child.pid, WaitOption.EXITED)
+    says("after the wait", 70 * HOUR + 3)
+    program.as(childOf(h, h.task))
+    says("in a child of `fork`", 0)
+    program.as(secondThread(h))
+    says("in another thread", 70 * HOUR + 3)
+    program.as(h.task)
+    f.equal("a wrong address", program.call("children_cpu_time", { at: -4 }), Errno.FAULT)
+    f.isWhole(h)
+  },
+  "`exec` keeps the time of the children"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h.world, false)
+    const child = childOf(h, h.task)
+    kernel.setTime(child.slot, HOUR)
+    kernel.end(child.slot, 0)
+    program.call("waitid", WaitId.PID, child.pid, WaitOption.EXITED)
+    kernel.replace(h.task.slot, START, NEXT)
+    f.equal("ask", program.call("children_cpu_time"), 0)
+    const told = new DataView(program.memory.buffer).getBigUint64(program.out, true)
+    f.equal("the time", told, BigInt(HOUR) * NS_PER_UNIT)
   },
 }

@@ -1,8 +1,8 @@
-//! `pipe2`, and `waitid`, which may have to wait for a child.
-use crate::program::Span;
+//! `pipe2`, `waitid`, which may have to wait for a child, and how long children have run.
+use crate::program::{Span, take_long};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
-use crate::{Here, once_free, or_negative, registers};
+use crate::{Here, errno_of, once_free, or_negative, registers};
 use abi::child::became;
 use abi::layout::{
     ChildCode, Errno, WaitFor, WaitId, pipe_ends, signal, wait_event, wait_how, wait_option,
@@ -10,10 +10,11 @@ use abi::layout::{
 
 mod kernel {
     use abi::Answer;
-    // SAFETY: the kernel's module offers a function with this type. It takes numbers.
+    // SAFETY: the kernel's module offers functions with these types. They take numbers.
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn pipe(caller: u32, flags: i32) -> Answer;
+        pub safe fn children_time(caller: u32) -> Answer;
     }
 }
 /// The imports as they were. Each has the name of the export that stands in for it.
@@ -25,6 +26,8 @@ mod slow {
         pub safe fn pipe2(out: u32, flags: i32) -> i32;
         #[link_name = "runtime_proc.waitid"]
         pub safe fn waitid(kind: i32, id: i32, options: i32, out: u32) -> i32;
+        #[link_name = "runtime_proc.children_cpu_time"]
+        pub safe fn children_cpu_time(out: u32) -> i32;
     }
 }
 
@@ -52,6 +55,9 @@ fn make_pipe(out: u32, flags: i32) -> Here<u32> {
     }))
 }
 
+/// The kernel counts in hundredths of a millisecond.
+const NS_PER_UNIT: u64 = 10_000;
+
 // Which children it is about has the same numbers in the kernel.
 const _: () = assert!(
     WaitId::All as i32 == WaitFor::Any as i32
@@ -70,8 +76,6 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
     /// `siginfo` up to the status, and with the usage behind it.
     const INFO_BYTES: u32 = 20;
     const LONG_INFO_BYTES: u32 = 32;
-    /// The kernel counts in hundredths of a millisecond.
-    const NS_PER_UNIT: u64 = 10_000;
     turns(0);
     let how = asked(options)?;
     let has_usage = options & wait_option::WUSAGE != 0;
@@ -126,4 +130,23 @@ fn tell(out: Span, pid: u32, status: i32) {
     out.put_word::<8>(value as u32);
     out.put_word::<12>(0);
     out.put_word::<16>(if has_child { signal::CHLD as u32 } else { 0 });
+}
+
+/// The time of all children that the process has waited for, in nanoseconds. As in Preview 1, an errno is above 0.
+#[unsafe(export_name = "runtime_proc.children_cpu_time")]
+pub extern "C" fn children_cpu_time(out: u32) -> Done {
+    match tell_time(out) {
+        Some(told) => finish(Call::ChildrenTime, 0, errno_of(told)),
+        None => elsewhere(Call::ChildrenTime, 0, 0, || slow::children_cpu_time(out)),
+    }
+}
+#[inline(always)]
+fn tell_time(out: u32) -> Here<()> {
+    const BYTES: u32 = size_of::<u64>() as u32;
+    turns(0);
+    let Some(out) = Span::of(out, BYTES) else {
+        return Some(Err(Errno::EFAULT.into()));
+    };
+    let told = once_free(|| kernel::children_time(caller()))?;
+    Some(told.map(|_| out.put_long::<0>(take_long(0) * NS_PER_UNIT)))
 }

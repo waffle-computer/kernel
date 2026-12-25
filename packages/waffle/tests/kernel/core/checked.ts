@@ -121,6 +121,7 @@ export const CALLS = [
   "fd_advise",
   "fd_prestat_get",
   "fd_prestat_dir_name",
+  "children_cpu_time",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */
