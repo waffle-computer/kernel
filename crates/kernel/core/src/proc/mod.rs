@@ -231,12 +231,16 @@ fn find(quiet: Quiet, pid: Pid) -> Option<Slot> {
     rows_in_use(quiet).find(|&slot| slot.row().pid().is(pid) && is_seen(slot))
 }
 /// Whether the row is that of a process or of a thread that others still see. A thread that has said its last call is gone for
-/// them, though it keeps its row until its Worker has left it.
+/// them, though it keeps its row until its Worker has left it. And what the page has here for itself is no program.
 #[inline(always)]
 fn is_seen(slot: Slot) -> bool {
     let row = slot.row();
-    let has_retired = !row.home().is(slot) && row.thread().is(NO_THREAD);
-    !row.state().is(ProcessState::Free) && !has_retired
+    if row.state().is(ProcessState::Free) {
+        return false;
+    }
+    let home = row.home().get();
+    let has_retired = home != slot && row.thread().is(NO_THREAD);
+    !has_retired && !home.row().is_page().get()
 }
 #[inline(always)]
 fn has_ended(home: Slot) -> bool {

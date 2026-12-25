@@ -1,10 +1,10 @@
 //! What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them.
 use super::shapes::{LONG, up_to_zero};
-use super::{has_ended, load};
+use super::{has_ended, is_seen, load};
 use crate::commands::{Name, name_of, steady};
 use crate::signals::{rows_in_use, threads_of};
 use crate::threads::threads_beside;
-use abi::layout::{ProcEntry, ProcessState};
+use abi::layout::ProcEntry;
 use ground::ids::{ProcId, Slot, VolumeId, WorkerId};
 use ground::lock::{Locked, Quiet};
 use ground::say;
@@ -132,7 +132,7 @@ enum State {
     Stopped = b'T',
     Zombie = b'Z',
 }
-/// Whoever runs or waits for its turn is running, as on Linux. The page's own process only waits for its programs.
+/// Whoever runs or waits for its turn is running, as on Linux.
 #[inline(always)]
 fn state_of(row: &Process) -> State {
     let home = row.home().get();
@@ -143,7 +143,7 @@ fn state_of(row: &Process) -> State {
     if process.stopped().get().is_some() {
         return State::Stopped;
     }
-    if row.sleeps() || process.is_page().get() {
+    if row.sleeps() {
         State::Sleeping
     } else {
         State::Running
@@ -330,8 +330,8 @@ pub fn say_machine(me: Locked, text: Text, entry: ProcEntry, now: f64) {
 fn processes(quiet: Quiet) -> impl Iterator<Item = &'static Process> {
     rows_in_use(quiet)
         .filter(|slot| slot.row().home().is(*slot))
+        .filter(|&slot| is_seen(slot))
         .map(Slot::row)
-        .filter(|row| !row.state().is(ProcessState::Free))
 }
 /// The number that somebody got last. A process that has been collected still counts.
 #[inline(always)]

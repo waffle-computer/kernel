@@ -619,6 +619,20 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("when it is collected", newest(), child.pid)
     f.equal("how many began", begun(), count)
   },
+  "what the page has for itself is no process"(f) {
+    const look = new Look(f)
+    const { kernel } = look.h.world
+    const [names, load] = [look.names("/proc").join(), look.text("/proc/loadavg")]
+    const slot = kernel.createHost(OTHER)
+    f.isTrue(`a process of the page: ${slot}`, slot >= 0)
+    const pid = kernel.proc(slot, P.Pid)
+    for (const path of [`/proc/${pid}`, `/proc/${pid}/status`, `/proc/${pid}/fd`])
+      f.equal(`stat of ${path}`, look.program.stat(path), Errno.NOENT)
+    f.equal("the names", look.names("/proc").join(), names)
+    const running = (text: string): string => text.split(" ")[3]!
+    f.equal("how many there are", running(look.text("/proc/loadavg")), running(load))
+    f.isWhole(look.h)
+  },
   "whoever runs or waits for its turn is running"(f) {
     const look = new Look(f)
     const { kernel } = look.h.world
