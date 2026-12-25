@@ -33,7 +33,7 @@ test("a program is refused when a released one has its name", () => {
 })
 /** CI builds the programs of all these suites together, and one suite alone doesn't see those of the others. */
 test(
-  "no two programs of the suites that run on every change share a name",
+  "no program of the suites that run on every change has the name of another or of a released one",
   async () => {
     const script = join(import.meta.dir, "check-names.ts")
     const child = Bun.spawn([process.execPath, script, When.Change, "browsers,bun"], {
