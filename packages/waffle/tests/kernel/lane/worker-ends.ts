@@ -3,7 +3,6 @@ import { LANES } from "../../../kernel/core.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 import type { Script } from "../suites/script-cases.ts"
-import { RINGER } from "../../../../../lab/threads/lane/cases.ts"
 
 /** These of `tests/programs/lane/ends.c` wait without another program. */
 const WAITS = ["accept", "accept-by-path", "epoll", "eventfd", "inotify"]
@@ -30,28 +29,35 @@ const LIMIT_MS = 50_000
 /** Workers that wait for a program. */
 const SPARE = 2
 
+interface EndCases {
+  /** For the programs in `path`. */
+  readonly scripts: readonly Script[]
+  /** Starts a program that never stops to ring, and goes on once it does. Its number is in `$!`. */
+  readonly ringer: string
+}
 interface Storm {
   readonly failures: readonly string[]
   readonly hit: number
 }
-/** `path` leads to the programs, all of which run behind a lane. `scripts` are cases of theirs. */
+/** `path` leads to the programs, all of which run behind a lane. */
 export async function endWorkers(
   run: TestRun,
   lanes: readonly string[],
   path: string,
-  scripts: readonly Script[],
+  { scripts, ringer }: EndCases,
 ): Promise<void> {
+  const usual = scripts[0]!
   let page!: KernelPage
   const all = MARKS.flatMap((mark): { name: string; work: Work }[] => {
     const how = mark === 1 ? "after it was told" : "at any moment"
     return [
       {
         name: `ends: programs that wait end with it, ${how}`,
-        work: () => waitersEnd(page, path, mark === 1, scripts[0]!),
+        work: () => waitersEnd(page, path, mark === 1, usual),
       },
       {
         name: `ends: new lanes work after a program that never stops to ring, ${how}`,
-        work: () => ringerEnds(page, mark === 1, scripts[0]!),
+        work: () => ringerEnds(page, mark === 1, { ringer, usual }),
       },
       { name: `ends: again and again, ${how}`, work: () => storm(run, page, mark, scripts) },
     ]
@@ -91,15 +97,15 @@ async function waitersEnd(
 async function ringerEnds(
   page: KernelPage,
   isTold: boolean,
-  script: Script,
+  { ringer, usual }: { readonly ringer: string; readonly usual: Script },
 ): Promise<string | undefined> {
   const ready = "rings\n"
-  await page.call("begin", `${RINGER}; echo rings; wait $!; echo $?`)
+  await page.call("begin", `${ringer}; echo rings; wait $!; echo $?`)
   if (!(await isSoon(async () => (await page.call<string>("printed")) === ready)))
     return "it did not begin"
   await page.call("kill", LANES, isTold)
   await page.call("start", LANES)
-  const wrong = await wrongAfter(page, script)
+  const wrong = await wrongAfter(page, usual)
   if (wrong) return wrong
   const text = await page.call<string>("printed")
   // The shell itself says "Killed", to its errors.
