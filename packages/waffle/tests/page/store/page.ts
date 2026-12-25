@@ -48,10 +48,11 @@ globalThis.Worker = TestWorker
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 /** A few reads of a slow disk. */
 const READS_MS = 100
-/** What was deleted is free after some more commits. Together they take less than a case may. */
-const COMMITS_MOST = 100
+/** Together they take less than a case may. */
+const COMMITS_MOST = 300
 const COMMIT_EVERY_MS = 100
-const COMMITS_SAME = 10
+/** After so many, the tree on the disk has everything from before them. */
+const COMMITS_FOR_TREE = 12
 const files = new Worker("/store-file-worker.js", { type: "module" })
 interface Answer {
   readonly value?: unknown
@@ -92,6 +93,11 @@ function usedBlocks(): number {
   }
   store!.room(FIRST_VOLUME, room)
   return room.blocks - room.free
+}
+/** Some change, and time for what the disk Worker does when nobody waits. */
+async function commit(i: number): Promise<void> {
+  await runtime!.filesystem.writeFileDurable("/work/commit", String(i))
+  await sleep(COMMIT_EVERY_MS)
 }
 const start: StartMachine = async (...given) => {
   const machine = await startMachine(...given)
@@ -147,7 +153,7 @@ const ops = {
       await filesystem.mkdirp(`${path}/d${i}`)
       for (let j = 0; j < count; j++) await filesystem.writeFile(`${path}/d${i}/f${j}`, "old")
     }
-    await filesystem.writeFileDurable(`${path}/last`, "old")
+    for (let i = 0; i < COMMITS_FOR_TREE; i++) await commit(i)
   },
   /** How often a slow disk was read until now, and a little later. */
   async readsLater(): Promise<number[]> {
@@ -156,17 +162,10 @@ const ops = {
     await sleep(READS_MS)
     return [before, Atomics.load(reads, 0)]
   },
-  /** Blocks of the disk that are in use once there are not fewer after some more commits. */
-  async usedInTheEnd(): Promise<number> {
-    let [last, same] = [Infinity, 0]
-    for (let i = 0; i < COMMITS_MOST && same < COMMITS_SAME; i++) {
-      await runtime!.filesystem.writeFileDurable("/work/commit", String(i))
-      await sleep(COMMIT_EVERY_MS)
-      const used = usedBlocks()
-      same = used < last ? 0 : same + 1
-      last = Math.min(used, last)
-    }
-    return last
+  /** Blocks of the disk that are in use once there are fewer than `most`. What was deleted is free after some more commits. */
+  async usedBelow(most: number): Promise<number> {
+    for (let i = 0; i < COMMITS_MOST && usedBlocks() >= most; i++) await commit(i)
+    return usedBlocks()
   },
   async remove(path: string): Promise<void> {
     await runtime!.filesystem.remove(path)

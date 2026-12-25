@@ -14,7 +14,7 @@ import { Trouble } from "./trouble.ts"
 export const USES_TMP = "uses-tmp"
 const PROGRAM = "/work/uses-tmp"
 /** The program makes some of the same names. */
-const [FOLDERS, FILES] = [60, 100]
+const [FOLDERS, FILES] = [150, 100]
 const MADE = "10 folders, 500 files, 500 right\n"
 
 /** A start whose disk Worker takes long for every read, so that the old files are there for a while. */
@@ -32,7 +32,7 @@ async function slowStart(t: Tabs, { call }: StorePage, volume: string): Promise<
 }
 /** The old files are gone from the disk after some more commits. */
 async function expectRoom(t: Tabs, { call }: StorePage): Promise<void> {
-  const used = await call("usedInTheEnd")
+  const used = await call("usedBelow", FOLDERS * FILES)
   t.check("the room of the old files is free", used < FOLDERS * FILES, used)
 }
 /** A volume whose old `/tmp` is most of it, and a file that has no room beside that. */

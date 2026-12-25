@@ -95,7 +95,7 @@ function refuseGrowth(): void {
     truncate.call(this, size)
   }
 }
-const READ_MS = 5
+const READ_MS = 4
 function slowReads(): void {
   const { read } = FileSystemSyncAccessHandle.prototype
   const never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
