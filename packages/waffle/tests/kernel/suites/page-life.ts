@@ -324,19 +324,20 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
 
-/** As a page finds it that was loaded before the server got a newer version. */
-const fileCallsAreGone =
-  (answer: Answer) =>
+const RELOAD = "Load the page again"
+/** The script never comes while `answer` is what the server says. Only a page that is older than the server has to be loaded again. */
+const fileCallsFail =
+  (answer: Answer, reason: string) =>
   async ({ tab, server }: Bench): Promise<string | undefined> => {
     server.answer(FILE_CALLS, answer)
     await tab.evaluate(begin, {})
-    const [name, reason, message] = (await tab.evaluate(write, "/tmp/file")) ?? []
+    const [name, why, message] = (await tab.evaluate(write, "/tmp/file")) ?? []
     server.behave()
     const again = await tab.evaluate(write, "/tmp/file")
     const said = await tab.evaluate(say, "cat /tmp/file")
     return unlike(
-      [name, reason, message?.includes("Load the page again"), again, said],
-      ["RuntimeFileError", "other-version", true, undefined, "text"],
+      [name, why, message?.includes(RELOAD), again, said],
+      ["RuntimeFileError", reason, reason === "other-version", undefined, "text"],
     )
   }
 const CUT_AFTER_MS = 50
@@ -362,10 +363,9 @@ const fileCallsFailOnce =
     await tab.evaluate(begin, {})
     const failure = await tab.evaluate(write, "/tmp/file")
     const said = await tab.evaluate(say, "cat /tmp/file")
-    const asked = server.askedFor(FILE_CALLS)
     return unlike(
-      [failure, said, asked, await tab.evaluate(end, undefined)],
-      [undefined, "text", 2, undefined],
+      [failure, said, await tab.evaluate(end, undefined)],
+      [undefined, "text", undefined],
     )
   }
 const LINE_MS = 300
@@ -415,11 +415,19 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     { name: "a server that never sends what starts the Workers", work: neverComes(MACHINE, PAGE) },
     {
       name: "the server has no script for calls about files any more",
-      work: fileCallsAreGone(GONE["is gone"]!),
+      work: fileCallsFail(GONE["is gone"]!, "other-version"),
     },
     {
       name: "the server has something else in place of the script for calls about files",
-      work: fileCallsAreGone(GONE["is another file"]!),
+      work: fileCallsFail(GONE["is another file"]!, "other-version"),
+    },
+    {
+      name: "the server refuses the script for calls about files each time",
+      work: fileCallsFail(GONE["fails on the server"]!, "refused"),
+    },
+    {
+      name: "the script for calls about files breaks off each time",
+      work: fileCallsFail(ONCE["that breaks off once"]!, "unreachable"),
     },
     ...Object.entries(ONCE).map(([what, answer]) => ({
       name: `a script for calls about files ${what} is asked for again`,

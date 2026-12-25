@@ -1,5 +1,6 @@
 /** The runtime's own files, as the page's server gives them. */
 import { unlessAborted } from "../late/aborts.ts"
+import { ScriptRequests } from "./script-requests.ts"
 import { StartClock, type StartLimit, TookTooLong } from "./start-limit.ts"
 import {
   RuntimeFileError,
@@ -14,7 +15,11 @@ export type Load = <T>(get: Get<T>, path: string) => Promise<T>
 export interface HowToLoad {
   readonly signal?: AbortSignal
   readonly startLimit?: StartLimit
+  /** Only a test has its own one. */
+  readonly requestsTo?: RequestsTo
 }
+type RequestsTo = (origin: string) => Pick<ScriptRequests, "urls" | "stop">
+const browserRequests: RequestsTo = (origin) => new ScriptRequests(origin)
 const urlOf = (path: string): URL => new URL(path, globalThis.location?.href ?? "file:///")
 
 /** Rejects with a `RuntimeFileError` that says what the page can do about it, or with the signal's reason. */
@@ -89,44 +94,77 @@ export async function loading<T>(
   }
 }
 
-/** A page whose own script the server doesn't have any more is older than the server. */
+/** A page whose script the server doesn't have any more is older than the server. */
 const GONE: readonly number[] = [404, 410]
-/**
- * What is wrong with the connection or the server, when the script `by` couldn't get another one. The browser says neither which one
- * that was nor what the server has answered, so this asks the server for `by` itself. Undefined when all is right with both.
- */
+/** What a browser takes for a script. */
+const JAVASCRIPT = /^(?:text|application)\/(?:x-)?(?:java|ecma)script\b/i
+
+/** What the server says about one of the scripts. Undefined when it has it. */
 async function troubleWith(
-  by: string,
+  url: URL,
   cause: unknown,
   signal?: AbortSignal,
 ): Promise<Error | undefined> {
-  const url = urlOf(by)
   try {
-    const { ok, status, body } = await fetch(url, { cache: "no-store", signal })
+    const { ok, status, headers, body } = await fetch(url, { cache: "no-store", signal })
     await body?.cancel()
-    if (ok || GONE.includes(status)) return undefined
-    return new RuntimeFileError(url, Failure.REFUSED, { status, cause })
+    const isOther = ok && !JAVASCRIPT.test(headers.get("content-type") ?? "")
+    if (isOther || GONE.includes(status))
+      return new RuntimeFileError(url, Failure.OTHER_VERSION, { cause })
+    return ok ? undefined : new RuntimeFileError(url, Failure.REFUSED, { status, cause })
   } catch {
     return new RuntimeFileError(url, Failure.UNREACHABLE, { cause })
   }
 }
-/** The connection may have failed only for a moment. So the server lacks a script only if it still doesn't come once that is over. */
-async function importing<T>(get: () => Promise<T>, by: string, signal?: AbortSignal): Promise<T> {
-  try {
-    return await get()
-  } catch (cause) {
-    const trouble = await troubleWith(by, cause, signal)
-    if (trouble) throw trouble
+/** The same for the script `by` and all that the browser has asked for since. */
+async function troubleOf(
+  by: URL,
+  requests: ReturnType<RequestsTo>,
+  cause: unknown,
+  signal?: AbortSignal,
+): Promise<Error | undefined> {
+  // The script came, but it is no longer what this page expects.
+  if (cause instanceof SyntaxError)
+    return new RuntimeFileError(by, Failure.OTHER_VERSION, { cause })
+  const own = await troubleWith(by, cause, signal)
+  if (own) return own
+  const others = requests.urls.filter(({ href }) => href !== by.href)
+  const all = await Promise.all(others.map((url) => troubleWith(url, cause, signal)))
+  return all.find((trouble) => trouble !== undefined)
+}
+const TRIES = 2
+/**
+ * Imports a script. The browser doesn't say why one didn't come, so this asks the server. When that has all of them, the connection has
+ * failed only for a moment, and the import is tried once more. After that the page may try again, but need not be loaded again.
+ */
+async function importing<T>(
+  get: () => Promise<T>,
+  by: URL,
+  requestsTo: RequestsTo,
+  signal?: AbortSignal,
+): Promise<T> {
+  let failure: unknown
+  for (let tries = 0; tries < TRIES; tries++) {
+    const requests = requestsTo(by.origin)
+    try {
+      return await get()
+    } catch (cause) {
+      const trouble = await troubleOf(by, requests, cause, signal)
+      if (trouble) throw trouble
+      failure = cause
+    } finally {
+      requests.stop()
+    }
   }
-  try {
-    return await get()
-  } catch (cause) {
-    throw new RuntimeFileError(urlOf(by), Failure.OTHER_VERSION, { cause })
-  }
+  throw new RuntimeFileError(by, Failure.UNREACHABLE, { cause: failure })
 }
 /**
  * `loading` for one script of the runtime, which `get` imports. `by` is the `import.meta.url` of whoever asks: the error names that
- * one. The browser doesn't tell of pieces either, so the script has the limit for all of it.
+ * one, or the one that is missing. The browser doesn't tell of pieces either, so the script has the limit for all of it.
  */
-export const loadScript = <T>(get: () => Promise<T>, by: string, how?: HowToLoad): Promise<T> =>
-  loading((load) => load((_, signal) => importing(get, by, signal), by), how)
+export const loadScript = <T>(
+  get: () => Promise<T>,
+  by: string,
+  { requestsTo = browserRequests, ...how }: HowToLoad = {},
+): Promise<T> =>
+  loading((load) => load((_, signal) => importing(get, urlOf(by), requestsTo, signal), by), how)

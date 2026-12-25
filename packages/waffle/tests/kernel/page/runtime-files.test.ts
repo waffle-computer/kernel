@@ -12,6 +12,10 @@ let open = 0
 const ANSWERS: Readonly<Record<string, (request: Request) => Response | Promise<Response>>> = {
   "/right.json": () => Response.json({ is: "right" }),
   "/refused.json": () => Response.json({ is: "an error of the server" }, { status: 503 }),
+  "/right.js": () =>
+    new Response("", { headers: { "content-type": "text/javascript; charset=utf-8" } }),
+  "/other.js": () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
+  "/refused.js": () => new Response(null, { status: 503 }),
   "/gone.js": () => new Response(null, { status: 404 }),
   "/other.json": () => new Response("<!doctype html><p>Not found"),
   "/never.json": ({ signal }) =>
@@ -69,24 +73,43 @@ test("a server that isn't there is worth another try", async () => {
   await gone.stop(true)
   expect(await reasonOf(fetchJson(url))).toMatchObject({ url, reason: "unreachable" })
 })
+const NOT_LOADED = new TypeError("error loading dynamically imported module")
+/** `asked` is what the browser has asked for since. */
+const load = (get: () => Promise<unknown>, by: string, asked: readonly string[] = []) =>
+  loadScript(get, urlOf(by), {
+    requestsTo: () => ({ urls: asked.map((path) => new URL(urlOf(path))), stop: () => {} }),
+  })
 test.each([
-  ["has only that script", "/right.json", "other-version", undefined],
-  ["has neither script", "/gone.js", "other-version", undefined],
-  ["is in trouble", "/refused.json", "refused", 503],
-])(
-  "a script that can't be loaded: the server of the one that has asked %s",
-  async (_, path, reason, status) => {
-    const by = urlOf(path)
-    const cause = new TypeError("error loading dynamically imported module")
-    const error = await reasonOf(loadScript(() => Promise.reject(cause), by))
-    expect(error).toMatchObject({ name: "RuntimeFileError", url: by, reason, status, cause })
+  ["it is gone", "/gone.js", "other-version", undefined],
+  ["something else is there", "/other.js", "other-version", undefined],
+  ["the server is in trouble", "/refused.js", "refused", 503],
+])("a script that can't be loaded: %s", async (_, path, reason, status) => {
+  const right = { name: "RuntimeFileError", url: urlOf(path), reason, status, cause: NOT_LOADED }
+  // As the script that has asked for it, and as one of those that were asked for.
+  for (const [by, asked] of [
+    [path, []],
+    ["/right.js", ["/right.js", path]],
+  ] as const) {
+    const get = mock(() => Promise.reject(NOT_LOADED))
+    const error = await reasonOf(load(get, by, asked))
+    expect(error).toMatchObject(right)
     expect(String(error).includes("Load the page again")).toBe(reason === "other-version")
-  },
-)
-test("a script whose connection breaks once is asked for again", async () => {
-  const get = mock(async () => "the script").mockRejectedValueOnce(new TypeError("cut off"))
-  expect(await loadScript(get, urlOf("/right.json"))).toBe("the script")
+    expect(get).toHaveBeenCalledTimes(1)
+  }
+})
+test("a script with other contents than this page expects is another version", async () => {
+  const cause = new SyntaxError("it doesn't provide an export named startMachine")
+  const error = await reasonOf(load(() => Promise.reject(cause), "/right.js"))
+  expect(error).toMatchObject({ url: urlOf("/right.js"), reason: "other-version", cause })
+})
+test("a script whose connection breaks is asked for once more, and then the page may try again", async () => {
+  const get = mock(async () => "the script").mockRejectedValueOnce(NOT_LOADED)
+  expect(await load(get, "/right.js", ["/right.js"])).toBe("the script")
   expect(get).toHaveBeenCalledTimes(2)
+  const never = mock(() => Promise.reject(NOT_LOADED))
+  const error = await reasonOf(load(never, "/right.js", ["/right.js"]))
+  expect(error).toMatchObject({ reason: "unreachable", cause: NOT_LOADED })
+  expect(never).toHaveBeenCalledTimes(2)
 })
 test("a script that can't be loaded without a network is worth another try", async () => {
   const gone = Bun.serve({ port: 0, fetch: () => new Response() })
