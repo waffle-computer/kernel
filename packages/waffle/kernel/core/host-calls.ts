@@ -205,6 +205,8 @@ export abstract class HostCalls {
     awaitLock(): void
     /** The wake word of a thread that has to wait, as it was before anybody could wake it. */
     parkedAt: number
+    /** The file store, which notes things about a change that it is making. */
+    readonly handles?: { forgetChange(): void } | undefined
   }
 
   private get calls(): KernelExports {
@@ -289,6 +291,8 @@ export abstract class HostCalls {
    * which others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
    */
   abandon(): void {
+    // Before the lock is given back, because then this Worker does what the page has left for it, and that is a change of its own.
+    this.around.handles?.forgetChange()
     // Whose call it was makes no difference.
     this.withoutLock("abandon", this.caller(0))
   }

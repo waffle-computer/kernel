@@ -324,6 +324,10 @@ export class Files extends SharedStore implements Handles {
     this.isReleasing = false
     return super.end()
   }
+  forgetChange(): void {
+    this.isReleasing = false
+    this.fresh()
+  }
   /** What the holder of the lock left half done is undone or finished, and a file that was being freed is freed. */
   mend(): number {
     this.isReleasing = false

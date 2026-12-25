@@ -9,11 +9,14 @@ fn main() {
         "--global-base=65536",
         "--initial-memory=65536",
         "--export=current",
-        "--export=known",
-        "--export=cut_off",
         "-zstack-size=0",
     ];
-    for argument in arguments {
+    // The one for lanes has no net, see `counts` in `turns`.
+    let own: &[&str] = match std::env::var_os("CARGO_FEATURE_LANE") {
+        Some(_) => &["--export=apart"],
+        None => &["--export=known", "--export=cut_off"],
+    };
+    for argument in arguments.iter().chain(own) {
         println!("cargo::rustc-link-arg-cdylib={argument}");
     }
 }
