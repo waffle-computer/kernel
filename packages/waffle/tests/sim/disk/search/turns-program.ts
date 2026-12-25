@@ -303,7 +303,7 @@ class Turns {
   }
 }
 
-export function play(input: TurnsInput, referee: Referee): Finding | undefined {
+export function play(input: TurnsInput, referee: Referee): Promise<Finding | undefined> {
   return findingOf(() => {
     try {
       new Turns(input, referee).play()
