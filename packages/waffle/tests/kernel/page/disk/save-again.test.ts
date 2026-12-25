@@ -4,7 +4,7 @@ import { Park } from "../../../../kernel/page/api/life/options.ts"
 import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
 import { isAllKept, type StoreWords } from "../../../../store/disk/unsaved.ts"
 import { put } from "../../../store/one-value.ts"
-import { FileState, Head, layoutOf, PAGE_OWNER, SharedStore } from "../../core.ts"
+import { FileState, Head, layoutOf, PAGE, PAGE_OWNER, SharedStore } from "../../core.ts"
 import { QuietWorker, startMounted } from "./quiet-worker.ts"
 import {
   Device,
@@ -74,8 +74,7 @@ async function page(disk: Omit<RefusingDisk, "memory">, then: Then = {}): Promis
   worker.postMessage({ memory, ...disk } satisfies RefusingDisk)
   await Promise.race([mounted, failed])
   const store = new SharedStore(memory, at, PAGE_OWNER)
-  put(store, LAST, 2)
-  put(store, GONE, 2)
+  expect([put(store, LAST, 2), put(store, GONE, 2)]).toEqual([PAGE, PAGE])
   const words: StoreWords = { w: store.w, at }
   let isFreed = false
   const stuck = { isThere: async () => true, free: async () => void (isFreed = true) }

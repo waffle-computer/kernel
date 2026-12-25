@@ -4,7 +4,6 @@ import {
   isDirty,
   layoutOf,
   OpenFlag,
-  PAGE,
   PAGE_OWNER,
   ROOT_INO,
   SharedStore,
@@ -23,8 +22,6 @@ import { put } from "../../../store/one-value.ts"
 
 export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
 const DISK = 9
-/** Pages for each save while the volume is filled. */
-const PIECE = 16
 /** When a program deletes a file. A disk that refuses takes that too, unlike a new file. */
 export const Moment = {
   /** The disk refuses the last save. */
@@ -169,19 +166,14 @@ class RefusingFile extends MemoryFile implements OpenFile {
   }
 }
 
-/** With a file that is saved, until there is less room than a store promises to its programs. */
-function fill(disk: SharedDisk, file: MemoryFile, store: SharedStore): void {
+/** Take blocks for nobody, until a store has just the room that it promises to its programs. The next page that is saved needs a longer file. */
+function fill(disk: SharedDisk, file: MemoryFile, w: Int32Array): void {
   file.limit = file.getSize()
-  const old = store.open(ROOT_INO, "/old", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-  const bytes = new Uint8Array(PIECE * PAGE).fill(1)
-  // A write takes as much as memory has room for just then.
-  for (let at = 0; disk.space.free > SIZES.pages;) {
-    const wrote = store.write(old, bytes, at)
-    if (wrote <= 0 || disk.commit() !== 0)
-      throw new Error(`the volume was full before that: ${wrote}`)
-    at += wrote
+  const left = (): number => {
+    disk.learnRoom(0)
+    return Atomics.load(w, Head.DISK_AVAILABLE)
   }
-  store.close(old)
+  for (let blocks = left(); blocks > 0; blocks = left()) disk.space.take(blocks)
 }
 async function serve({ memory, writes, rest, isTight, late }: RefusingDisk): Promise<void> {
   const at = layoutOf(SIZES)
@@ -195,7 +187,7 @@ async function serve({ memory, writes, rest, isTight, late }: RefusingDisk): Pro
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
   disk.commit()
-  if (isTight) fill(disk, device, new SharedStore(memory, at, PAGE_OWNER))
+  if (isTight) fill(disk, device, w)
   Object.assign(device, { writes: writes.slice(), rest })
   tell(Told.MOUNTED)
   const takeLock = async (): Promise<void> => tell(Told.TAKEN)
