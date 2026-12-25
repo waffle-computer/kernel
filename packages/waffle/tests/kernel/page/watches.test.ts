@@ -19,7 +19,10 @@ function watched() {
     heard.push(...events.map(({ name }) => String(name)))
   }
   const create = (name: string): void => {
-    expect(theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
+    const handle = theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)
+    expect(handle).toBeGreaterThanOrEqual(0)
+    // An open file stays, also without its name.
+    expect(theirs.close(handle)).toBe(0)
   }
   return { page, files, theirs, tables, watches, heard, onBatch, create }
 }
