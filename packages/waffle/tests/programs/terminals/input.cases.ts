@@ -157,6 +157,19 @@ const cases: readonly Case[] = [
     out: lines("full: nothing", "it says nothing", "read: out", "exited with 0", "status 0"),
   },
   {
+    name: "a watch for changes tells once for each change that a terminal has room",
+    script: "polls changes; echo status $?",
+    out: lines(
+      "new: out, again 0",
+      "output: out, again 0",
+      "read: out, again 0",
+      "a key: in out, again 0",
+      "hung up: in out hup err, again 0",
+      "status 0",
+    ),
+    fails: { typescript: "it tells the same room again and again" },
+  },
+  {
     name: "a poll of three terminals sleeps until one has input",
     script: "polls many; echo status $?",
     out: lines("it says nothing", "then 1: 0 1 0", "exited with 0", "status 0"),
