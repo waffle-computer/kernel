@@ -1,7 +1,7 @@
 /** The files that the page loads for `fork`: one request for all who wait, and an answer whatever becomes of it. */
 import { afterEach, expect, test } from "bun:test"
 import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
-import { EIO } from "../../../kernel/abi/wire.ts"
+import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
 import { ForkFiles } from "../../../kernel/page/fork-files.ts"
 import type {
   CopiesFile,
@@ -9,7 +9,8 @@ import type {
   ForkFileReply,
 } from "../../../kernel/worker/fork-files.ts"
 import { withSection } from "../../../kernel/worker/pack.ts"
-import { BUILD_SECTION } from "../../../kernel/worker/packed.ts"
+import { sha256Of } from "../packed.ts"
+import { SCRATCH } from "../places.ts"
 
 const TOOL = Bun.file(new URL("../../../interrupt/wafflify.wasm", import.meta.url))
 const LIMIT_MS = 50
@@ -40,13 +41,16 @@ function scene(...answers: readonly (() => Response | Promise<Response>)[]) {
     onError: (error) => told.push(error),
     limitMs: LIMIT_MS,
   })
-  /** One that can only ask, and that hears of its last request. */
+  /** One that can only ask, and that hears of its last request. `takes` may refuse an answer on its way. */
   let last = 0
-  const ask = (copies?: CopiesFile): Asked => {
+  const ask = (copies?: CopiesFile, takes: (answer: ForkFileAnswer) => void = () => {}): Asked => {
     const { promise, resolve } = Promise.withResolvers<ForkFileAnswer>()
     const forkFile = ++last
     const worker = {
-      postMessage: (reply: ForkFileReply) => reply.forkFile === forkFile && resolve(reply.answer),
+      postMessage(reply: ForkFileReply) {
+        takes(reply.answer)
+        if (reply.forkFile === forkFile) resolve(reply.answer)
+      },
     } as unknown as Worker
     files.hear(worker, { forkFile, copies })
     return { answer: promise, worker, leave: () => files.hear(worker, { forkFile, isOver: true }) }
@@ -118,25 +122,42 @@ for (const [who, leave] of [
     expect(await ask().answer).toHaveProperty("module")
   })
 
+/** A browser that has no memory for a module on its way. */
+const refuses = (answer: ForkFileAnswer): void => {
+  if ("module" in answer) throw new RangeError("no memory for the message")
+}
+test("who can't be sent the module hears that there is no memory, and the others get it", async () => {
+  const { ask, requests, told } = scene(right)
+  const all = [ask(undefined, refuses), ask(), ask(undefined, refuses), ask()]
+  const [one, two, three, four] = await Promise.all(all.map(({ answer }) => answer))
+  expect([one, three]).toEqual([{ errno: ENOMEM }, { errno: ENOMEM }])
+  for (const answer of [two, four]) expect(answer).toHaveProperty("module")
+  // It is there already for one who comes later.
+  expect(await ask(undefined, refuses).answer).toEqual({ errno: ENOMEM })
+  expect(requests).toHaveLength(1)
+  expect(told).toEqual([])
+})
+
 // Copies that the build has made
 
 const PROGRAM = 7
-/** A file of copies of this build. */
-const copiesOf = (build: string) => (): Response => {
-  const bytes = withSection(EMPTY, BUILD_SECTION, new TextEncoder().encode(build))
-  return new Response(bytes, { headers: { "Content-Type": "application/wasm" } })
-}
-const wanted = (file = 0): CopiesFile => ({ program: PROGRAM, file, build: "new" })
+/** Stands for a file of copies of this build. */
+const fileOf = (build: string): Uint8Array<ArrayBuffer> =>
+  withSection(EMPTY, "x", new TextEncoder().encode(build))
+const copiesOf = (build: string) => (): Response =>
+  new Response(fileOf(build), { headers: { "Content-Type": "application/wasm" } })
+const NEW = sha256Of(fileOf("new"))
+const wanted = (file = 0): CopiesFile => ({ program: PROGRAM, file, sha256: NEW })
 
-test("copies come from the address of the program, with the build in it, once for all", async () => {
+test("copies come from the address of the program, with their hash in it, once for all", async () => {
   const { files, requests, ask, told, at } = scene(copiesOf("new"), copiesOf("new"))
-  files.place(PROGRAM, [at("/a/tool.fork.wasm?token=1&build=mine"), at("/b/rest.wasm")])
+  files.place(PROGRAM, [at("/a/tool.fork.wasm?token=1&sha256=mine"), at("/b/rest.wasm")])
   const both = await Promise.all([ask(wanted()), ask(wanted())].map(({ answer }) => answer))
   for (const answer of both) expect(answer).toHaveProperty("module")
   expect(await ask(wanted(1)).answer).toHaveProperty("module")
   expect(requests).toEqual([
-    at("/a/tool.fork.wasm?token=1&build=new"),
-    at("/b/rest.wasm?build=new"),
+    at(`/a/tool.fork.wasm?token=1&sha256=${NEW}`),
+    at(`/b/rest.wasm?sha256=${NEW}`),
   ])
   expect(told).toEqual([])
 })
@@ -150,19 +171,19 @@ for (const [what, first] of Object.entries({ missing, busy, another, old: copies
     expect(requests).toHaveLength(wrong.length + 1)
     expect(told).toEqual([])
   })
-test("copies that never come are told once, and the next one asks again at the newest address", async () => {
+test("copies that never come are told once, and the next one asks again", async () => {
   const { files, requests, ask, told, at } = scene(missing, copiesOf("old"), copiesOf("new"))
-  files.place(PROGRAM, [at("/old.wasm")])
+  files.place(PROGRAM, [at("/tool.fork.wasm")])
   expect(await ask(wanted()).answer).toEqual({ errno: EIO })
   expect(told).toMatchObject([
     {
       name: "RuntimeFileError",
       reason: RuntimeFileFailure.INVALID,
-      url: at("/old.wasm?build=new"),
-      cause: { message: "it is from another build of the program" },
+      url: at(`/tool.fork.wasm?sha256=${NEW}`),
+      status: 200,
+      cause: { message: expect.stringContaining(`${sha256Of(fileOf("old"))}, but ${NEW} is`) },
     },
   ])
-  files.place(PROGRAM, [at("/new.wasm")])
   expect(await ask(wanted()).answer).toHaveProperty("module")
   expect(requests).toHaveLength(3)
   expect(told).toHaveLength(1)
@@ -180,12 +201,36 @@ test("without an address nothing is loaded, and only a missing one of several is
 })
 test("an address that is no server's stays as it is", async () => {
   const { files, ask, told } = scene()
-  const bytes = await copiesOf("new")().bytes()
-  const blob = URL.createObjectURL(new Blob([bytes], { type: "application/wasm" }))
-  files.place(PROGRAM, [blob])
+  const blobOf = (build: string): string =>
+    URL.createObjectURL(new Blob([fileOf(build)], { type: "application/wasm" }))
+  const [blob, old] = [blobOf("new"), blobOf("old")] as const
+  files.place(PROGRAM, [blob, old])
   expect(await ask(wanted()).answer).toHaveProperty("module")
   expect(told).toEqual([])
-  URL.revokeObjectURL(blob)
+  expect(await ask(wanted(1)).answer).toEqual({ errno: EIO })
+  expect(told).toMatchObject([{ reason: RuntimeFileFailure.INVALID, url: old }])
+  for (const url of [blob, old]) URL.revokeObjectURL(url)
+})
+test("a file on this computer has to have the right content too", async () => {
+  const { files, ask, told } = scene()
+  const local = ["new", "old"].map((build) =>
+    Bun.file(`${SCRATCH}/fork-files-${process.pid} #${build}.wasm`),
+  )
+  await Promise.all([local[0]!.write(fileOf("new")), local[1]!.write(fileOf("old"))])
+  const urls = local.map(({ name }) => Bun.pathToFileURL(name!).href)
+  files.place(PROGRAM, urls)
+  expect(await ask(wanted()).answer).toHaveProperty("module")
+  expect(await ask(wanted(1)).answer).toEqual({ errno: EIO })
+  expect(told).toMatchObject([{ reason: RuntimeFileFailure.INVALID, url: urls[1] }])
+  await Promise.all(local.map((file) => file.delete()))
+})
+test("the first addresses for a program stay", async () => {
+  const { files, requests, ask, told, at } = scene(copiesOf("new"))
+  files.place(PROGRAM, [at("/first.wasm")])
+  files.place(PROGRAM, [at("/second.wasm")])
+  expect(await ask(wanted()).answer).toHaveProperty("module")
+  expect(requests).toEqual([at(`/first.wasm?sha256=${NEW}`)])
+  expect(told).toEqual([])
 })
 test("a Worker that ends while others wait for another file changes nothing for them", async () => {
   const { files, requests, ask, told, at } = scene(silent, right, copiesOf("new"))
@@ -197,7 +242,7 @@ test("a Worker that ends while others wait for another file changes nothing for 
   expect(await stays.answer).toHaveProperty("module")
   // What nobody waited for any more was no failure.
   expect(await ask(wanted()).answer).toHaveProperty("module")
-  const copies = at("/tool.fork.wasm?build=new")
+  const copies = at(`/tool.fork.wasm?sha256=${NEW}`)
   expect(requests).toEqual([copies, at("/wafflify.wasm"), copies])
   expect(told).toEqual([])
 })

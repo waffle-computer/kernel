@@ -9,7 +9,7 @@
 import { ClosureKind, extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { forkPartsOf } from "./compile.ts"
 import { COPY_NAME } from "./fork-stack.ts"
-import { BUILD_SECTION, FORK_SECTION, sectionOf } from "./packed.ts"
+import { FORK_SECTION, sectionOf } from "./packed.ts"
 import { inPieces, prepareCompanion } from "./prepare.ts"
 import { undone, UNDO_SECTION, undoOf } from "./undo.ts"
 import { Cursor, HEADER_BYTES, joined, name as named, Section, sections, u32 } from "./wasm-code.ts"
@@ -24,10 +24,7 @@ export type CopyMaker = (
 export interface PackOptions {
   /** What the file is called without its ending. */
   readonly id: string
-  /**
-   * The SHA-256 of some bytes, as text. The program and its files of copies say the one of all of them together, and a page
-   * takes only files that say the same as the program.
-   */
+  /** The SHA-256 of some bytes, as text. The program has that of each of its files of copies, and a page takes no others. */
   readonly hash: (bytes: Bytes) => string
   /** The functions that are usually on the stack in a fork, by their place in the program's `RewindMap.closures`. */
   readonly usual?: readonly number[] | undefined
@@ -55,12 +52,10 @@ export function pack(program: Bytes, copy: CopyMaker, options: PackOptions): Pac
   const { pieces, first, again, shared, long } = inPieces(program, checked)
   const bytes = joined(pieces)
   const { pages, from, length } = first
-  const fork = forkPartsOf(new WebAssembly.Module(bytes), program)
+  const parts = forkPartsOf(new WebAssembly.Module(bytes), program)
   const about = { id, first: { pages, from, length }, again, shared, long }
-  if (!fork) {
-    const alone = withAbout(bytes, { ...about, fork, build: hash(program) })
-    return { bytes: alone, copies: [], isInside: false }
-  }
+  if (!parts)
+    return { bytes: withAbout(bytes, { ...about, fork: undefined }), copies: [], isInside: false }
   const all = copy(program, [], true)
   const isInside = all.length <= insideBytes
   const isInTwo =
@@ -68,12 +63,11 @@ export function pack(program: Bytes, copy: CopyMaker, options: PackOptions): Pac
     usual.length > 0 &&
     usual.length < forkable(program).filter(({ isCopied }) => isCopied).length
   const made = isInTwo ? [false, true].map((others) => copy(program, usual, others)) : [all]
-  const modules = made.map((module) => withNames(prepareCompanion(module)))
-  const build = hash(joined([program].concat(modules)))
-  const copies = modules.map((module) => withSection(module, BUILD_SECTION, encoder.encode(build)))
+  const copies = made.map((module) => withNames(prepareCompanion(module)))
   const whole = isInside ? withSection(bytes, FORK_SECTION, copies[0]!) : withUndo(program, pieces)
-  const files = { ...fork, files: copies.length }
-  return { bytes: withAbout(whole, { ...about, fork: files, build }), copies, isInside }
+  const { stackPointer, started, setMode } = parts
+  const fork = { stackPointer, started, setMode, copies: isInside ? [] : copies.map(hash) }
+  return { bytes: withAbout(whole, { ...about, fork }), copies, isInside }
 }
 /** A function that can be on the stack when the program forks. */
 export interface Forkable {

@@ -170,10 +170,13 @@ first. The programs of `/programs/manifest.json` name their files in their rows,
 }
 ```
 
-The program and its files carry one hash of all of them together. A new list also changes the program, so publish the files
-of one build together. The page adds the hash to the address: `app.fork.wasm?build=<hash>`. A server may ignore the query,
-and a service worker that keeps the files for offline use has to. If a file is missing or comes from another build, the
-page asks once more, past the browser's cache.
+The program has the SHA-256 of each of its files, and a page runs no file with any other content. A new list also changes
+the program, so publish the files of one build together. The page adds the hash to the address:
+`app.fork.wasm?sha256=<hash>`. A server may ignore the query, and a service worker that keeps the files for offline use has
+to. If a file is missing or has another content, the page asks once more, past the browser's cache.
+
+Two packages can have the same program, each with files of its own. The page then takes them from the package that it
+loaded first.
 
 If that answer is wrong too, the page makes all copies of the program itself, and
 [`onError`](../runtime-startup.md#files-that-fail-to-load-later) gets a `RuntimeFileError` that names the file. The page also

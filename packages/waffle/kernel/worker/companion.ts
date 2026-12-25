@@ -23,9 +23,9 @@ async function fromBuild(
   signal: AbortSignal,
 ): Promise<WebAssembly.Module | undefined> {
   if (!isPackedModule(module)) return undefined
-  const { build } = packedOf(module)
+  const sha256 = packedOf(module).fork!.copies[file]!
   try {
-    return await forkCopies({ program: id, file, build }, signal)
+    return await forkCopies({ program: id, file, sha256 }, signal)
   } catch (error) {
     // Without memory for them there is none to make them either.
     if (error instanceof NoForkFile && error.errno !== ENOMEM) return undefined

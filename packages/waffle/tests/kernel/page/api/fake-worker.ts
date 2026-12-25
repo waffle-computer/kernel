@@ -250,7 +250,7 @@ export interface Made {
   /** What the Workers would know about programs. */
   readonly image: SystemImage
   /** Where the page says that files of copies for `fork` are, by the number of the program. */
-  readonly placed: ReadonlyMap<number, readonly string[]>
+  readonly placed: readonly (readonly [number, readonly string[]])[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
@@ -284,14 +284,14 @@ export function makeRuntime(
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
-  const placed = new Map<number, readonly string[]>()
+  const placed: (readonly [number, readonly string[]])[] = []
   const machine: Machine = {
     kernel,
     files,
     image,
     watches: () => addedTo(kernel).watches,
     bring,
-    placeCopies: (program, addresses) => void placed.set(program, addresses),
+    placeCopies: (...given) => void placed.push(given),
     packedProblem,
     stop: () => {
       worker.stop()

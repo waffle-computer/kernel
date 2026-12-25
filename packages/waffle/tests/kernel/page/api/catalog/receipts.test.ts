@@ -59,7 +59,7 @@ test("two receipts for one program can name other files of copies, and the first
   const receipts = [receipt, { ...receipt, copies: one }, { ...receipt, copies: other }]
   const world = start(receipts)
   expect(await numbersIn(world)).toEqual([0, NONE])
-  expect(Array.from(world.placed)).toEqual([[0, one!]])
+  expect(world.placed).toEqual([[0, one!]])
 })
 test("an address of copies has to be absolute", async () => {
   const receipt = await receiptFor(FIRST)

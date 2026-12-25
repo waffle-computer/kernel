@@ -12,8 +12,8 @@ export interface CopiesFile {
   /** The number that the program has in the system image or among those that the page vouches for. */
   readonly program: number
   readonly file: number
-  /** Which build it has to be from. */
-  readonly build: string
+  /** What it has to contain, as the program says. */
+  readonly sha256: string
 }
 /** To the page. Each Worker counts its requests. */
 export interface ForkFileRequest {

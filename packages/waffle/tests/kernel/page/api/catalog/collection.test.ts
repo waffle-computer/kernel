@@ -391,23 +391,22 @@ test("a receipt with a relative address is refused at once, and any other one be
   expect(refused).toBeInstanceOf(TypeError)
   expect(String(refused)).toContain("copies must be an array of absolute addresses")
   const addressesOf = (page: string): string[] => [`https://a.example/${page}/tool.fork.wasm`]
-  for (const [name, page] of [
-    ["good", "old"],
-    ["again", "new"],
-  ] as const) {
-    const prepared = { ...receipt, copies: addressesOf(page) }
+  for (const name of ["good", "again"]) {
+    const prepared = { ...receipt, copies: addressesOf(name) }
     await installPrograms(world.runtime, [one(name, { prepared })])
     expect(await world.exit(`/bin/${name}`)).toMatchObject({ code: 0 })
-    expect(Array.from(world.placed)).toEqual([[0, addressesOf(page)]])
   }
+  // It is one program, so it has one number.
+  expect(world.placed).toEqual(["good", "again"].map((name) => [0, addressesOf(name)]))
 })
 test("a packed program has to be for this kernel, and its receipt has to name all of its files", async () => {
   const names = ["right", "without", "few", "many", "older", "newer"] as const
   const world = new World(Object.fromEntries(names.map((name) => [`/bin/${name}`, tell])))
   const packedAs = (more: object = {}): Uint8Array<ArrayBuffer> => {
-    const fork = { files: 2, stackPointer: 0, started: 0, setMode: 0 }
+    const copies = ["0", "1"].map((digit) => digit.repeat(64))
+    const fork = { copies, stackPointer: 0, started: 0, setMode: 0 }
     const first = { pages: 1, from: 0, length: 0 }
-    const about = { id: "tool", first, again: true, shared: false, long: false, fork, build: "1" }
+    const about = { id: "tool", first, again: true, shared: false, long: false, fork }
     const [section, text] = sectionOf({ ...about, ...more })
     return withSection(WASM, section, bytesOf(text))
   }

@@ -11,7 +11,14 @@ import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission.ts"
 import { MAIN } from "./first-memory.ts"
 import { memoryOutside, NONE } from "../core.ts"
-import { isPacked, OtherVersion, packedIn, packedOf, versionProblem } from "./packed.ts"
+import {
+  isPacked,
+  OtherVersion,
+  type PackedFork,
+  packedIn,
+  packedOf,
+  versionProblem,
+} from "./packed.ts"
 import { prepare, prepareCompanion, type Prepared } from "./prepare.ts"
 import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
 
@@ -105,8 +112,23 @@ function compiledFrom(
 }
 function unpack(id: number, module: WebAssembly.Module): Compiled {
   const { first, again, shared, long, fork } = packedOf(module)
-  return { id, module, first: { ...first, bytes: new Uint8Array(0) }, again, shared, long, fork }
+  return {
+    id,
+    module,
+    first: { ...first, bytes: new Uint8Array(0) },
+    again,
+    shared,
+    long,
+    fork: fork && partsOf(fork),
+  }
 }
+/** The copies inside a program are one module. */
+const partsOf = ({ copies, stackPointer, started, setMode }: PackedFork): ForkParts => ({
+  files: Math.max(1, copies.length),
+  stackPointer,
+  started,
+  setMode,
+})
 /** Undefined for a program that never forks. */
 export function forkPartsOf(
   module: WebAssembly.Module,

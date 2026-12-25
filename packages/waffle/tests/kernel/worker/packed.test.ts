@@ -6,7 +6,6 @@ import { companionOf, compile, compileNow } from "../../../kernel/worker/compile
 import { withSection } from "../../../kernel/worker/pack.ts"
 import {
   filesBeside,
-  FORK_SECTION,
   OtherVersion,
   PACK_VERSION,
   packedIn,
@@ -15,7 +14,7 @@ import {
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
 import { joined, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { NONE } from "../core.ts"
-import { APART, buildOf, type ForkList, packed } from "../packed.ts"
+import { APART, sha256Of, type ForkList, packed } from "../packed.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 
@@ -86,14 +85,15 @@ for (const cut of [1, 2, 3])
 testReleased("copies that a page makes of a packed program are those of the build", async () => {
   const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
   const copiesOf = (program: Uint8Array): string =>
-    buildOf(companionOf(program, (from) => synthesize(from).bytes))
+    sha256Of(companionOf(program, (from) => synthesize(from).bytes))
   for (const id of ["dash", "bash"]) {
     const program = await released(id)
     const list = (await Bun.file(`${import.meta.dir}/fork-lists/${id}.json`).json()) as ForkList
     const { bytes, copies } = await packed(id, program, { ...APART, list })
+    expect(packedIn(bytes).fork?.copies).toEqual(copies.map(sha256Of))
     expect(filesBeside(bytes)).toBe(copies.length)
     const back = undone(bytes)
-    expect(buildOf(back)).toBe(list.build)
+    expect(sha256Of(back)).toBe(list.build)
     expect(copiesOf(back)).toBe(copiesOf(program))
   }
 })
@@ -149,11 +149,3 @@ testReleased(
     }
   },
 )
-test("the copies inside a program are no file beside it", () => {
-  const fork = { files: 1, stackPointer: 0, started: 0, setMode: 0 }
-  const about = JSON.stringify({ fork })
-  const start = new TextEncoder().encode(about)
-  const beside = withSection(EMPTY, "waffle.start", start)
-  const inside = withSection(withSection(EMPTY, FORK_SECTION, EMPTY), "waffle.start", start)
-  expect([beside, inside].map(filesBeside)).toEqual([1, 0])
-})

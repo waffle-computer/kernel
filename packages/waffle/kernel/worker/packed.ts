@@ -1,6 +1,6 @@
 /**
- * What the build writes into a packed program and into its files of copies, and how the kernel reads it. Anybody can write
- * such a file. So this counts only in a program that the page vouches for.
+ * What the build writes into a packed program, and how the kernel reads it. Anybody can write such a file. So this counts
+ * only in a program that the page vouches for.
  */
 import { WAFFLIFY_REVISION } from "../../core/wasi/prepared-receipt.ts"
 import type { FirstMemory } from "./first-memory.ts"
@@ -10,6 +10,14 @@ import { Cursor, Section, sections } from "./wasm-code.ts"
 /** Of what `pack` makes of a program. Another one may mean other things, so each kernel runs only its own. A new one needs a new `waffleHostInterface`, see `docs/host-abi.md`. */
 export const PACK_VERSION = 1
 
+/** What the kernel has to know of a program that forks. */
+export interface PackedFork extends Omit<ForkParts, "files"> {
+  /**
+   * The SHA-256 of each file of copies that the build has made with this program, first the usual one. A copy fits only this
+   * program, and it runs with all that the program has. So the page takes no other file. Empty when the copies are inside.
+   */
+  readonly copies: readonly string[]
+}
 /** What the kernel has to know about a packed program. It is the last section of its file, so a copy of the file still runs. */
 export interface Packed {
   readonly version: number
@@ -20,19 +28,12 @@ export interface Packed {
   readonly again: boolean
   readonly shared: boolean
   readonly long: boolean
-  readonly fork: ForkParts | undefined
-  /**
-   * Names what the build made together: the program and its files of copies. Another program has other numbers for the
-   * same functions, and another list puts other functions into each file.
-   */
-  readonly build: string
+  readonly fork: PackedFork | undefined
 }
 const SECTION = "waffle.start"
 const LAST = `"waffle":"prepared"}`
 /** A small second module is part of the packed program. A large one is a file of its own. */
 export const FORK_SECTION = "waffle.fork"
-/** Every file of copies says which build it is from. */
-export const BUILD_SECTION = "waffle.build"
 
 const textOf = (bytes: AllowSharedBufferSource | undefined): string =>
   new TextDecoder().decode(bytes)
@@ -72,13 +73,7 @@ export function packedIn(source: Uint8Array): Packed {
 }
 
 /** How many files of copies it has beside its own. */
-export function filesBeside(source: Uint8Array): number {
-  const { fork } = packedIn(source)
-  const isInside = sections(source).some(
-    ({ id, from }) => id === Section.CUSTOM && new Cursor(source, from).name() === FORK_SECTION,
-  )
-  return fork && !isInside ? fork.files : 0
-}
+export const filesBeside = (source: Uint8Array): number => packedIn(source).fork?.copies.length ?? 0
 /** Why the kernel can't run a program that its build has packed, or not with these addresses of its files of copies. */
 export function packedProblem(
   source: Uint8Array,
@@ -93,6 +88,3 @@ export function packedProblem(
 }
 export const forkInside = (module: WebAssembly.Module): ArrayBuffer | undefined =>
   WebAssembly.Module.customSections(module, FORK_SECTION)[0]
-/** Which build a file of copies is from. */
-export const buildOf = (copies: WebAssembly.Module): string =>
-  textOf(WebAssembly.Module.customSections(copies, BUILD_SECTION)[0])
