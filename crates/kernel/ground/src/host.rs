@@ -1,6 +1,9 @@
 //! The few things that only JavaScript can do. None of them is called while this Worker has the lock.
-use crate::ids::Slot;
+use crate::abi::times::Moment;
+use crate::ids::{InodeId, Slot};
 use crate::lock::Outside;
+use crate::tables::area::Wanted;
+use crate::word::Named;
 
 // SAFETY: these are functions that take and give only numbers, as the page declares them. A module gets no others under
 // these names.
@@ -8,17 +11,58 @@ use crate::lock::Outside;
 unsafe extern "C" {
     #[link_name = "now"]
     safe fn host_now() -> f64;
+    #[link_name = "moment"]
+    safe fn host_moment() -> Moment;
+    #[link_name = "of_wall"]
+    safe fn host_of_wall(moment: f64) -> Moment;
     #[link_name = "woken"]
     safe fn host_woken(slot: u32);
     #[link_name = "ring"]
     safe fn host_ring();
     #[link_name = "notes"]
     safe fn host_notes();
+    #[link_name = "measure"]
+    safe fn host_measure(slot: u32);
+    #[link_name = "ask"]
+    safe fn host_ask(slot: u32, row: i32, file: i32, hash: u32, text: u32, length: u32) -> bool;
+    #[link_name = "asked_over"]
+    safe fn host_asked_over(slot: u32);
+    #[link_name = "spend"]
+    safe fn host_spend(calls: u32);
 }
-/// Milliseconds since the epoch, as the tables have them.
+/// Milliseconds since the epoch, for the times of files.
 #[inline(always)]
 pub fn now(_: &Outside) -> f64 {
     host_now()
+}
+/// The same for every other time in the tables.
+#[inline(always)]
+pub fn moment(_: &Outside) -> Moment {
+    host_moment()
+}
+/// The moment in the tables at which `CLOCK_REALTIME` will say `ms`, as long as nobody sets that clock.
+#[inline(always)]
+pub fn of_wall(_: &Outside, ms: f64) -> Moment {
+    host_of_wall(ms)
+}
+/// Notes in the tables how long a thread of this Worker has run until now, and how large its memory is. Others are behind by
+/// the time since they last waited, or since their turn began.
+#[inline(always)]
+pub fn measure(_: &Outside, slot: Slot) {
+    host_measure(slot.index());
+}
+/// Asks the page for the name that `wanted` says, unless it has been asked already. Whether the thread has to wait for the answer.
+#[inline(always)]
+pub fn ask(_: &Outside, slot: Slot, wanted: &Wanted) -> bool {
+    let row = wanted.directory().get().map_or(0, InodeId::word);
+    let (file, hash) = (wanted.file().get(), wanted.hash().get());
+    let (text, length) = (wanted.text().get(), wanted.length().get());
+    host_ask(slot.index(), row, file, hash, text, length)
+}
+/// The thread has its answer, or no longer wants one.
+#[inline(always)]
+pub fn asked_over(_: &Outside, slot: Slot) {
+    host_asked_over(slot.index());
 }
 /// A process of this Worker may go on. Its stack is a promise of this Worker.
 pub(crate) fn woken(slot: Slot) {
@@ -32,4 +76,9 @@ pub(crate) fn ring() {
 #[inline(never)]
 pub(crate) fn notes() {
     host_notes();
+}
+/// The program that calls has used up so many more of the calls that it may make before the next look at the clock.
+#[inline(never)]
+pub fn spend(_: &Outside, calls: u32) {
+    host_spend(calls);
 }

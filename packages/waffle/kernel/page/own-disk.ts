@@ -1,28 +1,39 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
-import { fileState, isAway, isClosed, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
+import {
+  fileState,
+  isAway,
+  isClosed,
+  isComingBack,
+  letGo,
+  letGoOnceSaved,
+} from "../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
-import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
+import { Errno, VfsErrnoError } from "../../vfs/errno.ts"
 import { FileState, Head } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
-import { reasonOf } from "../worker/script-error.ts"
+import { reasonOf } from "../worker/script/error.ts"
 import type { MakeWorker } from "./first-workers.ts"
-import type {
-  DiskTrouble,
-  EraseSetup,
-  FromDisk,
-  GoAhead,
-  MemorySetup,
-  OwnDiskSetup,
-  TellStage,
+import {
+  type DiskTrouble,
+  type EraseSetup,
+  type FromDisk,
+  type GoAhead,
+  type MemorySetup,
+  type OwnDiskSetup,
+  TELL_EVERY_MS,
+  type TellStage,
 } from "./disk-messages.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
+/** The Worker has this much of the page's limit to close its file, once the tries are over, and no more than so long. */
+const CLOSE_SHARE = 1 / 4
+const CLOSE_MS = 1000
 
 export interface DiskHooks {
   readonly source: WorkerSource
@@ -40,7 +51,8 @@ export interface DiskHooks {
   /** A test plays the browser. */
   readonly stuck?: StuckVolume
 }
-export const DISK_ENDED = "the disk Worker has ended"
+/** Nobody knows why, so it is a failure of the storage like any other. */
+export const diskEnded = (): Error => new VfsErrnoError(Errno.EIO, "the disk Worker has ended")
 /** Says that this page can't tell whether the Worker lives. */
 export const OTHER_LOCKS = Symbol("other locks")
 
@@ -51,6 +63,8 @@ export class OwnDisk {
   private movedAt = -Infinity
   /** It has given its file and its lock back, and won't take them again. */
   private hasLetGo = false
+  /** The browser has ended it, and nothing else says so. */
+  private isGone = false
   private ending: Promise<void> | undefined
   private readonly here = Promise.withResolvers<void>()
   private readonly opened = Promise.withResolvers<void>()
@@ -98,7 +112,7 @@ export class OwnDisk {
   private async watch(over: AbortSignal): Promise<void> {
     try {
       await this.hooks.whenGone(over)
-      this.opened.reject(new Error(DISK_ENDED))
+      this.opened.reject(diskEnded())
     } catch (error) {
       this.opened.reject(error)
     }
@@ -139,14 +153,16 @@ export class OwnDisk {
   }
 
   /**
-   * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`. Answers
-   * whether all is saved: a file that takes long only to close has its last save behind it. A page that has given its file to
-   * others doesn't take it back for that: what its programs wrote since is lost as in a crash, and like what the disk refused
-   * before, it is not saved.
+   * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`, but no longer
+   * than until the Worker is `gone`. Answers whether all is saved: a file that takes long only to close has its last save behind
+   * it. A page that has given its file to others before doesn't take it back for that: what its programs wrote since is lost as in
+   * a crash, and like what the disk refused by then, it is not saved.
    */
-  async close(store: StoreWords, limitMs: number): Promise<boolean> {
+  async close(store: StoreWords, limitMs: number, gone?: Promise<void>): Promise<boolean> {
+    void gone?.then(() => (this.isGone = true))
     const isKept = await this.saveLast(store, limitMs)
-    this.hasLetGo = isAway(store.w)
+    // The Worker calls its file closed as soon as it leaves the line for the volume, and may have just got the lock or get it yet.
+    this.hasLetGo = isAway(store.w) && !(await this.stuck.isHeld())
     return isKept
   }
   private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {
@@ -155,23 +171,44 @@ export class OwnDisk {
     // The file closes also when the disk has refused its last save, and only a save that a sync waited for leaves its error. A volume
     // that doesn't come back puts one of its own there.
     const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
-    await this.whileIn(w, isComingBack, limitMs)
+    await this.whileIn(w, isComingBack, this.untilQuiet(limitMs))
     if (wasClosed && !isOpen(w)) return wasSaved && !hasUnsaved(store)
-    letGo(w)
-    await this.whileIn(w, isOpen, limitMs)
+    await this.saveAndClose(w, limitMs)
     const isSavedNow = isAllSaved(store)
     if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
     // A file that never finishes closing may be gone, with all that was saved.
     return isSavedNow && (await answerOr(this.stuck.isThere(), false))
   }
+  /**
+   * The disk may take in a moment what it refuses now. So its Worker keeps the file and tries again, until the time for that is over
+   * or the page is hidden or left. If the Worker gave the file back first, somebody else could have the volume by the next try. The
+   * last part of the limit is for the close, and also a page that comes to that too late leaves the Worker as much time.
+   */
+  private async saveAndClose(w: Int32Array, limitMs: number): Promise<void> {
+    const closeMs = Math.min(CLOSE_MS, limitMs * CLOSE_SHARE)
+    const untilQuiet = this.untilQuiet(limitMs)
+    const triesEnd = performance.now() + limitMs - closeMs
+    letGoOnceSaved(w)
+    await this.whileIn(w, isOpen, () => triesEnd)
+    if (fileState(w) === FileState.OPEN) letGo(w)
+    const closeEnd = performance.now() + closeMs
+    await this.whileIn(w, isOpen, () => Math.max(untilQuiet(), closeEnd))
+  }
+  private get isWorking(): boolean {
+    return !this.trouble && !this.isGone
+  }
+  /** When the device will have finished nothing for so long. That time begins with this call, and again whenever it finishes something. */
+  private untilQuiet(limitMs: number): () => number {
+    const started = performance.now()
+    return () => Math.max(started, this.movedAt + TELL_EVERY_MS) + limitMs
+  }
   private async whileIn(
     w: Int32Array,
     isSo: (w: Int32Array) => boolean,
-    limitMs: number,
+    end: () => number,
   ): Promise<void> {
-    const started = performance.now()
-    while (isSo(w) && !this.trouble) {
-      const left = Math.max(started, this.movedAt) + limitMs - performance.now()
+    while (isSo(w) && this.isWorking) {
+      const left = end() - performance.now()
       if (left <= 0) return
       await fileChange(w, Math.min(left, LOOK_MS))
     }
@@ -199,19 +236,4 @@ async function fileChange(w: Int32Array, limitMs: number): Promise<void> {
   void waiting.value.then(() => resolve())
   await promise
   clearTimeout(timer)
-}
-
-const REASONS: Partial<Readonly<Record<FileState, OwnerLossReason>>> = {
-  [FileState.CHANGED]: OwnerLossReason.Superseded,
-  [FileState.CLEARED]: OwnerLossReason.StorageLost,
-}
-const LOSSES: Readonly<Record<OwnerLossReason, string>> = {
-  [OwnerLossReason.Superseded]: "Another owner has taken the workspace, or written to it",
-  [OwnerLossReason.StorageLost]: "The site's data was cleared, and the workspace with it",
-  [OwnerLossReason.Fault]: "The storage of the workspace has failed",
-}
-/** Why the volume is gone, now that its Worker is. */
-export function lossOf(w: Int32Array, trouble: DiskTrouble | undefined): OwnerLoss {
-  const reason = REASONS[fileState(w)] ?? OwnerLossReason.Fault
-  return { reason, message: trouble?.message ?? LOSSES[reason] }
 }

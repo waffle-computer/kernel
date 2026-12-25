@@ -54,6 +54,7 @@ threads load their files from the installed package.
 | --- | --- |
 | `filesystem: { storage: "opfs" }` | Fails with `StorageUnavailableError`. Only a page has that storage. |
 | `workers` | Fails with a `TypeError`. The runtime starts its own threads. |
+| `files` | Fails with a `TypeError`. The runtime takes its files from the installed package. |
 
 `runtime.display()` fails with a `TypeError` too: only a page has a display. A program that asks for the
 graphics card gets `ENODEV`.

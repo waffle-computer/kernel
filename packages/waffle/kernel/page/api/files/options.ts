@@ -7,6 +7,7 @@ import type {
 } from "../../types/files.ts"
 import { DurableWriteError } from "../../types/files.ts"
 import { absolute } from "../../own/files/paths.ts"
+import { ownBytes } from "../../../../core/own-bytes.ts"
 
 const Most = { FILE_MODE: 0o777, MODE: 0o7777 } as const
 const encoder = new TextEncoder()
@@ -35,11 +36,11 @@ export function writeOrder(content: Uint8Array | string, options: WriteFileOptio
     throw new TypeError("writeFile ifContent cannot be combined with mode")
   checkFileMode(mode)
   return {
-    bytes: typeof content === "string" ? encoder.encode(content) : new Uint8Array(content),
+    bytes: typeof content === "string" ? encoder.encode(content) : ownBytes(content),
     isDurable: options.durable === true,
     exclusive,
     ...(mode !== undefined && { mode }),
-    ...(ifContent && { ifContent: new Uint8Array(ifContent) }),
+    ...(ifContent && { ifContent: ownBytes(ifContent) }),
   }
 }
 function checkFileMode(mode: number | undefined): void {
@@ -64,7 +65,7 @@ export function removeOrder(
   if (expected === undefined) return undefined
   if (!(expected instanceof Uint8Array))
     throw new TypeError("remove condition ifContent must be a Uint8Array")
-  return new Uint8Array(expected)
+  return ownBytes(expected)
 }
 
 /** Whatever goes wrong with `write`, the error says which file is not safe on the disk. */

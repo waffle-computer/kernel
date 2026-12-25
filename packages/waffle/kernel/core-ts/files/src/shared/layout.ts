@@ -6,6 +6,8 @@
  * Enums, because Bun puts their numbers into the code. The fields of an object would be loads at run time.
  */
 export const PAGE = 4096
+/** What `stat` says that a file of so many bytes takes, in units of 512 bytes. It takes whole pages. */
+export const blocksOf = (size: number): number => Math.ceil(size / PAGE) * (PAGE / 512)
 export const PAGE_WORDS = PAGE / 4
 
 export enum Head {
@@ -96,8 +98,8 @@ export enum Head {
   TURNS = 335,
   /** In blocks of 4 KiB, as of the last commit: what the volume's file can hold, what of that is free, and what programs can fill. */
   DISK_BLOCKS = 336, DISK_FREE = 337, DISK_AVAILABLE = 338,
-  /** What the page knows of the site's data, a `SiteState`. */
-  SITE = 339,
+  /** So many of `FILE_DOUBTS` the disk Worker has looked into. */
+  DOUBTS_SETTLED = 339,
   /**
    * Inodes, and slots of the names' table, that all volumes in memory have together. Theirs cannot leave the tables, so beside a
    * saved volume there is a limit on both, see `mostInMemory`.
@@ -108,10 +110,17 @@ export enum Head {
    * told to stop, and who last lost the lock to somebody else, to whom and when. Times are milliseconds and wrap.
    */
   WORK_AT = 343, STOP_AT = 344, LOST_BY = 345, LOST_TO = 346, LOST_AT = 347,
+  /** 1 once somebody has looked at the page of this volume. */
+  SEEN = 349,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
+  /**
+   * A word per Worker and one for the page itself: the first of the pages that it has taken for a long write and that no file has
+   * yet, or 0. The others follow by `PageField.AGAIN`.
+   */
+  HELD = 480,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
-  LOADS = 480,
+  LOADS = 608,
 }
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
@@ -181,6 +190,8 @@ export enum DiskHold {
   LET_GO = 1,
   /** The disk Worker has begun its last save since. */
   HEARD = 2,
+  /** The page ends. The file closes once everything is saved, and a disk that refuses is asked again until then. */
+  ONCE_SAVED = 3,
 }
 export enum FileState {
   OPEN = 0,
@@ -206,14 +217,6 @@ export enum Durable {
   DISK = 1,
   /** It has them in its own memory, so that they can leave the shared one. Nothing is saved, and no sync waits. */
   WORKER = 2,
-}
-
-/** Whether the site's data was cleared. The browser gives a sign first, and what it meant is known a moment later. */
-export enum SiteState {
-  KEPT = 0,
-  /** There was a sign. Until the page knows more, nobody may ask the browser for the site's files. */
-  UNSURE = 1,
-  CLEARED = 2,
 }
 
 export enum DiskState {
@@ -326,8 +329,17 @@ export const INLINE_NAME_WORDS = DentryField.WORDS - DentryField.NAME
 export enum OverflowField { NEXT = 1, NAME = 2 }
 export const OVERFLOW_WORDS = DentryField.WORDS - OverflowField.NAME
 
+/** In `HandleField.DIR_AT`: the name by which the file was opened is gone. */
+export const NAME_REMOVED = 1 << 30
 export enum HandleField {
-  INODE = 0, FLAGS = 1, OWNER = 2, FLOCK = 3, DIR_AT = 4, NEXT = 5,
+  INODE = 0, FLAGS = 1, OWNER = 2, FLOCK = 3,
+  /**
+   * Of a directory: the name that its listing was at last, as a hint. Of any other file: the name that it was opened by, which
+   * only the core in Rust notes, and which a move there passes on. With `NAME_REMOVED` once that is gone, and then the rest is a hint
+   * for those who watch. 0 when nobody has said.
+   */
+  DIR_AT = 4,
+  NEXT = 5,
   /** Where the next read or write is, a double. Only the joined kernel uses it. */
   POSITION = 6, WORDS = 8,
 }
@@ -342,7 +354,7 @@ export enum PageField {
   PLACE = 4,
   /** Above 0 when it was used again after it came: then it stays once when others leave memory. Only a hint, set without the lock. */
   USED = 5,
-  /** Next page of the list `PAGE_AGAIN`. */
+  /** Next page of the list `PAGE_AGAIN`, or of one that begins in `Head.HELD`. */
   AGAIN = 6, WORDS = 8,
 }
 export enum PageState {
@@ -352,6 +364,8 @@ export enum PageState {
   FROZEN = 2,
   /** No longer in use, but still on the dirty list or frozen. */
   DROPPED = 4,
+  /** A Worker has it for a long write and copies bytes into it without the lock. No file has it yet, but it may still be on the dirty list. */
+  HELD = 8,
 }
 
 /** The lock word: who has it, and this bit when somebody may be asleep on it. */
@@ -374,8 +388,12 @@ export const IS_RETIRED = 1
 export const ownerWord = (number: number, life: number): number => ((life >>> 1) << TURN_SHIFT | number) & LOCK_OWNER
 export const END = -1
 export const NO_CUT = 0x7fffffff
-/** Pairs of address in the whole memory and old value. An operation changes fewer words than this. */
-export const UNDO_PAIRS = 8192
+/**
+ * Pairs of address in the whole memory and old value. An operation changes fewer words than this. One change can wake every
+ * `epoll` for everything that it watches, which is half of them. The other half is for what else it changes. A power of two,
+ * because Rust cuts an index to it.
+ */
+export const UNDO_PAIRS = 16384
 /**
  * Names that one bucket of the name table can have. There are as many buckets as names, so by chance it is hardly ever
  * more than eight. A program can choose names for one bucket, and every lookup there would take long under the lock.
@@ -385,6 +403,8 @@ export const BUCKET_NAMES = 64
 export const STEP_PAGES = 256
 /** Pages that one step of a long write fills. Copying them takes about as long as freeing `STEP_PAGES`. */
 export const WRITE_PAGES = 64
+/** The same where the bytes are copied before the lock is taken. Up to so many pages a write is one change. */
+export const LONG_WRITE_PAGES = 1024
 /** After copying so many bytes under the lock, whoever waits for it goes first. */
 export const LONG_COPY = 1 << 16
 /** Places in its map that one step looks at, when most of them are holes. */

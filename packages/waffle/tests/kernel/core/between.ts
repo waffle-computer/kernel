@@ -1,22 +1,42 @@
 /**
- * Somebody else changes a file, or reads on in it, at every step of a read. The bytes must come from one state of the file,
- * and of two processes with one position no two may get the same bytes. It takes the build that pauses before loads too. The
+ * Somebody else changes a file, or reads on in it, at every step of a read, and reads it at every step of a write. The bytes must
+ * come from one state of the file, and of two processes with one position no two may get the same bytes. The number of a socket
+ * that another thread gives to a second one always stands for a socket. It takes the build that pauses before loads too. The
  * TypeScript has no such pauses.
  */
-import { Open } from "../../../kernel/abi/wire.ts"
+import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { HandleField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { Head, P, Task } from "../core.ts"
-import { copyOf, newWorker, OTHER, restore, tablesOf, WORKER } from "../world.ts"
-import { bytesOf, read } from "./programs.ts"
+import { F, Head, P, Task } from "../core.ts"
+import {
+  copyOf,
+  newProgramMemory,
+  newWorker,
+  newWorkerWith,
+  OTHER,
+  restore,
+  tablesOf,
+  WORKER,
+} from "../world.ts"
+import { BUFFER, Program } from "./program.ts"
+import { bytesOf, fstat, read, seek, setTimes, toldOf, truncate, write } from "./programs.ts"
+import { RESULT } from "./socket-steps.ts"
+import { secondThread } from "./talker.ts"
 
 const PATH = "/open/read"
 const [OWN, SPARE] = [0, 1] as const
-const LENGTH = 10_000
+const LENGTH = 40_000
 const WANTED = 5000
+/** More than one step of the module brings, and what it brings. */
+const LONG = 20_000
+const STEP = 8192
 const SHORT = 100
 const THEIRS = 3000
 const MOST_STEPS = 100_000
+/** The memory of a program that has a place for each answer about a socket. */
+const SOCKET_PAGES = 8
 /** Each word says where it is, and `kind` whose it is. */
 function text(kind: number, length = LENGTH): Uint8Array {
   return new Uint8Array(
@@ -35,6 +55,7 @@ const has = (got: Uint8Array, want: Uint8Array): boolean =>
 
 /** What the other one does, and what the reader may have got then. */
 interface Act {
+  readonly wanted?: number
   prepare?(h: Hand): Task
   act(other: Hand, child: Task | undefined): Uint8Array | undefined
   right(got: Uint8Array, theirs: Uint8Array | undefined): boolean
@@ -44,6 +65,27 @@ function fill(h: Hand, path: string, content: Uint8Array): void {
   const written = fd < 0 ? fd : h.world.calls.write(h.task, fd, content)
   if (written !== content.length) throw new Error(`${path}: ${written}`)
   h.world.five.close(fd)
+}
+/** What both get lies behind each other in the file, and the reader gets all that it wants. */
+function readOn(wanted: number): Act {
+  const whole = text(Kind.Old)
+  const isInOrder = (first: Uint8Array, second: Uint8Array): boolean =>
+    has(first, whole.subarray(0, first.length)) &&
+    has(second, whole.subarray(first.length, first.length + second.length))
+  return {
+    wanted,
+    prepare: (h) => {
+      const slot = h.world.kernel.fork(h.task.slot)
+      return new Task(slot, h.world.kernel.proc(slot, P.Pid))
+    },
+    act: (other, child) => {
+      const into = new Uint8Array(THEIRS)
+      const count = other.world.calls.read(child!, OWN, into)
+      return into.subarray(0, count)
+    },
+    right: (got, theirs = new Uint8Array()) =>
+      got.length === wanted && (isInOrder(got, theirs) || isInOrder(theirs, got)),
+  }
 }
 const acts: Readonly<Record<string, Act>> = {
   "write it anew": {
@@ -57,70 +99,180 @@ const acts: Readonly<Record<string, Act>> = {
     },
     right: (got) => has(got, text(Kind.Old, WANTED)) || has(got, text(Kind.New, SHORT)),
   },
-  "read on in it": {
-    prepare: (h) => {
-      const slot = h.world.kernel.fork(h.task.slot)
-      return new Task(slot, h.world.kernel.proc(slot, P.Pid))
-    },
-    act: (other, child) => {
-      const into = new Uint8Array(THEIRS)
-      const count = other.world.calls.read(child!, OWN, into)
-      return into.subarray(0, count)
-    },
-    right: (got, theirs) => {
-      const whole = text(Kind.Old)
-      if (!theirs) return has(got, whole.subarray(0, WANTED))
-      const isFirst =
-        has(got, whole.subarray(0, WANTED)) && has(theirs, whole.subarray(WANTED, WANTED + THEIRS))
-      return (
-        isFirst ||
-        (has(theirs, whole.subarray(0, THEIRS)) &&
-          has(got, whole.subarray(THEIRS, THEIRS + WANTED)))
-      )
-    },
-  },
+  "read on in it": readOn(WANTED),
+  "read on in it during a long read": readOn(LONG),
 }
 
-/** Answers at how many steps the other one could do it. While somebody has the lock, it would wait. */
-function tryAct(name: string, { prepare, act, right }: Act, bad: string[]): string {
-  const hand = new Hand(false)
+/**
+ * Makes the call again and again, and each time somebody else acts one step later in it. Answers how many steps there are, and at
+ * how many of them the other one could act. While somebody has the lock, it would wait.
+ */
+export function atEachStep(
+  name: string,
+  hand: Hand,
+  user: number,
+  act: (other: Hand) => void,
+  call: (step: number) => void,
+): string {
   const {
     kernel: { memory, words },
     at,
     tasks,
   } = hand.world
+  const live = tablesOf(hand.world)
+  const before = copyOf(live)
+  const lock = at.base + Head.LOCK
+  // Made once: a new memory at each step takes ten times as long as the step.
+  const theirs = newProgramMemory()
+  const other = new Hand(false)
+  let done = 0
+  for (let step = 0; step < MOST_STEPS; step++) {
+    restore(live, before)
+    other.with(newWorkerWith(theirs, memory, at, OTHER, tasks)).as(SPARE)
+    let left = step
+    const world = newWorker(memory, at, WORKER, tasks, () => {
+      if (left-- !== 0 || words[lock] !== 0) return
+      done++
+      act(other)
+    })
+    hand.with(world).as(user)
+    call(step)
+    if (left >= 0) return `${name}: ${step} steps, ${done} times in between`
+  }
+  throw new Error(`${name}: it never ends`)
+}
+function tryAct(
+  name: string,
+  { wanted = WANTED, prepare, act, right }: Act,
+  bad: string[],
+): string {
+  const hand = new Hand(false)
   fill(hand, PATH, text(Kind.Old))
   hand.chmod(PATH, 0o666)
   if (hand.open(PATH) !== OWN) throw new Error("not the first descriptor")
   const child = prepare?.(hand)
-  const live = tablesOf(hand.world)
-  const before = copyOf(live)
-  const lock = at.base + Head.LOCK
-  let done = 0
-  for (let step = 0; step < MOST_STEPS; step++) {
-    restore(live, before)
-    const other = new Hand(false).with(newWorker(memory, at, OTHER, tasks)).as(SPARE)
-    let left = step
-    const did: { theirs?: Uint8Array } = {}
-    const world = newWorker(memory, at, WORKER, tasks, () => {
-      if (left-- !== 0 || words[lock] !== 0) return
-      done++
-      did.theirs = act(other, child)
-    })
-    hand.with(world).as(OWN)
-    const count = read(hand, OWN, WANTED)
+  let theirs: Uint8Array | undefined
+  const meanwhile = (other: Hand): void => void (theirs = act(other, child))
+  return atEachStep(name, hand, OWN, meanwhile, (step) => {
+    const count = read(hand, OWN, wanted)
     if (count !== 0) bad.push(`${name}, at step ${step}: errno ${count}`)
-    else if (!right(bytesOf(hand), did.theirs))
+    else if (!right(bytesOf(hand), theirs))
       bad.push(
         `${name}, at step ${step}: ${bytesOf(hand).length} bytes that were never there together`,
       )
-    if (left >= 0) return `${name}: ${step} steps, ${done} times in between`
+    theirs = undefined
+  })
+}
+
+/** They get all of a write over several pages, or nothing. While the file is changing they would wait. */
+function readWhileWritten(bad: string[]): string {
+  const h = new Hand(false)
+  const {
+    kernel: { memory },
+    at,
+    tasks,
+  } = h.world
+  fill(h, PATH, text(Kind.Old))
+  h.chmod(PATH, 0o666)
+  const reader = new Hand(false).with(newWorker(memory, at, OTHER, tasks)).as(SPARE)
+  const { files, kernel } = reader.world
+  const theirs = reader.open(PATH)
+  const handle = kernel.fileWord(kernel.file(reader.task.slot, theirs), F.Target)
+  const position = files.at.handle + handle * HandleField.WORDS + HandleField.POSITION
+  const look = (): string => {
+    files.w.fill(0, position, position + 2)
+    const count = read(reader, theirs, STEP)
+    return count === 0 ? bytesOf(reader).join() : `errno ${count}`
   }
-  throw new Error(`${name}: it never ends`)
+  const sequence = files.at.inode + h.look(PATH).ino * InodeField.WORDS + InodeField.SEQ
+  const seen: string[] = []
+  const file = h.open(PATH, { write: true })
+  h.world.calls.seek(h.task, file, SHORT, Whence.SET)
+  const old = look()
+  const world = newWorker(memory, at, WORKER, tasks, () => {
+    if ((files.w[sequence]! & 1) === 0) seen.push(look())
+  })
+  const count = write(new Hand(false).with(world).as(OWN), file, STEP)
+  const now = look()
+  if (count !== 0 || now === old) bad.push(`write: errno ${count}`)
+  const torn = seen.filter((each) => each !== old && each !== now).length
+  if (torn > 0) bad.push(`${torn} of ${seen.length} looks during a write saw a part of it`)
+  if (!seen.includes(old)) bad.push("nobody looked before the write")
+  return `read while somebody writes: ${seen.length} times`
+}
+
+/** From some step on the number of a socket stands for another one. Each is a socket, so nobody may hear that there is none. */
+function sendWhileReplaced(bad: string[]): string {
+  const h = new Hand(false)
+  const program = new Program(h, SOCKET_PAGES)
+  const pair = (): number => {
+    const errno = program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
+    if (errno !== 0) bad.push(`socketpair: errno ${errno}`)
+    return program.view.getUint32(RESULT, true)
+  }
+  const [own, next] = [pair(), pair()]
+  const helper = secondThread(h)
+  const act = (other: Hand): void => {
+    if (other.world.calls.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
+  }
+  return atEachStep("send while another thread puts a socket there", h, OWN, act, (step) => {
+    const errno = new Program(h, SOCKET_PAGES).net("send", own, BUFFER, SHORT, 0, RESULT)
+    if (errno !== 0) bad.push(`send, at step ${step}: errno ${errno}`)
+  })
+}
+
+/** All that is told of a file was true at one moment. */
+function lookWhileChanged(bad: string[]): string {
+  const h = new Hand(false)
+  fill(h, PATH, text(Kind.Old))
+  h.chmod(PATH, 0o666)
+  // The cut changes the size and the time.
+  setTimes(h, PATH)
+  h.open(PATH)
+  const look = (): string => {
+    const errno = fstat(h, OWN)
+    return errno === 0 ? toldOf(h) : `errno ${errno}`
+  }
+  const old = look()
+  const change = (other: Hand): void => {
+    if (truncate(other, PATH, SHORT) !== 0) throw new Error("it stays as long")
+  }
+  const live = tablesOf(h.world)
+  const before = copyOf(live)
+  change(h)
+  const changed = look()
+  restore(live, before)
+  return atEachStep("fstat while somebody cuts the file", h, OWN, change, (step) => {
+    const told = look()
+    if (told !== old && told !== changed) bad.push(`fstat at step ${step} tells of two moments`)
+  })
+}
+/** Two processes move one position, and no move is lost. */
+function seekTogether(bad: string[]): string {
+  const [MINE, THEIR] = [5, 7] as const
+  const h = new Hand(false)
+  fill(h, PATH, text(Kind.Old))
+  h.open(PATH)
+  const slot = h.world.kernel.fork(h.task.slot)
+  const child = new Task(slot, h.world.kernel.proc(slot, P.Pid))
+  let moves = 0
+  const move = (other: Hand): void => {
+    moves += THEIR
+    other.world.calls.seek(child, OWN, THEIR, Whence.CUR)
+  }
+  return atEachStep("seek while another process does", h, OWN, move, (step) => {
+    const errno = seek(h, OWN, MINE, Whence.CUR)
+    const at = h.world.calls.seek(h.task, OWN, 0, Whence.CUR)
+    if (errno !== 0 || at !== MINE + moves)
+      bad.push(`seek at step ${step}: ${errno}, and it is at ${at}`)
+    moves = 0
+  })
 }
 
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
+  said.push(readWhileWritten(bad), sendWhileReplaced(bad))
+  said.push(lookWhileChanged(bad), seekTogether(bad))
   return { text: said.join("\n"), bad }
 }

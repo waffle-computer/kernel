@@ -2,6 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import {
+  ActsAs,
   type Files,
   LockTaken,
   newStat,
@@ -10,6 +11,7 @@ import {
   StoreErrno,
   USER,
 } from "../../../core.ts"
+import { around, onceAfter } from "./around.ts"
 import { errnoOf, fileRuntime, type FileRuntime } from "./file-runtime.ts"
 
 type Filesystem = FileRuntime["filesystem"]
@@ -34,6 +36,12 @@ async function start(): Promise<FileRuntime> {
   await filesystem.writeFile("/work/mine", "the page's")
   others.actFor(USER, USER)
   return made
+}
+/** By root, for a program may not. */
+function plantSecondName({ others }: FileRuntime): void {
+  others.actFor(0, 0)
+  expect(others.link(ROOT_INO, GIT, ROOT_INO, SECOND)).toBe(0)
+  others.actFor(USER, USER)
 }
 /** All that the system has in `/usr`: names, owners, modes and contents. */
 async function system({ filesystem, files }: FileRuntime): Promise<unknown> {
@@ -133,7 +141,7 @@ for (const [what, [errno, call]] of Object.entries(CASES))
     const { filesystem, others } = all
     for (const [name, target] of Object.entries(PLANTED))
       expect(others.symlink(target, ROOT_INO, name)).toBe(0)
-    expect(others.link(ROOT_INO, GIT, ROOT_INO, SECOND)).toBe(0)
+    plantSecondName(all)
     const before = await system(all)
     expect(await errnoOf(call(filesystem))).toBe(errno)
     expect(await system(all)).toEqual(before)
@@ -158,8 +166,9 @@ test("behind a link the page may do what a program may", async () => {
   expect(await filesystem.readText("/work/real/new/file")).toBe("x")
 })
 test("where a path says it word for word, the page changes the system", async () => {
-  const { filesystem, files, others } = await start()
-  expect(others.link(ROOT_INO, GIT, ROOT_INO, SECOND)).toBe(0)
+  const all = await start()
+  const { filesystem, files } = all
+  plantSecondName(all)
   await filesystem.writeFile("//usr/./bin/../bin//git", "the page's git")
   expect(await filesystem.readText(GIT)).toBe("the page's git")
   await filesystem.chmod(GIT, 0o700)
@@ -173,22 +182,6 @@ test("where a path says it word for word, the page changes the system", async ()
   expect([stat.uid, stat.mode]).toEqual([0, 0o700])
 })
 
-/** Runs `then` once, right after the first call of `name`. */
-function after<K extends "mkdir" | "open" | "rmdir">(
-  files: Files,
-  name: K,
-  then: () => void,
-): void {
-  const own: (...given: never[]) => number = files[name].bind(files)
-  Object.assign(files, {
-    [name]: (...given: never[]): number => {
-      const answer = own(...given)
-      Object.assign(files, { [name]: own })
-      then()
-      return answer
-    },
-  })
-}
 /** What a program does with a directory of its own that the page works in. */
 function swap(others: Files, name: string, target: string): void {
   expect(others.rename(ROOT_INO, name, ROOT_INO, "/work/old")).toBe(0)
@@ -205,11 +198,13 @@ test("a new file is given away only as long as it has its name", async () => {
   const { filesystem, files, others } = all
   const directory = rooted(files)
   const before = await system(all)
-  const { open } = files
   // The first try is a program's, and is refused.
-  after(files, "open", () => after(files, "open", () => swap(others, directory, "/usr/bin")))
-  expect(await errnoOf(filesystem.writeFile(`${directory}/git`, "x"))).toBe(Errno.ENOENT)
-  Object.assign(files, { open })
+  onceAfter(files, "open", () =>
+    onceAfter(files, "open", () => swap(others, directory, "/usr/bin")),
+  )
+  // Rust gives it away in the same change that makes it, so there the page goes on with its own file.
+  const result = files.inRust ? { answer: undefined } : Errno.ENOENT
+  expect(await errnoOf(filesystem.writeFile(`${directory}/git`, "x"))).toEqual(result)
   expect(await system(all)).toEqual(before)
 })
 test("a new directory is given away only as long as it has its name", async () => {
@@ -217,7 +212,7 @@ test("a new directory is given away only as long as it has its name", async () =
   const { filesystem, files, others } = all
   const directory = rooted(files)
   const before = await system(all)
-  after(files, "mkdir", () => after(files, "mkdir", () => swap(others, directory, "/usr")))
+  onceAfter(files, "mkdir", () => onceAfter(files, "mkdir", () => swap(others, directory, "/usr")))
   expect(await errnoOf(filesystem.mkdirp(`${directory}/bin`))).toBe(Errno.EPERM)
   expect(await system(all)).toEqual(before)
 })
@@ -226,39 +221,28 @@ test("a directory that becomes a link while the page removes it stays", async ()
   const { filesystem, files, others } = all
   await filesystem.writeFile("/work/a/tree/file", "x")
   const before = await system(all)
-  after(files, "rmdir", () => swap(others, "/work/a", "/usr"))
+  onceAfter(files, "rmdir", () => swap(others, "/work/a", "/usr"))
   expect(await errnoOf(filesystem.remove("/work/a/tree"))).toBe(Errno.EACCES)
   expect(await system(all)).toEqual(before)
 })
 test("what has the name of a new file by now is not taken back", async () => {
   const { filesystem, files, others } = await start()
-  const write = files.write.bind(files)
-  files.write = () => {
-    files.write = write
+  const end = around(files, "write", () => {
+    end()
     expect(others.rename(ROOT_INO, "/work/new", ROOT_INO, "/work/old")).toBe(0)
     others.putNow("/work/new", bytesOf("the program's"))
     return -StoreErrno.NOSPC
-  }
+  })
   expect(await errnoOf(filesystem.writeFile("/work/new", "x"))).toBe(Errno.ENOSPC)
   expect(await filesystem.readText("/work/new")).toBe("the program's")
 })
 
-type Call = (...given: never[]) => number
-/** Calls `look` before every call of `name`, and answers how to end that. */
-function before(
-  files: Files,
-  name: keyof Files,
-  look: (given: readonly unknown[]) => void,
-): () => void {
-  const own = files[name] as Call
-  Object.assign(files, {
-    [name]: (...given: never[]): number => {
-      look(given)
-      return own.apply(files, given)
-    },
-  })
-  return () => void Object.assign(files, { [name]: own })
+/** Whom Rust acts for, and where it begins. */
+interface Asked {
+  readonly acts: ActsAs
+  readonly from: number
 }
+const ROOTS: Asked = { acts: ActsAs.Itself, from: ROOT_INO }
 test("the look at a path and the change that rests on it are one hold of the lock", async () => {
   const { filesystem, files } = await start()
   const loose = new Set<string>()
@@ -266,11 +250,18 @@ test("the look at a path and the change that rests on it are one hold of the loc
   const CHANGES = OpenFlag.WRITE | OpenFlag.CREAT
   const names = ["chmod", "chown", "mkdir", "open", "rename", "rmdir", "unlink"] as const
   for (const name of names)
-    before(files, name, ([directory, , flags]) => {
-      const isRead = name === "open" && (Number(flags) & CHANGES) === 0
-      if (files.uid !== 0 || directory !== ROOT_INO || isRead) return
+    around(files, name, (call, { given, isInRust }) => {
+      const flags = Number(given[isInRust ? 1 : 2])
+      const isRead = name === "open" && (flags & CHANGES) === 0
+      const { acts, from } = { ...ROOTS, ...(isInRust && (given.at(-1) as Partial<Asked>)) }
+      const directory = isInRust ? from : given[0]
+      const isRoot = isInRust ? acts !== ActsAs.User : files.uid === 0
+      if (!isRoot || directory !== ROOT_INO || isRead) return call()
       seen.add(name)
-      if (!files.lock.held()) loose.add(name)
+      // Rust looks and changes in one call, unless the page says that it is root in any case.
+      const isOneHold = isInRust ? acts !== ActsAs.Itself : files.lock.held()
+      if (!isOneHold) loose.add(name)
+      return call()
     })
   await filesystem.writeFile("/usr/lib/new", "x")
   await filesystem.writeFile(GIT, "x")
@@ -279,7 +270,9 @@ test("the look at a path and the change that rests on it are one hold of the loc
   await filesystem.remove("/usr/bin/new")
   await filesystem.remove(GIT, { ifContent: bytesOf("x") })
   await filesystem.remove("/usr/tree")
-  expect(Array.from(seen).toSorted()).toEqual(Array.from(names))
+  // What Rust makes for the programs' user is theirs from the start.
+  const wanted = names.filter((name) => name !== "chown" || !files.inRust)
+  expect(Array.from(seen).toSorted()).toEqual(wanted)
   expect(Array.from(loose)).toEqual([])
 })
 for (const [old, next] of [
@@ -291,7 +284,11 @@ for (const [old, next] of [
     await filesystem.writeFile("/work/file", old)
     const held: boolean[] = []
     const ends = (["truncate", "write"] as const).map((name) =>
-      before(files, name, () => held.push(files.lock.held())),
+      around(files, name, (call, { given, isInRust }) => {
+        // Rust compares in the call itself, with what the page has seen.
+        held.push(isInRust ? given.at(-1) !== undefined : files.lock.held())
+        return call()
+      }),
     )
     await filesystem.writeFile("/work/file", next, { ifContent: bytesOf(old) })
     for (const end of ends) end()

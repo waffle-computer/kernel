@@ -8,7 +8,7 @@ import type { Life, StartMachine } from "../page/api/page.ts"
 import { startSystem } from "../page/own/machine.ts"
 import type { Programs } from "../page/system.ts"
 import { LockTable, locksFrom } from "./locks.ts"
-import { DISK, FORK_TOOL, PROGRAM } from "./places.ts"
+import { ADMISSION, DISK, FORK_TOOL, PROGRAM } from "./places.ts"
 import { Threads } from "./threads.ts"
 
 /** Whoever makes a runtime installs what it is to run. */
@@ -45,10 +45,11 @@ export const startWithPrograms =
       sources: {
         program: () => threads.start(modules.program()),
         disk: () => threads.start(modules.disk()),
+        admission: ADMISSION,
+        forkTool: () => FORK_TOOL,
       },
       locks: locksFrom(ask),
       firstPrograms,
-      forkTool: FORK_TOOL,
     }
     try {
       const machine = await startSystem(around, onError, life, supplies)
@@ -67,12 +68,14 @@ export const startWithPrograms =
   }
 export const startMachine = startWithPrograms(noPrograms)
 
-function mustBePossible({ workers }: RuntimeOptions, { plan }: Life): void {
+function mustBePossible({ files, workers }: RuntimeOptions, { plan }: Life): void {
   // Programs wait in WebAssembly for what JavaScript brings.
   if (!("Suspending" in WebAssembly))
     throw new Error("A runtime needs WebAssembly.Suspending, which Node has from version 25 on")
   if (workers)
     throw new TypeError("The option workers is for pages. Node and Bun start their own threads")
+  if (files !== undefined)
+    throw new TypeError("The option files is for pages. Node and Bun take them from the package")
   if (plan.volume !== undefined)
     throw new StorageUnavailableError('Only a page can keep files with storage: "opfs"')
 }

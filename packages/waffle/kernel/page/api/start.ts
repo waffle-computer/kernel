@@ -2,8 +2,7 @@
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
 import { FirstWorkers } from "../first-workers.ts"
-import { loading } from "../runtime-files.ts"
-import { sourcesOf } from "../sources.ts"
+import { loadScript } from "../runtime-files.ts"
 import type { StartLimit } from "../start-limit.ts"
 import { bootOf } from "./boot.ts"
 import { CATALOG_OPTIONS, catalogOf } from "./catalog.ts"
@@ -37,7 +36,6 @@ const WORKER_OPTIONS = ["media", "audioWorklet"] as const
 /**
  * What starts the Workers is loaded only when a runtime starts, and the first Workers load beside it. A server that doesn't answer
  * holds neither the start nor the end up.
- * The browser doesn't say which file it waits for, so the error names this one, which has asked. It doesn't tell of pieces either.
  */
 export const startWith =
   (
@@ -46,7 +44,7 @@ export const startWith =
   ): StartMachine =>
   async (options, onError, life, supplies) => {
     const { plan, signal, lockWaiting } = life
-    const { program, disk } = sourcesOf(options.workers)
+    const { program, disk } = plan.sources
     const first = new FirstWorkers()
     // That may take for as long as a person looks at the other tab.
     void lockWaiting.then(first.end)
@@ -55,10 +53,7 @@ export const startWith =
     try {
       if (plan.volume !== undefined) first.begin(disk)
       first.begin(program)
-      const { startMachine } = await loading((load) => load(get, import.meta.url), {
-        signal,
-        startLimit,
-      })
+      const { startMachine } = await loadScript(get, import.meta.url, { signal, startLimit })
       return await startMachine(options, onError, { ...life, makeWorker: first.make }, supplies)
     } finally {
       first.end()

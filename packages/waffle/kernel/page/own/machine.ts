@@ -1,5 +1,12 @@
-/** Starts the system with its Workers for a runtime. Only the page's first need of it loads this file. */
-import { OPFS_VFS, type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
+/**
+ * Starts the system with its Workers for a runtime. Only the page's first need of it loads this file. It brings the page's side of a
+ * started system with it, because every start needs both: as two downloads, what they share would come in many small files.
+ *
+ * What is loaded only once a system runs, and shares much with this file, exports `startMachine` too, though nobody takes it
+ * from there. A build cuts out what two downloads share, and a browser that loads six files at a time then has small ones in front
+ * of the large ones. With that line the start stays whole. It costs nothing, because all of this has come by then.
+ */
+import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
 import { kernelLayout, MEMORY_SHARE, PAGE } from "../../core.ts"
@@ -9,6 +16,7 @@ import { packedProblem } from "../../worker/packed.ts"
 import type { LifePlan } from "../api/life/options.ts"
 import type { Life, Machine, StartMachine } from "../api/page.ts"
 import type { Patience } from "../disk-messages.ts"
+import { lostError } from "../loss.ts"
 import { NeedsReload } from "../needs-reload.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { AsRoot } from "./as-root.ts"
@@ -16,11 +24,13 @@ import { furnish } from "./furnish.ts"
 import type { Supplies } from "./supplies.ts"
 import { Zones } from "./zones.ts"
 
-/** What a system finds where it runs. A page's server has all that is not given. */
-type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms" | "forkTool">
+export { furnished } from "./furnished.ts"
 
-export const startMachine: StartMachine = ({ workers }, ...rest) =>
-  startSystem({ sources: workers }, ...rest)
+/** What a system finds where it runs. */
+type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms">
+
+export const startMachine: StartMachine = (_options, onError, life, supplies) =>
+  startSystem({ sources: life.plan.sources }, onError, life, supplies)
 
 /** The same wherever the runtime is. */
 export async function startSystem(
@@ -50,6 +60,7 @@ export async function startSystem(
   return {
     kernel,
     files,
+    core: system.core,
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
@@ -110,8 +121,7 @@ const patienceIn = ({ onBusy, reloadGraceMs, handoffTimeoutMs }: Patience): Pati
   handoffTimeoutMs,
 })
 /** Chromium gives an old page no Workers that could have its volume. */
-const lostBy = ({ message }: NeedsReload): VfsError =>
-  new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, message)
+const lostBy = ({ message }: NeedsReload): VfsError => lostError(message)
 /** The site's data was cleared before the start was over, so this page never had its files. */
 const lossIn = (error: unknown): OwnerLoss | undefined =>
   error instanceof VfsError && error.code === VfsErrorCode.OwnerLost

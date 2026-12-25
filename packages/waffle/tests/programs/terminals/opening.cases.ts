@@ -58,7 +58,6 @@ const cases: readonly Case[] = [
       "TIOCGPTPEER O_RDWR: ok, flags as asked 1, write ok",
       "status 0",
     ),
-    fails: { new: "TIOCGPTPEER opens every end to read and to write" },
   },
   {
     name: "a terminal opened to read or to write only",

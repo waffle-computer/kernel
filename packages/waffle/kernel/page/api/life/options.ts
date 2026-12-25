@@ -6,6 +6,7 @@ import type { RuntimeOptions } from "../../../../runtime.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { Busy, type Patience } from "../../disk-messages.ts"
+import { type Sources, sourcesOf } from "../../sources.ts"
 import { receiptsOf } from "../catalog/receipts.ts"
 import { type MountPlan, readMounts } from "../mounts/options.ts"
 
@@ -29,6 +30,8 @@ export interface LifePlan extends Patience {
   readonly timezone: string
   /** Programs that the page vouches for although it doesn't install them. */
   readonly receipts: readonly PreparedReceipt[]
+  /** Where the runtime's own files come from. */
+  readonly sources: Sources
   readonly mounts: MountPlan
 }
 
@@ -56,6 +59,7 @@ export function readLife(options: RuntimeOptions): LifePlan {
     machineId: machineIdOf(files.machineId, volume),
     timezone: timezoneOf(options.timezone ?? files.timezone),
     receipts: receiptsOf(options.preparedReceipts),
+    sources: sourcesOf(options.files, options.workers),
     mounts: readMounts(options, volume !== undefined),
   }
 }
