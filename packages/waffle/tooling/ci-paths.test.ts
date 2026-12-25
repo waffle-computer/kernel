@@ -1120,10 +1120,18 @@ test("the WebKit job builds and checks the Rust sysroot bundle, cached by its in
   expect(stringField(runs[1]?.run)).toContain('"$RUNNER_TEMP/rust-sysroot-fixtures" --verify')
 })
 
-/** Which engines each browser job runs the kernel's tests in. */
+/** How each browser job runs the kernel's tests. */
 const kernelRuns = [
-  ["browser-parallel", browserParallelSteps, "${{ matrix.engine }}", 3],
-  ["browser-webkit", browserWebkitSteps, "webkit,bun", 2],
+  [
+    "browser-parallel",
+    browserParallelSteps,
+    "bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 3 --known-seconds 5",
+  ],
+  [
+    "browser-webkit",
+    browserWebkitSteps,
+    "bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --known-seconds 5 --minutes 45",
+  ],
 ] as const
 
 test("the tests of process number 1 run where the WASI SDK is, and none is left out", () => {
@@ -1147,8 +1155,7 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
       ],
     },
   })
-  for (const [label, steps, engines, sideBySide] of kernelRuns) {
-    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side ${sideBySide} --known-seconds 5`
+  for (const [label, steps, command] of kernelRuns) {
     const at = steps.findIndex((step) => step.run === command)
     const step = record(steps[at])
     expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")
@@ -1867,15 +1874,10 @@ test("both halves of the job for the kernel's core build it, and each of its che
   expect(calls.indexOf("core/listed.ts")).toBeGreaterThan(
     calls.indexOf("run.ts contract,core-scripts,compare bun"),
   )
+  expect(calls).toContain("bun run test:sim:rust")
   const programs = commandsOf(stepsOf("programs"))
-  const checks = [
-    "cargo fmt",
-    "cargo clippy",
-    "test:sim:rust",
-    "LAB_CORE=rust ",
-    "LAB_CORE=rust-checked ",
-  ]
-  for (const check of checks) expect(programs, check).toContain(check)
+  for (const check of ["cargo fmt", "cargo clippy", "LAB_CORE=rust ", "LAB_CORE=rust-checked "])
+    expect(programs, check).toContain(check)
 })
 
 /** One pattern at a time, because Bun finds nothing for braces that have a slash in them. */
