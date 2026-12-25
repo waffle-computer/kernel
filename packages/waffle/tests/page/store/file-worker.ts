@@ -5,6 +5,9 @@ import { R } from "../../../store/disk/root.ts"
 import { Deed, type Order } from "./trouble.ts"
 
 const SUM_SEED = 1
+/** Only for a file that nobody closes. */
+const HELD_MOST_MS = 10_000
+const LOOK_MS = 20
 let held: FileSystemSyncAccessHandle | undefined
 let stale: FileSystemDirectoryHandle | undefined
 
@@ -19,8 +22,20 @@ async function open(volume: string): Promise<FileSystemSyncAccessHandle> {
   const [name] = await namesOf(volume)
   if (!name) throw new Error(`there is no volume ${volume}`)
   const root = await navigator.storage.getDirectory()
-  return (await root.getFileHandle(name)).createSyncAccessHandle()
+  const file = await root.getFileHandle(name)
+  const end = performance.now() + HELD_MOST_MS
+  for (;;) {
+    try {
+      return await file.createSyncAccessHandle()
+    } catch (error) {
+      if (!isHeld(error) || performance.now() > end) throw error
+    }
+    await new Promise((resolve) => setTimeout(resolve, LOOK_MS))
+  }
 }
+/** A Worker that has just ended can hold its file for a moment longer. A runtime waits for that too. */
+const isHeld = (error: unknown): boolean =>
+  error instanceof DOMException && error.name === "NoModificationAllowedError"
 async function using<T>(
   volume: string,
   work: (file: FileSystemSyncAccessHandle) => T | Promise<T>,
