@@ -276,8 +276,8 @@ export const mutants: readonly SuiteMutant[] = [
     // Beside a tab that leaves without the volume, and with everything saved.
     name: "reports-a-loss-at-every-end",
     file: OWN_DISK,
-    find: "    this.hasLetGo = isAway(store.w)\n    return isKept\n",
-    replace: "    this.hasLetGo = isAway(store.w)\n    return false\n",
+    find: "    const isKept = await this.saveLast(store, limitMs)\n",
+    replace: "    await this.saveLast(store, limitMs)\n    const isKept = false\n",
     caughtBy: Rule.SAVES_ALL,
   },
   {
