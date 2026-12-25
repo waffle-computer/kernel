@@ -3,7 +3,16 @@ import type { Access, Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { Happened } from "../../threads.ts"
 import { isAtLock, type Script } from "../lock-orders.ts"
 import { AT_WORK } from "../watch.ts"
-import { heir, HEIR, LastWins, PAGE_READY, plan, victim, VICTIM } from "./last-wins.ts"
+import {
+  heir,
+  HEIR,
+  LastWins,
+  PAGE_AFTER_MS,
+  PAGE_READY,
+  plan,
+  victim,
+  VICTIM,
+} from "./last-wins.ts"
 import { End, type Life, type LivesPlan, N, PAGE } from "./plan.ts"
 import { isGuarded } from "./words.ts"
 
@@ -16,7 +25,7 @@ export const bothPlan: LivesPlan = {
 export const stopPlan: LivesPlan = {
   ...plan,
   lives: [[{ ...victim, end: End.NEVER }], [heir]],
-  stopMs: 0,
+  stopMs: PAGE_AFTER_MS,
 }
 /** Accesses for whatever tidies up. It needs about ten. */
 const TIDIES = 100

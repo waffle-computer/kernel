@@ -9,12 +9,20 @@ import { LOCK, MICROSECONDS } from "../watch.ts"
 import { End, type Life, type LivesPlan, N, PAGE } from "./plan.ts"
 
 export const [VICTIM, HEIR] = [1, 2] as const
-/** It rests after its first change until the page wants to end it. */
-export const victim: Life = { times: 2, restMs: 0.2, end: End.MARKED, afterMs: 0, afterSteps: 0 }
+/** The page comes after this time. With the core in Rust, the first change of the victim alone takes longer than its shortest timer. */
+export const PAGE_AFTER_MS = 3
+/** It rests after its first change. Then the heir goes on until the page wants to end the victim. */
+export const victim: Life = {
+  times: 2,
+  restMs: 0.2,
+  end: End.MARKED,
+  afterMs: PAGE_AFTER_MS,
+  afterSteps: 0,
+}
 export const heir: Life = { times: 20, restMs: 0, end: End.NEVER, afterMs: 0, afterSteps: 0 }
 export const plan: LivesPlan = { isChecked: false, lives: [[victim], [heir]] }
-/** Then the shortest timer of the page is over. */
-export const PAGE_READY = 1.5 * MICROSECONDS
+/** Then that timer of the page is over. */
+export const PAGE_READY = (PAGE_AFTER_MS + 0.5) * MICROSECONDS
 /** Every fourth Worker, about, goes on for long after `terminate`. */
 const SEEDS_MOST = 100
 
@@ -24,7 +32,9 @@ export class LastWins extends LockOrders<LivesPlan> {
     this.look([])
     const done = this.notes.find(
       ({ actor, kind, at }) => actor === HEIR && kind === (N.DONE as number) && at > PAGE_READY,
-    )!
+    )
+    const early = this.takes(PAGE)?.step ?? Infinity
+    if (!done || early < done.step) throw new Error("the page does not wait for the heir")
     return [[HEIR, this.givesBack(HEIR, done.step)!.own + 1, PAGE]]
   }
   /** While the page has the lock the heir asks for it, and stops before one of its looks at the lock, or sleeps. */
