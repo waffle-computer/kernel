@@ -4,5 +4,5 @@ import type { PreviewServer } from "../../../preview/preview.ts"
 
 export const serverOf = (route: RuntimeNetworkListenerRoute): PreviewServer => ({
   request: (_, request, sink, options) => route.request(request, sink, options),
-  connect: (_, sink) => route.connect(sink),
+  connect: (_, sink, options) => route.connect(sink, options),
 })
