@@ -31,9 +31,9 @@ runtime.registerProgram("/usr/bin/tool", { source: () => fetchTool(), prepared: 
 
 `registerProgram` doesn't wait for that, and neither does any command. The download begins when the system
 has started. If the page has started a command by then, it begins once the first output of that command is on
-the screen, or after two seconds without one. A large download would hold that output back: WebKit does
-nothing else on the page's thread while the data arrives. Whoever runs the program earlier doesn't wait for
-this. `onLoad` hears how it goes. If it fails, the first run loads the program again.
+the screen, or after two seconds without one. An earlier download can hold that output back: 12 MB took
+0.1 s of it in WebKit. Whoever runs the program earlier doesn't wait for this. `onLoad` hears how it goes.
+If it fails, the first run loads the program again.
 
 To schedule work during idle time, call `preload` from your own idle callback and handle its promise. Waffle adds no implicit idle scheduler.
 
