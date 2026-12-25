@@ -227,8 +227,11 @@ pub extern "C" fn bind(fd: i32, at: u32, bytes: u32) -> Done {
 #[inline(always)]
 fn bind_to(fd: i32, at: u32, bytes: u32) -> Here<u32> {
     turns(0);
-    let staged = staged_address(at, bytes);
-    once_free(|| kernel::bind(caller(), fd, staged))
+    once_free(|| {
+        // Others use the stage while this one waits, so the address goes there each time.
+        let staged = staged_address(at, bytes);
+        kernel::bind(caller(), fd, staged)
+    })
 }
 #[unsafe(export_name = "runtime_net.getsockname")]
 pub extern "C" fn getsockname(fd: i32, at: u32, bytes: u32) -> Done {
