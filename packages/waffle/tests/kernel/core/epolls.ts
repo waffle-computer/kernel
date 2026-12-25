@@ -11,7 +11,12 @@ import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import {
+  Domain,
+  NetErrno,
+  Shut,
+  SocketType,
+} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Disposition, Errno, F, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -297,6 +302,25 @@ const cases: Readonly<Record<string, Case>> = {
     }
     isGood(f, h)
     isInRust(f, h, "connect")
+  },
+  "a socket that has connected knows nothing of a watch that it had before"(f) {
+    const [h, program] = programOf()
+    const talker = new Talker(f, h)
+    const epoll = program.epoll()!
+    const listener = talker.listener(inet(PORT))
+    const [client, another] = [talker.socket(), talker.socket()]
+    program.watch(epoll, client, Ready.Out | EDGE)
+    f.equal("connect", talker.connect(client, inet(PORT)), 0)
+    tells(f, program, epoll, "a connection", `${client} out`)
+    f.equal("take the watch away", program.control(epoll, Ctl.DEL, client, 0), 0)
+    // It gets the row of the one that is gone.
+    program.watch(epoll, another, Ready.Out | EDGE)
+    tells(f, program, epoll, "a new socket", `${another} out+hup`)
+    talker.must("shutdown", client, Shut.WRITE)
+    tells(f, program, epoll, "a shutdown of the first", "")
+    f.equal("close", program.close(listener), 0)
+    tells(f, program, epoll, "a reset of the first", "")
+    isGood(f, h)
   },
   "a socket whose connect was refused keeps its watches"(f) {
     const [h, program] = programOf()
