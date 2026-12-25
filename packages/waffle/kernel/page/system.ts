@@ -31,6 +31,7 @@ import { type KnownMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { ForkFiles } from "./fork-files.ts"
+import type { MakeWorker } from "./first-workers.ts"
 import { sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import {
@@ -96,6 +97,8 @@ export interface SystemOptions extends Sizes {
   /** Ends the start, with all that it has begun. After that, it says that no Worker is to be started any more. */
   readonly signal?: AbortSignal
   readonly sources?: Partial<WorkerSources> | undefined
+  /** Makes the disk Worker and those for programs. Some may have begun before the start. */
+  readonly makeWorker?: MakeWorker | undefined
   /** Gives the programs that are there from the start. Without it they come from the page's server. */
   readonly firstPrograms?: (load: Load) => Promise<Programs>
   /** Where the tool for the first `fork` is. Without it the page's server has it. */
@@ -453,7 +456,8 @@ export class System {
     const { changes } = pageLock
     const { lanes, program } = sourcesOf(this.options.sources)
     const source = number === LANES ? lanes : program
-    const worker = createModuleWorker(source)
+    const { makeWorker = createModuleWorker } = this.options
+    const worker = makeWorker(source)
     tellClock(worker)
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`

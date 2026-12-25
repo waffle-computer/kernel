@@ -18,11 +18,13 @@ import { nameCases } from "../life/names-cases.ts"
 import { here } from "../life/tools.ts"
 import { mountCases } from "../mounts/cases.ts"
 import { networkCases } from "../network/cases.ts"
+import { outsideCases } from "../../../../page/network/cases.ts"
 import { observeCases } from "../observe/cases.ts"
 import { rootedCases } from "../rooted/cases.ts"
 import { streamCases } from "../streams/cases.ts"
 import { terminalCases } from "../terminals/cases.ts"
 import { breakerInHost } from "./breaker.ts"
+import { copiesCases } from "./copies-cases.ts"
 import { hostCases, type Outside, outside, type Second, second } from "./cases.ts"
 import { largeCases } from "./large-cases.ts"
 import { running } from "./running.ts"
@@ -37,6 +39,8 @@ export interface Question {
   readonly op: keyof typeof ops
   readonly name: string
 }
+/** JSON has no `undefined`, and makes `null` of it. */
+export type Named = readonly [name: string, fails: string | null | undefined]
 export interface Answer {
   readonly id: number
   readonly value?: unknown
@@ -74,12 +78,14 @@ if (!("addEventListener" in globalThis))
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   boot: bootCases.concat(bootEndCases),
   commands: commandCases,
+  copies: copiesCases,
   files: filesCases,
   host: hostCases,
   large: largeCases(programs),
   life: lostCases.concat(nameCases),
   mounts: mountCases,
   network: networkCases,
+  outside: outsideCases,
   observe: observeCases,
   rooted: rootedCases,
   streams: streamCases,
@@ -115,7 +121,8 @@ async function leftSince(before: string): Promise<string | undefined> {
 }
 
 const ops = {
-  names: async (): Promise<string[]> => Array.from(all.keys()),
+  /** The names, each with the reason why the kernel fails it. */
+  names: async (): Promise<Named[]> => Array.from(all, ([name, { fails }]) => [name, fails]),
   /** Answers what is wrong, or nothing. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!
