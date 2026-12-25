@@ -183,28 +183,44 @@ class HandoffDirectory implements Directory {
     const isNew = !this.old.has(name)
     return { createSyncAccessHandle: () => this.storage.open(entry, name, isNew) }
   }
+  removeEntry(name: string): Promise<void> {
+    return this.directory.removeEntry(name)
+  }
 }
 
-export interface OwnVolume {
-  readonly file: VolumeFile
+export interface OwnVolume<File = VolumeFile> {
+  readonly file: File
   readonly giveBack: GiveBack
 }
 const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStorage
 
+type OpenVolume<File> = (
+  name: string,
+  patience: Patience,
+  tellStage: TellStage,
+  lock?: VolumeLock,
+  site?: SiteStorage,
+) => Promise<OwnVolume<File>>
 /** The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way. */
-export async function openOwn(
+export const openOwn: OpenVolume<VolumeFile> = (...given) => openWith(VolumeFile.open, ...given)
+/** The same, but it never makes a file. */
+export const openThere: OpenVolume<VolumeFile | undefined> = (...given) =>
+  openWith(VolumeFile.find, ...given)
+
+async function openWith<File>(
+  open: (name: string, root: Directory, storage: SiteStorage) => Promise<File>,
   name: string,
   patience: Patience,
   tellStage: TellStage,
   lock = lockOf(name),
   site = siteStorage(),
-): Promise<OwnVolume> {
+): Promise<OwnVolume<File>> {
   const storage = new HandoffStorage(site, patience.handoffTimeoutMs, tellStage)
   // The root from before the wait for the lock: a clear meanwhile has made it another one.
   const root = await rootOf(storage)
   const giveBack = await takeVolume(lock, patience, tellStage)
   tellStage(Stage.LockAcquired)
-  const opening = VolumeFile.open(name, root, storage)
+  const opening = open(name, root, storage)
   const file = await Promise.race([opening, storage.refused]).catch((error: unknown) => {
     throw explained(error, name)
   })
