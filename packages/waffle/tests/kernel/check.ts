@@ -59,6 +59,8 @@ type Options = Partial<
       /** A Worker that differs from the real one, or its files. */
       readonly Host: typeof SuspendHost
       readonly Files: typeof Files
+      /** A file of copies for `fork` of a program that the build has packed. */
+      readonly copiesOf: (module: WebAssembly.Module, file: number) => Promise<Buffer>
     }
 >
 
@@ -104,8 +106,15 @@ export async function bootWith(
     const file = fileOf(id)
     return typeof file === "string" ? new Uint8Array(await readFile(file)) : file
   }
-  return bootImage(new SystemImage(await loadImage(rows, load)), trace, more)
+  const copiesOf = (module: WebAssembly.Module, file: number): Promise<Buffer> => {
+    const { id } = packedOf(module)
+    const from = fileOf(id)
+    if (typeof from !== "string") throw new Error(`nothing is beside ${id}, which is no file`)
+    return readFile(join(dirname(from), forkFile(id, file)))
+  }
+  return bootImage(new SystemImage(await loadImage(rows, load)), trace, { copiesOf, ...more })
 }
+const noCopies = (): Promise<Buffer> => Promise.reject(new Error("the copies have no place"))
 export async function bootImage(
   image: SystemImage,
   trace?: (line: string) => void,
@@ -117,6 +126,7 @@ export async function bootImage(
     disk = Boolean(process.env.LAB_DISK),
     Host = SuspendHost,
     Files: OwnFiles = Files,
+    copiesOf = noCopies,
     ...more
   }: Options = {},
 ): Promise<SuspendHost> {
@@ -134,12 +144,6 @@ export async function bootImage(
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
-  const copiesOf = (module: WebAssembly.Module, file: number): Promise<Buffer> => {
-    const { id } = packedOf(module)
-    const from = fileOf(id)
-    if (typeof from !== "string") throw new Error(`nothing is beside ${id}, which is no file`)
-    return readFile(join(dirname(from), forkFile(id, file)))
-  }
   addFeatures()
   const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
     spread: Spread.NONE,
