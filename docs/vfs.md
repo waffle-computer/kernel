@@ -63,7 +63,9 @@ something, or when a program needs it, and the next start goes on with the rest.
 runtime that only reads leaves them on the disk.
 
 A link into `/tmp` leads nowhere after the next start. If `/work`, the user's home directory or one with programs is such a
-link, the start makes an empty directory where it points.
+link, the start makes an empty directory where it points. Such a start writes to the workspace, as does one that makes a mount
+point below `/tmp`, so a page that was parked with the same workspace then ends as
+[`"superseded"`](storage.md#park-a-hidden-page).
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.
