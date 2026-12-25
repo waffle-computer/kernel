@@ -38,6 +38,12 @@ export const LivesMoment = {
   DISK_INSIDE: "lives.disk-gone-inside",
 } as const
 
+/**
+ * A call broke down with the lock, which its Worker had won after it was told to stop. Hardly any seed comes to that, so only a list
+ * of orders has to.
+ */
+export const BROKEN_AFTER_STOP = "lives.broken-after-stop"
+
 export interface Left {
   readonly plan: LivesPlan
   readonly pair: readonly [number, number]
@@ -59,6 +65,8 @@ class Story {
   private readonly brokenAgain = new Set<number>()
   /** Whose code was cut off by its end, and only tidies up. */
   private readonly tidying = new Set<number>()
+  /** Who won the lock after it was told to stop, and broke down with it. One that asks first leaves that lock to the page. */
+  private readonly leftToPage = new Set<number>()
   /** Whose last change has closed files. */
   private readonly freeing = new Set<number>()
   changes = 0
@@ -75,6 +83,7 @@ class Story {
   constructor(
     private readonly rules: Rules,
     private readonly disk: number,
+    private readonly asks: boolean,
   ) {
     this.lock = new LockRules(rules, PAGE)
   }
@@ -86,9 +95,7 @@ class Story {
       case Happened.DIED:
         return void (this.inside === note.actor && this.half.add(note.actor))
       case Happened.CUT_OFF:
-        if (a === 1) this.tidying.add(note.actor)
-        if (this.broken.has(note.actor)) this.brokenAgain.add(note.actor)
-        return void (this.inside === note.actor && this.broken.add(note.actor))
+        return this.breakDown(note)
       case N.THROWS:
         return void (this.inside === note.actor && this.broken.add(note.actor))
       case Seen.LOCK:
@@ -129,13 +136,30 @@ class Story {
         return this.mark(note)
     }
   }
-  /** Nobody is at work beside the one that has the lock, whether it knows that the lock was taken from it or not. */
+  /** A call was cut off, or `a` is 1 and its Worker was ended. */
+  private breakDown({ actor, a }: Note): void {
+    const isEnded = a === 1
+    if (isEnded) this.tidying.add(actor)
+    const { holder, isStopped } = this.lock.owners
+    if (!isEnded && holder === actor && isStopped) {
+      this.rules.sometimes(BROKEN_AFTER_STOP)
+      if (this.asks) this.leftToPage.add(actor)
+    }
+    if (this.broken.has(actor)) this.brokenAgain.add(actor)
+    if (this.inside === actor) this.broken.add(actor)
+  }
+  /**
+   * Nobody is at work beside the one that has the lock, whether it knows that the lock was taken from it or not. From one that was
+   * told to stop anybody may take it, so that one is not at work either.
+   */
   private stored({ actor, a: address, step }: Note): void {
-    const { holder } = this.lock.owners
+    const { holder, isStopped } = this.lock.owners
     this.rules.always(
       LockProperty.ALONE,
-      holder === actor,
-      "somebody changed the tables without the lock",
+      holder === actor && !isStopped,
+      holder === actor
+        ? "somebody changed the tables with a lock that others may take"
+        : "somebody changed the tables without the lock",
       `actor ${actor} changed word ${address} at step ${step}, and ${holder} had the lock`,
     )
   }
@@ -213,7 +237,7 @@ class Story {
     )
     rules.always(
       LockProperty.FREE,
-      lock.owners.holder !== actor,
+      lock.owners.holder !== actor || this.leftToPage.has(actor),
       "somebody was told to stop and has the lock",
       `actor ${actor} at step ${step}`,
     )
@@ -222,7 +246,7 @@ class Story {
 
 export function check(rules: Rules, notes: readonly Note[], left: Left): void {
   const { plan, pair, noted, names, audit } = left
-  const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY)
+  const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY, plan.asks === true)
   for (const note of notes) story.add(note)
   const { changes, givesUp, isGivenUp, told, lock } = story
   const [first, second] = pair

@@ -105,10 +105,11 @@ function change(
   }
   kernel.commit()
 }
-/** One in which nothing else happens. A Worker makes it in Rust when it has the core in Rust. */
+/** One in which nothing else happens. With the core in Rust a Worker makes it there, and before that one that is refused. */
 function changeAlone({ kernel, pair }: Tables, context: Context<LivesPlan>): void {
-  if (pair) pair.change()
-  else change(kernel, context)
+  if (!pair) return change(kernel, context)
+  pair.refuse()
+  pair.change()
 }
 class Halfway extends Error {}
 /** Two open files without a name, as a program has them that nobody else shall find. Each has a page, which is free again after it. */
@@ -160,8 +161,9 @@ async function load(
 }
 /** Tidies up after a call that broke down. False when that has broken down too. */
 function tidied({ kernel, files }: Tables, context: Context<LivesPlan>): boolean {
-  if (!tidy(kernel, context, files)) return false
-  context.note(N.TIDIED)
+  const say = (): void => context.note(N.TIDIED)
+  if (!tidy(kernel, context, files, say)) return false
+  say()
   return true
 }
 /** A change that is cut off somewhere. */

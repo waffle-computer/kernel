@@ -132,6 +132,14 @@ export const faults = [
     "    if (this.mutex.held() && this.mutex.take()) {\n",
     "    if (this.mutex.held()) {\n",
   ),
+  // Beside the exception for one that breaks down with a lock that it won after it was told to stop.
+  fault(
+    "told-to-stop-and-keeps-the-lock",
+    FREE,
+    LOCK,
+    "    this.releaseFor(this.owner)\n    this.onRetired()\n",
+    "    this.onRetired()\n",
+  ),
   fault(
     "told-to-stop-and-keeps-what-it-had-left",
     ALONE,
