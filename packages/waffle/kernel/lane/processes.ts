@@ -1,5 +1,5 @@
 /** The processes whose programs have a port to the page. The page holds on to the process itself and not to its number, as a pidfd does on Linux. */
-import { forceStop, G, type Kernel, NONE, P, ProcState, Signal } from "../core.ts"
+import { G, type Kernel, NONE, P, ProcState, Signal } from "../core.ts"
 
 /** One process, whatever it goes on as with `exec`. A later one with the same number is another one. */
 export interface Process {
@@ -55,15 +55,16 @@ export class Processes {
     const end = (): void => {
       if (!isPointless()) this.end(process)
     }
-    void this.kernel.whenTaken(end, undefined, isPointless)
+    void this.kernel.whenFree(end, undefined, isPointless)
   }
   /**
    * No signal ends process number 1 of a system. But the page stands outside of it, and there Linux ends a container with its first
-   * process.
+   * process. Both calls take the lock by themselves. Nobody else has the number by then, because it comes again only after four
+   * million others.
    */
   private end({ pid, slot }: Process): void {
     const { kernel } = this
-    if (kernel.words[G.First] === slot + 1) forceStop(kernel)
+    if (kernel.words[G.First] === slot + 1) kernel.forceStop()
     else kernel.kill(pid, Signal.KILL)
   }
 }
