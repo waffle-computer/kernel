@@ -1,5 +1,5 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
-import type { LifeOfPage } from "../page/api/life/in-page.ts"
+import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
@@ -74,11 +74,11 @@ const beginAcrossClear = ([options, path]: readonly [
   string,
 ]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginAcrossClear(options, path)
-const beginIntoClear = ([options, path]: readonly [
-  Parameters<LifeOfPage["begin"]>[0],
-  string,
-]): Promise<string | undefined> =>
-  (globalThis as unknown as InPage).life.beginIntoClear(options, path)
+const beginIntoClear = (
+  given: Readonly<Parameters<LifeOfPage["beginIntoClear"]>>,
+): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginIntoClear(...given)
+const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
+  (globalThis as unknown as InPage).life.beginBeside(options)
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
 const say = (script: string): Promise<string> => (globalThis as unknown as InPage).life.sh(script)
 const end = (): Promise<string | undefined> => (globalThis as unknown as InPage).life.end()
@@ -280,14 +280,51 @@ async function clearWithOldFolder(bench: Bench): Promise<string | undefined> {
   await bench.tab.evaluate(clearWithLateFile, `/${CLEAR}`)
   return startAfterOldFolder(bench)
 }
-/** The start says what has happened. A disk Worker can't help to use the old folder then. */
-async function clearWhileOpening(bench: Bench): Promise<string | undefined> {
-  const { tab } = bench
-  await tab.evaluate(begin, SAVED)
-  await tab.evaluate(end, undefined)
-  const why = await tab.evaluate(beginIntoClear, [SAVED, `/${CLEAR}`] as const)
-  return unlike(why, "OWNER_LOST") ?? (await startAfterOldFolder(bench))
+/** What a disk Worker asks for until its volume is open. */
+const STEPS: Readonly<Record<string, Step>> = {
+  "the look for the site's folder": { owner: "StorageManager", method: "getDirectory", time: 1 },
+  "the disk Worker's first lock": { owner: "LockManager", method: "request", time: 1 },
+  "the volume's lock": { owner: "LockManager", method: "request", time: 3 },
+  "the second look for the folder": { owner: "StorageManager", method: "getDirectory", time: 2 },
+  "the look for the volume's file": {
+    owner: "FileSystemDirectoryHandle",
+    method: "getFileHandle",
+    time: 1,
+  },
+  "the opening of its file": {
+    owner: "FileSystemFileHandle",
+    method: "createSyncAccessHandle",
+    time: 1,
+  },
 }
+/** Another page waits only so long for a file that somebody has open. */
+const HASTY = { ...SAVED, workspaceOwnership: { handoffTimeoutMs: 1000 } }
+const TRIES = 5
+/**
+ * The start fails with the right word, or that page has the volume from after the clear for itself. Any other page finds it taken then, and
+ * can have it otherwise.
+ */
+const clearBeforeStep =
+  (step: Step) =>
+  async (bench: Bench): Promise<string | undefined> => {
+    const { run, tab } = bench
+    await tab.evaluate(begin, SAVED)
+    await tab.evaluate(end, undefined)
+    const from = performance.now()
+    const why = await tab.evaluate(beginIntoClear, [SAVED, `/${CLEAR}`, step] as const)
+    run.note(`the start says ${why ?? "nothing"} after ${Math.round(performance.now() - from)} ms`)
+    if (why !== undefined && why !== "OWNER_LOST") return `the start says ${why}`
+    const seen: string[] = []
+    while (seen.length < TRIES) {
+      const other = await tab.evaluate(beginBeside, HASTY)
+      const has = why === undefined && !(await tab.evaluate(isLost, undefined))
+      if (other === (has ? "WORKSPACE_BUSY" : undefined)) return undefined
+      // A disk Worker can't always help to use the old folder.
+      if (other === RESTART && !has) return startAfterOldFolder(bench)
+      seen.push(`${other} beside a page that ${has ? "has" : "lost"} the volume`)
+    }
+    return `another page says ${seen.join(", ")}`
+  }
 async function startAfterOldFolder({ run, tab }: Bench): Promise<string | undefined> {
   const first = await startAgain(tab)
   const isBroken = first !== undefined && (await tab.evaluate(trouble, undefined)) !== undefined
@@ -357,6 +394,10 @@ interface LifeCase {
   readonly name: string
   readonly work: (bench: Bench) => ReturnType<Work>
 }
+const stepCases = Object.entries(STEPS).map(([name, step]): LifeCase => ({
+  name: `a clear before ${name}`,
+  work: clearBeforeStep(step),
+}))
 const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
   .flatMap((path): LifeCase[] =>
     Object.entries(GONE)
@@ -388,7 +429,6 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       work: clearBeforeLook,
     },
     { name: "a volume without the site's sign", work: startWithoutSign },
-    { name: "a clear while the volume is being opened", work: clearWhileOpening },
     {
       name: "a start after a clear while the page was busy and a program saved",
       work: clearWhileBusy,
@@ -397,6 +437,7 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
     },
+    ...stepCases,
   )
 
 async function pageLife(run: TestRun): Promise<void> {

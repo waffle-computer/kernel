@@ -34,6 +34,12 @@ export async function heldLocks(): Promise<string[]> {
 /** All browsers but Firefox have cleared a site by then. */
 const CLEAR_MS = 1000
 
+/** Something that a disk Worker asks the browser for, for the first or a later time. */
+export interface Step {
+  readonly owner: string
+  readonly method: string
+  readonly time: number
+}
 interface Beside {
   readonly life: LifeOfPage
   readonly close: () => void
@@ -88,20 +94,32 @@ const inPage = {
     }
     return inPage.begin({ ...options, workers: { disk } })
   },
-  /** The same, and the site is cleared while the disk Worker opens the volume: it has found the folder, and not the file yet. */
-  beginIntoClear(options: RuntimeOptions, path: string): Promise<string | undefined> {
+  /** The same, and the site is cleared just before the disk Worker takes this step. */
+  beginIntoClear(
+    options: RuntimeOptions,
+    path: string,
+    { owner, method, time }: Step,
+  ): Promise<string | undefined> {
     const script = `
       import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
-      const { prototype } = FileSystemDirectoryHandle
-      const { getFileHandle } = prototype
-      prototype.getFileHandle = async function (...given) {
-        prototype.getFileHandle = getFileHandle
-        await fetch(${JSON.stringify(new URL(path, location.href).href)})
-        return getFileHandle.apply(this, given)
+      const { prototype } = ${owner}
+      const { ${method}: real } = prototype
+      let calls = 0
+      prototype.${method} = async function (...given) {
+        if (++calls === ${time}) await fetch(${JSON.stringify(new URL(path, location.href).href)})
+        return real.apply(this, given)
       }`
     const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
     const disk = (): Worker => new Worker(url, { type: "module" })
     return inPage.begin({ ...options, workers: { disk } })
+  },
+  /** Another page starts with the same volume and ends again. Tells how it started. */
+  async beginBeside(options: RuntimeOptions): Promise<string | undefined> {
+    const { life, close } = await openBeside()
+    const failure = await life.begin(options)
+    if (failure === undefined) await life.end()
+    close()
+    return failure
   },
   /** The browser has taken its volume away. */
   isLost: (): boolean => live().filesystem.ownershipLost,
