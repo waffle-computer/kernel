@@ -200,14 +200,18 @@ struct NewTimes {
 impl NewTimes {
     const READ: i32 = set_time::ATIME | set_time::ATIME_NOW;
     const WRITTEN: i32 = set_time::MTIME | set_time::MTIME_NOW;
-    /// No time can be a given one and the present one at once.
+    /// Or the answer of a call that need not even look at the file: no time can be a given one and the present one at once, and when
+    /// both stay as they are, Linux asks nothing else.
     #[inline(always)]
-    fn new(which: i32, accessed: i64, modified: i64) -> Result<NewTimes, Errno> {
+    fn new(which: i32, accessed: i64, modified: i64) -> Result<NewTimes, Answer> {
         let is_clear = which & !(Self::READ | Self::WRITTEN) == 0
             && which & Self::READ != Self::READ
             && which & Self::WRITTEN != Self::WRITTEN;
         if !is_clear {
-            return Err(Errno::EINVAL);
+            return Err(Refusal::from(Errno::EINVAL).into());
+        }
+        if which == 0 {
+            return Err(Answer::DONE);
         }
         Ok(NewTimes {
             which,
@@ -251,7 +255,7 @@ pub extern "C" fn set_times(
 ) -> Answer {
     let new = match NewTimes::new(which, accessed, modified) {
         Ok(new) => new,
-        Err(errno) => return Refusal::from(errno).into(),
+        Err(answer) => return answer,
     };
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
@@ -283,7 +287,7 @@ pub extern "C" fn set_times_at(
 ) -> Answer {
     let new = match NewTimes::new(which, accessed, modified) {
         Ok(new) => new,
-        Err(errno) => return Refusal::from(errno).into(),
+        Err(answer) => return answer,
     };
     let given = Given::new(directory, follow != 0, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
@@ -298,10 +302,6 @@ pub extern "C" fn set_times_at(
 #[inline(always)]
 fn give_times(edit: Edit, who: Who, inode: InodeId, new: NewTimes, ms: f64) -> Result<(), Refusal> {
     unwatched()?;
-    const ANY: i32 = set_time::ATIME | set_time::ATIME_NOW | set_time::MTIME | set_time::MTIME_NOW;
-    if !new.has(ANY) {
-        return Ok(());
-    }
     let row = inode.row();
     if !owns(who, row) {
         if !new.are_both_now() {

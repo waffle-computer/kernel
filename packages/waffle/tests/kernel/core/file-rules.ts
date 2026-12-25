@@ -431,6 +431,14 @@ const cases: Cases = {
         f.isWhole(h)
       }
   },
+  "a call that sets no time doesn't ask for the file"(f) {
+    const h = new Hand(false)
+    h.as(STRANGER)
+    for (const path of ["/open/none", "/etc/passwd", "/etc/passwd/none", "/home/u/ro"])
+      f.equal(path, setTimes(h, path, 0), 0)
+    f.equal("what isn't open", setTimesOpen(h, NOTHING_OPEN, 0), 0)
+    f.isWhole(h)
+  },
   "a directory gets another one above it only from who may write to it"(f) {
     const h = new Hand(false)
     h.as(OWNER)
