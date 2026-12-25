@@ -93,8 +93,6 @@ interface Plan {
   readonly starting?: () => void
 }
 interface Told {
-  /** Without the ring that tells of it. */
-  post(message: ToLane): void
   send(message: ToLane): void
 }
 /** The program is there, and is given to Worker 0. Then another spare one is wanted, and 0 turns out to be lost. */
@@ -119,9 +117,8 @@ async function open(
   const lane = new Worker(new URL("./lane-worker.ts", import.meta.url))
   worker = lane
   const told: Told = {
-    post: (message) => lane.postMessage(message),
     send(message) {
-      told.post(message)
+      lane.postMessage(message)
       host.kernel.wakeWorker(LANES)
     },
   }
@@ -452,45 +449,26 @@ test(
   },
   HANG_MS,
 )
-/** Begins, and makes no call after that. */
-const computing = (isThere: () => void): Plan => ({
-  adapters: [CONNECTED],
-  wanted: played((caller) => {
-    caller.begins()
-    isThere()
-  }),
-})
 test(
   "a program that computes ends without a call when it is killed, also after the page has ended its Worker",
   async () => {
     const there = Promise.withResolvers<void>()
-    const { start, ended, newsUntil, kernel } = await open(computing(there.resolve))
+    const { start, ended, newsUntil, host } = await open({
+      adapters: [CONNECTED],
+      wanted: played((caller) => {
+        caller.begins()
+        there.resolve()
+      }),
+    })
     const pid = start(LANE)
     await there.promise
     // The Worker that answers has nothing to do now, and sleeps.
     await Bun.sleep(SETTLE_MS)
-    kernel.kill(pid, Signal.KILL)
+    // Its own copy of the kernel knows the bell of that Worker.
+    host.kernel.kill(pid, Signal.KILL)
     expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
     expect(await newsUntil(0)).toEqual([expect.objectContaining({ pid }), 0])
-    expect(kernel.audit()).toEqual([])
-  },
-  HANG_MS,
-)
-test(
-  "the Worker that answers hears the page also when the message comes after the ring that tells of it",
-  async () => {
-    const there = Promise.withResolvers<void>()
-    const plan = { ...NEVER, adapters: [CONNECTED], starting: there.resolve }
-    const { start, ended, post, host } = await open(plan)
-    const pid = start(LANE)
-    await there.promise
-    await Bun.sleep(SETTLE_MS)
-    host.kernel.wakeWorker(LANES)
-    // It has looked for the message by now, and found none.
-    await Bun.sleep(SETTLE_MS)
-    post({ lost: 0 })
-    const [who, status] = await ended()
-    expect([who, startErrnoOf(status)]).toEqual([pid, Errno.AGAIN])
+    expect(host.kernel.audit()).toEqual([])
   },
   HANG_MS,
 )

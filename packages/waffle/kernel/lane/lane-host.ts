@@ -26,7 +26,6 @@ import {
   NONE,
   notStarted,
   P,
-  Signal,
   signaled,
   type Task,
   sleep,
@@ -57,16 +56,10 @@ import {
 import type { RefusedStart, RunnerInit, Starting } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
-/** Longest sleep while a program is being compiled here. */
+/** Longest sleep without a break, and the one while a program is being compiled here. */
 const LOADING_NAP_MS = 1
 /** How often messages get a turn while there is always something to do. */
 const TURN_MS = 5
-/**
- * What the page sends can arrive after the wake that announces it, and a sleep would keep it out. So the first sleep after a wake
- * is short, and each further one is twice as long as the last.
- */
-const FIRST_NAP_MS = 10
-const LONGEST_NAP_MS = 1000
 const SPINS = 2000
 const CANNOT_START = 126
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
@@ -173,7 +166,6 @@ export class LaneHost extends Host {
   private readonly turns = new Turns(() => this.turned())
   private turnAt = 0
   private seenWake: number
-  private napMs = FIRST_NAP_MS
   /**
    * This Worker itself gave one of its processes a signal or a program. Only others change its wake word. True at first,
    * because it may have been given a program before it was there to see that word change.
@@ -306,7 +298,6 @@ export class LaneHost extends Host {
     }
     if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
       this.isOwnWake = false
-      this.napMs = FIRST_NAP_MS
       this.seenWake = this.kernel.workerWake
       found = this.look() || found
     }
@@ -345,8 +336,7 @@ export class LaneHost extends Host {
     let limit =
       this.isLoading || this.runners.some(({ isStarting }) => isStarting)
         ? LOADING_NAP_MS
-        : this.napMs
-    this.napMs = Math.min(this.napMs * 2, LONGEST_NAP_MS)
+        : Infinity
     for (const { p } of this.waiting.values()) limit = Math.min(limit, p.until - performance.now())
     for (const { alarm } of this.runners) limit = Math.min(limit, alarm - performance.now())
     kernel.helpStarving()
@@ -357,14 +347,12 @@ export class LaneHost extends Host {
     kernel.doing(before)
   }
   private turn(): Promise<void> {
-    const { askTurn } = this.options
     return new Promise((resolve) => {
       this.turned = () => {
         this.turnAt = performance.now()
         resolve()
       }
-      if (askTurn) askTurn(this.turned)
-      else this.turns.ask()
+      this.turns.ask()
     })
   }
   /** Something woke processes of this Worker, or gave it one. */

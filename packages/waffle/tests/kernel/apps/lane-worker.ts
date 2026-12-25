@@ -46,7 +46,6 @@ function start({ memory, at, bell, image, adapters, isSlow, isStuck }: LaneStart
     new SystemImage(image),
     {
       spare: 1,
-      askTurn: (turn) => void setImmediate(turn),
       async compile(id, source, checked, signal) {
         if (isSlow) await lost.promise
         const admission = { admitter: async () => rewriteInterruptsOwned }
