@@ -113,8 +113,10 @@ export enum Socket {
   SendLimit = 20,
   /** Which of its programs that process ran then, as its `P.Executed`. It stays, whatever the process does later. */
   PeerImage = 21,
+  /** The seconds of `SO_LINGER` plus one, or 0 when it is off. No close waits here, so it is only told. The core in TypeScript never sets it. */
+  Linger = 22,
   /** Who waits for a connection, or for room among those that wait. */
-  Wait = 22,
+  Wait = 23,
   Name = Wait + LIST_WORDS,
   WORDS = Name + 27,
 }
@@ -125,8 +127,26 @@ export enum Network {
   Number = 0,
   /** Counts up when a server begins or ends to listen, for the page. */
   Listeners = 1,
+  /** Where the next search for a free port begins, or 0 before the first. */
+  NextPort = 2,
+  WORDS = 3,
+}
+/** The ports that a socket gets when it asks for none. */
+export const FIRST_FREE_PORT = 32768
+export const LAST_PORT = 65535
+/** What stands before each datagram where it waits to be read. Its bytes follow, and then as many as a whole word needs. */
+export enum Datagram {
+  /** How many bytes it has, and from this bit on the port that it came from. */
+  Length = 0,
+  /** The domain that it came by, and from this bit on the process that sent it. */
+  Domain = 1,
   WORDS = 2,
 }
+export const DATAGRAM_PORT_BIT = 16
+export const DATAGRAM_PID_BIT = 4
+/** By IPv4, and by IPv6, whose own head doesn't count. */
+export const LONGEST_DATAGRAM = 65507
+export const LONGEST_DATAGRAM6 = 65527
 export enum Lock {
   /** Its `LockKind`, or 0. */
   Kind = 0,

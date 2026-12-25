@@ -39,6 +39,7 @@ import {
   Locks,
   NO_END,
 } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
@@ -85,6 +86,8 @@ import {
   WORKER,
 } from "../world.ts"
 import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
+import { eventsOf } from "./eventful.ts"
+import { toRead, toWrite } from "./polling.ts"
 import {
   access,
   chdir,
@@ -109,6 +112,7 @@ import {
   mkfifo,
   openAs,
   pipe,
+  poll,
   read,
   readAt,
   readlink,
@@ -141,10 +145,17 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
+import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
-import { addFifos } from "./fifos.ts"
+import {
+  SOCKET_ENDS,
+  SOCKET_STOPS,
+  SOCKETS_KEEP_FIRST,
+  SOCKETS_ONLY_IN_RUST,
+} from "./stopped-sockets.ts"
+import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
-import { epollsOf, Watching } from "./watching.ts"
+import { Watching } from "./watching.ts"
 
 class Stopped extends Error {}
 
@@ -316,6 +327,8 @@ function aChild(h: Hand): void {
 }
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
+  ...SOCKET_STOPS,
+  ...GATEWAY_STOPS,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -368,11 +381,6 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => h.world.kernel.setProc(h.task.slot, P.FileLimit, 1),
     call: (h) => pipe(h),
     quiet: true,
-  },
-  "make a file while the disk Worker sleeps": {
-    prepare: ({ world: { words, at } }) => void (words[at.base + Head.DISK_IDLE] = DiskState.IDLE),
-    call: (h) => h.open("/open/new-one", { flags: Open.CREAT, write: true }),
-    several: true,
   },
   "write a little": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100) },
   "write several pieces": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100, 0, 3000) },
@@ -432,7 +440,7 @@ const single: Readonly<Record<string, Stop>> = {
       going(h, () => watching.sleepOn(outer), child(h))
     },
     call: (h) => {
-      epollsOf(h.world.kernel)
+      eventsOf(h.world)
       write(h, 1, 100)
     },
     wakes: true,
@@ -449,7 +457,7 @@ const single: Readonly<Record<string, Stop>> = {
       }
     },
     call: (h) => {
-      epollsOf(h.world.kernel)
+      eventsOf(h.world)
       read(h, 0, 5000)
     },
     wakes: true,
@@ -465,8 +473,7 @@ const single: Readonly<Record<string, Stop>> = {
       timing.set(timer, -1, LONG_MS)
     },
     call: (h) => {
-      epollsOf(h.world.kernel)
-      new Timing(h)
+      eventsOf(h.world)
       read(h, 0, TIMER_BYTES)
     },
     wakes: true,
@@ -478,8 +485,65 @@ const single: Readonly<Record<string, Stop>> = {
       thread(h, true)
     },
     call: (h) => {
-      new Timing(h)
+      eventsOf(h.world)
       waits(() => read(h, 0, TIMER_BYTES))
+    },
+  },
+  "poll that finds something": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 100)
+    },
+    call: (h) => poll(h, toRead(0), toWrite(1)),
+    quiet: true,
+  },
+  "poll that has to wait for each kind of file": {
+    prepare: (h) => {
+      pipe(h)
+      pipe(h)
+      write(h, 3, BLOCK_BYTES)
+      const { events, signals } = eventsOf(h.world)
+      const { slot } = h.task
+      events.create(slot, 0, false, false, false)
+      signals.create(slot, 1 << Signal.INT, false, false)
+      const [timing, watching] = [new Timing(h), new Watching(h)]
+      timing.set(timing.create(), LONG_MS)
+      watching.control(watching.create(), Ctl.ADD, 0)
+    },
+    call: (h) => {
+      eventsOf(h.world)
+      // An `eventfd`, a `signalfd`, a `timerfd` and an epoll.
+      const others = [4, 5, 6, 7].map(toRead)
+      waits(() => poll(h, toRead(0), toWrite(3), ...others))
+    },
+  },
+  "poll of a timer that is due": {
+    prepare: (h) => {
+      const [timing, watching] = [new Timing(h), new Watching(h)]
+      const timer = timing.create()
+      going(h, () => waits(() => read(h, timer, TIMER_BYTES)), child(h))
+      watching.control(watching.create(), Ctl.ADD, timer)
+      timing.set(timer, -1, LONG_MS)
+    },
+    call: (h) => {
+      eventsOf(h.world)
+      poll(h, toRead(0))
+    },
+    wakes: true,
+  },
+  "poll of an epoll that watches a signal": {
+    prepare: (h) => {
+      const { slot, pid } = h.task
+      const { kernel } = h.world
+      const fd = eventsOf(h.world).signals.create(slot, 1 << Signal.INT, false, false)
+      const watching = new Watching(h)
+      watching.control(watching.create(), Ctl.ADD, fd)
+      kernel.changeMask(slot, 0, 1 << Signal.INT)
+      kernel.kill(pid, Signal.INT)
+    },
+    call: (h) => {
+      eventsOf(h.world)
+      poll(h, toRead(1))
     },
   },
   "open a FIFO that nobody has, and wait": {
@@ -1075,6 +1139,7 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => wait(h, WaitOption.STOPPED),
   },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
+  ...TERMINAL_STOPS,
   kill: { prepare: aChild, call: (h) => kill(h, LAST.pid, Signal.INT), wakes: true },
   "kill with SIGCHLD": {
     prepare: (h) => {
@@ -1369,6 +1434,8 @@ interface End {
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
+  /** What somebody else still has to get done after each stop, and what is wrong with it. */
+  afterwards?(h: Hand): readonly string[]
 }
 const STATUS = 5 << 8
 /** Of a child that has `signal` still to take, in a group of its own. */
@@ -1416,6 +1483,7 @@ function hasAnother(h: Hand): void {
   going(h, () => waits(() => read(h, 0, 100)), h.task)
 }
 const ends: Readonly<Record<string, End>> = {
+  ...SOCKET_ENDS,
   exit: {},
   "tell another Worker to stop, and be lost": {
     prepare: hasAnother,
@@ -1464,7 +1532,6 @@ const ends: Readonly<Record<string, End>> = {
   "copy a file onto a FIFO that has locks and a watch, and be lost": {
     prepare: (h) => {
       const { files } = h.world
-      addFifos(h.world)
       files.waited(files.node(ROOT_INO, "/open/fifo", FileType.FIFO, 0o666, () => 0))
       h.open("/open/fifo", { write: true })
       h.open("/etc")
@@ -1700,6 +1767,7 @@ const ends: Readonly<Record<string, End>> = {
       goesOn(h, h.task)
     },
   },
+  ...TERMINAL_ENDS,
 }
 
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
@@ -1712,7 +1780,9 @@ export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
-  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+  for (let slot = 0; slot < at.processes; slot++)
+    for (const word of [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall])
+      words[PROC_BASE + slot * P.WORDS + word] = 0
   for (let worker = 0; worker < MAX_WORKERS; worker++)
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0
@@ -1721,6 +1791,7 @@ function comparable(live: Tables): Tables {
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of [
     G.OverWake,
+    G.ScreenWake,
     G.Demand,
     G.Deaths,
     G.LocksRecovered,
@@ -1729,12 +1800,13 @@ function comparable(live: Tables): Tables {
   ])
     words[word] = 0
   dropOldNotes(words, at.processes)
+  words[NETWORK_BASE + Network.Listeners] = 0
   return copy
 }
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
 async function tryEnd(
   name: string,
-  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS }: End,
+  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, afterwards }: End,
   fate: Fate,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
@@ -1756,8 +1828,7 @@ async function tryEnd(
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
-  addFifos(judge)
-  epollsOf(judge.kernel)
+  eventsOf(judge)
   let left = Infinity
   const relic = copyOf(before)
   let isLeft = false
@@ -1772,8 +1843,7 @@ async function tryEnd(
     left = Infinity
     isLeft = false
     const doomed = newWorker(memory, at, WORKER, tasks, step)
-    addFifos(doomed)
-    epollsOf(doomed.kernel)
+    eventsOf(doomed)
     left = steps
     try {
       if (call) await call(as(hand.with(doomed), me))
@@ -1815,6 +1885,7 @@ async function tryEnd(
     if (notOld.length > 0 && notDone.length > 0)
       for (const text of notOld.concat("or", notDone)) say(text)
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
+    for (const text of afterwards?.(hand.with(judge)) ?? []) say(text)
   }
   return {
     steps,
@@ -1831,7 +1902,7 @@ const KEEPS_FIRST = [
   "read of a timer that has to wait",
   "seek in a file that others have",
   "fstat of a file that others have",
-]
+].concat(SOCKETS_KEEP_FIRST)
 
 /** It frees what nobody names any more in a change of its own, after the one that takes the name away. */
 const FREES_LATER = [
@@ -1854,8 +1925,13 @@ const SPAWNS_FIRST = [
 ]
 /** TypeScript opens a file for a call that names it, in a change of its own. */
 const OPENS_FIRST = ["utimensat", "truncate"]
+/** It takes the output for the page, and then hangs up or lets somebody else print. */
+const TAKES_OUTPUT_FIRST = [
+  "the page takes the last output, and hangs up",
+  "the page takes a part of the last output",
+]
 const IN_TWO_CHANGES = new Set(
-  KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST),
+  KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST, TAKES_OUTPUT_FIRST),
 )
 /** TypeScript stores where a list goes on in no step. */
 const IN_NO_STEP = new Set(["list"])
@@ -1879,10 +1955,11 @@ export async function stopped(
   for (const name of Object.keys(single).filter(isMine).filter(isCalled)) {
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
-    const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
+    const isNowhere = IN_NO_STEP.has(name) || SOCKETS_ONLY_IN_RUST.includes(name)
+    const quiet = stop.quiet ?? (!isInRust && isNowhere)
     for (const durable of [false, true]) {
-      const tried = tryAll(name, { ...stop, several, quiet }, durable, fate, ({ kernel }) =>
-        epollsOf(kernel).audit().concat(auditAdded(kernel)),
+      const tried = tryAll(name, { ...stop, several, quiet }, durable, fate, (world) =>
+        eventsOf(world).epolls.audit().concat(auditAdded(world.kernel)),
       )
       said.push(
         `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,

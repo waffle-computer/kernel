@@ -1,0 +1,193 @@
+/** The bytes of the page's pipes and connections in Rust, for `page.ts`. */
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { unlessTaken } from "../../../kernel/core-ts/files/src/shared/lock.ts"
+import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
+import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
+import { Step } from "../../../kernel/core/shared-numbers.ts"
+import { BLOCK_BYTES, Errno, F, I, PIPE_BASE } from "../core.ts"
+import type { Cases, Findings } from "./findings.ts"
+import { here, isSame, Meeting, pattern, TOO_MUCH } from "./page-sockets.ts"
+import { coreOf, pageBeside } from "./page-world.ts"
+import { onWakes } from "./talker.ts"
+
+const LITTLE = 100
+/** More than one step brings, so the page copies it itself. */
+const LONG = 40_000
+
+/** The page has copied the bytes of a long read, and hasn't said so yet. */
+class Interrupted extends PipesInRust {
+  between = (): void => {}
+  override copied(stage: Uint8Array, count: number): Uint8Array<ArrayBuffer> {
+    const bytes = super.copied(stage, count)
+    this.between()
+    return bytes
+  }
+}
+/** A process of the page with a pipe, or with a connection to a program. */
+class Ends {
+  readonly meeting: Meeting
+  readonly page: Interrupted
+  /** The descriptors of the page. */
+  readonly from: number
+  readonly to: number
+  constructor(readonly f: Findings) {
+    this.meeting = new Meeting(f)
+    const { h, slot } = this.meeting
+    this.page = new Interrupted(coreOf(pageBeside(h.world)), slot)
+    const pairs = h.world.kernel.pipes(slot, 1)
+    if (typeof pairs === "number") throw new Error(`no pipe: ${pairs}`)
+    ;[this.from, this.to] = pairs[0]!
+  }
+  writes(bytes: Uint8Array): void {
+    this.f.equal(`a write of ${bytes.length}`, this.page.write(this.to, bytes), bytes.length)
+  }
+  /** That the next read brings exactly these. */
+  reads(bytes: Uint8Array, most = TOO_MUCH): void {
+    const came = this.page.read(this.from, most)
+    this.f.isTrue(`a read of ${bytes.length}: ${lengthOf(came)}`, isSame(came, bytes))
+  }
+  /** The row of the pipe. */
+  get pipe(): number {
+    const { h, slot } = this.meeting
+    const { kernel } = h.world
+    return kernel.fileWord(kernel.file(slot, this.from), F.Target)
+  }
+  /** Another process takes so many bytes out of the pipe. */
+  loses(most: number): Uint8Array {
+    const { h, slot } = this.meeting
+    const { kernel } = h.other
+    const into = new Uint8Array(most)
+    const count = kernel.update(() => kernel.fromPipe(slot, this.pipe, true, into))
+    return into.subarray(0, count)
+  }
+  isWhole(): void {
+    this.f.isWhole(this.meeting.h)
+  }
+}
+const lengthOf = (came: Uint8Array | number | undefined): string =>
+  typeof came === "object" ? `${came.length} bytes` : String(came)
+
+export const PAGE_PIPE_CASES: Cases = {
+  "bytes go through a pipe of the page, short ones and long ones"(f) {
+    const ends = new Ends(f)
+    const { page, from, to, meeting } = ends
+    f.equal("a read of nothing", page.read(from, 1), BLOCK)
+    for (const size of [1, LITTLE, BYTES_AT_ONCE, BYTES_AT_ONCE + 1, LONG, BLOCK_BYTES]) {
+      ends.writes(pattern(size))
+      ends.reads(pattern(size))
+    }
+    ends.writes(pattern(LONG))
+    f.equal("the end of the writer", meeting.h.world.kernel.close(meeting.slot, to), 0)
+    ends.reads(pattern(LONG))
+    f.equal("a read after the last one", page.read(from, TOO_MUCH), 0)
+    ends.isWhole()
+  },
+  "a long read comes whole when the bytes go around the end of their room"(f) {
+    const ends = new Ends(f)
+    const all = pattern(95_000)
+    ends.writes(all.subarray(0, 50_000))
+    ends.reads(all.subarray(0, 30_000), 30_000)
+    ends.writes(all.subarray(50_000))
+    ends.reads(all.subarray(30_000))
+    f.equal("a read of nothing", ends.page.read(ends.from, 1), BLOCK)
+    ends.isWhole()
+  },
+  "a long write into an empty pipe is there in one piece, wherever the last one has ended"(f) {
+    const ends = new Ends(f)
+    const { words } = ends.meeting.h.world.kernel
+    const row = PIPE_BASE + ends.pipe * I.WORDS
+    ends.writes(pattern(LONG))
+    ends.reads(pattern(LONG))
+    // The last one is just before the positions begin again at 0.
+    for (const position of [0, 1, LONG, BLOCK_BYTES, -LITTLE]) {
+      words[row + I.Head] = words[row + I.Tail] = position
+      ends.writes(pattern(BLOCK_BYTES))
+      f.equal(`its place after ${position}`, words[row + I.Tail]! & (BLOCK_BYTES - 1), 0)
+      ends.reads(pattern(BLOCK_BYTES))
+    }
+    ends.writes(pattern(LITTLE))
+    ends.writes(pattern(LONG))
+    ends.reads(new Uint8Array(Buffer.concat([pattern(LITTLE), pattern(LONG)])))
+    ends.isWhole()
+  },
+  "a write into a pipe of the page waits for room, is woken, and says when nobody reads"(f) {
+    const ends = new Ends(f)
+    const { page, from, to, meeting } = ends
+    const { kernel } = meeting.h.world
+    f.equal("a write of too much", page.write(to, pattern(TOO_MUCH)), BLOCK_BYTES)
+    f.equal("the next one", page.write(to, pattern(LITTLE)), BLOCK)
+    meeting.wakes("a long read", () => ends.reads(pattern(TOO_MUCH).subarray(0, BLOCK_BYTES)))
+    f.equal("the read before the next write", page.read(from, 1), BLOCK)
+    meeting.wakes("a write", () => ends.writes(pattern(LONG)))
+    kernel.close(meeting.slot, from)
+    f.equal("a write for nobody", page.write(to, pattern(LONG)), -Errno.PIPE)
+    f.equal("signals", kernel.waitingSignals(meeting.slot), 0)
+    // TypeScript says why.
+    f.equal("a write into no pipe", page.write(50, pattern(1)), undefined)
+    f.equal("a read of no pipe", page.read(50, 1), undefined)
+    ends.isWhole()
+  },
+  "bytes that somebody else reads in the middle of a long read are not the page's"(f) {
+    const ends = new Ends(f)
+    const { page } = ends
+    ends.writes(pattern(LONG))
+    page.between = () => {
+      page.between = () => {}
+      f.isTrue("what the other one reads", isSame(ends.loses(LITTLE), pattern(LITTLE)))
+    }
+    ends.reads(pattern(LONG).subarray(LITTLE, LITTLE + BYTES_AT_ONCE))
+    ends.reads(pattern(LONG).subarray(LITTLE + BYTES_AT_ONCE))
+    ends.isWhole()
+  },
+  "a long read brings nothing when somebody else has read everything in the middle of it"(f) {
+    const ends = new Ends(f)
+    const { page } = ends
+    ends.writes(pattern(LONG))
+    page.between = () => void ends.loses(LONG)
+    f.equal("the read", lengthOf(page.read(ends.from, TOO_MUCH)), String(BLOCK))
+    // As many have come again, so only their place in the stream is another one.
+    ends.writes(pattern(LONG))
+    page.between = () => {
+      page.between = () => {}
+      ends.loses(LONG)
+      ends.writes(pattern(LONG + 1).subarray(1))
+    }
+    ends.reads(pattern(LONG + 1).subarray(1, 1 + BYTES_AT_ONCE))
+    ends.isWhole()
+  },
+  "a long read that finds the lock taken at its end has read nothing"(f) {
+    const ends = new Ends(f)
+    const { page, from, meeting } = ends
+    const { mutex } = meeting.h.other.kernel
+    ends.writes(pattern(LONG))
+    page.between = () => mutex.take()
+    f.equal(
+      "the read",
+      unlessTaken(() => page.read(from, TOO_MUCH)),
+      undefined,
+    )
+    mutex.drop()
+    page.between = () => {}
+    ends.reads(pattern(LONG))
+    ends.isWhole()
+  },
+  "a long read of the page wakes a program that waits for room in a connection"(f) {
+    const ends = new Ends(f)
+    const { page, meeting } = ends
+    const { mine, theirs } = meeting.connected()
+    const came: Uint8Array[] = []
+    const read = (): void => {
+      const bytes = here(page.read(mine, TOO_MUCH, Step.LATE))
+      if (typeof bytes === "number") throw new Error(`a read: ${bytes}`)
+      came.push(bytes)
+    }
+    const waits = onWakes(meeting.program, read)
+    meeting.sends(theirs, pattern(TOO_MUCH))
+    f.equal("how often the program has waited", waits(), 1)
+    read()
+    f.equal("the first read", came[0]!.length, BLOCK_BYTES)
+    f.isTrue("all of it", isSame(Buffer.concat(came), pattern(TOO_MUCH)))
+    f.equal("a read of nothing", page.read(mine, 1, Step.LATE), -Errno.AGAIN)
+    ends.isWhole()
+  },
+}

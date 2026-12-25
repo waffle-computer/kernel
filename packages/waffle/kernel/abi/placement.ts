@@ -272,12 +272,23 @@ function isCut<P>(calls: Calls<P>, { proc, dispatch }: Seat<P>, restart: Restart
   if (restart === Restart.DOWNLOAD) return !dispatch && calls.isAskedToEnd?.(proc) === true
   return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
 }
+/** The same, before each wait. A signal that has ended the program may have come before the call could note that it waits. */
+function endsNow<P>(calls: Calls<P>, seat: Seat<P>, restart: Restart): boolean {
+  if (calls.gone(seat.proc)) throw LEAVE
+  return isCut(calls, seat, restart)
+}
 /** Whether a signal changes nothing for a call that waits and isn't cut: nobody takes it, and the call goes on for every one. */
 const isFutile = <P>({ dispatch }: Seat<P>, restart: Restart): boolean =>
   !dispatch && (restart === Restart.NOINTR || restart === Restart.DOWNLOAD)
 /** To be asked before `deliverable`: it may go on between the two looks, and then its handlers are due at once. */
 const isStopped = <P>(calls: Calls<P>, { proc }: Seat<P>): boolean =>
   calls.isStopped?.(proc) === true
+/** Whether a call that waits sleeps now, or runs its handlers first. Signals that the program has left alone wait until after a sleep. */
+function hasToSleep<P>(calls: Calls<P>, seat: Seat<P>): boolean {
+  const { isLeft } = seat
+  seat.isLeft = false
+  return isLeft || !calls.deliverable(seat.proc)
+}
 /** Of several handlers the first one decides, but any of them can end a download, and a cancel ends everything. */
 function join(first: number, flags: number): number {
   if (flags & NO_RESTART) return RAN | NO_RESTART
@@ -408,15 +419,12 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
       // It holds until the call is made again, also when a program that was stopped goes on.
       let rule = ruleNow(calls, seat, spec)
       while (result === BLOCK) {
-        // The signal that ended it may have come before the call could note that it waits.
-        if (calls.gone(seat.proc)) throw LEAVE
-        if (isCut(calls, seat, rule)) {
+        if (endsNow(calls, seat, rule)) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
         const wasStopped = isStopped(calls, seat)
-        const sleeps = seat.isLeft || !calls.deliverable(seat.proc)
-        seat.isLeft = false
+        const sleeps = hasToSleep(calls, seat)
         if (sleeps && !(await sleep(seat.proc, wasStopped))) continue
         const ran = sleeps ? 0 : await handlers(seat)
         seat.isLeft = !sleeps && !(ran & RAN) && calls.deliverable(seat.proc)
@@ -458,8 +466,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   async function again(seat: Seat<P>, waits: SeldomWaits): Promise<number> {
     const { proc } = seat
     const rule = ruleNow(calls, seat, waits)
-    if (calls.gone(proc)) throw LEAVE
-    if (isCut(calls, seat, rule)) return endSeldom(seat, waits)
+    if (endsNow(calls, seat, rule)) return endSeldom(seat, waits)
     const wasStopped = isStopped(calls, seat)
     const sleeps = isFutile(seat, rule) || !calls.deliverable(proc)
     if (sleeps && (await sleep(proc, wasStopped))) return BLOCK
@@ -678,14 +685,12 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       let rule = ruleNow(calls, seat, spec)
       while (result === BLOCK) {
         // All as above.
-        if (calls.gone(seat.proc)) throw LEAVE
-        if (isCut(calls, seat, rule)) {
+        if (endsNow(calls, seat, rule)) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
         const wasStopped = isStopped(calls, seat)
-        const sleeps = seat.isLeft || !calls.deliverable(seat.proc)
-        seat.isLeft = false
+        const sleeps = hasToSleep(calls, seat)
         if (sleeps && !sleep(seat.proc, wasStopped)) continue
         const ran = sleeps ? 0 : handlers(seat)
         seat.isLeft = !sleeps && !(ran & RAN) && calls.deliverable(seat.proc)
@@ -707,8 +712,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   function again(seat: Seat<P>, waits: SeldomWaits): number {
     const { proc } = seat
     const rule = ruleNow(calls, seat, waits)
-    if (calls.gone(proc)) throw LEAVE
-    if (isCut(calls, seat, rule)) return endSeldom(seat, waits)
+    if (endsNow(calls, seat, rule)) return endSeldom(seat, waits)
     const wasStopped = isStopped(calls, seat)
     const sleeps = isFutile(seat, rule) || !calls.deliverable(proc)
     if (sleeps && sleep(proc, wasStopped)) return BLOCK

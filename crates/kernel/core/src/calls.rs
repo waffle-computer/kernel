@@ -5,8 +5,9 @@ use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
+use crate::terminals;
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
-use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, start};
+use abi::{Answer, ON_STAGE, Opened, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Owner, Slot, WorkerId};
@@ -142,6 +143,17 @@ pub enum Behind {
     Fifo,
     /// A terminal, which stays when nobody has it open.
     Terminal,
+    /// The side of a terminal for the programs that run in it, and the one that types and looks.
+    Tty,
+    Master,
+    /// An `eventfd`.
+    Event,
+    /// A `timerfd`.
+    Timer,
+    /// A `signalfd`.
+    Signals,
+    Epoll,
+    Socket,
     /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
     Elsewhere,
 }
@@ -162,16 +174,15 @@ impl Behind {
             FileKind::PipeRead => Behind::Pipe(End::Read),
             FileKind::PipeWrite => Behind::Pipe(End::Write),
             FileKind::Terminal => Behind::Terminal,
+            FileKind::Tty => Behind::Tty,
+            FileKind::Master => Behind::Master,
             FileKind::Fifo => Behind::Fifo,
-            FileKind::Free
-            | FileKind::Tty
-            | FileKind::Master
-            | FileKind::Socket
-            | FileKind::Event
-            | FileKind::Timer
-            | FileKind::Signal
-            | FileKind::Epoll
-            | FileKind::Inotify => Behind::Elsewhere,
+            FileKind::Event => Behind::Event,
+            FileKind::Timer => Behind::Timer,
+            FileKind::Signal => Behind::Signals,
+            FileKind::Epoll => Behind::Epoll,
+            FileKind::Socket => Behind::Socket,
+            FileKind::Free | FileKind::Inotify => Behind::Elsewhere,
         }
     }
 }
@@ -372,7 +383,13 @@ pub extern "C" fn open(
         bytes,
         Head64(a, b, c, d),
     );
-    files::open(&mut outside, me, given, wanted).into()
+    match files::open(&mut outside, me, given, wanted) {
+        Err(Refusal::NotHere) => {
+            terminals::open_named(&mut outside, me, given, wanted).map(|fd| Opened::At(fd.index()))
+        }
+        opened => opened,
+    }
+    .into()
 }
 /// The path of a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
 #[inline(always)]

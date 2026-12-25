@@ -2,11 +2,13 @@
 import { sharedNow } from "../../store/clock.ts"
 import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
+import { G } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { HostCalls } from "./host-calls.ts"
+import { Answer } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
@@ -92,12 +94,20 @@ export interface Around {
    * to stop. Whoever calls it takes the lock by itself then.
    */
   awaitLock(): void
+  /** The file store, which notes things about a change that it is making. */
+  readonly handles?: { forgetChange(): void } | undefined
 }
 /** What the module offers that takes no lock, so it always has an answer. */
 interface AtOnce {
   version(): number
   file_over(caller: number): void
 }
+/** V8 and JavaScriptCore throw a `RangeError`, and Firefox an error of its own. */
+const isOutOfStack = (error: unknown): boolean =>
+  /call stack|too much recursion/.test(String(error))
+/** Nobody has asked the lock's next holder for anything. */
+const NO_NOTES = 0
+const ALL_TERMINALS = -1
 
 export class RustCore extends HostCalls {
   /** What the module offers. Programs reach only what the part beside them passes on. */
@@ -109,6 +119,9 @@ export class RustCore extends HostCalls {
   protected readonly words: Int32Array
   /** Where the bytes of a long write go. */
   readonly held: HeldPages
+  /** Whether this Worker looks after terminals, and whether there was one more note since it began to. */
+  private isServing = false
+  private isNoted = false
   /** How many more calls the programs of this Worker may make before one looks at the clock. */
   private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
@@ -158,8 +171,34 @@ export class RustCore extends HostCalls {
     const { bell } = this.around
     if (bell) ring(bell.words)
   }
+  /** The page has done something without the lock, and somebody may have to go on from there. */
+  lookAfter(): void {
+    if (Atomics.load(this.words, G.Notes) !== NO_NOTES) this.notes()
+  }
+  /**
+   * The page or a call has left a note about a terminal, and nobody has the lock. When somebody has taken it by now, they do this
+   * after giving it back.
+   */
   protected notes(): void {
-    this.around.mutex.onDropped?.()
+    this.isNoted = true
+    if (this.isServing) return
+    this.isServing = true
+    try {
+      while (this.isNoted) {
+        this.isNoted = false
+        const answer = this.lookAfterTerminals()
+        // As after a change in TypeScript. That doesn't wait for the lock either, because the call before this one is over.
+        if (answer === Answer.NOT_HERE) return this.around.mutex.onDropped?.()
+        if (answer !== Answer.DONE) return
+      }
+    } catch (error) {
+      // It was cut off somewhere, so whoever has the lock next looks after all of them.
+      Atomics.or(this.words, G.Notes, ALL_TERMINALS)
+      // The call before this one is over, and must not fail because its program's stack has no room for more.
+      if (!isOutOfStack(error)) throw error
+    } finally {
+      this.isServing = false
+    }
   }
   /** A call has done the work of so many more. */
   private spend(calls: number): void {

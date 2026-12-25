@@ -9,18 +9,21 @@ import {
   FILE_BASE,
   I as Pipe,
   MAX_FILES,
+  MAX_TERMINALS,
   MOST_PIPES,
   MOST_PROCS,
   P,
   PIPE_BASE,
   PROC_BASE,
+  T,
+  TERMINAL_BASE,
 } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
   InodeField,
   LOCK_NUMBER,
   UNDO_PAIRS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Fifo, FIFO_BASE, MAX_FIFOS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { ROOM } from "../../../kernel/core/area.ts"
@@ -73,12 +76,21 @@ const WITHOUT_LOCK: Reasons = {
   "lock::release_for": "the lock itself",
   "lock::take_over": "the lock itself",
   "lock::wake_all": "words that only wake others",
+  "lock::wake_beside": "words that only wake others",
   "lock::wake_everybody": "the same",
   "edit::wake_disk": "the word on which the disk Worker sleeps",
+  "terminals::page::type_keys": "only the page types on a terminal that it holds",
+  "terminals::page::look_at_terminal":
+    "only the page looks at it, and a swap leaves alone what a program has thrown away",
+  "terminals::page::ask_size": "what the page asks for, which only whoever has the lock takes away",
+  "terminals::page::ask_end": "the same, and it stays",
+  "tables::terminals::note_without_lock":
+    "whoever has the lock next looks at a terminal once more than it must",
 }
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {
   "undo::undo": "puts back what the list says",
+  "undo::settle": "the same for somebody who is gone",
   "undo::undo_with_readers": "the same",
   "lock::abandon": "the word that says who is at work under the lock",
   "lock::take_over": "nobody is at work any more, whether or not the rest is put back",
@@ -88,6 +100,14 @@ const NOT_WRITTEN_DOWN: Reasons = {
   "edit::let_readers_in": "sequence words, once the change is done",
   "edit::wake_disk": "the word on which the disk Worker sleeps, once the change is done",
   "edit::count_change": "one change too many for the disk does no harm",
+  "tables::terminals::note": "whoever has the lock next looks at a terminal once more than it must",
+  "tables::terminals::noted":
+    "whoever takes the lock from somebody who is gone looks at every terminal",
+  "tables::terminals::show": "the page draws once more than it must",
+  "tables::terminals::save": "what can be seen, once the change is done",
+  "terminals::notes::serve": "the size that the page has asked for, once the terminal has it",
+  "terminals::line::drop_output":
+    "the page may look at the output at any time, and what it has seen is gone",
 }
 /** What goes through these is always written down. */
 const WRITTEN = /^(lock::set|undo::put)$/
@@ -112,12 +132,20 @@ const FILLS: Reasons = {
 const FILLS_BYTES: Reasons = {
   "entries::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
-  "pipes::write": "room in a pipe that its row does not count yet",
+  "pipes::put_in": "room in a pipe that its row does not count yet",
+  "terminals::screen::push": "room in the output of a terminal that nobody can see yet",
+  "terminals::screen::print": "the same",
+  "terminals::line::append": "room behind the line that is being typed",
+  "terminals::line::finish_line": "where a line ends that nobody knows of yet",
+  "terminals::master::write": "room for typed bytes that the row does not count yet",
   "pages::made_within": "a page that no file names yet",
   "pages::find_page_to_write": "the same",
   "writes::copy_in":
     "a page that no file named before, or the only one of a write, which may be cut short",
   "writes::clear_past_end": "bytes past the end of a file, which mean nothing",
+  "sockets::datagrams::put_down": "the same",
+  "sockets::datagrams::put_word": "the same",
+  "sockets::names::set_name": "the name of a socket that has none until its length says so",
   "long_writes::move_left": "pages that no file has yet",
   "long_writes::keep_old": "the same",
 }
@@ -145,7 +173,38 @@ const ROWS: readonly Rows[] = [
   { first: PROC_BASE, words: P.WORDS, count: MOST_PROCS, state: P.State },
   { first: FILE_BASE, words: F.WORDS, count: MAX_FILES, state: F.Kind },
   { first: PIPE_BASE, words: Pipe.WORDS, count: MOST_PIPES, state: Pipe.State },
-  { first: FIFO_BASE, words: Fifo.WORDS, count: MAX_FIFOS, state: Fifo.Inode },
+  { first: TERMINAL_BASE, words: T.WORDS, count: MAX_TERMINALS, state: T.State },
+  {
+    first: rows.EVENT_BASE,
+    words: rows.Event.WORDS,
+    count: rows.MAX_EVENTS,
+    state: rows.Event.State,
+  },
+  {
+    first: rows.TIMER_BASE,
+    words: rows.Timer.WORDS,
+    count: rows.MAX_TIMERS,
+    state: rows.Timer.State,
+  },
+  {
+    first: rows.SIGNAL_BASE,
+    words: rows.SignalFile.WORDS,
+    count: rows.MAX_SIGNAL_FILES,
+    state: rows.SignalFile.State,
+  },
+  {
+    first: rows.EPOLL_BASE,
+    words: rows.Epoll.WORDS,
+    count: rows.MAX_EPOLLS,
+    state: rows.Epoll.State,
+  },
+  {
+    first: rows.SOCKET_BASE,
+    words: rows.Socket.WORDS,
+    count: rows.MAX_SOCKETS,
+    state: rows.Socket.State,
+  },
+  { first: rows.FIFO_BASE, words: rows.Fifo.WORDS, count: rows.MAX_FIFOS, state: rows.Fifo.Inode },
 ]
 /** The table that a page has only when it asks for it. */
 const groupRowsIn = (words: Int32Array): Rows => ({

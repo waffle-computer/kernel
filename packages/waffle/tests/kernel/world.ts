@@ -29,6 +29,7 @@ import {
   Device,
   Files,
   Kernel,
+  Kind,
   Locks,
   COMMAND_BASE,
   COMMAND_WORDS,
@@ -38,6 +39,7 @@ import {
   G,
   I as Pipe,
   MAX_FILES,
+  MAX_SOCKETS,
   MAX_TERMINALS,
   ModuleRows,
   MODULE_BASE,
@@ -48,6 +50,9 @@ import {
   PIPE_BASE,
   PROC_BASE,
   ProcState,
+  Socket,
+  SOCKET_BASE,
+  SocketState,
   T,
   TERMINAL_BASE,
   WORD_BYTES,
@@ -113,8 +118,11 @@ export interface World {
 
 /** Times are part of the tables, so the tests set the clock. */
 export const clock = { now: 1_700_000_000_000 }
-export function stopClock(): void {
+/** Answers what starts it again. A test file has to do that at its end: the next one may run in the same process. */
+export function stopClock(): () => void {
+  const { now } = Date
   Date.now = () => clock.now
+  return () => void (Date.now = now)
 }
 
 /** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
@@ -441,6 +449,8 @@ interface Table {
   /** Fields that mean nothing in one that is not. */
   readonly busy?: readonly number[]
   readonly isFree?: (table: Int32Array, row: number) => boolean
+  /** Whether a field means nothing because of what else its row says. */
+  readonly isUnused?: (table: Int32Array, row: number, field: number) => boolean
   /** Fields that hold a time of day, or a note that says nothing about the system. */
   readonly times?: readonly number[]
 }
@@ -588,6 +598,13 @@ const PAGE_FIELDS = upTo(PAGE_WORDS)
 /** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
 const hasNoProcess = (table: Int32Array, row: number): boolean =>
   table[PROC_BASE + ((row - COMMAND_BASE) / COMMAND_WORDS) * P.WORDS + P.State] === ProcState.Free
+/** What is behind the name of a socket. */
+const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
+  field >= Socket.Name + Math.ceil(table[row + Socket.NameLength]! / WORD_BYTES)
+/** `Own` says who made these, or whom a FIFO has met. In the row of any other file it is what the last one has left there. */
+const WITH_OWN: readonly number[] = [FileKind.PipeRead, FileKind.PipeWrite, Kind.SOCKET, Kind.FIFO]
+const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean =>
+  field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
 /** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
 const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
@@ -682,6 +699,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       words: F.WORDS,
       idle: [F.Refs, F.Flags, F.Target, F.Aux, F.Own],
       isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
+      isUnused: isLeftByAnother,
     },
     {
       name: "pipe",
@@ -725,7 +743,17 @@ export function differences(left: Tables, right: Tables, undone = false): string
       idle: upTo(COMMAND_WORDS),
       isFree: hasNoProcess,
     },
-    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: LOCK_BASE - MODULE_BASE },
+    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: SOCKET_BASE - MODULE_BASE },
+    {
+      name: "socket",
+      of: "kernel",
+      from: SOCKET_BASE,
+      rows: MAX_SOCKETS,
+      words: Socket.WORDS,
+      idle: upTo(Socket.WORDS),
+      isFree: (table, row) => table[row + Socket.State] === SocketState.FREE,
+      isUnused: isBehindName,
+    },
     {
       name: "lock",
       of: "kernel",
@@ -818,7 +846,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
     },
   ]
   const bad: string[] = []
-  for (const { name, of, from, rows, words, idle, busy, isFree, times } of tables) {
+  for (const { name, of, from, rows, words, idle, busy, isFree, isUnused, times } of tables) {
     const [one, two, end] = [a[of], b[of], from + rows * words]
     const next = (word: number): number => nextDifference(one, two, word, end)
     for (let word = next(from); word < end && bad.length < MOST; word = next(word + 1)) {
@@ -833,14 +861,24 @@ export function differences(left: Tables, right: Tables, undone = false): string
         (isFree(one, row) ? idle : busy)?.includes(field)
       )
         continue
+      if (undone && isUnused?.(one, row, field) && isUnused(two, row, field)) continue
       bad.push(`${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`)
     }
   }
   return bad
 }
+/** What there is to look at in a world or in the host of a Worker. */
+interface Audited {
+  readonly kernel: Kernel
+  readonly files: Files
+}
+/** What else a test file wants to have looked at in every world. */
+export const audits: ((world: Audited) => readonly string[])[] = []
 /** `own` are the handles that a Worker has for itself. */
-export function broken({ kernel, files }: World, own: readonly number[] = []): string[] {
-  return kernel.audit().concat(auditFiles(kernel, files, own), check(files))
+export function broken(world: Audited, own: readonly number[] = []): string[] {
+  const { kernel, files } = world
+  const more = audits.flatMap((audit) => audit(world))
+  return kernel.audit().concat(auditFiles(kernel, files, own), check(files), more)
 }
 /**
  * As on a page without storage: the disk Worker keeps everything itself, a few pages already, and all files together may get so
