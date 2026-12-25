@@ -15,7 +15,7 @@ under one lock, so most system calls send no message.
 
 | Part             | Work                                                                              | Entry in `packages/waffle/`         |
 | ---------------- | --------------------------------------------------------------------------------- | ----------------------------------- |
-| Page             | Makes the shared memory, starts Workers when they are wanted, and ends them       | `kernel/page/`, `runtime.ts`        |
+| Page             | Makes the shared memory, starts the first Workers at once and others when wanted  | `kernel/page/`, `runtime.ts`        |
 | Program Workers  | Compile, start and run programs, and answer their system calls                    | `kernel/worker/worker.ts`           |
 | Lane Worker      | Answers the system calls of programs that run JavaScript in their Worker's realm  | `kernel/lane/worker.ts`             |
 | Disk Worker      | The only one that touches OPFS. Without storage, it keeps the files in its memory | `kernel/page/disk-worker.ts`        |
