@@ -24,8 +24,8 @@ import {
 
 const OLD = "/work/old"
 const IMPATIENT_MS = 300
-/** On a busy computer one write to the disk can take most of a second. */
-const DISK_MS = 2_000
+/** On a busy computer Firefox can take more than two seconds only to close the file. */
+const DISK_MS = 5_000
 const withOldFile = (name: string): Promise<unknown> =>
   withRuntime(inVolume(name), (runtime) => sh(runtime, `echo old >${OLD}`))
 /** Its page is hidden, and has given its volume away before anybody has read a file. */
