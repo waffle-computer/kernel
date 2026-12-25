@@ -1,25 +1,13 @@
 /** The page's part of the end of a system that has a process number 1, with the answers of `BootOutcome`. */
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.ts"
-import type { ProcessExit, ProcessExitKind } from "../../proc/types.ts"
-import { ChildCode } from "../abi/wire.ts"
-import {
-  codeOf,
-  valueOf,
-  endEverybody,
-  forceStop,
-  Over,
-  programsLeft,
-  type Kernel,
-  G,
-} from "../core.ts"
+import { Over, programsLeft, type Kernel, G } from "../core.ts"
 import { changeOrLook } from "../events/page-waits.ts"
+import { exitOf } from "./own/exits.ts"
+import { LOCK_LIMIT_MS } from "./own/lock-limit.ts"
+import type { BootOutcome } from "./types/boot.ts"
 
-export type Outcome =
-  | { readonly kind: typeof BootOutcomeKind.POWER_ACTION; readonly action: PowerAction }
-  | { readonly kind: typeof BootOutcomeKind.INIT_EXITED; readonly exit: ProcessExit }
-  | { readonly kind: typeof BootOutcomeKind.STOPPED }
 export interface End {
-  readonly outcome: Outcome
+  readonly outcome: BootOutcome
   /** Processes that were still there when the page had waited long enough. They end with their Workers. */
   readonly left: number
 }
@@ -31,19 +19,13 @@ const ACTIONS: Readonly<Partial<Record<Over, PowerAction>>> = {
 /** WebKit loses some wake-ups, so the page also looks by itself. */
 const LOOK_MS = 250
 const PATIENCE_MS = 2_000
-const LOCK_LIMIT_MS = 1_000
-/** What a shell adds to the number of a signal. */
-const SIGNALED = 128
-const ExitKind = { EXITED: "exited", SIGNALED: "signaled" } as const satisfies Partial<
-  typeof ProcessExitKind
->
-
-function exitOf(status: number): ProcessExit {
-  const code = valueOf(status)
-  if (codeOf(status) === ChildCode.EXITED) return { kind: ExitKind.EXITED, code, status: code }
-  return { kind: ExitKind.SIGNALED, code, status: SIGNALED + code }
+interface Waiting {
+  readonly patienceMs?: number
+  /** Aborted when the page stops the system in another way, because the kernel then says no more. The reason is thrown. */
+  readonly signal: AbortSignal
 }
-function outcomeOf(kernel: Kernel): Outcome {
+
+function outcomeOf(kernel: Kernel): BootOutcome {
   const { words } = kernel
   const over: Over = words[G.Over]!
   const action = ACTIONS[over]
@@ -54,30 +36,48 @@ function outcomeOf(kernel: Kernel): Outcome {
 }
 /** Ends a system whose process number 1 does not do it. */
 export async function stopByForce(kernel: Kernel): Promise<void> {
-  const isStopped = await kernel.whenTaken(() => (forceStop(kernel), true), LOCK_LIMIT_MS)
+  const isStopped = await kernel.whenFree(() => (kernel.forceStop(), true), LOCK_LIMIT_MS)
   if (!isStopped) throw new Error("the lock stays taken")
 }
 async function change(kernel: Kernel, seen: number): Promise<void> {
   await changeOrLook(kernel.words, G.OverWake, seen, LOOK_MS)
 }
 /** Settled when the system is over and its processes have left, or have had `patienceMs` for it. The page then ends the Workers. */
-export async function whenOver(kernel: Kernel, patienceMs = PATIENCE_MS): Promise<End> {
+export async function whenOver(
+  kernel: Kernel,
+  { patienceMs = PATIENCE_MS, signal }: Waiting,
+): Promise<End> {
+  await isOver(kernel, signal)
+  return { outcome: outcomeOf(kernel), left: await whenLeft(kernel, patienceMs) }
+}
+async function isOver(kernel: Kernel, signal: AbortSignal): Promise<void> {
   const { words } = kernel
-  for (
-    let seen = Atomics.load(words, G.OverWake);
-    Atomics.load(words, G.Over) === Over.NO;
-    seen = Atomics.load(words, G.OverWake)
-  )
-    await change(kernel, seen)
-  const outcome = outcomeOf(kernel)
+  const wake = (): void => void Atomics.notify(words, G.OverWake)
+  signal.addEventListener("abort", wake)
+  try {
+    for (
+      let seen = Atomics.load(words, G.OverWake);
+      Atomics.load(words, G.Over) === Over.NO;
+      seen = Atomics.load(words, G.OverWake)
+    ) {
+      signal.throwIfAborted()
+      await change(kernel, seen)
+    }
+  } finally {
+    signal.removeEventListener("abort", wake)
+  }
+}
+/** Answers how many processes are still there. */
+async function whenLeft(kernel: Kernel, patienceMs: number): Promise<number> {
+  const { words } = kernel
   const limit = performance.now() + patienceMs
   for (;;) {
     const seen = Atomics.load(words, G.OverWake)
     const left = programsLeft(kernel)
-    if (left === 0 || performance.now() >= limit) return { outcome, left }
+    if (left === 0 || performance.now() >= limit) return left
     await change(kernel, seen)
     if (Atomics.load(words, G.OverWake) !== seen) continue
     // Nobody left for a while. Perhaps the Worker that ended everybody was ended itself before it was through.
-    await kernel.whenTaken(() => endEverybody(kernel), LOCK_LIMIT_MS)
+    await kernel.whenFree(() => kernel.endEverybody(), LOCK_LIMIT_MS)
   }
 }

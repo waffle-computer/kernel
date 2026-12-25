@@ -1,32 +1,122 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
 import { RebootCommand } from "../../../core/control/boot-types.ts"
+import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
+import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
+import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { startFirst } from "../../../kernel/page/own/first.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import {
   Disposition,
   endApp,
-  endEverybody,
-  forceStop,
   hasBegun,
+  LibcOpen,
   MaskChange,
   NONE,
   P,
+  type ProgramFacts,
+  ProgramFiles,
   ProcState,
+  ringAlarm,
+  setAlarm,
   Signal,
   startFor,
+  Starting,
+  W,
+  WORKER_BASE,
+  WorkerState,
+  Unfinished,
 } from "../core.ts"
-import { OTHER } from "../world.ts"
+import { AT_CWD, newWorker, OTHER, WORKER } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 
+/** A Worker that nobody plays. */
+const RESTING = 20
 const [HELD, OTHERS] = [1 << Signal.INT, 1 << Signal.PIPE] as const
 
 /** The caller handles SIGINT, and one has come. */
 function isSignaled({ task, world: { kernel } }: Hand): void {
   kernel.dispose(task.slot, Signal.INT, Disposition.Handle, false)
   kernel.kill(task.pid, Signal.INT)
+}
+function spawn({ task, world: { kernel } }: Hand, start: Partial<ChildStart>): void {
+  const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
+  kernel.spawnChild(task.slot, { ...same, ...start })
+}
+const SPAWNS: Readonly<Record<string, Stop>> = {
+  "spawn a child with a session": {
+    prepare: (h) => void h.open("/etc"),
+    call: (h) => spawn(h, { beginsSession: true }),
+  },
+  "spawn a child with a group, a mask and no handlers": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      kernel.dispose(h.task.slot, Signal.CHLD, Disposition.Handle, true, true)
+      kernel.dispose(h.task.slot, Signal.INT, Disposition.Ignore, false)
+    },
+    call: (h) => spawn(h, { group: 0, mask: 1 << Signal.INT, defaults: -1 }),
+  },
+}
+const opens = (path: string, oflags: number): FileAction => ({
+  kind: FileActionKind.OPEN,
+  fd: 0,
+  path,
+  oflags,
+  mode: 0,
+})
+function act({ task, world: { calls } }: Hand, action: FileAction): void {
+  calls.act(task, action, new Unfinished(task.slot))
+}
+const OPENS: Readonly<Record<string, Stop>> = {
+  "open a file for a child": {
+    call: (h) => act(h, opens("/open/a", LibcOpen.READ)),
+  },
+  "open a FIFO for a child, whose other end is open": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      const reader = childOf(h, h.task, WORKER)
+      h.world.calls.open(reader, AT_CWD, FIFO, true, 0, Access.READ, FdFlag.NONBLOCK, 0)
+    },
+    call: (h) => act(h, opens(FIFO, LibcOpen.WRITE)),
+    // First the thread keeps it, and then the child has it.
+    several: true,
+  },
+  "the directory of a child": {
+    call: (h) => act(h, { kind: FileActionKind.CHDIR, path: "/open" }),
+  },
+}
+const PROGRAM = "/open/program"
+const programFiles = (h: Hand): ProgramFiles => new ProgramFiles(h.world.calls)
+const putProgram = (h: Hand): void => h.world.files.putNow(PROGRAM, new Uint8Array(100), 0o755)
+const openProgram = (h: Hand): ProgramFacts | number =>
+  programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot))
+/** The handle by which a Worker has it open. */
+let opened = 0
+/** Another Worker, because whatever the lost one had open for itself is closed. */
+function hasOpen(h: Hand): void {
+  putProgram(h)
+  const { world } = h
+  h.with(newWorker(world.kernel.memory, world.at, OTHER, world.tasks))
+  const facts = openProgram(h)
+  h.with(world)
+  if (typeof facts === "number") throw new Error(`no program: ${facts}`)
+  opened = facts.handle
+}
+/** What a start does with the file of its program. */
+const SEARCHES: Readonly<Record<string, Stop>> = {
+  "open the file of a program": { prepare: putProgram, call: openProgram },
+  "keep the open file of a program": {
+    prepare: hasOpen,
+    call: (h) => programFiles(h).keep(h.task.slot, opened),
+  },
+  "close the open file of a program": {
+    prepare: hasOpen,
+    call: (h) => programFiles(h).close(h.task.slot, opened),
+  },
 }
 const MASKS: Readonly<Record<string, Stop>> = {
   "another mask": {
@@ -110,8 +200,53 @@ function app(h: Hand): number {
   h.world.words[APP_BASE + App.Begins] = 1
   return h.task.pid
 }
+/** For so long that the time makes no difference between two tries. */
+export function setAlarmOf({ world: { kernel } }: Hand, slot: number, every = 0): void {
+  setAlarm(kernel, slot, { left: Infinity, every }, { left: 0, every: 0 })
+}
+/** The caller handles its alarm, and that should have rung long ago. */
+function isLate(h: Hand, every = 0): void {
+  const { kernel } = h.world
+  kernel.dispose(h.task.slot, Signal.ALRM, Disposition.Handle, false)
+  setAlarmOf(h, h.task.slot, every)
+  for (const half of [P.AlarmAt, P.AlarmAt + 1]) kernel.setProc(h.task.home, half, 0)
+}
+const ALARMS: Readonly<Record<string, Stop>> = {
+  "set an alarm": { call: (h) => setAlarmOf(h, h.task.slot, 250) },
+  "stop the alarm": {
+    prepare: (h) => setAlarmOf(h, h.task.slot, 250),
+    call: ({ task, world: { kernel } }) =>
+      setAlarm(kernel, task.slot, { left: 0, every: 0 }, { left: 0, every: 0 }),
+  },
+  "the alarm rings": {
+    prepare: (h) => isLate(h),
+    call: (h) => ringAlarm(h.world.kernel, h.task.slot),
+    wakes: true,
+  },
+  "the alarm rings, and will again": {
+    prepare: (h) => isLate(h, Infinity),
+    call: (h) => ringAlarm(h.world.kernel, h.task.slot),
+    wakes: true,
+  },
+}
+/** The process that `prepare` made for the page. */
+let host = 0
 const PAGES: Readonly<Record<string, Stop>> = {
   "a process of the page": { call: (h) => h.world.kernel.createHost(OTHER) },
+  "the page's process begins in the root directory": {
+    prepare: (h) => void (host = h.world.kernel.createHost(OTHER)),
+    call: (h) => h.world.kernel.core!.settleIn(host),
+  },
+  "several pipes of the page": {
+    prepare: (h) => h.world.kernel.setProc(h.task.slot, P.IsPage, 1),
+    call: (h) => h.world.kernel.pipes(h.task.slot, 3),
+  },
+  "end a Worker that rests": {
+    prepare: ({ world: { words } }) => {
+      words[WORKER_BASE + RESTING * W.WORDS + W.State] = WorkerState.Idle
+    },
+    call: ({ world: { kernel } }) => kernel.retire(RESTING, kernel.restingSince(RESTING)),
+  },
   "the page signals a group": {
     prepare: (h) => {
       const { slot, pid } = childOf(h, h.task, OTHER)
@@ -125,6 +260,11 @@ const PAGES: Readonly<Record<string, Stop>> = {
   "start a program of the page": {
     prepare: (h) => void pipe(h),
     call: (h) => startFor(h.world.kernel, h.task.slot, REQUEST),
+    several: true,
+  },
+  "start process number 1 for the page": {
+    prepare: (h) => void pipe(h),
+    call: (h) => new Starting(h.world.kernel, h.task.slot, REQUEST, startFirst).begin(),
     several: true,
   },
   "signal an app": {
@@ -144,20 +284,24 @@ const PAGES: Readonly<Record<string, Stop>> = {
     several: true,
     wakes: true,
   },
-  // In TypeScript the page has the lock when it calls these two. In Rust they take it by themselves.
   "stop a system": {
     prepare: system,
-    call: ({ world: { kernel } }) =>
-      kernel.core?.forceStop() ?? kernel.update(() => forceStop(kernel)),
+    call: (h) => h.world.kernel.forceStop(),
     several: true,
     wakes: true,
   },
   "end all programs": {
     prepare: system,
-    call: ({ world: { kernel } }) =>
-      kernel.core?.endEverybody() ?? kernel.update(() => endEverybody(kernel)),
+    call: (h) => h.world.kernel.endEverybody(),
     several: true,
     wakes: true,
   },
 }
-export const HOST_STOPS: Readonly<Record<string, Stop>> = { ...MASKS, ...PAGES }
+export const HOST_STOPS: Readonly<Record<string, Stop>> = {
+  ...SPAWNS,
+  ...OPENS,
+  ...MASKS,
+  ...ALARMS,
+  ...PAGES,
+  ...SEARCHES,
+}

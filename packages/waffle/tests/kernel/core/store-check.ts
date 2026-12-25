@@ -20,8 +20,10 @@ import {
   LOCK_NUMBER,
   UNDO_PAIRS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Fifo, FIFO_BASE, MAX_FIFOS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
-import { AREA } from "../../../kernel/core/area.ts"
+import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
+import { ROOM } from "../../../kernel/core/area.ts"
 import { GroupRow, GroupsHead } from "../../../kernel/core/memory-groups.ts"
 import { Head, type KernelLayout } from "../core.ts"
 import { Core } from "./builds.ts"
@@ -44,9 +46,14 @@ type Reasons = Readonly<Record<string, string>>
 const WITHOUT_LOCK: Reasons = {
   "masks::change_mask": "the mask of the calling thread, which only it changes",
   "reads::step_alone": "the position in a file that no other process has",
+  "positions::move_position": "the same",
   "reads::mark_used": "a hint for the disk Worker",
+  "saves::ask_for_save": "words that only tell the disk Worker that somebody asks",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
+  "needs::ask": "the same, and the word on which the disk Worker sleeps",
+  "needs::wait_for": "the question for the disk Worker, once it is answered",
+  "long_writes::move_to": "pages that no file has yet, and that only this Worker uses",
   "memories::count_memory": "only the Worker itself counts what its programs have",
   "memories::set_memory_pages":
     "only the program that has the memory says how much of it is its own",
@@ -96,6 +103,10 @@ const FILLS: Reasons = {
   "loads::put_question": "the question for the disk Worker, which is the thread's own",
   "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
   "inodes::take": "a time that nobody may get again, even if the change is undone",
+  "held_pages::add": "the row of a page that no file has, or the word in one that nobody looks at",
+  "held_pages::take_again": "which file had a page that no file has now",
+  "held_pages::give_to": "the place in a file of a page that no file names yet",
+  "held_pages::end": "the word that leads on from a page, which nobody looks at before",
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
@@ -107,6 +118,8 @@ const FILLS_BYTES: Reasons = {
   "writes::copy_in":
     "a page that no file named before, or the only one of a write, which may be cut short",
   "writes::clear_past_end": "bytes past the end of a file, which mean nothing",
+  "long_writes::move_left": "pages that no file has yet",
+  "long_writes::keep_old": "the same",
 }
 const OF_GROUND = /^(word|bytes|free|rows|undo|change|edit|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */
@@ -132,6 +145,7 @@ const ROWS: readonly Rows[] = [
   { first: PROC_BASE, words: P.WORDS, count: MOST_PROCS, state: P.State },
   { first: FILE_BASE, words: F.WORDS, count: MAX_FILES, state: F.Kind },
   { first: PIPE_BASE, words: Pipe.WORDS, count: MOST_PIPES, state: Pipe.State },
+  { first: FIFO_BASE, words: Fifo.WORDS, count: MAX_FIFOS, state: Fifo.Inode },
 ]
 /** The table that a page has only when it asks for it. */
 const groupRowsIn = (words: Int32Array): Rows => ({
@@ -198,7 +212,7 @@ export async function checkStores(core: string | undefined): Promise<void> {
     const [lock, count] = [at.base + Head.LOCK, at.base + Head.UNDO]
     const { areas, undo } = addressesOf(tables, at) as unknown as Record<string, number>
     const list = undo! >> 2
-    const endOfAreas = areas! + AREA.COUNT * AREA.BYTES
+    const endOfAreas = areas! + ROOM.FROM + ROOM.BYTES
     const rows = ROWS.concat(groupRowsIn(words))
     const isMine = (): boolean => (words[lock]! & LOCK_NUMBER) === kernel.worker + 1
     /** What a word said when this change began, if that is written down. */
@@ -219,7 +233,7 @@ export async function checkStores(core: string | undefined): Promise<void> {
     return (index, address) => {
       const site = sites[index]!
       reached.add(index)
-      // The Worker's own area.
+      // The areas of the Workers and the page's room.
       if (!isStore(site) || (address >= areas! && address < endOfAreas)) return
       const word = address >> 2
       const say = (what: string): void =>
@@ -234,6 +248,18 @@ export async function checkStores(core: string | undefined): Promise<void> {
       if (!isFill(site)) say("something that is not written down")
       else if (isLost(word, site)) say("into a row that the same change has freed")
     }
+  }
+}
+/** The same for one of several parts in this process. What stores and may not is wrong in that part. */
+export async function withStoresChecked(part: () => Promise<PartResult>): Promise<PartResult> {
+  strayStores.clear()
+  await checkStores(Core.CHECKED)
+  try {
+    const { text, bad } = await part()
+    return { text, bad: bad.concat(Array.from(strayStores)) }
+  } finally {
+    watch.stores = undefined
+    await saveReached()
   }
 }
 /** For `listed.ts`, when it asks for that. Each process has a file of its own there. */

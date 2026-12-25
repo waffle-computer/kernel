@@ -1,26 +1,24 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
 import { addedTo } from "../../../../../kernel/core-install.ts"
-import {
-  installImage,
-  loadImage,
-  type ProgramRow,
-  SystemImage,
-} from "../../../../../kernel/late/system-image.ts"
+import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
+import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   Files,
+  FilesInRust,
   isDirty,
   Kernel,
   type KernelLayout,
   kernelLayout,
-  newMemory,
   PAGE_OWNER,
+  type PageCore,
   SharedStore,
   StoreErrno,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
+import { memoryFor, pageCore } from "../memory.ts"
 import { startLater } from "../start-later.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
@@ -51,6 +49,8 @@ export interface FileRuntime {
   readonly files: PageFiles
   /** As a program has them. */
   readonly others: Files
+  /** Nothing when all of it is in TypeScript. */
+  readonly core: PageCore | undefined
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -71,12 +71,13 @@ export async function fileRuntime({
   tool,
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
-  const memory = newMemory(at)
+  const { memory, core: modules } = memoryFor(at)
   if (disk === Disk.NONE) SharedStore.format(memory, at, false)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, resolve } = startLater(options)
-  const files = new PageFiles(memory, at, lastCalls)
+  const core = pageCore(kernel, modules)
+  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
   await installImage(files, image)
@@ -85,6 +86,7 @@ export async function fileRuntime({
   resolve({
     kernel,
     files,
+    core,
     image,
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
@@ -95,6 +97,7 @@ export async function fileRuntime({
     filesystem: runtime.filesystem,
     files,
     others,
+    core,
     image,
     memory,
     at,

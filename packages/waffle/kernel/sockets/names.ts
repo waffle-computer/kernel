@@ -5,37 +5,28 @@
  */
 import {
   DNS_UDP_MAX,
-  DnsRcode,
-  type DnsQuery,
-  errorReply,
   readAddressAnswers,
   readQuery,
-  readResponse,
   truncatedReply,
-  withId,
 } from "../../browser/net/dns-message.ts"
 import { NameHints } from "../../browser/net/name-hints.ts"
-import type { NetworkEgress, NetResolve } from "../../browser/net/outbound.ts"
+import type { NetworkEgress } from "../../browser/net/outbound.ts"
 import type { Connection, Datagram, KnownNames, Outside } from "./outside.ts"
+import { Questions } from "./questions.ts"
 
 export const DNS_PORT = 53
-/** Half of the time after which the C library asks again. */
-const ANSWER_MS = 2000
-const MOST_QUESTIONS = 64
 const MOST_STREAMS = 16
 /** A stream closes when it has asked nothing for so long. */
 const IDLE_MS = 10_000
 /** Over a stream each message comes after its length. */
 const LENGTH_BYTES = 2
-const IDS = 0x10000
 const ignore = (): void => {}
 
 class NameServer implements KnownNames {
   private readonly hints = new NameHints()
-  /** Questions without an answer yet, and streams that are open. */
-  private asked = 0
+  private readonly questions = new Questions()
+  /** How many are open. */
   private streams = 0
-  private nextId = Math.floor(Math.random() * IDS)
   constructor(private readonly outside: Outside) {}
 
   async start(): Promise<this> {
@@ -47,7 +38,7 @@ class NameServer implements KnownNames {
       throw error
     })
     void this.serveDatagrams(datagrams).catch(ignore)
-    void this.serveStreams(listener).catch(ignore)
+    void outside.acceptAll(listener, (stream) => this.takeStream(stream)).catch(ignore)
     return this
   }
   namesOf(way: NetworkEgress, host: string): readonly string[] | undefined {
@@ -66,19 +57,16 @@ class NameServer implements KnownNames {
     if (answer) await this.outside.send(socket, answer, question)
   }
 
-  private async serveStreams(listener: Connection): Promise<void> {
-    for (;;) {
-      const stream = await this.outside.accept(listener)
-      if (this.streams < MOST_STREAMS) void this.serveStream(stream).catch(ignore)
-      else await stream.close()
-    }
+  private takeStream(stream: Connection): void {
+    const isFull = this.streams >= MOST_STREAMS
+    void (isFull ? stream.close() : this.serveStream(stream)).catch(ignore)
   }
   /** Its questions are answered one after another. The C library asks one per stream. */
   private async serveStream(stream: Connection): Promise<void> {
-    const way = await this.outside.wayOfPeer(stream)
-    let idle = setTimeout(() => void stream.close(), IDLE_MS)
     this.streams++
+    let idle = setTimeout(() => void stream.close(), IDLE_MS)
     try {
+      const way = await this.outside.wayOfPeer(stream)
       for (
         let read = await next(stream, new Uint8Array(0));
         read;
@@ -105,45 +93,13 @@ class NameServer implements KnownNames {
     const reading = readQuery(message, isDatagram)
     if (!reading?.query) return reading?.reply
     const { query } = reading
-    const answer =
-      (await this.ask(query, message, way).catch(ignore)) ?? errorReply(query, DnsRcode.ServFail)
+    const answer = await this.questions.ask(query, message, way)
+    const named = way && readAddressAnswers(answer)
+    if (named) this.hints.learn(way, named.name, named.answers)
     return isDatagram && answer.length > query.udpLimit ? truncatedReply(query, answer) : answer
-  }
-  /** What another computer says, if that is an answer to this question. */
-  private async ask(
-    query: DnsQuery,
-    message: Uint8Array,
-    way: NetworkEgress | undefined,
-  ): Promise<Uint8Array | undefined> {
-    if (!way?.resolve || this.asked >= MOST_QUESTIONS) return undefined
-    this.asked++
-    const id = (this.nextId = (this.nextId + 1) % IDS)
-    try {
-      const answer = await within(way.resolve, withId(message, id))
-      const read = readResponse(answer)
-      if (read?.id !== id || read.question.key !== query.question.key) return undefined
-      const named = readAddressAnswers(answer)
-      if (named) this.hints.learn(way, named.name, named.answers)
-      return withId(answer, query.id)
-    } finally {
-      this.asked--
-    }
   }
 }
 
-/** Gives up when the answer takes too long, also when `resolve` does not. */
-async function within(resolve: NetResolve, message: Uint8Array): Promise<Uint8Array> {
-  const abort = new AbortController()
-  const late = new Promise<never>((_, reject) =>
-    abort.signal.addEventListener("abort", () => reject(abort.signal.reason as Error)),
-  )
-  const timer = setTimeout(() => abort.abort(), ANSWER_MS)
-  try {
-    return await Promise.race([resolve(message, abort.signal), late])
-  } finally {
-    clearTimeout(timer)
-  }
-}
 /** The next whole message after the bytes that were read already, and those after it. */
 async function next(
   stream: Connection,

@@ -2,8 +2,8 @@
 //! what is read once is used once, and only a [`Span`] leads there.
 use crate::registers::{put_whole, take_into};
 use crate::turns::caller;
-use abi::REGISTERS;
 use abi::layout::{area, wire};
+use abi::{ON_STAGE, REGISTERS};
 use core::arch::{asm, global_asm, wasm32::memory_size};
 
 // How large the memory was when that last mattered. It only ever grows.
@@ -53,6 +53,13 @@ impl Span {
     #[inline(always)]
     pub fn unless_at_zero(self) -> Option<Span> {
         if self.at == 0 { None } else { Some(self) }
+    }
+    /// The first `bytes` of the stage go to its start. It goes on behind them.
+    #[inline(always)]
+    pub fn fill_next(&mut self, bytes: u32) {
+        if bytes > 0 {
+            take(0, self.split_off(bytes));
+        }
     }
     #[inline(always)]
     fn is_empty(self) -> bool {
@@ -166,6 +173,7 @@ mod stage {
     unsafe extern "C" {
         pub safe fn fill(from: u32, offset: u32, bytes: u32);
         pub safe fn empty(offset: u32, to: u32, bytes: u32);
+        pub safe fn pour(from: u32, bytes: u32);
     }
 }
 mod kernel {
@@ -233,16 +241,19 @@ fn take(mut offset: u32, mut to: Span) {
 // Paths
 
 /// A path of the program that can go to the kernel: its first 64 bytes in registers, and one that is longer over the stage before
-/// that. The bytes behind it may be anything, but they are in the memory.
+/// that. The bytes behind it may be anything, but they are in the memory. Where the memory ends too soon for that, all of the path
+/// goes over the stage.
 #[derive(Clone, Copy)]
-// Safety invariant: `room` has at least 64 bytes.
 pub struct Path {
-    room: Span,
+    /// Safety invariant: 64 bytes from here on are in the memory.
+    registers: u32,
+    /// What goes over the stage, when that is needed.
+    text: Span,
+    /// As the kernel gets it.
     bytes: u32,
 }
 impl Path {
-    /// Nothing for one that is too long, or so close to the end of the memory that a whole piece cannot be read. JavaScript looks
-    /// after those.
+    /// Nothing for one that is too long, or that is not in the memory. JavaScript tells the program so.
     #[inline(always)]
     pub fn of(at: u32, bytes: u32) -> Option<Path> {
         if bytes > area::LONGEST_PATH {
@@ -253,23 +264,37 @@ impl Path {
         } else {
             bytes.next_multiple_of(REGISTERS)
         };
+        match Span::of(at, whole) {
+            Some(text) => Some(Path {
+                registers: at,
+                text,
+                bytes,
+            }),
+            None => Path::at_the_end(at, bytes),
+        }
+    }
+    /// One so close to the end of the memory that a whole piece cannot be read.
+    #[inline(always)]
+    fn at_the_end(at: u32, bytes: u32) -> Option<Path> {
         Some(Path {
-            room: Span::of(at, whole)?,
-            bytes,
+            registers: Span::of(0, REGISTERS)?.at,
+            text: Span::of(at, bytes)?,
+            bytes: if bytes == 0 { 0 } else { bytes | ON_STAGE },
         })
     }
+    /// How many, and whether they all are on the stage.
     #[inline(always)]
     pub fn bytes(self) -> u32 {
         self.bytes
     }
-    /// Where it begins.
+    /// Where its first bytes are, unless they are on the stage.
     ///
     /// # Safety-usable invariant
     ///
     /// 64 bytes from there on are in the memory of the program.
     #[inline(always)]
     pub fn start(self) -> u32 {
-        self.room.at
+        self.registers
     }
     /// Puts a long one onto the stage. A walk under the lock writes over it there, so it goes before each call of the kernel.
     #[inline(always)]
@@ -284,15 +309,19 @@ impl Path {
     #[inline(always)]
     fn send_to(self, offset: u32) {
         if self.bytes > REGISTERS {
-            send_whole(self.room, offset);
+            send_whole(self.text, offset);
         }
     }
 }
 #[inline(never)]
 fn send_whole(mut path: Span, mut offset: u32) {
-    while !path.is_empty() {
+    while path.bytes >= REGISTERS {
         put_whole(offset, path.split_off(REGISTERS));
         offset += REGISTERS;
+    }
+    // At the end of the memory, and nowhere else.
+    if !path.is_empty() {
+        put(offset, path);
     }
 }
 
@@ -367,6 +396,12 @@ impl Pieces {
     #[inline(always)]
     pub fn gather(&mut self, most: u32) -> u32 {
         self.walk(most, put)
+    }
+    /// Puts the next `most` bytes into the pages that the kernel has taken for this Worker, behind those that are there already.
+    /// Answers how many there were.
+    #[inline(always)]
+    pub fn pour(&mut self, most: u32) -> u32 {
+        self.walk(most, |_, part| stage::pour(part.at, part.bytes))
     }
     /// Puts the first `most` bytes of the stage where the list says. Answers how many had a place.
     #[inline(always)]

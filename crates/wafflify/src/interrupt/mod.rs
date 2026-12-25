@@ -262,11 +262,8 @@ pub(crate) fn instrument_companion(
     rewrite(bytes, options, &[], None, None, check::written)
 }
 
-fn choose(bytes: &[u8], kept: &[u32]) -> Result<Entries, InterruptError> {
-    Ok(Entries::Some(entries::choose(
-        &Calls::read(bytes, false)?,
-        kept,
-    )))
+fn choose(bytes: &[u8]) -> Result<Entries, InterruptError> {
+    Ok(Entries::Some(entries::choose(&Calls::read(bytes, false)?)))
 }
 
 fn checked(

@@ -12,7 +12,7 @@ use crate::waits::wake_waiters;
 use abi::layout::{FileKind, WorkerState, taken_over};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
-use ground::ids::{FileId, Slot, WorkerId};
+use ground::ids::{FileId, Owner, Slot, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::files::BlockOwner;
 use ground::tables::global;
@@ -43,7 +43,7 @@ pub extern "C" fn condemn(caller: u32, gone: u32, now: Moment) -> Answer {
 pub unsafe extern "C" fn take_over(caller: u32, gone: u32) -> i32 {
     let (me, mut outside) = begin(caller);
     // SAFETY: by the contract of this function `gone` has stopped. This is the start of a call, so without the lock.
-    let settled = unsafe { lock::take_over(&mut outside, me.worker, WorkerId::at(gone)) };
+    let settled = unsafe { lock::take_over(&mut outside, me.worker, Owner::at(gone)) };
     settled.unwrap_or(taken_over::NOT_THEIRS)
 }
 /// After `take_over`: the Worker `gone` writes nothing any more, so what it had can be somebody else's. Everybody looks again,
@@ -88,6 +88,36 @@ fn forget(me: Locked, programs: &Programs) {
             me.set(word, 0);
         }
     }
+}
+/// The page gives this Worker nothing any more, if it has still had nothing to do since `stamp` and no process lives there, such as
+/// one without a program that holds connections. Answers whether that is so.
+#[unsafe(no_mangle)]
+pub extern "C" fn end_resting(caller: u32, resting: u32, stamp: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let resting = WorkerId::at(resting);
+    lock::with(&mut outside, me.worker, |locked| {
+        let row = resting.row();
+        let rests = row.state().is(WorkerState::Idle)
+            && row.load().is(0)
+            && row.used().is(stamp)
+            && running_in(resting).next().is_none();
+        if rests {
+            locked.set(row.state(), WorkerState::Dead);
+        }
+        Ok::<_, Refusal>(rests)
+    })
+    .into()
+}
+/// The page gives up the whole system, and nobody uses the tables afterwards. Every Worker is told to stop and woken, so that none
+/// sleeps when the page ends it: Chromium would keep a sleeping one for two seconds.
+#[unsafe(no_mangle)]
+pub extern "C" fn dismiss_all(caller: u32) -> Answer {
+    for_everybody(caller, |locked| {
+        for worker in WorkerId::first(WorkerId::MOST) {
+            locked.retire(worker);
+        }
+        Ok(())
+    })
 }
 /// The disk Worker is gone, and what it was doing has ended. It may have taken some from the list of who waits for it, and told
 /// them nothing.

@@ -1,10 +1,11 @@
 /** Names of other computers, servers of programs, and sockets that end in the page. */
 import type { PreviewRequest } from "../../../browser/net/http1.ts"
-import type { IpFamily } from "../../../browser/net/net-constants.ts"
+import type { IpFamily, LookupFamily } from "../../../browser/net/net-constants.ts"
 import type { NetworkEgress } from "../../../browser/net/outbound.ts"
 import type {
   ConnectionSink,
   PreviewConnection,
+  PreviewConnectOptions,
   PreviewRequestOptions,
   PreviewSink,
 } from "../../../preview/connection.ts"
@@ -15,7 +16,7 @@ export interface RuntimeNetwork {
   readonly runtimeId: string
   /**
    * Resolve `hostname` as a guest's `getaddrinfo` does: an IP literal, the runtime root's
-   * `/etc/hosts`, then DNS through the kernel forwarder under `options.egress`.
+   * `/etc/hosts`, then DNS under `options.egress`.
    */
   lookup(
     hostname: string,
@@ -26,16 +27,10 @@ export interface RuntimeNetwork {
   resolveListener(handle: RuntimeNetworkListenerHandle): RuntimeNetworkListenerRoute | undefined
 }
 
-type RuntimeNetworkLookupFamily = 0 | 4 | 6
-
-/** What a lookup asks for. Only these cross a guest worker's request channel. */
-export interface NetLookupOptions {
-  readonly family?: RuntimeNetworkLookupFamily
+export interface RuntimeNetworkLookupOptions {
+  readonly family?: LookupFamily
   /** getaddrinfo(3) `ai_flags` bits, with musl's values. */
   readonly hints?: number
-}
-
-export interface RuntimeNetworkLookupOptions extends NetLookupOptions {
   /** Whose `resolve` answers the DNS queries. Without one, DNS answers `SERVFAIL`. */
   readonly egress?: NetworkEgress
   /** Aborting it rejects the lookup with its reason and drops its pending DNS queries. */
@@ -101,7 +96,7 @@ export interface RuntimeNetworkListener {
 /** Owner-side route to exactly one binding. Stale routes return false or null. */
 export interface RuntimeNetworkListenerRoute {
   request(req: PreviewRequest, sink: PreviewSink, options?: PreviewRequestOptions): boolean
-  connect(sink: ConnectionSink): PreviewConnection | null
+  connect(sink: ConnectionSink, options: PreviewConnectOptions): PreviewConnection | null
 }
 
 export interface PeerCredentials {
@@ -129,7 +124,8 @@ export interface ReceivedTransfer {
   }[]
 }
 
-const LocalOp = {
+/** What a service asks for over the port of its listener, and what it hears. */
+export const LocalOp = {
   Send: "send",
   Receive: "receive",
   Close: "close",

@@ -7,6 +7,7 @@ import {
   close,
   CREATE,
   CWD,
+  fillFarApart,
   freezePages,
   GROUP,
   MEMORY,
@@ -33,6 +34,7 @@ const rename = (p: Program, from: string, to: string): Answer =>
 const winding = (directory: string, name: string): string => `${directory}${"./".repeat(70)}${name}`
 const [LONGEST, TOO_LONG] = ["n".repeat(255), "n".repeat(256)] as const
 const LONGEST_PATH = 4095
+const FAR = 0xffff_fff0
 
 /** The caller has a directory open that nobody names any more. */
 function workInRemoved(p: Program): void {
@@ -47,8 +49,10 @@ function fileInMemory(p: Program): void {
   p.write(0, 3 * PAGE)
   close(p, 0)
 }
-function watched({ world: { files } }: Program): void {
-  files.w[Head.WATCHED] = Change.DELETED
+const watched = ({ world: { files } }: Program): void =>
+  void (files.w[Head.WATCHED] = Change.DELETED)
+/** Whoever changes something says that then. */
+function witnessed({ world: { files } }: Program): void {
   files.witness = {
     tell: () => {},
     tellOpen: () => {},
@@ -92,7 +96,10 @@ export const NAME_CASES: Cases = {
   "make a directory that somebody watches": {
     notInRust: true,
     prepare: watched,
-    call: (p) => mkdir(p, "/open/more"),
+    call: (p) => {
+      witnessed(p)
+      return mkdir(p, "/open/more")
+    },
   },
 
   // ---- symlink ----
@@ -104,6 +111,9 @@ export const NAME_CASES: Cases = {
   "make a link with a text that is too long": {
     notInRust: true,
     call: (p) => symlink(p, "t".repeat(LONGEST_PATH + 1), "/open/link"),
+  },
+  "make a link with a text outside the memory": {
+    call: (p) => p.call("path_symlink", { at: FAR, length: 100 }, CWD, "/open/link"),
   },
   "make a link without a text": { call: (p) => symlink(p, "", "/open/link") },
   "make a link where a file is": { call: (p) => symlink(p, "b", "/open/a") },
@@ -248,6 +258,10 @@ export const NAME_CASES: Cases = {
     },
     call: (p) => unlink(p, "/open/a"),
   },
+  "remove a file in several steps": {
+    prepare: (p) => fillFarApart(p, "/open/file"),
+    call: (p) => unlink(p, "/open/file"),
+  },
   "remove a file in memory": { prepare: fileInMemory, call: (p) => unlink(p, `${MEMORY}/file`) },
   "remove a directory as if it were a file": { call: (p) => unlink(p, "/open/d") },
   "remove a dot as if it were a file": { call: (p) => unlink(p, "/open/.") },
@@ -258,7 +272,10 @@ export const NAME_CASES: Cases = {
   "remove a file that somebody watches": {
     notInRust: true,
     prepare: watched,
-    call: (p) => unlink(p, "/open/a"),
+    call: (p) => {
+      witnessed(p)
+      return unlink(p, "/open/a")
+    },
   },
   "remove a file and make it again": {
     prepare: (p) => unlink(p, "/open/a"),
@@ -294,6 +311,8 @@ export const NAME_CASES: Cases = {
   },
   // The names of both come from its row, so the next one that gets it must not find them.
   "make a file where a directory was before": {
+    // The write takes its pages first. Whoever clears up after a Worker that is gone gives them back.
+    isInPieces: true,
     prepare: (p) => {
       mkdir(p, "/open/went")
       for (const name of ["a", "b"]) mkdir(p, `/open/went/${name}`)

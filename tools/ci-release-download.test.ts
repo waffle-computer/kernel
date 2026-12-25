@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { releaseCacheKey, releaseDownload as downloadRelease } from "./ci-release-download.ts"
-import { selectNodeRelease } from "./ci-bootstrap-tools.ts"
+import { setupTools } from "./ci-bootstrap-tools.ts"
 
 const url = "https://github.com/owner/project/releases/download/v1/input.tgz"
 const api = "https://api.github.com/repos/owner/project/releases/tags/v1"
@@ -313,47 +313,6 @@ test("CI without a token fails closed on a cold cache", () => {
   expect(result.stderr).toContain("require GITHUB_TOKEN")
 })
 
-test("bootstrap preserves exact selectors and resolves a major to the newest stable Linux x64 build", () => {
-  const release = (version: string, stable = true) => ({
-    version,
-    stable,
-    files: [
-      {
-        platform: "linux",
-        arch: "x64",
-        download_url: `https://github.com/actions/node-versions/releases/download/${version}/node-${version}-linux-x64.tar.gz`,
-      },
-    ],
-  })
-  const manifest = [
-    release("26.9.0"),
-    release("26.12.1"),
-    release("26.13.0"),
-    release("27.0.0", false),
-  ]
-  expect(selectNodeRelease(manifest, "26").version).toBe("26.13.0")
-  expect(selectNodeRelease(manifest, "26.12.1").version).toBe("26.12.1")
-  expect(() => selectNodeRelease(manifest, "latest")).toThrow("Unsupported")
-  expect(() => selectNodeRelease(manifest, "24")).toThrow("Missing")
-  expect(() =>
-    selectNodeRelease(
-      [
-        {
-          ...release("26.12.1"),
-          files: [
-            {
-              platform: "linux",
-              arch: "x64",
-              download_url: "https://unrelated.example/node.tar.gz",
-            },
-          ],
-        },
-      ],
-      "26",
-    ),
-  ).toThrow("Invalid")
-})
-
 test("cache inventory is stable on warm runs, grows for new URLs and ignores interrupted stages", async () => {
   await scratch(async (cache) => {
     const empty = await releaseCacheInventory(cache)
@@ -426,7 +385,7 @@ test("bootstrap exposes bunx and can provision the same Bun version twice", asyn
       GITHUB_PATH: output,
       CI_RELEASE_CACHE: cache,
       CI_BUN_VERSION: "1.4.4",
-      CI_NODE_VERSION: "",
+      CI_NODE_RELEASE: "",
       GITHUB_ACTIONS: "true",
       GITHUB_TOKEN: "",
     }
@@ -441,6 +400,114 @@ test("bootstrap exposes bunx and can provision the same Bun version twice", asyn
       expect(bunx.status, bunx.stderr).toBe(0)
       expect(bunx.stdout.trim()).toBe("1.4.4")
     }
+  })
+})
+
+const nodeUrl =
+  "https://github.com/actions/node-versions/releases/download/24.1.0-1/node-24.1.0-linux-x64.tar.gz"
+const bunUrl = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip"
+/** Archives with programs that only say their version. */
+async function toolArchives(
+  root: string,
+): Promise<Record<"node" | "bun", Uint8Array<ArrayBuffer>>> {
+  const fixture = join(root, "fixture")
+  await mkdir(join(fixture, "node/bin"), { recursive: true })
+  await mkdir(join(fixture, "bun-linux-x64"), { recursive: true })
+  const mode = 0o755
+  await writeFile(join(fixture, "node/bin/node"), "#!/bin/sh\necho v24.1.0\n", { mode })
+  await writeFile(join(fixture, "bun-linux-x64/bun"), "#!/bin/sh\necho 1.4.4\n", { mode })
+  const cwd = fixture
+  expect(spawnSync("tar", ["-czf", "node.tar.gz", "node"], { cwd }).status).toBe(0)
+  expect(spawnSync("zip", ["-q", "bun.zip", "bun-linux-x64/bun"], { cwd }).status).toBe(0)
+  return {
+    node: await readFile(join(fixture, "node.tar.gz")),
+    bun: await readFile(join(fixture, "bun.zip")),
+  }
+}
+const lost = (): TypeError => new TypeError("terminated", { cause: new Error("other side closed") })
+/** The first bytes of an archive, and then the connection breaks. */
+const cutOff = (bytes: Uint8Array): Response => {
+  let isFirst = true
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!isFirst) return controller.error(lost())
+        isFirst = false
+        controller.enqueue(bytes.slice(0, 20))
+      },
+    }),
+  )
+}
+/** Sets the tools up with these answers, one after the other for each URL. Says what was asked for and how long it paused. */
+async function setUpWith(
+  root: string,
+  answers: Readonly<Record<string, (() => Response)[]>>,
+  nodeRelease = "24.1.0-1",
+) {
+  const asked: string[] = []
+  const pauses: number[] = []
+  const download = async (input: string): Promise<Response> => {
+    asked.push(input)
+    return answers[input]!.shift()!()
+  }
+  const sleep = async (milliseconds: number): Promise<void> => {
+    pauses.push(milliseconds)
+  }
+  const paths = setupTools(join(root, "tools"), "1.4.4", nodeRelease, { download, sleep })
+  const problem = await paths.then(
+    () => undefined,
+    (error: unknown) => String(error),
+  )
+  return { asked, pauses, problem }
+}
+const status = (code: number) => (): Response => new Response(null, { status: code })
+const fails = (error: Error) => (): Response => {
+  throw error
+}
+
+test("bootstrap asks again when a server is busy or a connection breaks", async () => {
+  await scratch(async (root) => {
+    const { node, bun } = await toolArchives(root)
+    const result = await setUpWith(root, {
+      [nodeUrl]: [status(503), () => cutOff(node), () => new Response(node)],
+      [bunUrl]: [fails(lost()), status(429), () => new Response(bun)],
+    })
+    expect(result).toEqual({
+      asked: [nodeUrl, nodeUrl, nodeUrl, bunUrl, bunUrl, bunUrl],
+      pauses: [1000, 2000, 1000, 2000],
+      problem: undefined,
+    })
+  })
+})
+
+test("bootstrap gives up after a few bad answers", async () => {
+  await scratch(async (root) => {
+    const result = await setUpWith(root, {
+      [nodeUrl]: [status(503), status(503), status(503)],
+    })
+    expect(result.asked).toHaveLength(3)
+    expect(result.problem).toBe("Error: node download failed: HTTP 503")
+  })
+})
+
+test.each([
+  ["a missing file", status(404), "Error: node download failed: HTTP 404"],
+  ["a wrong checksum", fails(new Error("SHA-256 mismatch")), "Error: SHA-256 mismatch"],
+])("bootstrap doesn't ask again after %s", async (_, answer, problem) => {
+  await scratch(async (root) => {
+    const result = await setUpWith(root, { [nodeUrl]: [answer] })
+    expect(result).toEqual({ asked: [nodeUrl], pauses: [], problem })
+  })
+})
+
+test.each(["24", "24.1.0", "latest"])("bootstrap refuses %s as a Node release", async (release) => {
+  await scratch(async (root) => {
+    const result = await setUpWith(root, {}, release)
+    expect(result).toEqual({
+      asked: [],
+      pauses: [],
+      problem: `Error: Node release must be exact: ${release}`,
+    })
   })
 })
 

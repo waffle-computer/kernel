@@ -26,10 +26,10 @@ leaking requests and cookies across tabs. Requests for
 `/assets/app.js` or `/api/data` bypass the prefix, as do redirects to `/`.
 Root-scoped cookies and service workers can affect the host and other previews.
 
-**Local development uses the same transport.** Use distinct `localhost` ports
-or subdomains such as `http://<port>.localhost:8080`. Both use the same
-`PreviewRouter` and `PreviewHostRelay` APIs as production, so Waffle needs only
-one transport and one message protocol.
+**Local development uses the same transport.** Give each preview a name of its
+own, such as `http://<port>.localhost:8080`. It uses the same `PreviewRouter`
+and `PreviewHostRelay` APIs as production, so Waffle needs only one transport
+and one message protocol.
 
 ## Root previews
 
@@ -60,7 +60,7 @@ if (!binding) throw new Error("Start the guest server on port 3000 first")
 const server: PreviewServer = {
   request: (_, request, sink, options?: PreviewRequestOptions) =>
     binding.request(request, sink, options),
-  connect: (_, sink) => binding.connect(sink),
+  connect: (_, sink, options) => binding.connect(sink, options),
 }
 
 const previews = new PreviewRouter({
@@ -84,14 +84,56 @@ const appURL = previews.url(port, "/?value=query#section")
 `originForPort(port): string` must return only an HTTP(S) origin root. Paths,
 queries, fragments, credentials, and non-HTTP(S) schemes are rejected.
 `bindHost` captures the origin once and lazily loads the host relay module on
-first call. `url(port, path)` throws until a live relay exists for that port,
-rejects paths that escape the bound origin, and never falls back to a path
-prefix.
+first call. It rejects the origin of the document that owns the runtime with a
+`TypeError`, so a missing setting cannot put guest scripts beside your own data.
+`url(port, path)` throws until a live relay exists for that port, rejects paths
+that escape the bound origin, and never falls back to a path prefix.
 
 `PreviewRouter` allocates one `owner` UUID and enforces that each live origin
 identifies only one virtual port on that router. Callers that invoke
 `createPreviewHostRelay` directly supply their own `owner` and `originPort`
 lookup without a global registry.
+
+## Which program is shown
+
+`listener.owner` in the snapshot names the program behind a port: its PID and
+the job it belongs to. The kernel derives it from who holds the listening
+socket, as `ss -p` does on Linux. A server that forks for each connection stays
+the owner. When it ends and children keep the socket, the oldest of them is the
+owner. The snapshot lists only servers of programs, and not the page's own name server.
+
+A route leads to one listener and never to a port of the computer. When that
+listener closes, or another one gets the connections for its port,
+`binding.request` returns `false` and `binding.connect` returns `null`, also
+when another server has bound the same port since. Take a new listener from the
+snapshot, register it, and bind the host again.
+
+## Embedding the page
+
+Put the preview on another site than your page, not only on another port:
+cookies ignore the port, and the server behind the preview gets those marked
+`HttpOnly` too. Show it in a sandboxed frame, so that its scripts cannot lead
+your tab to another address:
+
+```ts
+const frame = document.createElement("iframe")
+frame.sandbox.add("allow-scripts", "allow-same-origin")
+frame.src = previews.url(port)
+```
+
+`allow-same-origin` keeps the preview's own origin, which its storage and
+WebSockets need. It gives no access to yours. The sandbox does not cover the
+history of the tab: `history.back()` in the preview can move your page back.
+Treat it like the browser's own button, and save what must not be lost.
+
+Send `Cross-Origin-Resource-Policy: same-origin` or the
+`Content-Security-Policy` directive `frame-ancestors` with your own page, so
+that a preview cannot show it in a frame of its own.
+
+A page with `SharedArrayBuffer` can embed the preview only when the host adds
+`Cross-Origin-Embedder-Policy: require-corp` and `Cross-Origin-Resource-Policy:
+cross-origin` to every response. The host must answer only requests whose `Host`
+is the preview's own.
 
 ## Server transport and request options
 
@@ -106,8 +148,19 @@ lookup without a global registry.
   so guest servers see the public preview `Host` while keeping non-draining
   completion on normal HTTP responses and immediate reset on abort, timeout, or
   revocation.
-- `connect(port, sink)` opens a raw duplex stream for protocol upgrades. Closing
-  a raw connection drains queued writes before EOF.
+- `connect(port, sink, options)` opens a raw duplex stream for protocol
+  upgrades. Closing a raw connection drains queued writes before EOF. Aborting
+  `options.signal` drops them and resets the connection, also after a close.
+  `write` answers with a receipt that settles when its bytes no longer wait for
+  the server. Wait for the receipts: when 1 MiB waits already, the next write
+  ends the connection with the error `the server does not read what it is sent`.
+  Each message counts 512 bytes more than it has, also an empty one.
+
+A `PreviewServer` of your own around `binding` must pass on everything, as the
+example above does: the `options` of `request` and `connect`, and the receipt of
+`write`. Without the `signal`, a closed relay leaves behind what its connections
+still send. With a receipt that comes too early, the host sends on although the
+server doesn't read, and the connection ends at 1 MiB.
 
 ## Direct relay API
 
@@ -130,8 +183,10 @@ lookup without a global registry.
   header pairs. Waffle validates and writes the upgrade head before returning
   the connection. The host then sends only trailing upgrade bytes and later
   duplex data. Waffle does not implement a native WebSocket server.
-- `relay.close()` revokes the grant and closes outstanding HTTP requests and
-  raw connections. The owner `AbortSignal`, a replacement `bindHost` call,
+- `relay.close()` revokes the grant and resets outstanding HTTP requests and
+  raw connections, also those that are closed and still send. Nothing of what a
+  server has not read stays in the page. The owner `AbortSignal`, a replacement
+  `bindHost` call,
   `unregister`, or registering a different server at the same port also revokes
   it. Registering the same server instance again preserves its live binding. A
   new server requires a fresh `bindHost` grant. Retirement attempts every
@@ -160,20 +215,26 @@ method, header pairs, and `ArrayBuffer | null` body. Socket opens carry the URL,
 method, and header pairs. Both carry the private authorization on the
 authenticated owner connection.
 
-Outputs carry acceptance, response head, data, end, or error. HTTP acceptance
+Outputs carry acceptance, response head, data, `pull`, end, or error. HTTP acceptance
 precedes the response head; socket acceptance precedes all raw output.
 `dispatch` resolves when that exchange ends and clears and closes its exchange.
 An HTTP `end` input cancels its request. Host lifetime revocation also
 interrupts a response waiting for pull credit. Inputs carry `pull`, `data`, or
-`end`. One `pull` acknowledges one HTTP data chunk. Socket data carries raw
-trailing upgrade bytes and later TCP bytes, not decoded WebSocket messages.
+`end`. One `pull` acknowledges one HTTP data chunk. On a socket the relay sends
+the `pull`: one output for each data input, in their order, once the server has
+room for those bytes. Socket data carries raw trailing upgrade bytes and later
+TCP bytes, not decoded WebSocket messages.
 Body buffers can transfer ownership; native wire adapters must copy or encode
 bytes when transfer is unavailable. `Request`, `Response`, and `ReadableStream`
 objects do not cross the wire.
 
-Request bodies are buffered; response chunks stream with pull credit. Raw
-sockets rely on the authenticated host transport to bound its send queue and
-propagate disconnect. Waffle restricts request URLs to the grant before
+Request bodies are buffered whole, so the host must limit their size. Response
+chunks stream with pull credit. For what a socket sends to the server, keep a
+few messages without a `pull` and stop reading from the browser at more, such as
+256 KiB: then an upload of any size waits outside the page. A host that goes on
+regardless loses the connection at 1 MiB. In the other direction raw sockets
+rely on the authenticated host transport to bound its send queue. It also
+propagates disconnect. Waffle restricts request URLs to the grant before
 serializing an upgrade. The host must not interpret arbitrary browser input as a
 host-control message.
 

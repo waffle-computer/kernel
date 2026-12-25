@@ -10,6 +10,10 @@ const ROOT = diskFile("root.ts")
 const VOLUME = diskFile("volume.ts")
 const HELD = diskFile("held.ts")
 const LOG = diskFile("segment-log.ts")
+const LOOP = diskFile("disk-loop.ts")
+
+/** While the browser has not answered, and only with the room that is there. */
+const SAVE_WHILE_BUSY = "    disk.save(true, true)\n"
 
 /** Every page that is read loses its last word. */
 const LAST_WORD_LOST: SuiteMutant = {
@@ -123,10 +127,22 @@ export const rootMutants: readonly SuiteMutant[] = [
   { ...OWN_RECORD_STRANGE, caughtBy: RootCheck.OWN },
 ]
 
-/** Each with the short history that finds it. */
-export interface FixedMutant extends SuiteMutant {
+/** Each with the short history that finds it, or with several. */
+export interface FixedMutant extends SearchMutant {
   readonly foundIn: FixedSearch
+  readonly alsoIn?: readonly FixedSearch[]
 }
+/** The disk Worker flushes while nobody waits. */
+const IDLE_FLUSH = "      if (!this.flushAgain()) this.pausedUntil = performance.now() + PAUSE_MS\n"
+/** From the first of these flushes on, something is left out, and every sync is answered as before. */
+const afterIdleFlush = (name: string, find: string, replace: string): SearchMutant => ({
+  name,
+  file: DISK,
+  find: IDLE_FLUSH,
+  replace: `      Object.assign(this, { wasIdle: true })\n${IDLE_FLUSH}`,
+  also: { name, file: DISK, find, replace },
+  caughtBy: FixedCheck.SAVED,
+})
 const LEFT_OUT_RECORD_STAYS: SuiteMutant = {
   // It leads to commits that the mount leaves out, and the next tree goes to the same blocks.
   name: "left-out-root-record-stays",
@@ -175,5 +191,177 @@ export const fixedMutants: readonly FixedMutant[] = [
   },
   { ...LEFT_OUT_RECORD_STAYS, caughtBy: FixedCheck.GONE, foundIn: FixedSearch.TREE_WRITTEN_TWICE },
   { ...GAP_NOT_TOLD, caughtBy: FixedCheck.TOLD, foundIn: FixedSearch.BIG_COMMIT },
+  {
+    // What is left of a first save can lie behind them.
+    name: "only-two-segments-tell-of-a-lost-first-save",
+    file: ROOT,
+    find: "segment * SEGMENT < file.getSize(); segment++)\n    if (!isBlank(",
+    replace: "segment < 2; segment++)\n    if (!isBlank(",
+    caughtBy: FixedCheck.TOLD,
+    foundIn: FixedSearch.BIG_FIRST_SAVE,
+  },
+  {
+    // The log still ends at the gap then, and the next mount leaves out what comes after that.
+    name: "change-goes-behind-the-gap",
+    file: DISK,
+    find: "const copies = this.mustStartOver ? [] : this.takeChanges()\n",
+    replace: "const copies = this.takeChanges()\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.CHANGE_DURING_SYNC,
+  },
+  {
+    // More can wait for the disk then than it has room for.
+    name: "programs-write-on-after-the-last-save",
+    file: DISK,
+    find: "    w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - 1\n    Atomics.store(w, Head.FULL, Errno.NOSPC)\n",
+    replace: "",
+    caughtBy: FixedCheck.ROOM,
+    foundIn: FixedSearch.LAST_SAVE_WITHOUT_ROOM,
+  },
+  {
+    name: "only-the-clock-brings-the-next-try",
+    file: diskFile("retries.ts"),
+    find: "    return this.isRefused && this.isChanged\n",
+    replace: "    return false\n",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.ROOM_AFTER_DELETION,
+  },
+  {
+    name: "deletion-does-not-wake-a-full-disk",
+    file: LOOP,
+    find: "const isGathering = unsaved && !disk.retries.waitsForNews\n",
+    replace: "const isGathering = unsaved\n",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.ROOM_AFTER_DELETION,
+  },
+  {
+    // The blocks are written over while a power cut can still bring back the commits that name them.
+    name: "flush-while-idle-counts-as-two",
+    file: DISK,
+    find: IDLE_FLUSH,
+    replace: `      this.held.flushed()\n${IDLE_FLUSH}`,
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    ...afterIdleFlush(
+      "saves-after-an-idle-flush-are-not-in-the-log",
+      "      if (isCommit) this.append()\n",
+      `      if (isCommit && !("wasIdle" in this)) this.append()
+      else if (isCommit) this.unlogged = []\n`,
+    ),
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    ...afterIdleFlush(
+      "contents-after-an-idle-flush-are-not-written",
+      "    this.space.write(this.staging.subarray(0, count * PAGE), block)\n",
+      `    if (!("wasIdle" in this))
+      this.space.write(this.staging.subarray(0, count * PAGE), block)\n`,
+    ),
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    // The next program has to make the others, and waits for them.
+    name: "one-flush-while-idle-and-then-none",
+    file: DISK,
+    find: IDLE_FLUSH,
+    replace: "      this.flushAgain()\n      this.pausedUntil = performance.now() + 3_600_000\n",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    name: "sync-is-never-answered",
+    file: DISK,
+    find: "    Atomics.store(this.w, Head.SYNC_DONE, want)\n",
+    replace: "",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    // Every sync is answered as if there had been one.
+    name: "no-flush-once-the-file-is-back",
+    file: DISK,
+    find: "    this.isOurs = false\n",
+    replace: "    this.isOurs = false\n    Object.assign(this, { isBack: true })\n",
+    also: {
+      name: "no-flush-once-the-file-is-back",
+      file: DISK,
+      find: "      this.space.file.flush()\n",
+      replace: `      if (!("isBack" in this)) this.space.file.flush()\n`,
+    },
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.LAST_SAVE_WITHOUT_ROOM,
+  },
+  {
+    // In all of these a program is told that something is saved, and only a power cut shows that it is not.
+    name: "only-the-first-flush-of-a-mount-is-made",
+    file: DISK,
+    find: "      this.space.file.flush()\n",
+    replace: "      if (this.flushes === 0) this.space.file.flush()\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.BIG_FIRST_SAVE,
+    alsoIn: [
+      FixedSearch.CHANGE_DURING_SYNC,
+      FixedSearch.LAST_SAVE_WITHOUT_ROOM,
+      FixedSearch.ROOM_AFTER_DELETION,
+      FixedSearch.IDLE_FLUSHES,
+      FixedSearch.ONE_MORE_TREE,
+      FixedSearch.PAGE_WITHOUT_TIME,
+    ],
+  },
+  {
+    name: "nobody-flushes-while-idle",
+    file: DISK,
+    find: "    return held.count > space.unused &&",
+    replace: "    return held.count < 0 &&",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    // The log since that tree began takes whole segments, and nothing gives them back in time.
+    name: "one-tree-has-to-do-for-all-of-the-log",
+    file: DISK,
+    find: "    if (this.w[Head.FAILED] === 0 && this.begin()) this.finishTree()\n",
+    replace: "    else if (this.begin()) this.finishTree()\n",
+    caughtBy: FixedCheck.ROOM,
+    foundIn: FixedSearch.ONE_MORE_TREE,
+  },
+  {
+    // The site's data can be gone by then. Writes and flushes would go on without an error.
+    name: "any-answer-counts-while-the-page-has-no-time",
+    file: LOOP,
+    find: "    const trustedUntil = this.askedAt + ASK_EVERY_MS\n",
+    replace: "    const trustedUntil = Infinity\n",
+    caughtBy: FixedCheck.TRUST,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // Whoever wants to add something asks with a sync, and takes that answer for a full disk.
+    name: "disk-is-called-full-while-the-page-has-no-time",
+    file: DISK,
+    find: " || this.mustStartOver || w[Head.FULL] !== 0) return false\n",
+    replace: " || this.mustStartOver) return false\n",
+    caughtBy: FixedCheck.ROOM,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // For what programs could write later.
+    name: "file-grows-while-the-page-has-no-time",
+    file: LOOP,
+    find: SAVE_WHILE_BUSY,
+    replace: "    disk.save(true)\n",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
+  {
+    // The next save after the answer brings all of it, so only a power cut before that shows it.
+    name: "sync-is-answered-without-a-save-while-the-page-has-no-time",
+    file: LOOP,
+    find: SAVE_WHILE_BUSY,
+    replace: "",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.PAGE_WITHOUT_TIME,
+  },
 ]
 export const leftOutMutants: readonly SuiteMutant[] = [LEFT_OUT_RECORD_STAYS]

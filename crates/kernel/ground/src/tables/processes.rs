@@ -9,9 +9,12 @@ use crate::abi::layout::{
 };
 use crate::abi::stored::Stored;
 use crate::abi::stored_as;
+use crate::abi::times::{Milliseconds, Moment};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{AppId, BlockId, Fd, FileId, MemoryId, ProgramId, Slot, TerminalId, WorkerId};
+use crate::ids::{
+    AppId, BlockId, Fd, FileId, MemoryId, Owner, ProgramId, Slot, TerminalId, WorkerId,
+};
 use crate::rows::{Field, piece, row, row_at};
 use crate::word::{Named, OneMore, OrMinusOne, OrZero, Word};
 
@@ -127,6 +130,11 @@ row! {
         app: Word<OrZero<AppId>> = APP;
         /// It is the page's own agent, which may take the last rows.
         is_page: Word<bool> = IS_PAGE;
+        /// The thread that sees to the alarm of this process, while one is set.
+        alarm_by: Word<OrZero<Slot>> = ALARM_BY;
+        /// When it rings, and how long after that it rings again, or 0.
+        alarm_at: Word<Moment> = ALARM_AT;
+        alarm_every: Word<Milliseconds> = ALARM_EVERY;
         /// All descriptors from here on are free.
         fd_high: Word<u32> = FD_HIGH;
         fds: [Word<OrZero<Descriptor>>; Fd::MOST as usize] = FDS;
@@ -217,10 +225,15 @@ impl Small for Pid {
 pub struct Uid(pub i32);
 impl Uid {
     pub const ROOT: Uid = Uid(kernel::ROOT_UID);
+    pub const PROGRAMS: Uid = Uid(kernel::USER);
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Gid(pub i32);
+impl Gid {
+    pub const ROOT: Gid = Gid(kernel::ROOT_UID);
+    pub const PROGRAMS: Gid = Gid(kernel::USER);
+}
 stored_as! {
     Pid: i32, Pid, |pid: Pid| pid.0;
     Uid: i32, Uid, |uid: Uid| uid.0;
@@ -235,6 +248,23 @@ pub enum Lives {
     /// With the page, or whoever else is no Worker for programs. It waits on its own wake word.
     Elsewhere(u32),
 }
+impl From<Owner> for Lives {
+    #[inline(always)]
+    fn from(owner: Owner) -> Lives {
+        Lives::with(owner.index())
+    }
+}
+impl Lives {
+    /// With whoever has this number.
+    #[inline(always)]
+    fn with(number: u32) -> Lives {
+        if number < WorkerId::MOST {
+            Lives::In(WorkerId::at(number))
+        } else {
+            Lives::Elsewhere(number)
+        }
+    }
+}
 impl Stored for Lives {
     type Bits = i32;
     type Read = Lives;
@@ -244,12 +274,7 @@ impl Stored for Lives {
         if bits == kernel::NONE {
             return Lives::Nowhere;
         }
-        let number = bits as u32;
-        if number < WorkerId::MOST {
-            Lives::In(WorkerId::at(number))
-        } else {
-            Lives::Elsewhere(number)
-        }
+        Lives::with(bits as u32)
     }
     #[inline(always)]
     fn bits(lives: Lives) -> i32 {
@@ -316,7 +341,7 @@ macro_rules! signals {
         )+}
     };
 }
-signals! { HUP ILL TRAP BUS FPE KILL SEGV CHLD CONT STOP TSTP TTIN TTOU URG WINCH CANCEL SYS }
+signals! { HUP ILL TRAP BUS FPE KILL SEGV PIPE ALRM CHLD CONT STOP TSTP TTIN TTOU URG WINCH CANCEL SYS }
 
 /// Some signals, each at the bit of its number. `CANCEL` is at bit 0.
 #[derive(Clone, Copy, PartialEq, Eq)]

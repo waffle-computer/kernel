@@ -18,6 +18,8 @@ import {
   signaled,
   startErrnoOf,
 } from "../../core.ts"
+import { Core, coreNamed } from "../../core/builds.ts"
+import { CheckedCore } from "../../core/checked.ts"
 import { type Page, pageOn } from "../page.ts"
 import { type Change, clear, put, RUNNABLE } from "./changes.ts"
 import { ending, execs, LARGE, LOOKED_AT, ONE, OTHER, spawns, SYSTEM, TWO } from "./programs.ts"
@@ -25,6 +27,7 @@ import { ending, execs, LARGE, LOOKED_AT, ONE, OTHER, spawns, SYSTEM, TWO } from
 export const HANG_MS = 120_000
 /** The Worker of another process, which has the same files. */
 const OTHER_WORKER = 3
+const MOST_LOOKS = 10_000
 
 export const boot = (options: Parameters<typeof bootWith>[3] = {}): Promise<SuspendHost> =>
   bootWith(
@@ -62,11 +65,71 @@ class WatchedFiles extends Files {
     return super.close(handle)
   }
 }
+/** Its steps are the calls for a start. What one of them does in Rust is a change of its own, or only a look. */
+class WatchedCore extends CheckedCore {
+  override findProgram(
+    ...given: Parameters<CheckedCore["findProgram"]>
+  ): ReturnType<CheckedCore["findProgram"]> {
+    between()
+    return super.findProgram(...given)
+  }
+  override openProgram(
+    ...given: Parameters<CheckedCore["openProgram"]>
+  ): ReturnType<CheckedCore["openProgram"]> {
+    between()
+    return super.openProgram(...given)
+  }
+  override openedProgram(
+    ...given: Parameters<CheckedCore["openedProgram"]>
+  ): ReturnType<CheckedCore["openedProgram"]> {
+    between()
+    return super.openedProgram(...given)
+  }
+  override readProgram(
+    ...given: Parameters<CheckedCore["readProgram"]>
+  ): ReturnType<CheckedCore["readProgram"]> {
+    between()
+    return super.readProgram(...given)
+  }
+  override forgetProgram(
+    ...given: Parameters<CheckedCore["forgetProgram"]>
+  ): ReturnType<CheckedCore["forgetProgram"]> {
+    between()
+    return super.forgetProgram(...given)
+  }
+}
+const WATCHED: Pick<HostOptions, "coreOf"> =
+  coreNamed(process.env.LAB_CORE) === Core.CHECKED
+    ? { coreOf: (modules, around) => new WatchedCore(modules, around) }
+    : {}
 /** Lets another Worker start every program, and starts what others give it. */
-class ApartHost extends SuspendHost {
+export class ApartHost extends SuspendHost {
   protected override mustLeave(): boolean {
     return true
   }
+}
+/** A second Worker beside that of `host`. It starts whatever that one doesn't. */
+export function beside(
+  { kernel: { memory, at }, image }: SuspendHost,
+  options: Pick<HostOptions, "compile" | "checked">,
+  Host = SuspendHost,
+  OwnFiles = Files,
+): SuspendHost {
+  const host = new Host(new Kernel(memory, at, 1), new OwnFiles(memory, at, 2), image, {
+    spread: Spread.NONE,
+    askTurn: (turn) => void setImmediate(turn),
+    companion: () => Promise.reject(new Error("nobody forks")),
+    ...options,
+  })
+  host.open()
+  return host
+}
+/** Once no program runs, only the instances count that these Workers keep. Bytes for a compiler that was told to stop count until it has. */
+export async function countIsRight(hosts: readonly SuspendHost[]): Promise<void> {
+  const { kernel } = hosts[0]!
+  const kept = (): number => hosts.reduce((sum, { slots }) => sum + slots.held, 0)
+  for (let i = 0; i < MOST_LOOKS && kernel.memoryHeld() !== kept(); i++) await Bun.sleep(1)
+  expect(kernel.memoryHeld()).toBe(kept())
 }
 /** How many files are open, by programs or by the Worker itself. */
 function openFiles({ kernel: { memory, at } }: SuspendHost): number {
@@ -102,21 +165,22 @@ export interface World extends Page {
    * steps.
    */
   run(dir: string, path: string, deed: Deed, step: number): Promise<number>
-  /** Nothing is left of the programs that have ended, and no file is open but those that were at the beginning. */
-  isClean(): void
+  /** Nothing is left of the programs that have ended, and no file is open or counts but those that were at the beginning. */
+  isClean(): Promise<void>
 }
 export async function world({ isApart = false, ...options }: Options = {}): Promise<World> {
   const Host = isApart ? ApartHost : SuspendHost
-  const host = await boot({ Files: WatchedFiles, Host, compile: compileChecked, ...options })
+  const host = await boot({
+    Files: WatchedFiles,
+    Host,
+    compile: compileChecked,
+    ...WATCHED,
+    ...options,
+  })
   const { files, kernel } = host
   const { memory, at } = kernel
-  if (isApart)
-    new Host(new Kernel(memory, at, 1), new WatchedFiles(memory, at, 2), host.image, {
-      spread: Spread.NONE,
-      askTurn: (turn) => void setImmediate(turn),
-      compile: compileChecked,
-      companion: () => Promise.reject(new Error("nobody forks")),
-    }).open()
+  const hosts = [host]
+  if (isApart) hosts.push(beside(host, { compile: compileChecked }, Host, WatchedFiles))
   await files.patient(() => files.makeDirs("/work/x"))
   for (const [name, bytes] of STARTERS) await files.put(`/work/${name}`, bytes, RUNNABLE)
   const other = new Files(memory, at, OTHER_WORKER)
@@ -142,10 +206,11 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
   for (const [name, , end] of STARTERS)
     expect(await run("/work/before", `/work/${name}`, NOTHING, 0)).toBe(end)
   const opened = openFiles(host)
-  const isClean = (): void => {
+  const isClean = async (): Promise<void> => {
     const wrong = auditFiles(host.kernel, files).concat(host.kernel.audit(), page.kernel.audit())
     expect(wrong).toEqual([])
     expect(openFiles(host)).toBe(opened)
+    await countIsRight(hosts)
   }
   return { ...page, other, run, isClean }
 }
@@ -199,6 +264,6 @@ export async function everyStep(
     expect(await run(dir, `${dir}/two`, NOTHING, 0)).toBe(OTHER)
     expect(await run(dir, "/usr/bin/system", NOTHING, 0)).toBe(SYSTEM)
     await clear(host.files, dir)
-    isClean()
+    await isClean()
   }
 }

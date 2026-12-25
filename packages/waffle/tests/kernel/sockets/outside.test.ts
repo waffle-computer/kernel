@@ -1,5 +1,5 @@
 /** What the page is told of connections that it holds. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { NetConnectError } from "../../../browser/net/outbound.ts"
 import {
   SharedStore,
@@ -13,18 +13,26 @@ import {
   newMemory,
   Ctl,
   EpollBit,
+  Errno,
   Domain,
   NetErrno,
+  Socket,
   newAddress,
   SocketType,
 } from "../core.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT } from "../../../kernel/sockets/names.ts"
-import { Outside } from "../../../kernel/sockets/outside.ts"
+import { IpFamily } from "../../../browser/net/net-constants.ts"
+import { listeningIn } from "../../../kernel/sockets/listening.ts"
+import { Outside, type Server } from "../../../kernel/sockets/outside.ts"
 
 const at = kernelLayout({ pages: 64 })
 const PORT = 80
+/** No server at all. */
+const NOBODY: Server = { port: PORT, number: 0, family: IpFamily.V4 }
 const byte = new Uint8Array(1)
+/** More than anything takes that is due at once. */
+const MOST_TURNS = 100
 const ignore = (): void => {}
 
 function world(): { page: Kernel; one: Kernel } {
@@ -74,11 +82,78 @@ test("a holder that was stopped leaves the tables to whoever has its row next", 
   expect(changes).toBe(0)
   const next = await Outside.start(page)
   expect(next.slot).toBe(stopped.slot)
-  await expect(stopped.dial(80)).rejects.toThrow("errno 8")
+  await expect(stopped.dial(NOBODY)).rejects.toThrow("errno 8")
   await stopped.stop()
-  await expect(next.dial(80)).rejects.toThrow("errno 14")
+  await expect(next.dial(NOBODY)).rejects.toThrow("errno 14")
   await next.stop()
 })
+
+test("a connection has the family of its server, and leads to no other server on that port", async () => {
+  const { page, one } = world()
+  const { sockets } = addedTo(one)
+  const slot = one.createHost(0)
+  const outside = await Outside.start(page)
+  for (const domain of [Domain.INET4, Domain.INET6]) {
+    const fd = sockets.open(slot, domain, SocketType.STREAM, true, true)
+    const file = one.file(slot, fd)
+    expect(sockets.bind(file, { ...newAddress(), domain, port: PORT })).toBe(0)
+    expect(sockets.listen(file, 1)).toBe(0)
+    const server = listeningIn(outside.sockets)[0]!
+    const connection = await outside.dial(server)
+    const own = (socket: number): number => outside.sockets.get(socket, Socket.Domain)
+    expect(await outside.on(connection, (file) => own(outside.sockets.socketOf(file)))).toBe(domain)
+    await expect(outside.dial({ ...server, number: server.number + 1 })).rejects.toThrow("errno 14")
+    one.close(slot, fd)
+    await expect(outside.dial(server)).rejects.toThrow("errno 14")
+  }
+  await outside.stop()
+})
+
+const FAMILIES = [
+  [Domain.INET4, Domain.INET4],
+  [Domain.INET6, Domain.INET6],
+  [Domain.INET4, Domain.INET6],
+  [Domain.INET6, Domain.INET4],
+] as const
+test.each(FAMILIES)(
+  "of two servers on one port, of the families %i and %i, no connection for one reaches the other",
+  async (firstDomain, secondDomain) => {
+    const { page, one } = world()
+    const { sockets } = addedTo(one)
+    const outside = await Outside.start(page)
+    const way = {
+      connect: () => Promise.reject(new NetConnectError("ECONNREFUSED", "nobody there")),
+    }
+    const gateway = await outside.gateway(way)
+    const bound = (domain: Domain) => {
+      const slot = one.createHost(0)
+      one.setProc(slot, P.Gateway, gateway)
+      const file = one.file(slot, sockets.open(slot, domain, SocketType.STREAM, true, true))
+      expect(sockets.bind(file, { ...newAddress(), domain, port: PORT })).toBe(0)
+      const hasSomebody = (): boolean => sockets.accept(slot, file, false, true, true) >= 0
+      return { slot, file, hasSomebody }
+    }
+    const first = bound(firstDomain)
+    // As long as it tries to reach another computer, the port is free for others.
+    const host = new Uint8Array(firstDomain === Domain.INET6 ? 16 : 4).fill(9)
+    const far = { ...newAddress(), domain: firstDomain, port: 1, isLocal: false, host }
+    const reach = (): number => sockets.connect(first.slot, first.file, far, true)
+    expect(reach()).toBe(-NetErrno.INPROGRESS)
+    const second = bound(secondDomain)
+    expect(sockets.listen(second.file, 1)).toBe(0)
+    let failure = reach()
+    for (; failure === -NetErrno.ALREADY; failure = reach()) await Bun.sleep(1)
+    expect(failure).toBe(-NetErrno.CONNREFUSED)
+    expect(sockets.listen(first.file, 1)).toBe(0)
+    // By age. The kernel takes the one whose socket is older.
+    const [older, newer] = listeningIn(outside.sockets)
+    await expect(outside.dial(older!)).rejects.toThrow("errno 14")
+    expect([first.hasSomebody(), second.hasSomebody()]).toEqual([false, false])
+    await outside.dial(newer!)
+    expect([first.hasSomebody(), second.hasSomebody()]).toEqual([true, false])
+    await outside.stop()
+  },
+)
 
 test("a Worker that holds connections and runs nothing is not sent away", async () => {
   const { page, one } = world()
@@ -100,9 +175,10 @@ test("a closed connection leaves the next one with its number alone", async () =
   sockets.bind(listener, { ...newAddress(), port: PORT, isAny: true })
   sockets.listen(listener, 8)
   const outside = await Outside.start(page)
-  const closed = await outside.dial(PORT)
+  const here = listeningIn(outside.sockets)[0]!
+  const closed = await outside.dial(here)
   await closed.close()
-  const next = await outside.dial(PORT)
+  const next = await outside.dial(here)
   expect(next.fd).toBe(closed.fd)
   await expect(closed.finish()).rejects.toThrow("errno 8")
   await closed.close()
@@ -178,5 +254,82 @@ test("a name server that finds its port taken gives its sockets back, and the ne
   await expect(outside.gateway(way)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
   one.end(program, 0)
   expect(await outside.gateway(way)).toBeGreaterThan(0)
+  await outside.stop()
+})
+
+/** A server of the page, and how a program connects to it: the errno, and the descriptor of its socket. */
+async function serving() {
+  const { page, one } = world()
+  const { sockets } = addedTo(one)
+  const outside = await Outside.start(page)
+  const listener = await outside.listen(PORT, 8)
+  const program = one.createHost(0)
+  const dial = (): number => {
+    const fd = sockets.open(program, Domain.INET4, SocketType.STREAM, true, true)
+    expect(
+      sockets.connect(program, one.file(program, fd), { ...newAddress(), port: PORT }, true),
+    ).toBe(0)
+    return fd
+  }
+  const read = (fd: number): number =>
+    sockets.read(program, one.file(program, fd), false, new Uint8Array(CHUNK), false)
+  return { page, one, outside, listener, program, dial, read }
+}
+const CHUNK = 65_536
+const until = async (isTrue: () => boolean): Promise<void> => {
+  while (!isTrue()) await Bun.sleep(1)
+}
+
+test("a listener goes on after its process had no descriptor left, and answers those who waited", async () => {
+  const { page, outside, listener, dial } = await serving()
+  const taken: number[] = []
+  const over = outside.acceptAll(listener, ({ fd }) => void taken.push(fd)).catch(String)
+  dial()
+  await until(() => taken.length === 1)
+  page.setProc(outside.slot, P.FileLimit, taken[0]! + 1)
+  dial()
+  dial()
+  await Bun.sleep(30)
+  expect(taken.length).toBe(1)
+  page.setProc(outside.slot, P.FileLimit, 0)
+  await until(() => taken.length === 3)
+  await listener.close()
+  expect(await over).toBe("Error: errno 8")
+  await outside.stop()
+})
+test("a connection that nobody would hear of is closed, and the listener goes on", async () => {
+  const { page, outside, listener, dial, read } = await serving()
+  let taken = 0
+  void outside.acceptAll(listener, () => void taken++).catch(ignore)
+  const full = spyOn(addedTo(page).epolls, "control").mockReturnValue(-Errno.NOSPC)
+  const lost = dial()
+  await until(() => read(lost) !== -Errno.AGAIN)
+  expect(taken).toBe(0)
+  full.mockRestore()
+  dial()
+  await until(() => taken === 1)
+  await outside.stop()
+})
+test("a start that finds no room for its epoll set leaves no process behind", async () => {
+  const { page } = world()
+  const full = spyOn(addedTo(page).epolls, "create").mockReturnValue(-Errno.NFILE)
+  await expect(Outside.start(page)).rejects.toThrow(`errno ${Errno.NFILE}`)
+  expect(page.counts().processes).toBe(0)
+  full.mockRestore()
+  await (await Outside.start(page)).stop()
+})
+test("whoever waits for room in a connection hears at once that the page has closed it", async () => {
+  const { outside, listener, dial } = await serving()
+  dial()
+  const connection = await outside.accept(listener)
+  await connection.write(new Uint8Array(CHUNK))
+  let end: unknown
+  void connection.write(byte).catch((error: unknown) => (end = String(error)))
+  await Bun.sleep(10)
+  expect(end).toBeUndefined()
+  await connection.close()
+  // The next look at the tables comes with a timer, and none runs out in here.
+  for (let turn = 0; turn < MOST_TURNS; turn++) await Promise.resolve()
+  expect(end).toBe("Error: errno 8")
   await outside.stop()
 })

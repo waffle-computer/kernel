@@ -1,6 +1,6 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
 use crate::calls::{Caller, Given};
-use crate::path::{Miss, Walk, Who, charge_links};
+use crate::path::{Everywhere, Miss, Walk, Who, charge_links, count_links_anew};
 use abi::Refusal;
 use abi::layout::{FileType, area, file_system, store, terminal_device};
 use core::arch::wasm32::*;
@@ -38,7 +38,7 @@ impl Head64 {
         to.put_vector(3 * VECTOR, self.3);
     }
     #[inline(always)]
-    fn at(from: &Bytes) -> Head64 {
+    pub fn at(from: &Bytes) -> Head64 {
         Head64(
             from.vector(0),
             from.vector(VECTOR),
@@ -109,12 +109,20 @@ impl Question {
         let entry = self.entry();
         self.recall(entry).filter(|&led| is_current(entry, led))
     }
+    /// The answer that this Worker remembers. `Torn` when it has none, or when that is no longer right.
+    #[inline(always)]
+    fn remembered(self) -> Result<&'static Found, Miss> {
+        let entry = self.entry();
+        let led = self.recall(entry).ok_or(Miss::Torn)?;
+        recalled(self.area, entry, led)
+    }
     /// Put the path where a walk reads it.
     #[inline(always)]
     pub fn lay_out(self) {
         if self.bytes <= PIECE_BYTES {
             self.path.put(self.area.path(Side::First));
         }
+        count_links_anew(self.area);
     }
 }
 /// A path that led somewhere still does while nothing moved. One that led nowhere may do so once there is a new name, or once
@@ -142,48 +150,50 @@ fn is_current(entry: &Kept, led: Led) -> bool {
 /// What `stat` tells, in the area.
 #[inline(always)]
 pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static Found, Refusal> {
-    let question = given.by(me)?;
-    let entry = question.entry();
-    let remembered = question.recall(entry).ok_or(Miss::Torn);
-    match remembered.and_then(|led| recalled(question.area, entry, led)) {
-        Ok(found) => return Ok(found),
-        Err(Miss::Refused(refusal)) => return Err(refusal),
-        Err(Miss::Torn) => {}
+    if let Some(question) = given.alone(me)
+        && let Some(found) = without_lock(outside, question?)
+    {
+        return found;
     }
-    let found = followed(outside, me, given, question);
-    charge_links(outside, question.area);
+    // Another thread could change where the path starts, or names keep changing. Under the lock nothing does.
+    let found = lock::with(outside, me.worker, |locked| {
+        let question = given.by(locked.quiet(), me)?;
+        question
+            .remembered()
+            .or_else(|miss| match miss {
+                Miss::Refused(_) => Err(miss),
+                Miss::Torn => look(question),
+            })
+            .map_err(|miss| match miss {
+                Miss::Refused(refusal) => refusal,
+                Miss::Torn => Refusal::NotHere,
+            })
+    });
+    charge_links(outside, me.area());
     found
 }
+/// Nothing when names kept changing.
 #[inline(always)]
-fn followed(
-    outside: &mut Outside,
-    me: Caller,
-    given: Given,
-    mut question: Question,
-) -> Result<&'static Found, Refusal> {
-    question.lay_out();
-    for _ in 0..TRIES {
-        let seen = look(question);
-        if !given.starts_at(me, question.start) {
-            question = given.by(me)?;
-            continue;
-        }
-        match seen {
-            Ok(found) => return Ok(found),
-            Err(Miss::Refused(refusal)) => return Err(refusal),
-            Err(Miss::Torn) => {}
-        }
+fn without_lock(outside: &Outside, question: Question) -> Option<Result<&'static Found, Refusal>> {
+    match question.remembered() {
+        Ok(found) => return Some(Ok(found)),
+        Err(Miss::Refused(refusal)) => return Some(Err(refusal)),
+        Err(Miss::Torn) => {}
     }
-    // Names keep changing, and under the lock they don't.
-    lock::with(outside, me.worker, |_| {
-        look(given.by(me)?).map_err(|miss| match miss {
-            Miss::Refused(refusal) => refusal,
-            Miss::Torn => Refusal::NotHere,
-        })
-    })
+    for _ in 0..TRIES {
+        let found = match look(question) {
+            Ok(found) => Ok(found),
+            Err(Miss::Refused(refusal)) => Err(refusal),
+            Err(Miss::Torn) => continue,
+        };
+        charge_links(outside, question.area);
+        return Some(found);
+    }
+    None
 }
 #[inline(always)]
 fn look(question: Question) -> Result<&'static Found, Miss> {
+    question.lay_out();
     let entry = question.entry();
     let Question {
         area,
@@ -256,7 +266,7 @@ fn stat_by_name(
     }
     let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0;
     let path = Head64::at(area.path(Side::First));
-    let mut walk = Walk::new(area, Who { uid, gid });
+    let mut walk = Walk::new(area, Who { uid, gid }, Everywhere);
     let walked = walk.follow(start, bytes, follow);
     if can_keep {
         // What was here is written over.
@@ -303,16 +313,21 @@ fn stat_by_name(
         Led::Nowhere(errno) => Told::Missed(errno.into()),
     }
 }
-/// A terminal has times of its own and more, and TypeScript knows them.
+/// The name of a terminal, or the console, which is one of them. Those have a mode, an owner and more of their own, and TypeScript
+/// knows them.
 #[inline(always)]
-fn is_terminal(row: &Inode) -> bool {
+pub fn is_terminal(row: &Inode) -> bool {
     const NUMBER_BITS: i32 = 8;
-    row.mode().get().is(FileType::Char)
-        && row.aux().get() >> NUMBER_BITS == terminal_device::PTY_MAJOR >> NUMBER_BITS
+    if !row.mode().get().is(FileType::Char) {
+        return false;
+    }
+    let number = row.aux().get();
+    number >> NUMBER_BITS == terminal_device::PTY_MAJOR >> NUMBER_BITS
+        || number == terminal_device::CONSOLE
 }
 /// Copies what an inode says, as programs want it. False if it was changing.
 #[inline(always)]
-fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
+pub fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
     /// The number of the file system and the mode: the volume, the type and the permissions, from the top.
     const VOLUME: u32 = 24;
     const SHOWN: u32 = 0xff << 16 | store::PERMISSIONS as u32;

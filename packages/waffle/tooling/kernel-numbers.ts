@@ -10,13 +10,20 @@
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
 import { RebootCommand } from "../core/control/boot-types.ts"
-import { AREA, KEPT } from "../kernel/core/area.ts"
+import { AREA, ASKED, KEPT, PROGRAM } from "../kernel/core/area.ts"
 import * as groups from "../kernel/core/memory-groups.ts"
 import {
+  ActsAs,
   Answer,
   Caller,
   Claimed,
   JobFor,
+  OpenHas,
+  OpenHow,
+  PageErrno,
+  PathHow,
+  PipeEnds,
+  SpawnHow,
   Step,
   TakenOver,
   WaitHow,
@@ -77,7 +84,7 @@ import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termi
 import { Master, PTY_MAJOR, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import * as wire from "../kernel/abi/wire.ts"
-import { LANES } from "../kernel/lane/runners.ts"
+import { CONSOLE } from "../kernel/devices/number.ts"
 
 /** The type that the constants have in Rust. */
 export enum RustType {
@@ -137,7 +144,7 @@ const states = (name: string, all: object): Numbers => ({
  * names for one number, such as those for "not supported", the first counts.
  */
 function errnos(): Readonly<Record<string, unknown>> {
-  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno].flatMap((part) =>
+  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno, PageErrno].flatMap((part) =>
     Object.entries(part).filter(([, value]) => typeof value === "number"),
   )
   const named = Object.entries(wire).filter(([name]) => /^E[A-Z\d]+$/.test(name))
@@ -195,7 +202,7 @@ const processes: readonly Numbers[] = [
   values("ready", Ready),
   values("signal", kernel.Signal),
   values("kept_rows", kernel.Kept),
-  values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, LANES, MODULE_TAG }),
+  values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, MODULE_TAG }),
   states("GroupRowKind", groups.GroupRowKind),
   fields("group_row", groups.GroupRow, groups.SHARED_GROUP_WORDS),
   states("Pinned", groups.Pinned),
@@ -271,7 +278,7 @@ const features: readonly Numbers[] = [
   values("feature", constantsOf(rows)),
   values("region", constantsOf(regions)),
   states("Device", Device),
-  values("terminal_device", { PTY_MAJOR }),
+  values("terminal_device", { PTY_MAJOR, CONSOLE }),
   values("file_system", FileSystem),
 ]
 /** What programs say, and what they are told. */
@@ -288,6 +295,7 @@ const program: readonly Numbers[] = [
   states("Whence", wire.Whence),
   states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
+  unsigned("mode_bit", wire.ModeBit),
   values("signal_mode", {
     ...wire.SignalMode,
     NO_CHILD_STOP: SPACE_CHILD_STOP,
@@ -307,12 +315,20 @@ const core: readonly Numbers[] = [
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
+  values("open_how", OpenHow),
+  unsigned("open_has", OpenHas),
+  unsigned("spawn_how", SpawnHow),
   values("job_for", JobFor),
   unsigned("claimed", Claimed),
+  unsigned("pipe_ends", PipeEnds),
   values("wait_how", WaitHow),
   values("taken_over", TakenOver),
+  states("ActsAs", ActsAs),
+  unsigned("path_how", PathHow),
   unsigned("area", AREA),
   fields("kept", KEPT),
+  fields("asked", ASKED),
+  fields("program", PROGRAM),
 ]
 
 export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)

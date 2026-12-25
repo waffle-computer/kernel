@@ -1,5 +1,6 @@
 /** What a Worker keeps about a process that lives in it. Everything others may need is in the shared tables. */
 import type { SpawnRequest, StringBlock } from "../abi/calls.ts"
+import type { Unfinished } from "./unfinished.ts"
 import { MAIN_THREAD } from "./kernel/layout.ts"
 import type { Callers } from "./fork-stack.ts"
 import type { Image, Program, Starting } from "./program.ts"
@@ -12,6 +13,8 @@ export interface Preparing {
   readonly child: Task
   /** How many of the file actions are done. */
   done: number
+  /** What the call of the next one remembers while the parent waits. */
+  readonly unfinished: Unfinished
 }
 
 export interface ThreadEntry {
@@ -50,9 +53,8 @@ export class Task {
   timer: ReturnType<typeof setTimeout> | undefined
   /** When its wait ends by itself, on the `performance.now()` clock. */
   deadline = Infinity
-  /** When its alarm rings, on the same clock, and how long after that it rings again, or 0. */
+  /** When it has to ring the alarm of its process, on the same clock, see `alarmOf`. */
   alarm = Infinity
-  alarmEvery = 0
   /** The descriptors its program began with, for one that asks. */
   inherited: readonly number[] = []
   /** It gave way at a loop check, and goes on after a turn of the event loop. */

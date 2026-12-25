@@ -23,7 +23,7 @@ pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
     .into()
 }
 #[inline(always)]
-fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
+pub fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     let (own, from) = (caller.thread, caller.process);
     let new = free_slot(me.quiet(), from.is_page().get()).ok_or(Errno::EAGAIN)?;
     // Whoever is told to end gets no child any more, as on Linux. A child would outlive the signal that was for its parent.
@@ -69,7 +69,7 @@ pub extern "C" fn create_host(caller: u32, uid: i32, gid: i32, now: f64) -> Answ
     lock::with(&mut outside, me.worker, |locked| {
         let new = free_slot(locked.quiet(), true).ok_or(Errno::EAGAIN)?;
         let slot = begin_leader(locked, new, None);
-        locked.fill(new.field(Process::worker), Lives::In(me.worker));
+        locked.fill(new.field(Process::worker), Lives::from(me.worker));
         locked.fill(new.field(Process::uid), Uid(uid));
         locked.fill(new.field(Process::gid), Gid(gid));
         locked.fill(new.field(Process::is_page), true);

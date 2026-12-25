@@ -52,6 +52,7 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
   const modules = await compileCore(buildOf(core, bytesOf))
   const isStepped = core !== Core.RUST
   answering.isStepped = isStepped
+  answering.isRepaired = true
   answering.tables = (at) => {
     const tables = newTables(at)
     const words = tables.buffer as unknown as SharedArrayBuffer
@@ -80,6 +81,7 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   now: never,
   of_shared: never,
   of_wall: never,
+  may_sleep: never,
   wait_for_lock: never,
   let_go: never,
   broken_pipe: never,
@@ -88,7 +90,9 @@ const NO_WAITS: Omit<Waits, "pause"> = {
 
 /** A test may look at every pause, see `store-check.ts`. */
 export const watch: {
-  stores?: (tables: WebAssembly.Memory, calls: InWorker) => (site: number, address: number) => void
+  stores?:
+    | ((tables: WebAssembly.Memory, calls: InWorker) => (site: number, address: number) => void)
+    | undefined
 } = {}
 /** Which Worker makes the calls, and how large its tables are. */
 export interface InWorker {
@@ -111,8 +115,12 @@ function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => vo
   const copy = (site: number, to: number, from: number, length: number): void => {
     look?.(site, to)
     step()
-    bytes.copyWithin(to, from, from + (length >>> 1))
+    const half = length >>> 1
+    // Where the two places overlap, the module would find bytes that have moved already.
+    const before = Math.abs(to - from) < length ? bytes.slice(to, to + half) : undefined
+    bytes.copyWithin(to, from, from + half)
     step()
+    if (before) bytes.set(before, to)
   }
   const fill = (site: number, to: number, value: number, length: number): void => {
     look?.(site, to)

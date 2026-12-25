@@ -3,7 +3,7 @@ use crate::calls::{Caller, begin};
 use crate::ends::can_signal;
 use crate::groups::{OWN, find, processes};
 use crate::signals::send;
-use abi::layout::{Errno, ProcessState, kernel};
+use abi::layout::{Errno, kernel};
 use abi::{Answer, Refusal};
 use ground::ids::Slot;
 use ground::lock::{self, Outside};
@@ -105,22 +105,19 @@ fn missing(pid: Pid, what: Sent) -> Result<(), Refusal> {
         Sent::Signal(_) => Err(Errno::EPERM.into()),
     }
 }
-/// All that the caller may signal, but neither itself nor process number 1. Only a system with a process number 1 has this.
+/// All but the caller and process number 1. Only a system with a process number 1 has this. As on Linux it is an error only when
+/// there is nobody else, not even one that has ended, and none when the caller may signal nobody of them.
 #[inline(always)]
 fn kill_everybody(outside: &mut Outside, me: Caller, what: Sent) -> Result<(), Refusal> {
     let own = me.thread.home().get();
     let Some(first) = global::first().load() else {
         return Err(Errno::ENOSYS.into());
     };
-    kill_each(outside, me, Some(me.process), what, |slot| {
-        let row = slot.row();
-        let is_over = row.state().is(ProcessState::Zombie);
-        slot != own
-            && slot != first
-            && !is_over
-            && !row.is_page().get()
-            && what.may_go(me.process, row)
-    })
+    let is_meant = |slot: Slot| slot != own && slot != first && !slot.row().is_page().get();
+    match kill_each(outside, me, Some(me.process), what, is_meant) {
+        Err(Refusal::Errno(Errno::EPERM)) => Ok(()),
+        answer => answer,
+    }
 }
 /// An error when there is nobody, or nobody that `from` may signal. The system may signal everybody, and so it is nobody here.
 #[inline(always)]

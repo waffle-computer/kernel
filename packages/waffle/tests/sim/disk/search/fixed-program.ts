@@ -8,10 +8,18 @@ import {
 import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import { APART } from "../../../../store/disk/root.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
-import { isContents, isLog, Recorder, type Write } from "../../../store/recorder.ts"
+import { isContents, isLog, isRoot, Recorder, type Write } from "../../../store/recorder.ts"
 import { Known } from "../known.ts"
+import { pageWithoutTime } from "./busy-page.ts"
 import { FixedCheck } from "./checks.ts"
 import { type FixedInput, FixedSearch } from "./fixed-input.ts"
+import {
+  changeDuringSync,
+  idleFlushes,
+  lastSaveWithoutRoom,
+  oneMoreTree,
+  roomAfterDeletion,
+} from "./full-volume.ts"
 import { Gap } from "./left-out-input.ts"
 import type { Mounted } from "./mounted.ts"
 import {
@@ -19,6 +27,7 @@ import {
   lastStep,
   look,
   replayed,
+  rowsOf,
   save,
   settled,
   storeOn,
@@ -26,17 +35,9 @@ import {
   withoutTree,
   write,
 } from "./recorded.ts"
-import { type Finding, findingOf, type Referee, Wrong } from "./referee.ts"
+import { fails, type Finding, findingOf, type Referee } from "./referee.ts"
 import { RefusingFile } from "./refusing-file.ts"
-
-const fails = (check: string, cause: string, detail = ""): never => {
-  throw new Wrong({ check, cause, detail })
-}
-/** Every row of so many answers. */
-function rowsOf<T>(answers: readonly T[], length: number): readonly (readonly T[])[] {
-  if (length === 0) return [[]]
-  return rowsOf(answers, length - 1).flatMap((row) => answers.map((one) => row.concat(one)))
-}
+import { cutPower, Told } from "./told.ts"
 
 // ---- A commit that a mount has wiped ----
 
@@ -172,6 +173,37 @@ function lostBeginning(): void {
     fails(FixedCheck.GONE, "a left-out commit comes back", `it reads ${now}`)
 }
 
+// ---- A first save of some megabytes, of which only the end is left ----
+
+const FIRST_PAGES = 600
+const SMALL: StoreSizes = { inodes: 64, dentries: 128, handles: 8, pages: 128 }
+const WIDE: StoreSizes = { ...SMALL, pages: 1024 }
+/** The first power cut takes both root records and all but one write. From then on every mount has to tell the page of it. */
+function bigFirstSave(): void {
+  const whole = new Recorder()
+  const { store } = tabOn(whole, WIDE)
+  if (!new Told().put(store, "/first", 1, FIRST_PAGES) || store.sync() !== 0)
+    throw new Error("the first save fails")
+  if (isTold(tabOn(whole.after(() => false))))
+    fails(FixedCheck.TOLD, "the page hears of a loss, and nothing was there")
+  for (const only of whole.steps.flat().filter((write) => !isRoot(write)))
+    goOnWithout(new Recorder(whole.after((_, { at }) => at === only.at)), only.at)
+}
+/** Save something else, and cut the power again. */
+function goOnWithout(file: Recorder, only: number): void {
+  const told = new Told()
+  const { store } = tabOn(file)
+  if (!told.put(store, "/next", 2, 1) || store.sync() !== 0) throw new Error("not saved")
+  told.saved(lastStep(file))
+  cutPower(file, SMALL, told, {
+    from: 0,
+    look: (tab, when) => {
+      if (!isTold(tab))
+        fails(FixedCheck.TOLD, "a lost first save is not told", `only ${only} is left, ${when}`)
+    },
+  })
+}
+
 // ---- A commit that is longer than a segment of the log ----
 
 const MANY: StoreSizes = { inodes: 40_000, dentries: 80_000, handles: 8, pages: 128 }
@@ -282,7 +314,7 @@ function refusedMark(refusals: number): void {
 
 interface FixedHistory {
   readonly checks: readonly string[]
-  run(referee: Referee): void
+  run(referee: Referee): void | Promise<void>
 }
 const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
   [FixedSearch.WIPED_COMMIT]: { checks: [FixedCheck.GONE], run: wipedCommit },
@@ -292,11 +324,36 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
   [FixedSearch.BIG_COMMIT]: { checks: [FixedCheck.SAVED, FixedCheck.TOLD], run: bigCommit },
   [FixedSearch.ONLY_LOOKS]: { checks: [FixedCheck.LOOKS], run: onlyLooks },
   [FixedSearch.SYNC_WITHOUT_ROOM]: { checks: [FixedCheck.SAVED], run: syncWithoutRoom },
+  [FixedSearch.BIG_FIRST_SAVE]: {
+    checks: [FixedCheck.SAVED, FixedCheck.TOLD],
+    run: bigFirstSave,
+  },
+  [FixedSearch.CHANGE_DURING_SYNC]: {
+    checks: [FixedCheck.SAVED, FixedCheck.ROOM],
+    run: changeDuringSync,
+  },
+  [FixedSearch.LAST_SAVE_WITHOUT_ROOM]: {
+    checks: [FixedCheck.SAVED, FixedCheck.ROOM],
+    run: lastSaveWithoutRoom,
+  },
+  [FixedSearch.ROOM_AFTER_DELETION]: {
+    checks: [FixedCheck.SAVED, FixedCheck.SOON],
+    run: roomAfterDeletion,
+  },
+  [FixedSearch.IDLE_FLUSHES]: {
+    checks: [FixedCheck.SAVED, FixedCheck.ROOM, FixedCheck.SOON],
+    run: idleFlushes,
+  },
+  [FixedSearch.ONE_MORE_TREE]: { checks: [FixedCheck.SAVED, FixedCheck.ROOM], run: oneMoreTree },
+  [FixedSearch.PAGE_WITHOUT_TIME]: {
+    checks: [FixedCheck.SAVED, FixedCheck.ROOM, FixedCheck.SOON, FixedCheck.TRUST],
+    run: pageWithoutTime,
+  },
 }
-export function play({ search }: FixedInput, referee: Referee): Finding | undefined {
+export function play({ search }: FixedInput, referee: Referee): Promise<Finding | undefined> {
   const { checks, run } = SEARCHES[search]
-  return findingOf(() => {
-    run(referee)
+  return findingOf(async () => {
+    await run(referee)
     for (const check of checks) referee.checked(check)
   })
 }

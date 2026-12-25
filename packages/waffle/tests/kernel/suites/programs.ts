@@ -1,5 +1,6 @@
 /** Runs the cases of `tests/programs` on Linux or on one of the kernels. */
-import { DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
+import { type Case, DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
+import { Core, coreNamed } from "../core/builds.ts"
 import { ENV, type Machine, programsOf, type Ran } from "../hosts/machine.ts"
 import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
@@ -11,6 +12,8 @@ import type { TestRun } from "../runner/test-run.ts"
 /** What a program left behind needs a moment to end. */
 const SETTLED_MS = 5000
 const LOOK_MS = 20
+/** Begins a line of errors about something that a machine doesn't always let happen, such as two threads that meet. */
+const UNTESTED = "not tested: "
 
 async function programs(run: TestRun): Promise<void> {
   const chosen = run.choose(withThreads(run, shareOf(run, await findCases(run.plan.wanted))))
@@ -20,8 +23,9 @@ async function programs(run: TestRun): Promise<void> {
   if (chosen.some(({ each }) => each.python)) await machine.addPython()
   for (const found of chosen) {
     const { name, each } = found
-    const known = each.fails?.[run.plan.engine === Engine.Linux ? Engine.Linux : run.plan.kernel]
-    await run.test(name, () => check(machine, found, longestFor(known)), { known })
+    const known = noteOf(run, each)
+    const note = (text: string): void => run.note(`${name}: ${text}`)
+    await run.test(name, () => check(machine, found, known, note), { known })
   }
   const wrong = await machine.audit()
   if (wrong.length > 0)
@@ -29,27 +33,46 @@ async function programs(run: TestRun): Promise<void> {
   await machine.dispose()
 }
 
+/** Why the kernel of this run is known to fail a case. */
+function noteOf({ plan: { engine, kernel } }: TestRun, { fails }: Case): string | undefined {
+  if (engine === Engine.Linux) return fails?.linux
+  const isInRust = engine !== Engine.Bun && coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
+  if (kernel === Kernel.Today || isInRust) return fails?.[kernel]
+  return fails?.typescript ?? fails?.new
+}
 async function check(
   machine: Machine,
   { area, shell, each }: FoundCase,
-  limitMs: number,
+  known: string | undefined,
+  note: (text: string) => void,
 ): Promise<string | undefined> {
   // The programs of its own folder come first.
   const env = { ...each.env, PATH: `${programsOf(area)}:${each.env?.PATH ?? ENV.PATH}` }
-  const own = { limitMs, ...each, env }
-  const problem =
-    "script" in own ? await runScript(machine, shell, own) : await runTerminal(machine, own)
-  return problem ?? (await leftOver(machine))
+  const own = { limitMs: longestFor(known), ...each, env }
+  if (!("script" in own)) return (await runTerminal(machine, own)) ?? (await leftOver(machine))
+  const { problem, untested } = await runScript(machine, shell, own)
+  untested.forEach(note)
+  // It is not right now only because nobody saw it fail.
+  const unseen = known === undefined ? undefined : untested[0]
+  return problem ?? (await leftOver(machine)) ?? unseen
+}
+interface Seen {
+  readonly problem: string | undefined
+  readonly untested: readonly string[]
 }
 async function runScript(
   machine: Machine,
   shell: string,
   each: ScriptCase & { readonly limitMs: number },
-): Promise<string | undefined> {
+): Promise<Seen> {
   const { script, env, input, status = 0, out, files = {}, limitMs } = each
   await machine.begin(files)
   const ran = await machine.run({ argv: [`/usr/bin/${shell}`, "-c", script], env, input, limitMs })
-  return ran.out === out && ran.status === status ? undefined : difference(each, status, ran)
+  const isRight = ran.out === out && ran.status === status
+  return {
+    problem: isRight ? undefined : difference(each, status, ran),
+    untested: ran.err.split("\n").filter((line) => line.startsWith(UNTESTED)),
+  }
 }
 async function runTerminal(machine: Machine, each: TerminalCase): Promise<string | undefined> {
   await machine.begin({})

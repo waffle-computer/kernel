@@ -82,4 +82,10 @@ export const FixedCheck = {
   SAVED: "fixed.saved",
   /** A tab that only looks takes the volume from nobody. */
   LOOKS: "fixed.looks",
+  /** A call that has room for it succeeds, and a deletion always can be saved. */
+  ROOM: "fixed.room",
+  /** What waits for room, or for more flushes, is done soon, also when no program asks for it. */
+  SOON: "fixed.soon",
+  /** Nobody hears that something is saved when the browser's last answer about the file is older than a second. */
+  TRUST: "fixed.trust",
 } as const

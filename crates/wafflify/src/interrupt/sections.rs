@@ -11,9 +11,7 @@ use super::{signatures, types};
 use crate::abi;
 use crate::functions::FunctionMap;
 use crate::hints::{self, FunctionHints};
-use crate::rewind_map::{
-    ClosureKind, FinalizeParams, MapPolicy, MapProfile, RewindMapDraft, non_hole_runs,
-};
+use crate::rewind_map::{FinalizeParams, MapPolicy, MapProfile, RewindMapDraft, non_hole_runs};
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
@@ -377,9 +375,6 @@ pub(crate) struct MapParts {
     exports: Vec<(String, u32)>,
     /// The functions `__wafflify_funcs` holds.
     runs: Vec<Range<u32>>,
-    /// Functions of the input that need the check at their entry: the companion takes each copy
-    /// from its function in the program, and expects it there.
-    kept: Vec<u32>,
     encoded: Vec<u8>,
 }
 
@@ -399,12 +394,6 @@ pub(crate) fn finalize_map(
     MapParts {
         exports,
         runs: non_hole_runs(total_functions, &map.func_holes()),
-        kept: draft
-            .closures
-            .iter()
-            .filter(|closure| closure.kind == ClosureKind::Lazy)
-            .map(|closure| closure.final_func_idx)
-            .collect(),
         encoded: map.encode(),
     }
 }
@@ -858,9 +847,8 @@ impl Entries {
     }
 }
 
-/// Chooses the entries of a module, given its bytes and the functions that need theirs in any
-/// case.
-pub(super) type Choose = fn(&[u8], &[u32]) -> Result<Entries, InterruptError>;
+/// Chooses the entries of a module, given its bytes.
+pub(super) type Choose = fn(&[u8]) -> Result<Entries, InterruptError>;
 
 /// The hints for `function`, if the next ones are for it. Hints must come in function order.
 fn take_hints<'h>(pending: &mut &'h [FunctionHints], function: u32) -> Option<&'h FunctionHints> {
@@ -989,9 +977,8 @@ pub(super) fn rewrite(
     if let Some(elements) = element_section(&input, &context, &mut stats, funcs_runs)? {
         output.set(id::ELEMENT, elements);
     }
-    let kept = map.map_or(&[][..], |map| map.kept.as_slice());
     let entries = match (choose, options.policy) {
-        (Some(choose), Policy::Circles) => choose(bytes, kept)?,
+        (Some(choose), Policy::Circles) => choose(bytes)?,
         _ => Entries::All,
     };
     let places = Places {

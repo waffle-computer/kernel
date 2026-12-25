@@ -2,7 +2,9 @@
 use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal, wire};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId, WorkerId};
+use crate::ids::{
+    BlockId, FifoId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId, WorkerId,
+};
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::Pid;
 use crate::word::{Named, OrMinusOne, OrZero, Word};
@@ -17,12 +19,19 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, a pipe or a timer.
+        /// What it is open on: a handle of the store, a pipe, a terminal, a timer or a FIFO. The kind says which of these it is.
+        target: Word<i32> = TARGET;
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
+        terminal: Word<TerminalId> = TARGET;
         timer: Word<TimerId> = TARGET;
+        fifo: Word<FifoId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
+        /// The handle on the name of a FIFO.
+        name: Word<OrZero<HandleId>> = AUX;
+        /// How often the other end of a FIFO had been opened when this one was. Whoever finds another number there has met somebody.
+        others: Word<u32> = OWN;
         /// How many want to hear of it as long as it is open.
         watches: Word<u32> = WATCHES;
         mark: Word<i32> = MARK;
@@ -48,9 +57,11 @@ crate::abi::stored_as! { FileFlags: i32, |bits: i32| FileFlags(bits as u32), |fl
 impl FileFlags {
     /// It is only a name. Nothing can be read or written.
     pub const PATH_ONLY: FileFlags = FileFlags(kernel::FILE_PATH_ONLY as u32);
+    /// It is a program that starts. Whoever may execute it needs no right to read it.
+    pub const TO_RUN: FileFlags = FileFlags(0);
     /// `access` is of the numbers in `layout::access`.
     #[inline(always)]
-    pub fn new(flags: i32, access: i32, is_path_only: bool) -> FileFlags {
+    pub const fn new(flags: i32, access: i32, is_path_only: bool) -> FileFlags {
         let path_only = if is_path_only {
             kernel::FILE_PATH_ONLY
         } else {
@@ -59,9 +70,12 @@ impl FileFlags {
         FileFlags((flags & kernel::FILE_FLAGS | access << kernel::FILE_ACCESS | path_only) as u32)
     }
     #[inline(always)]
+    pub fn is_path_only(self) -> bool {
+        self.0 & kernel::FILE_PATH_ONLY as u32 != 0
+    }
+    #[inline(always)]
     fn allows(self, wanted: i32) -> bool {
-        self.0 & kernel::FILE_PATH_ONLY as u32 == 0
-            && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
+        !self.is_path_only() && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
     }
     #[inline(always)]
     pub fn may_read(self) -> bool {
@@ -123,6 +137,11 @@ impl Descriptor {
     #[inline(always)]
     pub fn closes_with_exec(self) -> bool {
         self.0.get() & kernel::FD_CLOEXEC as u32 != 0
+    }
+    /// The same descriptor, but the host has opened it, see `is_of_host`.
+    #[inline(always)]
+    pub fn of_host(self) -> Descriptor {
+        Descriptor(self.0 | kernel::FD_PREOPEN as u32)
     }
     /// The host has opened it, for paths that start at the root. It stays open with `exec`, whatever the program says.
     #[inline(always)]

@@ -6,7 +6,7 @@
 //!
 //! What the end has to do is noted in the Worker's area. So the closure gets one register, and functions may pass it on.
 use crate::abi::Refusal;
-use crate::ids::{InodeId, WorkerId};
+use crate::ids::{InodeId, Owner};
 use crate::layout::DiskState;
 use crate::lock::{Ending, Held, Locked, Outside};
 use crate::rows::Cut;
@@ -22,6 +22,8 @@ pub enum Names {
     Come,
     /// One goes away or moves, so a path that led somewhere may not do so any more.
     Move,
+    /// They stay, but other users may search a directory now, so a path may lead somewhere else for them.
+    Stay,
 }
 /// The bits of `Area::at_end`.
 mod at_end {
@@ -48,7 +50,7 @@ impl<'held> Deref for Edit<'held> {
 #[inline(always)]
 pub fn edit<T, E: Ending>(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     work: impl FnOnce(Edit<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
     let Some(held) = Held::take_rarely(outside, worker) else {
@@ -77,7 +79,7 @@ pub(crate) fn end(held: Held, takes_back: bool) {
 #[inline(always)]
 pub fn edit_hot<T, E: Ending>(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     work: impl FnOnce(Edit<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
     let Some(held) = Held::take(outside, worker) else {
@@ -157,8 +159,8 @@ impl Edit<'_> {
     #[inline(never)]
     pub fn open_names(self, names: Names, one: InodeId, two: InodeId) {
         let (words, seq, other) = (head(), one.row().seq(), two.row().seq());
-        let opens_moved = names == Names::Move && is_even(words.moved());
-        let opens_names = is_even(words.names());
+        let opens_moved = names != Names::Come && is_even(words.moved());
+        let opens_names = names != Names::Stay && is_even(words.names());
         let opens_one = is_even(seq);
         let opens_two = two != one && is_even(other);
         let mut notes = self.notes();
@@ -191,7 +193,7 @@ impl Edit<'_> {
             bump(other);
             self.remember(two);
         }
-        settle(words.names());
+        settle(seq);
     }
     #[inline(always)]
     fn remember(self, inode: InodeId) {

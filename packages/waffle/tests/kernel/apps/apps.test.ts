@@ -207,7 +207,7 @@ test("one that is being killed has no more children, and one that got another si
 test("a signal that nobody has is refused, and hits nobody", () => {
   const { app, slot } = begin()
   for (const signal of [-1, 32, 33, 64]) expect(endApp(page, app, signal)).toBe(-Errno.INVAL)
-  expect([page.proc(slot, P.Kill), page.proc(slot, P.Pending)]).toEqual([0, 0])
+  expect([page.proc(slot, P.Kill), page.waitingSignals(slot)]).toEqual([0, 0])
   expect(endApp(page, app, 0)).toBe(0)
 })
 test("a start asks for another Worker only when none is free", () => {

@@ -2,6 +2,7 @@
  * The only way to the kernel's core: the tables that all Workers share, the file store in them, and the calls that work on
  * both under one lock. All other code imports it from here and never past this file.
  */
+export { ENXIO } from "./core-ts/abi/wire.ts"
 export { movesAtPlace } from "./core-ts/combined/at-place.ts"
 export { auditFiles } from "./core-ts/combined/audit.ts"
 export { CombinedCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
@@ -10,12 +11,20 @@ export { Device, FileSystem } from "./core-ts/combined/devices.ts"
 export { Files } from "./core-ts/combined/files.ts"
 export { holding } from "./core-ts/combined/holding.ts"
 export {
+  alarmOf,
+  type AlarmSetting,
+  readAlarm,
+  setAlarm,
+} from "./core-ts/combined/kernel/alarms.ts"
+export {
   Start,
+  Starting,
   appCount,
   endApp,
   hasBegun,
   isBeginning,
   startFor,
+  startLocked,
 } from "./core-ts/combined/kernel/apps.ts"
 export {
   codeOf,
@@ -23,7 +32,7 @@ export {
   startErrnoOf,
   valueOf,
 } from "./core-ts/combined/kernel/child-status.ts"
-export { Over, endEverybody, forceStop, programsLeft } from "./core-ts/combined/kernel/first.ts"
+export { Over, programsLeft } from "./core-ts/combined/kernel/first.ts"
 export {
   type BellOf,
   Condemned,
@@ -48,11 +57,13 @@ export {
   HOME,
   I,
   Job,
+  LANES,
   LEAVING,
   MAX_PROGRAMS,
   MAX_SIGNAL,
   MAX_TERMINALS,
   MAX_WORKERS,
+  NO_BIRTH,
   NONE,
   P,
   PAGE_OWNER,
@@ -85,6 +96,8 @@ export {
   truncatePath,
 } from "./core-ts/combined/more-calls.ts"
 export { type Preparing, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
+export { type ProgramFacts, ProgramFiles } from "./core-ts/combined/program-files.ts"
+export { Unfinished } from "./core-ts/combined/unfinished.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
@@ -114,7 +127,12 @@ export {
   PAGE_WORDS,
   ROOM_TRIES,
 } from "./core-ts/files/src/shared/layout.ts"
-export { type Settled, SharedLock, type UnderLock } from "./core-ts/files/src/shared/lock.ts"
+export {
+  LockTaken,
+  type Settled,
+  SharedLock,
+  type UnderLock,
+} from "./core-ts/files/src/shared/lock.ts"
 export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"
 export { MemoryPlaces } from "./core-ts/files/src/shared/memory-places.ts"
 export { mountRow, volumesOf } from "./core-ts/files/src/shared/mounts.ts"
@@ -147,6 +165,14 @@ export {
 } from "./core-ts/files/src/store.ts"
 export { type Around, type Beside, type CoreModules, RustCore } from "./core/core.ts"
 export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
+export { PageCore } from "./core/page.ts"
+export { type FileFacts, FilesInRust } from "./core/files-in-rust.ts"
+export { ActsAs, PathHow } from "./core/shared-numbers.ts"
+export type { AskedPath, Beside as SaidBeside } from "./core/page.ts"
+export { LONGEST_PATH } from "./core/area.ts"
+export { PipesInRust } from "./core/pipes-in-rust.ts"
+export type { PipePair } from "./core/host-calls.ts"
+export { LocksInRust, type RangeRequest } from "./core/locks-in-rust.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
 export { Proc } from "./core-ts/late/proc.ts"
@@ -154,10 +180,14 @@ export { processors } from "./core-ts/late/processors.ts"
 export { type Question } from "./core-ts/late/questions.ts"
 export { type MountOptions, Volumes } from "./core-ts/late/volumes.ts"
 export { Ctl, EpollBit, type Epolls } from "./core-ts/terminals/kernel/epoll.ts"
+export { Kind } from "./core-ts/terminals/kernel/kinds.ts"
 export { LockErrno, LockKind, LockMode, NO_END } from "./core-ts/terminals/kernel/locks.ts"
 export {
+  APP_BASE,
+  App,
   INOTIFY_BASE,
   Inotify,
+  MAX_SOCKETS,
   NETWORK_BASE,
   Network,
   Socket,
@@ -165,13 +195,21 @@ export {
 export {
   Domain,
   NetErrno,
+  Option,
   Shut,
+  SocketState,
   SocketType,
   type Sockets,
   newAddress,
   newReceived,
 } from "./core-ts/terminals/kernel/sockets.ts"
-export { Master, type Terminals } from "./core-ts/terminals/kernel/tty.ts"
+export { Lflag, Oflag, TermiosWord } from "./core-ts/terminals/kernel/termios.ts"
+export {
+  Master,
+  PTY_MAJOR,
+  type Terminals,
+  Y as TerminalRow,
+} from "./core-ts/terminals/kernel/tty.ts"
 export {
   Bit,
   EVENT_BYTES,
@@ -179,4 +217,5 @@ export {
   type FileWatches,
   InotifyState,
 } from "./core-ts/terminals/kernel/watches.ts"
+export { PTMX } from "./core-ts/terminals/terminal-calls.ts"
 export { watchPath } from "./core-ts/terminals/watch-calls.ts"

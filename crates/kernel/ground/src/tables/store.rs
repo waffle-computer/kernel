@@ -8,7 +8,7 @@ use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PageId, Slot};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, Owner, PageId, Slot};
 use crate::rows::{Cut, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Hint, Named, OrZero, Word};
@@ -187,12 +187,39 @@ row! {
     Handle at handle, handle::WORDS, aligned 8 {
         inode: Word<OrZero<InodeId>> = INODE;
         flags: Word<i32> = FLAGS;
-        owner: Word<OrZero<FileId>> = OWNER;
+        owner: Word<HandleOwner> = OWNER;
         /// Whether it has a lock on the file.
         flock: Word<i32> = FLOCK;
         dir_at: Word<i32> = DIR_AT;
         next: Word<OrZero<HandleId>> = NEXT;
         position: Word<f64> = POSITION;
+    }
+}
+/// Whose a handle is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HandleOwner {
+    File(FileId),
+    /// A Worker has it for itself, so whoever buries that closes it.
+    Worker(Owner),
+}
+impl Stored for HandleOwner {
+    type Bits = i32;
+    type Read = Option<HandleOwner>;
+    type Written = HandleOwner;
+    /// Workers have the numbers that no row has.
+    #[inline(always)]
+    fn read(bits: i32) -> Option<HandleOwner> {
+        match (bits as u32).checked_sub(FileId::MOST + 1) {
+            Some(number) => Some(HandleOwner::Worker(Owner::at(number))),
+            None => FileId::from_word(bits).map(HandleOwner::File),
+        }
+    }
+    #[inline(always)]
+    fn bits(owner: HandleOwner) -> i32 {
+        match owner {
+            HandleOwner::File(file) => file.word(),
+            HandleOwner::Worker(worker) => FileId::MOST as i32 + worker.word(),
+        }
     }
 }
 impl HandleId {
@@ -217,7 +244,7 @@ row! {
         place: Word<i32> = PLACE;
         /// How often it was used, for the disk Worker, which chooses the pages that leave memory.
         used: Hint<i32> = USED;
-        /// The next one that can be taken again, see `Head::page_again`.
+        /// The next one that can be taken again, see `Head::page_again`, or that the same Worker holds.
         again: Word<OrZero<PageId>> = AGAIN;
     }
 }
@@ -308,12 +335,24 @@ row! {
         disk_state: Word<DiskState> = DISK_IDLE;
         disk_wake: Word<i32> = DISK_WAKE;
         is_disk_gone: Word<bool> = DISK_GONE;
-        is_full: Word<bool> = FULL;
+        /// How often somebody has asked for everything to be saved, and up to which of these the disk Worker has done that.
+        sync_want: Word<i32> = SYNC_WANT;
+        sync_done: Word<i32> = SYNC_DONE;
+        /// What went wrong the last time.
+        sync_errno: Word<i32> = SYNC_ERRNO;
+        is_committing: Word<bool> = COMMITTING;
+        /// No other tab can take back what this one has found on the disk.
+        is_marked: Word<bool> = MARKED;
+        /// Why the disk takes no more than what is unsaved now, as an errno, or 0. And what `changes` said when it was tried last.
+        full: Word<i32> = FULL;
+        full_at: Word<i32> = FULL_AT;
         changes: Word<i32> = CHANGES;
         /// How often the disk Worker has saved everything.
         commits: Word<i32> = COMMITS;
         /// How many pages of files in memory it still keeps although nobody needs them.
         places_lost: Word<i32> = PLACES_LOST;
+        /// The first page that each Worker has taken for a long write, see `held_pages`.
+        held: [Word<OrZero<PageId>>; Owner::MOST.next_power_of_two() as usize] = HELD;
         mounts: [Mount; store::MAX_VOLUMES as usize] = MOUNTS;
         next_file: Word<i32> = NEXT_FILE;
         next_memory_file: Word<u32> = NEXT_MEMORY_FILE;
@@ -382,6 +421,12 @@ impl Mode {
     #[inline(always)]
     pub fn has(self, flag: i32) -> bool {
         self.0 & flag as u32 != 0
+    }
+    /// The same file with these permissions. Whatever else the word says stays.
+    #[inline(always)]
+    pub fn permitting(self, permissions: u32) -> Mode {
+        const ALL: u32 = store::PERMISSIONS as u32;
+        Mode(self.0 & !ALL | permissions & ALL)
     }
     #[inline(always)]
     pub fn without(self, flag: i32) -> Mode {

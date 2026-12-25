@@ -8,10 +8,10 @@ import { PageStore } from "./store.ts"
 
 /** The page becomes a process of the system. Whoever asks for this ends the system when it fails. */
 export async function furnished(machine: Machine, life: Life): Promise<Started> {
-  const { kernel, files, image, watches } = machine
+  const { core, kernel, files, image, watches } = machine
   const notices = new Notices(kernel.words)
   try {
-    const opening = PageProcess.open(kernel, files, image, notices, life)
+    const opening = PageProcess.open(kernel, files, image, notices, life, core)
     const process = await unlessAborted(opening, life.signal)
     const openWatches = (): PageWatches => new PageWatches(kernel, files, watches()!)
     return { ...machine, notices, process, store: new PageStore(files), openWatches }

@@ -66,8 +66,8 @@ globals! {
     stopped: Word<u32> = STOPPED;
     /// The page has left something to do.
     notes: Word<bool> = NOTES;
-    /// Whether any process has a lock on a file.
-    locks: Word<bool> = LOCKS;
+    /// How many locks there are on files.
+    locks: Word<u32> = LOCKS;
     /// All rows from here on are free.
     proc_high: Word<u32> = PROC_HIGH;
     /// So many processes may share one memory, and so many of them were lost.

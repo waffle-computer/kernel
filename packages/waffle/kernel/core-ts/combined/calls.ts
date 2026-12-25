@@ -19,15 +19,17 @@ import { OPEN_FILE, Proc } from "../late/proc.ts"
 import { type Beside, type Fast, makeFast, type NodeCalls, NOT_THERE, type OpenDevice } from "./core/fast.ts"
 import { Device, FileSystem, readDevice } from "./devices.ts"
 import type { Files } from "./files.ts"
+import { ringAlarm } from "./kernel/alarms.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { INIT_PID, parentPid } from "./kernel/first.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
-import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
+import { descriptorsIn, Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
 import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
+import type { Unfinished } from "./unfinished.ts"
 
 /** `AT_FDCWD` in Waffle's libc. */
 const AT_CWD = -2
@@ -68,7 +70,7 @@ const TERMIOS_BYTES = TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT
 /** Bytes behind the pointer, where it is not a `termios`. */
 const SHORT_ARGUMENT: Readonly<Record<number, number>> = { [Ioctl.TIOCSCTTY]: 0, [Ioctl.TIOCGPGRP]: 4, [Ioctl.TIOCSPGRP]: 4, [Ioctl.TIOCGWINSZ]: 8 }
 /** libc's flags for `open`: those of Preview 1's descriptors, its other ones from bit 12 on, and libc's own above them. */
-enum LibcOpen {
+export enum LibcOpen {
   FDFLAGS = 0x1f,
   OFLAGS_SHIFT = 12,
   OFLAGS = 0xf,
@@ -198,10 +200,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   /** Every wait and every loop check asks `gone` first, so an alarm needs no timer of its own. */
   private ring(p: Task): void {
-    const now = performance.now()
-    if (now < p.alarm) return
-    p.alarm = p.alarmEvery > 0 ? now + p.alarmEvery : Infinity
-    this.kernel.kill(p.pid, Signal.ALRM)
+    if (performance.now() >= p.alarm) p.alarm = ringAlarm(this.kernel, p.slot)
   }
   inherited(p: Task): readonly number[] {
     return p.inherited
@@ -569,7 +568,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const added = this.added[kind]
     const pipe = kind !== FileKind.Terminal && !added
     out.dev = fileSystemOf(kind)
-    out.ino = 1 + file
+    // In Rust both ends of a pipe are one file, and a name in `/dev/fd` has to lead to the same one.
+    out.ino = 1 + (pipe && kernel.core ? object : file)
     out.type = added?.type ?? (pipe ? FT_UNKNOWN : FT_CHAR)
     out.fifo = pipe
     out.mode = 0o600
@@ -926,6 +926,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
   spawn(p: Task, request: SpawnRequest): number {
     return this.lifecycle.spawn(p, request)
   }
+  /** The row of the child, or why there is none. */
+  spawnChild(p: Task, { beginsSession, group, signalMask, signalDefault }: SpawnRequest): number {
+    const mask = signalMask === undefined ? undefined : toBits(signalMask)
+    // The signal of `pthread_cancel` has no handler that a child could have.
+    const defaults = toBits(signalDefault & ~CANCEL_BIT)
+    return this.kernel.spawnChild(p.slot, { beginsSession, group, mask, defaults })
+  }
   forkReserve(p: Task): number {
     return this.lifecycle.forkReserve(p)
   }
@@ -933,10 +940,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return p.forkResult
   }
   /** One `posix_spawn` file action, in the child. */
-  act(p: Task, action: FileAction): number {
+  act(p: Task, action: FileAction, by: Unfinished): number {
     switch (action.kind) {
       case FileActionKind.OPEN:
-        return this.openAt(p, action)
+        return this.openAt(p, action, by)
       case FileActionKind.CLOSE:
         // As on Linux, one that is not open is no error.
         this.close(p, action.fd)
@@ -949,16 +956,25 @@ export class CombinedCalls implements Calls<Task>, Beside {
         if (action.source === action.fd) return this.cloexec(p, action.fd, 0)
         return this.dup(p, action.source, action.fd, true, false)
       case FileActionKind.CHDIR:
-        return this.chdir(p, action.path)
+        return this.workIn(p, action.path, by)
       case FileActionKind.FCHDIR:
-        return fchdir(this, p, action.fd)
+        return this.kernel.core?.fchdir(p.slot, action.fd) ?? fchdir(this, p, action.fd)
     }
   }
-  private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }): number {
+  /** `chdir` for a process that runs no program yet. */
+  workIn(p: Task, path: string, by: Unfinished): number {
+    return this.kernel.core?.chdir(p.slot, path, by) ?? this.chdir(p, path)
+  }
+  private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }, by: Unfinished): number {
     // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
     this.close(p, fd)
     const follow = (oflags & LibcOpen.NOFOLLOW) === 0
-    const opened = this.open(p, AT_CWD, path, follow, openFlagsOf(oflags), accessOfFlags(oflags), oflags & LibcOpen.FDFLAGS, mode & 0o7777)
+    const flags = openFlagsOf(oflags)
+    const access = accessOfFlags(oflags)
+    const fdFlags = oflags & LibcOpen.FDFLAGS
+    const permissions = mode & 0o7777
+    const opened = this.kernel.core?.open(p.slot, path, { flags, access, follow, fdFlags, mode: permissions }, by)
+      ?? this.open(p, AT_CWD, path, follow, flags, access, fdFlags, permissions)
     // The child does not wait for the other end of a FIFO, and nobody else may do it for this one.
     this.halfOpen = 0
     if (opened < 0 || opened === fd) return opened
@@ -968,7 +984,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   getLimit(p: Task, which: number): readonly [number, number] {
     const { kernel } = this
-    if (which === RLIMIT_NOFILE) return [kernel.proc(p.home, P.FileLimit) || MAX_FDS, kernel.proc(p.home, P.FileLimitHard) || MAX_FDS]
+    if (which === RLIMIT_NOFILE) return [descriptorsIn(kernel.proc(p.home, P.FileLimit)), descriptorsIn(kernel.proc(p.home, P.FileLimitHard))]
     if (which === RLIMIT_NPROC) return [this.kernel.at.processes, this.kernel.at.processes]
     return p.limits.get(which) ?? UNLIMITED
   }

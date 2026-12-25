@@ -6,6 +6,9 @@ export * from "./guest.ts"
 export * from "../../core/control/errno.ts"
 export { FT_CHAR, FT_DIR, FT_FILE, FT_UNKNOWN } from "../../core/wasi/preview1-flags.ts"
 
+/** What `uname` and `/proc/sys/kernel/osrelease` say. The calls follow this version of Linux. */
+export const KERNEL_RELEASE = "6.18.0-waffle"
+
 /** Preview 1's file types `socket_stream` and `symbolic_link`. */
 export const FT_SOCKET = 6
 export const FT_SYMLINK = 7
@@ -150,6 +153,14 @@ export enum SetTime {
   ATIME_NOW = 2,
   MTIME = 4,
   MTIME_NOW = 8,
+}
+/** The bits of a mode besides who may read, write and run. */
+export enum ModeBit {
+  SET_USER = 0o4000,
+  /** What is made in a directory with this bit gets the directory's group. */
+  SET_GROUP = 0o2000,
+  /** In a directory with this bit, only who owns a file or the directory takes the file's name away. */
+  STICKY = 0o1000,
 }
 /** What a program wants for one of a file's times, for `Calls.setTimes`. */
 export function pickTime(

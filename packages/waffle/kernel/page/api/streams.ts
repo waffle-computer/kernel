@@ -1,5 +1,6 @@
 /** Input and output of a command: pipes between the page's process and the program. */
-import type { PageProcess, PipePair } from "../own/process.ts"
+import type { PipePair } from "../../core.ts"
+import type { PageProcess } from "../own/process.ts"
 import { TurnShare } from "../own/turns.ts"
 import type { CommandOptions, CommandOutput } from "../types/commands.ts"
 import { Capture } from "./streams/capture.ts"
@@ -16,6 +17,10 @@ export type StreamOptions = Pick<CommandOptions, "stdin" | "stdout" | "stderr">
 export interface Streams {
   /** Descriptors of the page that the program gets as 0, 1 and 2. */
   readonly given: readonly [number, number, number]
+  /** The terminal that the program's session gets. */
+  readonly terminal?: number
+  /** Throws when that terminal was closed. Its number may belong to another one then. */
+  readonly mustGoOn?: () => void
   /** The program has them now, or never will. */
   handedOver(): Promise<void>
   /** Settled when `over` is and both outputs have ended. Rejects with what a callback or the input's source has thrown. */

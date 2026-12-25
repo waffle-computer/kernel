@@ -316,6 +316,14 @@ thread destructors, stream flushing and join notifications. This also applies in
 cleanup handler or destructor that forked. Explicit `_exit` preserves the requested status.
 The parent keeps its threads and their ordinary cleanup and join behavior.
 
+A signal handler can fork too. The parent finishes the handler and goes on with whatever the signal
+interrupted. The child goes on in the handler, and can call `exec`, `_exit` and all else that a handler can.
+If it returns or jumps out of its handler, the kernel ends it with `SIGKILL` and the page's console says
+why. On Linux it would go on with the interrupted code, but that part of the stack is only in the parent: no
+engine lets the kernel copy the stack of a running program. After `vfork` in a handler the child has a copy
+of the memory, so nothing that it writes reaches the parent, and the parent doesn't wait. In a program linked
+with `-pthread`, libc refuses a `fork` in a handler with `ENOSYS`.
+
 On an ineligible launch both imports return `-ENOSYS` without reserving a child PID. Importing
 the two functions alone does not qualify a command. A module registered with `cooperative: true`
 has no receipt. A malformed receipt or an unprocessed `wafflify.suspend` fails earlier at load
@@ -1091,8 +1099,10 @@ regular file and leaves a terminal, pipe, devfs device such as `/dev/zero` or `/
 stream alone, so a shell's `echo x > /dev/stderr` works and `O_WRONLY | O_TRUNC` opens
 `/dev/full`, whose write then fails with `ENOSPC` (51). As on Linux, `O_TRUNC` asks for write
 permission on the file (`EACCES`, 2, otherwise) and empties it even in a read-only open, in
-`path_open` and spawn open actions alike. `fd_pread` of a devfs device reads what `fd_read` reads:
-zeros from `/dev/zero` and `/dev/full`.
+`path_open` and spawn open actions alike. A file of more than 1 MiB is emptied in several steps, and
+others can use the files between two of them. The call stays with the file that its path led to
+first, also when that file is renamed, removed or replaced meanwhile. `fd_pread` of a devfs device
+reads what `fd_read` reads: zeros from `/dev/zero` and `/dev/full`.
 
 Devfs installs Linux's symbolic links for these names: `/dev/fd` to `/proc/self/fd`, and
 `/dev/stdin`, `/dev/stdout` and `/dev/stderr` to `/proc/self/fd/0`, `1` and `2`. `path_readlink`
@@ -2286,7 +2296,8 @@ blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
 set `SA_RESTART`, as on Linux, where only the first signal taken meets the interrupted call; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
-signal first or it is blocked, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
+signal first, it is blocked, or the dispatcher left it pending, as libc does while it holds a lock of
+its own, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 
@@ -2573,6 +2584,9 @@ therefore asks guests to stop through the process outcome, which they poll:
 - What to poll: `runtime_proc.signal(0, 4)` (or the link loader's injected fatal checkpoint,
   which reads the same state). Poll it periodically while running guest code with no host
   calls, such as from a JavaScript engine's interrupt handler.
+  Programs share Workers, so this call is also where such code lets the others run: when the
+  program's turn is over, the call returns after theirs. It can therefore suspend the program. In a
+  program that shares its Worker, no JavaScript may stand between this call and the program's entry.
 - What means stop: the call throws instead of returning `0` once the process outcome is
   `signaled`. It never consumes a handled signal, and it ignores the interrupt cell.
 - The interrupt cell is not a stop flag. It is one Int32 word in the process's shared control
@@ -3369,9 +3383,8 @@ Callers receive a mode right through `path_open` when they request that bit and 
 directory's inheriting rights include it. `fd_fdstat_set_rights` can remove either bit.
 
 Both imports update the target inode's mode and `ctime`. Changes apply to the inode shared by
-hard links and open descriptors, including retained unlinked files. Regular files accept mode
-bits within `0777`, and directories accept bits within `01777`. Unsupported mode bits return
-`ENOTSUP`, errno 58. On a writable mount, only the inode owner or root can change its
+hard links and open descriptors, including retained unlinked files. Files and directories accept
+all mode bits within `07777`, as on Linux. On a writable mount, only the inode owner or root can change its
 mode, even when the inode denies writes. See [inode policy](permissions.md).
 
 `path_filestat_set_mode` accepts only `LOOKUPFLAGS_SYMLINK_FOLLOW` in bit 0. Setting it follows
@@ -3450,7 +3463,7 @@ it, including after a failed exec. A root process starts with `022`.
 operation, so no observer sees another mode and no second call needs the set-mode right:
 
 - the permission bits are `mode & 0777 & ~umask`;
-- a file never gets set-user-ID, set-group-ID or sticky bits from the request;
+- a new file takes the set-user-ID, set-group-ID and sticky bits of the request too, as on Linux;
 - a directory keeps a requested sticky bit, and gets set-group-ID only when its parent has it,
   together with the parent's group.
 
@@ -3476,9 +3489,7 @@ or disappears during the call is either opened as an existing file or replaced b
 
 `path_mkfifo` is POSIX `mkfifo`: it creates a FIFO at a relative pathname from `dirfd`, which
 must hold `RIGHT_PATH_CREATE_FILE`, with permission bits `mode & 0777 & ~umask`. Set-user-ID,
-set-group-ID and sticky bits in the request are dropped, as for a file: the filesystem keeps
-set-group-ID and sticky bits only on directories and set-user-ID on no inode, and `chmod` refuses
-them on a FIFO with `ENOTSUP`. It reports
+set-group-ID and sticky bits in the request are dropped, and `chmod` can set them later. It reports
 errors in Linux's order: a walk error, then `EEXIST` for any existing entry (a dangling symbolic
 link included, never followed), then `ENOENT` for a trailing slash, then `EROFS` for a read-only
 mount, then `EACCES` without write and search permission on the parent. `path_open` opens a
@@ -4141,6 +4152,20 @@ leaves the destination untouched. `fd_pwrite` discards the bytes and reports the
 length of the vectors, including zero for an empty write. Both calls check the same guest
 memory ranges as `fd_read` and `fd_write`. The position stays zero across duplicates and
 sibling threads.
+
+### Long writes
+
+A write to a file is one change for everybody else. Whoever reads, writes or cuts the file
+meanwhile comes before all of it or after it, as on Linux. This holds for up to a sixteenth of the
+page cache, and for at most 4 MiB. A longer write goes in steps of that size, and so does one for
+which too few pages are free:
+
+- The position of the open file is behind all of the bytes after the first step, so two programs
+  that share it never write to the same place.
+- With `O_APPEND` each step goes to the end that the file has then. The bytes of two such writes
+  can mix, a step at a time. On Linux they don't.
+- When somebody cuts the file between two steps, the bytes behind the new end are lost, and the
+  call still answers the full count. It is as if the cut had come after the write.
 
 ## Advisory file locks
 
