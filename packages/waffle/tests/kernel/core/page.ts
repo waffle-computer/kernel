@@ -21,8 +21,9 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import { CONSOLE_TERMINAL } from "../../../kernel/devices/number.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
-import { FD_CLOEXEC } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { FD_CLOEXEC, Kept } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
+import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
@@ -41,6 +42,7 @@ import {
   LockErrno,
   LockKind,
   LockMode,
+  MAX_TERMINALS,
   newStat,
   NO_END,
   OpenFlag,
@@ -1007,17 +1009,34 @@ const cases: Readonly<Record<string, Case>> = {
     const page = pageOf(h.world, pageProcess(h.world))
     withTerminal(page)
     const [lineBytes, count] = [100, 30]
-    // All of it is longer than each of the rings, and no two lines are the same.
+    let echo = ""
+    // All of it is longer than each of the rings, and no two lines are the same. One look needs several pieces.
     for (let round = 0; round < 12; round++) {
       const lines = Array.from({ length: count }, (_, line) =>
         `${round} ${line} `.padEnd(lineBytes - 1, "abcdefghijk"),
       )
       const ended = (end: string): string => lines.map((line) => line + end).join("")
       f.equal(`round ${round}, typed`, page.type(ended("\r")), lineBytes * count)
-      f.isTrue(`round ${round}: another echo`, page.look() === ended("\r\n"))
+      echo += ended("\r\n")
       const came = lines.map(() => new TextDecoder().decode(page.got(page.read(0))))
       f.isTrue(`round ${round}: other lines`, came.join("") === ended("\n"))
+      if (round % 4 !== 3) continue
+      f.isTrue(`round ${round}: another echo`, page.look(2 * echo.length) === echo)
+      echo = ""
     }
+    f.isWhole(h)
+  },
+  "the page gets a terminal when programs can have no more"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const page = pageOf(h.world, pageProcess(h.world))
+    const terminals = terminalsOf(kernel)
+    const ofPrograms = Array.from({ length: MAX_TERMINALS }, () =>
+      kernel.update(() => terminals.create(Master.PROGRAM, ROWS, COLUMNS)),
+    )
+    const refused = ofPrograms.indexOf(-Errno.NOSPC)
+    f.equal("how many programs can have", refused, MAX_TERMINALS - Kept.Terminals)
+    f.equal("the page's one", page.makeTerminal(), refused)
     f.isWhole(h)
   },
   "the page types more than there is room for"(f) {
