@@ -147,7 +147,7 @@ test("a server sees the public name in a request and its own in an upgrade", asy
   second.send(bytesOf("HTTP/1.1 101 Switching Protocols\r\n\r\nhello"))
   await until(() => said.join("").endsWith("\r\n\r\nhello"))
   // All of it comes, and then the end.
-  socket.write(new Uint8Array(LARGE).fill(1))
+  void socket.write(new Uint8Array(LARGE).fill(1))
   socket.close()
   const { bytes, end } = await second.rest()
   expect([bytes.filter((byte) => byte === 1).length, end]).toEqual([LARGE, 0])
