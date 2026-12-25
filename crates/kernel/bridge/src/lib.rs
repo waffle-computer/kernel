@@ -2,6 +2,9 @@
 //! memory and nothing else: bytes go to the kernel's module in registers, or JavaScript puts them onto the Worker's stage there.
 //! It never learns an address of the kernel.
 //!
+//! With the feature `lane` it is something else: one instance for all programs in Workers of their own, which the kernel's memory
+//! never reaches. What takes the place of a program's memory then is said in `program`.
+//!
 //! Every exported function has the signature of the import it stands in for. What the kernel answers with `NotHere`, and anything
 //! unusual, goes on to the import that was there before, as if this module did not exist.
 //!
@@ -11,12 +14,15 @@
 #![no_std]
 #![feature(asm_experimental_arch)]
 
+mod again;
 mod attributes;
 mod children;
 mod descriptors;
 mod disk;
 mod fifos;
 mod folder;
+// Nobody shares the memory of a program behind a lane.
+#[cfg(not(feature = "lane"))]
 mod futexes;
 mod groups;
 mod host;

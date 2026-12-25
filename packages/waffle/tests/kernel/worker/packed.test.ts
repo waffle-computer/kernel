@@ -14,7 +14,7 @@ import {
   versionProblem,
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
-import { wantedBy } from "../../../kernel/worker/wanted.ts"
+import { wantedBy } from "../../../kernel/abi/wanted.ts"
 import { HAS_MAXIMUM, joined, Kind, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { NONE } from "../core.ts"
 import { APART, sha256Of, type ForkList, packed } from "../packed.ts"

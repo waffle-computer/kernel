@@ -22,7 +22,7 @@ import {
 import { isPacked } from "./prepare/packed-end.ts"
 import { prepare, prepareCompanion } from "./prepare/prepare.ts"
 import type { Compiled, ForkParts } from "./program.ts"
-import { wantedBy } from "./wanted.ts"
+import { wantedBy } from "../abi/wanted.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
 
