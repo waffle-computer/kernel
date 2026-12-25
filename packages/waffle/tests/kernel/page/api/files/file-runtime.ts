@@ -106,6 +106,8 @@ export async function fileRuntime({
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
+    placeCopies: () => {},
+    packedProblem: () => undefined,
     stop: () => (disk === Disk.NONE ? Promise.resolve(true) : saved(files)),
   })
   return {
