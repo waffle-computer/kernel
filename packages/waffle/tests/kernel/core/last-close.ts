@@ -9,8 +9,8 @@ import { freeSlot } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import { DentryField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { bucketOf } from "../../../kernel/core-ts/files/src/shared/name-hash.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { Head, P, Signal, THREAD_OVER } from "../core.ts"
-import { GONE, OTHER } from "../world.ts"
+import { Head, Job, NONE, P, Signal, THREAD_OVER } from "../core.ts"
+import { GONE, OTHER, runsFile } from "../world.ts"
 import { Flock } from "./added.ts"
 import type { Case } from "./findings.ts"
 import {
@@ -83,6 +83,7 @@ export const LAST_CLOSES: Readonly<Record<string, Stop>> = {
   "close the last of a file whose names are on the disk": {
     prepare: hasForgotten,
     call: (h) => h.world.five.close(0),
+    several: true,
   },
   "begin a program that a deleted file is closed for": {
     prepare: (h) => hasDeleted(h, FILE, Open.CLOEXEC),
@@ -106,6 +107,13 @@ export const LAST_CLOSES: Readonly<Record<string, Stop>> = {
   },
 }
 
+const NEXT_PROGRAM = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+const NEXT_RUNS = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
+/** The program that runs is a file that has been deleted since. */
+function runsDeleted(h: Hand): void {
+  runsFile(h.world, h.task.slot)
+  h.unlink("/bin/tool")
+}
 /** A child in that Worker has the last use of a deleted file. */
 function hasLost(h: Hand): void {
   as(h, childOf(h, h.task, GONE), () => hasDeleted(h))
@@ -124,6 +132,15 @@ const CLOSES: Readonly<Record<string, (h: Hand, core: HostCalls) => unknown>> = 
   exec(h, core) {
     hasDeleted(h, FILE, Open.CLOEXEC)
     return core.prepareExec(h.task.slot)
+  },
+  "a job for another Worker, with the next program"(h, core) {
+    runsDeleted(h)
+    return core.sendJob(h.task.slot, OTHER, NEXT_PROGRAM)
+  },
+  "the next program, once all threads have left"(h, core) {
+    runsDeleted(h)
+    thread(h, h.task, true)
+    return core.replace(h.task.slot, NONE, NEXT_PROGRAM, NEXT_RUNS)
   },
   exit(h, core) {
     const child = childOf(h, h.task, OTHER)
@@ -156,7 +173,9 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
       const h = new Hand(false)
       const { core } = h.world.kernel
       if (!core) throw new Error("this needs the core in Rust")
-      f.isTrue(`${name} is in Rust`, close(h, core) !== undefined)
+      const answer = close(h, core)
+      f.isTrue(`${name} is in Rust`, answer !== undefined)
+      if (typeof answer === "number") f.equal(`${name} answers`, answer, 0)
       f.equal(`files that wait to be freed after ${name}`, h.world.files.w[Head.DYING]!, 0)
       f.isWhole(h)
     }
