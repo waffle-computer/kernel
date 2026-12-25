@@ -62,6 +62,7 @@ mod terminals;
 mod threads;
 mod timers;
 mod waits;
+mod watches;
 mod workers;
 mod writes;
 

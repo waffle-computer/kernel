@@ -11,7 +11,7 @@ use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::Descriptor;
 
 /// Of so many files the answers have room on the stage.
-const MOST: u32 = STAGE_BYTES / Question::BYTES;
+pub const MOST: u32 = STAGE_BYTES / Question::BYTES;
 
 /// How many of the first `count` questions have an answer. It waits for the first one, and is 0 only for a call that is late.
 #[unsafe(no_mangle)]

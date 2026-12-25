@@ -100,6 +100,12 @@ impl EpollId {
         // SAFETY: every memory has `MAX_EPOLLS` rows there, and the number of an epoll is below that.
         unsafe { row_at(feature::EPOLL_BASE as u32 * WORD, self.index()) }
     }
+    /// It has this one to itself in a set of them.
+    #[inline(always)]
+    pub fn bit(self) -> u64 {
+        const { assert!(EpollId::MOST <= u64::BITS) };
+        1 << self.index()
+    }
 }
 impl WatchId {
     #[inline(always)]

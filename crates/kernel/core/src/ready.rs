@@ -97,6 +97,7 @@ pub fn asking<T>(
     loop {
         let asked = lock::with(outside, me.worker, |locked| {
             me.area().look_at().put(NEVER);
+            me.area().epolls_asked().put(0);
             ask(locked, now)
         });
         match asked {
